@@ -169,6 +169,8 @@ corners of its neighbour grow from 0 to 18 px by the same share as that row fade
   `text`, 64 px high, over a range of at least 16 beats. It measures only while this page is open. While the first
   value settles it reads "Measuring…". With no bud in: "Put in an earbud". The row is missing when the buds do not
   offer the service on this connection.
+* **Colour**, in the last group, only for a headset that has several and does not say which it is in a way Dwerg knows
+  (the newer AirPods Max): a page of rows, each with its picture. The choice is kept per headset.
 * **Name** turns into a text field in its own row. `Enter` keeps, `Escape` drops.
 * **Nod or shake** has a second line, "Open or dismiss a notification".
 
