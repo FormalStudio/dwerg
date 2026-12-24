@@ -69,10 +69,11 @@ impl Pool {
         format: Format,
         size: (i32, i32),
     ) -> Result<Lease, GlesError> {
-        let fits = |t: &Target| t.format == format && t.size.0 >= size.0 && t.size.1 >= size.1;
-        let area = |t: &Target| i64::from(t.size.0) * i64::from(t.size.1);
+        // Not a larger one: where a texel is depends on the size in the last bits, and a picture would on what was there
+        // before it.
+        let size = (whole(size.0), whole(size.1));
         let mut free = self.free.borrow_mut();
-        let found = (0..free.len()).filter(|i| fits(&free[*i])).min_by_key(|i| area(&free[*i]));
+        let found = free.iter().position(|target| target.format == format && target.size == size);
         let target = match found {
             Some(i) => free.swap_remove(i),
             None => self.make(gles, format, size)?,
@@ -82,8 +83,6 @@ impl Pool {
 
     #[expect(clippy::disallowed_methods, reason = "nothing is drawn")]
     fn make(&self, gles: &mut GlesRenderer, format: Format, size: (i32, i32)) -> Result<Target, GlesError> {
-        let up = |length: i32| (length.max(1) + STEP - 1) / STEP * STEP;
-        let size = (up(size.0), up(size.1));
         let code = match format {
             Format::Fine => Fourcc::Abgr2101010,
             Format::Alpha => Fourcc::Abgr8888,
@@ -127,6 +126,10 @@ impl Pool {
             }
         })
     }
+}
+
+fn whole(length: i32) -> i32 {
+    (length.max(1) + STEP - 1) / STEP * STEP
 }
 
 impl Lease {
