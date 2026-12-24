@@ -2,8 +2,9 @@
 //! short list of its own windows and those taken for games, on which its requests do nothing. An overlay finds the game
 //! that way.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_layout::{Command, View, WindowId, WindowState};
 use smithay::{
     output::Output,
@@ -23,6 +24,10 @@ use smithay::{
 
 use super::{Access, Restricted};
 use crate::{State, xdg::WindowInfo};
+
+/// The least time between two things that lists are told. An app can change its windows as often as it likes, and libwayland
+/// ends a client that has not read as much as fits its buffer.
+const BETWEEN: Duration = Duration::from_millis(100);
 
 /// What a list says of a window.
 #[derive(Clone, PartialEq)]
@@ -128,6 +133,10 @@ fn states(window: &Known, version: u32) -> Vec<u8> {
 pub(crate) struct Lists {
     lists: Vec<List>,
     known: Vec<Known>,
+    /// Nothing is said before that.
+    next: Time,
+    /// A timer runs until then, since there is something to say.
+    waits: bool,
 }
 
 struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);
@@ -146,11 +155,20 @@ impl State {
             return;
         }
         let now = self.known_windows();
-        let Lists { lists, known } = &mut self.access.lists;
-        if *known != now {
-            lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
-            *known = now;
+        let (time, next) = (self.now(), self.access.lists.next);
+        if self.access.lists.known == now || self.access.lists.waits {
+            return;
         }
+        if time < next {
+            self.access.lists.waits = true;
+            // This is called again at the end of that turn.
+            self.at(next, |state| state.access.lists.waits = false);
+            return;
+        }
+        let Lists { lists, known, next, .. } = &mut self.access.lists;
+        lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
+        *known = now;
+        *next = time + BETWEEN;
     }
 
     fn known_windows(&self) -> Vec<Known> {
@@ -173,7 +191,7 @@ impl State {
 
     /// A client has an object for an output only now, and may have the windows on it for longer.
     pub(crate) fn tell_lists_of_output(&self, output: &Output, resource: &WlOutput) {
-        let Lists { lists, known } = &self.access.lists;
+        let Lists { lists, known, .. } = &self.access.lists;
         for list in lists.iter().filter(|list| list.manager.id().same_client_as(&resource.id())) {
             for window in known.iter().filter(|window| window.output.as_ref() == Some(output)) {
                 if let Some(handle) = list.handle(window.id) {

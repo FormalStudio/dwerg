@@ -18,6 +18,7 @@ use std::{
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use smithay::reexports::calloop::ping::Ping;
 
 use super::Program;
 
@@ -30,16 +31,30 @@ const PARENTS: usize = 16;
 /// How many programs are asked at once whether they are a game. More of them do not answer, and the next ones count as none.
 const ASKED: usize = 16;
 
+/// Says that nobody works on an answer any more, whether there is one or not.
+pub(super) struct Answered(pub Ping);
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        self.0.ping();
+    }
+}
+
 /// What is known of the program that made a connection. Nothing when it is gone, or not all of it can be read. Its file is
 /// looked at only when the path is `known`: it can be on a file system that a program of the user answers for, or does not.
-pub(crate) fn recognise(stream: &UnixStream, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Program {
+pub(super) fn recognise(
+    stream: &UnixStream,
+    home: Option<&Path>,
+    known: impl Fn(&Path) -> bool,
+    answered: Answered,
+) -> Program {
     let Some(peer) = Peer::of(stream) else { return Program::default() };
     let program = Program { executable: peer.executable(home, known), unit: peer.unit(), game: Arc::default() };
     // It ran until now, so its number was not anybody else's meanwhile.
     if !peer.runs() {
         return Program::default();
     }
-    peer.ask_for_game(program.game.clone());
+    peer.ask_for_game(program.game.clone(), answered);
     program
 }
 
@@ -94,7 +109,7 @@ impl Peer {
     }
 
     /// Finds out whether it is a game, on a thread: its environment is in its own memory, so it can keep a reader waiting.
-    fn ask_for_game(self, answer: Arc<OnceLock<bool>>) {
+    fn ask_for_game(self, answer: Arc<OnceLock<bool>>, answered: Answered) {
         static BUSY: AtomicUsize = AtomicUsize::new(0);
         if BUSY.fetch_add(1, Ordering::Relaxed) >= ASKED {
             BUSY.fetch_sub(1, Ordering::Relaxed);
@@ -106,6 +121,7 @@ impl Peer {
                 answer.get_or_init(|| game);
             }
             BUSY.fetch_sub(1, Ordering::Relaxed);
+            drop(answered);
         };
         if let Err(error) = thread::Builder::new().name("peer".into()).spawn(ask) {
             BUSY.fetch_sub(1, Ordering::Relaxed);

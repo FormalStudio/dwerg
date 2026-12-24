@@ -6,15 +6,20 @@ mod peer;
 mod windows;
 
 use std::{
+    collections::BTreeMap,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, PoisonError, RwLock},
+    time::Duration,
 };
 
 #[cfg(feature = "test-control")]
 use dwerg_protocol::test::dwerg_test_privileged_v1::{self, DwergTestPrivilegedV1};
 use smithay::{
-    reexports::wayland_server::{Client, DisplayHandle},
+    reexports::{
+        calloop::ping::make_ping,
+        wayland_server::{Client, DisplayHandle},
+    },
     wayland::{
         content_type::ContentTypeState,
         security_context::{
@@ -23,7 +28,10 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState};
+use crate::{State, TimerId, state::ClientState};
+
+/// How long a connection waits until it is known whether its program is a game.
+const GUESSING: Duration = Duration::from_millis(50);
 
 /// Who is at the other end of a connection. Settled when it is made, and never changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,7 +61,8 @@ pub struct Program {
     /// The systemd unit from its cgroup. Any program of the user can start one under a name that is free, so it tells
     /// something only together with the file.
     pub unit: Option<String>,
-    /// Whether Steam or Wine started it, by its own account. Empty until that is known.
+    /// Whether Steam or Wine started it, by its own account. Known before the client is offered anything, or empty when
+    /// the answer took too long.
     pub game: Arc<OnceLock<bool>>,
 }
 
@@ -114,12 +123,21 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
     }
 }
 
+struct Guest {
+    stream: UnixStream,
+    program: Program,
+    timer: TimerId,
+}
+
 /// What the filters of all globals ask.
 pub struct Access {
     grants: Arc<RwLock<Grants>>,
     /// The user's folder, where programs are allowed that others than root can write to.
     home: Option<PathBuf>,
     lists: windows::Lists,
+    /// Connections that are not clients yet, by number.
+    guests: BTreeMap<u64, Guest>,
+    last_guest: u64,
     _security_context: SecurityContextState,
     _content_type: ContentTypeState,
 }
@@ -133,6 +151,8 @@ impl Access {
             _content_type: ContentTypeState::new::<State>(display),
             home: peer::home(),
             lists: windows::Lists::default(),
+            guests: BTreeMap::new(),
+            last_guest: 0,
             grants,
         };
         windows::offer(display, &access);
@@ -150,11 +170,10 @@ impl Access {
     }
 
     /// Who is at the other end of a connection to the public socket.
-    pub(crate) fn recognise(&self, stream: &UnixStream) -> Program {
+    fn recognise(&self, stream: &UnixStream, answered: peer::Answered) -> Program {
         let grants = self.grants.read().unwrap_or_else(PoisonError::into_inner);
-        peer::recognise(stream, self.home.as_deref(), |path| {
-            path == Path::new(PORTAL.0) || grants.programs.iter().any(|program| program == path)
-        })
+        let known = |path: &Path| path == Path::new(PORTAL.0) || grants.programs.iter().any(|program| program == path);
+        peer::recognise(stream, self.home.as_deref(), known, answered)
     }
 
     /// Takes what the settings say. For globals a client has seen already it changes nothing.
@@ -174,6 +193,32 @@ fn filter(grants: &Arc<RwLock<Grants>>, global: Restricted) -> impl Fn(&Client) 
     move |client| {
         let grants = grants.read().unwrap_or_else(PoisonError::into_inner);
         client.get_data::<ClientState>().is_some_and(|data| allows(&data.kind, global, &grants))
+    }
+}
+
+impl State {
+    /// Takes a connection to the public socket. What a client is offered can depend on whether it is a game, and it is
+    /// offered that once, so it becomes a client when that is known.
+    pub(crate) fn meet(&mut self, stream: UnixStream) {
+        self.access.last_guest += 1;
+        let number = self.access.last_guest;
+        let listening = make_ping().map_err(|error| error.to_string()).and_then(|(ping, source)| {
+            let admit = move |(), _: &mut (), state: &mut Self| state.admit(number);
+            self.handle.insert_source(source, admit).map(|_| ping).map_err(|error| error.to_string())
+        });
+        let ping = match listening {
+            Ok(ping) => ping,
+            Err(error) => return tracing::warn!(%error, "a client could not be added"),
+        };
+        let program = self.access.recognise(&stream, peer::Answered(ping));
+        let timer = self.after(GUESSING, move |state| state.admit(number));
+        self.access.guests.insert(number, Guest { stream, program, timer });
+    }
+
+    fn admit(&mut self, number: u64) {
+        let Some(Guest { stream, program, timer }) = self.access.guests.remove(&number) else { return };
+        self.cancel(timer);
+        self.insert_client(stream, Kind::App(program));
     }
 }
 

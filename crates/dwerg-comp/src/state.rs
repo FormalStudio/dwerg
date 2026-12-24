@@ -172,12 +172,7 @@ impl Compositor {
         }
         .map_err(|e| Error::Socket(e.to_string()))?;
         let name = socket.socket_name().to_string_lossy().into_owned();
-        handle
-            .insert_source(socket, |stream, _, state| {
-                let program = state.access.recognise(&stream);
-                state.insert_client(stream, Kind::App(program));
-            })
-            .map_err(|e| failed(&e))?;
+        handle.insert_source(socket, |stream, _, state| state.meet(stream)).map_err(|e| failed(&e))?;
         handle
             .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // SAFETY: the display is not dropped while the source holds it.
