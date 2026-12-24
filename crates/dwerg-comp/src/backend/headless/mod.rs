@@ -121,7 +121,8 @@ impl Screen {
             let next = self.refresh_from(now.max(self.shown_at) + latch::MARGIN + thread + gpu);
             Pace::Fixed { next, period: self.period() }
         };
-        let job = Job { output: self.info.id, device: self.info.device, pace, free: self.shown_at, thread, gpu };
+        let (output, device, free, margin) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
+        let job = Job { output, device, pace, pending: None, free, thread, gpu, margin };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
