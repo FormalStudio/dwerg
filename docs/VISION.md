@@ -19,6 +19,8 @@ then on any Linux machine.
 5. It has a plugin system, and a plugin cannot freeze or crash the desktop.
 6. Its apps are NativeDesktop apps. Trove is the file manager. The shell and these apps draw GNOME's
    look with one shared package, which draws outlines, rings and corners better than GTK does.
+   It follows GNOME's HIG and adds two things of its own: a selection that travels from one item to
+   the next as one shape, and icons that change into each other part by part, each pair made by hand.
    Colours can follow the wallpaper, as in Material You: shell, NativeDesktop apps, GTK, Qt and the
    terminal change together and at once, without starting an app again. A fixed theme or GNOME's own
    colours stay possible.
