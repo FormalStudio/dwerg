@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs a command in the build container: dev/box cargo check. Without a command it only sees to the image.
+#
+# The image is named after the hash of its Dockerfile, so a change there is a new image, here and in the registry.
+#   DWERG_CPUS    processors to use at most, 4 without it
+#   DWERG_CACHE   where Cargo and the toolchain live, a volume or a directory
+#   CARGO_TARGET_DIR   like target/shell, for a build beside another one in the same checkout: Cargo lets only one at a
+#                 time into a target directory
+set -eu
+cd "$(dirname "$0")/.."
+
+case $(uname -m) in
+aarch64 | arm64) arch=arm64 ;;
+*) arch=amd64 ;;
+esac
+hash=$(sha256sum dev/Dockerfile | cut -c1-16)
+image=dwerg-ci:$hash
+published=ghcr.io/formalstudio/dwerg-ci:$arch-$hash
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    if docker pull --quiet "$published" >/dev/null 2>&1; then
+        docker tag "$published" "$image"
+    else
+        docker build --target ci --tag "$image" dev
+        if [ -n "${DWERG_PUBLISH-}" ]; then
+            docker tag "$image" "$published"
+            docker push --quiet "$published"
+        fi
+    fi
+fi
+[ $# -gt 0 ] || exit 0
+
+cpus=${DWERG_CPUS:-4}
+here=$(nproc)
+[ "$cpus" -le "$here" ] || cpus=$here
+exec docker run --rm --init --cpus "$cpus" --cpu-shares 256 \
+    -e CARGO_BUILD_JOBS="$cpus" -e NEXTEST_TEST_THREADS="$cpus" \
+    -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_TERM_COLOR -e CARGO_TARGET_DIR -e DWERG_BLESS \
+    -v "$PWD:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" "$image" nice -n 19 "$@"

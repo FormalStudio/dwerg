@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: &beside ["**.md", "docs/**", "spikes/**", "packaging/**", "dev/gnome-shots*/**", "dev/lab/**", "dev/earbuds-art/**"]
+  pull_request:
+    paths-ignore: *beside
+  workflow_dispatch:
+    inputs:
+      bless:
+        description: Take what the tests draw as the golden images, and offer them as an artifact
+        type: boolean
+
+# A newer push makes the run of the one before it worthless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  DWERG_CACHE: /home/runner/dwerg-cache
+  DWERG_PUBLISH: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the image, or make it when the Dockerfile is new
+        run: |
+          echo "${{ github.token }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+          dev/box
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/dwerg-cache
+            target
+          key: ${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'dev/Dockerfile') }}
+          restore-keys: ${{ matrix.arch }}-
+      - name: just ci
+        run: dev/box just ${{ inputs.bless && 'bless' || 'ci' }}
+      - uses: actions/upload-artifact@v7
+        if: failure() || inputs.bless
+        with:
+          name: artifacts-${{ matrix.arch }}
+          path: |
+            artifacts
+            tests/golden
+          if-no-files-found: ignore
+          retention-days: 7
+      # Only main writes it, since a pull request cannot read what another one wrote. The container's files are root's.
+      - name: Make the cache readable
+        if: github.ref == 'refs/heads/main' && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$USER" ~/dwerg-cache target
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/dwerg-cache
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
