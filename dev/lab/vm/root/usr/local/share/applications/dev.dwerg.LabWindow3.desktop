@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Lab window 3
+Exec=/bin/false
+Type=Application
+NoDisplay=true
+Icon=org.gnome.clocks

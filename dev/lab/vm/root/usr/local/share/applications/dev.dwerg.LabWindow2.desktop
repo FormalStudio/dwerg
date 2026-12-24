@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Lab window 2
+Exec=/bin/false
+Type=Application
+NoDisplay=true
+Icon=org.gnome.Calculator

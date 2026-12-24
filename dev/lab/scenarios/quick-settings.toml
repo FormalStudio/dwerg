@@ -1,0 +1,15 @@
+title = "Quick settings"
+about = "Super+S opens the menu in the top corner, Escape closes it."
+order = 25
+
+[[step]]
+do = "key"
+keys = "Super+s"
+measure = "open"
+film = "open"
+shot = "open"
+
+[[step]]
+do = "key"
+keys = "Escape"
+measure = "close"

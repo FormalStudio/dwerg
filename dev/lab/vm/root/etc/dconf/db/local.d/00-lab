@@ -1,0 +1,10 @@
+# The screen never blanks or locks by itself during a run, and no first-login window covers the desktop.
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+
+[org/gnome/shell]
+welcome-dialog-last-shown-version='9999'

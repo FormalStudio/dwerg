@@ -1,0 +1,17 @@
+title = "Open and close the overview"
+about = "Super with two windows open, then again. The first animation anyone judges a desktop by."
+order = 10
+windows = ["1", "2"]
+
+[[step]]
+do = "key"
+keys = "Super"
+measure = "open"
+film = "open"
+shot = "open"
+
+[[step]]
+do = "key"
+keys = "Super"
+measure = "close"
+shot = "closed"

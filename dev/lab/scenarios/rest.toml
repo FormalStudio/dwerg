@@ -1,0 +1,13 @@
+title = "At rest"
+about = "An empty desktop nobody touches: wakeups, processor time and memory."
+order = 5
+rounds = 1
+
+[[step]]
+do = "memory"
+label = "after login"
+
+[[step]]
+do = "idle"
+label = "empty desktop"
+seconds = 20

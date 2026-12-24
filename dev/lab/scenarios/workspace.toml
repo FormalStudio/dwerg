@@ -1,0 +1,19 @@
+title = "Switch workspace"
+about = "One window on the first workspace, Super+Page Down to the next and back."
+order = 45
+windows = ["1"]
+
+[[step]]
+do = "key"
+keys = "Super+PageDown"
+app = { event = "blur" }
+measure = "next"
+film = "next"
+shot = "next"
+
+[[step]]
+do = "key"
+keys = "Super+PageUp"
+app = { event = "focus" }
+measure = "back"
+shot = "back"

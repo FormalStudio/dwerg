@@ -1,0 +1,27 @@
+title = "Alt+Tab with five windows"
+about = "Alt held, Tab pressed twice, Alt let go. The third window has to end up with the focus."
+order = 40
+windows = ["1", "2", "3", "4", "5"]
+
+[[step]]
+do = "hold"
+keys = "Alt"
+expect = false
+
+[[step]]
+do = "key"
+keys = "Tab"
+measure = "switcher"
+shot = "switcher"
+
+[[step]]
+do = "key"
+keys = "Tab"
+measure = "next"
+
+[[step]]
+do = "release"
+keys = "Alt"
+app = { event = "focus" }
+measure = "switch"
+shot = "after"

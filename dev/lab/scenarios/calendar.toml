@@ -1,0 +1,15 @@
+title = "Calendar and notifications"
+about = "Super+V opens the calendar with the notification list, Escape closes it."
+order = 30
+
+[[step]]
+do = "key"
+keys = "Super+v"
+measure = "open"
+film = "open"
+shot = "open"
+
+[[step]]
+do = "key"
+keys = "Escape"
+measure = "close"

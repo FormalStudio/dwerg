@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Dwerg (stand-in: GNOME)
+Comment=Slot B of the comparison lab. Dwerg's package replaces this file, see docs/LAB.md
+Exec=/usr/bin/gnome-session
+Type=Application
+DesktopNames=GNOME
+X-GDM-SessionRegisters=true

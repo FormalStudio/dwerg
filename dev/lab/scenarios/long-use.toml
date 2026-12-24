@@ -1,0 +1,53 @@
+title = "An hour of use, compressed"
+about = "200 windows opened and closed and 100 trips to the overview, with the memory before, halfway and after. What is not given back shows here."
+order = 90
+rounds = 1
+
+[[step]]
+do = "memory"
+label = "before"
+
+[[step]]
+do = "repeat"
+times = 100
+[[step.step]]
+do = "open"
+window = "1"
+quiet = 60
+[[step.step]]
+do = "key"
+keys = "Super"
+quiet = 60
+[[step.step]]
+do = "key"
+keys = "Super"
+quiet = 60
+[[step.step]]
+do = "close"
+window = "1"
+quiet = 60
+
+[[step]]
+do = "memory"
+label = "halfway"
+
+[[step]]
+do = "repeat"
+times = 100
+[[step.step]]
+do = "open"
+window = "2"
+quiet = 60
+[[step.step]]
+do = "close"
+window = "2"
+quiet = 60
+
+[[step]]
+do = "memory"
+label = "after"
+
+[[step]]
+do = "idle"
+label = "after use"
+seconds = 20

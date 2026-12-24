@@ -1,0 +1,24 @@
+title = "Snap a window left and right"
+about = "Super+Left, Super+Right, then Super+Down back to its own size."
+order = 50
+windows = ["1"]
+
+[[step]]
+do = "key"
+keys = "Super+Left"
+app = { event = "size" }
+measure = "left"
+film = "left"
+shot = "left"
+
+[[step]]
+do = "key"
+keys = "Super+Right"
+measure = "right"
+shot = "right"
+
+[[step]]
+do = "key"
+keys = "Super+Down"
+app = { event = "size" }
+measure = "restore"

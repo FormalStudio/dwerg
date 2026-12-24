@@ -1,0 +1,24 @@
+title = "Type in search"
+about = "Super, then a word typed at a fast typist's pace, until the results stand still."
+order = 15
+
+[[step]]
+do = "key"
+keys = "Super"
+
+[[step]]
+do = "type"
+text = "calc"
+gap = 80
+quiet = 700
+measure = "results"
+shot = "results"
+
+[[step]]
+do = "key"
+keys = "Escape"
+measure = "clear"
+
+[[step]]
+do = "key"
+keys = "Super"

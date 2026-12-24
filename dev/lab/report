@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Turns one run into report.html, a page with everything inside it, and report.json.
+
+  report artifacts/lab/<time>
+"""
+import base64
+import html
+import io
+import json
+import statistics
+import sys
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+RUN = Path(sys.argv[1])
+RESULT = json.loads((RUN / "results.json").read_text())
+A, B = (list(RESULT["slots"]) * 2)[:2]
+TITLE = {k: v["title"] for k, v in RESULT["slots"].items()}
+SESSIONS = {s: [x for x in RESULT["sessions"] if x["slot"] == s] for s in (A, B)}
+LAB_OWN = ("lab-window", "labd")
+esc = html.escape
+
+METRICS = [("first_ms", "First changed frame", "ms"), ("settled_ms", "Settled", "ms"),
+           ("missed_pct", "Refreshes missed", "%"), ("worst_ms", "Longest gap", "ms")]
+
+
+def spread(values):
+    """Median, and half the range as a share of it: how far one more run may land away."""
+    m = statistics.median(values)
+    return {"median": m, "min": min(values), "max": max(values), "n": len(values)}
+
+
+def shell_and_rest(slot, processes, key):
+    names = RESULT["slots"][slot]["shell"]
+    own = [p for p in processes if not any(o in p["name"] for o in LAB_OWN)]
+    shell = sum(p[key] for p in own if p["name"] in names)
+    return shell, sum(p[key] for p in own)
+
+
+def compare(a, b, points=False):
+    """The verdict on two sets of samples where lower is better.
+
+    A winner needs both: ranges that do not overlap, and medians further apart than the larger
+    range within one slot. Otherwise the difference is not told apart from noise."""
+    if not a or not b:
+        return None
+    x, y = spread(a), spread(b)
+    gap = abs(x["median"] - y["median"])
+    noise = max(x["max"] - x["min"], y["max"] - y["min"])
+    clear = (x["max"] < y["min"] or y["max"] < x["min"]) and gap > noise and min(x["n"], y["n"]) > 1
+    ratio = None if points or not x["median"] else y["median"] / x["median"]
+    return {A: x, B: y, "ratio": ratio, "winner": (A if x["median"] < y["median"] else B) if clear else None}
+
+
+def gather():
+    rows = []
+    labels = dict.fromkeys(l for s in RESULT["sessions"] for l in s["measures"])
+    for label in labels:
+        for key, title, unit in METRICS:
+            v = {s: [m[key] for x in SESSIONS[s] for m in x["measures"].get(label, []) if m] for s in (A, B)}
+            c = compare(v[A], v[B], unit == "%")
+            if c:
+                rows.append({"label": label, "metric": key, "title": title, "unit": unit, **c})
+    for kind, unit, scale in (("memory", "MiB", 1024), ("wakeups", "/s", 1), ("ns", "ms/s", 1e6)):
+        source = "memory" if kind == "memory" else "idle"
+        for label in dict.fromkeys(l for s in RESULT["sessions"] for l in s[source]):
+            v = {s: [] for s in (A, B)}
+            for s in v:
+                for x in SESSIONS[s]:
+                    if label in x[source]:
+                        d = x[source][label]
+                        if kind == "memory":
+                            v[s].append([n / scale for n in shell_and_rest(s, d, "kib")])
+                        else:
+                            v[s].append([n / scale / d["seconds"] for n in shell_and_rest(s, d["processes"], kind)])
+            for i, who in enumerate(("Shell", "Whole session")):
+                c = compare([n[i] for n in v[A]], [n[i] for n in v[B]])
+                if c:
+                    name = {"memory": "memory", "wakeups": "wakeups at rest", "ns": "processor time at rest"}[kind]
+                    rows.append({"label": label, "metric": f"{kind}-{i}", "title": f"{who}, {name}", "unit": unit, **c})
+    return rows
+
+
+def picture(path_or_image, width=1200):
+    im = path_or_image if isinstance(path_or_image, Image.Image) else Image.open(RUN / path_or_image)
+    im = im.convert("RGB")
+    if im.width > width:
+        im = im.resize((width, im.height * width // im.width), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", quality=82)
+    return "data:image/webp;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def difference(a, b):
+    """Where two pictures differ, in magenta over a faded first picture, and how much of it."""
+    x, y = (np.asarray(Image.open(RUN / p).convert("RGB")).astype(np.int16) for p in (a, b))
+    if x.shape != y.shape:
+        return None, None
+    d = np.abs(x - y).max(axis=2)
+    out = (x // 4 + 150).astype(np.uint8)
+    # Eight of 255 levels: below that nobody sees it, and blurred wallpapers dither.
+    out[d > 8] = (214, 0, 140)
+    return Image.fromarray(out), 100 * float((d > 8).mean())
+
+
+def number(v, unit):
+    return f"{v:.0f}" if v >= 100 else f"{v:.1f}"
+
+
+def table(rows):
+    if not rows:
+        return ""
+    body = []
+    for r in rows:
+        def cell(s):
+            x = r[s]
+            rng = f'<small>{number(x["min"], r["unit"])} to {number(x["max"], r["unit"])}</small>' if x["n"] > 1 else ""
+            win = ' class="win"' if r["winner"] == s else ""
+            return f'<td{win}>{number(x["median"], r["unit"])} {rng}</td>'
+        verdict = esc(TITLE[r["winner"]]) if r["winner"] else "no clear difference"
+        ratio = f'{r["ratio"]:.2f}' if r["ratio"] is not None else ""
+        step = r["label"].split("/", 1)[1]
+        body.append(f'<tr><th>{esc(step)}</th><td>{esc(r["title"])}, {r["unit"]}</td>{cell(A)}{cell(B)}<td>{ratio}</td><td>{verdict}</td></tr>')
+    head = f'<tr><th>Step</th><th>Lower is better</th><th>{esc(TITLE[A])}</th><th>{esc(TITLE[B])}</th><th>Ratio</th><th>Winner</th></tr>'
+    return f'<div class="scroll"><table><thead>{head}</thead><tbody>{"".join(body)}</tbody></table></div>'
+
+
+def shots(name):
+    out = []
+    first = {s: SESSIONS[s][0]["shots"] for s in (A, B) if SESSIONS[s]}
+    labels = dict.fromkeys(l for s in first.values() for l in s if l.split("/")[0] == name)
+    for label in labels:
+        pairs = list(zip(first[A].get(label, []), first[B].get(label, [])))
+        # The primary screen is the second output, and it is where the shell draws.
+        for o, (a, b) in reversed(list(enumerate(pairs))):
+            pa, pb = f"{SESSIONS[A][0]['folder']}/{a}", f"{SESSIONS[B][0]['folder']}/{b}"
+            diff, share = difference(pa, pb)
+            size = "{width}x{height}".format(**RESULT["outputs"][o])
+            figures = [(TITLE[A], picture(pa)), (TITLE[B], picture(pb))]
+            if diff:
+                figures.append((f"Difference: {share:.2f}% of pixels", picture(diff)))
+                DIFFS[f"{label}-{o}"] = share
+            cells = "".join(f'<figure><img loading="lazy" src="{src}" alt="{esc(t)}"><figcaption>{esc(t)}</figcaption></figure>' for t, src in figures)
+            out.append(f'<h3>{esc(label.split("/", 1)[1])} <small>{size}</small></h3><div class="shots">{cells}</div>')
+    return "".join(out)
+
+
+def films(name):
+    """Every recorded frame of the output that moved most, in the order the display took them."""
+    out = []
+    for s in (A, B):
+        for label, frames in SESSIONS[s][0]["films"].items() if SESSIONS[s] else ():
+            if label.split("/")[0] != name or not frames:
+                continue
+            outputs = [f["output"] for f in frames]
+            busiest = max(set(outputs), key=outputs.count)
+            frames = [f for f in frames if f["output"] == busiest]
+            cells = "".join(f'<figure><img loading="lazy" src="{picture(SESSIONS[s][0]["folder"] + "/" + f["file"], 320)}" alt="">'
+                            f'<figcaption>{f["ms"]:.0f} ms</figcaption></figure>' for f in frames)
+            out.append(f'<details><summary>{esc(TITLE[s])}, {esc(label.split("/", 1)[1])}: {len(frames)} frames</summary><div class="film">{cells}</div></details>')
+    return "".join(out)
+
+
+def processes():
+    out = []
+    for s in (A, B):
+        if not SESSIONS[s]:
+            continue
+        label, rows = next(iter(SESSIONS[s][0]["memory"].items()), (None, []))
+        rows = sorted((r for r in rows if not any(o in r["name"] for o in LAB_OWN)), key=lambda r: -r["kib"])
+        if rows:
+            body = "".join(f'<tr><th>{esc(r["name"])}</th><td>{r["kib"] / 1024:.1f}</td></tr>' for r in rows)
+            out.append(f'<details><summary>{esc(TITLE[s])}: {len(rows)} processes, {sum(r["kib"] for r in rows) / 1024:.0f} MiB ({esc(label)})</summary>'
+                       f'<div class="scroll"><table><tbody>{body}</tbody></table></div></details>')
+    return "".join(out)
+
+
+DIFFS = {}
+rows = gather()
+sections = []
+names = ["login", *RESULT["scenarios"]]
+for name in names:
+    info = RESULT["scenarios"].get(name, {"title": "Log in", "about": "Return after the password at GDM, until the desktop stands still."})
+    mine = [r for r in rows if r["label"].split("/")[0] == name]
+    failed = "".join(f'<p class="failed">{esc(TITLE[s["slot"]])}, VM {s["number"]}: {esc(f["error"])}</p>'
+                     for s in RESULT["sessions"] for f in s["failures"] if f["scenario"] == name)
+    sections.append(f'<section id="{name}"><h2>{esc(info["title"])}</h2><p>{esc(info.get("about", ""))}</p>{failed}{table(mine)}{shots(name)}{films(name)}</section>')
+
+wins = {s: sum(r["winner"] == s for r in rows) for s in (A, B)}
+packages = RESULT.get("packages", {})
+versions = ", ".join(f"{p} {packages[p]}" for p in ("gnome-shell", "mutter", "mesa", "linux-aarch64") if p in packages)
+costs = [m["cost_us"] for s in RESULT["sessions"] for ms in s["measures"].values() for m in ms if m]
+dropped = [f"{TITLE[s]}: {', '.join(SESSIONS[s][0]['payload'])}" for s in dict.fromkeys((A, B)) if SESSIONS[s][0]["payload"]]
+builds = f"Builds dropped in for {'; '.join(dropped)}." if dropped else "No build was dropped in."
+page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Dwerg lab, {esc(RESULT["started"])}</title><style>
+:root {{ color-scheme: light dark; --line: light-dark(#d8d8dc, #3a3a40); --win: light-dark(#d9f2e1, #17452b); --dim: light-dark(#5c5c66, #a0a0aa); }}
+body {{ font: 15px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 1500px; padding: 24px; }}
+h1 {{ font-size: 24px; }} h2 {{ font-size: 19px; margin: 48px 0 4px; }} h3 {{ font-size: 15px; margin: 20px 0 6px; }}
+p {{ max-width: 75ch; }} small, figcaption {{ color: var(--dim); font-weight: 400; font-size: 12px; }}
+table {{ border-collapse: collapse; font-variant-numeric: tabular-nums; }} .scroll {{ overflow-x: auto; }}
+th, td {{ border-bottom: 1px solid var(--line); padding: 5px 14px 5px 0; text-align: left; white-space: nowrap; }}
+td.win {{ background: var(--win); font-weight: 600; }} .failed {{ color: light-dark(#b00020, #ff8a94); }}
+.shots {{ display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }} figure {{ margin: 0; }}
+img {{ width: 100%; display: block; border: 1px solid var(--line); }}
+.film {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; margin: 8px 0; }}
+nav a {{ margin-right: 14px; }} details {{ margin: 10px 0; }}
+@media (max-width: 800px) {{ .shots {{ grid-template-columns: 1fr; }} }}
+</style><h1>{esc(TITLE[A])} and {esc(TITLE[B])}</h1>
+<p>{esc(RESULT["started"])}, on {esc(RESULT["host"])}. {esc(versions)}. {esc(builds)}</p>
+<p>Clear wins: {esc(TITLE[A])} {wins[A]}, {esc(TITLE[B])} {wins[B]}, of {len(rows)} numbers. A winner is marked only
+when the two ranges do not overlap and the medians are further apart than either range is wide.</p>
+<p>Both run in the same virtual machine without a graphics chip, so the ratios count and the milliseconds do not
+describe real hardware. Reading a frame back cost the guest {statistics.median(costs) / 1000 if costs else 0:.1f} ms in the median, in both.</p>
+<nav>{"".join(f'<a href="#{n}">{esc(RESULT["scenarios"].get(n, {"title": "Log in"})["title"])}</a>' for n in names)}</nav>
+{"".join(sections)}<section><h2>Every process</h2>{processes()}</section></html>"""
+(RUN / "report.html").write_text(page)
+(RUN / "report.json").write_text(json.dumps({"started": RESULT["started"], "slots": TITLE, "outputs": RESULT["outputs"],
+                                             "packages": packages, "wins": wins, "numbers": rows, "pixels_different_pct": DIFFS,
+                                             "failures": {s["folder"]: s["failures"] for s in RESULT["sessions"] if s["failures"]}}, indent=1))

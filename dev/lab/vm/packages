@@ -1,0 +1,22 @@
+# What the guest has on top of Arch Linux ARM's base. The target machine is Arch Linux ARM too, so
+# these are its versions as of the day the image is built (kept in the image's packages.txt).
+linux-aarch64 openssh sudo nano jq
+
+# The GNOME session, with the helpers measured in docs/research/session-services.md.
+gnome-shell mutter gdm gnome-session gnome-settings-daemon gnome-control-center gnome-keyring
+gnome-online-accounts evolution-data-server localsearch gvfs ibus xorg-xwayland
+xdg-desktop-portal xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs
+gnome-backgrounds adwaita-fonts adwaita-icon-theme noto-fonts-emoji
+networkmanager upower power-profiles-daemon bluez accountsservice
+pipewire pipewire-pulse wireplumber rtkit
+
+# Software rendering.
+mesa vulkan-swrast
+
+# Something for the app grid and search to find, and what the lab's test windows are made of.
+nautilus gnome-calculator gnome-text-editor gnome-clocks gnome-calendar gnome-weather
+gnome-characters gnome-disk-utility gnome-logs gnome-system-monitor gnome-font-viewer baobab
+loupe papers gnome-console gtk4 libadwaita python-gobject
+
+# What Dwerg links against at run time.
+libinput seatd libxkbcommon libdisplay-info pixman fontconfig freetype2 pam xwayland-satellite

@@ -1,0 +1,18 @@
+[package]
+name = "labd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The comparison lab's hands and eyes inside the guest"
+
+[dependencies]
+libc = "0.2"
+png = "0.18"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+panic = "abort"
+
+[workspace]

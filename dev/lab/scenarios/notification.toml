@@ -1,0 +1,21 @@
+title = "A notification arrives"
+about = "Sent over D-Bus like any app's. The banner is measured until it stands still, then dismissed through the calendar."
+order = 35
+
+[[step]]
+do = "notify"
+title = "Backup finished"
+body = "12 files were copied to the external drive."
+measure = "banner"
+film = "banner"
+shot = "banner"
+
+[[step]]
+do = "key"
+keys = "Super+v"
+quiet = 700
+shot = "list"
+
+[[step]]
+do = "key"
+keys = "Escape"

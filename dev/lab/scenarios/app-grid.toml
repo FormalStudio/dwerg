@@ -1,0 +1,15 @@
+title = "App grid"
+about = "Super+A from the desktop and back."
+order = 20
+
+[[step]]
+do = "key"
+keys = "Super+a"
+measure = "open"
+film = "open"
+shot = "open"
+
+[[step]]
+do = "key"
+keys = "Super+a"
+measure = "close"

@@ -1,0 +1,20 @@
+title = "Overview with three fingers"
+about = "A swipe up on the touchpad opens the overview, a swipe down closes it."
+order = 12
+windows = ["1", "2"]
+
+[[step]]
+do = "swipe"
+fingers = 3
+dy = -45
+ms = 350
+measure = "up"
+film = "up"
+shot = "open"
+
+[[step]]
+do = "swipe"
+fingers = 3
+dy = 45
+ms = 350
+measure = "down"

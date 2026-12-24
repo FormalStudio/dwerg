@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""The comparison lab: GNOME and Dwerg in the same virtual machine, driven by the same input.
+See docs/LAB.md.
+
+  lab image [--keep-disk]     build QEMU, the guest tool and the image from nothing
+  lab run [options]           drive the scenarios and write artifacts/lab/<time>/
+  lab stop                    end anything a run left on the VM host
+"""
+import argparse
+import contextlib
+import datetime
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import tomllib
+from pathlib import Path
+
+from PIL import Image
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+HOST = os.environ.get("LAB_HOST", "studio")
+REMOTE = os.environ.get("LAB_DIR", "build-ext/dwerg-lab")
+STATE = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "dwerg-lab"
+KEY = STATE / "key"
+LABD = REPO / "target/lab/aarch64-unknown-linux-musl/release/labd"
+ROOTFS = "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+REMOTE_PATH = "/opt/fspec-brew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+
+def say(*words):
+    print(time.strftime("%H:%M:%S"), *words, file=sys.stderr, flush=True)
+
+
+def on_host(script, **kw):
+    """Runs a bash script on the VM host, below everyone else's work there."""
+    body = f"export PATH={REMOTE_PATH}; mkdir -p ~/{REMOTE}/src ~/{REMOTE}/bin; cd ~/{REMOTE}; LAB=$HOME/{REMOTE}; {script}"
+    return subprocess.run(["ssh", "-o", "BatchMode=yes", HOST, "bash -c " + shlex.quote(body)], check=True, text=True, **kw)
+
+
+class Guest:
+    """One virtual machine with labd running in it. Everything ends with the `with` block."""
+
+    def __init__(self, cold=False):
+        self.cold = cold
+
+    def __enter__(self):
+        remote = f"export PATH={REMOTE_PATH}; exec taskpolicy -c utility python3 ~/{REMOTE}/bin/vm.py ~/{REMOTE} up" + (" --cold" if self.cold else "")
+        self.vm = subprocess.Popen(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=5", HOST,
+                                    "bash -c " + shlex.quote(remote)],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.labd = None
+        try:
+            first = self.vm.stdout.readline()
+            if not first:
+                raise SystemExit("the VM did not start, see the message above")
+            self.port = json.loads(first)["port"]
+            # ssh to the guest goes through the VM host's own ssh, so no port is opened here.
+            self.ssh = ["ssh", "-i", str(KEY), "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "LogLevel=ERROR",
+                        "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5",
+                        "-o", f"ProxyCommand=ssh -o BatchMode=yes {HOST} nc 127.0.0.1 {self.port}", "root@guest"]
+            self.push()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def push(self):
+        """Puts today's tools in the guest and starts labd, retrying while the guest boots."""
+        deadline = time.time() + 90
+        bundle = subprocess.run(["tar", "-c", "--owner=0", "--group=0", "--mode=0755", "-C", str(LABD.parent), "labd",
+                                 "-C", str(HERE / "guest"), "lab-window"], stdout=subprocess.PIPE, check=True).stdout
+        while True:
+            p = subprocess.run([*self.ssh, "mkdir -p /run/lab && tar -x -C /run/lab"], input=bundle, capture_output=True)
+            if p.returncode == 0:
+                break
+            if time.time() > deadline:
+                raise SystemExit("the guest does not answer: " + p.stderr.decode() + self.host("serial")["serial"][-3000:])
+        self.labd = subprocess.Popen([*self.ssh, "/run/lab/labd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def host(self, line):
+        self.vm.stdin.write(line.encode() + b"\n")
+        self.vm.stdin.flush()
+        return json.loads(self.vm.stdout.readline())
+
+    def picture(self, size):
+        self.vm.stdin.write(b"take %d\n" % size)
+        self.vm.stdin.flush()
+        return self.vm.stdout.read(size)
+
+    def __call__(self, do, **args):
+        self.labd.stdin.write(json.dumps({"do": do, **args}) + "\n")
+        self.labd.stdin.flush()
+        reply = self.labd.stdout.readline()
+        if not reply:
+            raise RuntimeError(f"labd ended during {do}")
+        reply = json.loads(reply)
+        if isinstance(reply, dict) and "error" in reply:
+            raise RuntimeError(f"{do} {args}: {reply['error']}")
+        return reply
+
+    def root(self, script, **kw):
+        return subprocess.run([*self.ssh, script], check=True, capture_output=True, text=kw.pop("text", True), **kw).stdout
+
+    def __exit__(self, *_):
+        if self.labd:
+            self.labd.kill()
+            self.labd.wait()
+        # Closing stdin is the order to end the VM, and the wrapper answers by exiting.
+        with contextlib.suppress(OSError):
+            self.vm.stdin.close()
+        try:
+            self.vm.wait(15)
+        except subprocess.TimeoutExpired:
+            self.vm.kill()
+
+
+class Log:
+    """What one session did, as it goes into results.json."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.measures = {}
+        self.shots = {}
+        self.memory = {}
+        self.idle = {}
+        self.films = {}
+        self.failures = []
+
+
+def numbers(start, frames, outputs, floor):
+    """Turns the flips after an input into the figures the report compares."""
+    seen = [f for f in frames if f["ppm"] > floor]
+    if not seen:
+        return None
+    first, last = seen[0]["t"], seen[-1]["t"]
+    out = {"first_ms": (first - start) / 1e6, "settled_ms": (last - start) / 1e6,
+           "cost_us": sorted(f["cost"] for f in frames)[len(frames) // 2]}
+    shown = missed = 0
+    worst = 0.0
+    for n, o in enumerate(outputs):
+        times = [f["t"] for f in frames if f["output"] == n and first <= f["t"] <= last]
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        shown += len(times)
+        missed += sum(max(0, round(g * o["hz"] / 1e9) - 1) for g in gaps)
+        worst = max([worst, *(g / 1e6 for g in gaps)])
+    out |= {"shown": shown, "missed": missed, "worst_ms": worst,
+            "missed_pct": 100 * missed / (shown + missed) if shown + missed else 0.0}
+    return out
+
+
+class Session:
+    """A slot that is logged in, and the steps a scenario can take in it."""
+
+    FLOOR = 60  # Changed pixels per million below which a frame is a blinking caret or the clock.
+
+    def __init__(self, guest, slot, log):
+        self.guest, self.slot, self.log = guest, slot, log
+        self.outputs = guest("hello")["outputs"]
+        self.scenario = None
+
+    def settle(self, after, step):
+        reply = self.guest("settle", after=after, quiet=step.get("quiet", 400), floor=self.FLOOR,
+                           expect=step.get("expect", True), timeout=step.get("timeout", 10000))
+        if reply["watcher"]:
+            raise RuntimeError(f"the frame watcher failed: {reply['watcher']}")
+        if not reply["ok"]:
+            raise RuntimeError(f"no {'change and then ' if step.get('expect', True) else ''}still picture within "
+                               f"{step.get('timeout', 10000)} ms, {len(reply['frames'])} frames seen")
+        return reply["frames"]
+
+    def app(self, **send):
+        return self.guest("app", program="/run/lab/lab-window", send=send)["t"]
+
+    def act(self, step):
+        """Does the step's action and returns when its input went in."""
+        g, do = self.guest, step["do"]
+        passed = {k: v for k, v in step.items() if k in ("keys", "text", "gap", "x", "y", "fingers", "dx", "dy", "ms")}
+        if do in ("key", "hold", "release", "type", "point", "click", "swipe"):
+            if do == "click" and "x" in step:
+                g("point", x=step["x"], y=step["y"])
+            return g(do, **passed)["t"]
+        if do == "open":
+            t = self.app(open=step["window"])
+            g("wait-app", event={"event": "focus", "window": step["window"]}, after=t)
+            return t
+        if do == "close":
+            return self.app(close=step["window"])
+        if do == "notify":
+            return g("user", args=["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications",
+                                   "--object-path", "/org/freedesktop/Notifications", "--method",
+                                   "org.freedesktop.Notifications.Notify", "Lab", "0", "dialog-information",
+                                   step["title"], step["body"], "[]", "{}", "--", "-1"])["t"]
+        if do == "wait":
+            return g("clock")["t"]
+        raise RuntimeError(f"unknown step {do}")
+
+    def step(self, step, name, round_, keep):
+        g, do = self.guest, step["do"]
+        if do == "repeat":
+            for n in range(step["times"]):
+                for inner in step["step"]:
+                    self.step(inner, name, n, False)
+            return
+        if do == "memory":
+            self.log.memory[f"{name}/{step['label']}"] = g("memory")
+            return
+        if do == "idle":
+            self.log.idle[f"{name}/{step['label']}"] = g("idle", seconds=step.get("seconds", 20))
+            return
+        film = step.get("film") and keep
+        if film:
+            g("record")
+        t = self.act(step)
+        if "app" in step:
+            g("wait-app", event=step["app"], after=t)
+        if "locked" in step:
+            g("wait-locked", locked=step["locked"])
+        frames = self.settle(t, step)
+        if film:
+            self.film(f"{name}/{step['film']}", t, g("recorded")["frames"])
+        if "measure" in step:
+            n = numbers(t, frames, self.outputs, self.FLOOR)
+            self.log.measures.setdefault(f"{name}/{step['measure']}", []).append(n)
+        if "shot" in step and keep:
+            self.shot(f"{name}/{step['shot']}")
+
+    def shot(self, label):
+        for o in range(len(self.outputs)):
+            path = self.log.folder / f"{label.replace("/", "-").replace(" ", "-")}-{o}.png"
+            try:
+                path.write_bytes(self.guest.picture(self.guest("shot", output=o)["size"]))
+            except RuntimeError as e:
+                if "shows nothing" not in str(e):
+                    raise
+                # A desktop may switch its screens off, as GNOME does when it locks. That is a picture too.
+                Image.new("RGB", (self.outputs[o]["width"], self.outputs[o]["height"])).save(path)
+            self.log.shots.setdefault(label, []).append(path.name)
+
+    def film(self, label, start, frames):
+        folder = self.log.folder / ("film-" + label.replace("/", "-"))
+        folder.mkdir(exist_ok=True)
+        rows = []
+        for n, f in enumerate(frames):
+            (folder / f"{n:03}.png").write_bytes(self.guest.picture(f["size"]))
+            rows.append({"ms": (f["t"] - start) / 1e6, "output": f["output"], "file": f"{folder.name}/{n:03}.png"})
+        self.log.films[label] = rows
+
+    def home(self):
+        """To an empty desktop from wherever this is: GNOME starts in its overview, and a scenario can
+        fail inside a menu. A new window only gets the focus on a desktop, so one is the proof."""
+        g = self.guest
+        with contextlib.suppress(RuntimeError):
+            g("wait-locked", locked=True, timeout=0)
+            for act in ({"do": "key", "keys": "Shift"}, {"do": "type", "text": PASSWORD}, {"do": "key", "keys": "Return"}):
+                self.settle(self.act(act), {"expect": False, "quiet": 1000})
+        self.app(close="all")
+        t = self.app(open="home")
+        # Input that comes before the window is there makes GNOME withhold the focus from it.
+        g("wait-app", event={"event": "mapped", "window": "home"}, after=t)
+        for keys in ("Super", "Escape", "Escape", "Super", "Escape", "Super"):
+            try:
+                g("wait-app", event={"event": "focus", "window": "home"}, after=t, timeout=700)
+                break
+            except RuntimeError:
+                self.settle(g("key", keys=keys)["t"], {"expect": False})
+        else:
+            raise RuntimeError("no way back to the desktop")
+        self.settle(self.app(close="home"), {})
+
+    def run(self, name, scenario, rounds):
+        say(f"{self.log.folder.name}: {scenario['title']}")
+        try:
+            for w in scenario.get("windows", []):
+                self.step({"do": "open", "window": w}, name, 0, False)
+            for r in range(scenario.get("rounds", rounds)):
+                for n, step in enumerate(scenario["step"]):
+                    try:
+                        self.step(step, name, r, r == 0)
+                    except RuntimeError as e:
+                        raise RuntimeError(f"round {r + 1}, step {n + 1} ({step['do']}): {e}") from None
+        except RuntimeError as e:
+            say("  failed:", e)
+            self.log.failures.append({"scenario": name, "error": str(e)})
+            with contextlib.suppress(RuntimeError):
+                self.shot(f"{name}/failed")
+            self.home()
+            return
+        if '"window"' in json.dumps(scenario) or scenario.get("windows"):
+            self.settle(self.app(close="all"), {"expect": False})
+
+
+PASSWORD = "lab"
+
+
+def login(guest, slot, log):
+    """From the login screen to a still desktop, the way a person does it."""
+    guest("wait-input", who="greeter", timeout=60000)
+    user = "org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User"
+    guest.root(f"busctl call {user} SetSession s {slot['session']} && busctl call {user} SetSessionType s wayland")
+    view = Session(guest, slot, log)
+    view.settle(guest("clock")["t"], {"expect": False, "timeout": 20000})
+    view.settle(guest("key", keys="Return")["t"], {})
+    view.settle(guest("type", text=PASSWORD)["t"], {})
+    t = guest("key", keys="Return")["t"]
+    # From here on the frames are the session's own and no longer the login screen fading out.
+    own = guest("wait-input", who="user", timeout=60000)["t"]
+    guest("wait-session", timeout=60000)
+    frames = view.settle(own, {"quiet": 1500, "timeout": 60000})
+    session = Session(guest, slot, log)
+    log.measures["login/desktop"] = [numbers(t, frames, session.outputs, session.FLOOR)]
+    session.home()
+    return session
+
+
+def payload(guest, slot):
+    """Installs the slot's build into the running guest, if there is one."""
+    folder = REPO / slot.get("payload", "-")
+    packages = sorted(folder.glob("*.pkg.tar.*")) if folder.is_dir() else []
+    tree = folder / "root"
+    if packages:
+        say("installing", *(p.name for p in packages))
+        tar = subprocess.run(["tar", "-c", "-C", str(folder), *(p.name for p in packages)], stdout=subprocess.PIPE, check=True)
+        guest.root("mkdir -p /run/lab/payload && tar -x -C /run/lab/payload && "
+                   "pacman -U --noconfirm --overwrite '*' /run/lab/payload/*.pkg.tar.*", input=tar.stdout, text=False)
+    if tree.is_dir():
+        say("copying", tree.relative_to(REPO))
+        tar = subprocess.run(["tar", "-c", "--owner=0", "--group=0", "-C", str(tree), "."], stdout=subprocess.PIPE, check=True)
+        guest.root("tar -x -C / --no-overwrite-dir", input=tar.stdout, text=False)
+    return [p.name for p in packages] + (["root/"] if tree.is_dir() else [])
+
+
+def load(names):
+    found = {p.stem: tomllib.loads(p.read_text()) for p in sorted((HERE / "scenarios").glob("*.toml"))}
+    for n in names:
+        if n not in found:
+            raise SystemExit(f"no scenario {n}, there are: {', '.join(found)}")
+    picked = {n: s for n, s in found.items() if not names or n in names}
+    return dict(sorted(picked.items(), key=lambda kv: kv[1].get("order", 50)))
+
+
+def run(args):
+    if not LABD.exists():
+        subprocess.run([str(HERE / "guest/build")], check=True)
+    scenarios = load(args.scenario)
+    slots = {n: tomllib.loads((HERE / f"slots/{n}.toml").read_text()) for n in args.slots.split(",")}
+    out = REPO / "artifacts/lab" / datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
+    out.mkdir(parents=True)
+    sync()
+    result = {"started": datetime.datetime.now().isoformat(timespec="seconds"), "host": HOST,
+              "scenarios": {n: {k: v for k, v in s.items() if k in ("title", "about")} for n, s in scenarios.items()},
+              "slots": slots, "sessions": []}
+    for number in range(1, args.times + 1):
+        for name, slot in slots.items():
+            log = Log(out / f"{name}-{number}")
+            log.folder.mkdir()
+            start = time.time()
+            load_before = on_host("sysctl -n vm.loadavg", capture_output=True).stdout.strip()
+            with Guest() as guest:
+                ready = time.time() - start
+                build = payload(guest, slot)
+                session = login(guest, slot, log)
+                say(f"{log.folder.name}: VM in {ready:.1f} s, desktop after {time.time() - start:.1f} s")
+                for key, scenario in scenarios.items():
+                    try:
+                        session.run(key, scenario, args.rounds)
+                    except RuntimeError as e:
+                        say("  the session is lost:", e)
+                        log.failures.append({"scenario": key, "error": f"the session was lost and ended here: {e}"})
+                        break
+                versions = guest.root("cat /boot/packages.txt")
+            result["outputs"] = session.outputs
+            result["sessions"].append({
+                "slot": name, "number": number, "folder": log.folder.name, "payload": build, "vm_ready_s": ready,
+                "seconds": time.time() - start, "host_load": load_before, "measures": log.measures, "shots": log.shots,
+                "films": log.films, "memory": log.memory, "idle": log.idle, "failures": log.failures})
+            result["packages"] = dict(l.split(" ", 1) for l in versions.splitlines())
+            (out / "results.json").write_text(json.dumps(result, indent=1))
+    subprocess.run([str(HERE / "report"), str(out)], check=True)
+    print(out)
+    return 1 if any(s["failures"] for s in result["sessions"]) else 0
+
+
+def sync():
+    subprocess.run(["rsync", "-a", str(HERE / "vm/vm.py"), str(HERE / "vm/qemu.sh"), f"{HOST}:{REMOTE}/bin/"], check=True)
+
+
+def rootfs():
+    """Downloads the root filesystem to the VM host and checks Arch Linux ARM's signature on it."""
+    on_host(f"[ -f src/alarm.tar.gz ] || {{ curl -fsSL --retry 3 -o src/alarm.part {ROOTFS} && mv src/alarm.part src/alarm.tar.gz; }}")
+    STATE.mkdir(parents=True, exist_ok=True)
+    signature, ring = STATE / "alarm.sig", STATE / "alarm.gpg"
+    # The signature is of today's tarball, so an older download fails here and has to go.
+    subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(signature), ROOTFS + ".sig"], check=True)
+    ring.write_bytes(subprocess.run(["gpg", "--dearmor"], input=(HERE / "vm/alarm.asc").read_bytes(), stdout=subprocess.PIPE, check=True).stdout)
+    cat = subprocess.Popen(["ssh", "-o", "BatchMode=yes", HOST, f"cat {REMOTE}/src/alarm.tar.gz"], stdout=subprocess.PIPE)
+    if subprocess.run(["gpgv", "-q", "--keyring", str(ring), str(signature), "-"], stdin=cat.stdout).returncode:
+        on_host("rm -f src/alarm.tar.gz")
+        raise SystemExit("the root filesystem's signature does not match, it was removed; run this again")
+
+
+def prime():
+    """Boots the installed disk, logs in to both slots once so neither pays for a first login later,
+    and leaves the login screen in a snapshot that runs start from."""
+    with Guest(cold=True) as guest:
+        for name in ("gnome", "dwerg"):
+            say("first login,", name)
+            log = Log(STATE)
+            session = login(guest, tomllib.loads((HERE / f"slots/{name}.toml").read_text()), log)
+            for keys in ("Super", "Escape", "Super+a", "Escape", "Escape"):
+                session.settle(guest("key", keys=keys)["t"], {"expect": False, "quiet": 1000})
+            guest.root("loginctl terminate-user lab")
+            guest("wait-input", who="greeter", timeout=60000)
+        session.settle(guest("clock")["t"], {"expect": False, "quiet": 5000, "timeout": 60000})
+        # The lab's own devices and mount leave before the picture is taken.
+        guest.labd.stdin.close()
+        guest.labd.wait()
+        guest.labd = None
+        guest.root("rm -rf /run/lab; rmdir /sys/kernel/tracing/instances/lab; sync; echo 3 >/proc/sys/vm/drop_caches")
+        reply = guest.host("save ready")["save"]
+        if reply.strip():
+            raise SystemExit("the snapshot failed: " + reply)
+        say("image is", guest.host("keep")["keep"] // 1_000_000, "MB")
+
+
+def image(args):
+    began = time.time()
+
+    def stage(name, work):
+        start = time.time()
+        work()
+        say(f"{name}: {time.time() - start:.0f} s")
+
+    if not KEY.exists():
+        STATE.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "dwerg-lab", "-f", str(KEY)], check=True)
+    on_host("true")
+    sync()
+    if not args.keep_disk:
+        failures = []
+
+        def guarded(*job):
+            try:
+                stage(*job)
+            except BaseException as e:
+                failures.append(f"{job[0]}: {e}")
+
+        jobs = [threading.Thread(target=guarded, args=j) for j in (
+            ("qemu", lambda: on_host('taskpolicy -c utility bash bin/qemu.sh "$LAB" >src/qemu.log 2>&1 || { tail -30 src/qemu.log >&2; exit 1; }')),
+            ("root filesystem", rootfs),
+            ("labd", lambda: subprocess.run([str(HERE / "guest/build")], check=True)))]
+        for j in jobs:
+            j.start()
+        for j in jobs:
+            j.join()
+        if failures:
+            raise SystemExit("\n".join(failures))
+        subprocess.run(["rsync", "-a", "--delete", *(str(HERE / "vm" / n) for n in ("init", "setup.sh", "packages", "root")),
+                        str(KEY) + ".pub", f"{HOST}:{REMOTE}/install/"], check=True)
+        stage("install", lambda: on_host('taskpolicy -c utility python3 bin/vm.py "$LAB" install >src/install.log 2>&1 '
+                                         '|| { tail -40 src/install.log >&2; exit 1; }'))
+    stage("first logins and snapshot", prime)
+    say(f"image from nothing: {time.time() - began:.0f} s")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="verb", required=True)
+    i = sub.add_parser("image")
+    i.add_argument("--keep-disk", action="store_true", help="only redo the first logins and the snapshot")
+    r = sub.add_parser("run")
+    r.add_argument("scenario", nargs="*", help="names from scenarios/, all of them when left out")
+    r.add_argument("--slots", default="gnome,dwerg")
+    r.add_argument("--rounds", type=int, default=3, help="times each scenario repeats in one session")
+    r.add_argument("--times", type=int, default=1, help="fresh VMs per slot")
+    sub.add_parser("stop")
+    args = p.parse_args()
+    if args.verb == "image":
+        return image(args)
+    if args.verb == "run":
+        return run(args)
+    sync()
+    on_host('python3 bin/vm.py "$LAB" stop')
+
+
+if __name__ == "__main__":
+    sys.exit(main())

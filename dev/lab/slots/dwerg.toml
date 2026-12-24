@@ -1,0 +1,12 @@
+# Slot B: Dwerg. Until there is a build, the session file in the image starts GNOME a second time,
+# so every difference between the two slots is the lab's own noise.
+#
+# A build drops in at `payload` (from the repository root), without touching the image:
+#   *.pkg.tar.*   aarch64 Arch packages, installed with pacman -U
+#   root/         a tree copied over /, for a build without a package
+# Either has to bring /usr/local/share/wayland-sessions/dwerg.desktop. Then set `shell` to its
+# processes and `title` to "Dwerg".
+title = "GNOME (in Dwerg's slot)"
+session = "dwerg"
+payload = "artifacts/lab-payload"
+shell = ["gnome-shell"]

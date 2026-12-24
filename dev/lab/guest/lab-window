@@ -1,0 +1,106 @@
+#!/usr/bin/python3
+"""The windows the scenarios move around. Takes JSON commands on stdin and prints what happens to
+its windows on stdout, so a scenario can wait for "window 3 has the focus" on any desktop.
+
+  {"open": "1"}  {"close": "1"}  {"close": "all"}
+"""
+import json
+import os
+
+# Drawn on the CPU, as the desktops are here, and once: a still window costs nothing afterwards.
+os.environ["GSK_RENDERER"] = "cairo"
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, GLib, GLibUnix, Gtk  # noqa: E402
+
+COLOURS = ["#3584e4", "#2ec27e", "#e5a50a", "#e66100", "#9141ac"]
+windows = {}
+applications = {}
+
+
+def say(event, **more):
+    print(json.dumps({"event": event, **more}), flush=True)
+
+
+def realized(win, name):
+    win.get_surface().connect("layout", lambda _s, width, height: say("size", window=name, width=width, height=height))
+
+
+def application(name):
+    """One per window, so a switcher that groups by application shows them all. The desktop files that
+    go with the names are in the image."""
+    if name not in applications:
+        app = Adw.Application(application_id=f"dev.dwerg.LabWindow{name}")
+        app.register(None)
+        applications[name] = app
+    return applications[name]
+
+
+def open_window(name):
+    number = int(name) if name.isdigit() else 1
+    label = Gtk.Label(label=name, vexpand=True, hexpand=True, css_classes=["number", f"c{(number - 1) % 5}"])
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(Adw.HeaderBar())
+    box.append(label)
+    win = Adw.ApplicationWindow(application=application(name), title=f"Window {name}", content=box,
+                                default_width=900, default_height=600)
+    win.connect("map", lambda *_: say("mapped", window=name))
+    win.connect("notify::is-active", lambda w, _: say("focus" if w.is_active() else "blur", window=name))
+    win.connect("realize", realized, name)
+    win.connect("close-request", lambda _w: windows.pop(name, None) and None)
+    win.connect("unmap", lambda *_: say("unmapped", window=name))
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed", lambda _c, value, *_: say("key", window=name, key=Gdk.keyval_name(value)))
+    win.add_controller(keys)
+    windows[name] = win
+    win.present()
+
+
+def command(line):
+    c = json.loads(line)
+    if "open" in c:
+        open_window(c["open"])
+    elif c.get("close") == "all":
+        for win in list(windows.values()):
+            win.close()
+    elif "close" in c:
+        windows[c["close"]].close()
+
+
+def main():
+    app = Adw.Application(application_id="dev.dwerg.LabWindow")
+
+    pending = b""
+
+    def ready(_fd, _condition):
+        nonlocal pending
+        # Read past Python's buffer, which would hold back the second of two lines that arrive together.
+        data = os.read(0, 65536)
+        if not data:
+            app.quit()
+            return False
+        *lines, pending = (pending + data).split(b"\n")
+        for line in lines:
+            command(line)
+        return True
+
+    def startup(app):
+        css = "".join(f".c{i} {{ background: {c}; }}" for i, c in enumerate(COLOURS))
+        provider = Gtk.CssProvider()
+        provider.load_from_string(css + ".number { font-size: 96px; font-weight: 800; color: white; }")
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), provider, 600)
+        app.hold()
+
+    def activate(_app):
+        say("ready")
+        GLibUnix.fd_add_full(GLib.PRIORITY_DEFAULT, 0, GLib.IOCondition.IN | GLib.IOCondition.HUP, ready)
+
+    app.connect_after("startup", startup)
+    app.connect("activate", activate)
+    app.run([])
+
+
+main()

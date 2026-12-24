@@ -1,0 +1,62 @@
+#!/bin/bash
+# First process of the installer: the Arch Linux ARM root filesystem running from memory. It writes
+# itself onto /dev/vda, finishes the system in a chroot (setup.sh) and hands the kernel to the host.
+#
+#   /dev/vda  the image        /dev/vdb  the root filesystem tarball, raw
+#   /dev/vdc  a tar the host reads the kernel, the initramfs and the package list from
+#   /dev/vdd  downloaded packages, kept between builds
+export PATH=/usr/bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+ln -sf /proc/self/fd /dev/fd
+exec >/dev/ttyAMA0 2>&1 </dev/null
+
+finish() {
+    echo "LAB-INSTALL $1"
+    sync
+    echo o >/proc/sysrq-trigger
+    sleep 60
+}
+trap 'finish failed' EXIT
+set -euo pipefail
+
+modprobe virtio_net
+mke2fs -q -t ext4 -L lab -E lazy_itable_init=0 /dev/vda
+mkdir -p /mnt
+mount -o noatime /dev/vda /mnt
+# The tarball is followed by the padding of its block device, which gzip calls trailing garbage.
+gzip -dcq /dev/vdb 2>/dev/null | tar -xp --numeric-owner --xattrs -C /mnt --exclude=./usr/lib/firmware || true
+[ -x /mnt/usr/bin/pacman ]
+
+mount --bind /dev /mnt/dev
+mkdir -p /mnt/dev/pts
+mount -t devpts devpts /mnt/dev/pts
+mount -t proc proc /mnt/proc
+mount -t sysfs sys /mnt/sys
+mount -t tmpfs tmpfs /mnt/run
+mount -t tmpfs tmpfs /mnt/tmp
+[ "$(blkid -s TYPE -o value /dev/vdd)" = ext4 ] || mke2fs -q -t ext4 /dev/vdd
+mount /dev/vdd /mnt/var/cache/pacman/pkg
+
+# QEMU's user network always hands out these addresses.
+ip link set lo up
+nic=$(basename "$(ls -d /sys/class/net/e*)")
+ip link set "$nic" up
+ip addr add 10.0.2.15/24 dev "$nic"
+ip route add default via 10.0.2.2
+rm -f /mnt/etc/resolv.conf
+echo nameserver 10.0.2.3 >/mnt/etc/resolv.conf
+
+cp -r /lab /mnt/tmp/lab
+chroot /mnt /bin/bash /tmp/lab/setup.sh
+
+tar -cf /dev/vdc -C /mnt/boot Image initramfs-linux.img packages.txt
+# pacman-key leaves a gpg-agent behind that holds the chroot open.
+for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/root")" != /mnt ] || kill -9 "${p#/proc/}"
+done
+umount /mnt/var/cache/pacman/pkg /mnt/tmp /mnt/run /mnt/sys /mnt/proc /mnt/dev/pts /mnt/dev
+umount /mnt
+trap - EXIT
+finish ok

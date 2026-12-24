@@ -1,0 +1,5 @@
+# Slot A: GNOME as Arch Linux ARM ships it.
+title = "GNOME"
+session = "gnome"
+# The processes that are the desktop itself: compositor, panels, and what draws for them.
+shell = ["gnome-shell"]
