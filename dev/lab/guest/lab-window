@@ -2,10 +2,11 @@
 """The windows the scenarios move around. Takes JSON commands on stdin and prints what happens to
 its windows on stdout, so a scenario can wait for "window 3 has the focus" on any desktop.
 
-  {"open": "1"}  {"close": "1"}  {"close": "all"}
+  {"open": "1"}  {"close": "1"}  {"close": "all"}  {"notify": ["title", "body"]}
 """
 import json
 import os
+import time
 
 # Drawn on the CPU, as the desktops are here, and once: a still window costs nothing afterwards.
 os.environ["GSK_RENDERER"] = "cairo"
@@ -14,7 +15,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, GLibUnix, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GLibUnix, Gtk  # noqa: E402
 
 COLOURS = ["#3584e4", "#2ec27e", "#e5a50a", "#e66100", "#9141ac"]
 windows = {}
@@ -59,6 +60,15 @@ def open_window(name):
     win.present()
 
 
+def notify(title, body):
+    """Says when the message left. A program started for this would count its own start as the desktop's time."""
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    arguments = GLib.Variant("(susssasa{sv}i)", ("Lab", 0, "dialog-information", title, body, [], {}, -1))
+    sent = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
+             arguments, None, Gio.DBusCallFlags.NONE, -1, None, lambda bus, done: (bus.call_finish(done), say("notified", t=sent)))
+
+
 def command(line):
     c = json.loads(line)
     if "open" in c:
@@ -68,6 +78,8 @@ def command(line):
             win.close()
     elif "close" in c:
         windows[c["close"]].close()
+    elif "notify" in c:
+        notify(*c["notify"])
 
 
 def main():

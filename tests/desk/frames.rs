@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use dwerg_test::{Client, Desk, Role};
+use dwerg_comp::control::Command;
+use dwerg_test::{Client, Desk, Role, ScriptedClient};
 
 const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
 
@@ -56,7 +57,7 @@ fn an_output_that_has_to_wait_all_the_time_is_drawn_now_and_then() {
 
 #[test]
 fn a_frame_that_could_not_be_drawn_is_tried_again() {
-    let desk = Desk::start(&["640x480@60+fails=2"]);
+    let desk = Desk::start(&["640x480@60+fails=2x1"]);
     let mut shell = desk.connect_as(Client::Shell);
     desk.frame();
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
@@ -67,4 +68,62 @@ fn a_frame_that_could_not_be_drawn_is_tried_again() {
     assert_eq!(desk.capture(1).at(10, 10), BLUE);
     shell.sync();
     assert_eq!(shell.heard.frames, 1);
+}
+
+#[test]
+fn an_output_that_cannot_be_drawn_does_not_hold_up_the_other_one() {
+    let desk = Desk::start(&["640x480@144+takes=0x8", "640x480@60+takes=0x8+fails=1x1"]);
+    desk.advance(ms(100));
+    let report = desk.report();
+    assert!(!report.frames.iter().any(|frame| frame.output == 2), "it was to fail");
+    assert!(report.frames.iter().any(|frame| frame.output == 1), "it waits for the other one");
+}
+
+#[test]
+fn drawing_that_fails_for_a_while_is_two_lines_in_the_log() {
+    let desk = Desk::start(&["640x480@60+fails=1x5"]);
+    let lines = |what: &str| desk.log().lines().filter(|line| line.contains(what)).count();
+    desk.advance(ms(900));
+    assert_eq!((lines("a frame was not drawn"), lines("frames are drawn again")), (1, 0));
+    desk.advance(ms(900));
+    assert_eq!((lines("a frame was not drawn"), lines("frames are drawn again")), (1, 1));
+}
+
+/// A window on the first of two outputs that wants a callback, of which the first is unplugged before it could give one.
+fn unplugged_with_a_callback_owed() -> (Desk, ScriptedClient) {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::Pointer { x: 320., y: 240. });
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (100, 100), 0xff35_84e4);
+    desk.advance(ms(100));
+    app.sync();
+    assert_eq!(app.heard.frames, 1);
+    window.surface.frame(&app.handle, ());
+    window.surface.commit();
+    app.sync();
+    desk.control(&Command::Disconnect { output: 1 });
+    (desk, app)
+}
+
+#[test]
+fn a_callback_outlives_the_output_of_its_window() {
+    let (desk, mut app) = unplugged_with_a_callback_owed();
+    desk.advance(ms(2000));
+    app.sync();
+    assert_eq!(app.heard.frames, 2);
+}
+
+/// The time an unseen surface waits is over while there is no output.
+#[test]
+fn a_callback_outlives_all_outputs() {
+    let (desk, mut app) = unplugged_with_a_callback_owed();
+    desk.advance(ms(100));
+    desk.control(&Command::Disconnect { output: 2 });
+    desk.advance(ms(2000));
+    app.sync();
+    assert_eq!(app.heard.frames, 1, "it was to wait");
+    desk.control(&Command::Connect { output: "640x480".into() });
+    desk.advance(ms(2000));
+    app.sync();
+    assert_eq!(app.heard.frames, 2);
 }

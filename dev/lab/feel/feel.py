@@ -21,6 +21,21 @@ from pathlib import Path
 TRACE = "/sys/kernel/tracing/instances/dwerg-feel"
 HITCH = 25.0  # ms, and any frame over twice the running median
 FLIP = re.compile(r"(\d+\.\d+): (drm_vblank_event_(?:delivered|queued)): file=(\w+), crtc=(\d+)")
+# time, energy of the package in uJ, its heat in 0.001 degrees, busy and all ticks, mean MHz of the six fastest cores,
+# busy ticks of the fast cores alone
+CPU = r"""h=$(grep -l coretemp /sys/class/hwmon/*/name | head -1)
+fast=$(grep . /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq | sed 's/.*cpu\([0-9]*\)\/.*:/\1 /' | sort -k2 -rn | awk 'NR==1{m=$2} $2>m*0.95{printf " cpu%s ", $1}')
+while read -r _; do
+  echo "$(date +%s.%N),$(cat /sys/class/powercap/intel-rapl:0/energy_uj),$(cat "${h%name}temp1_input"),$(awk '/^cpu /{print $2+$3+$4+$7+$8 "," $2+$3+$4+$5+$6+$7+$8}' /proc/stat),$(cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq | sort -rn | head -6 | awk '{s+=$1} END {print int(s/6000)}'),$(awk -v f="$fast" 'index(f, " " $1 " ") {s+=$2+$3+$4+$7+$8} END {print s}' /proc/stat)"
+done"""
+
+
+def held_back():
+    """Microseconds the driver has held the GPU's clock back since it was loaded, by reason."""
+    names = ("sw_power_cap", "sw_thermal_slowdown", "hw_thermal_slowdown", "hw_power_brake_slowdown")
+    q = ",".join("clocks_event_reasons_counters." + n for n in names)
+    said = subprocess.run(["nvidia-smi", "--format=csv,noheader,nounits", "--query-gpu=" + q], capture_output=True, text=True).stdout
+    return dict(zip(names, said.strip().split(", ")))
 
 
 def record(out):
@@ -32,15 +47,22 @@ exec cat trace_pipe"""
         trace = subprocess.Popen(["sudo", "-n", "sh", "-c", setup], stdout=flips, stdin=subprocess.DEVNULL)
         clock = {"wall_minus_mono": time.time() - time.clock_gettime(time.CLOCK_MONOTONIC)}
         (out / "clock.json").write_text(json.dumps(clock))
+        before = held_back()
         smi = subprocess.Popen(["nvidia-smi", "--format=csv,noheader,nounits", "-lms", "1000", "--query-gpu=timestamp,"
                                 "utilization.gpu,power.draw,clocks.gr,temperature.gpu,memory.used"],
                                stdout=gpu, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        with open(out / "cpu.csv", "wb") as cpu:
+            ask = subprocess.Popen(["sudo", "-n", "sh", "-c", CPU], stdout=cpu, stdin=subprocess.PIPE)
         over = threading.Event()
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, lambda *_: over.set())
         threading.Thread(target=lambda: (sys.stdin.read(), over.set()), daemon=True).start()
         print("recording", flush=True)
-        over.wait()
+        while not over.wait(1):
+            ask.stdin.write(b"\n")
+            ask.stdin.flush()
+        ask.stdin.close()
+        (out / "held-back.json").write_text(json.dumps({"before": before, "after": held_back()}))
         smi.terminate()
         subprocess.run(["sudo", "-n", "sh", "-c", f"echo 0 > {TRACE}/events/enable; pkill -f '^cat trace_pipe$'"])
         trace.wait(5)
@@ -202,6 +224,18 @@ def report(out, draw=True):
     if rows:
         names = ("busy", "watts", "mhz", "celsius", "mib")
         result["gpu"] = {n: round(statistics.fmean(r[i] for r in rows), 1) for i, n in enumerate(names)}
+    if (out / "held-back.json").exists():
+        h = json.loads((out / "held-back.json").read_text())
+        result["held_back"] = {n: round((int(h["after"][n]) - int(h["before"][n])) / 1e6, 1) for n in h["before"]}
+    if (out / "cpu.csv").exists():
+        rows = [[float(x) for x in r] for r in csv.reader(open(out / "cpu.csv")) if len(r) in (6, 7) and all(r)]
+        rows = [r for r in rows if start <= r[0] <= stop]
+        if len(rows) > 1:
+            a, b = rows[0], rows[-1]
+            result["cpu"] = {"cores_busy": round((b[3] - a[3]) / (b[4] - a[4]) * os.cpu_count(), 1),
+                             "fast_cores_busy": round((b[6] - a[6]) / (b[4] - a[4]) * os.cpu_count(), 1) if len(a) == 7 else None,
+                             "watts": round((b[1] - a[1]) % 262143328850 / 1e6 / (b[0] - a[0]), 1), "celsius": round(statistics.fmean(r[2] for r in rows) / 1000, 1),
+                             "mhz": round(statistics.fmean(r[5] for r in rows))}
     if cut:
         events = []
         if (out / "events.txt").exists():
@@ -256,6 +290,10 @@ def line(r):
         out.append(f"  off the game's beat: median {p['offbeat']:.2f}, 99% {p['offbeat99']:.2f} ms, {p['offbeat_over_4ms']} frames by over 4 ms; {p['never_shown']} never shown")
     if g := r.get("gpu"):
         out.append(f"  gpu: {g['busy']} %, {g['watts']} W, {g['mhz']} MHz, {g['celsius']} C, {g['mib']} MiB")
+    if h := r.get("held_back"):
+        out.append("  the driver held the GPU's clock back for " + ", ".join(f"{v} s ({n})" for n, v in h.items()))
+    if c := r.get("cpu"):
+        out.append(f"  cpu: {c['cores_busy']} cores busy ({c['fast_cores_busy']} of them fast ones), {c['watts']} W, fastest cores {c['mhz']} MHz, {c['celsius']} C")
     if o := r.get("screen", {}).get("other_outputs"):
         out.append(f"  flips on other outputs: {o}")
     out += [f"    {w['at']:7.2f} s  {w['ms']:6.1f} ms  {'; '.join(w['beside'])}" for w in r.get("worst", [])]

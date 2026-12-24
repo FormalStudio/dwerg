@@ -17,7 +17,7 @@ use crate::{
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
 /// of its upper edge, in device pixels. `+vrr` gives it a variable rate, up to the one it names. `+takes=0.5x2` says that a
 /// frame costs the thread half a millisecond and the GPU two; nothing costs that here, but frames are planned as if it did.
-/// `+fails=2` has drawing its second frame fail, as when memory runs out.
+/// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadlessOutput {
     /// Width and height in device pixels.
@@ -32,8 +32,8 @@ pub struct HeadlessOutput {
     pub vrr: bool,
     /// What a frame is taken to cost the thread and the GPU.
     pub takes: (Duration, Duration),
-    /// The frame that cannot be drawn, counted from 1.
-    pub fails: Option<u32>,
+    /// The first frame that cannot be drawn, counted from 1, and how many cannot.
+    pub fails: Option<(i32, i32)>,
 }
 
 impl FromStr for HeadlessOutput {
@@ -56,7 +56,7 @@ impl FromStr for HeadlessOutput {
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
-                Some(("fails", number)) => fails = Some(number.parse().map_err(|_| wrong())?),
+                Some(("fails", frames)) => fails = Some(pair(frames).ok_or_else(wrong)?),
                 Some(("takes", costs)) => takes = cost(costs).ok_or_else(wrong)?,
                 None if part == "vrr" => vrr = true,
                 _ => return Err(wrong()),
@@ -81,8 +81,10 @@ struct Screen {
     target: Offscreen,
     vrr: bool,
     takes: (Duration, Duration),
-    /// Frames until the one that cannot be drawn.
-    fails: Option<u32>,
+    /// The first frame that cannot be drawn, and how many cannot.
+    fails: Option<(i32, i32)>,
+    /// Frames it was given.
+    given: i32,
     /// When its next frame begins, by the last plan.
     draw_at: Time,
     /// When its last frame is seen.
@@ -161,7 +163,7 @@ impl Headless {
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
         let (vrr, takes, fails) = (output.vrr, output.takes, output.fails);
-        self.screens.insert(id, Screen { info: info.clone(), target, vrr, takes, fails, draw_at, shown_at });
+        self.screens.insert(id, Screen { info: info.clone(), target, vrr, takes, fails, given: 0, draw_at, shown_at });
         Ok(info)
     }
 
@@ -215,8 +217,8 @@ impl Backend for Headless {
 
     fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
         let (renderer, screen) = self.screen(frame.output)?;
-        screen.fails = screen.fails.and_then(|left| left.checked_sub(1));
-        if screen.fails == Some(0) {
+        screen.given += 1;
+        if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
             return Err(BackendError::Unavailable("this frame was to fail".into()));
         }
         let drawn = renderer.draw(frame, &mut screen.target)?;
@@ -256,7 +258,7 @@ mod tests {
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
-        assert_eq!("640x480+fails=2".parse::<HeadlessOutput>().unwrap().fails, Some(2));
+        assert_eq!("640x480+fails=2x3".parse::<HeadlessOutput>().unwrap().fails, Some((2, 3)));
         for wrong in
             ["", "800", "0x600", "800x600@0", "800x600*0", "800x600+notch=1", "800x600+vr", "800x600+takes=-1x2"]
         {

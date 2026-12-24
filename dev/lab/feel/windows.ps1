@@ -31,6 +31,9 @@ if ($Settings) {
     Copy-Item $Settings $SettingsPath -Force
 }
 $gpu = Start-Process nvidia-smi -NoNewWindow -PassThru -RedirectStandardOutput "$out\gpu.csv" -ArgumentList "--format=csv,noheader,nounits -lms 1000 --query-gpu=timestamp,utilization.gpu,power.draw,clocks.gr,temperature.gpu,memory.used"
+# Package power, clock against the base clock and why Windows says the clock is held back, once a second.
+$counters = '"\Energy Meter(*)\Power" "\Processor Information(_Total)\% Processor Performance" "\Processor Information(_Total)\Performance Limit Flags" "\Processor Information(_Total)\% Processor Utility" "\Thermal Zone Information(*)\Temperature"'
+$cpu = Start-Process typeperf -NoNewWindow -PassThru -RedirectStandardOutput "$out\typeperf.log" -ArgumentList "$counters -si 1 -f CSV -y -o `"$out\cpu-windows.csv`""
 $record = Start-Process $pm -NoNewWindow -PassThru -ArgumentList ($watch | ForEach-Object { "`"$_`"" })
 try {
     $began = Get-Date
@@ -59,7 +62,7 @@ try {
     Unregister-ScheduledTask -TaskName "dwerg-feel" -Confirm:$false -ErrorAction SilentlyContinue
     & $pm --terminate_existing_session --session_name dwerg-feel 2>$null | Out-Null
     Start-Sleep 1
-    $record, $gpu | Where-Object { -not $_.HasExited } | Stop-Process -Force
+    $record, $gpu, $cpu | Where-Object { -not $_.HasExited } | Stop-Process -Force
     if ($kept) { Copy-Item $kept $SettingsPath -Force } elseif ($Settings) { Remove-Item $SettingsPath }
 }
 Get-ChildItem $out | Select-Object Name, Length

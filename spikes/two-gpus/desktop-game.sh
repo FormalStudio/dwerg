@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cyberpunk's own benchmark on the g815's 240 Hz screen under one desktop, as the
 # slot user inside the lab's real-screen session. game-on-screens.sh starts it.
-#   desktop-game.sh <bare|formalwm|gnome> <run folder>
+#   desktop-game.sh <bare|sway|formalwm|gnome> <run folder>; sway shows nothing but the game
 # Environment: EXPLICIT=no turns NVIDIA's explicit sync off as the owner's launch options do,
 # VRR=no, SHELL_ON=no leaves FormalShell out, GAME_ENV adds words to the game's environment,
 # BESIDE names a script to run beside the game.
@@ -56,6 +56,19 @@ case $desk in
   bare)
     [ "$VRR" = no ] && v=() || v=(--adaptive-sync)
     gamescope --backend drm -O HDMI-A-1 -W 2560 -H 1440 -r 240 --prefer-vk-device 10de:2d58 "${v[@]}" $BARE_ARGS -- "$run/play.sh" > "$run/desktop.log" 2>&1 &
+    d=$!
+    wait_for_result ;;
+  sway)
+    export WLR_DRM_DEVICES=$(for g in ${SWAY_GPUS:-02:00.0 00:02.0}; do readlink -f "/dev/dri/by-path/pci-0000:$g-card"; done | paste -sd:)
+    cat > "$run/sway.conf" <<S
+output HDMI-A-1 mode 2560x1440@240Hz position 0 0 adaptive_sync $([ "$VRR" = no ] && echo off || echo on) allow_tearing yes
+output DP-2 position 2560 0
+output eDP-2 disable
+for_window [class=".*"] fullscreen enable
+seat * hide_cursor 1000
+exec $run/play.sh
+S
+    sway --unsupported-gpu -c "$run/sway.conf" > "$run/desktop.log" 2>&1 &
     d=$!
     wait_for_result ;;
   gnome)

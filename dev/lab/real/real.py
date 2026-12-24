@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
 """Runs one desktop on this machine's own screens, on a VT beside the owner's locked session.
 
-  real.py <lab dir> up -- <command...>      start it, print {"dir": ..., "user": ...}, serve until stdin closes
-  real.py <lab dir> stop                    end the one that has the screens; those that wait in line stay
+  real.py <lab dir> up [--beat] [--tree <dir>] -- <command...>
+                              start it, print {"dir": ..., "user": ...}, serve until stdin closes
+      --beat                  end it as well when nothing came on stdin for 20 s: a network that is gone
+                              closes nothing
+      --tree <dir>            a build to copy beside the session, {root} in the command
+  real.py <lab dir> stop      end the one that has the screens; those that wait in line stay
 
-On stdin: `take <n>`, answered with n bytes of pictures from labd.
+On stdin: `take <n>`, answered with n bytes of pictures from labd, and `beat`, which has no answer.
 
-The session is a systemd unit of its own. However it ends, by itself, by its time limit, or because this
-script or the ssh connection to it died, systemd switches back to the owner's VT as the last step. labd is
-bound to that unit. This script ends both as soon as the owner's session is unlocked or another VT is shown.
+The session is a systemd unit of its own, and labd is bound to it. This script ends it as soon as the owner's
+session is unlocked or another VT is shown. The session ends itself when this script is gone, however that
+happened: it waits for the lock that this script holds on <dir>/alive. When the unit has ended for whatever
+reason, systemd runs after.sh as root, which gives the owner his VT and ends what the desktop left behind.
 """
-import fcntl, json, os, select, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, contextlib, fcntl, json, os, select, shutil, signal, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
-LAB = Path(sys.argv[1])
-HOST = json.loads((LAB / "bin/host.json").read_text())
-REAL = HOST["real"]
 UNIT = "dwerg-lab-session.service"
-VT = f"tty{REAL['vt']}"
 ACTIVE = Path("/sys/class/tty/tty0/active")
-HOLDER = LAB / "real.pid"
+HOLDER = Path(f"/run/user/{os.getuid()}/dwerg-lab-real.pid")
+SILENCE = 20  # seconds
 
 
 def out_of(*cmd):
@@ -30,10 +32,16 @@ def sudo(*cmd):
     return subprocess.run(["sudo", "-n", *cmd], stdout=sys.stderr, stdin=subprocess.DEVNULL).returncode
 
 
-def owner():
+def say(*words):
+    """Tells the driver, if it is still there: a connection that was cut leaves a closed pipe."""
+    with contextlib.suppress(OSError):
+        print(*words, file=sys.stderr, flush=True)
+
+
+def owner(user):
     """The owner's desktop session: the one on a seat that is not the lab's."""
     for s in json.loads(out_of("loginctl", "list-sessions", "--json=short")):
-        if s.get("seat") and s["user"] != REAL["user"]:
+        if s.get("seat") and s["user"] != user:
             return s["session"], s["tty"]
     raise SystemExit("the owner's session is gone")
 
@@ -46,8 +54,28 @@ def shown():
     return ACTIVE.read_text().strip()
 
 
+def groups(user):
+    """The control groups in which processes of the account run. Its systemd manager is not one that counts."""
+    top = Path(f"/sys/fs/cgroup/user.slice/user-{out_of('id', '-u', user)}.slice")
+    found = set()
+    for file in top.rglob("cgroup.procs"):
+        try:
+            if file.parent.name != "init.scope" and file.read_text().strip():
+                found.add(str(file.parent))
+        except OSError:
+            pass  # It ended while this looked.
+    return found
+
+
+def sessions_in(found):
+    return {g for g in found if "/session-" in g}
+
+
 class WhileAsked:
     """Around a wait: ends this script when the driver at the other end of stdin is gone."""
+
+    def __init__(self, leave):
+        self.leave = leave
 
     def __enter__(self):
         self.over = threading.Event()
@@ -58,6 +86,7 @@ class WhileAsked:
         end.register(0, select.POLLHUP)
         while not self.over.is_set():
             if end.poll(500):
+                self.leave()
                 os._exit(1)
 
     def __exit__(self, *_):
@@ -67,7 +96,7 @@ class WhileAsked:
 def hold(measuring, screens):
     """Waits in line for the lock on measuring, but gives that up again while the screens are taken, so
     that two who each wait for the other's cannot happen."""
-    print("waiting for the screens and for others who measure here", file=sys.stderr, flush=True)
+    say("waiting for the screens and for others who measure here")
     while True:
         first, second = open(measuring, "a"), open(screens, "a")
         fcntl.flock(first, fcntl.LOCK_EX)
@@ -79,59 +108,91 @@ def hold(measuring, screens):
             time.sleep(1)
 
 
-def end(home):
-    """Ends the session, and labd with it because that is bound to it, and makes sure of the owner's VT."""
+def end(vt, home):
+    """Ends the session, and labd with it because that is bound to it. The owner's VT comes first, and nobody
+    who went to a third one is pulled off it."""
+    if shown() == f"tty{vt}":
+        sudo("chvt", home)
     if out_of("systemctl", "show", UNIT, "-p", "LoadState", "--value") == "loaded":
         sudo("systemctl", "stop", UNIT)
-    if shown() != home:
-        sudo("chvt", home.removeprefix("tty"))
-    return shown() == home
 
 
-def up(command):
-    with WhileAsked():
-        locks = hold(HOST["lock"], REAL["screens_lock"])  # Let go when this process ends.
-    HOLDER.write_text(str(os.getpid()))
-    session, home = owner()
-    if not locked(session) or shown() != home:
-        raise SystemExit("the owner is at the machine, so nothing starts on his screens")
+def tell(left, vt):
+    """Says how it ended, and returns whether all is well."""
+    if left:
+        say("STILL RUNNING:", *sorted(left))
+    say(f"{shown()} IS STILL SHOWN" if shown() == f"tty{vt}" else f"{shown()} is back")
+    return not left and shown() != f"tty{vt}"
+
+
+def up(lab, args, command):
+    real = json.loads((lab / "bin/host.json").read_text())
+    measuring, real = real["lock"], real["real"]
+    user, vt = real["user"], str(real["vt"])
+    # Copied before the wait, so whoever puts another version there meanwhile changes nothing here. The slot
+    # user cannot look into this account's home, and only this account can write in the copy, except for the
+    # one file that labd puts its pictures in.
     work = Path(tempfile.mkdtemp(prefix="dwerg-lab-real-", dir="/tmp"))
+    drop = lambda: shutil.rmtree(work, ignore_errors=True)  # noqa: E731
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, lambda *_: sys.exit("ended while it waited"))
+    try:
+        work.chmod(0o755)
+        shutil.copytree(lab / "real", work, dirs_exist_ok=True)
+        if args.tree:
+            shutil.copytree(args.tree, work / "root", symlinks=True)
+        (work / "pictures").touch()
+        alive = open(work / "alive", "w")
+        fcntl.flock(alive, fcntl.LOCK_EX)
+        with WhileAsked(drop):
+            locks = hold(measuring, real["screens_lock"])  # Let go when this process ends.
+        session, home = owner(user)
+        if not locked(session) or shown() != home:
+            raise SystemExit("the owner is at the machine, so nothing starts on his screens")
+        before, old = groups(user), out_of("pgrep", "-U", user).split()
+        if sessions_in(before):
+            raise SystemExit(f"an earlier session of {user} still runs, `real.py stop` ends it: {sessions_in(before)}")
+    except BaseException:
+        drop()
+        raise
+    (work / "before").write_text("".join(g + "\n" for g in sorted(before)))
+    HOLDER.write_text(str(os.getpid()))
+    home = home.removeprefix("tty")
     ending = threading.RLock()
+    heard = time.monotonic()
 
     def clean(why=None):
         ending.acquire()
-        if why:
-            print(why, file=sys.stderr, flush=True)
-        back = end(home)
-        shutil.rmtree(work, ignore_errors=True)
-        print(f"{home} is back, {'locked' if locked(session) else 'UNLOCKED'}" if back else f"{shown()} IS STILL SHOWN",
-              file=sys.stderr, flush=True)
-        os._exit(0)
+        well = False
+        try:
+            if why:
+                say(why)
+            end(vt, home)
+            well = tell(groups(user) - before, vt)
+            HOLDER.unlink(missing_ok=True)
+            drop()
+        finally:
+            # Whatever went wrong, this leaves: others wait for its locks, and the session ends without it.
+            os._exit(0 if well else 1)
 
     for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(s, lambda *_: clean())
     try:
-        # The slot user cannot look into this account's home, so its programs are read from here. Only this
-        # account can write here, except for the one file that labd puts its pictures in.
-        work.chmod(0o755)
-        shutil.copytree(LAB / "real", work, dirs_exist_ok=True)
-        (work / "pictures").touch()
-        old = out_of("pgrep", "-U", REAL["user"]).split()
-        uid = out_of("id", "-u", REAL["user"])
-        env = {"XDG_SESSION_TYPE": "wayland", "XDG_SESSION_CLASS": "user", "XDG_SEAT": "seat0", "XDG_VTNR": REAL["vt"],
+        uid = out_of("id", "-u", user)
+        env = {"XDG_SESSION_TYPE": "wayland", "XDG_SESSION_CLASS": "user", "XDG_SEAT": "seat0", "XDG_VTNR": vt,
                "XDG_RUNTIME_DIR": f"/run/user/{uid}", "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{uid}/bus"}
-        failed = sudo("systemd-run", "--quiet", "--collect", f"--unit={UNIT}", f"--uid={REAL['user']}",
-                      "-p", "PAMName=login", "-p", f"TTYPath=/dev/{VT}", "-p", "StandardInput=tty",
-                      "-p", "StandardOutput=journal", "-p", "StandardError=journal", "-p", "TTYReset=yes",
-                      "-p", "TTYVHangup=yes", "-p", "RuntimeDirectory=dwerg-lab", "-p", "RuntimeDirectoryMode=0700",
-                      "-p", "KillMode=mixed", "-p", "TimeoutStopSec=20", "-p", f"RuntimeMaxSec={REAL['limit']}", "-p", f"ExecStartPre=+/usr/bin/chvt {REAL['vt']}",
-                      "-p", f"ExecStopPost=+/usr/bin/chvt {home.removeprefix('tty')}",
+        unit = {"PAMName": "login", "TTYPath": f"/dev/tty{vt}", "StandardInput": "tty", "StandardOutput": "journal",
+                "StandardError": "journal", "TTYReset": "yes", "TTYVHangup": "yes", "RuntimeDirectory": "dwerg-lab",
+                "RuntimeDirectoryMode": "0700", "KillMode": "mixed", "TimeoutStopSec": "30", "RuntimeMaxSec": real["limit"],
+                "ExecStartPre": f"+/usr/bin/chvt {vt}", "ExecStopPost": f"+/bin/bash {work}/after.sh {work} {user} {vt} {home}"}
+        failed = sudo("systemd-run", "--quiet", "--collect", f"--unit={UNIT}", f"--uid={user}",
+                      *[a for k, v in unit.items() for a in ("-p", f"{k}={v}")],
                       *[a for k, v in env.items() for a in ("-E", f"{k}={v}")],
                       "/bin/bash", str(work / "session.sh"), str(work), *command)
         if failed:
             raise SystemExit("the session did not start")
         for _ in range(100):
-            if shown() == VT:
+            if shown() == f"tty{vt}":
                 break
             time.sleep(0.05)
 
@@ -139,12 +200,14 @@ def up(command):
             while True:
                 if not locked(session):
                     clean("the owner is back, so this ends")
-                if shown() != VT:
-                    clean(f"{shown()} is shown and not {VT}, so this ends")
+                if shown() != f"tty{vt}":
+                    clean(f"{shown()} is shown and not tty{vt}, so this ends")
+                if args.beat and time.monotonic() - heard > SILENCE:
+                    clean(f"nothing came from the driver for {SILENCE} s, so this ends")
                 time.sleep(1)
 
         threading.Thread(target=watch, daemon=True).start()
-        print(json.dumps({"dir": str(work), "user": REAL["user"], "vt": VT, "skip": ",".join(old)}), flush=True)
+        print(json.dumps({"dir": str(work), "user": user, "vt": f"tty{vt}", "skip": ",".join(old)}), flush=True)
         taken = 0
         for line in sys.stdin.buffer:
             verb, _, arg = line.decode().strip().partition(" ")
@@ -155,16 +218,43 @@ def up(command):
                     sys.stdout.buffer.write(f.read(size))
                     sys.stdout.buffer.flush()
                 taken += size
+            heard = time.monotonic()
     finally:
         clean()
 
 
+def stop(lab):
+    real = json.loads((lab / "bin/host.json").read_text())["real"]
+    user, vt = real["user"], str(real["vt"])
+    pid = HOLDER.read_text() if HOLDER.exists() else "none"
+    if pid in out_of("pgrep", "-f", "real.py .* up").split():
+        os.kill(int(pid), signal.SIGTERM)
+        for _ in range(400):
+            if not Path("/proc", pid).exists():
+                break
+            time.sleep(0.1)
+        else:
+            os.kill(int(pid), signal.SIGKILL)  # The session ends without it, and its locks are free.
+    try:
+        home = owner(user)[1].removeprefix("tty")
+    except SystemExit:
+        home = "1"  # He logged out, and a greeter is there.
+    end(vt, home)
+    # What a version without after.sh, or one that was killed itself, left on the VT.
+    if left := sessions_in(groups(user)):
+        work = Path(tempfile.mkdtemp(prefix="dwerg-lab-real-", dir="/tmp"))
+        (work / "before").write_text("".join(g + "\n" for g in sorted(groups(user) - left)))
+        sudo("/bin/bash", str(lab / "real/after.sh"), str(work), user, vt, home)
+        left = sessions_in(groups(user))
+    print(json.dumps({"back": tell(left, vt)}))
+
+
 if __name__ == "__main__":
-    if sys.argv[2] == "stop":
-        pid = HOLDER.read_text() if HOLDER.exists() else "none"
-        if pid in out_of("pgrep", "-f", f"real.py {LAB} up").split():
-            os.kill(int(pid), signal.SIGTERM)
-            time.sleep(1)
-        print(json.dumps({"back": end(owner()[1])}))
-    else:
-        up(sys.argv[4:])
+    cut = sys.argv.index("--") if "--" in sys.argv else len(sys.argv)
+    p = argparse.ArgumentParser()
+    p.add_argument("dir", type=Path)
+    p.add_argument("verb", choices=["up", "stop"])
+    p.add_argument("--beat", action="store_true")
+    p.add_argument("--tree")
+    a = p.parse_args(sys.argv[1:cut])
+    stop(a.dir) if a.verb == "stop" else up(a.dir, a, sys.argv[cut + 1:])
