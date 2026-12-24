@@ -16,7 +16,7 @@ for d in sys.argv[1:]:
     mid = lambda k: median(float(r[k]) for r in rows) if k in rows[0] else 0
     line = f"{1000 * len(ms) / sum(ms):.1f} fps, median {median(ms):.2f} 99% {ms[int(len(ms) * .99)]:.2f}; picture gpu {mid('gpu_ms'):.2f} cpu {mid('cpu_ms'):.2f} ms"
     card = []
-    for l in open(f"{d}/card.csv", errors="replace"):
+    for l in open(f"{d}/card.csv", errors="replace") if os.path.exists(f"{d}/card.csv") else []:
         v = [x.strip() for x in l.split(",")]
         if len(v) == len(NAMES) and num(v[2]) is not None: card.append(dict(zip(NAMES, v)))
     card = card[-13:-2]   # the part that counts: the warm-up and the end are left out
