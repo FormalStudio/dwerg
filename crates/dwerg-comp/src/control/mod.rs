@@ -1,0 +1,274 @@
+//! The test control socket: one JSON command a line, one JSON reply a line. Only with the `test-control` feature.
+//! `dwerg-test` is the other end.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use dwerg_layout::{OutputId, Point, View};
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use serde::{Deserialize, Serialize};
+use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+
+use crate::{Error, FrameRecord, State, access::Kind};
+
+/// What a test can ask for.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Command {
+    /// Move a virtual clock on, and make the frames that are due on the way.
+    Advance {
+        /// By how much.
+        nanoseconds: u64,
+    },
+    /// Write what an output shows to a file: red, green, blue and alpha, the upper row first.
+    Capture {
+        /// Its number.
+        output: u32,
+        /// The file.
+        path: PathBuf,
+    },
+    /// Listen on another socket, whose clients are of a kind that is otherwise recognised by how it was started.
+    Listen {
+        /// The socket's path.
+        path: PathBuf,
+        /// Who connects there.
+        client: Client,
+    },
+    /// Move the pointer to a place on the desktop.
+    Pointer {
+        /// Logical pixels.
+        x: f64,
+        /// Logical pixels.
+        y: f64,
+    },
+    /// Press or let go of a button of the pointer.
+    Button {
+        /// From `linux/input-event-codes.h`.
+        code: u32,
+        /// Whether it goes down.
+        pressed: bool,
+    },
+    /// Press or let go of a key.
+    Key {
+        /// From `linux/input-event-codes.h`.
+        code: u32,
+        /// Whether it goes down.
+        pressed: bool,
+    },
+    /// Open or close the shell's surface of this name, as its key does.
+    Toggle {
+        /// The name.
+        name: String,
+    },
+    /// Open or close the overview.
+    Overview {
+        /// 0 closed, 1 windows, 2 apps.
+        view: u32,
+    },
+    /// Say what there is and what it has cost.
+    Report,
+    /// Forget the frames so far, so that the next report has only what follows.
+    Reset,
+    /// End the compositor.
+    Quit,
+}
+
+/// Who connects to a socket of [`Command::Listen`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Client {
+    /// The shell.
+    Shell,
+    /// The lock.
+    Lock,
+    /// A sandboxed app.
+    Sandboxed,
+}
+
+/// The answer to a command.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Reply {
+    /// Done.
+    Done,
+    /// The size of the picture that was written.
+    Captured {
+        /// Pixels in a row.
+        width: u32,
+        /// Rows.
+        height: u32,
+    },
+    /// The answer to [`Command::Report`].
+    Report(Report),
+    /// It could not be done, and why.
+    Failed(String),
+}
+
+/// What there is and what it has cost.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Report {
+    /// The clock, in nanoseconds.
+    pub now: u64,
+    /// The shell's process.
+    pub shell: Option<u32>,
+    /// The outputs' numbers and scales.
+    pub outputs: Vec<(u32, f64)>,
+    /// The shell's surfaces.
+    pub surfaces: Vec<Surface>,
+    /// The windows the layout knows, the one in use last at the end: number, app id, title.
+    pub windows: Vec<(u32, String, String)>,
+    /// The frames since the last reset.
+    pub frames: Vec<Frame>,
+}
+
+/// One of the shell's surfaces.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Surface {
+    /// Its role, by its number in the protocol.
+    pub role: u32,
+    /// Its name.
+    pub name: String,
+    /// The output it is on.
+    pub output: u32,
+    /// The pixels of its picture, once it has one.
+    pub picture: Option<(u32, u32)>,
+    /// Whether it is open.
+    pub open: bool,
+    /// Commits since it was made.
+    pub commits: u64,
+}
+
+/// One frame.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Frame {
+    /// Its output.
+    pub output: u32,
+    /// The time it shows, in nanoseconds.
+    pub shown_at: u64,
+    /// Whether it was different from the one before.
+    pub changed: bool,
+    /// Times a framebuffer was bound.
+    pub passes: u32,
+    /// Quads drawn.
+    pub draws: u32,
+    /// Pixels in the damage.
+    pub damaged: u64,
+}
+
+impl From<&FrameRecord> for Frame {
+    fn from(record: &FrameRecord) -> Self {
+        Self {
+            output: record.output.raw(),
+            shown_at: record.shown_at.since_start().as_nanos() as u64,
+            changed: record.changed,
+            passes: record.counters.passes,
+            draws: record.counters.draws,
+            damaged: record.counters.damaged,
+        }
+    }
+}
+
+impl State {
+    pub(crate) fn open_control(&mut self, path: &Path) -> Result<(), Error> {
+        self.frames.log = Some(Vec::new());
+        self.listen(path, |state, stream| {
+            let mut reader = BufReader::new(stream.try_clone()?);
+            let source = Generic::new(stream, Interest::READ, Mode::Level);
+            let inserted = state.handle.insert_source(source, move |_, stream, state| {
+                let mut line = String::new();
+                if reader.read_line(&mut line)? == 0 {
+                    return Ok(PostAction::Remove);
+                }
+                let reply = match serde_json::from_str(&line) {
+                    Ok(command) => state.command(command).unwrap_or_else(|e| Reply::Failed(e.to_string())),
+                    Err(error) => Reply::Failed(error.to_string()),
+                };
+                let mut out: &UnixStream = stream;
+                writeln!(out, "{}", serde_json::to_string(&reply)?)?;
+                Ok(PostAction::Continue)
+            });
+            inserted.map(drop).map_err(|e| std::io::Error::other(e.to_string()))
+        })
+    }
+
+    fn listen(
+        &mut self,
+        path: &Path,
+        accept: impl Fn(&mut Self, UnixStream) -> std::io::Result<()> + 'static,
+    ) -> Result<(), Error> {
+        let listener = UnixListener::bind(path)?;
+        let source = Generic::new(listener, Interest::READ, Mode::Level);
+        self.handle
+            .insert_source(source, move |_, listener, state| {
+                let (stream, _) = listener.accept()?;
+                accept(state, stream)?;
+                Ok(PostAction::Continue)
+            })
+            .map_err(|e| Error::Loop(e.to_string()))?;
+        Ok(())
+    }
+
+    fn command(&mut self, command: Command) -> Result<Reply, Box<dyn std::error::Error>> {
+        match command {
+            Command::Advance { nanoseconds } => self.advance(Duration::from_nanos(nanoseconds)),
+            Command::Capture { output, path } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                let image = self.backend.capture(output)?;
+                std::fs::write(path, &image.pixels)?;
+                return Ok(Reply::Captured { width: image.width, height: image.height });
+            }
+            Command::Listen { path, client } => {
+                let kind = match client {
+                    Client::Shell => Kind::Shell,
+                    Client::Lock => Kind::Lock,
+                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: None },
+                };
+                self.listen(&path, move |state, stream| {
+                    state.insert_client(stream, kind.clone());
+                    Ok(())
+                })?;
+            }
+            Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
+            Command::Button { code, pressed } => self.pointer_button(code, pressed),
+            Command::Key { code, pressed } => self.key(code, pressed),
+            Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
+            Command::Overview { view } => self.show(match view {
+                0 => View::Desktop,
+                1 => View::Windows,
+                _ => View::Apps,
+            }),
+            Command::Report => return Ok(Reply::Report(self.report())),
+            Command::Reset => self.frames.log = Some(Vec::new()),
+            Command::Quit => self.stop(),
+        }
+        Ok(Reply::Done)
+    }
+
+    fn report(&self) -> Report {
+        let surface = |s: crate::shell::SurfaceInfo| Surface {
+            role: s.role,
+            name: s.name,
+            output: s.output.raw(),
+            picture: s.picture,
+            open: s.open,
+            commits: s.commits,
+        };
+        let scale = |id: OutputId| (id.raw(), self.outputs.info(id).map_or(1., |info| info.scale));
+        let window = |id| {
+            let info = self.xdg.info(id);
+            (id.raw(), info.app_id, info.title)
+        };
+        Report {
+            now: self.now().since_start().as_nanos() as u64,
+            shell: self.shell_process.pid(),
+            outputs: self.outputs.ids().into_iter().map(scale).collect(),
+            surfaces: self.shell.surfaces().into_iter().map(surface).collect(),
+            windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
+            frames: self.frames.log.iter().flatten().map(Frame::from).collect(),
+        }
+    }
+}

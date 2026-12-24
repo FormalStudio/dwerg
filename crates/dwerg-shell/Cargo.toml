@@ -1,0 +1,21 @@
+[package]
+name = "dwerg-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dwerg-protocol = { workspace = true, features = ["client"] }
+dwerg-ui.workspace = true
+nd-gpui = { workspace = true, features = ["platform"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
+
+[lints]
+workspace = true

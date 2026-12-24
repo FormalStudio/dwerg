@@ -1,0 +1,244 @@
+use std::{ffi::OsString, os::unix::net::UnixStream, sync::Arc, time::Duration};
+
+use dwerg_scene::Scene;
+use dwerg_settings::Settings;
+use smithay::{
+    reexports::{
+        calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
+        wayland_server::{
+            Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+        },
+    },
+    wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
+};
+
+use crate::{
+    access::{Access, Grants, Kind, Program},
+    backend::{Backend, BackendError},
+    desktop::DesktopState,
+    frame::Frames,
+    output::Outputs,
+    seat::Seats,
+    shell::Shell,
+    shell_process::ShellProcess,
+    surface::Surfaces,
+    sync::Sync,
+    time::{ClockKind, Timers},
+    xdg::Xdg,
+};
+
+/// Why the compositor could not start, or had to stop.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The backend.
+    #[error(transparent)]
+    Backend(#[from] BackendError),
+    /// The Wayland socket.
+    #[error("no Wayland socket: {0}")]
+    Socket(String),
+    /// Everything else the system refused.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    /// The event loop.
+    #[error("the event loop: {0}")]
+    Loop(String),
+}
+
+/// How the compositor starts.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// The name of the Wayland socket in `XDG_RUNTIME_DIR`, or none for the next free one.
+    pub socket: Option<String>,
+    /// Where the time comes from.
+    pub clock: ClockKind,
+    /// The shell's program and its arguments, or empty for none.
+    pub shell: Vec<OsString>,
+    /// The settings to begin with.
+    pub settings: Settings,
+    /// The path of the test control socket.
+    #[cfg(feature = "test-control")]
+    pub control: Option<std::path::PathBuf>,
+}
+
+/// What the compositor keeps for each client.
+pub(crate) struct ClientState {
+    pub compositor: CompositorClientState,
+    pub kind: Kind,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _: ClientId) {}
+
+    fn disconnected(&self, client: ClientId, reason: DisconnectReason) {
+        if let DisconnectReason::ProtocolError(error) = reason {
+            tracing::warn!(?client, kind = ?self.kind, %error, "a client was disconnected");
+        }
+    }
+}
+
+/// Everything the compositor knows. One field for each module; what a module keeps is private to its directory, and other
+/// modules use the methods it adds to this type.
+pub struct State {
+    pub(crate) display: DisplayHandle,
+    pub(crate) handle: LoopHandle<'static, State>,
+    pub(crate) signal: LoopSignal,
+    pub(crate) backend: Box<dyn Backend>,
+    /// The settings in use. Never changed in place: `State::set_settings` swaps the whole value.
+    pub settings: Arc<Settings>,
+    pub(crate) timers: Timers,
+    pub(crate) frames: Frames,
+    pub(crate) scene: Scene,
+    pub(crate) access: Access,
+    pub(crate) surfaces: Surfaces,
+    #[allow(dead_code, reason = "nothing waits for a buffer before WP 1C")]
+    pub(crate) sync: Sync,
+    pub(crate) outputs: Outputs,
+    pub(crate) xdg: Xdg,
+    pub(crate) shell: Shell,
+    pub(crate) shell_process: ShellProcess,
+    pub(crate) seats: Seats,
+    pub(crate) desktop: DesktopState,
+}
+
+impl State {
+    /// The backend, as the type its own crate gave it.
+    pub fn backend<B: Backend>(&mut self) -> Option<&mut B> {
+        let backend: &mut dyn std::any::Any = self.backend.as_mut();
+        backend.downcast_mut()
+    }
+
+    /// The event loop, for sources of a module's own. Timers go through [`State::after`] instead.
+    pub fn handle(&self) -> LoopHandle<'static, Self> {
+        self.handle.clone()
+    }
+
+    /// Takes a connection of a client whose kind is known.
+    pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
+        let data = ClientState { compositor: CompositorClientState::default(), kind };
+        if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
+            tracing::warn!(%error, "a client could not be added");
+        }
+    }
+
+    /// Puts other settings in place of the ones in use. A module that keeps something it made from them hears of it
+    /// here.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.access.set_grants(grants(&settings));
+        self.settings = Arc::new(settings);
+        self.redraw_all();
+    }
+
+    /// Ends the event loop after this turn.
+    pub fn stop(&self) {
+        self.signal.stop();
+    }
+}
+
+fn grants(settings: &Settings) -> Grants {
+    Grants { programs: settings.access.programs.clone(), overlays: settings.access.overlays.clone() }
+}
+
+smithay::delegate_dispatch2!(State);
+
+/// The compositor with its event loop. The binary runs it; a test or wlcs can turn it by hand.
+pub struct Compositor {
+    event_loop: EventLoop<'static, State>,
+    state: State,
+    socket: String,
+}
+
+impl Compositor {
+    /// Sets everything up, opens the Wayland socket and starts the shell. `backend` gets a handle of the event loop for
+    /// sources of its own.
+    pub fn new(
+        options: Options,
+        backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
+    ) -> Result<Self, Error> {
+        let failed = |error: &dyn std::fmt::Display| Error::Loop(error.to_string());
+        let event_loop = EventLoop::<State>::try_new().map_err(|e| failed(&e))?;
+        let handle = event_loop.handle();
+        let display = Display::<State>::new().map_err(|e| failed(&e))?;
+        let dh = display.handle();
+
+        let socket = match &options.socket {
+            Some(name) => ListeningSocketSource::with_name(name),
+            None => ListeningSocketSource::new_auto(),
+        }
+        .map_err(|e| Error::Socket(e.to_string()))?;
+        let name = socket.socket_name().to_string_lossy().into_owned();
+        handle
+            .insert_source(socket, |stream, _, state| state.insert_client(stream, Kind::App(Program::default())))
+            .map_err(|e| failed(&e))?;
+        handle
+            .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
+                // SAFETY: the display is not dropped while the source holds it.
+                unsafe { display.get_mut().dispatch_clients(state)? };
+                Ok(PostAction::Continue)
+            })
+            .map_err(|e| failed(&e))?;
+
+        let backend = backend(&handle)?;
+        let access = Access::new(&dh);
+        access.set_grants(grants(&options.settings));
+        let mut state = State {
+            settings: Arc::new(options.settings),
+            timers: Timers::new(options.clock, handle.clone()),
+            frames: Frames::default(),
+            scene: Scene::new(),
+            surfaces: Surfaces::new(&dh),
+            sync: Sync::new(&dh),
+            outputs: Outputs::new(&dh),
+            xdg: Xdg::new(&dh),
+            shell: Shell::new(&dh, &access),
+            shell_process: ShellProcess::default(),
+            seats: Seats::new(&dh),
+            desktop: DesktopState::default(),
+            access,
+            backend,
+            signal: event_loop.get_signal(),
+            handle,
+            display: dh,
+        };
+        for output in state.backend.outputs() {
+            state.add_output(output);
+        }
+        #[cfg(feature = "test-control")]
+        if let Some(path) = &options.control {
+            state.open_control(path)?;
+        }
+        state.start_shell(&options.shell, &name)?;
+        Ok(Self { event_loop, state, socket: name })
+    }
+
+    /// The name of the Wayland socket.
+    pub fn socket(&self) -> &str {
+        &self.socket
+    }
+
+    /// Everything the compositor knows.
+    pub fn state(&mut self) -> &mut State {
+        &mut self.state
+    }
+
+    /// Waits for something to happen, at most this long, does it and tells the clients.
+    pub fn dispatch(&mut self, wait: Option<Duration>) -> Result<(), Error> {
+        self.event_loop.dispatch(wait, &mut self.state).map_err(|e| Error::Loop(e.to_string()))?;
+        self.state.flush();
+        Ok(())
+    }
+
+    /// Runs until [`State::stop`].
+    pub fn run(mut self) -> Result<(), Error> {
+        self.state.flush();
+        self.event_loop.run(None, &mut self.state, State::flush).map_err(|e| Error::Loop(e.to_string()))
+    }
+}
+
+impl State {
+    fn flush(&mut self) {
+        if let Err(error) = self.display.flush_clients() {
+            tracing::warn!(%error, "clients could not be told");
+        }
+    }
+}

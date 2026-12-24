@@ -1,0 +1,24 @@
+[package]
+name = "dwerg-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+client = ["dep:wayland-client", "wayland-protocols/client"]
+server = ["dep:wayland-server", "wayland-protocols/server"]
+# The privileged global of the tests, on the compositor's side.
+test = ["server"]
+
+[dependencies]
+bitflags.workspace = true
+wayland-backend.workspace = true
+wayland-client = { workspace = true, optional = true }
+wayland-protocols.workspace = true
+wayland-scanner.workspace = true
+wayland-server = { workspace = true, optional = true }
+
+[lints]
+workspace = true

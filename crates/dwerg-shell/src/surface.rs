@@ -1,0 +1,411 @@
+//! GPUI windows with a role of `dwerg_shell_v1`.
+//!
+//! [`open_surface`] makes one. GPUI draws it, and the size, the acknowledgements, the visibility and menus go by
+//! themselves. What a part of the shell wants to know beyond that comes to its listener as a [`SurfaceEvent`], and what
+//! it wants to say goes through [`Surface::role`], the protocol's own object. `docs/PROTOCOL.md` has the rules.
+//!
+//! The model of the desktop comes from [`desktop`].
+
+use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll};
+
+use anyhow::{Context as _, anyhow};
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_shell_v1::DwergShellV1,
+    dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
+};
+use dwerg_ui::gpui::{
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Render, Size, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, WindowVisibility, point, px, size,
+};
+use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+    backend::ObjectId,
+    delegate_noop,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_registry::WlRegistry, wl_surface::WlSurface},
+};
+use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+
+pub use dwerg_protocol::client::{
+    dwerg_desktop_v1::Event as DesktopEvent,
+    dwerg_shell_v1::Role,
+    dwerg_surface_v1::{Reason, State},
+};
+
+/// What a new surface is.
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceOptions {
+    /// Its role.
+    pub role: Role,
+    /// Its name among those of the role, or empty for a role with one surface on each output.
+    pub name: &'static str,
+    /// The output it stays on, or nothing for one that goes with the output in use.
+    pub display: Option<DisplayId>,
+    /// The size to ask for. 0 is as much as there is room for, like a panel's width.
+    pub size: Size<Pixels>,
+}
+
+/// What the compositor says about a surface. What GPUI takes care of is not among it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SurfaceEvent {
+    /// The largest size it can have.
+    Bounds(Size<Pixels>),
+    /// The part of a panel that the display does not show, in the panel's coordinates.
+    Notch(Bounds<Pixels>),
+    /// It is about to open and needs a current picture, which [`Surface::ready`] with this number announces.
+    Update(u32),
+    /// It has begun to open.
+    Opened(Reason),
+    /// It has begun to close.
+    Closed(Reason),
+    /// The motion is over.
+    Settled(State),
+    /// A number of `set_track` is at its value.
+    Arrived(u32),
+    /// Where it came to rest among the outputs.
+    Position(i32, i32),
+}
+
+/// A window with a role. A clone is the same surface, and the window lives until it is removed or its output is gone.
+#[derive(Clone)]
+pub struct Surface {
+    window: AnyWindowHandle,
+    role: DwergSurfaceV1,
+    surface: WlSurface,
+}
+
+impl fmt::Debug for Surface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.role.id().fmt(f)
+    }
+}
+
+impl Surface {
+    /// GPUI's window.
+    pub fn window(&self) -> AnyWindowHandle {
+        self.window
+    }
+
+    /// The protocol's object, for requests that have no method here. `set_size` and `ack_configure` are GPUI's, which
+    /// sends the first when the window is resized.
+    pub fn role(&self) -> &DwergSurfaceV1 {
+        &self.role
+    }
+
+    /// Opens it with the picture it has. A view that changed first opens itself from `Window::on_next_frame`.
+    pub fn open(&self) {
+        self.role.open();
+        self.surface.commit();
+    }
+
+    /// Closes it.
+    pub fn close(&self) {
+        self.role.close();
+    }
+
+    /// Says that the picture GPUI draws next has everything that was known before an [`SurfaceEvent::Update`].
+    pub fn ready(&self, serial: u32) {
+        self.role.ready(serial);
+    }
+
+    /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
+    /// once for the panel of each.
+    pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
+        let [x, y] = [rect.origin.x, rect.origin.y].map(f64::from);
+        let [width, height] = [rect.size.width, rect.size.height].map(f64::from);
+        self.role.set_anchor(&parent.role, x, y, width, height);
+    }
+}
+
+/// Opens a window with a role. It is shown when its role says so: a panel at once, a popup when it is opened.
+///
+/// The listener hears the surface's events in order, each outside of any window's update.
+pub fn open_surface<V: Render>(
+    cx: &mut App,
+    options: SurfaceOptions,
+    listener: impl Fn(SurfaceEvent, &mut App) + 'static,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> anyhow::Result<Surface> {
+    let link = cx.default_global::<Link>().clone();
+    let made = Rc::new(RefCell::new(None));
+    let listener: Listener<SurfaceEvent> = Rc::new(listener);
+    let kind = surface_role(format!("{:?}", options.role), {
+        let (link, made) = (link.clone(), made.clone());
+        move |context| {
+            let object = link.give_role(&options, context, listener.clone())?;
+            *made.borrow_mut() = Some((object.role.clone(), object.surface.clone()));
+            Ok(Box::new(object))
+        }
+    });
+    // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
+    // of 0 is an error.
+    let first = options.size.map(|length| length.max(px(1.)));
+    let asked = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: first })),
+        titlebar: None,
+        focus: false,
+        kind,
+        display_id: options.display,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
+    let closes = !matches!(options.role, Role::Panel | Role::BarItem | Role::Lock);
+    let window = cx.open_window(asked, |window, cx| {
+        window.set_prewarmed(closes);
+        build(window, cx)
+    })?;
+    link.listen(cx);
+    let (role, surface) = made.borrow_mut().take().context("GPUI made a window without its role")?;
+    Ok(Surface { window: window.into(), role, surface })
+}
+
+/// The model of the desktop: outputs, workspaces, windows, the overview. All of it follows at once, up to `Done`, and
+/// then what changes. There must be a surface first, since its window opens the connection.
+pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static) -> anyhow::Result<DwergDesktopV1> {
+    let link = cx.default_global::<Link>().clone();
+    let mut link = link.0.borrow_mut();
+    let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
+    let desktop = wayland.shell.get_desktop(&wayland.queue, ());
+    link.desktops.insert(desktop.id(), Rc::new(listener));
+    wayland_flush(&desktop);
+    Ok(desktop)
+}
+
+/// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
+fn wayland_flush(object: &impl Proxy) {
+    if let Some(backend) = object.backend().upgrade() {
+        // An error here is the compositor's end, which GPUI sees as well and ends the process for.
+        backend.flush().ok();
+    }
+}
+
+type Listener<E> = Rc<dyn Fn(E, &mut App)>;
+
+struct Known {
+    window: SurfaceRoleEvents,
+    listener: Listener<SurfaceEvent>,
+}
+
+struct Wayland {
+    shell: DwergShellV1,
+    queue: QueueHandle<Heard>,
+    /// Until the first window is there and something can read it.
+    unread: Option<EventQueue<Heard>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    wayland: Option<Wayland>,
+    surfaces: HashMap<ObjectId, Known>,
+    desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+}
+
+#[derive(Clone, Default)]
+struct Link(Rc<RefCell<Shared>>);
+
+impl Global for Link {}
+
+impl Link {
+    fn give_role(
+        &self,
+        options: &SurfaceOptions,
+        context: SurfaceRoleContext,
+        listener: Listener<SurfaceEvent>,
+    ) -> anyhow::Result<RoleObject> {
+        let mut shared = self.0.borrow_mut();
+        if shared.wayland.is_none() {
+            shared.wayland = Some(connect(&context.surface)?);
+        }
+        let wayland = shared.wayland.as_ref().context("just connected")?;
+        let name = options.name.to_owned();
+        let role = wayland.shell.get_surface(
+            &context.surface,
+            options.role,
+            name,
+            context.output.as_ref(),
+            &wayland.queue,
+            (),
+        );
+        let (width, height) = whole(options.size);
+        role.set_size(width, height);
+        shared.surfaces.insert(role.id(), Known { window: context.events, listener });
+        Ok(RoleObject { role, surface: context.surface, link: self.clone() })
+    }
+
+    /// Reads the events in a task of its own, once.
+    fn listen(&self, cx: &mut App) {
+        let mut shared = self.0.borrow_mut();
+        let Some(queue) = shared.wayland.as_mut().and_then(|wayland| wayland.unread.take()) else { return };
+        let link = self.clone();
+        cx.spawn(async move |cx| {
+            if let Err(error) = link.read(queue, cx).await {
+                tracing::error!("the connection to the compositor ended: {error}");
+            }
+        })
+        .detach();
+    }
+
+    async fn read(&self, mut queue: EventQueue<Heard>, cx: &mut AsyncApp) -> anyhow::Result<()> {
+        let mut heard = Heard::default();
+        loop {
+            poll_fn(|context| match queue.poll_dispatch_pending(context, &mut heard) {
+                Poll::Ready(Err(error)) => Poll::Ready(Err(anyhow!(error))),
+                _ if !heard.0.is_empty() => Poll::Ready(Ok(())),
+                _ => Poll::Pending,
+            })
+            .await?;
+            for event in heard.0.drain(..) {
+                cx.update(|cx| self.deliver(event, cx));
+            }
+        }
+    }
+
+    /// Calls a listener. Nothing is borrowed then, since listeners open and close surfaces.
+    fn deliver(&self, event: Event, cx: &mut App) {
+        match event {
+            Event::Desktop(id, event) => {
+                let listener = self.0.borrow().desktops.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
+            Event::Surface(id, event) => {
+                let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
+                let Some((window, listener)) = known else { return };
+                if let Some(event) = translate(event, &window) {
+                    listener(event, cx);
+                }
+            }
+        }
+    }
+}
+
+/// Finds the global on GPUI's own connection.
+fn connect(surface: &WlSurface) -> anyhow::Result<Wayland> {
+    let backend = surface.backend().upgrade().context("GPUI has no connection")?;
+    let (globals, unread) = registry_queue_init::<Heard>(&Connection::from_backend(backend))?;
+    let queue = unread.handle();
+    let shell = globals
+        .bind(&queue, 1..=dwerg_protocol::VERSION, ())
+        .context("this compositor has no dwerg_shell_v1 for this process, which Dwerg starts itself")?;
+    Ok(Wayland { shell, queue, unread: Some(unread) })
+}
+
+/// Does what every surface needs, and returns what only its owner can answer.
+fn translate(event: dwerg_surface_v1::Event, window: &SurfaceRoleEvents) -> Option<SurfaceEvent> {
+    use dwerg_surface_v1::Event;
+    // An entry of a later version is not sent to this one.
+    let known = |reason: WEnum<Reason>| reason.into_result().ok();
+    let length = |v: f64| px(v as f32);
+    match event {
+        Event::Configure { serial, width, height } => {
+            window.configure(serial, Some(size(px(width as f32), px(height as f32))));
+            None
+        }
+        Event::Visibility { visibility } => {
+            let shown = visibility == WEnum::Value(Visibility::Shown);
+            window.visibility(if shown { WindowVisibility::Visible } else { WindowVisibility::Hidden });
+            None
+        }
+        Event::Finished => {
+            window.closed();
+            None
+        }
+        Event::Bounds { width, height } => Some(SurfaceEvent::Bounds(size(px(width as f32), px(height as f32)))),
+        Event::Notch { x, y, width, height } => Some(SurfaceEvent::Notch(Bounds {
+            origin: point(length(x), length(y)),
+            size: size(length(width), length(height)),
+        })),
+        Event::Update { serial } => Some(SurfaceEvent::Update(serial)),
+        Event::Opened { reason } => known(reason).map(SurfaceEvent::Opened),
+        Event::Closed { reason } => known(reason).map(SurfaceEvent::Closed),
+        Event::Settled { state } => state.into_result().ok().map(SurfaceEvent::Settled),
+        Event::Arrived { track } => Some(SurfaceEvent::Arrived(track)),
+        Event::Position { x, y } => Some(SurfaceEvent::Position(x, y)),
+        _ => None,
+    }
+}
+
+fn whole(size: Size<Pixels>) -> (i32, i32) {
+    let [width, height] = [size.width, size.height].map(|length| f32::from(length).ceil() as i32);
+    (width, height)
+}
+
+struct RoleObject {
+    role: DwergSurfaceV1,
+    surface: WlSurface,
+    link: Link,
+}
+
+impl SurfaceRoleObject for RoleObject {
+    fn set_size(&self, size: Size<Pixels>) {
+        let (width, height) = whole(size);
+        self.role.set_size(width, height);
+    }
+
+    fn ack_configure(&self, serial: u32) {
+        self.role.ack_configure(serial);
+    }
+
+    fn adopt_popup(&self, popup: &XdgPopup) -> anyhow::Result<()> {
+        self.role.get_popup(popup);
+        Ok(())
+    }
+
+    fn destroy(&self) {
+        self.link.0.borrow_mut().surfaces.remove(&self.role.id());
+        self.role.destroy();
+    }
+}
+
+enum Event {
+    Surface(ObjectId, dwerg_surface_v1::Event),
+    Desktop(ObjectId, DesktopEvent),
+}
+
+/// What the queue has read and nobody has been told yet.
+#[derive(Default)]
+struct Heard(Vec<Event>);
+
+impl Dispatch<DwergSurfaceV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        surface: &DwergSurfaceV1,
+        event: dwerg_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Surface(surface.id(), event));
+    }
+}
+
+impl Dispatch<DwergDesktopV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        desktop: &DwergDesktopV1,
+        event: DesktopEvent,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.0.push(Event::Desktop(desktop.id(), event));
+    }
+}
+
+impl Dispatch<WlRegistry, GlobalListContents> for Heard {
+    fn event(
+        _: &mut Self,
+        _: &WlRegistry,
+        _: <WlRegistry as Proxy>::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+delegate_noop!(Heard: DwergShellV1);

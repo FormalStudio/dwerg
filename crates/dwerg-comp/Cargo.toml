@@ -1,0 +1,29 @@
+[package]
+name = "dwerg-comp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Lets a test drive the compositor: move its clock, press keys, read frames, open sockets for any kind of client. The
+# binary `dwerg` never turns it on, and a build without debug assertions refuses it.
+test-control = ["dep:serde", "dep:serde_json", "dwerg-protocol/test"]
+
+[dependencies]
+dwerg-anim.workspace = true
+dwerg-layout.workspace = true
+dwerg-protocol = { workspace = true, features = ["server"] }
+dwerg-render.workspace = true
+dwerg-scene.workspace = true
+dwerg-settings.workspace = true
+rustix.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+smithay.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

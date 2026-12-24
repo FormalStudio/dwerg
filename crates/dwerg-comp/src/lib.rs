@@ -1,0 +1,42 @@
+//! The compositor as a library: the one [`State`], the protocols, input, and the backends that need no display. Must
+//! never know GPUI, D-Bus, or how the shell looks; it knows roles and pictures. DRM is `dwerg-tty`'s.
+//!
+//! [`State`] has one field for each module, and each module has its own state, handlers and tests in its own
+//! directory. `state.rs`, `frame.rs`, `time.rs` and this file belong to the compositor core owner (`docs/ROADMAP.md`).
+//!
+//! | Module | What it does | Package |
+//! | --- | --- | --- |
+//! | [`access`] | Which client may see which global | 1C |
+//! | [`surface`] | `wl_surface` trees as pictures and nodes | 1C |
+//! | [`shell`] | The compositor's side of the role protocol | 1C |
+//! | [`xdg`] | Windows and their popups | 1C |
+//! | [`seat`] | Keyboard, pointer, focus | 1C |
+//! | [`sync`] | Commits that wait for their buffer | 1C |
+//! | [`output`] | Displays as clients see them | 1C, then 2C |
+//! | [`desktop`] | The layout as scene nodes, the overview, workspace motions | 1F |
+//! | [`shell_process`] | Starting the shell and starting it again | 1F |
+//! | [`backend`] | What draws and shows frames | the core owner; `headless` and `nested` 1C |
+//! | `control` | The test control socket, with the `test-control` feature | 1E |
+
+#[cfg(all(feature = "test-control", not(debug_assertions)))]
+compile_error!("test-control lets any client inject input, so no release build may have it");
+
+pub mod access;
+pub mod backend;
+#[cfg(feature = "test-control")]
+pub mod control;
+pub mod desktop;
+mod frame;
+pub mod output;
+pub mod seat;
+pub mod shell;
+pub mod shell_process;
+mod state;
+pub mod surface;
+pub mod sync;
+mod time;
+pub mod xdg;
+
+pub use frame::{FrameRecord, Presented};
+pub use state::{Compositor, Error, Options, State};
+pub use time::{ClockKind, TimerId};

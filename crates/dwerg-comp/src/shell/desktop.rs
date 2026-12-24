@@ -1,0 +1,169 @@
+//! `dwerg_desktop_v1`: the layout told to the shell, and the shell's commands.
+
+use dwerg_layout::{Change, Command, OutputId, View, WindowId, WorkspaceId};
+use dwerg_protocol::server::{
+    dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_surface_v1::Reason,
+};
+use smithay::{
+    reexports::wayland_server::{
+        Client, DataInit, DisplayHandle, Resource, WEnum, backend::ClientId, protocol::wl_surface::WlSurface,
+    },
+    wayland::Dispatch2,
+};
+
+use crate::State;
+
+pub struct Object;
+
+fn overview_state(view: View) -> OverviewState {
+    match view {
+        View::Desktop => OverviewState::Closed,
+        View::Windows => OverviewState::Windows,
+        View::Apps => OverviewState::Apps,
+    }
+}
+
+impl State {
+    /// The whole model, for a shell that has just come.
+    pub(super) fn send_model(&self, to: &DwergDesktopV1) {
+        let layout = self.desktop.layout();
+        for output in layout.outputs() {
+            self.send_output(to, output.id);
+            layout.workspaces(output.id).for_each(|workspace| self.send_workspace(to, workspace.id));
+        }
+        layout.windows().for_each(|window| self.send_window(to, window.id));
+        to.focus(layout.focus().map_or(0, WindowId::raw));
+        to.overview_settled(overview_state(self.desktop.view()));
+        to.done();
+    }
+
+    /// What is different, for a shell that follows.
+    pub(crate) fn tell_shell(&self, changes: &[Change]) {
+        for to in &self.shell.desktops {
+            for change in changes {
+                match change {
+                    Change::Output(id) => self.send_output(to, *id),
+                    Change::OutputRemoved(id) => to.output_removed(id.raw()),
+                    Change::Workspace(id) => self.send_workspace(to, *id),
+                    Change::WorkspaceRemoved(id) => to.workspace_removed(id.raw()),
+                    Change::Window(id) => self.send_window(to, *id),
+                    Change::WindowRemoved(id) => to.window_removed(id.raw()),
+                    Change::Focus(id) => to.focus(id.map_or(0, WindowId::raw)),
+                    Change::Stacking(_) => {}
+                }
+            }
+            to.done();
+        }
+    }
+
+    /// A window calls itself something else.
+    pub(crate) fn window_changed(&self, surface: &WlSurface) {
+        let known = self.xdg.window(surface).filter(|id| self.desktop.layout().window(*id).is_some());
+        if let Some(id) = known {
+            self.tell_shell(&[Change::Window(id)]);
+        }
+    }
+
+    pub(super) fn tell_overview(&self) {
+        let state = overview_state(self.desktop.view());
+        for to in &self.shell.desktops {
+            to.overview(state);
+            to.overview_settled(state);
+        }
+    }
+
+    fn send_output(&self, to: &DwergDesktopV1, id: OutputId) {
+        let (Some(info), Some(rect)) = (self.outputs.info(id), self.outputs.rect(id)) else { return };
+        let mut flags = OutputFlags::empty();
+        flags.set(OutputFlags::Builtin, info.builtin);
+        flags.set(OutputFlags::Primary, self.outputs.ids().first() == Some(&id));
+        let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
+        to.output(id.raw(), info.name.clone(), info.description.clone(), x, y, width, height, info.scale, flags);
+    }
+
+    fn send_workspace(&self, to: &DwergDesktopV1, id: WorkspaceId) {
+        let layout = self.desktop.layout();
+        for output in layout.outputs() {
+            if let Some(index) = layout.workspaces(output.id).position(|workspace| workspace.id == id) {
+                let active = layout.active_workspace(output.id) == Some(id);
+                to.workspace(id.raw(), output.id.raw(), index as u32, active.into());
+            }
+        }
+    }
+
+    fn send_window(&self, to: &DwergDesktopV1, id: WindowId) {
+        let Some(window) = self.desktop.layout().window(id) else { return };
+        let info = self.xdg.info(id);
+        let mut state = WindowState::empty();
+        state.set(WindowState::Minimized, window.state.minimized);
+        state.set(WindowState::Maximized, window.state.maximized);
+        state.set(WindowState::Fullscreen, window.state.fullscreen);
+        state.set(WindowState::Above, window.state.above);
+        state.set(WindowState::Sticky, window.state.sticky);
+        let parent = window.parent.map_or(0, WindowId::raw);
+        to.window(id.raw(), window.workspace.raw(), parent, info.app_id, info.title, state);
+    }
+}
+
+impl Dispatch2<DwergDesktopV1, State> for Object {
+    fn request(
+        &self,
+        state: &mut State,
+        _: &Client,
+        object: &DwergDesktopV1,
+        request: Request,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, State>,
+    ) {
+        match request {
+            Request::ActivateWindow { window } => {
+                if let Some(window) = WindowId::new(window) {
+                    state.show(View::Desktop);
+                    state.apply(Command::ActivateWindow(window));
+                }
+            }
+            Request::CloseWindow { window } => {
+                if let Some(window) = WindowId::new(window) {
+                    state.xdg.close(window);
+                }
+            }
+            Request::SetWindowState { window, state: which, on } => {
+                let window = WindowId::new(window).and_then(|id| state.desktop.layout().window(id));
+                let Some((id, mut now)) = window.map(|window| (window.id, window.state)) else { return };
+                let field = match which {
+                    WEnum::Value(WindowState::Minimized) => &mut now.minimized,
+                    WEnum::Value(WindowState::Maximized) => &mut now.maximized,
+                    WEnum::Value(WindowState::Fullscreen) => &mut now.fullscreen,
+                    WEnum::Value(WindowState::Above) => &mut now.above,
+                    WEnum::Value(WindowState::Sticky) => &mut now.sticky,
+                    _ => return object.post_error(Error::InvalidState, "not one state the shell can set"),
+                };
+                *field = on != 0;
+                state.apply(Command::SetState { window: id, state: now });
+            }
+            Request::MoveWindow { window, workspace } => {
+                if let (Some(window), Some(workspace)) = (WindowId::new(window), WorkspaceId::new(workspace)) {
+                    state.apply(Command::MoveToWorkspace { window, workspace });
+                }
+            }
+            Request::ActivateWorkspace { workspace } => {
+                if let Some(workspace) = WorkspaceId::new(workspace) {
+                    state.apply(Command::ActivateWorkspace(workspace));
+                }
+            }
+            Request::ShowOverview { state: view } => match view {
+                WEnum::Value(OverviewState::Closed) => state.show(View::Desktop),
+                WEnum::Value(OverviewState::Windows) => state.show(View::Windows),
+                WEnum::Value(OverviewState::Apps) => state.show(View::Apps),
+                _ => object.post_error(Error::InvalidState, "not a state of the overview"),
+            },
+            Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
+            _ => {}
+        }
+    }
+
+    fn destroyed(&self, state: &mut State, _: ClientId, object: &DwergDesktopV1) {
+        state.shell.desktops.retain(|desktop| desktop != object);
+    }
+}

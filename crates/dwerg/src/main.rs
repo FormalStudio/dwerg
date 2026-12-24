@@ -1,0 +1,57 @@
+//! The compositor's binary: reads the command line, picks a backend and runs `dwerg-comp` with it. Must never hold any
+//! behaviour of its own, so that the tests, which start `dwerg-desk` instead, miss nothing.
+
+use std::ffi::OsString;
+
+use clap::{Parser, ValueEnum};
+use dwerg_comp::{
+    ClockKind, Compositor, Options,
+    backend::{
+        headless::{Headless, HeadlessOutput},
+        nested,
+    },
+};
+
+/// The Dwerg desktop's compositor.
+#[derive(Parser)]
+#[command(version)]
+struct Arguments {
+    /// What shows the frames.
+    #[arg(long, value_enum, default_value = "tty")]
+    backend: Backend,
+    /// An output of the headless backend, like 1920x1080@120*2+notch=200x32. Can be given more than once.
+    #[arg(long, default_value = "1920x1080@60")]
+    output: Vec<HeadlessOutput>,
+    /// The name of the Wayland socket. The next free one without it.
+    #[arg(long)]
+    socket: Option<String>,
+    /// The shell's program with its arguments, or nothing for no shell.
+    #[arg(long, num_args = 0.., allow_hyphen_values = true, default_value = "dwerg-shell")]
+    shell: Vec<OsString>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Backend {
+    /// The displays of this machine.
+    Tty,
+    /// A window of another compositor.
+    Nested,
+    /// Memory.
+    Headless,
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_writer(std::io::stderr)
+        .init();
+    let Arguments { backend, output, socket, shell } = Arguments::parse();
+    let options = Options { socket, shell, ..Default::default() };
+    let compositor = Compositor::new(options, |handle| match backend {
+        Backend::Tty => dwerg_tty::open(handle),
+        Backend::Nested => nested::open(),
+        Backend::Headless => Headless::open(&output, ClockKind::Real),
+    })?;
+    compositor.run()?;
+    Ok(())
+}

@@ -1,0 +1,231 @@
+use dwerg_anim::Motion;
+use dwerg_layout::{Point, Rect};
+
+/// A progress several values follow, made with [`Scene::add_progress`](crate::Scene::add_progress).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProgressId(pub(crate) u64);
+
+/// A picture the renderer keeps under this number. Whoever makes pictures gives the numbers out and tells the renderer
+/// what they are; the scene only passes them on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ContentId(pub u64);
+
+/// One number of a node.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// At rest, or on its way by itself.
+    Own(Motion),
+    /// Between stops, by a shared progress. The stops rise by their position, and below the first and above the last
+    /// one the value stays what it is there. A stop can move as well: a window that is resized while the overview
+    /// closes.
+    Shared {
+        /// What it follows.
+        progress: ProgressId,
+        /// Positions and values.
+        stops: Vec<(f64, Motion)>,
+    },
+}
+
+impl From<f64> for Value {
+    fn from(value: f64) -> Self {
+        Self::Own(Motion::at(value))
+    }
+}
+
+/// A rectangle whose four numbers move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RectValue {
+    /// Left edge.
+    pub x: Value,
+    /// Upper edge.
+    pub y: Value,
+    /// Width.
+    pub width: Value,
+    /// Height.
+    pub height: Value,
+}
+
+impl From<Rect> for RectValue {
+    fn from(r: Rect) -> Self {
+        Self { x: r.x.into(), y: r.y.into(), width: r.width.into(), height: r.height.into() }
+    }
+}
+
+impl RectValue {
+    /// Where it is going, for one whose numbers move by themselves; a shared one counts as at 0 there.
+    pub fn at_rest(&self) -> Rect {
+        let end = |value: &Value| match value {
+            Value::Own(motion) => motion.target(),
+            Value::Shared { stops, .. } => stops.first().map_or(0., |(_, motion)| motion.target()),
+        };
+        Rect::new(end(&self.x), end(&self.y), end(&self.width), end(&self.height))
+    }
+
+    /// A rectangle that goes from stop to stop by a shared progress.
+    pub fn shared(progress: ProgressId, stops: &[(f64, Rect)]) -> Self {
+        let pick = |of: fn(&Rect) -> f64| Value::Shared {
+            progress,
+            stops: stops.iter().map(|(at, r)| (*at, Motion::at(of(r)))).collect(),
+        };
+        Self { x: pick(|r| r.x), y: pick(|r| r.y), width: pick(|r| r.width), height: pick(|r| r.height) }
+    }
+}
+
+/// An sRGB colour, not multiplied by its alpha. Each part goes from 0 to 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Color {
+    /// Red.
+    pub r: f32,
+    /// Green.
+    pub g: f32,
+    /// Blue.
+    pub b: f32,
+    /// Alpha.
+    pub a: f32,
+}
+
+impl Color {
+    /// From 0xAARRGGBB, as the shell protocol writes it.
+    pub fn from_argb(argb: u32) -> Self {
+        let part = |shift: u32| ((argb >> shift) & 0xff) as f32 / 255.;
+        Self { r: part(16), g: part(8), b: part(0), a: part(24) }
+    }
+}
+
+/// A colour whose four numbers move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColorValue {
+    /// Red.
+    pub r: Value,
+    /// Green.
+    pub g: Value,
+    /// Blue.
+    pub b: Value,
+    /// Alpha.
+    pub a: Value,
+}
+
+impl From<Color> for ColorValue {
+    fn from(c: Color) -> Self {
+        let value = |v: f32| f64::from(v).into();
+        Self { r: value(c.r), g: value(c.g), b: value(c.b), a: value(c.a) }
+    }
+}
+
+/// What a node draws in its rectangle, under its children.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Content {
+    /// Nothing: it groups its children.
+    #[default]
+    None,
+    /// One colour.
+    Color(ColorValue),
+    /// A picture, scaled to the rectangle.
+    Picture {
+        /// Which one.
+        id: ContentId,
+        /// The piece of it to show, in the picture's logical pixels. It moves in a title that scrolls.
+        source: RectValue,
+    },
+}
+
+/// What is behind a node: the look of a popup or the panel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    /// Over what is behind it.
+    pub color: Color,
+    /// How what is behind it is blurred, if at all.
+    pub blur: Option<Blur>,
+    /// A line inside the edge: its colour and width.
+    pub border: Option<(Color, f64)>,
+}
+
+/// A blur of what is behind a node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blur {
+    /// In logical pixels.
+    pub radius: f64,
+    /// Multiplies the blurred picture.
+    pub brightness: f32,
+}
+
+/// A shadow around a node's rectangle and corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shadow {
+    /// How far down.
+    pub offset: f64,
+    /// How soft, as in CSS.
+    pub blur: f64,
+    /// How much larger than the node, as in CSS.
+    pub spread: f64,
+    /// Its colour.
+    pub color: Color,
+}
+
+/// Moves and scales a node with its children, after its rectangle is known.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transform {
+    /// 1 for its own size.
+    pub scale: Value,
+    /// The point that stays where it is, from 0 to 1 over the rectangle.
+    pub origin: Point,
+    /// To the right.
+    pub x: Value,
+    /// Down.
+    pub y: Value,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Self { scale: 1.0.into(), origin: Point::new(0.5, 0.5), x: 0.0.into(), y: 0.0.into() }
+    }
+}
+
+/// Something on an output. Drawn from the back: shadow, material, content, children.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    /// In the coordinates of its parent, before the transform.
+    pub rect: RectValue,
+    /// Applied to it and its children.
+    pub transform: Transform,
+    /// Multiplies its own and its children's.
+    pub opacity: Value,
+    /// How dark it and its children are, from 0 to 1 for black. A window under a modal dialog.
+    pub shade: Value,
+    /// Of its corners.
+    pub radius: Value,
+    /// How far in from the left and the right edge its content goes from nothing to all.
+    pub fade: (Value, Value),
+    /// Whether its children end at its rectangle and corners.
+    pub clip: bool,
+    /// Around it.
+    pub shadow: Option<Shadow>,
+    /// Behind its content.
+    pub material: Option<Material>,
+    /// In it.
+    pub content: Content,
+    /// Whether [`Scene::hit`](crate::Scene::hit) finds it.
+    pub input: bool,
+    /// Whether it and its children are drawn.
+    pub visible: bool,
+}
+
+impl Node {
+    /// A plain node with this content.
+    pub fn new(rect: impl Into<RectValue>, content: Content) -> Self {
+        Self {
+            rect: rect.into(),
+            transform: Transform::default(),
+            opacity: 1.0.into(),
+            shade: 0.0.into(),
+            radius: 0.0.into(),
+            fade: (0.0.into(), 0.0.into()),
+            clip: false,
+            shadow: None,
+            material: None,
+            content,
+            input: false,
+            visible: true,
+        }
+    }
+}

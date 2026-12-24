@@ -1,0 +1,124 @@
+use std::{collections::BTreeMap, rc::Rc, time::Duration};
+
+use dwerg_anim::{Clock, Time, VirtualClock};
+use smithay::{
+    reexports::calloop::{
+        LoopHandle, RegistrationToken,
+        timer::{TimeoutAction, Timer},
+    },
+    utils::Monotonic,
+};
+
+use crate::State;
+
+/// Where the compositor's time comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClockKind {
+    /// `CLOCK_MONOTONIC`.
+    #[default]
+    Real,
+    /// It stands still until the control socket moves it, so a test gets the same frame at 83 ms every time.
+    Virtual,
+}
+
+/// `CLOCK_MONOTONIC`, which input events and `wp_presentation` use as well.
+struct RealClock(smithay::utils::Clock<Monotonic>);
+
+impl Clock for RealClock {
+    fn now(&self) -> Time {
+        Time::from_start(self.0.now().into())
+    }
+}
+
+/// Something that was to happen later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TimerId(u64);
+
+type Action = Box<dyn FnOnce(&mut State)>;
+
+/// The clock, and everything that waits for it.
+pub(crate) struct Timers {
+    clock: Rc<dyn Clock>,
+    /// Set when the clock is virtual, and then no source of the event loop waits.
+    by_hand: Option<Rc<VirtualClock>>,
+    waiting: BTreeMap<(Time, TimerId), Action>,
+    sources: BTreeMap<TimerId, RegistrationToken>,
+    last: u64,
+    handle: LoopHandle<'static, State>,
+}
+
+impl Timers {
+    pub fn new(kind: ClockKind, handle: LoopHandle<'static, State>) -> Self {
+        let by_hand = (kind == ClockKind::Virtual).then(|| Rc::new(VirtualClock::default()));
+        let clock: Rc<dyn Clock> = match &by_hand {
+            Some(clock) => clock.clone(),
+            None => Rc::new(RealClock(smithay::utils::Clock::new())),
+        };
+        Self { clock, by_hand, waiting: BTreeMap::new(), sources: BTreeMap::new(), last: 0, handle }
+    }
+}
+
+/// Time. Every module takes it from here and sets its timers here, never on the event loop, so that all of them stand
+/// still when a test's clock does.
+impl State {
+    /// The time now.
+    pub fn now(&self) -> Time {
+        self.timers.clock.now()
+    }
+
+    /// Now, in the milliseconds of `wl_surface.frame` and `wl_keyboard`.
+    pub fn milliseconds(&self) -> u32 {
+        self.now().since_start().as_millis() as u32
+    }
+
+    /// Does something at a time, or on the next turn of the event loop when that is past.
+    pub fn at(&mut self, when: Time, action: impl FnOnce(&mut Self) + 'static) -> TimerId {
+        self.timers.last += 1;
+        let id = TimerId(self.timers.last);
+        self.timers.waiting.insert((when, id), Box::new(action));
+        if self.timers.by_hand.is_none() {
+            let wait = Timer::from_duration(when - self.now());
+            let source = self.timers.handle.insert_source(wait, move |_, _, state| {
+                state.timers.sources.remove(&id);
+                state.fire((when, id));
+                TimeoutAction::Drop
+            });
+            match source {
+                Ok(token) => drop(self.timers.sources.insert(id, token)),
+                Err(error) => tracing::error!(%error, "a timer could not be set"),
+            }
+        }
+        id
+    }
+
+    /// Does something after a while.
+    pub fn after(&mut self, wait: Duration, action: impl FnOnce(&mut Self) + 'static) -> TimerId {
+        self.at(self.now() + wait, action)
+    }
+
+    /// Forgets a timer. One that is over is ignored.
+    pub fn cancel(&mut self, id: TimerId) {
+        self.timers.waiting.retain(|(_, other), _| *other != id);
+        if let Some(token) = self.timers.sources.remove(&id) {
+            self.timers.handle.remove(token);
+        }
+    }
+
+    fn fire(&mut self, key: (Time, TimerId)) {
+        if let Some(action) = self.timers.waiting.remove(&key) {
+            action(self);
+        }
+    }
+
+    /// Moves a virtual clock on, and does on the way what is due, each at its own time. A real clock ignores it.
+    #[cfg_attr(not(feature = "test-control"), allow(dead_code))]
+    pub(crate) fn advance(&mut self, by: Duration) {
+        let Some(clock) = self.timers.by_hand.clone() else { return };
+        let end = clock.now() + by;
+        while let Some(key) = self.timers.waiting.keys().next().copied().filter(|(when, _)| *when <= end) {
+            clock.advance_to(key.0);
+            self.fire(key);
+        }
+        clock.advance_to(end);
+    }
+}
