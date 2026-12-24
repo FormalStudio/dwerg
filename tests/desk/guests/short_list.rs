@@ -38,7 +38,7 @@ pub fn window(app: &mut App, id: &str, title: &str) -> Window {
     window
 }
 
-/// Lists that were told much already hear the rest ten times a second.
+/// Lists that were told much already hear the rest later.
 fn hear(desk: &Desk, app: &mut App) {
     desk.advance(Duration::from_millis(100));
     app.sync();
@@ -127,15 +127,19 @@ fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
     desk.control(&Command::Settings { toml: String::new() });
     discord.sync();
     assert_eq!(ids(&mut discord).len(), 2);
+
+    // It wants no new ones, and keeps those it has.
+    manager.stop();
+    window(&mut discord, "com.discordapp.Discord", "another");
+    game.toplevel.set_title("Portal 2".into());
+    playing.sync();
+    discord.sync();
+    assert_eq!((discord.told(&manager), discord.heard.listed.len()), (vec!["Finished"], 3));
+    assert_eq!(text(&discord, &handle, "Title"), "Portal 2");
     game.toplevel.destroy();
     playing.sync();
     discord.sync();
     assert_eq!(discord.last(&handle, "Closed"), Some("Closed"));
-
-    manager.stop();
-    window(&mut discord, "com.discordapp.Discord", "another");
-    discord.sync();
-    assert_eq!((discord.told(&manager), discord.heard.listed.len()), (vec!["Finished"], 3));
 }
 
 #[test]
@@ -159,7 +163,7 @@ fn who_has_the_privilege_sees_all_windows_and_is_obeyed() {
     let dialog = window(&mut notes, "org.example.Dialog", "save?");
     dialog.toplevel.set_parent(Some(&note.toplevel));
     notes.sync();
-    shell.bind::<ZwlrForeignToplevelManagerV1>();
+    let manager = shell.bind::<ZwlrForeignToplevelManagerV1>();
     assert_eq!(ids(&mut shell), ["org.example.Dialog", "org.example.Notes"]);
     let [parent, child] = ["org.example.Notes", "org.example.Dialog"].map(|id| listed(&shell, id));
     assert!(shell.last(&child, "Parent").unwrap().contains(&parent.id().to_string()));
@@ -174,6 +178,7 @@ fn who_has_the_privilege_sees_all_windows_and_is_obeyed() {
     shell.sync();
     let now = states(&shell, &parent);
     assert!(now.contains(&ACTIVATED) && !now.contains(&MINIMIZED), "it comes back to be large, and in use");
+    manager.stop();
     parent.set_minimized();
     parent.activate(&shell.seat);
     parent.close();
@@ -241,7 +246,7 @@ fn an_app_that_never_stops_changing_its_windows_does_not_flood_the_lists() {
     discord.sync();
     assert!(states(&discord, &handle).contains(&MINIMIZED), "the first news do not wait");
     let rounds = |app: &App| app.told(&handle).iter().filter(|event| **event == "Done").count();
-    for number in 1..=100 {
+    for number in 1..=200 {
         game.toplevel.set_title(number.to_string());
         playing.sync();
         game.toplevel.set_fullscreen(None);
@@ -251,7 +256,31 @@ fn an_app_that_never_stops_changing_its_windows_does_not_flood_the_lists() {
     }
     discord.sync();
     let told = rounds(&discord);
-    assert!(told < 25, "{told}");
+    assert!((90..=102).contains(&told), "{told}");
     hear(&desk, &mut discord);
-    assert_eq!((rounds(&discord), text(&discord, &handle, "Title").as_str()), (told + 1, "100"));
+    assert_eq!((rounds(&discord), text(&discord, &handle, "Title").as_str()), (told + 1, "200"));
+}
+
+/// The names in full are more than fits the socket of a client.
+#[test]
+fn many_windows_with_long_names_do_not_end_who_lists_them() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut playing, mut discord) = (app(&desk), app(&desk));
+    let games: Vec<_> = (0..120).map(|number| window(&mut playing, "steam_app_620", &number.to_string())).collect();
+    discord.bind::<ZwlrForeignToplevelManagerV1>();
+    discord.sync();
+    assert_eq!(discord.heard.listed.len(), 100, "as many as are told at once");
+    desk.advance(Duration::from_secs(5));
+    discord.sync();
+    assert_eq!(discord.heard.listed.len(), 120);
+    // Two bytes a letter, so that the end is in the middle of one.
+    let title = format!("a{}", "é".repeat(1950));
+    for some in games.chunks(20) {
+        some.iter().for_each(|game| game.toplevel.set_title(title.clone()));
+        playing.sync();
+    }
+    desk.advance(Duration::from_secs(5));
+    discord.sync();
+    let short = format!("a{}", "é".repeat(127));
+    assert!(discord.heard.listed.iter().all(|handle| text(&discord, handle, "Title") == short));
 }
