@@ -12,7 +12,7 @@ gpu = ctypes.c_void_p()
 nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(gpu))
 mhz, why, mw = ctypes.c_uint(), ctypes.c_ulonglong(), ctypes.c_uint()
 stop = time.time() + float(sys.argv[1])
-with open(sys.argv[2], "w") as out:
+with open(sys.argv[2], "w", 1) as out:
     while (now := time.time()) < stop:
         nv.nvmlDeviceGetClockInfo(gpu, 0, ctypes.byref(mhz))
         nv.nvmlDeviceGetCurrentClocksEventReasons(gpu, ctypes.byref(why))

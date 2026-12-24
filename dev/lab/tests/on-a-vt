@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Tries real/ with a real logind, systemd and kernel: in a VM, where the owner is a locked GNOME session and the
+desktop on the other VT is a script that ignores every request to end.   tests/on-a-vt [host]"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent.parent
+loader = importlib.machinery.SourceFileLoader("lab", str(HERE / "lab"))
+lab = importlib.util.module_from_spec(importlib.util.spec_from_loader("lab", loader))
+loader.exec_module(lab)
+
+HOST = {"lock": "/tmp/measuring", "real": {"user": "slot", "vt": 8, "limit": 300, "screens_lock": "/tmp/screens"}}
+# One process that stays in the login session, and one in a unit of the account's own systemd.
+DESKTOP = """#!/bin/bash
+systemctl --user set-environment LEFT=behind
+systemd-run --user --quiet --unit=stubborn bash -c "trap '' TERM; while :; do sleep 1; done"
+trap '' TERM HUP
+touch /tmp/up
+while :; do sleep 1; done
+"""
+SETUP = """set -e
+useradd -m slot && loginctl enable-linger slot
+echo 'lab ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/lab
+mkdir -p /opt/t/bin /opt/t/real && tar -x -C /opt/t/real
+mv /opt/t/real/real.py /opt/t/bin/ && cp /run/lab/labd /opt/t/real/
+printf %s {host} >/opt/t/bin/host.json; printf %s {desktop} >/opt/t/real/desktop
+chmod -R a+rX /opt/t && chmod +x /opt/t/real/desktop
+loginctl lock-session "$(loginctl list-sessions --no-legend | awk '$3 == "lab" && $4 == "seat0" {{print $1; exit}}')"
+"""
+failed = []
+
+
+def check(what, well, more=""):
+    print(time.strftime("%H:%M:%S"), "ok  " if well else "FAIL", what, "" if well else more, flush=True)
+    failed.extend([] if well else [what])
+
+
+with lab.Guest(lab.Host(sys.argv[1] if len(sys.argv) > 1 else "studio")) as g:
+    slot = lab.tomllib.loads((HERE / "slots/gnome.toml").read_text())
+    folder = Path(lab.tempfile.mkdtemp(prefix="on-a-vt-"))
+    lab.login(g, slot, lab.Log(folder))
+    # Its devices and trace would be in the way of the second one below.
+    g.labd.stdin.close()
+    g.labd.wait()
+    g.root(lab.UNTRACE)
+    files = [*lab.REAL, HERE / "real/real.py"]
+    tar = subprocess.run(["tar", "-c", *(a for f in files for a in ("-C", str(f.parent), f.name))], stdout=subprocess.PIPE, check=True)
+    quote = lab.shlex.quote
+    g.root(SETUP.format(host=quote(json.dumps(HOST)), desktop=quote(DESKTOP)), input=tar.stdout, text=False)
+    owner = g.root("cat /sys/class/tty/tty0/active").strip()
+
+    def stop():
+        p = subprocess.run([*g.ssh, "cd /; runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 python3 /opt/t/bin/real.py /opt/t stop"],
+                           capture_output=True, text=True)
+        check("stop works", p.returncode == 0, p)
+
+    def up(*options, more=""):
+        g.root("rm -f /tmp/up")
+        p = subprocess.Popen([*g.ssh, f"runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 python3 /opt/t/bin/real.py /opt/t up {' '.join(options)} -- "
+                              f"/opt/t/real/desktop {more}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        at = p.stdout.readline()
+        if not at:
+            raise SystemExit("real.py did not start")
+        g.root("timeout 10 sh -c 'until [ -e /tmp/up ]; do sleep 0.1; done'")
+        return p, json.loads(at)
+
+    def gone(what, vt, wait=16):
+        """Whether the session is over in time, the VT is `vt`, and the account is as it was."""
+        # The user manager itself, with its (sd-pam), stays: the account lingers.
+        look = ("for n in $(seq %d); do [ \"$(systemctl show dwerg-lab-session -p LoadState --value)\" = not-found ] && break; sleep 0.5; done; "
+                "cat /sys/class/tty/tty0/active; ps -U slot -o args= | grep -v -e 'systemd --user' -e '(sd-pam)' -e dbus-broker; "
+                "runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemctl --user show-environment | grep LEFT; "
+                "ls -d /tmp/dwerg-lab-real-* 2>/dev/null; pgrep -af '^python3 /opt/t/bin/real.py'; systemctl show dwerg-lab-session -p LoadState --value; true") % (wait * 2)
+        seen = g.root(look).split("\n")
+        check(what, seen == [vt, "not-found", ""], seen)
+
+    p, at = up()
+    check("the session has the screen", g.root("cat /sys/class/tty/tty0/active").strip() == "tty8")
+    second = subprocess.run([*g.ssh, "runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 timeout 3 python3 /opt/t/bin/real.py /opt/t up -- true </dev/zero"],
+                            capture_output=True, text=True)
+    check("a second one waits in line", second.returncode == 124 and "waiting" in second.stderr, second)
+    unit = f"systemd-run --quiet --pipe --collect --unit=dwerg-lab-labd.service -p BindsTo=dwerg-lab-session.service -p After=dwerg-lab-session.service -p {quote(f"ExecStopPost=/bin/sh -c '{lab.UNTRACE}'")} "
+    labd = subprocess.Popen([*g.ssh, unit + f"-E LAB_USER=slot -E LAB_VT=tty8 -E LAB_PICTURES={at['dir']}/pictures {at['dir']}/labd"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def ask(**command):
+        labd.stdin.write(json.dumps(command) + "\n")
+        labd.stdin.flush()
+        return json.loads(labd.stdout.readline())
+
+    outputs = ask(do="hello")["outputs"]
+    said = [ask(do="shot", output=o["slot"]).get("error", "a picture") for o in outputs]
+    check("no picture of a screen the session never drew on", outputs and all("nothing of this session" in s for s in said), said)
+    start = time.time()
+    p.stdin.close()
+    check("a clean end says so", p.wait() == 0, p.returncode)
+    check(f"and takes no longer than 15 s ({time.time() - start:.0f})", time.time() - start < 15)
+    gone("closing stdin ends all of it", owner)
+    labd.wait()
+    left = g.root("ls /sys/kernel/tracing/instances; cat /sys/kernel/tracing/kprobe_events").split()
+    check("no trace instance or probe is left", not left, left)
+
+    p, _ = up()
+    g.root("pkill -9 -f '^python3 /opt/t/bin/real.py'")
+    gone("a killed supervisor ends all of it", owner)
+    p.stdin.close()
+
+    p, _ = up()
+    p.kill()
+    gone("so does a connection that was cut", owner)
+
+    p, _ = up(more="2> >(true)")
+    g.root("chvt 3")
+    gone("and nobody left to tell it to", "tty3")
+    p.stdin.close()
+    g.root(f"chvt {owner.removeprefix('tty')}; sleep 1")
+
+    p, _ = up("--beat")
+    gone("so does a driver that went silent", owner, 40)
+    p.stdin.close()
+
+    p, _ = up()
+    g.root("chvt 3")
+    gone("another VT ends it and stays on the screen", "tty3")
+    p.stdin.close()
+    stop()
+    gone("a stop with nothing to stop leaves the VT alone", "tty3")
+    g.root(f"chvt {owner.removeprefix('tty')}; sleep 1")
+
+    p, _ = up()
+    stop()
+    gone("stop ends the one that runs", owner)
+    p.stdin.close()
+
+    p, _ = up()
+    # What his lock screen says when it goes away. It does not while its VT is hidden.
+    g.root("id=$(loginctl list-sessions --no-legend | awk '$3 == \"lab\" && $4 == \"seat0\" {print $1; exit}'); "
+           "path=$(busctl --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager GetSession s $id | jq -r '.data[0]'); "
+           "runuser -u lab -- busctl call org.freedesktop.login1 $path org.freedesktop.login1.Session SetLockedHint b false")
+    gone("the owner coming back ends it", owner)
+    p.stdin.close()
+with contextlib.suppress(OSError):
+    lab.shutil.rmtree(folder)
+sys.exit(f"{len(failed)} failed" if failed else 0)

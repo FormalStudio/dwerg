@@ -23,10 +23,16 @@ pub fn clock() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
+static VT: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("LAB_VT").ok());
+
+/// Whether these screens also belong to someone else.
+pub fn guarded() -> bool {
+    VT.is_some()
+}
+
 /// Fails when the screens and the input belong to another session than the measured one. In a virtual
 /// machine there is no other, and LAB_VT is not set.
 pub fn ours() -> io::Result<()> {
-    static VT: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("LAB_VT").ok());
     match &*VT {
         Some(vt) if std::fs::read_to_string("/sys/class/tty/tty0/active")?.trim() != vt => {
             Err(io::Error::other(format!("{vt} is not on the screen, someone else is")))
@@ -159,14 +165,13 @@ impl Lab {
                 c["ms"].as_u64().unwrap_or(300),
             )?),
             "settle" => {
-                let (ok, frames) = self.watcher.settle(
+                let (ok, flips, frames) = self.watcher.settle(
                     c["after"].as_u64().unwrap_or(0),
                     ms("quiet", 400),
                     c["floor"].as_u64().unwrap_or(0) as u32,
                     c["expect"].as_bool().unwrap_or(true),
                     timeout,
                 );
-                let flips = self.watcher.since(c["after"].as_u64().unwrap_or(0)).0;
                 Ok(json!({"ok": ok, "frames": frames, "flips": flips, "watcher": self.watcher.error()}))
             }
             "watch" => {
