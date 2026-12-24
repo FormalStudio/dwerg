@@ -442,3 +442,48 @@ fn a_swipe_that_goes_nowhere_shows_and_tells_nothing() {
         }
     }
 }
+
+#[test]
+fn reduced_motion_that_comes_or_goes_under_the_fingers_leaves_nothing_half_way() {
+    let still = |desk: &Desk, still: bool| {
+        desk.control(&Command::Settings { toml: format!("[appearance]\nreduced-motion = {still}") });
+    };
+    // Up from the desktop or down from the windows, on to the other view or back.
+    for (from, up) in [(0, -1.), (1, 1.)] {
+        for goes_on in [true, false] {
+            for before in [false, true] {
+                let what = format!("from {from}, goes on: {goes_on}, reduced before: {before}");
+                let desk = Desk::start(&["1280x800"]);
+                let mut app = app(&desk);
+                app.window((600, 400), RED);
+                let (mut shell, model) = follower(&desk);
+                let to = if goes_on { 1 - from } else { from };
+                view(&desk, to);
+                rest(&desk);
+                let expected = desk.capture(1);
+                view(&desk, from);
+                rest(&desk);
+                still(&desk, before);
+                shell.sync();
+                shell.forget();
+                fingers(&desk);
+                desk.swipe_by((0., up * 100.), ms(160));
+                still(&desk, !before);
+                let more = if goes_on { 140. } else { -30. };
+                desk.swipe_by((0., up * more), ms(160));
+                desk.advance(ms(300));
+                lift(&desk);
+                rest(&desk);
+                assert!(desk.capture(1) == expected, "{what}");
+                let events = told(&mut shell, &model);
+                let settled = events.iter().filter(|event| event.contains("Settled")).count();
+                assert_eq!(settled, 1, "{what}: {events:?}");
+                assert_eq!(events.last(), Some(&settled_at(to)), "{what}");
+            }
+        }
+    }
+}
+
+fn settled_at(view: u32) -> String {
+    settled(if view == 0 { CLOSED } else { WINDOWS })
+}

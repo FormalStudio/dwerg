@@ -43,8 +43,9 @@ impl State {
     /// Sends the overview to a view, on the way that `how` gives its progress.
     pub(super) fn go(&mut self, view: View, how: impl FnOnce(&mut Motion, Time)) {
         let still = self.settings.appearance.reduced_motion;
-        if self.desktop.view == view && (still || !self.desktop.goes) {
-            // It is there, or a cover is on its way to hide that it goes there.
+        // Fingers may have left it part of the way before motion was reduced, with no cover on its way to hide the rest.
+        let covers = still && self.desktop.cover.timer.is_some();
+        if self.desktop.view == view && (covers || !self.desktop.goes) {
             if !self.desktop.goes {
                 self.stay();
             }

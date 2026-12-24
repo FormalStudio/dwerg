@@ -206,7 +206,8 @@ impl State {
             if let Some(progress) = self.scene.progress_mut(self.desktop.overview) {
                 progress.jump(value);
             }
-            if way.is_none_or(|(before, ..)| before != to) {
+            // Also when it is the same way as before: motion may have been reduced until now.
+            if !self.desktop.goes || self.desktop.view != to {
                 self.head_for(to);
             }
             self.redraw_all();
