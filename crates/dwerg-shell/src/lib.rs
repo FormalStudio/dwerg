@@ -15,6 +15,7 @@ pub mod look;
 mod menu;
 pub mod model;
 pub mod panel;
+mod parts;
 mod search;
 mod shell;
 pub mod surface;

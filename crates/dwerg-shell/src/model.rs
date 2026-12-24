@@ -85,6 +85,8 @@ pub struct Desktop {
     layout: usize,
     /// Where the overview is or is going.
     pub overview: Overview,
+    /// Whether it is on its way there.
+    pub moving: bool,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -132,6 +134,7 @@ impl Desktop {
 
     /// Takes an event in. Returns whether everything is whole again.
     fn apply(&mut self, event: DesktopEvent) -> bool {
+        let moves = matches!(event, DesktopEvent::Overview { .. });
         match event {
             DesktopEvent::Output { output, name, width, height, flags, .. } => {
                 let primary = OutputFlags::from_bits_truncate(flags.into()).contains(OutputFlags::Primary);
@@ -172,12 +175,14 @@ impl Desktop {
                 return true;
             }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
-                self.overview = match state {
+                let going = match state {
                     WEnum::Value(OverviewState::Windows) => Overview::Windows,
                     WEnum::Value(OverviewState::Apps) => Overview::Apps,
                     _ => Overview::Closed,
                 };
-                return true;
+                let before = (self.overview, self.moving);
+                (self.overview, self.moving) = (going, moves);
+                return before != (going, moves);
             }
             DesktopEvent::Done => {
                 self.whole = true;

@@ -8,6 +8,8 @@ use nd_theme::color::with_alpha;
 
 use crate::style::{Style, Type};
 
+/// How much of the ink is behind a button whose surface is open.
+pub const OPEN: f32 = 0.28;
 /// What is left free around a button's pill, which the button still takes a click on.
 const MARGIN: Pixels = px(3.);
 
@@ -21,11 +23,18 @@ impl Style {
     pub fn bar_fill(&self, ink: Hsla, open: bool, held: Held) -> Hsla {
         let share = match (open, held) {
             (true, Held { hovered: true, .. } | Held { pressed: true, .. }) => 0.32,
-            (true, _) | (_, Held { pressed: true, .. }) => 0.28,
+            (true, _) | (_, Held { pressed: true, .. }) => OPEN,
             (_, Held { hovered: true, .. }) => 0.17,
             _ => 0.,
         };
         with_alpha(ink, ink.a * share)
+    }
+
+    /// The same for a button that is `lit` from behind, by [`OPEN`] of the ink, while it is open.
+    pub fn bar_fill_over(&self, ink: Hsla, lit: bool, held: Held) -> Hsla {
+        let whole = self.bar_fill(ink, lit, held);
+        let behind = if lit { ink.a * OPEN } else { 0. };
+        with_alpha(ink, 1. - (1. - whole.a) / (1. - behind))
     }
 
     /// A button of the bar: as high as the bar, so that the edge of the screen belongs to it, with a pill of `fill` in it.
@@ -73,14 +82,8 @@ impl Style {
         self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
     }
 
-    /// The dots of the workspaces, drawn for a view at `at`.
-    pub fn bar_dots(&self, dots: &crate::dots::Dots, at: f32, ink: Hsla) -> Div {
-        let row = div().relative().mx(self.em(12.)).w(dots.width()).h(dots.height());
-        row.children((0..dots.count()).map(|index| {
-            let dot = dots.dot(index, at);
-            let x = if self.is_rtl() { dots.width() - dot.x - dot.width } else { dot.x };
-            let ink = with_alpha(ink, ink.a * dot.opacity);
-            div().absolute().left(x).top(dot.y).w(dot.width).h(dot.height).rounded(dot.height / 2.).bg(ink)
-        }))
+    /// The room for the dots of the workspaces, which are drawn over the bar.
+    pub fn bar_dots(&self, dots: &crate::dots::Dots) -> Div {
+        div().relative().mx(self.em(12.)).w(dots.width()).h(dots.height())
     }
 }
