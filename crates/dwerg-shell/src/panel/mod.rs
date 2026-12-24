@@ -29,6 +29,7 @@ use crate::{
     look::Look,
     model::{Desktop, Overview},
     surface::{Role, Surface, SurfaceOptions, open_surface},
+    words,
 };
 
 /// How long a button takes to its new colour.
@@ -166,7 +167,7 @@ impl Panel {
                     return None;
                 }
                 let dots = style.bar_dots(&Dots::new(style, count), at as f32, ink);
-                (format!("Activities, workspace {} of {count}", at + 1).into(), dots.into_any_element())
+                (words::activities(at + 1, count), dots.into_any_element())
             }
             Item::Clock => {
                 let clock = self.shown.clock.read(cx);
@@ -174,11 +175,11 @@ impl Panel {
             }
             Item::Input => {
                 let layout = desktop.layout().filter(|_| desktop.layouts.len() > 1)?;
-                (format!("Keyboard, {}", layout.name).into(), style.bar_text(layout.short.clone()).into_any_element())
+                (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Status => {
                 let icons = &self.shown.status.read(cx).icons;
-                ("System".into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
+                (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
             }
         };
         let open = item == Item::Workspaces && desktop.overview != Overview::Closed;
@@ -229,7 +230,7 @@ impl Render for Panel {
             .row()
             .id("bar")
             .role(Name::Toolbar)
-            .aria_label("Top bar")
+            .aria_label(words::TOP_BAR)
             .on_key_down(cx.listener(move |panel, event, window, cx| panel.key(event, rtl, window, cx)))
             .relative()
             .size_full()

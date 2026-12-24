@@ -17,5 +17,6 @@ pub mod model;
 pub mod panel;
 mod shell;
 pub mod surface;
+mod words;
 
 pub use shell::Shell;

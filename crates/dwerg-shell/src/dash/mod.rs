@@ -29,6 +29,7 @@ use crate::{
     menu::{self, Menu, Place, Row},
     model::{Desktop, Overview},
     surface::{Role, Surface, SurfaceOptions, open_surface},
+    words,
 };
 
 /// How long the fill under an item takes to come and go.
@@ -39,8 +40,6 @@ const LABEL_WAITS: Duration = Duration::from_millis(300);
 
 /// The group of an item and its face.
 const PRESSED: &str = "item";
-
-const APPS: &str = "Apps";
 
 /// Something of the dash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -421,7 +420,7 @@ impl Dash {
         let shape = self.shape(style.shell.look.grid, cx);
         let layout = Layout::new(shape, self.scrolled, &style, window);
         let (name, left) = match item {
-            Item::Grid => (APPS.into(), layout.button()),
+            Item::Grid => (words::APPS.into(), layout.button()),
             Item::App(id) => {
                 let entries = self.apps.read(cx).entries();
                 let index = entries.iter().position(|entry| entry.id == *id)?;
@@ -568,11 +567,7 @@ impl Dash {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let name = match entry.windows.len() {
-            0 => entry.name.clone(),
-            1 => format!("{}, 1 window", entry.name).into(),
-            more => format!("{}, {more} windows", entry.name).into(),
-        };
+        let name = words::app(&entry.name, entry.windows.len());
         let icon = AppIcon::new(&entry.icon, shape.icon(), window, cx);
         let icon = Rc::new(move || icon.draw().into_any_element());
         let face = Face { name, icon, runs: !entry.windows.is_empty() };
@@ -623,12 +618,12 @@ impl Render for Dash {
         let (side, ink) = (shape.icon(), style.shell.text);
         let icon =
             move || glyph(Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"), side, ink, nd_adwaita::button::STROKE);
-        let face = Face { name: APPS.into(), icon: Rc::new(icon), runs: false };
+        let face = Face { name: words::APPS.into(), icon: Rc::new(icon), runs: false };
         let apps = self.item(Item::Grid, face, &style, (&shape, [px(0.); 2]), window, cx);
         div()
             .id("dash")
             .role(Name::Toolbar)
-            .aria_label("Dash")
+            .aria_label(words::DASH)
             .relative()
             .size_full()
             .on_key_down(cx.listener(move |dash, event, window, cx| dash.key(event, rtl, window, cx)))

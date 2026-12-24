@@ -6,7 +6,10 @@ use dwerg_services::apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, 
 use dwerg_settings::{Click, Dock, write_pinned};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
-use crate::model::{Desktop, Overview};
+use crate::{
+    model::{Desktop, Overview},
+    words,
+};
 
 /// An app as the dash shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -195,7 +198,7 @@ fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<
     let mut more = Vec::new();
     if let Some(app) = app {
         if app.opens_windows() && app.action(NEW_WINDOW).is_none() {
-            more.push(("New window".into(), Offer::Start(Start::NewWindow)));
+            more.push((words::NEW_WINDOW.into(), Offer::Start(Start::NewWindow)));
         }
         let action = |action: &apps::Action| {
             let what = if action.id == NEW_WINDOW { Start::NewWindow } else { Start::Action(action.id.clone()) };
@@ -204,11 +207,11 @@ fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<
         more.extend(app.actions.iter().map(action));
     }
     match (entry.pinned, app) {
-        (true, _) => more.push(("Unpin".into(), Offer::Unpin)),
-        (false, Some(_)) => more.push(("Pin to dash".into(), Offer::Pin)),
+        (true, _) => more.push((words::UNPIN.into(), Offer::Unpin)),
+        (false, Some(_)) => more.push((words::PIN.into(), Offer::Pin)),
         (false, None) => {}
     }
-    let quit = (!entry.windows.is_empty()).then(|| ("Quit".into(), Offer::Quit));
+    let quit = (!entry.windows.is_empty()).then(|| (words::QUIT.into(), Offer::Quit));
     vec![windows.collect(), more, quit.into_iter().collect()]
 }
 
@@ -256,7 +259,7 @@ fn unknown(number: u32, app_id: &str, title: &str) -> Entry {
         "" => (format!("window {number}"), title),
         _ => (app_id.to_owned(), app_id.rsplit('.').next().unwrap_or(app_id)),
     };
-    let name = if name.is_empty() { "Unknown app" } else { name };
+    let name = if name.is_empty() { words::UNKNOWN_APP } else { name };
     Entry { id: id.into(), name: name.to_owned().into(), icon: "".into(), pinned: false, windows: Vec::new() }
 }
 
@@ -306,7 +309,7 @@ mod tests {
         let none = Vec::<String>::new();
         assert_eq!(
             labels(&files, all.get("org.example.Files"), &desktop),
-            [none.clone(), vec!["New window".into(), "Unpin".into()], none.clone()]
+            [none.clone(), vec!["New Window".into(), "Unpin".into()], none.clone()]
         );
         // The one used last is first, and the app's own words for another window take the place of ours.
         let mut app = all.get("org.example.Notes").unwrap().clone();
@@ -314,7 +317,7 @@ mod tests {
         app.actions = vec![action(NEW_WINDOW, "Neues Fenster"), action("todo", "New\nto-do")];
         assert_eq!(
             labels(&notes, Some(&app), &desktop),
-            [vec!["Title 3", "Title 1"], vec!["Neues Fenster", "New to-do", "Pin to dash"], vec!["Quit"]]
+            [vec!["Title 3", "Title 1"], vec!["Neues Fenster", "New to-do", "Pin to Dash"], vec!["Quit"]]
         );
         assert_eq!(offers(&notes, Some(&app), &desktop)[1][0].1, Offer::Start(Start::NewWindow));
         assert_eq!(labels(&paint, None, &desktop), [vec!["Title 2".to_owned()], none, vec!["Quit".into()]]);
