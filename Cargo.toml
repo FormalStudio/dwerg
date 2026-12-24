@@ -28,7 +28,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "777bc4153e9acdc16a6f8cb6d3ac0325005ed372", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "777bc4153e9acdc16a6f8cb6d3ac0325005ed372", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_udev"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
@@ -38,6 +38,9 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad
 anyhow = "1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
+drm-ffi = "0.9"
+libc = "0.2"
+libdisplay-info = "0.4"
 material-colors = "0.5"
 png = "0.18"
 rustix = { version = "1", features = ["fs", "mm", "net", "process", "thread", "time"] }
@@ -86,7 +89,7 @@ dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
   "smithay", "cosmic-text", "rustix", "serde", "serde_json", "thiserror", "tracing",
 ]
-dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
+dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita"]
 dwerg-shell = [

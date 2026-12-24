@@ -8,7 +8,19 @@ publish.workspace = true
 
 [dependencies]
 dwerg-comp.workspace = true
+dwerg-render.workspace = true
+drm-ffi.workspace = true
+libc.workspace = true
+libdisplay-info.workspace = true
+rustix.workspace = true
 smithay.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+dwerg-comp = { workspace = true, features = ["test-control"] }
+dwerg-test.workspace = true
+serde_json.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
