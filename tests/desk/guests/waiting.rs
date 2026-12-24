@@ -1,7 +1,15 @@
-//! Commits whose buffer is not ready. No device is needed: the test says when a buffer is.
+//! Commits whose buffer is not ready. The test says when a buffer is, except in the last one, which needs a DRM
+//! device: `dev/vm guests::waiting` has one.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command as Process, Stdio},
+    sync::mpsc,
+    time::Duration,
+};
 
 use dwerg_comp::control::Command;
-use dwerg_test::Desk;
+use dwerg_test::{Desk, program};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::{BLUE, GREEN, RED, window_at};
@@ -151,4 +159,42 @@ fn a_client_that_never_stops_committing_is_ended() {
     good.sync();
     assert_eq!(desk.until("it is gone", |report| report.windows.is_empty()).waiting, 0);
     assert!(desk.is_alive());
+}
+
+/// With the kernel's own sync points, the real protocol and a program of its own.
+#[test]
+fn a_picture_is_shown_when_its_point_is_reached_and_the_one_before_goes_back() {
+    let desk = Desk::start(&["640x480"]);
+    let mut late = Process::new(program("dwerg-late"));
+    late.env("XDG_RUNTIME_DIR", desk.dir()).env("WAYLAND_DISPLAY", desk.socket().file_name().unwrap());
+    let mut late = late.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (says, said) = mpsc::channel();
+    let output = BufReader::new(late.stdout.take().unwrap());
+    std::thread::spawn(move || output.lines().try_for_each(|line| says.send(line.unwrap())));
+    let next = || {
+        let mut tries = (0..1500).map(|_| {
+            desk.frame();
+            said.recv_timeout(Duration::from_millis(20)).ok()
+        });
+        tries.find_map(|line| line).unwrap()
+    };
+    let first = next();
+    if first.starts_with("no ") {
+        late.wait().unwrap();
+        assert!(std::env::var_os("DWERG_DEVICE").is_none(), "{first}");
+        return eprintln!("not tested: {first}");
+    }
+    // The first window opens there.
+    let middle = || desk.capture(1).at(320, 240);
+    assert_eq!((first.as_str(), next().as_str(), middle()), ("blue", "waiting", rgba(BLUE)));
+    desk.until("red waits", |report| report.waiting == 1);
+    (0..10).for_each(|_| desk.frame());
+    assert_eq!((middle(), said.try_recv().is_err()), (rgba(BLUE), true));
+
+    let mut input = late.stdin.take().unwrap();
+    input.write_all(b"\n").unwrap();
+    assert_eq!((next().as_str(), next().as_str(), middle()), ("red", "released", rgba(RED)));
+    assert_eq!(desk.report().waiting, 0);
+    drop(input);
+    assert!(late.wait().unwrap().success());
 }

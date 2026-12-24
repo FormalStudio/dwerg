@@ -1,12 +1,12 @@
 //! A backend without a display. It draws into memory with Mesa's software renderer, at the rate its outputs say.
 
-use std::{collections::BTreeMap, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, str::FromStr, time::Duration};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
-use smithay::wayland::presentation::Refresh;
+use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
 use super::{Backend, BackendError, OutputInfo, Schedule, Submission};
 use crate::{
@@ -205,6 +205,14 @@ impl Backend for Headless {
 
     fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer> {
         (device == Self::DEVICE).then_some(&mut self.renderer)
+    }
+
+    /// Nothing is drawn on it, but only the kernel's driver of a GPU has sync points.
+    fn sync_device(&self) -> Option<DrmDeviceFd> {
+        // The kernel numbers render nodes from 128 on, and has 64 of them at most.
+        let open = |number| File::options().read(true).write(true).open(format!("/dev/dri/renderD{number}"));
+        let node = (128..192).find_map(|number| open(number).ok())?;
+        Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(node))))
     }
 
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
