@@ -58,6 +58,10 @@ then on any Linux machine.
 GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.
 Their pictures, latency and memory are compared after every milestone.
 
+Games are judged by how they feel and not by frames per second alone: the time between the frames that
+reach the screen, how even it is, its worst moments, and the delay from input to picture. A higher
+average with more stutter counts as worse.
+
 ## The baseline to beat
 
 Read off the owner's GNOME Shell 51.2 session on 2026-12-24, 20 hours after login:
