@@ -38,7 +38,7 @@ pub fn window(app: &mut App, id: &str, title: &str) -> Window {
     window
 }
 
-/// Lists are told of new names ten times a second at most.
+/// Lists that were told much already hear the rest ten times a second.
 fn hear(desk: &Desk, app: &mut App) {
     desk.advance(Duration::from_millis(100));
     app.sync();
@@ -229,24 +229,29 @@ fn an_overlay_finds_the_game_and_follows_it_to_another_output() {
 }
 
 #[test]
-fn an_app_that_always_changes_its_title_does_not_flood_the_lists() {
+fn an_app_that_never_stops_changing_its_windows_does_not_flood_the_lists() {
     let desk = Desk::start(&["640x480"]);
     let (mut playing, mut discord) = (app(&desk), app(&desk));
     let game = window(&mut playing, "steam_app_620", "0");
     discord.bind::<ZwlrForeignToplevelManagerV1>();
     discord.sync();
     let handle = listed(&discord, "steam_app_620");
-    hear(&desk, &mut discord);
-    for number in 1..=200 {
-        game.toplevel.set_title(number.to_string());
-        playing.sync();
-    }
     game.toplevel.set_minimized();
     playing.sync();
     discord.sync();
-    assert!(states(&discord, &handle).contains(&MINIMIZED), "what is no name does not wait");
-    let titles = |app: &App| app.told(&handle).iter().filter(|event| event.starts_with("Title")).count();
-    assert_eq!((titles(&discord), text(&discord, &handle, "Title").as_str()), (2, "1"));
+    assert!(states(&discord, &handle).contains(&MINIMIZED), "the first news do not wait");
+    let rounds = |app: &App| app.told(&handle).iter().filter(|event| **event == "Done").count();
+    for number in 1..=100 {
+        game.toplevel.set_title(number.to_string());
+        playing.sync();
+        game.toplevel.set_fullscreen(None);
+        playing.sync();
+        game.toplevel.unset_fullscreen();
+        playing.sync();
+    }
+    discord.sync();
+    let told = rounds(&discord);
+    assert!(told < 25, "{told}");
     hear(&desk, &mut discord);
-    assert_eq!((titles(&discord), text(&discord, &handle, "Title").as_str()), (3, "200"));
+    assert_eq!((rounds(&discord), text(&discord, &handle, "Title").as_str()), (told + 1, "100"));
 }
