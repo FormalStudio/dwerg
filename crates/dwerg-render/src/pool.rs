@@ -80,6 +80,7 @@ impl Pool {
         Ok(Lease { target: Some(target), pool: self.clone() })
     }
 
+    #[expect(clippy::disallowed_methods, reason = "nothing is drawn")]
     fn make(&self, gles: &mut GlesRenderer, format: Format, size: (i32, i32)) -> Result<Target, GlesError> {
         let up = |length: i32| (length.max(1) + STEP - 1) / STEP * STEP;
         let size = (up(size.0), up(size.1));

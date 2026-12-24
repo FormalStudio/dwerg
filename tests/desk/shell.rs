@@ -65,6 +65,26 @@ fn neither_process_wakes_up_at_rest() {
     budget!("core", "shell-wakeups", shell);
 }
 
+/// The compositor moves it, so the shell draws once for each motion and not for its steps.
+#[test]
+fn a_shell_commits_once_when_a_popup_opens_and_once_when_it_closes() {
+    let desk = start(ClockKind::Virtual);
+    desk.control(&Command::Pointer { x: 320., y: 300. });
+    desk.until("everything is drawn", |r| drawn(r) && popup(r) == Some((1, (300, 200))));
+    desk.advance(OPENING);
+    let motion = || {
+        let cost = desk.cost(|| {
+            desk.control(&Command::Toggle { name: "quick-settings".into() });
+            desk.advance(OPENING);
+        });
+        assert!(cost.frames.iter().filter(|frame| frame.changed).count() > 5, "nothing moved");
+        println!("{:?}", cost.commits);
+        cost.commits()
+    };
+    let (opens, closes) = (motion(), motion());
+    budget!("core", "shell-commits-for-a-motion", opens.max(closes));
+}
+
 #[test]
 fn the_panels_stay_when_the_shell_is_killed() {
     let desk = start(ClockKind::Virtual);
