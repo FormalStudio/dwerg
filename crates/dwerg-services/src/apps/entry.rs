@@ -116,7 +116,8 @@ impl App {
         if entry.get("Type") != Some("Application") || entry.is("Hidden") {
             return None;
         }
-        if entry.get("TryExec").is_some_and(|program| !session.has_program(&unescape(program))) {
+        let needs = entry.get("TryExec").map(unescape).filter(|program| !program.is_empty());
+        if needs.is_some_and(|program| !session.has_program(&program)) {
             return None;
         }
         let name = entry.text("Name")?;
@@ -228,42 +229,48 @@ fn unescape(value: &str) -> String {
     text
 }
 
-/// The program and its arguments from an `Exec`, started without a file. Nothing when a quote is not closed.
+/// The program and its arguments from an `Exec`, started without a file, as GLib reads them: with the quotes of a shell,
+/// and with the codes also inside of quotes. Nothing when a quote is not closed.
 fn arguments(exec: &str, name: &str, icon: &str, file: &Path) -> Option<Vec<String>> {
     let mut found = Vec::new();
+    let mut argument: Option<String> = None;
+    let mut quote = None;
     let mut chars = exec.chars().peekable();
-    loop {
-        while chars.next_if(|c| c.is_whitespace()).is_some() {}
-        if chars.peek().is_none() {
-            return Some(found);
-        }
-        let (mut argument, mut quoted, mut only_codes) = (String::new(), false, true);
-        while let Some(c) = chars.next_if(|c| quoted || !c.is_whitespace()) {
-            match c {
-                '"' => quoted = !quoted,
-                '\\' => argument.extend(chars.next()),
-                '%' if !quoted => match chars.next() {
-                    Some('%') => argument.push('%'),
-                    Some('c') => argument.push_str(name),
-                    Some('k') => argument.push_str(&file.to_string_lossy()),
-                    Some('i') if !icon.is_empty() => {
-                        found.push("--icon".to_owned());
-                        argument.push_str(icon);
-                    }
-                    // The files and addresses it would open, and codes that are no longer in use.
-                    _ => continue,
-                },
-                c => argument.push(c),
+    while let Some(c) = chars.next() {
+        match (c, quote) {
+            (c, None) if c.is_whitespace() => found.extend(argument.take()),
+            ('"' | '\'', None) => {
+                quote = Some(c);
+                // One without anything in it is an argument too.
+                argument.get_or_insert_default();
             }
-            only_codes = false;
-        }
-        if quoted {
-            return None;
-        }
-        if !only_codes {
-            found.push(argument);
+            (c, Some(open)) if c == open => quote = None,
+            ('%', _) => match chars.next() {
+                Some('c') => argument.get_or_insert_default().push_str(name),
+                Some('k') => argument.get_or_insert_default().push_str(&file.to_string_lossy()),
+                Some('i') if !icon.is_empty() => {
+                    let argument = argument.get_or_insert_default();
+                    argument.push_str("--icon");
+                    match quote {
+                        Some(_) => argument.push(' '),
+                        None => found.push(std::mem::take(argument)),
+                    }
+                    argument.push_str(icon);
+                }
+                Some('%') | None => argument.get_or_insert_default().push('%'),
+                // The files and addresses it would open, and codes that are no longer in use.
+                Some(_) => {}
+            },
+            ('\\', None) => argument.get_or_insert_default().extend(chars.next()),
+            ('\\', Some('"')) => {
+                let escaped = chars.next_if(|c| matches!(c, '"' | '\\' | '`' | '$' | '\n'));
+                argument.get_or_insert_default().push(escaped.unwrap_or('\\'));
+            }
+            (c, _) => argument.get_or_insert_default().push(c),
         }
     }
+    found.extend(argument);
+    quote.is_none().then_some(found)
 }
 
 #[cfg(test)]
@@ -334,12 +341,23 @@ Exec=editor
         for line in ["Hidden=true", "TryExec=/there/is/no/such/program", "Type=Link"] {
             assert_eq!(with(line), None, "{line}");
         }
+        assert!(with("TryExec=").is_some(), "it needs nothing");
     }
 
     #[test]
-    fn a_command_with_an_open_quote_is_none_and_an_empty_argument_stays() {
-        let of = |exec| arguments(exec, "Name", "icon", Path::new("/a.desktop"));
+    fn a_command_is_read_as_glib_reads_it() {
+        let of = |exec| arguments(exec, "My App", "icon", Path::new("/a.desktop"));
         assert_eq!(of("run \"a"), None);
-        assert_eq!(of("run \"\" %f %i --file=%k").unwrap(), ["run", "", "--icon", "icon", "--file=/a.desktop"]);
+        for (exec, arguments) in [
+            ("run \"\" %f %i --file=%k %U", ["run", "", "--icon", "icon", "--file=/a.desktop"].as_slice()),
+            ("sh -c \"date +%%F\"", &["sh", "-c", "date +%F"]),
+            ("viewer \"%U\"", &["viewer", ""]),
+            ("viewer --open=%u", &["viewer", "--open="]),
+            ("sh -c 'echo \"hi\"  there \\n'", &["sh", "-c", "echo \"hi\"  there \\n"]),
+            ("run a\\ b \"\\$x \\n\" 100%", &["run", "a b", "$x \\n", "100%"]),
+            ("run --name=\"%c\" %c", &["run", "--name=My App", "My App"]),
+        ] {
+            assert_eq!(of(exec).unwrap(), arguments, "{exec}");
+        }
     }
 }

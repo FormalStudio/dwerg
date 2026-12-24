@@ -123,7 +123,11 @@ impl Ticks {
         let next = Timespec { tv_sec: (now.div_euclid(step) + 1) * step, tv_nsec: 0 };
         let once = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: next };
         let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
-        timerfd_settime(self.0.get_ref(), flags, &once)?;
+        match timerfd_settime(self.0.get_ref(), flags, &once) {
+            // Somebody set the clock just now. The timer runs all the same.
+            Ok(_) | Err(Errno::CANCELED) => {}
+            Err(error) => return Err(error.into()),
+        }
         let read = |timer: &OwnedFd| match rustix::io::read(timer, &mut [0; 8]) {
             Ok(_) | Err(Errno::CANCELED) => Ok(()),
             Err(error) => Err(error.into()),

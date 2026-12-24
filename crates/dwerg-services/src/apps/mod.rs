@@ -6,8 +6,13 @@ mod watch;
 
 use std::{
     collections::{BTreeMap, HashSet},
+    fs::File,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
 };
+
+use rustix::fs::OFlags;
 
 pub use entry::{Action, App, NEW_WINDOW, Session};
 pub use launch::{Start, start};
@@ -41,9 +46,9 @@ impl Apps {
                 if !seen.insert(id.clone()) {
                     continue;
                 }
-                match std::fs::read(&file) {
+                match text(&file) {
                     Ok(text) => {
-                        let app = App::read(&id, &file, &String::from_utf8_lossy(&text), session);
+                        let app = App::read(&id, &file, &text, session);
                         apps.extend(app.map(|app| (id, app)));
                     }
                     Err(error) => tracing::warn!("{}: {error}", file.display()),
@@ -99,6 +104,23 @@ impl Apps {
 /// Programs that run others, so their name says nothing about the app.
 const RUNNERS: [&str; 9] = ["sh", "bash", "env", "python", "python3", "node", "java", "flatpak", "steam"];
 
+/// More than any desktop file has.
+const MOST: u64 = 1 << 20;
+
+/// The text of a desktop file.
+fn text(file: &Path) -> io::Result<String> {
+    // To open a pipe would wait for somebody who writes into it.
+    let file = File::options().read(true).custom_flags(OFlags::NONBLOCK.bits() as i32).open(file)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("it is no regular file"));
+    }
+    let mut text = Vec::new();
+    if file.take(MOST + 1).read_to_end(&mut text)? as u64 > MOST {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
 /// The desktop files of a folder with their ids, in which a folder below is a part of the name.
 fn files(folder: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
@@ -116,6 +138,8 @@ fn files(folder: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
 
 #[cfg(test)]
 mod tests {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+
     use super::*;
 
     fn apps(all: &[(&str, &str, &str)]) -> Apps {
@@ -174,6 +198,8 @@ mod tests {
         write(shared.join("kde/c.desktop"), "Name=Below");
         write(own.join("a.desktop"), "Name=Own");
         write(own.join("b.desktop"), "Name=Own\nHidden=true");
+        write(own.join("d.desktop"), &format!("Name=Endless\n#{}", "x".repeat(MOST as usize)));
+        mknodat(CWD, own.join("pipe.desktop"), FileType::Fifo, Mode::RUSR, 0).unwrap();
         let variable = |name: &str| match name {
             "XDG_DATA_HOME" => Some(dir.join("own").display().to_string()),
             "XDG_DATA_DIRS" => Some(format!("{0}:{0}:relative", dir.join("shared").display())),

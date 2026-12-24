@@ -3,10 +3,14 @@ use std::{
     hash::{BuildHasher, RandomState},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
+use rustix::fs::{Access, access};
 use zbus::{
     Connection,
+    connection::Builder,
     names::WellKnownName,
     zvariant::{ObjectPath, Value},
 };
@@ -33,6 +37,9 @@ pub enum Failed {
     /// It has no command, and it could not be asked on the bus.
     #[error("it has no command, and the bus says: {0}")]
     NoCommand(String),
+    /// It was asked on the bus and may still come.
+    #[error("{0} has not answered in time")]
+    Silent(&'static str),
     /// The system did not start it.
     #[error("{0}")]
     System(#[from] std::io::Error),
@@ -43,7 +50,38 @@ pub enum Failed {
 /// An app that is on the bus is asked there, so one that runs already stays the only one. Any other is started as a
 /// service of systemd, and without systemd as a process that outlives the shell.
 pub async fn start(app: &App, what: &Start, token: Option<&str>) -> Result<(), Failed> {
-    start_on(Connection::session().await, app, what, token).await
+    start_on(session().await, app, what, token).await
+}
+
+/// How long somebody on the bus may take, which is the limit that D-Bus itself has.
+const PATIENCE: Duration = Duration::from_secs(25);
+
+/// The one connection that all apps are started with, for as long as it holds.
+async fn session() -> zbus::Result<Connection> {
+    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
+    let kept = || BUS.lock().unwrap_or_else(PoisonError::into_inner);
+    let there = kept().clone();
+    if let Some(bus) = there {
+        // Only a call says that the bus has gone.
+        let answers = async { zbus::fdo::DBusProxy::new(&bus).await?.get_id().await };
+        if answers.await.is_ok() {
+            return Ok(bus);
+        }
+        *kept() = None;
+    }
+    let new = Builder::session()?.method_timeout(PATIENCE).build().await?;
+    Ok(kept().get_or_insert(new).clone())
+}
+
+/// Whether nobody has said no: the call may still have its effect, so to do the same in another way could do it twice.
+fn is_silence(error: &zbus::Error) -> bool {
+    match error {
+        zbus::Error::InputOutput(error) => error.kind() == std::io::ErrorKind::TimedOut,
+        zbus::Error::MethodError(name, ..) => {
+            ["org.freedesktop.DBus.Error.Timeout", "org.freedesktop.DBus.Error.TimedOut"].contains(&name.as_str())
+        }
+        _ => false,
+    }
 }
 
 async fn start_on(bus: zbus::Result<Connection>, app: &App, what: &Start, token: Option<&str>) -> Result<(), Failed> {
@@ -60,19 +98,21 @@ async fn start_on(bus: zbus::Result<Connection>, app: &App, what: &Start, token:
         };
         match asked {
             Ok(()) => return Ok(()),
+            Err(error) if is_silence(&error) => return Err(Failed::Silent("the app")),
             Err(error) => said = error.to_string(),
         }
-        tracing::warn!("{} did not answer on the bus and is started by its command: {said}", app.id);
+        tracing::warn!("{} can not be asked on the bus and is started by its command: {said}", app.id);
     }
     let command = action.map_or(&app.exec, |action| &action.exec);
     let terminal = app.terminal.then(|| "xdg-terminal-exec".to_owned());
     let mut arguments = terminal.into_iter().chain(command.iter().cloned());
     let Some(name) = arguments.next().filter(|_| !command.is_empty()) else { return Err(Failed::NoCommand(said)) };
     let program = find(&name).ok_or(Failed::NoProgram(name))?;
-    let run = Run { app, program, arguments: arguments.collect(), token };
+    let run = Run { app, program, arguments: arguments.collect(), folder: folder(app), token };
     match bus {
         Ok(bus) => match run.as_service(&bus).await {
             Ok(()) => return Ok(()),
+            Err(error) if is_silence(&error) => return Err(Failed::Silent("systemd")),
             Err(error) => tracing::info!("{} is started without systemd: {error}", app.id),
         },
         Err(error) => tracing::info!("{} is started without a bus: {error}", app.id),
@@ -108,10 +148,21 @@ fn find(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(name)).find(|file| file.is_file())
 }
 
+/// The folder that an app wants to run in, or the user's own when it can not be there.
+fn folder(app: &App) -> Option<PathBuf> {
+    let wanted = app.folder.as_ref()?;
+    if wanted.is_dir() && access(wanted, Access::EXEC_OK).is_ok() {
+        return Some(wanted.clone());
+    }
+    tracing::warn!("{} wants to run in {}, which is no folder it can use", app.id, wanted.display());
+    std::env::home_dir()
+}
+
 struct Run<'a> {
     app: &'a App,
     program: PathBuf,
     arguments: Vec<String>,
+    folder: Option<PathBuf>,
     token: Option<&'a str>,
 }
 
@@ -131,9 +182,10 @@ impl Run<'_> {
             // A program that only starts another and ends does not take that one along.
             ("ExitType", Value::from("cgroup")),
             ("Environment", Value::from(environment)),
-            ("ExecStart", Value::from(vec![(&*program, command, false)])),
+            // Otherwise systemd puts variables of its own in the place of every $ in them.
+            ("ExecStartEx", Value::from(vec![(&*program, command, vec!["no-env-expand"])])),
         ];
-        if let Some(folder) = &self.app.folder {
+        if let Some(folder) = &self.folder {
             properties.push(("WorkingDirectory", Value::from(folder.to_string_lossy().into_owned())));
         }
         let more: Vec<(&str, Vec<(&str, Value<'_>)>)> = Vec::new();
@@ -149,7 +201,7 @@ impl Run<'_> {
     fn alone(&self) -> std::io::Result<()> {
         let mut command = Command::new("setsid");
         command.arg("--fork").arg(&self.program).args(&self.arguments).envs(self.environment()).stdin(Stdio::null());
-        if let Some(folder) = &self.app.folder {
+        if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
         let ended = command.status()?;
@@ -177,10 +229,9 @@ mod tests {
         io::{BufRead, BufReader},
         process::Child,
         sync::mpsc::{Receiver, Sender, channel},
-        time::Duration,
     };
 
-    use zbus::{connection::Builder, interface, zvariant::OwnedValue};
+    use zbus::{interface, zvariant::OwnedValue};
 
     use super::*;
     use crate::apps::Action;
@@ -239,7 +290,7 @@ mod tests {
             _more: Vec<(String, Vec<(String, OwnedValue)>)>,
         ) -> ObjectPath<'static> {
             let of = |key: &str| properties.iter().find(|(name, _)| name == key).map(|(_, value)| format!("{value:?}"));
-            let all = ["ExitType", "Environment", "ExecStart"].map(|key| of(key).unwrap());
+            let all = ["ExitType", "Environment", "ExecStartEx", "WorkingDirectory"].map(|key| of(key).unwrap());
             self.0.send(format!("{name} {}", all.join(" "))).unwrap();
             ObjectPath::from_static_str_unchecked("/job/1")
         }
@@ -257,7 +308,7 @@ mod tests {
         }
     }
 
-    fn folder(name: &str) -> PathBuf {
+    fn mark(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("dwerg-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         folder
@@ -269,7 +320,7 @@ mod tests {
 
     #[test]
     fn an_app_that_runs_and_owns_its_name_is_asked_and_not_started_again() {
-        let (bus, mark) = (Bus::start(), folder("asked"));
+        let (bus, mark) = (Bus::start(), mark("asked"));
         let (sender, receiver) = channel();
         async_io::block_on(async {
             let running = bus.connect().name("org.example.Note-Pad").unwrap();
@@ -289,26 +340,48 @@ mod tests {
 
     #[test]
     fn an_app_without_the_bus_becomes_a_service_with_the_token() {
-        let (bus, mark) = (Bus::start(), folder("service"));
+        let (bus, mark) = (Bus::start(), mark("service"));
         let (sender, receiver) = channel();
         async_io::block_on(async {
             let systemd = bus.connect().name("org.freedesktop.systemd1").unwrap();
             let _systemd =
                 systemd.serve_at("/org/freedesktop/systemd1", Systemd(sender)).unwrap().build().await.unwrap();
-            let app = app(false, &mark);
+            let app = App { folder: Some("/there/is/no/such/folder".into()), ..app(false, &mark) };
             start_on(bus.connect().build().await, &app, &Start::NewWindow, Some("token-2")).await.unwrap();
         });
         let asked = heard(&receiver);
         assert!(asked.starts_with("app-dwerg-org.example.Note\\x2dPad@"), "{asked}");
-        for part in ["cgroup", "XDG_ACTIVATION_TOKEN=token-2", "/touch", "/new"] {
+        let home = std::env::home_dir().unwrap().display().to_string();
+        for part in ["cgroup", "XDG_ACTIVATION_TOKEN=token-2", "/touch", "/new", "no-env-expand", &home] {
             assert!(asked.contains(part), "{part} is not in {asked}");
         }
         std::fs::remove_dir_all(&mark).unwrap();
     }
 
     #[test]
+    fn an_app_that_hangs_is_given_up_and_not_started_twice() {
+        struct Hangs;
+        #[interface(name = "org.freedesktop.Application")]
+        impl Hangs {
+            async fn activate(&self, _platform: Platform) {
+                std::future::pending().await
+            }
+        }
+        let (bus, mark) = (Bus::start(), mark("hangs"));
+        let failed = async_io::block_on(async {
+            let running = bus.connect().name("org.example.Note-Pad").unwrap();
+            let _running = running.serve_at("/org/example/Note_Pad", Hangs).unwrap().build().await.unwrap();
+            let shell = bus.connect().method_timeout(Duration::from_millis(200)).build().await;
+            start_on(shell, &app(true, &mark), &Start::Open, None).await
+        });
+        assert!(matches!(failed, Err(Failed::Silent("the app"))), "{failed:?}");
+        assert_eq!(std::fs::read_dir(&mark).unwrap().count(), 0, "its command ran");
+        std::fs::remove_dir_all(&mark).unwrap();
+    }
+
+    #[test]
     fn without_systemd_or_an_answer_the_command_runs_by_itself() {
-        let (bus, mark) = (Bus::start(), folder("alone"));
+        let (bus, mark) = (Bus::start(), mark("alone"));
         async_io::block_on(async {
             start_on(bus.connect().build().await, &app(true, &mark), &Start::Open, None).await.unwrap();
         });
