@@ -90,13 +90,28 @@ fn the_third_end_in_a_minute_takes_the_plugins_and_says_so() {
     assert!(starts(dir.path())[6].contains(WITHOUT));
 }
 
-/// A systemd that is there and gives no scope, or has no `systemd-run`, costs a line in the log and not the shell.
+/// Puts a `systemd-run` where the compositor finds it, and a systemd beside it.
+fn systemd_run(desk: &Desk, text: &str) {
+    std::fs::create_dir_all(desk.dir().join("systemd/private")).unwrap();
+    std::fs::create_dir_all(desk.dir().join("bin")).unwrap();
+    let file = desk.dir().join("bin/systemd-run");
+    // Another process of the test's may be between fork and exec with the file open.
+    let new = file.with_extension("new");
+    std::fs::write(&new, text).unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(new, file).unwrap();
+}
+
+/// The options end with `--`, and the program comes after that.
+const GIVES: &str = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\n";
+
+/// A systemd that gives no scope costs a line in the log and not the shell.
 #[test]
 fn a_shell_without_a_scope_runs_all_the_same() {
     let dir = tempfile::tempdir().unwrap();
     let desk = start(dir.path());
     desk.until("there is a shell", drawn);
-    std::fs::create_dir_all(desk.dir().join("systemd/private")).unwrap();
+    systemd_run(&desk, "#!/bin/sh\nexit 1\n");
     for _ in 0..2 {
         kill(&desk);
         desk.advance(ms(1));
@@ -104,4 +119,81 @@ fn a_shell_without_a_scope_runs_all_the_same() {
     let starts = starts(dir.path());
     assert_eq!(starts.len(), 3);
     assert!(!starts[2].contains(WITHOUT), "a refusal is no crash");
+    assert_eq!(desk.log().matches("no scope of its own").count(), 1);
+}
+
+/// It ends as `systemd-run` does without a scope, and as soon.
+#[test]
+fn a_shell_that_fails_at_once_in_its_scope_is_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    desk.until("there is a shell", drawn);
+    let fails = dir.path().join("fails");
+    std::fs::write(&fails, "").unwrap();
+    let text =
+        format!("{GIVES}if [ -e '{}' ]; then set -- \"$1\" \"$2\" \"$3\" false; fi\nexec \"$@\"\n", fails.display());
+    systemd_run(&desk, &text);
+    let old = desk.report().shell.unwrap();
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    // The third end takes the plugins, and the fourth start waits.
+    let begin = Instant::now();
+    while !desk.log().contains("third time in a minute") {
+        assert!(begin.elapsed() < ms(30_000), "{}", desk.log());
+        desk.advance(ms(1));
+    }
+    assert!(!desk.log().contains("no scope of its own"));
+    std::fs::remove_file(&fails).unwrap();
+    desk.advance(ms(6000));
+    desk.until("it is back", drawn);
+    assert!(starts(dir.path())[1].contains(WITHOUT));
+}
+
+/// What a start leaves open would be in the shell for as long as it runs.
+#[test]
+fn a_shell_has_one_socket_also_when_systemd_run_is_missing() {
+    let sockets = |desk: &Desk| {
+        let pid = desk.report().shell.unwrap();
+        let files = std::fs::read_dir(format!("/proc/{pid}/fd")).unwrap();
+        let of = |file: std::io::Result<std::fs::DirEntry>| std::fs::read_link(file.ok()?.path()).ok();
+        files.filter_map(of).filter(|to| to.to_string_lossy().starts_with("socket:")).count()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    desk.until("there is a shell", drawn);
+    let before = sockets(&desk);
+    systemd_run(&desk, &format!("{GIVES}exec \"$@\"\n"));
+    kill(&desk);
+    assert_eq!(sockets(&desk), before, "in a scope");
+    // It is there, and cannot be started.
+    systemd_run(&desk, "#!/nowhere/sh\n");
+    kill(&desk);
+    assert!(desk.log().contains("no scope of its own"));
+    assert_eq!(sockets(&desk), before, "without one");
+}
+
+#[test]
+fn a_shell_that_never_connects_is_ended_and_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = dir.path().join("hangs");
+    std::fs::write(&hangs, "").unwrap();
+    let script = dir.path().join("fixture-or-not");
+    let fixture = program("examples/fixture");
+    let text = format!("#!/bin/sh\n[ -e '{}' ] && exec sleep 1000\nexec '{}'\n", hangs.display(), fixture.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let desk = Desk::with(DeskOptions {
+        outputs: vec!["640x480".into()],
+        clock: ClockKind::Virtual,
+        shell: vec![script.into()],
+    });
+    let first = desk.report().shell.unwrap();
+    desk.advance(ms(9900));
+    assert_eq!(desk.report().shell, Some(first));
+    std::fs::remove_file(&hangs).unwrap();
+    desk.advance(ms(200));
+    let is_new = |report: &Report| report.shell.is_some_and(|pid| pid != first) && drawn(report);
+    let second = desk.until("another one is there", is_new).shell;
+    // That one has connected, and nobody asks again.
+    desk.advance(ms(30_000));
+    assert_eq!(desk.report().shell, second);
 }

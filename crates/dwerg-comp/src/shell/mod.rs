@@ -770,13 +770,17 @@ struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);
 impl GlobalDispatch2<DwergShellV1, State> for Global {
     fn bind(
         &self,
-        _: &mut State,
+        state: &mut State,
         _: &DisplayHandle,
         client: &Client,
         resource: New<DwergShellV1>,
         init: &mut DataInit<'_, State>,
     ) {
-        let locks = client.get_data::<ClientState>().is_some_and(|data| data.kind == Kind::Lock);
+        let kind = client.get_data::<ClientState>().map(|data| &data.kind);
+        let locks = kind == Some(&Kind::Lock);
+        if kind == Some(&Kind::Shell) {
+            state.shell_process.has_come();
+        }
         init.init(resource, Bound { locks });
     }
 
