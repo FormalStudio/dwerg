@@ -1,0 +1,9 @@
+[package]
+name = "spike-shell"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.11", default-features = false, features = ["wayland"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false, features = ["font-kit", "wayland"] }

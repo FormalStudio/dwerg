@@ -1,0 +1,10 @@
+[package]
+name = "spike-windows"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+rustix = { version = "1", features = ["fs", "mm"] }

@@ -1,0 +1,245 @@
+diff -ruN spike-vendor.orig/gpui-pre/src/platform.rs spike-vendor/gpui-pre/src/platform.rs
+--- spike-vendor.orig/gpui-pre/src/platform.rs	2026-12-24 09:38:57.253771173 +0000
++++ spike-vendor/gpui-pre/src/platform.rs	2026-12-24 09:39:41.153251941 +0000
+@@ -1432,6 +1432,7 @@
+     fn set_exclusive_zone(&self, _zone: Pixels) {}
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
++    fn set_shell_visible(&self, _visible: bool) {}
+     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
+     fn window_decorations(&self) -> Decorations {
+         Decorations::Server
+@@ -2980,6 +2981,11 @@
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     LayerShell(layer_shell::LayerShellOptions),
+ 
++    /// Content for a surface the compositor places and animates, named by its role. Needs a
++    /// compositor with `dwerg_shell_v1`.
++    #[cfg(all(target_os = "linux", feature = "wayland"))]
++    ShellRole(String),
++
+     /// A window that appears on top of its parent window and blocks interaction with it
+     /// until the modal window is closed
+     Dialog,
+diff -ruN spike-vendor.orig/gpui-pre/src/window.rs spike-vendor/gpui-pre/src/window.rs
+--- spike-vendor.orig/gpui-pre/src/window.rs	2026-12-24 09:38:57.262368776 +0000
++++ spike-vendor/gpui-pre/src/window.rs	2026-12-24 09:39:41.158392327 +0000
+@@ -2809,6 +2809,12 @@
+         self.platform_window.set_exclusive_edge(edge);
+     }
+ 
++    /// Ask the compositor to open or close this surface with its role's animation.
++    /// ([`WindowKind::ShellRole`] windows only)
++    pub fn set_shell_visible(&self, visible: bool) {
++        self.platform_window.set_shell_visible(visible);
++    }
++
+     /// Start an interactive window resize operation if this window is resizable.
+     pub fn start_window_resize(&self, edge: ResizeEdge) {
+         if self.is_resizable {
+diff -ruN spike-vendor.orig/gpui-pre-linux/Cargo.toml spike-vendor/gpui-pre-linux/Cargo.toml
+--- spike-vendor.orig/gpui-pre-linux/Cargo.toml	2026-12-24 09:38:57.198809673 +0000
++++ spike-vendor/gpui-pre-linux/Cargo.toml	2026-12-24 09:39:41.164713841 +0000
+@@ -215,6 +215,9 @@
+ version = "0.31.11"
+ optional = true
+ 
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-scanner]
++version = "0.31"
++
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-cursor]
+ version = "0.31.11"
+ optional = true
+diff -ruN spike-vendor.orig/gpui-pre-linux/src/linux/wayland/client.rs spike-vendor/gpui-pre-linux/src/linux/wayland/client.rs
+--- spike-vendor.orig/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-24 09:38:57.199491145 +0000
++++ spike-vendor/gpui-pre-linux/src/linux/wayland/client.rs	2026-12-24 09:39:41.162340824 +0000
+@@ -259,6 +259,7 @@
+         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
++    pub dwerg_shell: Option<super::dwerg::dwerg_shell_v1::DwergShellV1>,
+     pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
+     pub background_effects_manager:
+         Option<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1>,
+@@ -314,6 +315,7 @@
+             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
++            dwerg_shell: globals.bind(&qh, 1..=1, ()).ok(),
+             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
+@@ -1703,6 +1705,7 @@
+ delegate_noop!(WaylandClientStatePtr: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore zxdg_decoration_manager_v1::ZxdgDecorationManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
++delegate_noop!(WaylandClientStatePtr: ignore super::dwerg::dwerg_shell_v1::DwergShellV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_positioner::XdgPositioner);
+ delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
+ delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1);
+@@ -1932,6 +1935,27 @@
+             window.close();
+         }
+     }
++}
++
++impl Dispatch<super::dwerg::dwerg_surface_v1::DwergSurfaceV1, ObjectId> for WaylandClientStatePtr {
++    fn event(
++        this: &mut Self,
++        _: &super::dwerg::dwerg_surface_v1::DwergSurfaceV1,
++        event: super::dwerg::dwerg_surface_v1::Event,
++        surface_id: &ObjectId,
++        _: &Connection,
++        _: &QueueHandle<Self>,
++    ) {
++        let client = this.get_client();
++        let mut state = client.borrow_mut();
++        let Some(window) = get_window(&mut state, surface_id) else {
++            return;
++        };
++        drop(state);
++        if window.handle_shell_role_event(event) {
++            window.close();
++        }
++    }
+ }
+ 
+ impl Dispatch<xdg_popup::XdgPopup, ObjectId> for WaylandClientStatePtr {
+diff -ruN spike-vendor.orig/gpui-pre-linux/src/linux/wayland/dwerg.rs spike-vendor/gpui-pre-linux/src/linux/wayland/dwerg.rs
+--- spike-vendor.orig/gpui-pre-linux/src/linux/wayland/dwerg.rs	1970-01-01 00:00:00.000000000 +0000
++++ spike-vendor/gpui-pre-linux/src/linux/wayland/dwerg.rs	2026-12-24 09:39:41.164474003 +0000
+@@ -0,0 +1,12 @@
++#![allow(missing_docs, non_upper_case_globals, unused_imports, clippy::all)]
++
++use wayland_client;
++use wayland_client::protocol::*;
++
++pub mod __interfaces {
++    use wayland_client::protocol::__interfaces::*;
++    wayland_scanner::generate_interfaces!("protocols/dwerg-shell-spike-v1.xml");
++}
++use self::__interfaces::*;
++
++wayland_scanner::generate_client_code!("protocols/dwerg-shell-spike-v1.xml");
+diff -ruN spike-vendor.orig/gpui-pre-linux/src/linux/wayland/window.rs spike-vendor/gpui-pre-linux/src/linux/wayland/window.rs
+--- spike-vendor.orig/gpui-pre-linux/src/linux/wayland/window.rs	2026-12-24 09:38:57.199851203 +0000
++++ spike-vendor/gpui-pre-linux/src/linux/wayland/window.rs	2026-12-24 09:39:41.160593772 +0000
+@@ -33,6 +33,8 @@
+ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
+ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
+ 
++use super::dwerg::dwerg_surface_v1;
++
+ use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+ use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+ use gpui::{
+@@ -288,6 +290,7 @@
+     Xdg(WaylandXdgSurfaceState),
+     LayerShell(WaylandLayerSurfaceState),
+     Popup(WaylandPopupSurfaceState),
++    ShellRole(dwerg_surface_v1::DwergSurfaceV1),
+ }
+ 
+ impl WaylandSurfaceState {
+@@ -299,6 +302,19 @@
+         popup_grab: Option<(u32, wl_seat::WlSeat)>,
+         target_output: Option<wl_output::WlOutput>,
+     ) -> anyhow::Result<Self> {
++        if let WindowKind::ShellRole(role) = &params.kind {
++            let shell = globals
++                .dwerg_shell
++                .as_ref()
++                .ok_or_else(|| anyhow::anyhow!("the compositor has no dwerg_shell_v1"))?;
++            let role = shell.get_surface(surface, role.clone(), &globals.qh, surface.id());
++            role.set_size(
++                f32::from(params.bounds.size.width) as u32,
++                f32::from(params.bounds.size.height) as u32,
++            );
++            return Ok(WaylandSurfaceState::ShellRole(role));
++        }
++
+         // For layer_shell windows, create a layer surface instead of an xdg surface
+         if let WindowKind::LayerShell(options) = &params.kind {
+             let Some(layer_shell) = globals.layer_shell.as_ref() else {
+@@ -551,6 +567,7 @@
+             WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
+                 layer_surface.ack_configure(serial);
+             }
++            WaylandSurfaceState::ShellRole(role) => role.ack_configure(serial),
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.ack_configure(serial);
+             }
+@@ -581,7 +598,7 @@
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 Some(xdg_surface)
+             }
+-            WaylandSurfaceState::LayerShell(_) => None,
++            WaylandSurfaceState::LayerShell(_) | WaylandSurfaceState::ShellRole(_) => None,
+         }
+     }
+ 
+@@ -604,6 +621,7 @@
+                 // cannot set window position of a layer surface
+                 layer_surface.set_size(width as u32, height as u32);
+             }
++            WaylandSurfaceState::ShellRole(role) => role.set_size(width as u32, height as u32),
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);
+             }
+@@ -703,6 +721,7 @@
+             WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
+                 layer_surface.destroy();
+             }
++            WaylandSurfaceState::ShellRole(role) => role.destroy(),
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState {
+                 xdg_surface,
+                 xdg_popup,
+@@ -1598,6 +1617,24 @@
+         }
+     }
+ 
++    pub fn handle_shell_role_event(&self, event: dwerg_surface_v1::Event) -> bool {
++        match event {
++            dwerg_surface_v1::Event::Configure { serial, width, height, .. } => {
++                self.state.borrow_mut().in_progress_configure = Some(InProgressConfigure {
++                    size: (width != 0 && height != 0).then(|| size(px(width as f32), px(height as f32))),
++                    fullscreen: false,
++                    maximized: false,
++                    resizing: false,
++                    visibility: WindowVisibility::Visible,
++                    tiling: Tiling::default(),
++                });
++                self.handle_xdg_surface_event(xdg_surface::Event::Configure { serial });
++                false
++            }
++            dwerg_surface_v1::Event::Closed => true,
++        }
++    }
++
+     // Returns `true` if the popup should be closed.
+     pub fn handle_popup_event(&self, event: xdg_popup::Event) -> bool {
+         match event {
+@@ -2437,6 +2474,12 @@
+         }
+     }
+ 
++    fn set_shell_visible(&self, visible: bool) {
++        if let WaylandSurfaceState::ShellRole(role) = &self.borrow().surface_state {
++            role.set_visible(visible as u32);
++        }
++    }
++
+     fn set_input_region(&self, region: Option<&[Bounds<Pixels>]>) {
+         let state = self.borrow();
+         match region {
+diff -ruN spike-vendor.orig/gpui-pre-linux/src/linux/wayland.rs spike-vendor/gpui-pre-linux/src/linux/wayland.rs
+--- spike-vendor.orig/gpui-pre-linux/src/linux/wayland.rs	2026-12-24 09:38:57.199435343 +0000
++++ spike-vendor/gpui-pre-linux/src/linux/wayland.rs	2026-12-24 09:39:41.164142179 +0000
+@@ -2,6 +2,7 @@
+ mod clipboard;
+ mod cursor;
+ mod display;
++mod dwerg;
+ mod popup;
+ mod serial;
+ mod window;

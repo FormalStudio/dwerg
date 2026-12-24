@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_shell_spike_v1">
+  <copyright>SPDX-License-Identifier: MIT</copyright>
+  <interface name="dwerg_shell_v1" version="1">
+    <description summary="lets the shell process supply content for compositor-owned surfaces"/>
+    <request name="destroy" type="destructor"/>
+    <request name="get_surface">
+      <description summary="give a wl_surface a shell role">
+        Takes effect with the surface's first commit, which has no buffer. The compositor answers it
+        with a configure.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="role" type="string"/>
+    </request>
+  </interface>
+  <interface name="dwerg_surface_v1" version="1">
+    <description summary="content the compositor places, scales, fades and clips"/>
+    <request name="destroy" type="destructor"/>
+    <request name="set_size">
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+    <request name="set_visible">
+      <description summary="ask for the surface to open or close with its role's animation"/>
+      <arg name="visible" type="uint"/>
+    </request>
+    <request name="ack_configure">
+      <arg name="serial" type="uint"/>
+    </request>
+    <event name="configure">
+      <arg name="serial" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="visible" type="uint"/>
+    </event>
+    <event name="closed"/>
+  </interface>
+</protocol>

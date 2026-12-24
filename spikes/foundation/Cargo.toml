@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["comp", "shell", "windows"]
+
+[profile.release]
+debug = "line-tables-only"
+codegen-units = 16
+incremental = false
+
+# spikes/foundation/run.sh unpacks NativeDesktop's vendored GPUI here and applies gpui-shell-role.patch.
+[patch.crates-io]
+gpui-pre = { path = "../../target/spike-vendor/gpui-pre" }
+gpui-pre-linux = { path = "../../target/spike-vendor/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "../../target/spike-vendor/gpui-pre-wgpu" }
+wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
+wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }

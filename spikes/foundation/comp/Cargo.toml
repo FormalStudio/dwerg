@@ -1,0 +1,13 @@
+[package]
+name = "spike-comp"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "ace96d669203133b8a1cc733e49a918ec0303be1", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop"] }
+wayland-scanner = "0.31"
+wayland-backend = "0.3"
+png = "0.18"
+serde_json = "1"
+rustix = { version = "1", features = ["time"] }
