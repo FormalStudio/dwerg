@@ -158,7 +158,7 @@ asked for, so it never competes with it.
 | Lyrics follow | `move` on one offset | shell |
 | Switcher menu | `quick`, scale 0.96 from the pill | shell |
 | New cover | cross-fade 120 ms, linear | compositor |
-| Spectrum | not a spring: rise 30 ms, fall 90 ms, exponential, drawn at 60 Hz | shell, own surface |
+| Spectrum | not a spring: rise 30 ms, fall 90 ms, exponential, drawn at 30 Hz | shell, own surface |
 
 **Does not animate:** play and pause, title and artist, the slot's change from bars to icon, hover, like, shuffle, repeat,
 the slider's knob, times, the item's width, its coming and going.
@@ -207,12 +207,13 @@ at least 28 px high in the panel and 26 in the bar.
 
 ## What it costs, and what it needs
 
-* **Three small surfaces.** The panel (402 x 614) redraws 4 times a second while open, for the time and the knob. The cover
-  (364 x 364) and the slot (28 x 26) are child surfaces. In the bar only the slot redraws, at 60 Hz, 728 logical pixels.
+* **Three small surfaces.** The panel (402 x 614) redraws once a second while open, for the time and the
+  knob, which moves about a pixel in that time. The cover
+  (364 x 364) and the slot (28 x 26) are child surfaces. In the bar the slot redraws 728 logical pixels on the 30 Hz clock of `docs/ARCHITECTURE.md`.
 * **Order of drawing in the panel:** material, cover, the panel's own picture. The cover is *under* the picture, so the
   switcher's menu lies over it without a surface of its own.
 * **Moving cover:** decoded by the shell at 30 frames a second into a dmabuf, only while the panel is open. The small one in the
-  bar plays from one decoded loop at 96 x 96 and 15 frames a second (an 8 s loop is 4.4 MB), so no decoder runs while the
+  bar plays from one decoded loop at 96 x 96, a new frame on every second tick of the same clock (an 8 s loop is 4.4 MB), so no decoder runs while the
   panel is closed.
 * **Nothing runs** when nothing plays, when the output is off or a window is fullscreen on it, in power saver, or when
   locked: no audio capture, no decoder, no timer.

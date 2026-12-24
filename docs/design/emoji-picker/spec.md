@@ -79,7 +79,8 @@ time, 278 KB as text for the mockup, and searched in full for each
 letter in 2 to 9 ms in a browser. In Rust it has to be under 1 ms.
 
 **Most used** is a count that halves every 30 days, so an old habit fades. Stored with the tones in the shell's state
-directory, never sent anywhere. In a field whose text-input content type is password or hidden text the picker does not open.
+directory, never sent anywhere. In a password field the picker works, for a € as much as for an
+emoji, but does not count what was used.
 
 ## Several in a row
 
@@ -171,9 +172,8 @@ selected cell as the active descendant. Targets are 40 px in the grid, 32 x 36 f
   close the shell draws the opening view again, so the next `Super+.` shows a picture that is already right.
 * **Needed from the compositor:**
   1. A popup anchored to the focused text input's cursor rectangle (`zwp_text_input_v3`), with the rules in "Where it opens".
-  2. Keys go to the popup while the app keeps `keyboard` and `text-input` focus. The keyboard grab of an input method does
-     this.
-  3. `commit_string` to the app for inserting, `delete_surrounding_text` for taking back.
+  2. The borrowed keyboard of `dwerg_input_method_v1`: keys go to the popup while the app keeps its focus and its caret.
+  3. Its `commit` for inserting, and a message for taking back the last insert, sent on as `delete_surrounding_text`.
 * **Apps without a text input** (many through Xwayland): the clipboard with a paste key, `Ctrl+Shift+V` in terminals, and then
   the earlier clipboard is put back. The caret is not known there either, so the window's middle it is.
 * **GPUI draws** cells as glyphs from its colour atlas. Only the 63 in view and one row above and below exist.
