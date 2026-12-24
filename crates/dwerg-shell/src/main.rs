@@ -1,6 +1,6 @@
 //! The shell's binary. The compositor starts it and gives it its connection.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use clap::Parser;
 use dwerg_settings::{Origin, Settings};
@@ -18,13 +18,8 @@ use nd_gpui::gpui_platform;
 struct Arguments {}
 
 /// The user's settings, or the defaults when there are none or they are wrong.
-fn settings() -> Settings {
-    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
-    let folder = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
-    let Some(file) = folder.or_else(home).map(|folder| folder.join("dwerg/settings.toml")) else {
-        return Settings::default();
-    };
-    let text = match std::fs::read_to_string(&file) {
+fn settings(file: &Path) -> Settings {
+    let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
         Err(error) => {
@@ -45,12 +40,13 @@ fn main() {
         .init();
     Arguments::parse();
     gpui_platform::application().run(|cx: &mut App| {
-        let settings = settings();
+        let file = dwerg_settings::user_file(|name| std::env::var_os(name));
+        let settings = file.as_deref().map(settings).unwrap_or_default();
         let shown = Shown {
             desktop: cx.new(|_| Desktop::default()),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
         };
-        Shell::start(settings, shown, cx);
+        Shell::start(settings, file, shown, cx);
     });
 }

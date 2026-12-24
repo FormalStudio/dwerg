@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, DisplayId, Entity};
@@ -22,11 +22,12 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Opens the shell on the displays there are, and on those that come later.
-    pub fn start(settings: Settings, shown: Shown, cx: &mut App) -> Entity<Self> {
+    /// Opens the shell on the displays there are, and on those that come later. What the user changes in it goes to
+    /// `file`.
+    pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
-        let apps = Apps::start(&settings.dock, desktop.clone(), cx);
+        let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let shell = cx.new(|_| Self { settings, shown, apps, bars: HashMap::new(), dash: None });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();

@@ -208,6 +208,11 @@ impl Style {
         (!self.still).then(|| self.since.elapsed().as_secs_f64())
     }
 
+    /// The interface font.
+    pub fn font(&self) -> SharedString {
+        self.font.clone()
+    }
+
     /// An element with the font, size and weight of this step.
     pub fn text<E: Styled>(&self, element: E, step: Type) -> E {
         let (size, line, weight) = match step {

@@ -1,8 +1,10 @@
 //! The apps of the dash: the pinned ones and those that run, each with its windows.
 
-use dwerg_services::apps::{self, App as Installed, Apps as AllApps, Session, Start, Watch};
-use dwerg_settings::{Click, Dock};
-use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString};
+use std::{path::PathBuf, sync::Once};
+
+use dwerg_services::apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch};
+use dwerg_settings::{Click, Dock, write_pinned};
+use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
 use crate::model::{Desktop, Overview};
 
@@ -21,10 +23,29 @@ pub struct Entry {
     pub windows: Vec<u32>,
 }
 
+/// Something that the menu of an app offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// To go to a window.
+    Window(u32),
+    /// To open the app, another window of it, or one of its actions.
+    Start(Start),
+    /// To be in the dash always.
+    Pin,
+    /// To be there only while it runs.
+    Unpin,
+    /// To close all of its windows.
+    Quit,
+}
+
 /// All of them.
 pub struct Apps {
     desktop: Entity<Desktop>,
     dock: Dock,
+    /// The user's settings.
+    file: Option<PathBuf>,
+    /// The last change on its way there.
+    saves: Task<()>,
     /// Until they are read there is no telling which pins are apps.
     installed: Option<AllApps>,
     entries: Vec<Entry>,
@@ -32,10 +53,10 @@ pub struct Apps {
 
 impl Apps {
     /// Reads the installed apps, and again whenever they change.
-    pub fn start(dock: &Dock, desktop: Entity<Desktop>, cx: &mut App) -> Entity<Self> {
+    pub fn start(dock: &Dock, file: Option<PathBuf>, desktop: Entity<Desktop>, cx: &mut App) -> Entity<Self> {
         let this = cx.new(|cx| {
             cx.observe(&desktop, |apps: &mut Self, _, cx| apps.refresh(cx)).detach();
-            Self { desktop, dock: dock.clone(), installed: None, entries: Vec::new() }
+            Self { desktop, dock: dock.clone(), file, saves: Task::ready(()), installed: None, entries: Vec::new() }
         });
         let variable = |name: &str| std::env::var(name).ok();
         let (folders, session) = (apps::folders(variable), Session::new(variable));
@@ -100,6 +121,54 @@ impl Apps {
         }
     }
 
+    /// What the menu of an app offers, in sections.
+    pub fn offers(&self, id: &str, cx: &App) -> Vec<Vec<(SharedString, Offer)>> {
+        let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else { return Vec::new() };
+        let app = self.installed.as_ref().and_then(|installed| installed.get(id));
+        offers(entry, app, self.desktop.read(cx))
+    }
+
+    /// Does what the menu of an app offers.
+    pub fn take(&mut self, id: &str, offer: &Offer, cx: &mut Context<Self>) {
+        match offer {
+            Offer::Window(window) => self.desktop.read(cx).activate(*window),
+            Offer::Start(what) => {
+                let app = self.installed.as_ref().and_then(|installed| installed.get(id)).cloned();
+                if let Some(app) = app {
+                    self.launch(app, what.clone(), cx);
+                }
+            }
+            Offer::Pin => {
+                self.dock.pinned.push(id.to_owned());
+                self.repin(cx);
+            }
+            Offer::Unpin => {
+                self.dock.pinned.retain(|pin| of_pin(pin) != id);
+                self.repin(cx);
+            }
+            Offer::Quit => {
+                let windows = self.entries.iter().find(|entry| entry.id == id).map(|entry| entry.windows.clone());
+                let desktop = self.desktop.read(cx);
+                windows.unwrap_or_default().into_iter().for_each(|window| desktop.close(window));
+            }
+        }
+    }
+
+    /// Shows the pins that there are now, and saves them after what is being saved.
+    fn repin(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        let Some(file) = self.file.clone() else { return };
+        let (pinned, before) = (self.dock.pinned.clone(), std::mem::replace(&mut self.saves, Task::ready(())));
+        self.saves = cx.background_spawn(async move {
+            before.await;
+            if let Err(error) = write_pinned(&file, &pinned) {
+                // Some have a file that a program makes for them. The pins are then as they are until the session ends.
+                static TOLD: Once = Once::new();
+                TOLD.call_once(|| tracing::error!("pinned apps are not saved in {}: {error}", file.display()));
+            }
+        });
+    }
+
     fn launch(&self, app: Installed, what: Start, cx: &App) {
         cx.background_spawn(async move {
             if let Err(error) = apps::start(&app, &what, None).await {
@@ -109,6 +178,43 @@ impl Apps {
         .detach();
         self.desktop.read(cx).show(Overview::Closed);
     }
+}
+
+/// The app's id in a pin, which some write with the ending of its file.
+fn of_pin(pin: &str) -> &str {
+    pin.strip_suffix(".desktop").unwrap_or(pin)
+}
+
+fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<(SharedString, Offer)>> {
+    // A dialog comes to the front with its window.
+    let windows = entry.windows.iter().filter_map(|id| Some((id, desktop.windows.get(id)?)));
+    let windows = windows.filter(|(_, window)| window.parent == 0).map(|(id, window)| {
+        let title = if window.title.is_empty() { entry.name.clone() } else { one_line(&window.title) };
+        (title, Offer::Window(*id))
+    });
+    let mut more = Vec::new();
+    if let Some(app) = app {
+        if app.opens_windows() && app.action(NEW_WINDOW).is_none() {
+            more.push(("New window".into(), Offer::Start(Start::NewWindow)));
+        }
+        let action = |action: &apps::Action| {
+            let what = if action.id == NEW_WINDOW { Start::NewWindow } else { Start::Action(action.id.clone()) };
+            (one_line(&action.name), Offer::Start(what))
+        };
+        more.extend(app.actions.iter().map(action));
+    }
+    match (entry.pinned, app) {
+        (true, _) => more.push(("Unpin".into(), Offer::Unpin)),
+        (false, Some(_)) => more.push(("Pin to dash".into(), Offer::Pin)),
+        (false, None) => {}
+    }
+    let quit = (!entry.windows.is_empty()).then(|| ("Quit".into(), Offer::Quit));
+    vec![windows.collect(), more, quit.into_iter().collect()]
+}
+
+/// GPUI can not measure a text that has several.
+fn one_line(text: &str) -> SharedString {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
 fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
@@ -121,7 +227,7 @@ fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
     };
     let mut entries: Vec<Entry> = Vec::new();
     for id in &dock.pinned {
-        let app = installed.get(id.strip_suffix(".desktop").unwrap_or(id));
+        let app = installed.get(of_pin(id));
         if let Some(app) = app.filter(|app| entries.iter().all(|entry| entry.id != app.id)) {
             entries.push(entry(app, true));
         }
@@ -185,5 +291,32 @@ mod tests {
         assert_eq!(shown(&pins, true, &windows), [std::slice::from_ref(&files), &others].concat());
         assert_eq!(shown(&pins, false, &windows), [files]);
         assert_eq!(shown(&[], true, &[]), []);
+    }
+
+    #[test]
+    fn a_menu_has_the_windows_the_actions_and_what_fits_the_state() {
+        let labels = |entry: &Entry, app: Option<&Installed>, desktop: &Desktop| -> Vec<Vec<String>> {
+            let sections = offers(entry, app, desktop);
+            sections.iter().map(|section| section.iter().map(|(label, _)| label.to_string()).collect()).collect()
+        };
+        let desktop = with_windows(&["org.example.Notes", "org.other.Paint", "org.example.Notes"]);
+        let dock = Dock { pinned: vec!["org.example.Files".into()], ..Dock::default() };
+        let all = installed();
+        let [files, notes, paint] = <[Entry; 3]>::try_from(entries(&all, &dock, &desktop)).unwrap();
+        let none = Vec::<String>::new();
+        assert_eq!(
+            labels(&files, all.get("org.example.Files"), &desktop),
+            [none.clone(), vec!["New window".into(), "Unpin".into()], none.clone()]
+        );
+        // The one used last is first, and the app's own words for another window take the place of ours.
+        let mut app = all.get("org.example.Notes").unwrap().clone();
+        let action = |id: &str, name: &str| apps::Action { id: id.into(), name: name.into(), exec: Vec::new() };
+        app.actions = vec![action(NEW_WINDOW, "Neues Fenster"), action("todo", "New\nto-do")];
+        assert_eq!(
+            labels(&notes, Some(&app), &desktop),
+            [vec!["Title 3", "Title 1"], vec!["Neues Fenster", "New to-do", "Pin to dash"], vec!["Quit"]]
+        );
+        assert_eq!(offers(&notes, Some(&app), &desktop)[1][0].1, Offer::Start(Start::NewWindow));
+        assert_eq!(labels(&paint, None, &desktop), [vec!["Title 2".to_owned()], none, vec!["Quit".into()]]);
     }
 }

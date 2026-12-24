@@ -6,9 +6,9 @@ use dwerg_ui::{
     dash::Dash as Shape,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, FocusHandle, Hsla,
-        InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role as Name, ScrollDelta,
-        ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Window, div, point,
-        prelude::FluentBuilder, px, size,
+        InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name,
+        ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Window, WindowHandle, div,
+        point, prelude::FluentBuilder, px, size,
     },
     soft::soft,
     style::Style,
@@ -17,10 +17,11 @@ use nd_adwaita::{Fades, Glyph, Grid, ease::OUT_QUAD, glyph, selection::Slide};
 use nd_icons::Icon;
 
 use crate::{
-    apps::{Apps, Entry},
+    apps::{Apps, Entry, Offer},
     focus,
     icon::AppIcon,
     look::Look,
+    menu::{self, Menu, Place, Row},
     model::{Desktop, Overview},
     surface::{Role, Surface, SurfaceOptions, open_surface},
 };
@@ -38,6 +39,56 @@ enum Item {
     App(SharedString),
     /// The button of the app grid.
     Grid,
+}
+
+/// What is free above and below a menu that is as high as it can be.
+const MENU_FREE: Pixels = px(12.);
+
+/// Where things are in the dash's window, from its left edge.
+#[derive(Clone, Copy)]
+struct Layout {
+    shape: Shape,
+    grid: Grid,
+    rtl: bool,
+    scrolled: Pixels,
+    /// Its window has another size than the dash for as long as the compositor has not answered.
+    left: Pixels,
+}
+
+impl Layout {
+    fn new(shape: Shape, scrolled: Pixels, style: &Style, window: &Window) -> Self {
+        let grid = style.shell.look.grid;
+        let left = grid.round((window.viewport_size().width - shape.size().width) / 2.);
+        Self { shape, grid, rtl: style.is_rtl(), scrolled, left }
+    }
+
+    /// The left edge of what is this far from where the reading begins, in something this wide.
+    fn from(&self, start: Pixels, long: Pixels, within: Pixels) -> Pixels {
+        if self.rtl { within - start - long } else { start }
+    }
+
+    fn list(&self) -> Pixels {
+        self.left + self.from(self.shape.padding(), self.shape.room(), self.shape.size().width)
+    }
+
+    fn button(&self) -> Pixels {
+        self.left + self.from(self.shape.button(), self.shape.tile(), self.shape.size().width)
+    }
+
+    /// Something in the list that begins this far into it, from the list's edge.
+    fn in_list(&self, start: Pixels, long: Pixels) -> Pixels {
+        self.from(self.grid.round(start - self.scrolled), long, self.shape.room())
+    }
+
+    fn app(&self, index: usize) -> Pixels {
+        self.list() + self.in_list(self.shape.app(index), self.shape.tile())
+    }
+
+    /// Over how much of the list's left and right end the apps fade out.
+    fn fades(&self) -> [Pixels; 2] {
+        let [start, end] = self.shape.fades(self.scrolled).map(|fade| self.grid.round(fade));
+        if self.rtl { [end, start] } else { [start, end] }
+    }
 }
 
 /// What an item shows.
@@ -67,6 +118,8 @@ pub struct Dash {
     /// How far the apps are scrolled in the reading direction.
     scrolled: Pixels,
     surface: Option<Surface>,
+    /// The app whose menu is open.
+    menu: Option<(Item, WindowHandle<Menu>)>,
     /// The size asked for last.
     asked: Size<Pixels>,
 }
@@ -111,6 +164,7 @@ impl Dash {
             slide: Slide::default(),
             scrolled: px(0.),
             surface: None,
+            menu: None,
             asked: Size::default(),
         };
         dash.know(cx);
@@ -213,8 +267,13 @@ impl Dash {
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
         if event.keystroke.key == "escape" {
             self.set_keyboard(false, cx);
+        } else if event.keystroke.key == "menu" || event.keystroke.key == "f10" && modifiers.shift {
+            if let Some(Item::App(id)) = self.in_use(window) {
+                self.open_menu(&id, true, window, cx);
+            }
         } else if !focus::step(event, rtl, window, cx) {
             return;
         }
@@ -242,9 +301,51 @@ impl Dash {
         }
     }
 
-    /// The item that shows that it is in use: the focused one while the dash has the keyboard, else the one under the
-    /// pointer.
+    /// Opens the menu of an app over its tile.
+    fn open_menu(&mut self, id: &SharedString, by_key: bool, window: &Window, cx: &mut Context<Self>) {
+        let output = self.desktop.read(cx).output(self.display, cx).map(|(_, output)| output.size.1);
+        let shape = self.shape(Grid::of(window), cx);
+        let sections = self.apps.read(cx).offers(id, cx);
+        let index = self.apps.read(cx).entries().iter().position(|entry| entry.id == *id);
+        let (Some(output), Some(index)) = (output, index) else { return };
+        let row = |(label, offer): (SharedString, Offer)| {
+            let (apps, id) = (self.apps.clone(), id.clone());
+            Row { label, run: Rc::new(move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx))) }
+        };
+        let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
+        let style = Look::of(cx).overview.on(window);
+        let layout = Layout::new(shape, self.scrolled, &style, window);
+        let place = Place {
+            parent: window.window_handle(),
+            over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
+            // Between the dash and the bar, with as much free at both ends.
+            room: px(output as f32) - style.bar_height() - shape.size().height - MENU_FREE * 3.,
+        };
+        let name = self.apps.read(cx).entries()[index].name.clone();
+        match menu::open(place, name, sections, &style, by_key, window, cx) {
+            Ok(opened) => {
+                let item = Item::App(id.clone());
+                if let Ok(view) = opened.entity(cx) {
+                    let closed = opened;
+                    cx.observe_release(&view, move |dash, _, cx| {
+                        dash.menu.take_if(|(_, menu)| *menu == closed);
+                        cx.notify();
+                    })
+                    .detach();
+                }
+                self.menu = Some((item, opened));
+                cx.notify();
+            }
+            Err(error) => tracing::error!("no menu: {error:#}"),
+        }
+    }
+
+    /// The item that shows that it is in use: the one with an open menu, else the focused one while the dash has the
+    /// keyboard, else the one under the pointer.
     fn in_use(&self, window: &Window) -> Option<Item> {
+        if let Some((item, _)) = &self.menu {
+            return Some(item.clone());
+        }
         if self.keyboard {
             let focused = self.focus.iter().find(|(_, handle)| handle.is_focused(window));
             return focused.map(|(item, _)| item.clone());
@@ -276,6 +377,14 @@ impl Dash {
             (self.under, self.slide) = (None, Slide::default());
         }
         Some((bounds, fill.a))
+    }
+
+    /// The app of an item that has a menu.
+    fn menu_of(&self, item: &Item) -> Option<SharedString> {
+        match item {
+            Item::App(id) => Some(id.clone()),
+            Item::Grid => None,
+        }
     }
 
     fn item(
@@ -319,6 +428,12 @@ impl Dash {
                 cx.notify();
             }))
             .on_click(click)
+            .when_some(self.menu_of(&item), |button, id| {
+                button.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |dash, _, window, cx| dash.open_menu(&id, false, window, cx)),
+                )
+            })
             .on_aux_click(move |event, window, cx| {
                 if event.is_middle_click() {
                     middle(event, window, cx);
@@ -356,29 +471,21 @@ impl Render for Dash {
         let style = Look::of(cx).overview.on(window);
         let grid = style.shell.look.grid;
         let shape = self.shape(grid, cx);
-        let (rtl, whole, tile, room) = (style.is_rtl(), shape.size(), shape.tile(), shape.room());
-        // Its window has another size than it for as long as the compositor has not answered.
-        let left = grid.round((window.viewport_size().width - whole.width) / 2.);
-        let top = shape.padding();
-        let scrolled = self.scrolled;
-        // The left edge of what is this far from where the reading begins, in something this wide.
-        let from = move |start: Pixels, long: Pixels, within: Pixels| if rtl { within - start - long } else { start };
-        let list = left + from(shape.padding(), room, whole.width);
-        let app_left = move |index: usize| from(grid.round(shape.app(index) - scrolled), tile, room);
-        let button = left + from(shape.button(), tile, whole.width);
+        let layout = Layout::new(shape, self.scrolled, &style, window);
+        let (rtl, tile, top, list, button) =
+            (style.is_rtl(), shape.tile(), shape.padding(), layout.list(), layout.button());
 
         let entries = self.apps.read(cx).entries().to_vec();
         let place = |item: &Item| {
             let x = match item {
                 Item::Grid => button,
-                Item::App(id) => list + app_left(entries.iter().position(|entry| entry.id == *id)?),
+                Item::App(id) => layout.app(entries.iter().position(|entry| entry.id == *id)?),
             };
             Some(Bounds::new(point(x, top), size(tile, tile)))
         };
         let highlight = self.highlight(&style, place, window);
         let on_button = self.under == Some(Item::Grid);
-        let [start, end] = shape.fades(scrolled).map(|fade| grid.round(fade));
-        let fades = if rtl { [end, start] } else { [start, end] };
+        let fades = layout.fades();
         let highlight = highlight.map(|(bounds, share)| {
             let (style, corner) = (style.clone(), if on_button { point(px(0.), px(0.)) } else { point(list, top) });
             let fades = if on_button { [px(0.); 2] } else { fades };
@@ -390,11 +497,11 @@ impl Render for Dash {
         let (behind, among) = if on_button { (highlight, None) } else { (None, highlight) };
         let tiles = entries.iter().enumerate().map(|(index, entry)| {
             let app = self.app(entry, &style, (&shape, fades), window, cx);
-            div().absolute().left(app_left(index)).child(app)
+            div().absolute().left(layout.app(index) - list).child(app)
         });
         let line = shape.line().map(|start| {
             let (style, long, high) = (style.clone(), grid.hair(), shape.icon() * 0.75);
-            let place = div().absolute().left(from(grid.round(start - scrolled), long, room)).top((tile - high) / 2.);
+            let place = div().absolute().left(layout.in_list(start, long)).top((tile - high) / 2.);
             place.child(soft(fades, move || style.dash_line(&shape).into_any_element()))
         });
         let open = self.desktop.read(cx).overview == Overview::Apps;
@@ -417,7 +524,7 @@ impl Render for Dash {
                     .absolute()
                     .left(list)
                     .top(top)
-                    .w(room)
+                    .w(shape.room())
                     .h(tile)
                     .overflow_hidden()
                     .children(among)

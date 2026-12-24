@@ -2,6 +2,8 @@
 //! icon>...`. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash` the dash once the
 //! overview is open.
 
+use std::path::PathBuf;
+
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell,
@@ -17,12 +19,12 @@ use nd_icons::Icon;
 fn main() {
     tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
     let mut arguments = std::env::args().skip(1);
-    let file = arguments.next().expect("a settings file");
+    let file = PathBuf::from(arguments.next().expect("a settings file"));
     let text: SharedString = arguments.next().expect("the clock's text").into();
     // A glyph keeps the name for as long as the program runs.
     let (asks, icons): (Vec<&str>, _) =
         arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
-    let settings = Settings::from_layers([(Origin::User, std::fs::read_to_string(file).expect("the settings"))]);
+    let settings = Settings::from_layers([(Origin::User, std::fs::read_to_string(&file).expect("the settings"))]);
     let settings = settings.expect("settings without a mistake");
     gpui_platform::application().run(move |cx: &mut App| {
         let shown = Shown {
@@ -36,7 +38,7 @@ fn main() {
             }),
         };
         let desktop = shown.desktop.clone();
-        let shell = Shell::start(settings, shown, cx);
+        let shell = Shell::start(settings, Some(file), shown, cx);
         if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
         }

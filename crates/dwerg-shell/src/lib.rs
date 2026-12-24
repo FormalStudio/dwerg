@@ -11,6 +11,7 @@ pub mod dash;
 mod focus;
 mod icon;
 pub mod look;
+mod menu;
 pub mod model;
 pub mod panel;
 mod shell;
