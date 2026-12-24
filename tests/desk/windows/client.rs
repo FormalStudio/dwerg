@@ -23,8 +23,18 @@ use wayland_client::{
 };
 use wayland_protocols::{
     wp::{
+        commit_timing::v1::client::{
+            wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+        },
+        content_type::v1::client::{
+            wp_content_type_manager_v1::WpContentTypeManagerV1, wp_content_type_v1::WpContentTypeV1,
+        },
+        fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        tearing_control::v1::client::{
+            wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
         },
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
@@ -393,8 +403,16 @@ keep! {
     WlSubsurface,
     WlSurface,
     WlTouch [wl_touch::Event::Down],
+    WpCommitTimerV1,
+    WpCommitTimingManagerV1,
+    WpContentTypeManagerV1,
+    WpContentTypeV1,
+    WpFifoManagerV1,
+    WpFifoV1,
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
+    WpTearingControlManagerV1,
+    WpTearingControlV1,
     WpViewport,
     WpViewporter,
     XdgPopup,

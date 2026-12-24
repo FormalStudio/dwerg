@@ -14,7 +14,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind, Program},
+    access::{Access, Grants, Kind},
     backend::{Backend, BackendError},
     desktop::DesktopState,
     fifo::Fifo,
@@ -95,7 +95,6 @@ pub struct State {
     pub(crate) access: Access,
     pub(crate) surfaces: Surfaces,
     pub(crate) sync: Sync,
-    #[allow(dead_code, reason = "nothing waits for its turn before WP 1H")]
     pub(crate) fifo: Fifo,
     #[allow(dead_code, reason = "there is no layer-shell before WP 1H")]
     pub(crate) layers: Layers,
@@ -175,7 +174,10 @@ impl Compositor {
         .map_err(|e| Error::Socket(e.to_string()))?;
         let name = socket.socket_name().to_string_lossy().into_owned();
         handle
-            .insert_source(socket, |stream, _, state| state.insert_client(stream, Kind::App(Program::default())))
+            .insert_source(socket, |stream, _, state| {
+                let program = state.access.recognise(&stream);
+                state.insert_client(stream, Kind::App(program));
+            })
             .map_err(|e| failed(&e))?;
         handle
             .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {

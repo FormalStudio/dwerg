@@ -178,6 +178,10 @@ impl State {
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
         let drawn_at = self.now();
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        // What is let go of now belongs to this frame, and plans no other one.
+        progress.stage = Stage::Drawn;
+        self.release_due(output, shown_at);
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
@@ -229,6 +233,9 @@ impl State {
         if moves {
             self.refresh_pointer();
         }
+        let shown: Vec<_> = self.shown(output).cloned().collect();
+        self.end_turns(&shown);
+        self.look_when_due();
     }
 
     /// The shell is sent an update. Without this a test cannot tell a run without a stale picture from one in which no
@@ -240,6 +247,12 @@ impl State {
     /// The shell's surfaces that an output shows although they owe a newer picture.
     fn stale(&self, output: OutputId) -> u32 {
         self.shown(output).filter(|root| self.shell_waits_for(root) == Some(true)).count() as u32
+    }
+
+    /// The outputs with a surface of a tree in their last frame.
+    pub(crate) fn shown_on(&self, root: &WlSurface) -> Vec<OutputId> {
+        let nodes = self.surfaces.trees().find(|(other, _)| *other == root).map(|(_, nodes)| nodes).unwrap_or_default();
+        self.frames.outputs.iter().filter(|(_, progress)| progress.shows(&nodes)).map(|(output, _)| *output).collect()
     }
 
     /// The roots of the trees in the last frame of an output.
@@ -287,10 +300,12 @@ impl State {
             self.cancel(timer);
         }
         self.sync.drop_buffers(output);
+        self.fifo.drop_output(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
+        self.look_when_due();
         self.replan();
     }
 
@@ -319,6 +334,7 @@ impl State {
         };
         progress.stage = Stage::None;
         self.sync.release_buffers(output);
+        self.fifo.note_seen(output, presented.at);
         let at = presented.at.since_start();
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
@@ -334,10 +350,12 @@ impl State {
     /// the client would wait until it is seen again, and show an old picture then. A later call can only shorten the wait,
     /// so a client that commits all the time still draws no more often.
     pub(crate) fn frame_unseen(&mut self, root: &WlSurface, nodes: &[NodeId], wait: Duration) {
-        if self.frames.shows(nodes) || !wants_frame(root) {
+        let (shown, now) = (self.frames.shows(nodes), self.now());
+        self.fifo.note_shown(root, shown, now);
+        if shown || !wants_frame(root) {
             return self.forget_unseen(root);
         }
-        let due = self.now() + wait;
+        let due = now + wait;
         if self.frames.unseen.get(root).is_some_and(|(running, _)| *running <= due) {
             return;
         }
@@ -349,6 +367,7 @@ impl State {
             let Some(on) = first.or_else(|| state.outputs.last()) else { return };
             let now = state.now().since_start();
             send_frames_surface_tree(&surface, on, now, None, |_, _| Some(on.clone()));
+            state.end_turns([&surface]);
         });
         self.frames.unseen.insert(root.clone(), (due, timer));
     }

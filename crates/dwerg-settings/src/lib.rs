@@ -9,7 +9,7 @@
 //! its own section to [`Settings`] as a struct with `#[serde(default)]`.
 #![warn(missing_docs)]
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,11 +54,20 @@ pub struct Access {
     pub overlays: Vec<String>,
 }
 
+/// What differs for one app: `[apps."steam_app_620"]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct App {
+    /// Whether its windows are games. Without it that is told from what is known of them.
+    pub game: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Values {
     appearance: Appearance,
     access: Access,
+    apps: BTreeMap<String, App>,
 }
 
 /// All settings, with where each comes from.
@@ -68,6 +77,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Who may do what others may not.
     pub access: Access,
+    /// What differs for an app, by its app id.
+    pub apps: BTreeMap<String, App>,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
 }
@@ -90,7 +101,7 @@ impl Settings {
         read.iter().for_each(|(_, table)| merge(&mut all, table));
         let values: Values =
             all.try_into().map_err(|e: toml::de::Error| Invalid { origin: Origin::User, error: e.to_string() })?;
-        Ok(Self { appearance: values.appearance, access: values.access, layers: read })
+        Ok(Self { appearance: values.appearance, access: values.access, apps: values.apps, layers: read })
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.

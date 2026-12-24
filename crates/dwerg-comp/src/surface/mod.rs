@@ -40,7 +40,7 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState};
+use crate::{State, fifo::has_turn, state::ClientState};
 
 struct Tree {
     root: WlSurface,
@@ -263,7 +263,7 @@ pub fn surface_size(surface: &WlSurface) -> Option<Size> {
     Some(Size::new(f64::from(size.w), f64::from(size.h)))
 }
 
-/// Whether a surface of the tree waits for a frame callback.
+/// Whether a surface of the tree waits for a frame callback, or a commit for the one before to have been seen.
 pub(crate) fn wants_frame(root: &WlSurface) -> bool {
     let mut wants = false;
     with_surface_tree_upward(
@@ -272,6 +272,7 @@ pub(crate) fn wants_frame(root: &WlSurface) -> bool {
         |_, _, ()| TraversalAction::DoChildren(()),
         |_, states, ()| {
             wants |= !states.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty();
+            wants |= has_turn(states);
         },
         |_, _, ()| true,
     );
@@ -522,6 +523,7 @@ impl State {
         match self.shell_waits_for(root) {
             Some(true) => Duration::ZERO,
             Some(false) => Duration::from_millis(100),
+            None if self.is_game(root) => self.hidden_game_waits(root),
             None => Duration::from_secs(1),
         }
     }
@@ -588,6 +590,10 @@ impl CompositorHandler for State {
             }
             self.surfaces.note_commit(&root);
         }
+        if !self.surfaces.has_tree(&root) && with_states(surface, has_turn) {
+            // It is in no frame, and no tree of the scene tells so.
+            self.frame_unseen(&root, &[], self.unseen_wait(&root));
+        }
         self.refresh_pointer();
         self.redraw_all();
     }
@@ -601,6 +607,7 @@ impl CompositorHandler for State {
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_unseen(surface);
         self.forget_waits(surface);
+        self.forget_turns(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
         self.drop_tree(surface);

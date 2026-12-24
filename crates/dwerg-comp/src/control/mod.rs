@@ -15,10 +15,15 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::{Axis, AxisSource},
     input::pointer::AxisFrame,
-    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+    reexports::{
+        calloop::{Interest, Mode, PostAction, generic::Generic},
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
 };
 
-use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, frame::Log, xdg::Wish};
+use crate::{
+    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, xdg::Wish,
+};
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
 const CLICK: f64 = 10.;
@@ -248,6 +253,10 @@ pub struct Report {
     pub limits: Vec<(u32, [f64; 4])>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
+    /// The windows that are taken for games.
+    pub games: Vec<u32>,
+    /// The windows that asked for frames that may tear.
+    pub tearing: Vec<u32>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
@@ -482,6 +491,10 @@ impl State {
             let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
             (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
         };
+        let those = |so: &dyn Fn(&WlSurface) -> bool| {
+            let windows = self.desktop.layout().all_windows().map(|window| window.id);
+            windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
+        };
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
@@ -490,6 +503,8 @@ impl State {
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
             waiting: self.sync.waiting(),
+            games: those(&|surface| self.is_game(surface)),
+            tearing: those(&may_tear),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

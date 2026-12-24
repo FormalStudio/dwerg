@@ -163,6 +163,7 @@ impl State {
             self.handle.insert_idle(move |state| client.kill(&state.display, error));
             return;
         }
+        self.hold_until_due(surface, &client);
         let Some(buffer) = attached(surface) else { return };
         #[cfg(feature = "test-control")]
         self.hold_for_test(surface, &client, &buffer);

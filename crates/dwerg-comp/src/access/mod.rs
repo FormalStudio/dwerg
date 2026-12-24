@@ -1,8 +1,12 @@
 //! Which client may see which global (`docs/ARCHITECTURE.md`, "Who may use it"). A global a client may not use is not
 //! announced to it, so nothing tells it that the global exists.
 
+mod game;
+mod peer;
+
 use std::{
-    path::PathBuf,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
 
@@ -10,8 +14,11 @@ use std::{
 use dwerg_protocol::test::dwerg_test_privileged_v1::{self, DwergTestPrivilegedV1};
 use smithay::{
     reexports::wayland_server::{Client, DisplayHandle},
-    wayland::security_context::{
-        SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
+    wayland::{
+        content_type::ContentTypeState,
+        security_context::{
+            SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
+        },
     },
 };
 
@@ -35,14 +42,18 @@ pub enum Kind {
     },
 }
 
-/// What is known of a program that connected by itself. Nothing here is a name it can choose: WP 1H reads both through a
-/// pidfd of the peer. While they are not read, or cannot be, they are none, and the program is not a known one.
+/// What is known of a program that connected by itself, read through a pidfd of the peer. What cannot be read is none, and
+/// then the program is not a known one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
-    /// The file behind `/proc/<pid>/exe`, when only root can write to it and to the folders above.
+    /// The file behind `/proc/<pid>/exe`, when only root can write to it and to the folders above, or it is in the user's
+    /// home.
     pub executable: Option<PathBuf>,
-    /// The systemd unit from its cgroup.
+    /// The systemd unit from its cgroup. Any program of the user can start one under a name that is free, so it tells
+    /// something only together with the file.
     pub unit: Option<String>,
+    /// Steam or Wine started it, by its own account.
+    pub game: bool,
 }
 
 /// A global that not every client sees.
@@ -75,6 +86,15 @@ pub struct Grants {
     pub overlays: Vec<String>,
 }
 
+/// The portal: the file it is installed as, and its unit.
+const PORTAL: (&str, &str) = ("/usr/lib/xdg-desktop-portal-dwerg", "xdg-desktop-portal-dwerg.service");
+
+impl Program {
+    fn is_portal(&self) -> bool {
+        self.executable.as_deref() == Some(Path::new(PORTAL.0)) && self.unit.as_deref() == Some(PORTAL.1)
+    }
+}
+
 /// The rule: whether a client of this kind sees the global.
 pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
     match (kind, global) {
@@ -83,7 +103,9 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         (Kind::Shell, _) => true,
         (Kind::Lock, _) => false,
         (Kind::App(_), Restricted::LayerShell | Restricted::SecurityContext) => true,
-        (Kind::App(program), _) => program.executable.as_ref().is_some_and(|path| grants.programs.contains(path)),
+        (Kind::App(program), _) => {
+            program.is_portal() || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
+        }
         (Kind::Sandboxed { app_id, .. }, Restricted::LayerShell) => {
             app_id.as_ref().is_some_and(|id| grants.overlays.contains(id))
         }
@@ -94,14 +116,22 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
 /// What the filters of all globals ask.
 pub struct Access {
     grants: Arc<RwLock<Grants>>,
+    /// The user's folder, where programs are allowed that others than root can write to.
+    home: Option<PathBuf>,
     _security_context: SecurityContextState,
+    _content_type: ContentTypeState,
 }
 
 impl Access {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         let grants = Arc::<RwLock<Grants>>::default();
         let filter = filter(&grants, Restricted::SecurityContext);
-        let access = Self { _security_context: SecurityContextState::new::<State, _>(display, filter), grants };
+        let access = Self {
+            _security_context: SecurityContextState::new::<State, _>(display, filter),
+            _content_type: ContentTypeState::new::<State>(display),
+            home: peer::home(),
+            grants,
+        };
         #[cfg(feature = "test-control")]
         display.create_global::<State, DwergTestPrivilegedV1, _>(
             1,
@@ -115,8 +145,19 @@ impl Access {
         filter(&self.grants, global)
     }
 
+    /// Who is at the other end of a connection to the public socket.
+    pub(crate) fn recognise(&self, stream: &UnixStream) -> Program {
+        peer::recognise(stream, self.home.as_deref())
+    }
+
     /// Takes what the settings say. For globals a client has seen already it changes nothing.
-    pub fn set_grants(&self, grants: Grants) {
+    pub fn set_grants(&self, mut grants: Grants) {
+        // `/proc` names the file itself, and the settings may name a link to it.
+        for program in &mut grants.programs {
+            if let Ok(file) = program.canonicalize() {
+                *program = file;
+            }
+        }
         *self.grants.write().unwrap_or_else(PoisonError::into_inner) = grants;
     }
 }
@@ -202,7 +243,7 @@ mod tests {
     #[test]
     fn a_program_sees_the_five_only_when_its_file_is_allowed() {
         let grants = Grants { programs: vec!["/usr/bin/obs".into()], overlays: vec![] };
-        let app = |path: Option<&str>| Kind::App(Program { executable: path.map(Into::into), unit: None });
+        let app = |path: Option<&str>| Kind::App(Program { executable: path.map(Into::into), ..Program::default() });
         for global in PRIVILEGED {
             assert!(allows(&Kind::Shell, global, &grants));
             assert!(allows(&app(Some("/usr/bin/obs")), global, &grants));
@@ -210,6 +251,17 @@ mod tests {
             assert!(!allows(&app(None), global, &grants));
             assert!(!allows(&Kind::Lock, global, &grants));
         }
+    }
+
+    #[test]
+    fn the_portal_is_its_file_in_its_unit() {
+        let sees = |path: &str, unit: &str| {
+            let program = Program { executable: Some(path.into()), unit: Some(unit.into()), game: false };
+            PRIVILEGED.map(|global| allows(&Kind::App(program.clone()), global, &Grants::default()))
+        };
+        assert_eq!(sees(PORTAL.0, PORTAL.1), [true; 5]);
+        assert_eq!(sees(PORTAL.0, "app-terminal.scope"), [false; 5]);
+        assert_eq!(sees("/usr/bin/python3.14", PORTAL.1), [false; 5]);
     }
 
     #[test]
