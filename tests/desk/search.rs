@@ -127,6 +127,65 @@ fn a_text_that_is_longer_than_the_entry_and_one_from_the_right() {
 }
 
 #[test]
+fn the_caret_goes_by_sight_in_a_text_from_the_right() {
+    let stage = scene().open();
+    stage.overview(1);
+    let caret = || stage.desk.report().caret.unwrap()[0];
+    let keys = |code: u32| {
+        let mut places = vec![caret()];
+        loop {
+            stage.key(code);
+            match caret() {
+                at if at == *places.last().unwrap() => return places,
+                at => places.push(at),
+            }
+        }
+    };
+    let mut pictures = Vec::new();
+    // One direction, a sign for two letters, and both directions with a number.
+    for (text, places, picture) in [
+        ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", 5, true),
+        ("\u{633}\u{644}\u{627}\u{645}", 5, true),
+        ("\u{5e9}\u{5dc} note 12 \u{5d5}", 13, false),
+    ] {
+        stage.compose(Some(text), None);
+        let end = caret();
+        let right = keys(RIGHT);
+        assert!(right.is_sorted() && right.len() == places, "{text}: {right:?}");
+        let mut left = keys(LEFT_KEY);
+        left.reverse();
+        assert_eq!(left, right, "{text}: the way back is the same one");
+        assert_eq!(right[0], end, "{text}: it is after the last letter, which is the leftmost");
+        if picture {
+            pictures.push(stage.head());
+        }
+        stage.key(ESCAPE);
+    }
+    golden!("shell", "search-from-right", Image::row(&pictures));
+}
+
+#[test]
+fn what_is_selected_in_a_text_of_both_directions_is_in_several_places() {
+    let stage = scene().open();
+    stage.overview(1);
+    stage.compose(Some("note \u{5e9}\u{5dc}\u{5d5}\u{5dd} note"), None);
+    let [end, ..] = stage.desk.report().caret.unwrap();
+    // From the first word into the middle of the second.
+    let [from, to] = [end - 74., end - 49.];
+    stage.point(from, 62.);
+    stage.desk.control(&Command::Button { code: LEFT, pressed: true });
+    stage.point(to, 62.);
+    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    let selected = stage.head();
+    for _ in 0..2 {
+        stage.desk.control(&Command::Button { code: LEFT, pressed: true });
+        stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    }
+    stage.rest(|_| true);
+    golden!("shell", "search-selected", Image::row(&[selected, stage.head()]));
+}
+
+#[test]
 fn what_an_input_method_is_not_done_with_is_underlined_and_changes_in_its_place() {
     let stage = scene().open();
     let caret = || stage.desk.report().caret.unwrap();

@@ -6,14 +6,17 @@ use std::ops::Range;
 
 use nd_gpui::gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Role, ShapedLine, SharedString, StatefulInteractiveElement, Styled,
-    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, font, linear_color_stop,
-    linear_gradient, point, px, size,
+    FocusHandle, Font, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Role, ShapedLine, SharedString,
+    StatefulInteractiveElement, Styled, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill,
+    font, linear_color_stop, linear_gradient, point, px, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::style::{Style, Type};
+use crate::{
+    sight::{Letters, runs_left},
+    style::{Style, Type},
+};
 
 /// How wide the end of a text that goes on fades out.
 const FADE: Pixels = px(16.);
@@ -115,8 +118,22 @@ pub struct Field {
     selects: bool,
     /// How far a text is moved that is longer than there is room.
     scrolled: Pixels,
-    /// The text as it was drawn, and where.
-    drawn: Option<(ShapedLine, Point<Pixels>)>,
+    drawn: Option<As>,
+}
+
+/// How the text was drawn.
+#[derive(Clone, Debug)]
+struct As {
+    font: Font,
+    size: Pixels,
+    /// Its left upper corner.
+    origin: Point<Pixels>,
+}
+
+impl As {
+    fn line(&self, text: &str, runs: &[TextRun], window: &Window) -> ShapedLine {
+        window.text_system().shape_line(text.to_owned().into(), self.size, runs, None)
+    }
 }
 
 impl EventEmitter<Changed> for Field {}
@@ -158,15 +175,23 @@ impl Field {
         cx.notify();
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The letters as they are now, which can be others than those that were drawn last.
+    fn letters(&self, window: &Window) -> Letters {
+        let text = &self.edit.text;
+        let run = |of: &As| TextRun { len: text.len(), font: of.font.clone(), ..TextRun::default() };
+        let line = self.drawn.as_ref().filter(|_| !text.is_empty()).map(|of| of.line(text, &[run(of)], window));
+        Letters::of(text, &line.unwrap_or_default())
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         if modifiers.alt || modifiers.platform {
             return;
         }
         let by = if modifiers.control { By::Word } else { By::Letter };
         match (event.keystroke.key.as_str(), modifiers.control) {
-            ("left", _) => self.sideways(false, by, modifiers.shift),
-            ("right", _) => self.sideways(true, by, modifiers.shift),
+            ("left", _) => self.sideways(false, by, modifiers.shift, window),
+            ("right", _) => self.sideways(true, by, modifiers.shift, window),
             ("home", _) => self.edit.go(0, modifiers.shift),
             ("end", _) => self.edit.go(self.edit.text.len(), modifiers.shift),
             ("backspace", _) => return self.delete(by, false, cx),
@@ -188,16 +213,18 @@ impl Field {
         cx.notify();
     }
 
-    /// Moves the caret as it is seen, which is back in the text where that runs from right to left.
-    fn sideways(&mut self, right: bool, by: By, extend: bool) {
+    /// Moves the caret to the right or left as it is seen, which is back in the text where that runs from right to left.
+    fn sideways(&mut self, right: bool, by: By, extend: bool, window: &Window) {
+        let letters = self.letters(window);
         let selected = self.edit.selected();
-        let x = |at: usize| self.drawn.as_ref().map_or(px(0.), |(line, _)| line.x_for_index(at));
-        let beside = [self.edit.step(By::Letter, false), self.edit.step(By::Letter, true)];
-        let on = right == (x(beside[0]) <= x(beside[1]));
-        let to = match selected.is_empty() || extend {
-            true => self.edit.step(by, on),
-            false if on => selected.end,
-            false => selected.start,
+        let ends = [selected.start, selected.end];
+        let on = right != letters.rtl();
+        let to = match by {
+            By::Letter if selected.is_empty() || extend => letters.beside(self.edit.caret, right),
+            By::Letter if right == (letters.caret(ends[0]) < letters.caret(ends[1])) => ends[1],
+            By::Letter => ends[0],
+            By::Word if selected.is_empty() || extend => self.edit.step(by, on),
+            By::Word => ends[usize::from(on)],
         };
         self.edit.go(to, extend);
     }
@@ -224,17 +251,17 @@ impl Field {
         }
     }
 
-    /// The place in the text that is nearest to a point.
-    fn at(&self, place: Point<Pixels>) -> usize {
-        self.drawn.as_ref().map_or(0, |(line, origin)| line.closest_index_for_x(place.x - origin.x))
+    /// How far a point is from where the text begins.
+    fn along(&self, place: Point<Pixels>) -> Pixels {
+        self.drawn.as_ref().map_or(px(0.), |drawn| place.x - drawn.origin.x)
     }
 
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        let at = self.at(event.position);
+        let (letters, x) = (self.letters(window), self.along(event.position));
         match event.click_count {
-            1 => self.edit.go(at, event.modifiers.shift),
-            2 => self.edit.select_word(at),
+            1 => self.edit.go(letters.place(x), event.modifiers.shift),
+            2 => self.edit.select_word(letters.letter(x)),
             _ => (self.edit.anchor, self.edit.caret) = (0, self.edit.text.len()),
         }
         self.selects = event.click_count == 1;
@@ -243,39 +270,42 @@ impl Field {
 
     /// Lays the text out, with the caret in sight.
     fn lay_out(&mut self, bounds: Bounds<Pixels>, style: &Style, ink: Hsla, window: &Window) -> Drawn {
+        let look = &style.shell.look;
+        let mut drawn = As { font: font(style.font()), size: look.text_size, origin: bounds.origin };
         let run = |range: Range<usize>, marked: bool| TextRun {
             len: range.len(),
-            font: font(style.font()),
+            font: drawn.font.clone(),
             color: ink,
             background_color: None,
             underline: marked.then(|| UnderlineStyle { color: Some(ink), thickness: px(1.), wavy: false }),
             strikethrough: None,
         };
-        let marked = self.edit.marked.clone().unwrap_or(0..0);
-        let runs =
-            [run(0..marked.start, false), run(marked.clone(), true), run(marked.end..self.edit.text.len(), false)];
+        let (text, marked) = (&self.edit.text, self.edit.marked.clone().unwrap_or(0..0));
+        let runs = [run(0..marked.start, false), run(marked.clone(), true), run(marked.end..text.len(), false)];
         let runs: Vec<_> = runs.into_iter().filter(|run| run.len > 0).collect();
-        let text = SharedString::from(self.edit.text.clone());
-        let line = window.text_system().shape_line(text, style.shell.look.text_size, &runs, None);
+        let line = drawn.line(text, &runs, window);
+        let letters = Letters::of(text, &line);
         // The caret is after the text too.
-        let caret_wide = style.shell.look.grid.snap(px(1.));
+        let caret_wide = look.grid.snap(px(1.));
         let (room, long) = (bounds.size.width - caret_wide, line.width);
         let hidden = (long - room).max(px(0.));
-        let caret = line.x_for_index(self.edit.caret);
+        let caret = letters.caret(self.edit.caret);
         self.scrolled = self.scrolled.max(caret + FADE - room).min(caret - FADE).clamp(px(0.), hidden);
-        let from = if style.is_rtl() && hidden == px(0.) { room - long } else { -self.scrolled };
-        let origin = point(style.shell.look.grid.round(bounds.left() + from), bounds.top());
-        let high = bounds.size.height;
-        let place = |from: Pixels, to: Pixels| Bounds {
-            origin: point(origin.x + from.min(to), origin.y),
-            size: size((to - from).abs(), high),
+        // A text begins where it is read from, whichever way the rest of the shell runs.
+        let from_right = runs_left(text).unwrap_or(style.is_rtl());
+        let from = if from_right && hidden == px(0.) { room - long } else { -self.scrolled };
+        let origin = point(look.grid.round(bounds.left() + from), bounds.top());
+        drawn.origin = origin;
+        self.drawn = Some(drawn);
+        let place = |[from, to]: [Pixels; 2]| Bounds {
+            origin: point(origin.x + from, origin.y),
+            size: size(to - from, bounds.size.height),
         };
         let selected = self.edit.selected();
-        let selection = place(line.x_for_index(selected.start), line.x_for_index(selected.end));
-        let caret = Bounds { size: size(caret_wide, high), ..place(caret, caret) };
-        self.drawn = Some((line.clone(), origin));
+        let selection = letters.spans(&selected).into_iter().map(place).collect();
+        let caret = selected.is_empty().then(|| place([caret, caret + caret_wide]));
         let fades = [self.scrolled, hidden - self.scrolled].map(|past| (past / FADE).clamp(0., 1.));
-        Drawn { line, origin, selection, caret: selected.is_empty().then_some(caret), fades }
+        Drawn { line, origin, selection, caret, fades }
     }
 }
 
@@ -283,7 +313,7 @@ impl Field {
 struct Drawn {
     line: ShapedLine,
     origin: Point<Pixels>,
-    selection: Bounds<Pixels>,
+    selection: Vec<Bounds<Pixels>>,
     caret: Option<Bounds<Pixels>>,
     /// How much of the text goes on past the left and the right end.
     fades: [f32; 2],
@@ -355,22 +385,24 @@ impl EntityInputHandler for Field {
         &mut self,
         range: Range<usize>,
         bounds: Bounds<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let range = self.edit.range_at(&range);
-        let (line, origin) = self.drawn.as_ref()?;
-        let [from, to] = [range.start, range.end].map(|at| origin.x + line.x_for_index(at));
-        Some(Bounds::from_corners(point(from.min(to), bounds.top()), point(from.max(to), bounds.bottom())))
+        let (range, letters) = (self.edit.range_at(&range), self.letters(window));
+        let origin = self.drawn.as_ref()?.origin.x;
+        let spans = letters.spans(&range);
+        let caret = letters.caret(range.start);
+        let [from, to] = [spans.first().map_or(caret, |first| first[0]), spans.last().map_or(caret, |last| last[1])];
+        Some(Bounds::from_corners(point(origin + from, bounds.top()), point(origin + to, bounds.bottom())))
     }
 
     fn character_index_for_point(
         &mut self,
         place: Point<Pixels>,
-        _: &mut Window,
+        window: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.edit.to_utf16(self.at(place)))
+        Some(self.edit.to_utf16(self.letters(window).place(self.along(place))))
     }
 }
 
@@ -427,7 +459,7 @@ fn paint(
     }
     let written = !field.read(cx).edit.text.is_empty();
     window.with_content_mask(Some(nd_gpui::gpui::ContentMask { bounds }), |window| {
-        window.paint_quad(fill(drawn.selection, ink.opacity(0.25)));
+        drawn.selection.into_iter().for_each(|part| window.paint_quad(fill(part, ink.opacity(0.25))));
         // A glyph that can not be drawn is left out.
         drawn.line.paint(drawn.origin, bounds.size.height, TextAlign::Left, None, window, cx).ok();
         // Between the hint and the icon it would only be in the way.
@@ -443,10 +475,10 @@ fn paint(
         }
     });
     let moved = field.downgrade();
-    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+    window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
         let selects = |field: &mut Field, cx: &mut Context<Field>| {
             if field.selects {
-                field.edit.go(field.at(event.position), true);
+                field.edit.go(field.letters(window).place(field.along(event.position)), true);
                 cx.notify();
             }
         };
@@ -487,7 +519,7 @@ mod tests {
         assert_eq!((edit.text.as_str(), written, edit.caret, edit.anchor), ("one a b", 4..7, 7, 7));
         edit.select_word(1);
         assert_eq!(edit.selected(), 0..3);
-        edit.select_word(7);
+        edit.select_word(6);
         assert_eq!(edit.selected(), 6..7);
     }
 

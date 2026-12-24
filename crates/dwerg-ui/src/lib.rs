@@ -13,6 +13,7 @@ pub mod entry;
 pub mod field;
 pub mod glide;
 pub mod label;
+mod sight;
 pub mod soft;
 pub mod spring;
 pub mod style;
