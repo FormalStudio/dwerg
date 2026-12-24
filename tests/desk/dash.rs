@@ -453,6 +453,60 @@ fn the_button_takes_an_app_from_the_pinned_ones() {
 }
 
 #[test]
+fn an_app_that_is_not_installed_can_not_be_pinned() {
+    let settings = pinned(3, "");
+    let windows = ["Strange"];
+    let scene =
+        Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, windows: &windows, ..Scene::default() };
+    let stage = Scene { focus: Some("focus-dash"), ..scene }.open();
+    stage.overview(1);
+    stage.key(LEFT_KEY);
+    stage.key(LEFT_KEY);
+    let focused = stage.foot(1, 90);
+    stage.desk.control(&Command::Key { code: ALT, pressed: true });
+    stage.key(LEFT_KEY);
+    stage.desk.control(&Command::Key { code: ALT, pressed: false });
+    assert!(stage.foot(1, 90) == focused, "a key does not move it");
+
+    stage.point(20., 500.);
+    stage.carry((ROW[4] - 32., ACROSS), (ROW[1], ACROSS - 60.));
+    let row = |stage: &Stage| stage.desk.capture(1).part((280, 550, 210, 80));
+    let rest = row(&stage);
+    stage.point(ROW[1], ACROSS - 10.);
+    stage.settle();
+    stage.point(ROW[1], ACROSS - 60.);
+    assert!(row(&stage) == rest, "there is no room made for it");
+    stage.point(ROW[1], ACROSS - 10.);
+    let_go(&stage, &[]);
+    assert_eq!(stage.settings(), settings);
+}
+
+#[test]
+fn the_keyboard_goes_on_from_an_app_that_goes() {
+    let settings = pinned(3, "");
+    let scene = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() };
+    let mut stage = Scene { focus: Some("focus-dash"), ..scene }.open();
+    stage.overview(1);
+    stage.key(MENU);
+    stage.key(UP);
+    stage.key(ENTER);
+    assert_eq!(pins(&stage), ["Videos", "Music"]);
+    // The next one, and then the one that runs.
+    stage.key(RIGHT);
+    stage.key(RIGHT);
+    let window = stage.windows.pop().unwrap();
+    window.toplevel.destroy();
+    window.surface.destroy();
+    stage.app.sync();
+    stage.rest(|_| true);
+    // From the button, which is last.
+    stage.key(LEFT_KEY);
+    stage.key(LEFT_KEY);
+    stage.key(ENTER);
+    assert!(stage.started("Videos") && !stage.started("Music"));
+}
+
+#[test]
 fn an_app_that_runs_is_pinned_where_it_is_let_go() {
     let settings = pinned(3, "");
     let scene = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() };

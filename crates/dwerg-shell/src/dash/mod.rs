@@ -163,6 +163,8 @@ pub struct Dash {
     apps: Entity<Apps>,
     /// The largest size of an icon the user wants.
     largest: Option<u32>,
+    /// Its items in the reading direction, and the focus of each.
+    items: Vec<Item>,
     focus: HashMap<Item, FocusHandle>,
     /// Whether it has the keyboard.
     keyboard: bool,
@@ -239,6 +241,7 @@ impl Dash {
             desktop,
             apps,
             largest,
+            items: Vec::new(),
             focus: HashMap::new(),
             keyboard: false,
             hovered: None,
@@ -275,7 +278,7 @@ impl Dash {
 
     /// Takes the keyboard and begins at the first item. Escape lets go of it.
     pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
-        let first = self.items(cx).next().and_then(|item| self.focus.get(&item)).cloned();
+        let first = self.items.first().and_then(|item| self.focus.get(item)).cloned();
         let (Some(first), Some(surface)) = (first, self.surface.clone()) else { return };
         self.set_keyboard(true, cx);
         cx.defer(move |cx| {
@@ -291,12 +294,6 @@ impl Dash {
         }
         self.keyboard = on;
         cx.notify();
-    }
-
-    /// Its items in the reading direction.
-    fn items(&self, cx: &App) -> impl Iterator<Item = Item> + use<> {
-        let apps: Vec<_> = self.apps.read(cx).entries().iter().map(|entry| Item::App(entry.id.clone())).collect();
-        apps.into_iter().chain([Item::Grid])
     }
 
     fn shape(&self, grid: Grid, cx: &App) -> Shape {
@@ -323,19 +320,25 @@ impl Dash {
         size(px(self.seen.size.0 as f32) - beside * 2., height)
     }
 
-    /// Has a focus for each item and for no other.
-    fn know(&mut self, cx: &mut Context<Self>) {
-        let mut before = std::mem::take(&mut self.focus);
-        for item in self.items(cx) {
-            let handle = before.remove(&item).unwrap_or_else(|| cx.focus_handle().tab_stop(true));
-            self.focus.insert(item, handle);
+    /// Has a focus for each item and for no other. Returns those of items that went, each with that of the next item,
+    /// which has its place now.
+    fn know(&mut self, cx: &mut Context<Self>) -> Vec<[FocusHandle; 2]> {
+        let apps = self.apps.read(cx).entries().iter().map(|entry| Item::App(entry.id.clone()));
+        let items = apps.chain([Item::Grid]).collect();
+        let (before, mut gone) = (std::mem::replace(&mut self.items, items), std::mem::take(&mut self.focus));
+        for item in &self.items {
+            let handle = gone.remove(item).unwrap_or_else(|| cx.focus_handle().tab_stop(true));
+            self.focus.insert(item.clone(), handle);
         }
         self.hovered.take_if(|item| !self.focus.contains_key(item));
+        // The button is last and never goes.
+        let next = |from: usize| before[from..].iter().find_map(|item| self.focus.get(item)).cloned();
+        before.iter().enumerate().filter_map(|(i, item)| Some([gone.remove(item)?, next(i)?])).collect()
     }
 
     /// Follows the desktop and the apps, with a surface as large as they need.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.know(cx);
+        let gone = self.know(cx);
         cx.notify();
         // The compositor takes the keyboard from it when the overview closes.
         if self.seen.overview == Overview::Closed {
@@ -350,6 +353,10 @@ impl Dash {
         cx.defer(move |cx| {
             let done = surface.window().update(cx, |_, window, cx| {
                 dash.update(cx, |dash, cx| {
+                    if let Some([_, next]) = gone.iter().find(|[gone, _]| gone.is_focused(window)) {
+                        window.focus(next, cx);
+                        dash.reveal(window, cx);
+                    }
                     let size = dash.window_size(Grid::of(window), cx);
                     if dash.asked != size {
                         dash.forget_names(cx);
@@ -377,7 +384,7 @@ impl Dash {
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        let first = self.items(cx).next().and_then(|item| self.focus.get(&item));
+        let first = self.items.first().and_then(|item| self.focus.get(item));
         let back = event.keystroke.key == "tab" && modifiers.shift && first.is_some_and(|h| h.is_focused(window));
         // Space presses the item.
         let commands = modifiers.control || modifiers.alt || modifiers.platform;
@@ -398,13 +405,18 @@ impl Dash {
         } else if !focus::step(event, rtl, window, cx) {
             return;
         }
+        self.reveal(window, cx);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Scrolls to the app that has the focus.
+    fn reveal(&mut self, window: &Window, cx: &App) {
         let shape = self.shape(Grid::of(window), cx);
-        let focused = self.items(cx).position(|item| self.focus.get(&item).is_some_and(|h| h.is_focused(window)));
+        let focused = self.items.iter().position(|item| self.focus.get(item).is_some_and(|h| h.is_focused(window)));
         if let Some(index) = focused.filter(|index| *index < shape.count()) {
             self.scrolled = shape.reveal(index, self.scrolled);
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     fn scroll(&mut self, event: &ScrollEvent, rtl: bool, window: &Window, cx: &mut Context<Self>) {
@@ -438,8 +450,12 @@ impl Dash {
         let place = Place {
             parent: window.window_handle(),
             over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
-            // Between the dash and the bar, with as much free at both ends.
-            room: px(self.seen.size.1 as f32) - style.bar_height() - shape.size().height - MENU_FREE * 3.,
+            // Between the dash and the search entry, which is as far from the bar as the dash from the edge.
+            room: px(self.seen.size.1 as f32)
+                - style.bar_height()
+                - style.entry_size().height
+                - shape.size().height
+                - MENU_FREE * 4.,
         };
         let name = self.apps.read(cx).entries()[index].name.clone();
         match menu::open(place, name, sections, &style, by_key, window, cx) {

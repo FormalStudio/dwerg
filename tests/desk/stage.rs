@@ -41,7 +41,7 @@ pub struct Scene<'a> {
     pub apps: &'a [(&'a str, &'a str)],
     /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
-    /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
+    /// What has the keyboard: nothing, `focus-bar`, `focus-layouts` or `focus-dash`.
     pub focus: Option<&'a str>,
 }
 
@@ -138,6 +138,12 @@ impl Stage {
     pub fn point_for_popup(&self, x: f64, y: f64) {
         self.desk.control(&Command::Pointer { x, y });
         self.rest(has_popup);
+    }
+
+    /// Presses the left button or lets go of it.
+    pub fn button(&self, pressed: bool) {
+        self.desk.control(&Command::Button { code: LEFT, pressed });
+        self.rest(|_| true);
     }
 
     pub fn click(&self, code: u32) {

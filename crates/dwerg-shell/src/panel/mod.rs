@@ -31,6 +31,7 @@ pub use time::Clock;
 
 use crate::{
     focus,
+    held::{follow, held},
     look::Look,
     model::{Desktop, Overview, Seen},
     parts::{self, Part},
@@ -137,6 +138,7 @@ impl Panel {
             if panel.keyboard && panel.seen.overview != Overview::Closed {
                 panel.set_keyboard(false, cx);
             }
+            panel.keep_focus(cx);
             cx.notify();
         })
         .detach();
@@ -174,13 +176,41 @@ impl Panel {
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
     pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
-        let first = self.items.all().find_map(|item| self.focus.get(&item)).cloned();
+        let first = self.items.all().find(|item| self.shows(*item)).and_then(|item| self.focus.get(&item)).cloned();
         let (Some(first), Some(surface)) = (first, self.surface.clone()) else { return };
         self.set_keyboard(true, cx);
         cx.defer(move |cx| {
             let focused = surface.window().update(cx, |_, window, cx| window.focus(&first, cx));
             if let Err(error) = focused {
                 tracing::debug!("the bar went before it had the keyboard: {error}");
+            }
+        });
+    }
+
+    /// Whether an item has something to show, once the compositor has told of the desktop.
+    fn shows(&self, item: Item) -> bool {
+        item != Item::Input || self.seen.layout.is_some()
+    }
+
+    /// Has the keyboard go on to a neighbour of an item that has nothing to show any more.
+    fn keep_focus(&self, cx: &mut Context<Self>) {
+        let Some(surface) = self.surface.clone().filter(|_| self.keyboard) else { return };
+        let all: Vec<_> = self.items.all().collect();
+        let panel = cx.weak_entity();
+        cx.defer(move |cx| {
+            let done = surface.window().update(cx, |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    let focused = |item: &Item| panel.focus.get(item).is_some_and(|handle| handle.is_focused(window));
+                    let Some(at) = all.iter().position(|item| focused(item) && !panel.shows(*item)) else { return };
+                    let next = all[at..].iter().chain(all[..at].iter().rev()).find(|item| panel.shows(**item));
+                    match next.and_then(|item| panel.focus.get(item)).cloned() {
+                        Some(next) => window.focus(&next, cx),
+                        None => panel.set_keyboard(false, cx),
+                    }
+                })
+            });
+            if let Err(error) = done.and_then(|done| done) {
+                tracing::debug!("the bar went before the keyboard did: {error}");
             }
         });
     }
@@ -261,8 +291,8 @@ impl Panel {
             }
         };
         let open = item == Item::Workspaces && self.seen.overview != Overview::Closed;
-        // GPUI takes the pointer for where it was last, also when it has left the window.
-        let held = if window.is_window_hovered() { self.held(item) } else { Held::default() };
+        let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
+        let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         let time = style.time();
         let to = style.bar_fill_over(ink, open, held);
         let (fill, moving) =
@@ -278,10 +308,6 @@ impl Panel {
                 let button = button.role(Name::Button).aria_label(name).track_focus(handle);
                 button.when(item != Item::Input, |button| button.aria_expanded(open))
             })
-            .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
-                panel.fades.set_pointer((item, drawn), |held| held.hovered = *hovered);
-                cx.notify();
-            }))
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
                 if panel.keyboard && !matches!(event, ClickEvent::Keyboard(_)) {
                     panel.set_keyboard(false, cx);
@@ -291,13 +317,8 @@ impl Panel {
             .when(item == Item::Workspaces, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
             });
+        let button = follow(button, (item, drawn), |panel: &mut Self| &mut panel.fades, cx);
         Some(style.bar_button(button, ink, fill, ring, content).into_any_element())
-    }
-
-    /// The pointer on an item, in whichever ink it is seen.
-    fn held(&self, item: Item) -> Held {
-        let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| self.fades.pointer((item, ink)));
-        Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed }
     }
 
     /// The bar in one of its inks.

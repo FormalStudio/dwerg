@@ -89,7 +89,15 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     let [x, y, width, height] = WINDOW;
     hover(&stage, (x + 40) as f64, (y + 40) as f64);
     hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
-    golden!("shell", "preview-close", stage.desk.capture(1).part((760, 320, 120, 80)));
+    let button = || stage.desk.capture(1).part((760, 320, 120, 80));
+    let hovered = button();
+    golden!("shell", "preview-close", hovered);
+    stage.button(true);
+    assert!(button() != hovered);
+    stage.point((x + 40) as f64, (y + 40) as f64);
+    stage.button(false);
+    hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
+    assert!(button() == hovered, "nothing is pressed any more");
     stage.click(LEFT);
     stage.app.sync();
     assert_eq!(stage.app.heard.closing, [stage.windows[1].toplevel.clone()]);

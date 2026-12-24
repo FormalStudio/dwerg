@@ -4,9 +4,9 @@
 use dwerg_ui::{
     caption::{Cell, Sheet},
     gpui::{
-        App, AppContext, Bounds, Context, DisplayId, Entity, InteractiveElement, IntoElement, MouseButton,
-        ParentElement, Pixels, Render, Role as Name, SharedString, Size, StatefulInteractiveElement, Styled, Window,
-        canvas, div, point, px, size,
+        App, AppContext, Bounds, Context, DisplayId, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+        Render, Role as Name, SharedString, Size, StatefulInteractiveElement, Styled, Window, canvas, div, point, px,
+        size,
     },
     style::Style,
 };
@@ -15,6 +15,7 @@ use nd_icons::Icon;
 
 use crate::{
     apps::{Apps, one_line},
+    held::{follow, held},
     icon::AppIcon,
     look::Look,
     model::{Desktop, Overview},
@@ -204,8 +205,7 @@ impl Render for Previews {
             let id = of.window;
             parts.extend(pieces(id, cell, &style));
             let place = |at: Bounds<Pixels>| div().absolute().left(at.left()).top(at.top());
-            let held = if window.is_window_hovered() { self.fades.pointer(id) } else { Held::default() };
-            let fill = style.shell.control[match held {
+            let fill = style.shell.control[match held(&self.fades, id, window) {
                 Held { pressed: true, .. } => 2,
                 Held { hovered: true, .. } => 1,
                 _ => 0,
@@ -219,26 +219,12 @@ impl Render for Previews {
             let icon = div().id(("icon", id)).role(Name::Button).aria_label(of.title.clone()).on_click(go).child(icon);
             let go = cx.listener(move |previews, _, _, cx| previews.desktop.read(cx).activate(id));
             let title = style.caption_pill(title).w(cell.title.size.width).id(("title", id)).on_click(go);
-            let press = |pressed| {
-                cx.listener(move |previews: &mut Self, _: &_, _, cx: &mut Context<Self>| {
-                    previews.fades.set_pointer(id, |held| held.pressed = pressed);
-                    cx.notify();
-                })
-            };
             let close = style
                 .caption_button(div().id(("close", id)), Glyph::symbolic(Icon::X, "window-close-symbolic"), fill)
                 .role(Name::Button)
                 .aria_label(words::close(&of.title))
-                .on_hover(cx.listener(move |previews, hovered: &bool, _, cx| {
-                    previews.fades.set_pointer(id, |held| held.hovered = *hovered);
-                    cx.notify();
-                }))
-                .on_mouse_down(MouseButton::Left, press(true))
-                .on_click(cx.listener(move |previews, _, _, cx| {
-                    previews.fades.set_pointer(id, |held| held.pressed = false);
-                    previews.desktop.read(cx).close(id);
-                    cx.notify();
-                }));
+                .on_click(cx.listener(move |previews, _, _, cx| previews.desktop.read(cx).close(id)));
+            let close = follow(close, id, |previews: &mut Self| &mut previews.fades, cx);
             all.extend([place(cell.icon).child(icon), place(cell.title).child(title), place(cell.close).child(close)]);
         }
         // What the window under the pointer wears is over the icons of the others.

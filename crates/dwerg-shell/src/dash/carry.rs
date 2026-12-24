@@ -271,6 +271,9 @@ impl Dash {
             let middle = layout.app(index) + layout.shape.tile() / 2.;
             if layout.rtl { x < middle } else { x > middle }
         };
+        if entries.iter().all(|entry| entry.id != carry.id || !entry.installed) {
+            return Over::Nothing;
+        }
         let place = (0..pinned).filter(|index| beyond(*index)).count();
         let stays = match own {
             Some(own) => place == own || place == own + 1,

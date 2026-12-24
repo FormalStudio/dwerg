@@ -5,7 +5,7 @@ use std::time::Duration;
 use dwerg_comp::control::Command;
 use dwerg_test::{Image, Role, budget, golden};
 
-use crate::stage::{ENTER, ESCAPE, LEFT, RIGHT, Scene, Stage, TAB, around, changed, gnome, near};
+use crate::stage::{ENTER, ESCAPE, LEFT, LEFT_KEY, RIGHT, Scene, Stage, TAB, around, changed, gnome, near};
 
 #[test]
 fn the_bar_is_where_gnomes_is() {
@@ -61,6 +61,14 @@ fn a_click_opens_the_overview_and_a_pointer_that_leaves_leaves_no_trace() {
     let rest = stage.bar(1, 32);
     stage.point(36., 0.);
     let hovered = stage.bar(1, 32);
+    stage.button(true);
+    let pressed = stage.bar(1, 32);
+    golden!("shell", "bar-pressed", pressed);
+    stage.point(640., 400.);
+    assert!(rest == stage.bar(1, 32), "let go here it would do nothing");
+    stage.button(false);
+    stage.point(36., 0.);
+    assert!(hovered == stage.bar(1, 32) && hovered != pressed);
     stage.click(LEFT);
     let open = stage.bar(1, 32);
     golden!("shell", "bar-open", open);
@@ -87,6 +95,25 @@ fn keys_go_through_the_bar_and_open_what_they_are_on() {
     let rest = stage.bar(1, 32);
     stage.key(RIGHT);
     assert!(first != rest && rest == stage.bar(1, 32), "the bar has let go of the keyboard");
+}
+
+#[test]
+fn the_keyboard_goes_on_from_an_item_that_goes() {
+    let mut stage = Scene { outputs: &["1280x720"], focus: Some("focus-layouts"), ..Scene::default() }.open();
+    stage.key(TAB);
+    let clock = stage.bar(1, 32);
+    stage.key(TAB);
+    let two = stage.bar(1, 32);
+    let _second = stage.app.window("org.example.Files", (400, 300), 0xff80_8080);
+    stage.app.sync();
+    stage.rest(|_| true);
+    let one = stage.bar(1, 32);
+    assert!(changed(&two, &one)[0] > 1100, "the layout is gone");
+    stage.key(LEFT_KEY);
+    let before = stage.bar(1, 32);
+    stage.key(RIGHT);
+    assert!(before != one && stage.bar(1, 32) == one, "the item after it had the keyboard");
+    assert!(changed(&clock, &before)[0] > 1100, "and the one before that is the clock");
 }
 
 /// The bar's beginning, or its whole width, while something is held at five places of its way.

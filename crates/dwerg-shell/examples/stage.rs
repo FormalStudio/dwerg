@@ -1,13 +1,14 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
 //! icon>...`. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash` the dash once the
-//! overview is open.
+//! overview is open. With `focus-layouts` it is the bar and there are two keyboard layouts, until there is a second
+//! window.
 
 use std::path::PathBuf;
 
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell,
-    model::{Desktop, Overview},
+    model::{Desktop, Layout, Overview},
     panel::{Clock, Shown, Status},
 };
 use dwerg_ui::gpui::{App, AppContext, SharedString};
@@ -40,7 +41,16 @@ fn main() {
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
-        if asks.contains(&"focus-bar") {
+        let mut two = asks.contains(&"focus-layouts");
+        if two {
+            let layouts = [("en", "English"), ("es", "Spanish")];
+            let layouts = layouts.map(|(short, name)| Layout { short: short.into(), name: name.into() });
+            desktop.update(cx, |desktop, cx| {
+                desktop.layouts = layouts.into();
+                cx.notify();
+            });
+        }
+        if two || asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
         }
         let mut waits = asks.contains(&"focus-dash");
@@ -48,6 +58,13 @@ fn main() {
             if waits && desktop.read(cx).overview != Overview::Closed {
                 waits = false;
                 shell.update(cx, |shell, cx| shell.focus_dash(cx));
+            }
+            if two && desktop.read(cx).windows.len() > 1 {
+                two = false;
+                desktop.update(cx, |desktop, cx| {
+                    desktop.layouts.pop();
+                    cx.notify();
+                });
             }
         })
         .detach();

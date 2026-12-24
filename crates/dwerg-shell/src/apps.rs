@@ -21,6 +21,8 @@ pub struct Entry {
     pub name: SharedString,
     /// Its icon's name in the theme or path, or nothing.
     pub icon: SharedString,
+    /// Whether it is an installed app. Only such a one can be pinned.
+    pub installed: bool,
     /// Whether it is always there.
     pub pinned: bool,
     /// Its windows, the one used last first.
@@ -173,7 +175,7 @@ impl Apps {
 
     /// Takes an app one place onwards or back among the pinned ones. One that only runs is after them.
     pub fn step(&mut self, id: &str, onwards: bool, cx: &mut Context<Self>) {
-        let Some(at) = self.entries.iter().position(|entry| entry.id == id) else { return };
+        let Some(at) = self.entries.iter().position(|entry| entry.id == id && entry.installed) else { return };
         let pinned = |at: usize| self.entries.get(at).filter(|entry| entry.pinned).map(|entry| entry.id.clone());
         let to = match (pinned(at).is_some(), onwards) {
             (true, true) => pinned(at + 1).map(|_| pinned(at + 2)),
@@ -265,6 +267,7 @@ fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
         id: app.id.clone().into(),
         name: one_line(&app.name),
         icon: app.icon.clone().into(),
+        installed: true,
         pinned,
         windows: Vec::new(),
     };
@@ -303,7 +306,7 @@ fn unknown(number: u32, app_id: &str, title: &str) -> Entry {
         name if name.is_empty() => words::UNKNOWN_APP.into(),
         name => name,
     };
-    Entry { id: id.into(), name, icon: "".into(), pinned: false, windows: Vec::new() }
+    Entry { id: id.into(), name, icon: "".into(), installed: false, pinned: false, windows: Vec::new() }
 }
 
 #[cfg(test)]

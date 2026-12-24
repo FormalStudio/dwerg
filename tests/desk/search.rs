@@ -177,12 +177,28 @@ fn what_is_selected_in_a_text_of_both_directions_is_in_several_places() {
     stage.point(to, 62.);
     stage.desk.control(&Command::Button { code: LEFT, pressed: false });
     let selected = stage.head();
-    for _ in 0..2 {
-        stage.desk.control(&Command::Button { code: LEFT, pressed: true });
-        stage.desk.control(&Command::Button { code: LEFT, pressed: false });
-    }
-    stage.rest(|_| true);
+    let twice = |stage: &Stage| {
+        for pressed in [true, false, true, false] {
+            stage.desk.control(&Command::Button { code: LEFT, pressed });
+        }
+        stage.rest(|_| true);
+    };
+    twice(&stage);
     golden!("shell", "search-selected", Image::row(&[selected, stage.head()]));
+
+    stage.key(ESCAPE);
+    stage.compose(Some("note"), None);
+    let [end, ..] = stage.desk.report().caret.unwrap();
+    stage.compose(Some(" no"), None);
+    stage.point(end - 2., 62.);
+    twice(&stage);
+    let replaced = stage.compose(Some("a"), None);
+    stage.key(ESCAPE);
+    stage.compose(Some("a no"), None);
+    for _ in 0..3 {
+        stage.key(LEFT_KEY);
+    }
+    assert!(stage.head() == replaced, "the word of the letter under the pointer, not the space after it");
 }
 
 #[test]
