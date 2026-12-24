@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The foundation spike, start to finish: spikes/foundation/run.sh [output.json, relative to the repo]
+# The foundation spike, start to finish: spikes/foundation/run.sh [output.json, relative to the repo, [part...]]
+# BUILD_ONLY=1 stops after the build. The parts are named in measure.py.
 # Needs the dwerg-dev image (dev/Dockerfile) and a NativeDesktop checkout with the pinned revision.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -17,10 +18,11 @@ if [ "$(cat "$vendor/.stamp" 2>/dev/null)" != "$rev $(sha1sum < "$repo/spikes/fo
   cp "$repo/spikes/foundation/protocol/dwerg-shell-spike-v1.xml" "$vendor/gpui-pre-linux/protocols/"
   echo "$rev $(sha1sum < "$repo/spikes/foundation/gpui-shell-role.patch")" > "$vendor/.stamp"
 fi
+# The build gives way to everything else on the host. The measurement does not, or it would measure the limits.
 # The toolchain lives in a volume other containers install into as well, so one at a time.
-exec docker run --rm --init -v "$repo:/src" -v dwerg-cache:/cache -e CARGO_TARGET_DIR=/src/target/spike \
-  -w /src/spikes/foundation dwerg-dev bash -c '
-    set -e
-    flock /cache/.rustup.lock cargo --version
-    nice cargo build --release --locked
-    python3 measure.py "$1"' _ "/src/${1:-artifacts/foundation.json}"
+run() { docker run --rm --init -v "$repo:/src" -v dwerg-cache:/cache -e CARGO_TARGET_DIR=/src/target/spike -w /src/spikes/foundation "$@"; }
+run --cpus 4 --cpu-shares 256 -e CARGO_BUILD_JOBS=4 dwerg-dev bash -c '
+  set -e
+  flock /cache/.rustup.lock cargo --version
+  nice -n 19 cargo build --release --locked'
+[ -n "${BUILD_ONLY:-}" ] || run dwerg-dev python3 measure.py "/src/${1:-artifacts/foundation.json}" "${@:2}"

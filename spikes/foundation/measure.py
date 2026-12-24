@@ -6,7 +6,7 @@ measure.py <output.json> [part...] runs only the named parts and keeps the other
 Every part has a compositor of its own. The memory parts run side by side and the timed parts one at a
 time. The two 20 s idle counts run beside the timed parts: an idle session uses no processor time.
 """
-import concurrent.futures, json, os, re, signal, socket, subprocess, sys, tempfile, time
+import collections, concurrent.futures, json, os, re, signal, socket, subprocess, sys, tempfile, time
 
 BIN = os.environ.get("CARGO_TARGET_DIR", "/src/target/spike") + "/release/"
 SHOTS = "/src/artifacts/foundation"
@@ -67,6 +67,14 @@ def by_thread(pid):
 
 def switches(pid):
     return sum(by_thread(pid).values())
+
+
+def by_kind(before, after, seconds):
+    """Voluntary switches a second, summed over threads of one name (`llvmpipe-3` counts as `llvmpipe`)."""
+    kinds = collections.Counter()
+    for thread, n in after.items():
+        kinds[re.sub(r"[-:# ]*\d*$", "", thread.split(" ", 1)[1])] += n - before.get(thread, 0)
+    return {k: round(n / seconds) for k, n in kinds.most_common() if n}
 
 
 def cpu_ms(pid, main=False):
@@ -251,13 +259,14 @@ def small_animation():
         time.sleep(1)
         s.shot("meter-" + name.replace(" ", "-"))
         s.ctl("reset")
-        c0, w0 = both(s, lambda p: cpu_ms(p.pid)), both(s, lambda p: switches(p.pid))
+        c0, w0 = both(s, lambda p: cpu_ms(p.pid)), both(s, lambda p: by_thread(p.pid))
         time.sleep(6)
-        c1, w1 = both(s, lambda p: cpu_ms(p.pid)), both(s, lambda p: switches(p.pid))
+        c1, w1 = both(s, lambda p: cpu_ms(p.pid)), both(s, lambda p: by_thread(p.pid))
         stats = s.ctl("stats")
         r[name] = {
             "cpu_ms_per_s": {k: round((c1[k] - c0[k]) / 6, 1) for k in c1},
-            "wakeups_per_s": {k: round((w1[k] - w0[k]) / 6) for k in w1},
+            "wakeups_per_s": {k: sum(by_kind(w0[k], w1[k], 6).values()) for k in w1},
+            "wakeups_per_s_by_thread": {k: by_kind(w0[k], w1[k], 6) for k in w1},
             "frames_per_s": round(stats["cpu_ms"]["n"] / 6, 1),
             "damage_mpx": stats["damage_mpx"]["p50"], "compositor_frame_cpu_ms": stats["cpu_ms"]["p50"],
             "shell_pss_added_mb": round(memory(s.shell.pid)["total"] - before, 1),
@@ -283,7 +292,48 @@ def crash():
     return {"shell_crash": r}
 
 
-TIMED = [latencies, who_animates, small_animation, crash]
+def two_outputs(seconds=4):
+    """One thread against a thread per output. Each run is real: threads, shared contexts, the shell with its
+    spectrum, and for "full" a client redrawing a 2560x1440 shm buffer. The replay of their processor costs
+    then says which deadlines are missed without the load of this host. Mesa's driver thread is off, because the
+    no-op driver crashes with it, so its work counts as the output's own."""
+    real, replays = {}, {}
+    with tempfile.TemporaryDirectory() as folder:
+        for load in ("windows", "full"):
+            paths = {}
+            for mode in ("separate", "joint", "joint-worker", "threads", "threads-joint"):
+                if mode == "joint-worker" and load == "windows":
+                    continue
+                run = f"{folder}/{load}-{mode}"
+                os.mkdir(run, 0o700)
+                env = {**ENV, "XDG_RUNTIME_DIR": run}
+                log = open(f"{SHOTS}/outputs-{load}-{mode}.log", "w")
+                start = lambda *a, **e: subprocess.Popen([BIN + a[0], *a[1:]], env={**env, **e}, stderr=log)
+                paths[mode] = run + ".json"
+                comp = start("spike-outputs", "run", mode, str(int(load == "full")), str(seconds), "1.5", paths[mode],
+                             GALLIUM_NOOP="1", GALLIUM_THREAD="0")
+                while not os.path.exists(run + "/dwerg-spike"):
+                    assert comp.poll() is None, f"see outputs-{load}-{mode}.log"
+                    time.sleep(0.02)
+                clients = [start("spike-shell", SPIKE_ROLES="panel,popup")]
+                if load == "full":
+                    clients.append(start("spike-windows", "full", "2560", "1440"))
+                try:
+                    assert comp.wait(60) == 0, f"see outputs-{load}-{mode}.log"
+                finally:
+                    for p in [comp, *clients]:
+                        p.kill()
+                        p.wait()
+                result = json.load(open(paths[mode]))
+                result.pop("samples")
+                real[f"{load}, {mode}"] = result
+            out = subprocess.run([BIN + "spike-outputs", "replay", "5", *(f"{m}={p}" for m, p in paths.items())],
+                                 capture_output=True, text=True, check=True).stdout
+            replays[load] = json.loads(out)
+    return {"two_outputs": {"real_time": real, "replay": replays}}
+
+
+TIMED = [latencies, who_animates, small_animation, crash, two_outputs]
 PARTS = ["memory", "idle", "animations"] + [f.__name__ for f in TIMED]
 wanted = sys.argv[2:] or PARTS
 assert set(wanted) <= set(PARTS), PARTS

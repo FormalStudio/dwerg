@@ -1,4 +1,7 @@
-//! Two static 1280x800 toplevels in wl_shm, so window content costs the client nothing.
+//! Two static 1280x800 toplevels in wl_shm, so window content costs the client nothing. With
+//! `full <width> <height>`: one toplevel of that size instead, redrawn whole on every frame callback.
+mod full;
+
 use std::os::fd::AsFd;
 
 use wayland_client::{
@@ -66,6 +69,12 @@ delegate_noop!(App: wl_compositor::WlCompositor);
 delegate_noop!(App: wl_shm_pool::WlShmPool);
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, w, h] = &args[..]
+        && mode == "full"
+    {
+        return full::run(w.parse().unwrap(), h.parse().unwrap());
+    }
     let conn = Connection::connect_to_env().unwrap();
     let (globals, mut queue) = registry_queue_init::<App>(&conn).unwrap();
     let qh = queue.handle();

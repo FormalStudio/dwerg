@@ -11,7 +11,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 | 2 | Two processes. The shell supplies pictures as Wayland surfaces with a role; the compositor owns where they are, how large, how opaque, what is blurred behind them, and every animation between those | GPUI inside the compositor; plain layer-shell |
 | 3 | The shell is raw GPUI from NativeDesktop's pinned fork, with `nd-theme` for colours. Apps, Settings included, use `nd` | The shell on `nd`; a toolkit of our own |
 | 4 | Shell popups stay mapped while closed, one surface each, so the compositor opens them on the frame after the key | Making a window when it is asked for |
-| 5 | One compositor thread for protocol, layout and drawing; one redraw loop per output, latched together. **Provisional** until the two-output spike has run | A render thread per output |
+| 5 | One compositor thread for protocol, layout and drawing; one redraw loop per output, latched together. Large uploads of shm buffers go to a worker with a GL context of its own | A render thread per output |
 | 6 | X11 through xwayland-satellite, a process of its own, started by the first X11 client | An X11 window manager inside the compositor |
 | 7 | A shell crash costs nothing but a moment of a still panel. A compositor crash ends the session at the login screen | Restarting the compositor under running apps |
 | 8 | Now Playing and the emoji picker are part of the shell, on from the first login (owner, 2026-12-24). The compositor is an input method for the shell from the first version | Both as plugins |
@@ -162,7 +162,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (real-time priority). **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (real-time priority). **upload**: shm buffers from 1 MB on, with a GL context that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
@@ -172,16 +172,18 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 **Why one compositor thread.** The spike's frame takes 0.27 ms of processor time on that thread, and `formalwm`'s
 takes 0.75 ms of GPU time idle and 1.46 ms while a window is dragged under quick settings, on the integrated Intel chip of the
 owner's g815 (`FormalShell/wm/VERIFIED.md`). The deadlines are 8.3 and 6.9 ms apart, and 24 times a second the two nearly coincide, so
-both frames then have to fit before the earlier one. One thread needs no locks and no copies of the scene, and in exchange an
-output **does** wait for the other: the latch has to count both. The spike so far had one output and no blur, so this
-decision is provisional until the two-output spike has compared it with a thread per output.
+both frames then have to fit before the earlier one. A thread for each output does not help there, because both wait for the same GPU. The
+[two-output spike](#two-outputs) compared them. With latches planned together, one thread and two threads both miss nothing, and two threads that plan alone
+miss up to 13 frames in 10,000 and have to start drawing 0.5 to 1.1 ms earlier. So the plan matters and the second thread does not, and one thread needs no locks and no
+copies of the scene.
 
 What blocks the thread, and where it goes:
 
 * Reading a file, decoding a picture: the worker.
 * Compiling a shader: at start, checked by a test that counts compilations after the first frame.
-* Uploading a large shm buffer: on this thread, since GL needs it there. Damage keeps it small for most clients; a
-  fullscreen shm client redrawing everything is the worst case and part of the spike.
+* Uploading a large shm buffer: the upload thread. Damage keeps uploads small for most clients, but one that redraws a whole 2560x1440 buffer costs 1.4 ms
+  of processor time a frame, and with that on an output's thread every arrangement of threads missed deadlines as soon as the GPU was slow too. The commit counts from the
+  moment the upload is done, and until then the previous picture stays.
 * A client's buffer that is not ready: its commit is held back by a blocker (the fence of a dmabuf, or a point on a
   `linux-drm-syncobj` timeline) and the previous picture stays. Nothing on this thread waits for a GPU.
 
@@ -477,7 +479,9 @@ input event -> main thread, stamped with its kernel time
   frames and 1 ms, grows at once after a miss and shrinks slowly.
 * **Two outputs, two clocks, one plan.** Each output has its own state (idle, queued, waiting for the flip, waiting for an estimated
   vblank), its own damage and its own sample time. On one thread their work can collide, so latches are planned together: when two
-  deadlines are closer than the later frame needs, the earlier latch moves forward by that frame's cost. A window
+  deadlines are closer than the later frame needs, the earlier latch moves forward by that frame's cost. The plan goes backwards from the next three
+  deadlines of each output, first over the GPU and then over the thread, with the slowest of the last 32 frames as the cost (`spikes/foundation/comp/src/latch.rs`). Outputs on
+  two GPUs share the thread and not the GPU, so there each GPU has a queue of its own in the plan. A window
   that spans both gets callbacks from the faster one that is awake, and the scale of the one that shows most of it.
 * **Direct scanout.** A fullscreen opaque window whose buffer the plane takes goes to the primary plane, and the compositor draws nothing.
   Entering and leaving happens on whole frames, tried with an atomic test commit first.
@@ -691,8 +695,38 @@ The budget now counts anonymous memory. Each further GPUI surface adds 10 to
 | Context switches, compositor, all threads | 781 | 499 |
 
 That is 33 switches a step in the shell and 27 in the compositor, not one. The count is of all threads of a process. The likely
-cause is the worker threads Mesa draws with in software, which a GPU does not have. That is not checked yet: the split by thread comes
-with the two-output spike.
+cause was the worker threads Mesa draws with in software, and a later run that counted by thread confirms most of it: 701 of the compositor's 789 switches a second
+were llvmpipe's, and 714 of the shell's 941. What is left without them is 3 a step in the compositor and 8 in the shell, 3 of those in GPUI's worker threads.
+
+### Two outputs
+
+`spikes/foundation/run.sh artifacts/foundation.json two_outputs`, twice on 2026-12-24, at loads 73 to 91 and 62 to 86 on 16 threads. 3024x1964 at 120 Hz and scale 2 beside 2560x1440 at 144 Hz and scale 1. Both draw on every
+refresh, each with a blurred surface over moving windows, with the real shell and its spectrum. "Full" adds a client that redraws a whole
+2560x1440 shm buffer for every frame. The five arrangements run for real, with Mesa doing its work on the processor and a driver that draws nothing
+(`GALLIUM_NOOP=1`). On this host that says little about deadlines, so their processor times are then replayed for 5 minutes on a timeline without other load.
+
+Missed frames in 10,000 at 120 and at 144 Hz, with 1.5 ms of GPU time a frame, first run and second run:
+
+| | Windows | Full | Drawing starts before the vblank, windows |
+| --- | --- | --- | --- |
+| One thread, each output planned alone | 4, 6 and 3, 7 | 103, 35 and 18, 0 | 4.2 ms |
+| **One thread, planned together** | 0, 0 and 0, 0 | 52, 24 and 0, 0 | 3.7 ms |
+| **the same, large uploads on their own thread** | as above, there are none | **0, 0 and 0, 0** | as above |
+| A thread per output, planned alone | 4, 6 and 6, 6 | 5, 59 and 4, 6 | 4.2 ms |
+| A thread per output, planned together | 0, 0 and 0, 0 | 58, 45 and 23, 0 | 3.7 ms |
+
+At 2.5 ms of GPU time, "full" on one thread without the upload thread misses 335 and 111 at 120 Hz, and the chosen arrangement still none. With processor times doubled as
+well it misses 1.2 at most. A frame costs the thread 0.21 ms, and 1.6 ms with the full buffer's upload in it.
+
+The table leaves out the slowest 1% of the samples, taken to be the host's: caches and cores shared with others. With them every
+arrangement misses 4 to 31 in 10,000 with windows alone, without a clear order, and the chosen one up to 2 in the first run and 21 in the second under "full". A frame
+that suddenly takes more than the margin is late in any arrangement. So these figures compare arrangements; they do not show that the 1 in 1,000 of
+the [budget](#budgets) is met.
+
+**What drawing in software lets this say.** Processor time of the compositor and of Mesa's front, the order of the work, and that the plan holds.
+**What it does not:** the GPU times are assumed, not measured. The driver's own share is missing: building its command buffers, copying a buffer into the GPU's
+layout, waiting between two contexts. Both outputs are on one GPU. The missed frames of 2A's first hardware report
+are the check on all three.
 
 **Idle.** No wakeups in 20 s in either process, before and after the 200 animations. The first runs had 2 a second for each
 worker thread of the shell. The cause was `blocking` 1.7.0, whose idle threads no longer end but wake every 500 ms. The
@@ -708,6 +742,5 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
   session in M2 answers it. Until then the design leans on counts and on `formalwm`'s Intel figures.
 * **How far Smithay's upstream has moved** in the 169 commits the fork is behind. WP 0 finds out first, before the
   interfaces are fixed.
-* **One thread or two** for two outputs (decision 5), until the two-output spike has run.
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **X11 apps on mixed scales**, see [X11](#x11).
