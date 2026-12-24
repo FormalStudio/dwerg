@@ -1,0 +1,13 @@
+# WP 1F. The limits come from docs/ARCHITECTURE.md, "Budgets"; the package adds its own beside them.
+
+[compositor-growth]
+limit = 3
+unit = "MB over 200 animations"
+slack = 5
+only = "x86_64"
+
+[shell-growth]
+limit = 1
+unit = "MB over 200 animations"
+slack = 5
+only = "x86_64"

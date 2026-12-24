@@ -1,0 +1,27 @@
+[package]
+name = "dwerg-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[test]]
+name = "desk"
+path = "../../tests/desk/main.rs"
+
+[dependencies]
+dwerg-comp = { workspace = true, features = ["test-control"] }
+dwerg-protocol = { workspace = true, features = ["client"] }
+png.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
+
+[lints]
+workspace = true

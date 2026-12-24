@@ -1,0 +1,15 @@
+# WP 1D. The limits come from docs/ARCHITECTURE.md, "Budgets"; the package adds its own beside them.
+
+[wakeups]
+limit = 0
+unit = "of any thread in 20 s at rest"
+
+[memory]
+limit = 70
+unit = "MB, anonymous, with bar, dash and one popup"
+slack = 5
+only = "x86_64"
+
+[motion-commits]
+limit = 1
+unit = "commits by the shell for a motion between two declared states"

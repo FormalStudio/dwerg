@@ -1,0 +1,7 @@
+# WP 1G. The limit comes from docs/ARCHITECTURE.md, "Budgets"; the package adds its own beside it.
+
+[kept-popups]
+limit = 100
+unit = "MB, anonymous, the shell with bar, dash and seven kept popups at scale 2"
+slack = 5
+only = "x86_64"

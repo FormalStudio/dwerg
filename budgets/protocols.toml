@@ -1,0 +1,17 @@
+# WP 1C. The limits come from docs/ARCHITECTURE.md, "Budgets"; the package adds its own beside them.
+
+[key-to-frame]
+limit = 1
+unit = "frames from a key to the picture that shows its popup"
+
+[serial-to-frame]
+limit = 1
+unit = "frames from the commit that answers an update to the picture that shows it"
+
+[stale-frames]
+limit = 0
+unit = "frames that show a switcher or an OSD with the content of another serial, before the time limit"
+
+[pointer-frames]
+limit = 1
+unit = "composited frames for each movement of the pointer over a still desktop"
