@@ -12,4 +12,4 @@ tests=$(dev/box cargo test --locked --package dwerg-test --test apps --no-run 2>
     sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
 # Nothing goes out: a browser asks its maker for things as soon as it runs.
 exec docker run --rm --init --name "dwerg-apps-$$" --network none --shm-size 1g --cpus "${DWERG_CPUS:-4}" --cpu-shares 256 \
-    -v "$PWD:/src" "$image" nice -n 19 "/src/$tests" --test-threads 1 "${1-}"
+    -v "$PWD:/src" "$image" nice -n 19 "/src/$tests" --nocapture --test-threads 1 "${1-}"
