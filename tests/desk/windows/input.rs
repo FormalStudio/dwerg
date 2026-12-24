@@ -134,23 +134,27 @@ fn the_pointer_leaves_what_goes_while_its_surface_is_there() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
-    let left = |app: &mut App, surface: &WlSurface, what: &str| {
+    // The client has let go of the surface when it hears of it, so the event may not name it any more.
+    let leaves = |app: &mut App, surface: &WlSurface, destroy: &dyn Fn()| {
+        app.sync();
+        assert!(app.last(&app.pointer, "Enter").unwrap().contains(&format!("{:?}", surface.id())));
+        app.forget();
+        destroy();
+        in_one_turn(&desk, app, &[]);
         app.sync();
         let events = app.told(&app.pointer);
-        let of = |name: &str| events.iter().rposition(|event| event.starts_with(name));
-        let leave = of("Leave").unwrap_or_else(|| panic!("the pointer never left the {what}"));
-        assert!(events[leave].contains(&format!("{:?}", surface.id())), "{what}: {}", events[leave]);
-        assert!(of("Enter").is_none_or(|enter| leave < enter));
-        app.forget();
+        let of = |name: &str| events.iter().position(|event| event.starts_with(name));
+        of("Leave").is_some_and(|leave| of("Enter").is_none_or(|enter| leave < enter))
     };
     point(&desk, 150., 150.);
     let popup = app.bare_popup(Some(&window.xdg), &app.below((50, 50), (40, 30, 10, 10)));
     app.show_popup(&popup, (50, 50), BLUE);
-    app.forget();
-    popup.popup.destroy();
-    popup.xdg.destroy();
-    popup.surface.destroy();
-    left(&mut app, &popup.surface, "popup");
+    let gone = leaves(&mut app, &popup.surface, &|| {
+        popup.popup.destroy();
+        popup.xdg.destroy();
+        popup.surface.destroy();
+    });
+    assert!(gone, "a popup");
 
     let part = app.surface();
     let role = app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ());
@@ -158,14 +162,16 @@ fn the_pointer_leaves_what_goes_while_its_surface_is_there() {
     app.paint(&part, (50, 50), BLUE);
     part.commit();
     window.surface.commit();
-    app.sync();
-    app.forget();
-    role.destroy();
-    part.destroy();
-    left(&mut app, &part, "subsurface");
+    let gone = leaves(&mut app, &part, &|| {
+        role.destroy();
+        part.destroy();
+    });
+    assert!(gone, "a subsurface");
 
-    window.toplevel.destroy();
-    window.xdg.destroy();
-    window.surface.destroy();
-    left(&mut app, &window.surface, "window");
+    let gone = leaves(&mut app, &window.surface, &|| {
+        window.toplevel.destroy();
+        window.xdg.destroy();
+        window.surface.destroy();
+    });
+    assert!(gone, "a window");
 }
