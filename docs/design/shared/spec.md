@@ -37,6 +37,23 @@ target: the compositor gets there with the `move` spring. The panel itself is no
 | `accent`, `on-accent` | theme, `#ffffff` | theme, `#ffffff` | `#4385be`, `#fffcf0` | |
 | `focus` | 60 % accent, 40 % white, at 80 % | accent at 80 % | as dark | the 2 px ring |
 
+The palette file has more names than the shell needs, since it draws no window and apps do ([`nativedesktop-apps.md`](../nativedesktop-apps.md#token-names)):
+
+| Role | Dark | Light | Flexoki dark | For |
+| --- | --- | --- | --- | --- |
+| `window` | `#222226` | `#fafafb` | `#100f0f` | an app's window |
+| `view` | `#1d1d20` | `#ffffff` | `#100f0f` | a list or a text in it |
+| `sidebar` | `#2e2e32` | `#ebebed` | `#1c1b1a` | the column beside it |
+| `window-card` | `#333337` | `#ffffff` | `#1c1b1a` | a group of rows on `window`. `card` is the one on `surface` |
+| `danger` | `#c01c28` | `#e01b24` | `#af3029` | fill of a destructive button, wrong input |
+| `success` | `#26a269` | `#2ec27e` | `#66800b` | |
+| `warning` | `#cd9309` | `#e5a50a` | `#ad8301` | |
+| `selection` | accent at 40 % | accent at 25 % | accent at 40 % | selected text |
+| `osd`, `on-osd` | `#2e2e33`, `#ffffff` | as dark | `#282726`, `#cecdc3` | the OSD, controls over a picture |
+| `shadow` | `#000000` | `#000000` | `#000000` | each part takes its own share of it |
+
+GNOME's values are libadwaita 1.10's, as `nd-theme` has them.
+
 GNOME's second text is `#b2b2b4` and `#6b6b6e`. On a card or a button those are 4.4:1 and 4.0:1, so both move a
 step towards the text colour. Every pair in the table that text uses is 4.5:1 or more, with one rule: on
 `control-hover` and `control-press` the second text becomes `text`.
@@ -191,8 +208,12 @@ none overshoots. Each starts from the value and speed of the moment, so each can
 * **Popup from a key at the caret:** no motion, in or out.
 * **Reduced motion:** opacity stays, scale and travel go. `move` becomes a jump with a 100 ms fade.
 
-Does not animate: hover, press, focus, selection, switching tracks or devices, values, times, the height of a list
-while typing.
+* **The selection moves.** Where one item of a group is chosen (a menu, a switch with several places, the dash), its fill is one shape that
+  travels to the new item, `move`, from where it is and with the speed it has. It jumps when the key repeats, when nothing was
+  chosen before, and with reduced motion. `nd-adwaita` draws it, in apps too. The emoji picker's grid is the exception: it
+  is for typing, and jumps.
+
+Does not animate: hover, press, focus, switching tracks or devices, values, times, the height of a list while typing.
 
 ## Focus
 

@@ -3,7 +3,9 @@
 [shader-compilations]
 limit = 0
 unit = "after the first frame"
+waits-for = "1B"
 
 [wallpaper-blurs]
 limit = 1
 unit = "in 100 frames of the overview"
+waits-for = "1B"

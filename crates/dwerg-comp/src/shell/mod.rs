@@ -11,7 +11,7 @@ mod surface;
 
 use std::collections::BTreeSet;
 
-use dwerg_layout::{OutputId, Rect, Size, View, WindowId};
+use dwerg_layout::{Insets, OutputId, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_lock_v1::{self, DwergLockV1},
@@ -32,6 +32,7 @@ pub use surface::{Part, Stop};
 use crate::{
     State,
     access::{Access, Kind, Restricted},
+    output::Reserver,
     state::ClientState,
     surface::{picture_size, surface_size},
 };
@@ -285,7 +286,7 @@ impl State {
         }
         self.place(i, size);
         if role == Role::Panel {
-            self.reserve(on, size.height);
+            self.reserve(on, Reserver::Panel, Insets { top: size.height, ..Insets::default() });
         }
         if first && self.shell.surfaces[i].node.is_some() {
             self.tell_visibility(i, visible(role, self.shell.surfaces[i].open, self.desktop.view()));
@@ -410,15 +411,6 @@ impl State {
             self.configure(i, true);
         }
         self.place_again(i);
-    }
-
-    /// Takes the room of the panel from the windows.
-    fn reserve(&mut self, on: OutputId, top: f64) {
-        let Some(mut output) = self.desktop.layout().output(on).cloned() else { return };
-        if output.reserved.top != top {
-            output.reserved.top = top;
-            self.apply(dwerg_layout::Command::SetOutput(output));
-        }
     }
 
     pub(crate) fn overview_changed(&mut self) {

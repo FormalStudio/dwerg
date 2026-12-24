@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
-use crate::clock;
+use crate::{clock, ours};
 
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
@@ -121,8 +121,9 @@ impl Device {
         Ok(Self { file, node: format!("/dev/input/{node}") })
     }
 
-    /// Writes one report: the events and the SYN that ends it.
+    /// Writes one report: the events and the SYN that ends it. Never to a session that is not ours.
     fn send(&mut self, events: &[(u16, u16, i32)]) -> io::Result<()> {
+        ours()?;
         let mut buf = Vec::with_capacity((events.len() + 1) * 24);
         for (kind, code, value) in events.iter().chain(&[(EV_SYN, 0, 0)]) {
             buf.extend_from_slice(&[0; 16]);
@@ -163,7 +164,9 @@ impl Input {
             (ABS_MT_POSITION_Y, h, res),
         ];
         Ok(Self {
-            keyboard: Device::new("lab keyboard", &keys, &[], &[], &[])?,
+            // The g815 runs padbridge, which reads every keyboard past the desktop and hands them to an iPad.
+            // It leaves alone what has its name in it.
+            keyboard: Device::new("dwerg-lab keyboard (padbridge: skip)", &keys, &[], &[], &[])?,
             pointer: Device::new(
                 "lab pointer",
                 &[BTN_LEFT, BTN_RIGHT],
@@ -177,6 +180,14 @@ impl Input {
         })
     }
 
+    /// Fails if another program keeps the keyboard's events to itself, so they would not reach the desktop.
+    fn ungrabbed(&self) -> io::Result<()> {
+        const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+        let node = File::open(&self.keyboard.node)?;
+        ioctl(&node, EVIOCGRAB, 1).map_err(|_| io::Error::other("another program has grabbed the lab's keyboard"))?;
+        ioctl(&node, EVIOCGRAB, 0).map(drop)
+    }
+
     pub fn nodes(&self) -> [&str; 3] {
         [&self.keyboard.node, &self.pointer.node, &self.touchpad.node]
     }
@@ -186,6 +197,11 @@ impl Input {
     /// when a desktop knows a tapped Super from a held one.
     pub fn chord(&mut self, chord: &str) -> io::Result<u64> {
         let codes = parse_chord(chord)?;
+        // padbridge's own chord, which would send the owner's keyboards to his iPad.
+        if [29, 56, 23].iter().all(|k| codes.contains(k)) {
+            return Err(io::Error::other("Ctrl+Alt+I is not the lab's to press"));
+        }
+        self.ungrabbed()?;
         let mut stamp = 0;
         for code in &codes {
             stamp = clock();

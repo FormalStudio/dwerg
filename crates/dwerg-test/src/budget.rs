@@ -6,6 +6,7 @@
 //! unit = "MB, anonymous"
 //! slack = 5              # percent; a count has none
 //! only = "x86_64"        # the architecture it is judged on, all without it
+//! waits-for = "1F"       # the package that will measure it; taken out when it does
 //! ```
 
 use std::{collections::BTreeMap, fs};
@@ -14,7 +15,7 @@ use serde::Deserialize;
 
 /// One limit.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Budget {
     /// The highest number that is fine.
     pub limit: f64,
@@ -25,6 +26,8 @@ pub struct Budget {
     pub slack: f64,
     /// The architecture it is judged on.
     pub only: Option<String>,
+    /// The package that will measure it, while nobody does. Without this a limit nobody measured is a failure.
+    pub waits_for: Option<String>,
 }
 
 impl Budget {

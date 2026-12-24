@@ -96,6 +96,17 @@ def gather():
                 if c:
                     name = {"memory": "memory", "wakeups": "wakeups at rest", "ns": "processor time at rest"}[kind]
                     rows.append({"label": label, "metric": f"{kind}-{i}", "title": f"{who}, {name}", "unit": unit, **c})
+    for label in dict.fromkeys(l for s in RESULT["sessions"] for l in s["memory"]):
+        v = {s: [sum(p.get("gpu", 0) for p in x["memory"][label] if not any(o in p["name"] for o in LAB_OWN)) / 1024
+                 for x in SESSIONS[s] if label in x["memory"]] for s in (A, B)}
+        c = compare(v[A], v[B])
+        if c and any(v[A] + v[B]):
+            rows.append({"label": label, "metric": "gpu", "title": "Whole session, GPU memory", "unit": "MiB", **c})
+    for label in dict.fromkeys(l for s in RESULT["sessions"] for l in s["idle"]):
+        v = {s: [w for x in SESSIONS[s] if (w := x["idle"].get(label, {}).get("watts"))] for s in (A, B)}
+        c = compare(v[A], v[B])
+        if c:
+            rows.append({"label": label, "metric": "watts", "title": "Power of the processor and its GPU, whole machine", "unit": "W", **c})
     return rows
 
 
@@ -207,7 +218,8 @@ versions = ", ".join(f"{p} {packages[p]}" for p in ("gnome-shell", "mutter", "me
 costs = [m["cost_us"] for s in RESULT["sessions"] for ms in s["measures"].values() for m in ms if m]
 dropped = [f"{TITLE[s]}: {', '.join(SESSIONS[s][0]['payload'])}" for s in dict.fromkeys((A, B)) if SESSIONS[s] and SESSIONS[s][0]["payload"]]
 if REAL:
-    honest = f"HARDWARE. Both ran on the machine itself, on its own screens, drawn by {RENDERER}."
+    honest = (f"HARDWARE. Both ran on the machine itself, on its own screens: {RENDERER}. The packages are that machine's "
+              "and not the ones of the virtual machines, so its numbers stand beside theirs only as another machine's.")
 elif "llvmpipe" in RENDERER:
     honest = ("A VIRTUAL MACHINE WITHOUT A GRAPHICS CHIP, drawn in software. The ratios count, and the milliseconds "
               "do not describe real hardware.")
@@ -230,7 +242,7 @@ img {{ width: 100%; display: block; border: 1px solid var(--line); }}
 nav a {{ margin-right: 14px; }} details {{ margin: 10px 0; }}
 @media (max-width: 800px) {{ .shots {{ grid-template-columns: 1fr; }} }}
 </style><h1>{esc(TITLE[A])} and {esc(TITLE[B])}</h1>
-<p>{esc(RESULT["started"])}, on {esc(RESULT["host"])}. {esc(versions)}. {esc(builds)}</p>
+<p>{esc(RESULT["started"])}, on {esc(RESULT["host"])}. {esc(RESULT.get("build", ""))}. {esc(versions)}. {esc(builds)}</p>
 <p>Clear wins: {esc(TITLE[A])} {wins[A]}, {esc(TITLE[B])} {wins[B]}, of {len(rows)} numbers. A winner is marked only
 when the two ranges do not overlap and the medians are further apart than either range is wide.</p>
 <p><strong>{esc(honest)}</strong> Reading a frame back cost {statistics.median(costs) / 1000 if costs else 0:.1f} ms in the median, in both.</p>

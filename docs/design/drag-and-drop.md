@@ -286,22 +286,21 @@ using it halfway has a normal drag.
 | --- | --- |
 | request `add_item(wl_surface, x, y, width, height, radius)` | a picture and the rectangle it covers in the `origin` surface of `start_drag`. The surface gets the role `dwerg_drag_item`: it can have any buffer, scale and viewport, and be drawn again. The first is the one under the pointer, the others in the order of the data. At most 8, more is the error `too_many` |
 | request `set_count(count)` | how many things there are, for the circle. Without it, the number of items |
-| request `set_origin(item, x, y, width, height)`, `clear_origin(item)` | where the original is now, or that it cannot be seen. Any time until `returned` |
-| event `lifted` | the pictures are on the screen: dim the originals |
+| request `set_origin(item, x, y, width, height)` | where the original is now. Empty, with width and height 0, when it cannot be seen. Any time until `returned` |
 | event `returned(item)` | this one is home: show the original in full |
 
 **`dwerg_drag_item_offer_v1`**, the app under it
 
 | Message | Meaning |
 | --- | --- |
-| request `set_target(x, y, width, height, radius)` | what is marked, in the surface under the pointer. It is where the object shrinks to when no place follows |
+| request `set_target(x, y, width, height)` | the thing that is marked, in the surface under the pointer: a folder, an icon, a tab. Over it the object gets small, and into it it shrinks when no place follows. Not sent for a view, a list or a text: nothing else tells the two apart. Empty when the pointer leaves the thing for such a place in the same surface; `leave` clears it too |
 | request `add_place(x, y, width, height, radius)` | after the drop and before `finish`: where the next item lands, in the order of the data. Places that are too many are ignored, items without a place shrink into the last one |
 | request `hold()` | after the drop: the object stays in the air while a menu asks. Ends with a place, with `finish`, or by destroying the offer |
 | event `landed` | the pictures lie in their places. The app commits its real view, and the pictures go with that commit or after 100 ms |
 | event `scroll(axis, value)` | the wheel or two fingers over this surface. `wl_pointer` is silent during a drag |
 | event `link(wanted)` | Ctrl+Shift is held or not. `wl_data_device` has copy, move and ask, and no link |
 
-Three things need no message. **Refusing after the drop** is destroying `wl_data_offer` without `finish`: the source gets `cancelled` and the object flies home. **A changed picture** is a commit on
+Four things need no message. **The lift** is the first `wl_surface.frame` callback of the first item: its picture is on the screen, and the source dims the originals. **Refusing after the drop** is destroying `wl_data_offer` without `finish`: the source gets `cancelled` and the object flies home. **A changed picture** is a commit on
 the item's surface. **The end** is `wl_data_offer.finish` and `wl_data_source.dnd_finished`, as today.
 
 A source that has not heard of `add_item` and sets an icon surface has one item with that surface, without a place where it lay.
@@ -314,8 +313,8 @@ A source that has not heard of `add_item` and sets an icon surface has one item 
 * A picture hangs under the pointer at the compositor's size. An app cannot put anything over another window with this that it could not with an icon surface, and a rectangle outside its own surface is
   cut to it.
 
-**When an answer is late.** `accept` and `set_actions` missing for 100 ms after enter leaves the object neutral, not refused. After the drop the object waits in the air for 200 ms for a place. Then it shrinks into `set_target`, or
-into the pointer's position. The data goes on being read all the same. An app that does not answer the drop for 10 s, with a dead `wl_display` ping, counts as gone: `cancelled`, home.
+**When an answer is late.** `accept` and `set_actions` missing for 100 ms after enter leaves the object neutral, not refused. After the drop the object waits in the air for 200 ms for a place. Then it shrinks into the rectangle of `set_target`, or
+into the pointer's position without one. The data goes on being read all the same. An app that does not answer the drop for 10 s, with a dead `wl_display` ping, counts as gone: `cancelled`, home.
 
 ## What each kind of app gets
 
@@ -490,7 +489,7 @@ tile_grid(files)
 
 ## Changes for each package
 
-One line for each, to go into `ROADMAP.md` and `ARCHITECTURE.md` by their owner. The checks use `Desk` with its virtual clock, scripted clients and `golden!`.
+[`ROADMAP.md`](../ROADMAP.md) has taken these over and counts where the two differ: it puts the drags of apps, the way through the desktop, the protocol's server and the two settings together in package 2Q. The checks use `Desk` with its virtual clock, scripted clients and `golden!`.
 
 ### M1
 
@@ -516,7 +515,7 @@ One line for each, to go into `ROADMAP.md` and `ARCHITECTURE.md` by their owner.
 | 2H Now Playing | the cover as a source | the same |
 | 2K lock | ends a drag | the source hears `cancelled`, and nothing of the picture is on the lock |
 | 2O X11 | XDND both ways through the bridge, the picture window placed by the compositor, the refused look from `XdndStatus` | a file from an X11 client into a Wayland one and back, moved and copied |
-| 2G settings | `drag.spring_delay` (300 to 1000 ms, or off), `drag.raise_delay`, one record each | changing them takes effect in the next drag |
+| 2G settings | `drag.spring-delay` (300 to 1000 ms, or off), `drag.raise-delay`, one record each | changing them takes effect in the next drag |
 
 ### M3 and later
 
@@ -530,7 +529,7 @@ One line for each, to go into `ROADMAP.md` and `ARCHITECTURE.md` by their owner.
 | 4A plugins | `drag` in the manifest, the data only at the drop | a plugin without a drop hears nothing of a drag over it |
 | 4D accessibility | says target and result, works with Orca's review pointer | the four announcements in order in a log |
 
-**Budget** for 1B and 1C, to be measured there: 1 MB for the pictures on each GPU, no wakeup of the shell while an object is carried over windows, and no commit of the source between `lifted` and the drop.
+**Budget** for 1B and 1C, to be measured there: 1 MB for the pictures on each GPU, no wakeup of the shell while an object is carried over windows, and no commit of the source between dimming its originals and the drop.
 
 ### The work list for NativeDesktop
 
@@ -540,7 +539,7 @@ After `nd-adwaita`, in this order. Each step can land alone.
 2. **Choosing.** `choose_drop`, `DropChoice`, `DropAction`, modifiers on the way, the "ask" menu, a reason for a refusal; actions Copy, Move and Ask from the start instead of fixed by Ctrl. *Check:* pressing Ctrl without moving changes the action and brings the original back to full.
 3. **Pictures for each item.** `drag_part`; the renderer already draws one element to a picture, do it for the first 8 with their rectangles; dim the originals. The stack, the count and the lag drawn into the one icon surface when the compositor has no `dwerg_drag_items_v1`. *Check:* a strip in the golden tests against the first row of [`strip-dark-2x.webp`](drag-and-drop/strip-dark-2x.webp), and nothing is drawn again while the pointer rests.
 4. **Landing.** Replace the 0.25 s ease out by the springs above with the speed at the release; `lands_at`, the gap, the handover, `fail`; `.ordered()` with a gap while hovering. Reduced motion. *Check:* the first frame after the release lies less than 1 px off the pointer's own line; the last frame of the flight equals the settled one.
-5. **The protocol's client side.** `dwerg_drag_items_v1` when it is there: items, places, `scroll`, `link`, `hold`. *Check:* against `dwerg-test`'s `Desk`, two apps, three files, each lands in its row.
+5. **The protocol's client side.** `dwerg_drag_items_v1` when it is there: items, places, `scroll`, `link`, `hold`; `set_target` for a thing and empty over a view; originals dimmed on the first frame callback. *Check:* against `dwerg-test`'s `Desk`, two apps, three files, each lands in its row.
 6. **macOS.** `NSDraggingItem` for each item with its frame, `draggingFormation` `.pile` for tiles and `.list` for rows, `animatesToStartingPositionsOnCancelOrFail`, files and promises out, `enumerateDraggingItems` to place them over a list. Turn on `DragFilesOut`. Remove the panel snapshot for what the system can do. *Check:* on the studio, Finder takes three files and a promise; a drag back over Finder's desktop slides home.
 7. **Promises and progress.** `FilePromise` both ways, `DropFiles::progress` and `cancel`, `.part` files. *Check:* a writer that stops half way leaves no file.
 8. **Folders and scrolling.** Space opens now, the 150 ms rule, back to the start after Escape, one setting for the time read from the desktop. *Check:* four cases with a virtual clock.

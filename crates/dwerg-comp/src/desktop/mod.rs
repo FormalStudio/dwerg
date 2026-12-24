@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_layout::{Change, Command, Desktop, OutputId, Rect, Size, View, WindowId};
+use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Rect, Size, View, WindowId, WindowState, WorkspaceId};
 use dwerg_scene::{Color, Content, Node, NodeId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -24,10 +24,14 @@ pub enum Layer {
     Overview,
     /// The top bar and its items.
     Panel,
-    /// Layer-shell's `top` and `overlay`.
+    /// Layer-shell's `top`: bars and docks, which a fullscreen window covers.
     LayerTop,
-    /// A window that covers the output.
+    /// Windows that cover the output.
     Fullscreen,
+    /// Windows that stay over a fullscreen one, [`Level::OverFullscreen`]: a notification an app draws itself.
+    OverFullscreen,
+    /// Layer-shell's `overlay`: what is drawn over a game.
+    LayerOverlay,
     /// Notifications.
     Banner,
     /// Popups of the shell.
@@ -43,7 +47,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 15] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -51,6 +55,8 @@ impl Layer {
         Self::Panel,
         Self::LayerTop,
         Self::Fullscreen,
+        Self::OverFullscreen,
+        Self::LayerOverlay,
         Self::Banner,
         Self::Popup,
         Self::Osd,
@@ -58,6 +64,16 @@ impl Layer {
         Self::Dialog,
         Self::Lock,
     ];
+
+    /// Where a window belongs. In the overview all of them are previews, under the dash and the search.
+    fn of_window(state: &WindowState, view: View) -> Self {
+        match (view, state.level) {
+            (View::Windows | View::Apps, _) => Self::Windows,
+            (View::Desktop, Level::OverFullscreen) => Self::OverFullscreen,
+            (View::Desktop, _) if state.fullscreen => Self::Fullscreen,
+            (View::Desktop, _) => Self::Windows,
+        }
+    }
 }
 
 /// The layout, and its nodes.
@@ -66,7 +82,8 @@ pub struct DesktopState {
     layout: Desktop,
     view: View,
     layers: BTreeMap<OutputId, [NodeId; Layer::ALL.len()]>,
-    windows: BTreeMap<WindowId, NodeId>,
+    /// Each window's node, and the layer it is in.
+    windows: BTreeMap<WindowId, (NodeId, NodeId)>,
 }
 
 impl Default for DesktopState {
@@ -107,19 +124,11 @@ impl State {
                     self.window_placed(*id);
                 }
                 Change::WindowRemoved(id) => {
-                    if let Some(node) = self.desktop.windows.remove(id) {
+                    if let Some((node, _)) = self.desktop.windows.remove(id) {
                         self.scene.remove(node);
                     }
                 }
-                Change::Stacking(id) => {
-                    let layout = &self.desktop.layout;
-                    let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == *id);
-                    for window in workspace.iter().flat_map(|w| &w.windows) {
-                        if let Some(node) = self.desktop.windows.get(window) {
-                            self.scene.restack(*node, None);
-                        }
-                    }
-                }
+                Change::Stacking(id) => self.restack(*id),
                 Change::Focus(_) => self.focus_changed(),
                 _ => {}
             }
@@ -142,7 +151,17 @@ impl State {
 
     /// The node a window's surfaces are laid into, at its upper left corner.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
-        self.desktop.windows.get(&window).copied()
+        self.desktop.windows.get(&window).map(|(node, _)| *node)
+    }
+
+    fn restack(&mut self, id: WorkspaceId) {
+        let layout = &self.desktop.layout;
+        let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == id);
+        for window in workspace.iter().flat_map(|w| &w.windows) {
+            if let Some((node, _)) = self.desktop.windows.get(window) {
+                self.scene.restack(*node, None);
+            }
+        }
     }
 
     fn place_window(&mut self, id: WindowId) {
@@ -152,13 +171,21 @@ impl State {
         let Some(on) = on else { return };
         let rect =
             Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
-        if let Some(node) = self.desktop.windows.get(&id).and_then(|node| self.scene.node_mut(*node)) {
-            node.rect = rect.into();
+        let (workspace, layer) = (window.workspace, Layer::of_window(&window.state, self.desktop.view));
+        let Some(layer) = self.desktop.layer(on.id, layer) else { return };
+        let Some((node, before)) = self.desktop.windows.get(&id).copied() else {
+            if let Some(node) = self.scene.insert(layer, Node::new(rect, Content::None)) {
+                self.desktop.windows.insert(id, (node, layer));
+            }
             return;
+        };
+        if let Some(node) = self.scene.node_mut(node) {
+            node.rect = rect.into();
         }
-        let Some(layer) = self.desktop.layer(on.id, Layer::Windows) else { return };
-        if let Some(node) = self.scene.insert(layer, Node::new(rect, Content::None)) {
-            self.desktop.windows.insert(id, node);
+        if before != layer {
+            self.scene.reparent(node, layer);
+            self.desktop.windows.insert(id, (node, layer));
+            self.restack(workspace);
         }
     }
 
@@ -174,6 +201,8 @@ impl State {
             return;
         }
         self.desktop.view = view;
+        let windows: Vec<_> = self.desktop.windows.keys().copied().collect();
+        windows.into_iter().for_each(|window| self.place_window(window));
         self.overview_changed();
         self.refresh_focus();
         self.redraw_all();
@@ -192,5 +221,36 @@ impl State {
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
             self.apply(Command::ActivateWindow(window));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_belongs_over_a_game_is_over_it_and_under_the_shell() {
+        let layer = |fullscreen, level| {
+            Layer::of_window(&WindowState { fullscreen, level, ..WindowState::default() }, View::Desktop)
+        };
+        let order = [
+            layer(false, Level::Above),
+            Layer::Panel,
+            Layer::LayerTop,
+            layer(true, Level::Normal),
+            layer(false, Level::OverFullscreen),
+            Layer::LayerOverlay,
+            Layer::Banner,
+            Layer::Dialog,
+            Layer::Lock,
+        ];
+        assert!(order.is_sorted_by(|below, above| below < above), "{order:?}");
+        assert!(Layer::ALL.iter().enumerate().all(|(i, layer)| *layer as usize == i));
+    }
+
+    #[test]
+    fn every_window_is_a_preview_in_the_overview() {
+        let state = WindowState { fullscreen: true, level: Level::OverFullscreen, ..WindowState::default() };
+        assert_eq!(Layer::of_window(&state, View::Windows), Layer::Windows);
     }
 }

@@ -12,6 +12,7 @@ that runs Linux, and the studio when it does not.
 import argparse
 import contextlib
 import datetime
+import fcntl
 import json
 import os
 import re
@@ -66,7 +67,11 @@ class Host:
     def sync(self):
         settings = subprocess.Popen(self.shell("cat >bin/host.json"), stdin=subprocess.PIPE, text=True)
         settings.communicate(json.dumps(self.settings))
-        subprocess.run(["rsync", "-a", str(HERE / "vm/vm.py"), str(HERE / "vm/qemu.sh"), f"{self.name}:{self.dir}/bin/"], check=True)
+        subprocess.run(["rsync", "-a", *(str(HERE / f) for f in ("vm/vm.py", "vm/qemu.sh", "real/real.py")),
+                        f"{self.name}:{self.dir}/bin/"], check=True)
+        if "real" in self.settings and self.labd.exists():
+            subprocess.run(["rsync", "-a", "--delete", "--chmod=D755,F755", str(self.labd), str(HERE / "guest/lab-window"),
+                            str(HERE / "real/session.sh"), str(HERE / "real/gnome-screens.py"), str(HERE / "vm/root/etc/dconf/db/local.d"), f"{self.name}:{self.dir}/real/"], check=True)
 
     def calm(self):
         """Waits for processors to spare, and returns the load. After five minutes the run goes ahead
@@ -83,6 +88,8 @@ class Host:
 
 class Guest:
     """One virtual machine with labd running in it. Everything ends with the `with` block."""
+
+    program = "/run/lab/lab-window"
 
     def __init__(self, host, *options):
         self.on, self.options = host, options
@@ -158,6 +165,48 @@ class Guest:
             self.vm.kill()
 
 
+class Real(Guest):
+    """The host's own screens instead of a VM: a session of a slot user on a spare VT. See real/real.py."""
+
+    def __init__(self, host, command):
+        self.on, self.command = host, command
+
+    def __enter__(self):
+        real, self.labd = self.on.settings["real"], None
+        self.slot = open(real["slot_lock"], "a")
+        fcntl.flock(self.slot, fcntl.LOCK_EX)
+        self.vm = subprocess.Popen(self.on.shell(f'exec python3 bin/real.py "$LAB" up -- {shlex.join(self.command)}'),
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            first = self.vm.stdout.readline()
+            if not first:
+                raise SystemExit("the session did not start, see the message above")
+            at = json.loads(first)
+            self.program, self.dir = f"{at['dir']}/lab-window", at["dir"]
+            # It reads the flip tracepoint and the scanout buffers and makes input devices, which takes root.
+            self.labd = subprocess.Popen(self.on.shell(
+                "exec sudo -n systemd-run --quiet --pipe --collect --unit=dwerg-lab-labd.service "
+                "-p BindsTo=dwerg-lab-session.service -p After=dwerg-lab-session.service "
+                f"-E LAB_USER={at['user']} -E LAB_VT={at['vt']} -E LAB_SKIP={at['skip']} -E LAB_PICTURES={at['dir']}/pictures "
+                f"{at['dir']}/labd"), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        if self.labd:
+            with contextlib.suppress(OSError):
+                self.labd.stdin.close()
+        with contextlib.suppress(OSError):
+            self.vm.stdin.close()
+        # It says when the owner's screen is back, and that is worth waiting for.
+        self.vm.wait()
+        if self.labd:
+            self.labd.wait()
+        self.slot.close()
+
+
 class Log:
     """What one session did, as it goes into results.json."""
 
@@ -171,8 +220,11 @@ class Log:
         self.failures = []
 
 
-def numbers(start, frames, outputs, floor):
-    """Turns the flips after an input into the figures the report compares."""
+PAUSE = 200e6  # ns. Longer than this without a flip, a desktop waits on purpose, as before a popup fades.
+
+
+def numbers(start, frames, flips, outputs, floor):
+    """Turns what the screens showed after an input into the figures the report compares."""
     seen = [f for f in frames if f["ppm"] > floor]
     if not seen:
         return None
@@ -182,10 +234,10 @@ def numbers(start, frames, outputs, floor):
     shown = missed = 0
     worst = 0.0
     for o in outputs:
-        times = [f["t"] for f in frames if f["output"] == o["slot"] and first <= f["t"] <= last]
+        times = [f["t"] for f in flips if f["output"] == o["slot"] and first <= f["t"] <= last]
         gaps = [b - a for a, b in zip(times, times[1:])]
         shown += len(times)
-        missed += sum(max(0, round(g * o["hz"] / 1e9) - 1) for g in gaps)
+        missed += sum(max(0, round(g * o["hz"] / 1e9) - 1) for g in gaps if g < PAUSE)
         worst = max([worst, *(g / 1e6 for g in gaps)])
     out |= {"shown": shown, "missed": missed, "worst_ms": worst,
             "missed_pct": 100 * missed / (shown + missed) if shown + missed else 0.0}
@@ -210,10 +262,10 @@ class Session:
         if not reply["ok"]:
             raise RuntimeError(f"no {'change and then ' if step.get('expect', True) else ''}still picture within "
                                f"{step.get('timeout', 10000)} ms, {len(reply['frames'])} frames seen")
-        return reply["frames"]
+        return reply["frames"], reply["flips"]
 
     def app(self, **send):
-        return self.guest("app", program="/run/lab/lab-window", send=send)["t"]
+        return self.guest("app", program=self.guest.program, send=send)["t"]
 
     def act(self, step):
         """Does the step's action and returns when its input went in."""
@@ -259,11 +311,11 @@ class Session:
             g("wait-app", event=step["app"], after=t)
         if "locked" in step:
             g("wait-locked", locked=step["locked"])
-        frames = self.settle(t, step)
+        seen = self.settle(t, step)
         if film:
             self.film(f"{name}/{step['film']}", t, g("recorded")["frames"])
         if "measure" in step:
-            n = numbers(t, frames, self.outputs, self.FLOOR)
+            n = numbers(t, *seen, self.outputs, self.FLOOR)
             self.log.measures.setdefault(f"{name}/{step['measure']}", []).append(n)
         if "shot" in step and keep:
             self.shot(f"{name}/{step['shot']}")
@@ -352,9 +404,26 @@ def login(guest, slot, log, label="login/desktop"):
         view.shot("login/failed")
         raise RuntimeError(f"no login: {e}") from None
     guest("wait-session", timeout=60000)
-    frames = view.settle(own, {"quiet": 1500, "timeout": 60000})
+    seen = view.settle(own, {"quiet": 1500, "timeout": 60000})
     session = Session(guest, slot, log)
-    log.measures[label] = [numbers(t, frames, session.outputs, session.FLOOR)]
+    log.measures[label] = [numbers(t, *seen, session.outputs, session.FLOOR)]
+    session.home()
+    return session
+
+
+def arrive(guest, slot, log):
+    """To a still desktop in a session that needs no login."""
+    guest("wait-input", who="user", timeout=30000)
+    t = guest("wait-session", timeout=30000)["t"]
+    session = Session(guest, slot, log)
+    session.settle(t, {"expect": False, "quiet": 1500, "timeout": 30000})
+    if "screens" in slot:
+        done = guest("user", args=["python3", f"{guest.dir}/{slot['screens']}"])
+        if done["status"]:
+            raise RuntimeError(f"{slot['screens']}: {done['err']}")
+        say("screens:", done["out"].strip().replace("\n", ", "))
+        session.settle(done["t"], {"expect": False, "quiet": 1500, "timeout": 30000})
+        session = Session(guest, slot, log)
     session.home()
     return session
 
@@ -385,6 +454,9 @@ def load(names):
     return dict(sorted(picked.items(), key=lambda kv: kv[1].get("order", 50)))
 
 
+# Whose packages, and for which processor they were compiled.
+BUILD = """. /etc/os-release; echo "$NAME, gnome-shell for $(LC_ALL=C pacman -Qi gnome-shell | sed -n 's/^Architecture *: //p')" """
+
 RENDERER = """
 import ctypes as c
 e, g = c.CDLL("libEGL.so.1"), c.CDLL("libGLESv2.so.2")
@@ -410,21 +482,35 @@ def session(args, host, result, scenarios, gpus, name, number, out):
              "measures": log.measures, "shots": log.shots, "films": log.films, "memory": log.memory, "idle": log.idle,
              "failures": log.failures}
     result["sessions"].append(entry)
-    options = ["--timed", f"--gpus {gpus}"] + (["--gl"] if args.gl else [])
-    with Guest(host, *options) as guest:
+    if args.real:
+        tree = REPO / slot.get("payload", "-") / host.arch / "root"
+        if tree.is_dir():
+            subprocess.run(["rsync", "-a", "--delete", str(tree), f"{host.name}:{host.dir}/real/"], check=True)
+            entry["payload"] = ["root/"]
+        machine = Real(host, slot["real"])
+    else:
+        machine = Guest(host, "--timed", f"--gpus {gpus}", *(["--gl"] if args.gl else []))
+    with machine as guest:
         entry["vm_ready_s"] = ready = time.time() - start
-        entry["payload"] = payload(guest, slot)
-        result["packages"] = dict(l.split(" ", 1) for l in guest.root("cat /boot/packages.txt").splitlines())
-        result.setdefault("renderer", guest.root("python3 -", input=RENDERER).strip())
         first = next(iter(scenarios))
+        if args.real:
+            packages = host.read("pacman -Q")
+            result["renderer"] = host.settings["real"]["gpus"]
+            result["build"] = host.read(BUILD).strip()
+        else:
+            entry["payload"] = payload(guest, slot)
+            packages = guest.root("cat /boot/packages.txt")
+            result["build"] = guest.root(BUILD).strip()
+            result.setdefault("renderer", guest.root("python3 -", input=RENDERER).strip())
+        result["packages"] = dict(l.split(" ", 1) for l in packages.splitlines())
         try:
-            desk = login(guest, slot, log, "login/desktop" if gpus == 1 else f"{first}/login")
+            desk = arrive(guest, slot, log) if args.real else login(guest, slot, log, "login/desktop" if gpus == 1 else f"{first}/login")
         except RuntimeError as e:
             say(f"{log.folder.name}: {e}")
             log.failures.append({"scenario": "login", "error": str(e)})
             return
         result.setdefault("outputs", desk.outputs)
-        say(f"{log.folder.name}: VM in {ready:.1f} s, desktop after {time.time() - start:.1f} s")
+        say(f"{log.folder.name}: {"session" if args.real else "VM"} in {ready:.1f} s, desktop after {time.time() - start:.1f} s")
         for key, scenario in scenarios.items():
             try:
                 desk.run(key, scenario, args.rounds)
@@ -441,13 +527,20 @@ def session(args, host, result, scenarios, gpus, name, number, out):
 def run(args, host):
     if args.gl and "gl" not in host.settings:
         raise SystemExit(f"{host.name} has no GPU for its guests, only software rendering")
+    if args.real and "real" not in host.settings:
+        raise SystemExit(f"{host.name} has no screens for the lab")
     subprocess.run([str(HERE / "guest/build"), host.arch], check=True, stderr=None if not host.labd.exists() else subprocess.DEVNULL)
     scenarios = load(args.scenario)
     slots = {n: tomllib.loads((HERE / f"slots/{n}.toml").read_text()) for n in args.slots.split(",")}
     out = REPO / "artifacts/lab" / datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S")
     out.mkdir(parents=True)
+    if args.real:
+        # A lock screen needs GDM, two cards are there anyway, and a VM's login is not what starts this.
+        scenarios = {n: s for n, s in scenarios.items() if not s.get("vm_only")}
+        for s in scenarios.values():
+            s.pop("gpus", None)
     host.sync()
-    result = {"started": datetime.datetime.now().isoformat(timespec="seconds"), "host": host.name, "arch": host.arch,
+    result = {"started": datetime.datetime.now().isoformat(timespec="seconds"), "host": host.name, "arch": host.arch, "real": args.real,
               "scenarios": {n: {k: v for k, v in s.items() if k in ("title", "about")} for n, s in scenarios.items()},
               "slots": slots, "sessions": []}
     for number in range(1, args.times + 1):
@@ -491,7 +584,8 @@ def rootfs(host):
     core = "https://geo.mirror.pkgbuild.com/core/os/x86_64/"
     subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", str(state / "core.db"), core + "core.db"], check=True)
     names = subprocess.run(["tar", "-xOf", str(state / "core.db"), "--wildcards", "linux-[0-9]*/desc"], capture_output=True, text=True, check=True).stdout
-    package = re.search(r"^linux-[0-9].*-x86_64\.pkg\.tar\.zst$", names, re.M)[0]
+    # Nobody signs this list, and the name goes into commands, so it may hold nothing but a version.
+    package = re.search(r"^linux-[0-9][A-Za-z0-9._]*-[0-9.]+-x86_64\.pkg\.tar\.zst$", names, re.M)[0]
     host.run(f"find src -name 'linux-*.pkg.tar.zst' ! -name {package} -delete")
     packagers = host.read("LC_ALL=C.UTF-8 bsdtar -xOf src/rootfs root.x86_64/usr/share/pacman/keyrings/archlinux.gpg")
     signed(host, package, fetch(package, core + package), binary(packagers.encode(), state / "packagers.gpg"))
@@ -573,6 +667,7 @@ def main():
     r.add_argument("--rounds", type=int, default=3, help="times each scenario repeats in one session")
     r.add_argument("--times", type=int, default=1, help="fresh VMs per slot")
     r.add_argument("--gl", action="store_true", help="draw with the VM host's GPU, where it has one to lend")
+    r.add_argument("--real", action="store_true", help="on the g815's own screens and GPUs, while its owner is away")
     sub.add_parser("stop")
     args = p.parse_args()
     host = Host(args.host)
@@ -581,7 +676,7 @@ def main():
     if args.verb == "run":
         return run(args, host)
     host.sync()
-    host.run('python3 bin/vm.py "$LAB" stop')
+    host.run('python3 bin/vm.py "$LAB" stop' + ('; python3 bin/real.py "$LAB" stop' if "real" in host.settings else ""))
 
 
 if __name__ == "__main__":
