@@ -1,7 +1,9 @@
 """Runs inside the container: mock system services, a set of made-up apps, then gnome-shell
 headless with scenes.js as its automation script."""
+import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -13,7 +15,10 @@ SCHEME = os.environ["SCHEME"]
 SCALE = int(os.environ["SCALE"])
 HOME = "/tmp/home"
 DATA = f"{HOME}/.local/share"
-WIDTH, HEIGHT = 1920, 1080
+NOW_PLAYING = os.environ.get("SCENES") == "now-playing"
+SCRIPT = "now-playing" if NOW_PLAYING else os.environ.get("PART") or "scenes"
+# The logical size of the MacBook's panel, which its notch belongs to.
+WIDTH, HEIGHT = (1512, 982) if NOW_PLAYING else (1920, 1080)
 
 APPS = [
     ("Files", "#3584e4"), ("Web", "#1c71d8"), ("Mail", "#e66100"), ("Calendar", "#c01c28"),
@@ -27,6 +32,9 @@ APPS = [
 FOLDER = ["Disks", "Logs", "Fonts", "Scanner", "Archives"]
 
 
+EXTENSIONS = {"now-playing@formalsnake.dev": "/now-playing", "aurora-topbar@aurorasilicon.org": "/aurora-topbar"}
+
+
 def app_id(name):
     return "org.example." + name.replace(" ", "")
 
@@ -38,7 +46,7 @@ def write(path, text):
 
 
 def make_apps():
-    for name, colour in APPS + [(n, "#77767b") for n in FOLDER]:
+    for name, colour in APPS + [(n, "#77767b") for n in FOLDER] + [("Cider", "#e01b5a")] * NOW_PLAYING:
         write(f"{DATA}/icons/hicolor/scalable/apps/{app_id(name)}.svg",
               f'<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">'
               f'<rect x="12" y="12" width="104" height="104" rx="24" fill="{colour}"/>'
@@ -64,6 +72,26 @@ def make_wallpaper():
                     f"circle {w * 0.72},{h * 0.62} {w * 0.72},{h * 0.12}", "/tmp/wall.png"], check=True)
 
 
+def make_music():
+    """A cover, a moving one where the extension keeps what it has downloaded, a song, and the two extensions."""
+    subprocess.run(["magick", "-size", "1000x1000", "xc:#16324f", "-fill", "#f2683c", "-draw", "circle 640,400 640,150",
+                    "-fill", "#0d2036", "-draw", "rectangle 0,650 1000,1000", "-fill", "#f7c08a", "-draw",
+                    "rectangle 560,700 720,720 rectangle 520,770 760,790 rectangle 590,840 690,860",
+                    "/tmp/cover.png"], check=True)
+    key = hashlib.sha1("Marisol Vega\nMoving Tide".lower().encode()).hexdigest()
+    motion = f"{HOME}/.cache/now-playing/motion"
+    os.makedirs(motion)
+    beat = "0.5*sin(2*PI*62*t)*exp(-7*mod(t,0.5))+0.25*sin(2*PI*330*t)*exp(-3*mod(t,1))" \
+           "+0.12*sin(2*PI*1400*t)*exp(-9*mod(t+0.25,0.5))+0.08*sin(2*PI*5200*t)*exp(-20*mod(t,0.125))"
+    for args in (["-f", "lavfi", "-i", f"aevalsrc='{beat}':s=48000:d=240", "/tmp/sound.wav"],
+                 ["-f", "lavfi", "-i", "testsrc2=s=768x768:r=30:d=4", "-pix_fmt", "yuv420p", f"{motion}/{key}.mp4"]):
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", *args], check=True)
+    for uuid, source in EXTENSIONS.items():
+        target = f"{DATA}/gnome-shell/extensions/{uuid}"
+        shutil.copytree(source, target)
+        subprocess.run(["glib-compile-schemas", f"{target}/schemas"], check=True)
+
+
 def settings():
     ids = [app_id(n) + ".desktop" for n in ("Files", "Web", "Mail", "Music", "Terminal", "Notes")]
     folder = [app_id(n) + ".desktop" for n in FOLDER]
@@ -81,6 +109,7 @@ def settings():
         "org/gnome/desktop/input-sources": {"sources": "[('xkb', 'us'), ('xkb', 'es')]"},
         "org/gnome/shell": {
             "favorite-apps": str(ids), "welcome-dialog-last-shown-version": "'99'",
+            "enabled-extensions": str(list(EXTENSIONS)[:1]) if NOW_PLAYING else "@as []",
         },
         "org/gnome/mutter": {"experimental-features": "['scale-monitor-framebuffer']"},
     }
@@ -164,6 +193,10 @@ def main():
     os.makedirs("/tmp/run", mode=0o700, exist_ok=True)
     make_apps()
     make_wallpaper()
+    if NOW_PLAYING:
+        make_music()
+        # libsecret keeps its passwords in a file then, as there is no keyring to ask.
+        os.environ.update(SECRET_BACKEND="file", SECRET_FILE_TEST_PATH="/tmp/keyring", SECRET_FILE_TEST_PASSWORD="ana")
     write(f"{HOME}/.config/glib-2.0/settings/keyfile", "\n".join(
         f"[{path}]\n" + "\n".join(f"{k}={v}" for k, v in keys.items()) + "\n"
         for path, keys in settings().items()))
@@ -179,7 +212,7 @@ def main():
     shell = subprocess.Popen(
         ["gnome-shell", "--headless", "--no-x11", "--force-animations", "--wayland-display", "shots-0",
          "--virtual-monitor", f"{WIDTH * SCALE}x{HEIGHT * SCALE}",
-         "--automation-script", "/shots/scenes.js"], env=env)
+         "--automation-script", f"/shots/{SCRIPT}.js"], env=env)
     try:
         code = shell.wait(timeout=240)
     except subprocess.TimeoutExpired:

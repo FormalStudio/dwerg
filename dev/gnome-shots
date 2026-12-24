@@ -4,6 +4,13 @@
 #
 #   dev/gnome-shots                  every scene, dark and light, scale 1 and 2
 #   dev/gnome-shots dark-1 light-2   only these variants
+#   dev/gnome-shots dark-1-overview  the overview with 1, 3, 8 and 20 windows and with nine workspaces. The first line
+#                                    includes it, at scale 1 and 2; its pictures are the ones at scale 1
+#   dev/gnome-shots now-playing      the Now Playing extension instead, into docs/design/now-playing. Each variant is
+#                                    split over containers: panel and states, in dark also notch, in dark-1 also motion and keys
+#
+# The extension comes from NOW_PLAYING, a checkout of FormalSnake/gnome-now-playing next to the ecosystem folder.
+# Aurora Top Bar, which it wraps around the notch with, is GPL and downloaded to artifacts/.
 #
 # BASE is the image to run in (default dwerg-dev, from dev/Dockerfile). It needs gnome-shell.
 set -euo pipefail
@@ -12,34 +19,88 @@ root=$(dirname "$here")
 base=${BASE:-dwerg-dev}
 out=$root/docs/research/gnome
 raw=$root/artifacts/gnome-shots
+scenes=gnome
+mounts=()
+if [ "${1:-}" = now-playing ]; then
+    shift
+    scenes=now-playing
+    out=$root/docs/design/now-playing
+    raw=$root/artifacts/now-playing-shots
+    extension=${NOW_PLAYING:-$root/../../gnome-now-playing}/extension
+    topbar=$root/artifacts/aurora-topbar-9a9ffc5
+    if [ ! -d "$topbar" ]; then
+        from=https://raw.githubusercontent.com/aurora-silicon/fedora-aurora/9a9ffc548b1737c8126ad33f0b2c04ac5c4f46db/packages/aurora-platform
+        mkdir -p "$topbar.part/schemas"
+        for f in extension.js geometry.js prefs.js metadata.json stylesheet.css; do
+            curl -fsSL "$from/aurora-topbar-$f" -o "$topbar.part/$f"
+        done
+        schema=org.gnome.shell.extensions.aurora-topbar.gschema.xml
+        curl -fsSL "$from/$schema" -o "$topbar.part/schemas/$schema"
+        mv "$topbar.part" "$topbar"
+    fi
+    mounts=(-v "$(realpath "$extension"):/now-playing:ro" -v "$topbar:/aurora-topbar:ro"
+        -v "$here/gnome-shots.d/notch:/sys/class/drm:ro")
+fi
 variants=("$@")
 [ ${#variants[@]} -gt 0 ] || variants=(dark-1 dark-2 light-1 light-2)
+[ $# -gt 0 ] || [ $scenes = now-playing ] || variants+=(dark-1-overview dark-2-overview)
+jobs=("${variants[@]}")
+if [ $scenes = now-playing ]; then
+    jobs=()
+    for v in "${variants[@]}"; do
+        jobs+=("$v-panel" "$v-states")
+        case $v in dark-*) jobs+=("$v-notch") ;; esac
+        case $v in dark-1) jobs+=("$v-motion" "$v-keys") ;; esac
+    done
+fi
 
 docker build -q -t dwerg-gnome-shots --build-arg "BASE=$base" "$here/gnome-shots.d" >/dev/null
 mkdir -p "$out/shots" "$raw"
 
 pids=()
-for v in "${variants[@]}"; do
+for v in "${jobs[@]}"; do
     mkdir -p "$raw/$v"
+    # Each draws in software; more at once and the shell misses its own timers.
+    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do sleep 0.5; done
+    IFS=- read -r scheme scale part <<<"$v"
     # glycin decodes the wallpaper inside bubblewrap, which needs to create user namespaces.
     timeout 300 docker run --rm --network none --cpus 3 --shm-size 512m \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
         -v "$here/gnome-shots.d:/shots:ro" -v "$raw/$v:/out" \
-        -e SCHEME="${v%-*}" -e SCALE="${v#*-}" \
+        ${mounts[@]+"${mounts[@]}"} -e SCENES="$scenes" -e PART="${part:-}" -e SCHEME="$scheme" -e SCALE="$scale" \
         dwerg-gnome-shots python3 /shots/session.py >"$raw/$v/log" 2>&1 &
     pids+=($!)
 done
 failed=0
 for i in "${!pids[@]}"; do
-    wait "${pids[$i]}" || { echo "${variants[$i]} failed, see $raw/${variants[$i]}/log" >&2; failed=1; }
+    wait "${pids[$i]}" || { echo "${jobs[$i]} failed, see $raw/${jobs[$i]}/log" >&2; failed=1; }
 done
 [ $failed = 0 ] || exit 1
 
-for v in "${variants[@]}"; do
-    for f in "$raw/$v"/*.png; do
-        cp "$f" "$out/shots/$(basename "$f" .png)-$v.png"
+if [ $scenes = now-playing ]; then
+    # One of each state, and the panel in every variant.
+    for f in panel-{dark,light}-{1,2} sources-{dark-2,light-1} paused-dark-2 no-cover-{dark-2,light-2} live-dark-2 \
+        connect-dark-2 long-title-dark-2 notch-dark-2 notch-hint-dark-2 notch-panel-dark-2 notch-clock-right-dark-2; do
+        IFS=- read -r scale scheme scene <<<"$(rev <<<"$f")"
+        for part in panel states notch; do
+            from=$raw/$(rev <<<"$scheme")-$(rev <<<"$scale")-$part/$(rev <<<"$scene").png
+            [ ! -f "$from" ] || cp "$from" "$out/shots/$f.png"
+        done
     done
-done
-[ ! -f "$raw/dark-1/geometry.json" ] || cp "$raw/dark-1/geometry.json" "$out/geometry.json"
+    measured=()
+    for part in panel states notch; do
+        [ ! -f "$raw/dark-1-$part/geometry.json" ] || measured+=("$raw/dark-1-$part/geometry.json")
+    done
+else
+    measured=()
+    for v in "${variants[@]}"; do
+        case $v in dark-1 | *-overview) measured+=("$raw/$v/geometry.json") ;; esac
+        [ "$v" != dark-2-overview ] || continue
+        for f in "$raw/$v"/*.png; do
+            cp "$f" "$out/shots/$(basename "$f" .png)-${v%-overview}.png"
+        done
+    done
+fi
+[ ${#measured[@]} = 0 ] || python3 "$here/gnome-shots.d/merge.py" "$out/geometry.json" "${measured[@]}"
 find "$out/shots" -name '*.png' -size +400k -exec echo "over 400 KB: {}" \;
 ls "$out/shots" | wc -l
