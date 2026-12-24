@@ -63,10 +63,9 @@ impl Sheet {
                 title: at(beside, close + apart, (*title).min(most), style.label_height()),
             }
         };
-        Self {
-            cells: titles.iter().enumerate().map(cell).collect(),
-            size: size((beside + widest + apart) * columns as f32, high * titles.len().clamp(1, rows) as f32),
-        }
+        let whole = size((beside + widest + apart) * columns as f32, high * titles.len().clamp(1, rows) as f32);
+        // A surface has whole logical pixels, also where the grid is finer.
+        Self { cells: titles.iter().enumerate().map(cell).collect(), size: whole.map(|side| side.ceil()) }
     }
 
     /// One for each title that has a caption, in their order.

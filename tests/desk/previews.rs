@@ -120,6 +120,26 @@ fn titles_of_every_kind() {
 }
 
 #[test]
+fn what_a_window_wears_at_every_scale_and_from_the_right() {
+    let settings = "appearance.dark = true\ndock.pinned = []";
+    let english = Scene::default().language;
+    for (output, scale, language, name) in [
+        ("1600x1200@60*1.25", 1.25, english, "1.25x"),
+        ("1920x1440@60*1.5", 1.5, english, "1.5x"),
+        ("2560x1920@60*2", 2., english, "2x"),
+        ("1280x960", 1., "ar_EG.UTF-8", "rtl"),
+    ] {
+        let windows = &["Notes: Shopping"];
+        let scene = Scene { outputs: &[output], apps: &APPS, windows, settings, ..Scene::default() };
+        let stage = Scene { language, ..scene }.open();
+        stage.overview(1);
+        hover(&stage, 480., 386.);
+        let [left, top, width, height] = [400., 320., 480., 420.].map(|side| (side * scale) as u32);
+        golden!("shell", &format!("preview-{name}"), stage.desk.capture(1).part((left, top, width, height)));
+    }
+}
+
+#[test]
 fn a_title_that_changes_on_the_desktop_costs_nothing() {
     let mut stage = one("Shopping");
     let cost = stage.desk.cost(|| {
