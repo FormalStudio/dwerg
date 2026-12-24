@@ -45,6 +45,8 @@ pub struct Appearance {
     pub dark: bool,
     /// No motion that is only for show.
     pub reduced_motion: bool,
+    /// How strong a blur is, from 0 for none to 1.
+    pub blur: f64,
     /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
     pub colours: BTreeMap<String, String>,
     /// The icon theme, by the name of its folder.
@@ -53,7 +55,7 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { dark: false, reduced_motion: false, colours: BTreeMap::new(), icons: "Adwaita".into() }
+        Self { dark: false, reduced_motion: false, blur: 1., colours: BTreeMap::new(), icons: "Adwaita".into() }
     }
 }
 

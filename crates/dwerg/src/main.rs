@@ -1,7 +1,7 @@
 //! The compositor's binary: reads the command line, picks a backend and runs `dwerg-comp` with it. Must never hold any
 //! behaviour of its own, so that the tests, which start `dwerg-desk` instead, miss nothing.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
 use dwerg_comp::{
@@ -25,6 +25,9 @@ struct Arguments {
     /// The name of the Wayland socket. The next free one without it.
     #[arg(long)]
     socket: Option<String>,
+    /// A picture behind the windows, before `--shell`.
+    #[arg(long)]
+    wallpaper: Option<PathBuf>,
     /// The shell's program with its arguments, or nothing for no shell.
     #[arg(long, num_args = 0.., allow_hyphen_values = true, default_value = "dwerg-shell")]
     shell: Vec<OsString>,
@@ -45,8 +48,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let Arguments { backend, output, socket, shell } = Arguments::parse();
-    let options = Options { socket, shell, ..Default::default() };
+    let Arguments { backend, output, socket, wallpaper, shell } = Arguments::parse();
+    let options = Options { socket, wallpaper, shell, ..Default::default() };
     let compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

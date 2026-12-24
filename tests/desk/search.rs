@@ -48,8 +48,9 @@ fn the_entry_is_where_gnomes_is() {
     stage.overview(1);
     let entry = gnome("overview-1", ".search-entry")[0];
     let ours = stage.head();
-    let places = (34..110).flat_map(|y| (700..1220).map(move |x| (x, y)));
-    let ground = ours.at(700, 100);
+    // The workspace begins under it.
+    let places = (34..90).flat_map(|y| (700..1220).map(move |x| (x, y)));
+    let ground = ours.at(700, 89);
     near("the entry", around(places.filter(|(x, y)| ours.at(*x, *y) != ground)), entry);
     stage.key(ESCAPE);
     assert!(stage.head() == before, "Escape closes the overview");

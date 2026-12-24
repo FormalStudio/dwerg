@@ -179,7 +179,7 @@ which that list does not have.
 | lock-key-indicators | 2M |
 | pip-on-top | 2C |
 | no-overview | 2E |
-| privacy | 3B |
+| privacy | 3B, 3N |
 | power-menu-avatar | 2F |
 | xwayland-indicator | 2C, told by 2O |
 | capture-tools | 3F for drawing, 4B for text. Image search: **no**, it sends the screen to a stranger |
@@ -227,17 +227,24 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 
 | Part | Package |
 | --- | --- |
-| Discord's overlay | 1H for layer-shell, fifo and the short list of windows |
-| Push to talk while another app has the focus | 2B, for old X11 programs 2O, through the portal 3B |
-| Steam's notifications in their corner | 2O |
+| Discord's overlay | 1H for layer-shell, fifo and the list, 2B makes the list a narrow view of the game |
+| Push to talk while another app has the focus | 2B, before the first login; for old X11 programs 2O, through the portal 3B |
+| Steam's notifications in their corner | 2O, its exit check |
 | Old X11 apps: places, menus, drag and drop | 2O, drags with 2Q |
+| X11 apps sharp and of one size on screens with different scales | 2O, its first step |
 | X11 games on the screen's own GPU, at its own pixels | 2O, scanned out by 2R |
 | Global keys of old X11 programs | 2O, off until switched on for an app |
 | An Xwayland that crashes or hangs | 2O: costs the X11 apps |
 | Scanout and tearing for games | 2A, with the list of what may end scanout; on NVIDIA 2R |
 | VRR for games, on external monitors too | 2R, with a setting per output |
-| Focus, size and fullscreen of a game | 2C |
-| Notifications while playing | 2F |
+| Focus, size and fullscreen of a game | 2C, for an X11 one 2O |
+| The pointer stays on a game's screen | 2B |
+| A smaller mode a game asks for | 2O |
+| Games of Steam and Heroic in the search, with their pictures | 3C |
+| A game while the screen is shared | 3B |
+| Notifications while playing, and afterwards | 2F ([its design](design/games.md#notifications-while-playing)) |
+| Frame times, input delay and a profile over a running game | 3M |
+| A frame limit from outside the game | 3M, if its spike allows |
 | Two GPUs: each screen drawn by its own | 2R, on types 0 has laid down |
 | Two GPUs: apps on the integrated one, games on the discrete one | 2D, and 2C tells what is a game |
 | Two GPUs: little video memory, and the unused one asleep | 2R counts, frees, opens and closes, 2E keeps the shell off it |
@@ -262,6 +269,18 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | An app's settings in Settings | 3G |
 | Each window of an app back in its place | 4E |
 
+## What GNOME does not have
+
+| Part | Package |
+| --- | --- |
+| Progress of a download, copy, build, timer, recording or call in the bar and on the lock ([design](design/activities.md)) | 3K, on the lock 3A, for plugins 4A |
+| The same from programs that send it already: launcher progress, a notification's `value`, KDE's jobs | 3K |
+| Live activities of an `nd` app on iPhone, Mac, Android and Windows | NativeDesktop's repository |
+| Space on a file, in Trove, its dialogs and the search ([design](design/quick-preview.md)) | 3L, the viewer Trove, the call NativeDesktop |
+| Password managers and chosen windows hidden from a share or a recording ([design](design/private-sharing.md)) | 3N |
+| Banners hidden from others and shown to the user | 3N |
+| What others see, Stop and Pause in the sharing indicator | 3N, its place 2M |
+
 ## GNOME's apps for settings
 
 | App | Package |
@@ -274,7 +293,9 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 
 | Part | Package |
 | --- | --- |
-| `org.freedesktop.Notifications`, `org.gtk.Notifications` | 2F |
+| `org.freedesktop.Notifications`, `org.gtk.Notifications` | 2F, the hints for something under way 3K |
+| `org.kde.JobViewServer` | 3K |
+| `org.gnome.NautilusPreviewer` | Trove answers it, 3L brings it into the session |
 | `org.kde.StatusNotifierWatcher` | 2M |
 | `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
 | `org.gnome.ScreenSaver` | **no**. `loginctl lock-session` and `LockedHint` do the same, 2K |

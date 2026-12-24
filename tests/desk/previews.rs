@@ -1,5 +1,4 @@
-//! What the windows wear in the overview. The compositor leaves the windows where they are for now, so these look at
-//! where the labels are from the window's edges.
+//! What the windows wear in the overview.
 
 use std::time::Duration;
 
@@ -8,8 +7,8 @@ use dwerg_test::{Image, Role, golden};
 
 use crate::{dash::APPS, stage::*};
 
-/// The window of a scene with one, on an output of 1280 by 960: 400 by 300 in the middle under the bar.
-const WINDOW: Rect = [440, 346, 400, 300];
+/// What is round the preview of a scene with one window, on an output of 1280 by 960.
+const ROUND: Rect = [400, 270, 480, 420];
 
 fn one(title: &str) -> Stage {
     let settings = "appearance.dark = true\ndock.pinned = []";
@@ -17,14 +16,14 @@ fn one(title: &str) -> Stage {
     Scene { outputs: &["1280x960"], apps: &APPS, windows: &[&title], settings, ..Scene::default() }.open()
 }
 
-/// The window and what is round it.
 fn around_it(stage: &Stage) -> Image {
-    stage.desk.capture(1).part((400, 320, 480, 420))
+    let [left, top, width, height] = ROUND.map(|side| side as u32);
+    stage.desk.capture(1).part((left, top, width, height))
 }
 
 /// In the picture of the output what is different in two of [`around_it`].
 fn moved([x, y, width, height]: Rect) -> Rect {
-    [x + 400, y + 320, width, height]
+    [x + ROUND[0], y + ROUND[1], width, height]
 }
 
 /// Has the pointer on something for long enough to see all of its label.
@@ -36,24 +35,32 @@ fn hover(stage: &Stage, x: f64, y: f64) {
 #[test]
 fn a_preview_has_its_icon_and_under_the_pointer_a_title_and_a_button() {
     let stage = one("Shopping");
-    let desktop = around_it(&stage);
     stage.overview(1);
+    let [x, y, _, height] = stage.previews()[0];
     let open = around_it(&stage);
-    let [x, y, width, height] = WINDOW;
     // GNOME has 30% of the icon on the preview. This one's paper is a little narrower than the icon.
-    let icon = moved(changed(&desktop.part((180, 230, 120, 120)), &open.part((180, 230, 120, 120))));
+    let below = (260..360).flat_map(|y| (180..300).map(move |x| (x, y)));
+    let icon = moved(around(below.filter(|(x, y)| open.at(*x, *y) != open.at(100, *y))));
     let [_, top, _, high] = icon;
-    assert!(top + 230 >= y + height - 20 && high <= 64, "{icon:?}");
+    assert!((y + height - 20..y + height).contains(&top) && high <= 64, "{icon:?}");
     hover(&stage, (x + 40) as f64, (y + 40) as f64);
     let hovered = around_it(&stage);
     golden!("shell", "preview-hovered", hovered);
-    let [left, top, ..] = [x + width - 16, y - 16];
-    let corner = moved(changed(&open.part((0, 0, 480, 60)), &hovered.part((0, 0, 480, 60))));
-    near("the button", corner, [left, top, 32, 32]);
-    let below = (0, 360, 480, 60);
-    let [title, from, wide, high] = moved(changed(&open.part(below), &hovered.part(below)));
+    // It has grown, and what it wears went along.
+    let [x, y, width, height] = moved(hovered.bounds([0x80, 0x80, 0x80, 255]).unwrap().map(|side| side as i64));
+    let ground = hovered.at(0, 0);
+    let on_ground = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+        let all = y.flat_map(move |y| x.clone().map(move |x| (x, y)));
+        moved(around(all.filter(|(x, y)| hovered.at(*x, *y) != ground)))
+    };
+    // Half of it is over the edge.
+    let edge = (x + width - ROUND[0]) as u32;
+    let [_, top, wide, high] = on_ground(edge + 1..480, 0..60);
+    near("the button", [x + width - 16, top, wide + 17, high], [x + width - 16, y - 16, 32, 32]);
+    let icon = (y + height + 45 - ROUND[1]) as u32;
+    let [title, from, wide, high] = on_ground(0..480, icon + 1..420);
     assert!((title + wide / 2 - (x + width / 2)).abs() <= 1, "in the middle");
-    assert_eq!([from + 360, high], [y + height - 19 + 64 + 6, 33]);
+    assert!((from - (y + height + 45 + 6)).abs() <= 1 && high == 33, "{from} {high}");
 }
 
 #[test]
@@ -68,7 +75,7 @@ fn the_icon_grows_with_the_overview_and_goes_in_the_grid_without_a_commit() {
         for at in [0., 0.25, 0.5, 1., 1.5, 2.] {
             stage.desk.control(&hold(at));
             stage.desk.frame();
-            pictures.push(stage.desk.capture(1).part((590, 610, 100, 100)));
+            pictures.push(stage.desk.capture(1).part((590, 440, 100, 270)));
         }
     });
     let labels = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(Role::Labels));
@@ -86,10 +93,10 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     let report = stage.desk.report();
     let front = report.windows.last().unwrap().1.clone();
     assert_eq!(front, "org.example.Notes");
-    let [x, y, width, height] = WINDOW;
+    let [x, y, width, height] = stage.previews()[1];
     hover(&stage, (x + 40) as f64, (y + 40) as f64);
     hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
-    let button = || stage.desk.capture(1).part((760, 320, 120, 80));
+    let button = || stage.desk.capture(1).part(((x + width) as u32 - 80, y as u32 - 26, 120, 80));
     let hovered = button();
     golden!("shell", "preview-close", hovered);
     stage.button(true);
@@ -123,7 +130,7 @@ fn titles_of_every_kind() {
         let stage = Scene { outputs, apps: &APPS, windows: &windows, settings: &settings, ..Scene::default() }.open();
         stage.overview(1);
         hover(&stage, 460., 500.);
-        golden!("shell", &format!("preview-{name}"), stage.desk.capture(1).part((400, 300, 480, 490)));
+        golden!("shell", &format!("preview-{name}"), stage.desk.capture(1).part((400, 270, 480, 490)));
     }
 }
 
@@ -142,7 +149,7 @@ fn what_a_window_wears_at_every_scale_and_from_the_right() {
         let stage = Scene { language, ..scene }.open();
         stage.overview(1);
         hover(&stage, 480., 386.);
-        let [left, top, width, height] = [400., 320., 480., 420.].map(|side| (side * scale) as u32);
+        let [left, top, width, height] = ROUND.map(|side| (side as f64 * scale) as u32);
         golden!("shell", &format!("preview-{name}"), stage.desk.capture(1).part((left, top, width, height)));
     }
 }
@@ -165,7 +172,7 @@ fn a_title_that_changes_on_the_desktop_costs_nothing() {
 }
 
 #[test]
-fn what_the_window_under_the_pointer_wears_is_over_the_dash_and_the_icon_of_another() {
+fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way_of_the_dash() {
     let settings = "appearance.dark = true\ndock.pinned = []";
     let mut stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
     let place = |stage: &mut Stage, name: &str, place, size| {
@@ -173,11 +180,13 @@ fn what_the_window_under_the_pointer_wears_is_over_the_dash_and_the_icon_of_anot
         stage.desk.control(&Command::Wish { app: app.clone(), place: Some(place), level, listed: true, focus: true });
         stage.app.window(&app, size, 0xff80_8080)
     };
-    let _below = place(&mut stage, "Notes", (440., 186.), (400, 300));
-    let _above = place(&mut stage, "Files", (740., 60.), (200, 120));
+    // In two rows, whose titles have no room of their own.
+    let _notes = [(10., 40.), (440., 40.), (870., 40.)].map(|at| place(&mut stage, "Notes", at, (400, 260)));
+    let _files = [(10., 320.), (440., 320.), (870., 320.)].map(|at| place(&mut stage, "Files", at, (400, 260)));
     stage.overview(1);
-    hover(&stage, 600., 400.);
-    golden!("shell", "preview-over-all", stage.desk.capture(1).part((400, 100, 480, 540)));
+    let [x, y, width, height] = stage.previews()[1];
+    hover(&stage, (x + width / 2) as f64, (y + height / 2) as f64);
+    golden!("shell", "preview-over-all", stage.desk.capture(1).part((400, 90, 480, 550)));
     // What can not be seen is not in the way of the dash.
     let front = |stage: &Stage| stage.desk.report().windows.last().unwrap().1.clone();
     assert_eq!(front(&stage), "org.example.Files");
@@ -194,7 +203,7 @@ fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
         let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &["Notes: "], ..Scene::default() };
         let stage = Scene { settings: &settings, ..scene }.open();
         stage.overview(1);
-        let [x, y, ..] = WINDOW;
+        let [x, y, ..] = stage.previews()[0];
         hover(&stage, (x + 40) as f64, (y + 40) as f64);
         (around_it(&stage), stage.desk.capture(1).part((400, 860, 480, 90)))
     });

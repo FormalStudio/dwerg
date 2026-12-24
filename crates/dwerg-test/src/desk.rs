@@ -204,7 +204,11 @@ impl Desk {
         if !options.shell.is_empty() {
             command.arg("--").args(&options.shell);
         }
+        // A program that a test puts there is found before the system's.
+        let system = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::iter::once(dir.path().join("bin")).chain(std::env::split_paths(&system));
         let child = command
+            .env("PATH", std::env::join_paths(path).unwrap())
             .env("XDG_RUNTIME_DIR", dir.path())
             // llvmpipe rounds by the width of its vectors, which would be the machine's.
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
