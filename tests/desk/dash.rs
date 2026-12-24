@@ -574,24 +574,36 @@ fn a_pin_goes_into_the_file_as_it_is_now_whatever_else_is_wrong_in_it() {
     assert_eq!(pins(&stage), ["Videos", "Browser", "Music"], "the dash has the one of the editor too");
 }
 
-#[test]
-fn apps_that_do_not_fit_scroll_under_a_carried_one() {
-    let names: Vec<_> = (0..40).map(|i| format!("App{i}")).collect();
+/// A dash with this many apps, on an output that is too narrow for them.
+fn narrow(count: usize) -> Stage {
+    let names: Vec<_> = (0..count).map(|i| format!("App{i}")).collect();
     let apps: Vec<_> = names.iter().enumerate().map(|(i, name)| (name.as_str(), APPS[i % APPS.len()].1)).collect();
     let ids: Vec<_> = names.iter().map(|name| format!("org.example.{name}")).collect();
     let settings = format!("dock.pinned = {ids:?}");
     let scene = Scene { outputs: &["800x600"], settings: &settings, apps: &apps, windows: &[], ..Scene::default() };
     let stage = scene.open();
     stage.overview(1);
+    stage
+}
+
+/// Its first apps.
+fn first(stage: &Stage) -> Image {
+    stage.desk.capture(1).part((20, 520, 100, 60))
+}
+
+/// The same after the hand has been somewhere for a while.
+fn later(stage: &Stage) -> Image {
+    std::thread::sleep(Duration::from_millis(500));
+    stage.settle();
+    first(stage)
+}
+
+#[test]
+fn apps_that_do_not_fit_scroll_under_a_carried_one() {
+    let stage = narrow(40);
     // Two points over the same place, of which the second is near enough to the end.
     stage.carry((46., 554.), (678., 554.));
-    let first = |stage: &Stage| stage.desk.capture(1).part((20, 520, 100, 60));
     let rest = first(&stage);
-    let later = |stage: &Stage| {
-        std::thread::sleep(Duration::from_millis(500));
-        stage.settle();
-        first(stage)
-    };
     assert!(later(&stage) == rest, "they wait");
     stage.point(700., 554.);
     assert!(later(&stage) != rest, "they scroll");
@@ -601,4 +613,49 @@ fn apps_that_do_not_fit_scroll_under_a_carried_one() {
     let_go(&stage, &[]);
     let pins = pins(&stage);
     assert_eq!((pins.len(), pins[39].as_str()), (40, "App0"));
+}
+
+#[test]
+fn an_app_that_scrolled_out_of_sight_flies_to_the_end_it_is_behind() {
+    let stage = narrow(16);
+    let pinned = pins(&stage);
+    stage.carry((46., 554.), (700., 554.));
+    let mut before = first(&stage);
+    loop {
+        match later(&stage) {
+            now if now == before => break,
+            now => before = now,
+        }
+    }
+    stage.point(400., 300.);
+    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    let part = |stage: &Stage| stage.desk.capture(1).part((0, 260, 460, 340));
+    let mut film = Vec::new();
+    for _ in 0..4 {
+        stage.desk.advance(Duration::from_millis(50));
+        film.push(part(&stage));
+    }
+    stage.settle();
+    film.push(part(&stage));
+    golden!("shell", "dash-home-hidden", Image::row(&film));
+    let at = |picture: &Image| changed(picture, &film[4]);
+    let [begins, goes] = [at(&film[0]), at(&film[2])];
+    assert!(goes[0] < begins[0] && goes[1] > begins[1] && goes[2] < begins[2], "{begins:?}, {goes:?}");
+    assert_eq!(pins(&stage), pinned);
+}
+
+#[test]
+fn an_app_flies_back_to_where_its_place_is_by_then() {
+    let mut stage = row("");
+    stage.carry((ROW[1], ACROSS), (700., 480.));
+    let window = stage.app.window("org.example.Editor", (400, 300), 0xff80_8080);
+    stage.app.sync();
+    stage.windows.push(window);
+    stage.settle();
+    let mut pictures = vec![stage.desk.capture(1).part(FILM)];
+    pictures.extend(let_go(&stage, &[70, 140, 250, 400]));
+    golden!("shell", "dash-home-moved", Image::row(&pictures));
+    let [there, after] = [&pictures[4], &pictures[5]];
+    let [_, _, width, _] = changed(&crop(there, 120, 90), &crop(after, 120, 90));
+    assert!(width < 60, "it lies over its own place, or something else than that would differ: {width}");
 }

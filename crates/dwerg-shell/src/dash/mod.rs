@@ -303,8 +303,13 @@ impl Dash {
 
     /// Where everything is, or will be when it has come to rest.
     fn layout(&self, window: &Window, cx: &App) -> Layout {
+        self.layout_with(self.carry.as_ref().and_then(Carry::gap), window, cx)
+    }
+
+    /// The same with this place open.
+    fn layout_with(&self, gap: Option<usize>, window: &Window, cx: &App) -> Layout {
         let style = Look::of(cx).overview.on(window);
-        let (grid, gap) = (style.shell.look.grid, self.carry.as_ref().and_then(Carry::gap));
+        let grid = style.shell.look.grid;
         let shape = self.shape(grid, cx);
         let shape = if gap.is_some() { one_more(shape) } else { shape };
         let wide = shape.size().width;
@@ -753,6 +758,7 @@ impl Render for Dash {
         let grid = style.shell.look.grid;
         let rest = self.layout(window, cx);
         let scrolls = self.scroll_below_hand(&rest, window, cx);
+        self.tell_home(window, cx);
         self.scrolled = self.scrolled.min(rest.shape.overflow());
         let shape = rest.shape;
         let entries = self.apps.read(cx).entries().to_vec();

@@ -63,8 +63,10 @@ pub(super) struct Drag {
     left: Option<(NodeId, Vec<ContentId>)>,
     holder: Holder,
     carry: Carry,
-    /// The middle of the place where it lay.
+    /// The middle of the place where it lay, and that place now in the picture of the surface it came from, when the
+    /// shell has told.
     home: (f64, f64),
+    moved_home: Option<Rect>,
     /// The surface whose next picture has it once it has landed: first the one it came from.
     to: WlSurface,
     /// Its size as a share of what the hand gives it, so that it fits where it is set down.
@@ -74,6 +76,20 @@ pub(super) struct Drag {
     phase: Phase,
     /// The output whose layer its node is in.
     on: Option<OutputId>,
+}
+
+impl Drag {
+    /// Has it go into nothing, and says when it has.
+    fn shrink(&mut self, now: Time, ms: u32) -> Time {
+        let style = Style::new(ms, Curve::EaseOutQuad);
+        self.opacity.to(now, 0., style);
+        self.fit.to(now, 0.3, style);
+        now + style.duration
+    }
+}
+
+fn middle(rect: Rect) -> (f64, f64) {
+    (rect.x + rect.width / 2., rect.y + rect.height / 2.)
 }
 
 impl State {
@@ -110,6 +126,7 @@ impl State {
             holder,
             carry,
             home,
+            moved_home: None,
             to: from,
             fit: Motion::at(1.),
             opacity: Motion::at(1.),
@@ -208,14 +225,34 @@ impl State {
     fn fly_home(&mut self) {
         let now = self.now();
         let still = self.settings.appearance.reduced_motion;
+        let Some(drag) = &self.shell.drag else { return };
+        let told = drag.moved_home.and_then(|rect| self.on_desktop(&drag.to, rect));
+        let home = told.map_or(drag.home, middle);
+        let hidden = told.is_some_and(|rect| rect.width <= 0. || rect.height <= 0.);
         let Some(drag) = &mut self.shell.drag else { return };
-        if still {
-            let home = drag.home;
-            return self.fade_over(home, 1., Self::land);
+        match (still, hidden) {
+            (true, true) => {
+                let gone = self.fade(0.);
+                self.fly(gone, Self::end_drag);
+            }
+            (true, false) => self.fade_over(home, 1., Self::land),
+            (false, true) => {
+                drag.carry.release(now, Way::Home, &[home]);
+                let gone = drag.shrink(now, 240);
+                self.fly(gone, Self::end_drag);
+            }
+            (false, false) => {
+                drag.carry.release(now, Way::Home, &[home]);
+                let carry = drag.carry;
+                self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::land);
+            }
         }
-        drag.carry.release(now, Way::Home, &[drag.home]);
-        let carry = drag.carry;
-        self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::land);
+    }
+
+    /// Where a rectangle of the picture of a surface of the shell is.
+    fn on_desktop(&self, root: &WlSurface, rect: Rect) -> Option<Rect> {
+        let (corner, inside) = (self.shell_rect(root)?, self.in_frame(self.shell.index(root)?, rect));
+        Some(Rect::new(corner.x + inside.x, corner.y + inside.y, rect.width, rect.height))
     }
 
     /// Lets it go. `then` is done at `until`.
@@ -261,11 +298,11 @@ impl State {
             return self.fly_home();
         }
         let now = self.now();
-        let place = drag.over.as_ref().filter(|_| rect.width > 0. && rect.height > 0.).and_then(|over| {
-            let (corner, inside) = (self.shell_rect(&over.root)?, self.in_frame(self.shell.index(&over.root)?, rect));
-            let place = Rect::new(corner.x + inside.x, corner.y + inside.y, rect.width, rect.height);
-            Some((over.root.clone(), place))
-        });
+        let place = drag
+            .over
+            .as_ref()
+            .filter(|_| rect.width > 0. && rect.height > 0.)
+            .and_then(|over| Some((over.root.clone(), self.on_desktop(&over.root, rect)?)));
         let size = crate::surface::surface_size(&drag.icon).unwrap_or(rect.size());
         let still = self.settings.appearance.reduced_motion;
         let Some(drag) = &mut self.shell.drag else { return };
@@ -274,19 +311,16 @@ impl State {
                 let gone = self.fade(0.);
                 return self.fly(gone, Self::end_drag);
             }
-            let style = Style::new(200, Curve::EaseOutQuad);
-            drag.opacity.to(now, 0., style);
-            drag.fit.to(now, 0.3, style);
-            return self.fly(now + style.duration, Self::end_drag);
+            let gone = drag.shrink(now, 200);
+            return self.fly(gone, Self::end_drag);
         };
         drag.to = root;
         let fits = (place.width / size.width.max(1.)).min(place.height / size.height.max(1.));
-        let middle = (place.x + place.width / 2., place.y + place.height / 2.);
         if still {
-            return self.fade_over(middle, fits, Self::land);
+            return self.fade_over(middle(place), fits, Self::land);
         }
         drag.fit.pull(now, fits, Spring::with_omega(25.));
-        drag.carry.release(now, Way::SetDown, &[middle]);
+        drag.carry.release(now, Way::SetDown, &[middle(place)]);
         let carry = drag.carry;
         self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::land);
     }
@@ -400,8 +434,16 @@ impl Dispatch2<DwergDragV1, State> for Object {
         _: &DisplayHandle,
         _: &mut DataInit<'_, State>,
     ) {
-        if let dwerg_drag_v1::Request::Finish { accepted, x, y, width, height } = request {
-            state.finish_drag(object, accepted != 0, Rect::new(x, y, width, height));
+        match request {
+            dwerg_drag_v1::Request::Finish { accepted, x, y, width, height } => {
+                state.finish_drag(object, accepted != 0, Rect::new(x, y, width, height));
+            }
+            dwerg_drag_v1::Request::SetHome { x, y, width, height } => {
+                if let Some(drag) = state.shell.drag.as_mut().filter(|drag| drag.object == *object) {
+                    drag.moved_home = Some(Rect::new(x, y, width, height));
+                }
+            }
+            _ => {}
         }
     }
 

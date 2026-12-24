@@ -168,6 +168,14 @@ impl Drag {
         self.object.finish(place.is_some().into(), x, y, width, height);
         wayland_flush(&self.object);
     }
+
+    /// Says where in the picture of the surface it came from its place is now, or with an empty rectangle at which edge
+    /// that is out of sight.
+    pub fn set_home(&self, Bounds { origin, size }: Bounds<Pixels>) {
+        let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
+        self.object.set_home(x, y, width, height);
+        wayland_flush(&self.object);
+    }
 }
 
 impl Drop for Drag {

@@ -67,6 +67,8 @@ pub(super) struct Carry {
     icon: Surface,
     drag: Option<Drag>,
     phase: Phase,
+    /// Its own place in the dash, as the compositor knows it.
+    home: Bounds<Pixels>,
     /// The place it can be let go in, and how far from the left the hand is in it.
     hand: Option<(u32, Pixels)>,
     over: Over,
@@ -152,6 +154,7 @@ impl Dash {
             icon,
             drag: None,
             phase: Phase::Lifted,
+            home: place,
             hand: None,
             over: Over::Nothing,
             gap: None,
@@ -337,6 +340,26 @@ impl Dash {
             self.look_below_hand(window, cx);
         }
         true
+    }
+
+    /// Tells the compositor where the carried app's own place is, which another one can have moved, or the hand that
+    /// scrolls. An app that is refused flies there, and to the end where it is out of sight otherwise.
+    pub(super) fn tell_home(&mut self, window: &Window, cx: &App) {
+        let layout = self.layout_with(None, window, cx);
+        let Some(carry) = &mut self.carry else { return };
+        let entries = self.apps.read(cx).entries();
+        let Some(index) = entries.iter().position(|entry| entry.id == carry.id) else { return };
+        let icon = layout.icon(index);
+        let (middle, left, right) = (icon.center(), layout.list(), layout.list() + layout.room());
+        let home = if middle.x < left || middle.x > right {
+            Bounds { origin: point(middle.x.clamp(left, right), middle.y), size: Size::default() }
+        } else {
+            icon
+        };
+        if let Some(drag) = carry.drag.as_ref().filter(|_| carry.home != home) {
+            drag.set_home(home);
+            carry.home = home;
+        }
     }
 
     /// The places where the carried app can be let go, in the picture.

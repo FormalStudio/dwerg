@@ -536,6 +536,19 @@
       <arg name="height" type="fixed"/>
     </request>
 
+    <request name="set_home">
+      <description summary="say where it came from is now">
+        For a list that has scrolled, or in which something else has moved. The rectangle is in the picture of the
+        surface that the drag was started from, and the icon flies there when it is refused or the drag is cancelled.
+        With an empty rectangle the place can not be seen now: the icon flies to that point, shrinks and fades. Without
+        this request it flies to where it was pressed.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
     <event name="over">
       <description summary="the pointer moved over a drop target">
         With no surface, it is over nothing that takes a drop.

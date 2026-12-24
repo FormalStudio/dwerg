@@ -171,6 +171,38 @@ fn what_nothing_takes_flies_home() {
 }
 
 #[test]
+fn what_is_refused_flies_to_where_its_place_is_now() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    for still in [false, true] {
+        if still {
+            reduce_motion(&desk);
+        }
+        for (rect, seen) in [((130., 80., 40., 40.), true), ((0., 100., 0., 0.), false)] {
+            let drag = scene.lift(&desk);
+            point(&desk, 600., 400.);
+            drag.set_home(rect.0, rect.1, rect.2, rect.3);
+            scene.shell.sync();
+            key(&desk, ESCAPE, true);
+            key(&desk, ESCAPE, false);
+            button(&desk, false);
+            let landed = |scene: &mut Scene| scene.told(&drag).last().is_some_and(|last| last == "Landed");
+            let steps = (0..60).take_while(|_| !landed(&mut scene)).inspect(|_| desk.advance(ms(20))).count();
+            desk.frame();
+            assert!(steps < 60, "{rect:?}, {still}");
+            assert!(!is_red(&desk, CORNER.0 + 50., CORNER.1 + 50.), "{rect:?}, {still}: not to where it was");
+            assert_eq!(is_red(&desk, CORNER.0 + 150., CORNER.1 + 100.), seen, "{rect:?}, {still}");
+            let red = desk.capture(1).bounds(rgba(RED));
+            assert_eq!(red.is_some(), seen, "{rect:?}, {still}: {red:?}");
+            scene.popup.surface.commit();
+            scene.shell.sync();
+            desk.frame();
+            scene.shell.forget();
+        }
+    }
+}
+
+#[test]
 fn what_was_carried_lands_once_whatever_happens_on_its_way() {
     let escape = |desk: &Desk, scene: &mut Scene, drag: &DwergDragV1| {
         let landed = |scene: &mut Scene| scene.told(drag).last().is_some_and(|last| last == "Landed");
