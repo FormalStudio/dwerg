@@ -102,8 +102,8 @@ fn bits(modifiers: &ModifiersState) -> Modifiers {
 impl State {
     /// The popup that has the keys while the app has the focus.
     fn borrower(&self) -> Option<&Typing> {
-        // A menu of the shell has the keys itself. One of the app has the focus, and what it holds can be typed into.
-        let menu = self.xdg.grab().is_some_and(|menu| self.shell_output(&self.xdg.base(menu)).is_some());
+        // Another menu of the shell has the keys itself. One of the app has the focus, and what it holds can be typed into.
+        let menu = self.menu().is_some_and(|menu| self.shell_output(&self.xdg.base(menu)).is_some());
         if menu || self.shell_modal().is_some() {
             return None;
         }

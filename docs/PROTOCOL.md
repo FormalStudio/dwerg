@@ -101,6 +101,8 @@ preview through every motion.
   is clipped by the parent's corners and moves with the picture part that its middle lies in.
 * **Menus, submenus and tooltips** are `xdg_popup`s with a null parent, handed over with `get_popup` before their first commit. With a grab it is a
   menu: it takes the keyboard, and a press outside closes it and all under it, but not the surface it hangs from. Without one it is a tooltip.
+  A menu of a popup that types into the app (below) takes no focus: its keys come through the input method as well, the app keeps its caret and
+  what it has open, and a press outside of both closes both.
 * No role is the child of another. A popup belongs to a rectangle in the panel or in a `bar_item` through `set_anchor`.
 
 ## Dragging

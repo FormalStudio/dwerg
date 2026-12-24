@@ -37,7 +37,7 @@ pub struct Popup {
     positioner: PositionerState,
     /// At its place, and holds its tree. There while it is shown.
     node: Option<NodeId>,
-    /// It has the keyboard, and a press beside it closes it.
+    /// It is a menu: it gets the keys, and a press beside it closes it.
     grabs: bool,
     /// It was told to go. It stays here until the client destroys it.
     dismissed: bool,
@@ -75,20 +75,35 @@ impl Xdg {
         }
         base
     }
-
-    /// The popup that has the keyboard, which is the innermost one that asked for it.
-    pub(crate) fn grab(&self) -> Option<&WlSurface> {
-        let open = |popup: &&Popup| popup.grabs && popup.node.is_some();
-        self.popups.iter().rfind(open).map(|popup| popup.popup.wl_surface())
-    }
 }
 
 impl State {
+    /// Whether a popup hangs from the one that types into the focused app. A menu that does gets its keys as that one does,
+    /// and leaves the app its focus and its own menus.
+    fn is_typists(&self, popup: &Popup) -> bool {
+        self.shell_typist().is_some_and(|typist| self.xdg.base(popup.popup.wl_surface()) == *typist)
+    }
+
+    fn innermost(&self, typists: bool) -> Option<&WlSurface> {
+        let open = |popup: &&Popup| popup.grabs && popup.node.is_some() && self.is_typists(popup) == typists;
+        self.xdg.popups.iter().rfind(open).map(|popup| popup.popup.wl_surface())
+    }
+
+    /// The menu that has the focus, which is the innermost one.
+    pub(crate) fn menu(&self) -> Option<&WlSurface> {
+        self.innermost(false)
+    }
+
+    /// The menu of the popup that types into the focused app.
+    pub(crate) fn typists_menu(&self) -> Option<&WlSurface> {
+        self.innermost(true)
+    }
+
     /// Whether a press on a surface, or on none, is beside the open menus. For a menu of an app only one on another app is,
     /// since the app closes its own menus, and a popup that types into that app is not. The shell's close on their own
     /// surface as well.
     pub(crate) fn is_beside_menus(&self, pressed: Option<&WlSurface>) -> bool {
-        let Some(menu) = self.xdg.grab() else { return false };
+        let Some(menu) = self.typists_menu().or_else(|| self.menu()) else { return false };
         let Some(pressed) = pressed else { return true };
         if self.shell_output(&self.xdg.base(menu)).is_none() {
             let types = self.shell_typist() == Some(&self.xdg.base(&root_of(pressed)));
@@ -286,25 +301,29 @@ impl State {
         if kept_out || !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
             return self.dismiss(i);
         }
-        // Another menu of the same or of another client closes for this one, but not what this one hangs from.
+        // Another menu of the same or of another client closes for this one, but not what this one hangs from, nor what the
+        // app has open for one that types into it.
         let mut keep = vec![i];
         while let Some(above) = keep.last().and_then(|i| self.xdg.popups[*i].parent.as_ref()) {
             let Some(above) = self.xdg.popup(above) else { break };
             keep.push(above);
         }
+        let typists = self.is_typists(&self.xdg.popups[i]);
         for other in (0..self.xdg.popups.len()).rev() {
-            if self.xdg.popups[other].grabs && !keep.contains(&other) {
+            let popup = &self.xdg.popups[other];
+            if popup.grabs && !keep.contains(&other) && self.is_typists(popup) == typists {
                 self.dismiss(other);
             }
         }
         self.xdg.popups[i].grabs = true;
     }
 
-    /// Closes every popup that has a grab, and says whether there was one.
-    pub(crate) fn dismiss_grabs(&mut self) -> bool {
+    /// Closes the menus of the popup that types into the focused app, or all others, and says whether there was one.
+    pub(crate) fn dismiss_menus(&mut self, typists: bool) -> bool {
         let mut any = false;
         for i in (0..self.xdg.popups.len()).rev() {
-            if self.xdg.popups[i].grabs && !self.xdg.popups[i].dismissed {
+            let popup = &self.xdg.popups[i];
+            if popup.grabs && !popup.dismissed && self.is_typists(popup) == typists {
                 self.dismiss(i);
                 any = true;
             }
