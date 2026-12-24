@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_test_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright (c) 2026 the Dwerg authors
+  </copyright>
+
+  <interface name="dwerg_test_privileged_v1" version="1">
+    <description summary="a global that only privileged clients see">
+      Does nothing. Tests of the filter by client look for it, so they need none of the real privileged protocols. Only
+      in builds with the test-control feature.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of it"/>
+    </request>
+  </interface>
+</protocol>
