@@ -5,9 +5,9 @@
 dir=$1 state=$RUNTIME_DIRECTORY
 shift
 cd ~ || exit 1
-systemctl --user list-units --state=active,activating --plain --no-legend | awk '{print $1}' | sort >"$state/units"
-systemctl --user show-environment >"$state/environment"
 systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
+# after.sh knows by this what the manager started for the desktop.
+systemctl --user set-environment "DWERG_LAB=$DWERG_LAB"
 
 for v in CONFIG DATA CACHE STATE; do
     export "XDG_${v}_HOME=$state/${v,,}"
@@ -24,7 +24,7 @@ ended() {
     trap '' TERM HUP INT
     kill "$desktop"
     # after.sh has harder means than a second request.
-    for _ in {1..50}; do
+    for ((SECONDS = 0; SECONDS < 5; )); do
         kill -0 "$desktop" || exit
         sleep 0.1
     done

@@ -93,8 +93,8 @@ which that list does not have.
 | Not responding dialog | must | 2C |
 | Round corners and shadow for square windows | must | 2N, clipped by 1B |
 | Title bar for windows that ask for one | must | 2N |
-| Several monitors, mixed scale, hotplug | must | 2A, windows returning 2C |
-| Monitor switcher | must | 2C |
+| Several monitors, mixed scale, hotplug | must | 2A lights them, 2T has the rest ([its design](design/displays.md)) |
+| Monitor switcher | must | 2C, mirroring by 2T |
 | Shortcut inhibition | must | 2B |
 
 ### Session
@@ -147,7 +147,7 @@ which that list does not have.
 | Extension | Package |
 | --- | --- |
 | caffeine | 2K for the state, 2F for the tile and timers |
-| tiling-assistant | 2C, groups included |
+| tiling-assistant | 2C, groups included. Layouts that tile by themselves are 2S |
 | blur-my-shell | 1B, off on power saver |
 | even-scroll | 2B |
 | notch-strip | 1A for the safe area, read by 2A |
@@ -197,7 +197,8 @@ which that list does not have.
 | Super+Q, Alt+F4 | 2B, 2C |
 | Super+1 to 9 | 2B, 1A |
 | Super+Shift+1 to 9 | 2B, 1A |
-| Super+arrows, Super+keypad | 2C |
+| Super+arrows, Super+keypad | 2C, among tiles 2S |
+| Super+Shift+arrows | 2C, among tiles 2S; Super+Ctrl+Shift+arrows to the next display everywhere |
 | Super+. | 2I |
 | Super+ñ | 4C |
 | Brightness keys, with Shift | 2F, 3E |
@@ -324,4 +325,4 @@ From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing her
 | `aurora-focus` | 4F |
 | Listing and registering with GDM | 2E |
 
-From `docs/VISION.md`, without a row above: drag and drop across the desktop is 2Q ([its design](design/drag-and-drop.md)) with NativeDesktop's part in its own repository, the headphones panel is 2J, plugins are 4A and 4B, the Settings app is 3G.
+From `docs/VISION.md`, without a row above: drag and drop across the desktop is 2Q ([its design](design/drag-and-drop.md)) with NativeDesktop's part in its own repository, the headphones panel is 2J, plugins are 4A and 4B, the Settings app is 3G. Tiling ([its design](design/tiling.md)): the model with the free layout is 2C, dwindle, scrolling and the choice per workspace and display are 2S, a window manager as a plugin is 4A.

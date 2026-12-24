@@ -26,12 +26,17 @@ touch /tmp/up
 while :; do sleep 1; done
 """
 SETUP = """set -e
-useradd -m slot && loginctl enable-linger slot
+useradd -m slot && loginctl enable-linger slot && systemctl start "user@$(id -u slot)"
 echo 'lab ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/lab
 mkdir -p /opt/t/bin /opt/t/real && tar -x -C /opt/t/real
 mv /opt/t/real/real.py /opt/t/bin/ && cp /run/lab/labd /opt/t/real/
 printf %s {host} >/opt/t/bin/host.json; printf %s {desktop} >/opt/t/real/desktop
 chmod -R a+rX /opt/t && chmod +x /opt/t/real/desktop
+sed -i 's/^AllowUsers .*/AllowUsers root slot/' /etc/ssh/sshd_config.d/10-lab.conf && systemctl reload sshd
+install -d -o slot -m 700 ~slot/.ssh && install -o slot -m 600 ~/.ssh/authorized_keys ~slot/.ssh/
+for unit in Rig a-rig b_rig; do
+    runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemd-run --user --quiet --unit=$unit sleep 3000
+done
 loginctl lock-session "$(loginctl list-sessions --no-legend | awk '$3 == "lab" && $4 == "seat0" {{print $1; exit}}')"
 """
 failed = []
@@ -61,27 +66,51 @@ with lab.Guest(lab.Host(sys.argv[1] if len(sys.argv) > 1 else "studio")) as g:
                            capture_output=True, text=True)
         check("stop works", p.returncode == 0, p)
 
+    def ask_for(*options, more=""):
+        return subprocess.Popen([*g.ssh, f"runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 python3 /opt/t/bin/real.py /opt/t up {' '.join(options)} -- "
+                              f"/opt/t/real/desktop {more}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
     def up(*options, more=""):
         g.root("rm -f /tmp/up")
-        p = subprocess.Popen([*g.ssh, f"runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 python3 /opt/t/bin/real.py /opt/t up {' '.join(options)} -- "
-                              f"/opt/t/real/desktop {more}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        p = ask_for(*options, more=more)
+        return p, begun(p)
+
+    def begun(p):
         at = p.stdout.readline()
         if not at:
-            raise SystemExit("real.py did not start")
+            raise SystemExit("real.py did not start\n" + g.root("journalctl -b -n 40 --no-pager"))
         g.root("timeout 10 sh -c 'until [ -e /tmp/up ]; do sleep 0.1; done'")
-        return p, json.loads(at)
+        return json.loads(at)
+
+    def login():
+        """Someone else's login to the account, over ssh, with a scope of the account's own beside it."""
+        p = subprocess.Popen([*(a.replace("root@", "slot@") for a in g.ssh), "export XDG_RUNTIME_DIR=/run/user/$(id -u); "
+                              "systemd-run --user --scope --quiet sleep 2999 & echo in; exec sleep 2998"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
+        p.stdout.readline()
+        return p
+
+    def theirs(what, *logins):
+        """Whether the logins of others are untouched, and then they leave."""
+        seen = g.root("pgrep -u slot -f '^[^ ]*sleep 2998$' | wc -l; pgrep -u slot -f '^[^ ]*sleep 2999$' | wc -l").split()
+        check(what, seen == [str(len(logins))] * 2 and all(p.poll() is None for p in logins), seen)
+        g.root("pkill -u slot -f '^[^ ]*sleep 299[89]$'; true")
+        for p in logins:
+            p.wait()
 
     def gone(what, vt, wait=16):
         """Whether the session is over in time, the VT is `vt`, and the account is as it was."""
         # The user manager itself, with its (sd-pam), stays: the account lingers.
         look = ("for n in $(seq %d); do [ \"$(systemctl show dwerg-lab-session -p LoadState --value)\" = not-found ] && break; sleep 0.5; done; "
-                "cat /sys/class/tty/tty0/active; ps -U slot -o args= | grep -v -e 'systemd --user' -e '(sd-pam)' -e dbus-broker; "
-                "runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemctl --user show-environment | grep LEFT; "
+                "cat /sys/class/tty/tty0/active; ps -U slot -o args= | grep -v -e 'systemd --user' -e '(sd-pam)' -e dbus-broker -e sshd -e 'sleep 299[89]' -e 'sleep 3000'; "
+                "runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemctl --user is-active Rig a-rig b_rig | sort | uniq -c; "
+                "runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemctl --user show-environment | grep -e LEFT -e DWERG_LAB; "
                 "ls -d /tmp/dwerg-lab-real-* 2>/dev/null; pgrep -af '^python3 /opt/t/bin/real.py'; systemctl show dwerg-lab-session -p LoadState --value; true") % (wait * 2)
         seen = g.root(look).split("\n")
-        check(what, seen == [vt, "not-found", ""], seen)
+        check(what, [" ".join(line.split()) for line in seen] == [vt, "3 active", "not-found", ""], seen)
 
+    before = login()
     p, at = up()
+    during = login()
     check("the session has the screen", g.root("cat /sys/class/tty/tty0/active").strip() == "tty8")
     second = subprocess.run([*g.ssh, "runuser -u lab -- env XDG_RUNTIME_DIR=/run/user/1000 timeout 3 python3 /opt/t/bin/real.py /opt/t up -- true </dev/zero"],
                             capture_output=True, text=True)
@@ -103,6 +132,7 @@ with lab.Guest(lab.Host(sys.argv[1] if len(sys.argv) > 1 else "studio")) as g:
     check("a clean end says so", p.wait() == 0, p.returncode)
     check(f"and takes no longer than 15 s ({time.time() - start:.0f})", time.time() - start < 15)
     gone("closing stdin ends all of it", owner)
+    theirs("but not the logins of others, from before and from meanwhile", before, during)
     labd.wait()
     left = g.root("ls /sys/kernel/tracing/instances; cat /sys/kernel/tracing/kprobe_events").split()
     check("no trace instance or probe is left", not left, left)
@@ -134,10 +164,53 @@ with lab.Guest(lab.Host(sys.argv[1] if len(sys.argv) > 1 else "studio")) as g:
     gone("a stop with nothing to stop leaves the VT alone", "tty3")
     g.root(f"chvt {owner.removeprefix('tty')}; sleep 1")
 
+    other = login()
     p, _ = up()
+    later = login()
     stop()
     gone("stop ends the one that runs", owner)
     p.stdin.close()
+    stop()
+    theirs("but not the logins of others", other, later)
+
+    p, _ = up()
+    waits = ask_for()
+    time.sleep(2)
+    stop()
+    p.stdin.close()
+    begun(waits)
+    time.sleep(3)
+    check("the next in line starts after a stop, and stays", waits.poll() is None and g.root("cat /sys/class/tty/tty0/active").strip() == "tty8")
+    waits.stdin.close()
+    check("and ends as it should", waits.wait() == 0)
+
+    asked = ask_for()
+    g.root("until ls /tmp/dwerg-lab-real-*/units; do :; done 2>/dev/null; pkill -f '^python3 /opt/t/bin/real.py'")
+    check("a request to end while it starts is kept", asked.wait() == 0, asked.returncode)
+    gone("and nothing starts after it", owner)
+    asked.stdin.close()
+
+    g.root("cd /opt/t/real; mv after.sh good.sh; echo 'exit 1' >after.sh")
+    p, _ = up()
+    g.root("cd /opt/t/real; mv good.sh after.sh")
+    p.stdin.close()
+    check("a session that left something says so", p.wait() == 1, p.returncode)
+    check("and it is there", g.root("ps -U slot -o args= | grep 'trap .* TERM'; true"))
+    stop()
+    gone("stop ends that too", owner)
+
+    g.root("printf '#!/bin/sh\nexec gnome-session\n' >/tmp/gnome; chmod +x /tmp/gnome; cd /opt/t/real; mv desktop script; cp /tmp/gnome desktop")
+    units = "runuser -u slot -- env XDG_RUNTIME_DIR=/run/user/$(id -u slot) systemctl --user list-units --state=active,activating,failed --plain --no-legend | awk '$1 !~ /slice$/ {print $1}' | sort"
+    had = g.root(units).split()
+    p = ask_for()
+    p.stdout.readline()
+    check("GNOME starts", g.root("for n in $(seq 40); do pgrep -u slot gsd-media-keys && break; sleep 0.5; done; sleep 2; true").strip() != "")
+    p.stdin.close()
+    check("GNOME ends cleanly", p.wait() == 0, p.returncode)
+    gone("and leaves nothing", owner)
+    more = sorted(set(g.root(units).split()) - set(had))
+    check("and no unit", not more, more)
+    g.root("cd /opt/t/real; mv script desktop")
 
     p, _ = up()
     # What his lock screen says when it goes away. It does not while its VT is hidden.

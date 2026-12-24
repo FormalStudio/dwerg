@@ -53,6 +53,21 @@ then on any Linux machine.
     unused GPU sleep. On an OLED nothing stands still for hours: there is a screensaver, and the
     screen goes off after it.
 
+11. It tiles for those who want it. Three layouts are part of the desktop: free windows as in GNOME, which stays the
+    default, a dwindle layout as in Hyprland, where each new window halves the last one's space, and a scrolling strip of
+    columns as in niri, made for laptops. The layout is chosen per workspace, with a default per monitor, and changes
+    while windows are open, without an app losing its place in the order.
+    A plugin can bring a window manager of its own: where windows go, how the focus moves between them, and the keys and
+    commands for it. Requirement 5 holds for it too. If it hangs or dies, the windows stay usable and the built-in
+    layout takes over.
+
+12. Connecting and disconnecting a monitor is smooth, where GNOME's feels broken. Dwerg itself never blanks,
+    freezes or moves the screens that stay, and an animation or a game on them goes on. Where a graphics driver switches
+    one off by itself, Dwerg keeps that as rare and as short as it can, and says so in its report. A new monitor lights up with its wallpaper, panel and
+    windows already in place, at the right scale. When one goes, its workspaces move to a screen that is left, and
+    when it returns they are back where they were, each window with its size and place. The same holds for a dock with
+    two monitors, a closed lid, and a monitor that drops out for a second or announces itself twice.
+
 ## How we know
 
 GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.

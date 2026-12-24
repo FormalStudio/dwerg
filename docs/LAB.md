@@ -67,6 +67,11 @@ The desktop is the one installed there. GNOME is CachyOS's build of the same rel
   owner's session stays on tty1, alive and locked. Nothing starts unless it is locked and on the screen.
 * The session is a systemd unit whose last step, however it ends, is to switch back to the owner's VT. It has a limit of 25 minutes, and
   it ends at once when the owner's session is unlocked or another VT is shown.
+* FormalShell's rig logs in to `fstest1` as well, so the end takes only what the session started: its unit, its login scope, and every
+  control group with a process that carries the session's `DWERG_LAB` variable, which its programs inherit and which the account's
+  systemd manager passes to the units it starts meanwhile. Logins of others and the scopes they make do not have it and go on. A service
+  that someone else has that manager start during a session does have it, and ends with the session.
+* A session that left something behind keeps its folder in `/tmp`, and `real.py` exits with 1. `real.py stop` and the next session finish it.
 * `labd` runs as root beside it, because the flip tracepoint, the buffers on screen and `/dev/uinput` ask for that. It is bound to the
   session's unit. Before every input report and every look at a buffer it checks that the lab's VT is the one shown.
 * It takes three locks: `/tmp/dwerg-g815.lock` for measuring, `/tmp/dwerg-g815-screens.lock` for the screens, both there, and
@@ -93,7 +98,7 @@ S
 
 Its output is in the journal of `dwerg-lab-session.service`. The command runs as `fstest1` with empty configuration folders in
 `$RUNTIME_DIRECTORY`, which is gone afterwards: write what you want to keep to a folder of `fstest1`. `real.py ~/build/dwerg-lab stop` ends
-the run that has the screens, whoever started it. `spikes/two-gpus/on-screens.sh` is a complete example.
+the run that has the screens, whoever started it, and spares those that wait in line. `spikes/two-gpus/on-screens.sh` is a complete example.
 
 **What `labd` can tell about frames.** It reads JSON commands on stdin, and two are there for judging a game. `flips` with `after` gives every
 completed flip since that moment as `t` (nanoseconds, `CLOCK_MONOTONIC`), `output` and `seq`, the screen's refresh count: the time between
@@ -206,8 +211,9 @@ The tracepoint does not say which graphics card a flip was on. A probe on the ke
 same slot are told apart.
 
 The kernel names the buffer that was committed last, and that is the next one if the desktop was quicker than `labd`. A probe on the
-kernel's commit function shows when that happened, and the change then goes to the flip that did bring it. Where that stays open, or a
-flip went by without a look, the change is not `sure`, and the first or last frame of a step gives no number for that round.
+kernel's commit function shows when that happened. The change then goes to the next flip and is not `sure`, because what the first flip
+brought was never seen. The same holds after a flip that went by without a look. When the first or last frame of a step is not sure, it
+gives no number for that round.
 `results.json` has how many there were as `unsure`.
 
 **What software rendering and QEMU do to it.** The guest has no graphics chip. Mesa draws on the processors, and the display
