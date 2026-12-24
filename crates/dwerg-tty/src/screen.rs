@@ -20,6 +20,7 @@ use crate::{
     clock::FlipClock,
     monitor,
     planes::Planes,
+    report,
     vrr::{Display, Vrr},
     work::{Black, Compositor, now},
 };
@@ -29,7 +30,7 @@ use crate::{
 pub struct Flight {
     /// When it was to be seen.
     pub shown_at: Time,
-    began: Time,
+    pub began: Time,
     /// Whether the display had shown nothing new for a while before it.
     rested: bool,
     /// What it cost the thread.
@@ -40,6 +41,8 @@ pub struct Flight {
     pub tears: bool,
     /// Whether the compositor waits to hear of it. It knows nothing of the one that sets the mode.
     pub asked_for: bool,
+    /// Whether something of it is on an overlay plane.
+    pub overlaid: bool,
 }
 
 /// What came of drawing a frame.
@@ -56,6 +59,8 @@ pub struct Drawn {
     pub tears: bool,
     /// Only the pointer is elsewhere, which waits for the window's next picture until then.
     pub held: Option<Time>,
+    /// Whether something is on an overlay plane.
+    pub overlaid: bool,
 }
 
 /// How long the pointer waits for the next picture of a game on a display with a variable rate, since the last one.
@@ -102,6 +107,12 @@ pub struct Screen {
     pub last: Option<Frame>,
     /// Until when the pointer waits, for which there is a timer.
     pub held: Option<Time>,
+    /// Whether something that is seen is on an overlay plane.
+    pub overlaid: bool,
+    /// How long the last call took that handed a frame over from another thread.
+    pub call: Duration,
+    /// What it showed.
+    pub did: report::Display,
 }
 
 impl Screen {
@@ -115,6 +126,7 @@ impl Screen {
         vrr: Vrr,
     ) -> Self {
         let period = Duration::from_nanos(1_000_000_000_000 / monitor::rate(&mode).max(1));
+        let ((width, height), hertz) = (mode.size(), monitor::rate(&mode) as f64 / 1000.);
         let scanout = compositor.surface().plane_info().formats.clone();
         Self {
             info,
@@ -139,6 +151,9 @@ impl Screen {
             tore: false,
             last: None,
             held: None,
+            overlaid: false,
+            call: Duration::ZERO,
+            did: report::Display { mode: format!("{width}x{height}@{hertz:.3}"), ..Default::default() },
         }
     }
 
@@ -194,13 +209,15 @@ impl Screen {
 
     /// Draws a frame, or finds planes for it, and leaves it with the display's compositor. While another display is given a
     /// mode, the kernel would only answer afterwards if something can be on a plane, so nothing new is tried then. While one is
-    /// asked what it is, its rate stays as it is: some drivers wait for that as well.
+    /// asked what it is, its rate stays as it is: some drivers wait for that as well. It is plain, without overlay planes,
+    /// when another display needs what those take.
     pub fn draw(
         &mut self,
         renderer: &mut Renderer,
         frame: &Frame,
         busy: bool,
         asking: bool,
+        plain: bool,
     ) -> Result<Drawn, BackendError> {
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let Some(compositor) = &mut self.compositor else {
@@ -222,13 +239,24 @@ impl Screen {
             let counters = renderer.counters() - before;
             let held = Some(*at + HELD);
             let (fence, later) = (None, arranged.fences);
-            return Ok(Drawn { different: false, counters, fence, later, way: Way::Scanout, tears: false, held });
+            return Ok(Drawn {
+                different: false,
+                counters,
+                fence,
+                later,
+                way: Way::Scanout,
+                tears: false,
+                held,
+                overlaid: false,
+            });
         }
-        let all = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
-            | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
-            | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let tries = !busy || arranged.steady;
-        let flags = if tries { all } else { FrameFlags::empty() };
+        let few = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let tries = (!busy || arranged.steady) && !plain;
+        let flags = match (tries, plain) {
+            (true, _) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
+            (false, true) if !busy => few,
+            _ => FrameFlags::empty(),
+        };
         #[expect(clippy::disallowed_methods, reason = "counted below")]
         let result = compositor
             .render_frame(renderer.gles(), &arranged.pieces, Renderer::clear_color(frame), flags)
@@ -253,7 +281,13 @@ impl Screen {
                 None
             }
         };
-        let (different, states) = (!result.is_empty, result.states);
+        let (different, overlaid) = (!result.is_empty, !result.overlay_elements.is_empty());
+        let states = result.states;
+        if !different {
+            self.overlaid = overlaid;
+        } else if let Some(pointer) = arranged.pointer(&states) {
+            *self.did.pointer.entry(pointer).or_default() += 1;
+        }
         let way =
             if tries { self.planes.judge(renderer, frame.size, &arranged, scanned_out, &states) } else { Way::Busy };
         let mut counters = renderer.counters() - before;
@@ -267,7 +301,7 @@ impl Screen {
         };
         self.window = picture.filter(|_| shown).map(|picture| (since(&picture), picture)).map(|(at, it)| (it, at));
         let tears = shown && frame.fullscreen.as_ref().is_some_and(|window| window.tears);
-        Ok(Drawn { different, counters, fence, later: arranged.fences, way, tears, held: None })
+        Ok(Drawn { different, counters, fence, later: arranged.fences, way, tears, held: None, overlaid })
     }
 
     /// Hands over the frame that was drawn last.
@@ -301,6 +335,7 @@ impl Screen {
             drawing,
             tears: false,
             asked_for,
+            overlaid: false,
         };
         if asked_for && !drawing {
             self.costs.note(flight.rested, flight.thread, Duration::ZERO);
@@ -349,7 +384,13 @@ impl Screen {
         );
         if flight.asked_for {
             self.black = None;
-            self.costs.seen(at <= flight.shown_at + self.clock.period() / 2);
+            self.overlaid = flight.overlaid;
+            let in_time = at <= flight.shown_at + self.clock.period() / 2;
+            self.costs.seen(in_time);
+            self.did.frames += 1;
+            self.did.missed += u64::from(!in_time);
+            self.did.variable += u64::from(self.varies());
+            self.did.variable_refused = self.vrr.refused();
         }
         Some((flight, at))
     }

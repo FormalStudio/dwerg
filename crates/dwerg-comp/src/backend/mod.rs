@@ -183,6 +183,9 @@ pub trait Backend: std::any::Any {
         None
     }
 
+    /// The session is locked. No frame that was drawn before this is handed to a display after it.
+    fn lock(&mut self) {}
+
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;
 

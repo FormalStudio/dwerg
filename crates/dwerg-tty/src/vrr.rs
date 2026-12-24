@@ -32,6 +32,11 @@ impl Vrr {
         Self { always, game: false, refused: false }
     }
 
+    /// Whether the display or its driver has no variable rate, as far as that was tried.
+    pub fn refused(&self) -> bool {
+        self.refused
+    }
+
     /// Notes whether a fullscreen game is on the display, and whether the last frame was its own buffer.
     pub fn saw(&mut self, game: bool, scanned_out: bool) {
         self.game = game && (self.game || scanned_out);

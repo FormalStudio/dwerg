@@ -126,6 +126,12 @@ impl AsFd for Device {
     }
 }
 
+impl From<OwnedFd> for Device {
+    fn from(fd: OwnedFd) -> Self {
+        Self(fd.into())
+    }
+}
+
 impl drm::Device for Device {}
 impl drm::control::Device for Device {}
 

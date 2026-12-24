@@ -158,6 +158,14 @@ impl Seat {
         }
     }
 
+    /// What the displays did, as `dwerg-session report` gets it.
+    pub fn displays(&self) -> serde_json::Value {
+        let path = self.dir.join("dwerg-displays.json");
+        let _ = fs::remove_file(&path);
+        run("systemctl", &["kill", "--kill-whom=main", "-s", "USR1", UNIT]);
+        serde_json::from_str(&until("the report is written", || fs::read_to_string(&path).ok())).unwrap()
+    }
+
     /// Does something to the compositor that it cannot fail at.
     pub fn act(&self, command: &control::Command) {
         let reply = self.control(command);

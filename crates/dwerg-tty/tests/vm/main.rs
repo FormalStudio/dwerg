@@ -5,6 +5,7 @@
 
 mod away;
 mod busy;
+mod driver;
 mod hotplug;
 mod scanout;
 mod seat;

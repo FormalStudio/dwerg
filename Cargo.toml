@@ -104,7 +104,7 @@ dwerg-comp = [
   "smithay", "calloop-wayland-source", "cosmic-text", "libc", "rustix", "serde", "serde_json", "thiserror", "tracing",
   "wayland-client", "wayland-protocols", "xcursor",
 ]
-dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "thiserror", "tracing"]
+dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [

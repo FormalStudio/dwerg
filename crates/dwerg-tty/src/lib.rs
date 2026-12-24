@@ -13,6 +13,7 @@ mod fence;
 mod monitor;
 mod planes;
 mod priority;
+mod report;
 mod screen;
 mod signals;
 mod vrr;
@@ -22,6 +23,7 @@ use std::{
     collections::{BTreeMap, VecDeque},
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use dwerg_comp::{
@@ -48,7 +50,10 @@ use smithay::{
             generic::{Generic, NoIoDrop},
             timer::{TimeoutAction, Timer},
         },
-        drm::control::{Device as _, Mode, connector, crtc},
+        drm::{
+            Device as _,
+            control::{Device as _, Mode, connector, crtc},
+        },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
     utils::DeviceFd,
@@ -58,8 +63,9 @@ use smithay::{
 use crate::{
     monitor::{Monitor, Wish},
     planes::Planes,
+    report::{Report, What},
     screen::{Drawn, Screen},
-    work::{Done, Preparation, Refusal, Work, now},
+    work::{Done, Lock, Preparation, Refusal, Work, now},
 };
 
 /// The one GPU.
@@ -134,10 +140,14 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
             }
         })
         .map_err(|e| refused(&e))?;
-    signals::stop_on(handle).map_err(|e| refused(&e))?;
+    signals::listen(handle, tell_report).map_err(|e| refused(&e))?;
+    let mut report = Report::of(driver(&fd));
     // After the shaders are compiled, which takes longer than the limit allows.
     match priority::raise() {
-        Ok(()) => tracing::info!("the main thread is before all ordinary ones"),
+        Ok(()) => {
+            report.realtime = true;
+            tracing::info!("the main thread is before all ordinary ones");
+        }
         Err(error) => {
             tracing::warn!(%error, "the main thread is an ordinary one, so a busy machine can make frames late")
         }
@@ -154,6 +164,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         renderer,
         found: BTreeMap::new(),
         places: BTreeMap::new(),
+        names: BTreeMap::new(),
     };
     let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
     let mut tty = Tty {
@@ -167,6 +178,10 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         idle_since: Time::ZERO,
         paused: false,
         foreign: false,
+        plain: false,
+        lock: Lock::default(),
+        report,
+        lost: BTreeMap::new(),
     };
     tty.look();
     Ok(Box::new(tty))
@@ -207,6 +222,26 @@ struct News {
     replan: bool,
     /// Displays whose picture is not the last frame any more.
     redraw: Vec<OutputId>,
+}
+
+fn driver(card: &DrmDeviceFd) -> String {
+    card.get_driver().map(|driver| driver.name().to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Writes down what the displays did so far.
+fn tell_report(state: &mut State) {
+    let scanouts: Vec<_> = state.scanouts().collect();
+    let Some(tty) = state.backend::<Tty>() else { return };
+    for screen in tty.card.screens() {
+        let mut display = screen.did.clone();
+        let own = scanouts.iter().filter(|(output, ..)| *output == screen.info.id);
+        display.scanout = own.map(|(_, row, frames)| (format!("{row:?}"), *frames)).collect();
+        tty.report.displays.insert(screen.info.name.clone(), display);
+    }
+    match tty.report.write() {
+        Ok(path) => tracing::info!(path = %path.display(), "the report of the displays is written"),
+        Err(error) => tracing::warn!(%error, "the report of the displays cannot be written"),
+    }
 }
 
 fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
@@ -256,6 +291,8 @@ struct Card {
     /// What the kernel says of the connectors, or `None` for one without a monitor.
     found: BTreeMap<u32, (connector::Handle, Option<Monitor>)>,
     places: BTreeMap<u32, Place>,
+    /// Of all connectors that had a monitor.
+    names: BTreeMap<u32, String>,
 }
 
 impl Card {
@@ -271,6 +308,10 @@ impl Card {
             Place::Screen(screen, _) => Some(&mut **screen),
             _ => None,
         })
+    }
+
+    fn name(&self, connector: connector::Handle) -> String {
+        self.names.get(&connector.into()).cloned().unwrap_or_default()
     }
 
     /// A pipe for a connector that no other display has.
@@ -306,6 +347,12 @@ struct Tty {
     paused: bool,
     /// It had them, and what it left on the card is still to be cleared away.
     foreign: bool,
+    /// No display uses overlay planes until a new one, which had no room, was tried again.
+    plain: bool,
+    lock: Lock,
+    report: Report,
+    /// Since when a connector has no monitor any more.
+    lost: BTreeMap<u32, Time>,
 }
 
 impl Tty {
@@ -321,6 +368,9 @@ impl Tty {
         }
         let Some(work) = self.queue.pop_front() else { return };
         self.at_work = Some(work.sets_modes());
+        if let Work::Light { connector, .. } | Work::PutOut { connector, .. } = &work {
+            self.report.sets(&self.card.name(*connector), now());
+        }
         if let Err(error) = work.start(self.tell.clone()) {
             tracing::error!(%error, "no thread for the displays");
             self.at_work = None;
@@ -346,16 +396,27 @@ impl Tty {
         if !matches!(done, Done::Flipped { .. }) {
             self.at_work = None;
         }
+        if let Done::Lit { .. } | Done::PutOut { .. } = done {
+            self.report.has_set(now());
+        }
         match done {
             Done::Looked(found) => {
-                for (connector, monitor) in found {
+                for (connector, monitor, took) in found {
                     let old = self.card.found.insert(connector.into(), (connector, monitor.clone()));
                     let was = old.and_then(|(_, monitor)| monitor);
                     match (&was, &monitor) {
                         (None, Some(new)) => {
-                            tracing::info!(name = new.name, identity = ?new.identity, "a display is there")
+                            self.card.names.insert(connector.into(), new.name.clone());
+                            tracing::info!(name = new.name, identity = ?new.identity, "a display is there");
+                            self.report.step(now(), &new.name, What::Probe, took, None);
+                            if let Some(since) = self.lost.remove(&connector.into()) {
+                                self.report.step(now(), &new.name, What::Loss, now() - since, None);
+                            }
                         }
-                        (Some(old), None) => tracing::info!(name = old.name, "a display is gone"),
+                        (Some(old), None) => {
+                            tracing::info!(name = old.name, "a display is gone");
+                            self.lost.insert(connector.into(), now());
+                        }
                         _ => {}
                     }
                     if was.is_some() != monitor.is_some() {
@@ -364,18 +425,29 @@ impl Tty {
                     }
                 }
             }
-            Done::Prepared { connector, device, compositor } => {
+            Done::Prepared { connector, took, device, compositor } => {
                 self.card.device = Some(*device);
+                let (what, error) = match &compositor {
+                    Ok(_) => (What::Preparation, None),
+                    Err(Refusal::Room) => (What::Room, None),
+                    Err(error) => (What::Preparation, Some(format!("{error:?}"))),
+                };
+                self.report.step(now(), &self.card.name(connector), what, took, error);
+                self.plain = matches!(compositor, Err(Refusal::Room));
+                if self.plain {
+                    news.redraw.extend(self.card.screens().filter(|screen| screen.lit).map(|screen| screen.info.id));
+                }
                 if let Some(Place::Preparing(monitor, crtc, id)) = self.card.places.remove(&connector.into()) {
                     let place = match compositor {
                         // It begins anew.
-                        Err(Refusal::Taken) => None,
+                        Err(Refusal::Taken | Refusal::Room | Refusal::Old) => None,
                         Ok(ready) => {
                             let (compositor, mode, vrr) = *ready;
                             let info = self.describe(&monitor, id, &mode);
                             let planes = compositor.surface().planes();
                             let planes = Planes::new(&self.card.gbm, planes, &self.card.formats);
-                            let screen = Screen::new(info, connector, crtc, mode, compositor, planes, vrr);
+                            let mut screen = Screen::new(info, connector, crtc, mode, compositor, planes, vrr);
+                            screen.did.hdr = monitor.hdr;
                             Some(Place::Screen(Box::new(screen), monitor))
                         }
                         Err(Refusal::Driver(error)) => {
@@ -395,7 +467,12 @@ impl Tty {
                 });
                 self.returned(connector, *compositor, result, news);
             }
-            Done::Flipped { connector, compositor, result } => self.returned(connector, *compositor, result, news),
+            Done::Flipped { connector, compositor, result, took } => {
+                if let Some(Place::Screen(screen, _)) = self.card.places.get_mut(&connector.into()) {
+                    screen.call = took;
+                }
+                self.returned(connector, *compositor, result, news);
+            }
             Done::PutOut { connector } => drop(self.card.places.remove(&connector.into())),
         }
         // What was away when the session went, or came, may be back now.
@@ -420,7 +497,13 @@ impl Tty {
         let Some(Place::Screen(screen, _)) = self.card.places.get_mut(&connector.into()) else { return };
         screen.compositor = Some(Box::new(compositor));
         if let Err(error) = result {
-            tracing::warn!(?error, output = screen.info.name, "a frame was refused");
+            match &error {
+                Refusal::Old => news.redraw.push(screen.info.id),
+                error => {
+                    let error = Some(format!("{error:?}"));
+                    self.report.step(now(), &screen.info.name, What::Refusal, Duration::ZERO, error);
+                }
+            }
             // It is as if it had been seen, or nobody would draw the next one.
             screen.early = screen.flight.as_ref().map(|_| (now(), 0));
             if !screen.lit {
@@ -458,7 +541,7 @@ impl Tty {
             scale: monitor.scale(mode),
             refresh: monitor::rate(mode) as i32,
             builtin: monitor.builtin,
-            notch: None,
+            notch: monitor.notch(mode),
         }
     }
 
@@ -480,8 +563,11 @@ impl Tty {
         if self.paused || self.foreign {
             return;
         }
+        let overlaid = self.card.screens().any(|screen| screen.overlaid);
         for (key, (connector, monitor)) in self.card.found.clone() {
             match (self.card.places.get_mut(&key), monitor) {
+                // Those give up their overlay planes first.
+                (None, Some(_)) if self.plain && overlaid => {}
                 (None, Some(monitor)) => {
                     let (Some(crtc), Some(id)) = (self.card.free_crtc(connector), self.number(&monitor)) else {
                         // A pipe is free when one that goes is off.
@@ -497,6 +583,7 @@ impl Tty {
                         formats: self.card.formats.clone(),
                         name: monitor.name.clone(),
                         builtin: monitor.builtin,
+                        crowded: !self.plain && overlaid,
                     };
                     self.card.places.insert(key, Place::Preparing(monitor, crtc, id));
                     self.enqueue(Work::Prepare(Box::new(preparation)));
@@ -543,9 +630,15 @@ impl Tty {
         }
         let Some((flight, at)) = screen.landed(at) else { return };
         let output = screen.info.id;
+        let call = std::mem::take(&mut screen.call);
+        if screen.lit && !refused {
+            let period = screen.clock.period();
+            self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
+        }
         if !screen.lit {
             (screen.lit, screen.known) = (true, true);
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
+            self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
             news.outputs = true;
             news.redraw.push(output);
         }
@@ -556,6 +649,9 @@ impl Tty {
             news.presented.push((output, Presented { at, sequence, kind }));
         }
         news.replan = true;
+        if self.plain {
+            self.settle(news);
+        }
     }
 
     /// The card is gone from the machine, and its displays with it. The apps go on.
@@ -680,15 +776,15 @@ impl Backend for Tty {
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let began = now();
         let (away, asking) = (self.sets_modes(), self.at_work.is_some());
-        let tell = self.tell.clone();
+        let (tell, lock, plain) = (self.tell.clone(), self.lock.clone(), self.plain);
         let Card { renderer, places, .. } = &mut self.card;
         let screen = places.values_mut().find_map(|place| match place {
             Place::Screen(screen, _) if screen.info.id == frame.output && screen.lit => Some(screen),
             _ => None,
         });
         let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
-        let Drawn { different, counters, fence, later, way, tears, held } =
-            screen.draw(renderer, frame, away, asking)?;
+        let Drawn { different, counters, fence, later, way, tears, held, overlaid } =
+            screen.draw(renderer, frame, away, asking, plain)?;
         screen.last = Some(frame.clone());
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let output = frame.output;
@@ -714,9 +810,15 @@ impl Backend for Tty {
         }
         if !different {
             screen.shown_at = frame.time;
+            if plain {
+                self.handle.insert_idle(|state| with(state, |tty, news| tty.settle(news)));
+            }
             return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
         let number = screen.takes_off(began, frame.time, fence.is_some(), true);
+        if let Some(flight) = &mut screen.flight {
+            flight.overlaid = overlaid;
+        }
         if let Some(fence) = fence {
             let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
                 let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
@@ -728,12 +830,16 @@ impl Backend for Tty {
         }
         if away {
             if let Some(compositor) = screen.compositor.take() {
-                work::flip(screen.connector, compositor, number, tell).map_err(|error| failed(&error))?;
+                work::flip(screen.connector, compositor, number, lock, tell).map_err(|error| failed(&error))?;
             }
         } else {
             screen.queue(tears)?;
         }
         Ok(Submitted { submission: Submission::Queued, counters, way })
+    }
+
+    fn lock(&mut self) {
+        self.lock.raise();
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

@@ -407,6 +407,8 @@ pub struct Planes {
 pub struct Arranged {
     /// The one in front first.
     pub pieces: Vec<Piece>,
+    /// Whether that is the pointer.
+    pointed: bool,
     /// Which of them are the fullscreen window, if there is one.
     window: Option<Range<usize>>,
     /// After each of these the output is to be drawn again.
@@ -451,6 +453,7 @@ impl Planes {
             pieces.push(piece);
             fences.extend(fence);
         }
+        let pointed = !pieces.is_empty();
         let own: BTreeSet<_> = frame.quads.get(window).into_iter().flatten().map(|quad| quad.node).collect();
         let is_own = |element: &Element| own.contains(&element.node());
         let behind = elements.split_off(elements.iter().position(is_own).unwrap_or_default());
@@ -467,7 +470,7 @@ impl Planes {
             self.stuck = None;
         }
         let steady = self.alone && window.is_some() && pieces[..first].iter().all(Piece::is_pointer);
-        Ok(Arranged { pieces, window, fences, steady })
+        Ok(Arranged { pieces, pointed, window, fences, steady })
     }
 
     fn pointer(&mut self, renderer: &mut Renderer, element: Element, paint: Paint) -> (Piece, Option<OwnedFd>) {
@@ -549,6 +552,17 @@ impl Planes {
 }
 
 impl Arranged {
+    /// What became of the pointer, for the report.
+    pub fn pointer(&self, states: &RenderElementStates) -> Option<String> {
+        let piece = self.pieces.first().filter(|_| self.pointed)?;
+        match states.element_render_state(piece.id().clone())?.presentation_state {
+            RenderElementPresentationState::ZeroCopy => Some("Plane".into()),
+            RenderElementPresentationState::Rendering { reason: Some(reason) } => Some(format!("{reason:?}")),
+            RenderElementPresentationState::Rendering { reason: None } => Some("Drawn".into()),
+            RenderElementPresentationState::Skipped => None,
+        }
+    }
+
     /// Which picture of a fullscreen window this is, when nothing but the pointer is over it.
     pub fn picture(&self) -> Option<(Id, CommitCounter)> {
         let own = self.window.clone()?;

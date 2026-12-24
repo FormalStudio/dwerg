@@ -4,7 +4,14 @@
 //!
 //! What a piece of work needs is handed over to it and comes back with [`Done`], so nothing is locked on this side.
 
-use std::{io::ErrorKind, time::Duration};
+use std::{
+    io::ErrorKind,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use dwerg_render::Time;
 use smithay::{
@@ -64,13 +71,17 @@ pub struct Preparation {
     pub name: String,
     /// Its rate is variable all the time, if it can be.
     pub builtin: bool,
+    /// Another display uses overlay planes, which it could do without.
+    pub crowded: bool,
 }
 
 /// What became of it.
 pub enum Done {
-    Looked(Vec<(connector::Handle, Option<Monitor>)>),
+    /// With how long each took to answer.
+    Looked(Vec<(connector::Handle, Option<Monitor>, Duration)>),
     Prepared {
         connector: connector::Handle,
+        took: Duration,
         device: Box<DrmDevice>,
         compositor: Result<Box<(Compositor, Mode, Vrr)>, Refusal>,
     },
@@ -89,6 +100,7 @@ pub enum Done {
         connector: connector::Handle,
         compositor: Box<Compositor>,
         result: Result<(), Refusal>,
+        took: Duration,
     },
 }
 
@@ -97,7 +109,30 @@ pub enum Done {
 pub enum Refusal {
     /// The card was not this session's. That is heard of late, and is over again before it is heard of at times.
     Taken,
+    /// The other displays are to give up their overlay planes first.
+    Room,
+    /// The frame was drawn before the session was locked.
+    Old,
     Driver(String),
+}
+
+/// The number of the last lock. A frame that waits for another thread is handed over only if it was drawn after it.
+#[derive(Clone, Default)]
+pub struct Lock(Arc<AtomicU64>);
+
+impl Lock {
+    pub fn raise(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn number(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Hands over what was drawn under this number. Nothing may come between the look and the call.
+    fn pass<T>(&self, number: u64, hand_over: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+        if self.number() == number { hand_over() } else { Err(Refusal::Old) }
+    }
 }
 
 /// How long after the card was found to be another session's it is asked for again.
@@ -149,6 +184,9 @@ impl Work {
             Self::Prepare(what) => prepare(*what),
             Self::Light { connector, compositor, card } => {
                 let began = now();
+                if let Err(error) = monitor::without_hdr(&card, connector) {
+                    tracing::warn!(%error, "what another session has left on a display stays");
+                }
                 let result = answer(&card, || light(&compositor, card.clone()));
                 let took = now() - began;
                 if let Err(Refusal::Taken) = result {
@@ -219,11 +257,15 @@ pub fn flip(
     connector: connector::Handle,
     mut compositor: Box<Compositor>,
     number: u64,
+    lock: Lock,
     tell: Sender<Done>,
 ) -> std::io::Result<()> {
+    let drawn_under = lock.number();
     let work = move || {
-        let result = compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()));
-        drop(tell.send(Done::Flipped { connector, compositor, result }));
+        let began = now();
+        let hand_over = || compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()));
+        let result = lock.pass(drawn_under, hand_over);
+        drop(tell.send(Done::Flipped { connector, compositor, result, took: now() - began }));
     };
     std::thread::Builder::new().name("flip".into()).spawn(work).map(drop)
 }
@@ -232,7 +274,7 @@ fn look(
     card: &DrmDeviceFd,
     known: &[(connector::Handle, bool)],
     wishes: &[(String, Wish)],
-) -> Vec<(connector::Handle, Option<Monitor>)> {
+) -> Vec<(connector::Handle, Option<Monitor>, Duration)> {
     let now = match monitor::connected(card) {
         Ok(now) => now,
         Err(error) => {
@@ -245,13 +287,16 @@ fn look(
     // The kernel said that something is different and not what, and some drivers only find out when they are asked.
     let ask = if news.is_empty() { now.iter().map(|(connector, _)| *connector).collect() } else { news };
     let wish = |name: &str| wishes.iter().find(|(other, _)| other == name).map(|(_, wish)| *wish);
-    gone.map(|connector| (connector, None))
-        .chain(ask.into_iter().map(|connector| (connector, monitor::probe(card, connector, wish))))
-        .collect()
+    let probe = |connector| {
+        let began = self::now();
+        (connector, monitor::probe(card, connector, wish), self::now() - began)
+    };
+    gone.map(|connector| (connector, None, Duration::ZERO)).chain(ask.into_iter().map(probe)).collect()
 }
 
 fn prepare(what: Preparation) -> Done {
-    let Preparation { connector, crtc, modes, mut device, gbm, formats, name, builtin } = what;
+    let Preparation { connector, crtc, modes, mut device, gbm, formats, name, builtin, crowded } = what;
+    let began = now();
     let card = device.device_fd().clone();
     let mut refused = Refusal::Driver("it has no mode".into());
     for mode in modes {
@@ -261,6 +306,7 @@ fn prepare(what: Preparation) -> Done {
                 vrr.sync(&name, &mut Display(&mut compositor, connector));
                 return Done::Prepared {
                     connector,
+                    took: now() - began,
                     device: Box::new(device),
                     compositor: Ok(Box::new((compositor, mode, vrr))),
                 };
@@ -272,11 +318,14 @@ fn prepare(what: Preparation) -> Done {
             }
             Err(error) => {
                 tracing::warn!(?mode, ?error, "the driver does not take a mode");
-                refused = error;
+                refused = if crowded { Refusal::Room } else { error };
+                if crowded {
+                    break;
+                }
             }
         }
     }
-    Done::Prepared { connector, device: Box::new(device), compositor: Err(refused) }
+    Done::Prepared { connector, took: now() - began, device: Box::new(device), compositor: Err(refused) }
 }
 
 fn compositor(
@@ -306,4 +355,19 @@ fn compositor(
         Some(gbm.clone()),
     )
     .map_err(|error: FrameError<_, _, _>| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_from_before_the_lock_is_handed_over() {
+        let lock = Lock::default();
+        let before = lock.number();
+        assert!(lock.pass(before, || Ok(())).is_ok());
+        lock.raise();
+        assert!(matches!(lock.pass(before, || Ok(())), Err(Refusal::Old)));
+        assert!(lock.pass(lock.number(), || Ok(())).is_ok());
+    }
 }

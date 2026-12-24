@@ -13,6 +13,8 @@ drm-ffi.workspace = true
 libc.workspace = true
 libdisplay-info.workspace = true
 rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 smithay.workspace = true
 tracing.workspace = true
 
@@ -20,7 +22,6 @@ tracing.workspace = true
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol.workspace = true
 dwerg-test.workspace = true
-serde_json.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]

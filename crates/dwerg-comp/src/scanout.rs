@@ -9,7 +9,7 @@ use dwerg_scene::{Frame, Fullscreen, NodeId, Quad};
 use crate::{State, backend::Way, desktop::Layer, fifo::may_tear};
 
 /// Whether a frame is a client's own buffer, or why it was drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "test-control", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "kebab-case"))]
 pub enum Scanout {
     /// It was drawn, and there is no fullscreen window.
@@ -35,6 +35,11 @@ pub enum Scanout {
 }
 
 impl State {
+    /// How many frames of each output there were for each row, for the backend's report.
+    pub fn scanouts(&self) -> impl Iterator<Item = (OutputId, Scanout, u64)> {
+        self.frames.scanouts.iter().map(|((output, row), frames)| (*output, *row, *frames))
+    }
+
     fn below(&self, node: NodeId) -> BTreeSet<NodeId> {
         let mut all = BTreeSet::from([node]);
         let mut next = vec![node];

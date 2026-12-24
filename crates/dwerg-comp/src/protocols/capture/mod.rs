@@ -241,6 +241,7 @@ impl State {
     pub fn lock_captures(&mut self, locked: bool) {
         self.protocols.captures.locked = locked;
         if locked {
+            self.backend.lock();
             for stream in &mut self.protocols.captures.streams {
                 stream.owner.point(None);
                 stream.fail_all();

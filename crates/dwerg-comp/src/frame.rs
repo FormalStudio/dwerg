@@ -107,6 +107,8 @@ struct Progress {
 #[derive(Default)]
 pub(crate) struct Frames {
     outputs: BTreeMap<OutputId, Progress>,
+    /// How many frames of an output came to the screen in each way.
+    pub(crate) scanouts: BTreeMap<(OutputId, Scanout), u64>,
     /// When a tree of surfaces that is in no frame may draw all the same.
     unseen: HashMap<WlSurface, (Time, TimerId)>,
     /// Kept only while the control socket is open.
@@ -219,9 +221,10 @@ impl State {
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
         let captured = self.capture(output, &frame);
+        let scanout = self.scanout(output, &frame, way);
+        *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
         if self.frames.log.is_some() {
             let (stale, commits) = (self.stale(output), self.new_in(output));
-            let scanout = self.scanout(output, &frame, way);
             let record =
                 FrameRecord { output, drawn_at, shown_at, changed, counters, scanout, captured, stale, commits };
             if let Some(log) = &mut self.frames.log {
