@@ -1,0 +1,271 @@
+# Coverage
+
+Which package of [`ROADMAP.md`](ROADMAP.md) has each feature of GNOME, each part of the owner's setup and each service of the
+session. **no** is a decision, with its reason where the row does not say it. A row without a package is a mistake in this file.
+
+## GNOME Shell
+
+The rows of [`research/gnome/features.md`](research/gnome/features.md), where each has its parity test.
+
+### Bar and menus
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Top bar with clock and status icons | must | 1D, his layout 2M |
+| Workspace indicator in Activities | must | 1D |
+| Hot corner | must | 2B |
+| Menu open, close, switch by sliding | must | 2F |
+| Quick settings grid and submenus | must | 2F |
+| Volume, output and input choice | must | 2F |
+| Brightness | must | 2F, per output and DDC/CI 3E |
+| Wi-Fi with password and list | must | 2F, asking for the password outside the menu 3D |
+| VPN, wired, mobile, tether | should | 2F. Mobile: **no**, the laptop has no modem |
+| Bluetooth | must | 2F |
+| Power mode | must | 2F |
+| Night light, dark style, do not disturb, airplane | must | 2F, the colour of night light 3E |
+| Background apps | should | 3B |
+| Keyboard backlight, auto rotate | should | 2B for the keys, 2F for the slider. Auto rotate: **no**, nothing he has turns |
+| Thunderbolt | skip | **no** |
+| Camera, microphone, location, sharing indicators | must | 2M, sharing 3B |
+| Power menu | must | 2F |
+
+### Calendar, notifications, OSD
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Calendar month and message list | must | 2F |
+| Events from accounts | should | 4B, calendar reminders with ICS and CalDAV. No online accounts |
+| World clocks, weather | should | 2F for clocks, 4B for weather |
+| Banner with actions, hover, idle rule | must | 2F |
+| Urgency, do not disturb, full screen rules | must | 2F |
+| Grouping and stacks | must | 2F |
+| Media controls | must | 2H |
+| Notification replies in place | skip | **no** |
+| OSD for volume and brightness | must | 2F |
+
+### Overview
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| One progress value for all states | must | 1A, drawn by 1B |
+| Window picker layout | must | 1A |
+| Close, activate, drag windows there | must | 1D for the buttons, 2C |
+| Drag a window to a workspace or monitor | must | 2C |
+| Dynamic workspaces | must | 1A, as a setting: he uses nine fixed ones |
+| Workspaces on the primary monitor only | must | 1A, as a setting: he uses workspaces per output |
+| Dash with pin, reorder, running dots | must | 1D |
+| App grid with pages | must | 3C |
+| Folders | must | 3C |
+| Drag reorder over pages | must | 3C |
+| Search for apps | must | 3C, the entry 1D |
+| Search providers over D-Bus | must | 3C |
+| System actions in search | should | 3C |
+
+### Input and gestures
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Three-finger overview and workspace swipes | must | 2B, the rules 1A |
+| Interrupt any animation with a swipe | must | 1A |
+| Touch screen gestures | should | M5; touch itself 2B |
+| All default keybindings | must | 2B |
+| User changes to keybindings | must | 2B |
+| Super tap | must | 2B |
+
+### Windows
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Open, close, minimise, size change effects | must | 2C |
+| Half tiling, preview, pairs | must | 2C |
+| Quarter tiling | should | 2C |
+| Drag loose from maximised | must | 2C |
+| Placement rules | must | 2C |
+| Alt+Tab apps and same-app windows | must | 2C |
+| Window switcher, cyclers | should | 2C |
+| Shell region switcher | should | 4D |
+| Window menu | must | 2C |
+| Attached modal dialogs | must | 2C |
+| Not responding dialog | must | 2C |
+| Several monitors, mixed scale, hotplug | must | 2A, windows returning 2C |
+| Monitor switcher | must | 2C |
+| Shortcut inhibition | must | 2B |
+
+### Session
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Lock on key, idle, suspend | must | 2K |
+| Clock, prompt, typed character counts | must | 2K, GNOME's look 3A |
+| Fingerprint and smart card | should | 2K. Smart card: **no** |
+| Notifications on the lock screen | should | 3A |
+| Greeter | must | 3A. Until then GDM |
+| Enterprise login, web login | skip | **no** |
+| End session dialog and inhibitors | must | 3D, until then the power menu acts at once and names what blocks it (2F) |
+| Polkit agent | must | 2L |
+| Keyring prompt | must | 3D. Until then `gcr-prompter`, which D-Bus starts |
+| Network secret agent | must | 3D |
+| Mount password, busy drive | should | 3D |
+| Removable drive notification | should | 3D |
+| Run dialog | should | 3D |
+| Screenshot UI, three modes | must | 3F |
+| Screen recording | must | 3F |
+| Screen sharing through the portal | must | 3B |
+
+### Input methods and accessibility
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Input source switcher | must | 2B, shown by 2M |
+| Input methods with candidates | should | 2B for the protocol, 4D for the popup |
+| On-screen keyboard | should | 4D |
+| Text scale and reduced motion | must | 1D |
+| High contrast | should | 4D |
+| Screen reader | should | 4D |
+| Magnifier | should | 4D |
+| Sticky, slow, bounce keys | should | 4D |
+| Dwell click, mouse keys | skip | **no** |
+
+### Left out on purpose
+
+| Feature | Need | Package |
+| --- | --- | --- |
+| Shell extensions in JavaScript | skip | **no**, plugins 4A |
+| Looking Glass | skip | **no** |
+| Welcome tour | skip | **no** |
+| Parental controls | skip | **no** |
+| Legacy tray icons |  | **no**. The tray speaks StatusNotifier only; X11 apps with only the old kind show a window |
+
+## The owner's extensions
+
+| Extension | Package |
+| --- | --- |
+| caffeine | 2K for the state, 2F for the tile and timers |
+| tiling-assistant | 2C, groups 1A |
+| blur-my-shell | 1B, off on power saver |
+| even-scroll | 2B |
+| notch-strip | 1A for the safe area, read by 2A |
+| active-brightness | 2F for the keys, 3E for DDC/CI |
+| session-resume | 1A for workspaces per output, 2C for window rules, 4E for restore |
+| steady-logout | 3D, as a rule for the dialog |
+| emoji-paste | 2I |
+| touchid-ready | 2K, as a rule for the lock |
+| extra-brightness | 3E |
+| aurora-shell | the table below |
+| now-playing | 2H |
+| aurora-topbar | 2M |
+| user-theme | 2G, tokens 1D |
+| dash-to-dock | 3H |
+| clipboard-indicator | 4C |
+| appindicatorsupport | 2M |
+| aurora-focus | 4F |
+
+## aurora-shell, by module
+
+| Module | Package |
+| --- | --- |
+| dock | 3H |
+| tray-icons | 2M |
+| clipboard-history | 4C |
+| volume-mixer | 2F |
+| bluetooth-menu | 2F |
+| low-battery-percentage | 2M |
+| lock-key-indicators | 2M |
+| pip-on-top | 2C |
+| no-overview | 2E |
+| privacy | 3B |
+| power-menu-avatar | 2F |
+| xwayland-indicator | 2C |
+| capture-tools | 3F for drawing, 4B for text. Image search: **no**, it sends the screen to a stranger |
+| weather-clock | 4B |
+| calendar-reminders | 4B |
+| theme-changer | 2F, the dark style tile |
+| icon-weave | 1D, the order of matching |
+| app-search-tooltip | 3C, names are not cut |
+| aurora-menu, focus-launched-windows, auto-theme-switcher, vela-vpn | **no**, he has them off |
+
+## The owner's keys and settings
+
+| Setting | Package |
+| --- | --- |
+| Super+Q, Alt+F4 | 2B, 2C |
+| Super+1 to 9 | 2B, 1A |
+| Super+Shift+1 to 9 | 2B, 1A |
+| Super+arrows, Super+keypad | 2C |
+| Super+. | 2I |
+| Super+ñ | 4C |
+| Brightness keys, with Shift | 2F, 3E |
+| Ctrl+Shift+Space | 3B, and 2B for the binding |
+| Nine fixed workspaces with names | 1A, 2G |
+| Dark, accent, 24 hour clock, date hidden, battery percentage | 2G, 2M |
+| Night light by location, automatic time zone | 3E |
+| Screen off after 300 s, suspend after 900 s, lock with the screen | 2K |
+| Automatic brightness, white point, keyboard light | 3E, the keyboard's keys 2B |
+| Mouse speed, touchpad | 2B |
+| World clocks, weather | 2F, 4B |
+| Accessibility tree on | 2E keeps the bus, 4D for the shell |
+| Dock favourites | 1D for the dash, 3H |
+| Fonts, icons, cursor | 2G, to apps through 2L and 2D |
+| Flexoki theme | 2G, tokens 1D |
+| Displays: mixed scale and rate, reference white, removable card | 2A |
+| Backlight in perceived steps | 3E |
+| H.264 encoder for recordings | 3F |
+| Touch ID in lock and greeter | 2K, 3A |
+| Touch ID for polkit | 2L |
+
+## Session services
+
+| Part | Package |
+| --- | --- |
+| `org.freedesktop.Notifications`, `org.gtk.Notifications` | 2F |
+| `org.kde.StatusNotifierWatcher` | 2M |
+| `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
+| `org.gnome.ScreenSaver` | **no**, `loginctl lock-session` works |
+| `org.gnome.keyring.SystemPrompter` | 3D, `gcr-prompter` until then |
+| polkit agent | 2L |
+| `org.freedesktop.a11y.Manager` | 4D |
+| `org.gtk.MountOperationHandler` | 3D |
+| `org.gnome.Mutter.*` | **no**. `ext-idle-notify-v1` is 2K, output management 2C, casts 3B |
+| `org.gnome.Shell` and its other names, `org.gnome.Shell.Extensions` | **no** |
+| `Xwayland` | 2D |
+| `mutter-x11-frames` | **no**, 2C draws them |
+| `gnome-shell-calendar-server`, `glycin-image-rs` | **no** |
+| `gnome-session-*` | 2E |
+| `org.gnome.SessionManager` | 2K, the four inhibit calls |
+| Autostart | 2E |
+| `dbus-broker` | 2E keeps it |
+| `gsd-datetime` | 3E |
+| `gsd-power` | 2K for idle and sleep, 3E for the rest |
+| `gsd-media-keys` | 2B, 2F |
+| `gsd-xsettings` | 2D |
+| `gsd-housekeeping` | 4F |
+| `gsd-color` | 3E |
+| `gsd-keyboard` | 2B |
+| `gsd-rfkill` | 2F |
+| `gsd-print-notifications`, `gsd-printer` | **no** at first |
+| `gsd-disk-utility-notify` | **no** at first |
+| `gsd-sharing`, `gsd-wwan`, `gsd-a11y-settings`, `gsd-usb-protection`, `gsd-smartcard`, `gsd-sound` | **no** |
+| Portal: Settings | 2L |
+| Portal: ScreenCast, RemoteDesktop, Screenshot, InputCapture, Clipboard | 3B |
+| Portal: GlobalShortcuts | 3B |
+| Portal: Notification | 3B |
+| Portal: Access, Account, AppChooser, DynamicLauncher | 3B |
+| Portal: Background | 3B |
+| Portal: Inhibit | 3B, into the list of 2K |
+| Portal: Usb, Wallpaper, Lockdown | **no** at first |
+| Portal: FileChooser | 2L routes it to Trove |
+| Portal: Print, Email | 2L routes them to the GTK backend |
+| Portal: Secret | 2L routes it to the keyring |
+| `gnome-keyring-daemon`, `gcr-ssh-agent` | 2E keeps them |
+| `ibus-*` | **no** by default; 2B for those who start it |
+| `evolution-*`, `goa-*` | **no**, 4B for events |
+| `localsearch-3` | **no** |
+| `gvfsd`, `gvfs-udisks2-volume-monitor` | kept, started by apps that need them |
+| `org.freedesktop.FileManager1` | Trove |
+| `at-spi-*` | 2E keeps them |
+| `dconf-service` | 2E keeps it, 2G writes to it |
+| Smile | 2I |
+| `aurora-focus` | 4F |
+| Listing and registering with GDM | 2E |
+
+From `docs/VISION.md`, without a row above: the headphones panel is 2J, plugins are 4A and 4B, the Settings app is 3G.
