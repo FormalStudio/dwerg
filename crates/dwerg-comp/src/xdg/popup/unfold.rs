@@ -1,0 +1,114 @@
+//! How the menus of the shell, and the names of what the pointer is on, come and go. The menus of apps have no motion.
+
+use dwerg_anim::{Motion, Spring};
+use dwerg_layout::{Point, Rect};
+use dwerg_scene::{ContentId, NodeId, Value};
+use smithay::{
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, Rectangle},
+};
+
+use super::{Popup, of};
+use crate::{State, shell::rests_at};
+
+/// How much of a popup there is to see, on its way.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Look {
+    opacity: Motion,
+    scale: Motion,
+}
+
+/// One popup takes the place of another of its kind.
+#[derive(PartialEq)]
+struct Kind {
+    parent: Option<WlSurface>,
+    /// What a menu hangs from. The name of one thing takes the place of the name of any other.
+    menu: Option<Rectangle<i32, Logical>>,
+}
+
+impl Kind {
+    fn of(popup: &Popup) -> Self {
+        Self { parent: popup.parent.clone(), menu: popup.grabs.then_some(popup.positioner.anchor_rect) }
+    }
+}
+
+/// The last picture of a popup that is closed and can still be seen.
+pub(in crate::xdg) struct Leaving {
+    kind: Kind,
+    look: Look,
+    node: NodeId,
+    pictures: Vec<ContentId>,
+}
+
+impl State {
+    fn is_shells(&self, popup: &Popup) -> bool {
+        self.shell_output(&self.xdg.base(popup.popup.wl_surface())).is_some()
+    }
+
+    /// Its size before it opens and after it closed.
+    fn folded(&self) -> f64 {
+        if self.settings.appearance.reduced_motion { 1. } else { 0.96 }
+    }
+
+    /// A popup is in the picture now, with its rectangle from the corner of what it hangs from. It grows from there, or goes
+    /// on from how the one that it replaces looks.
+    pub(super) fn unfold(&mut self, i: usize, rect: Rect) {
+        let popup = &self.xdg.popups[i];
+        let Some(node) = popup.node.filter(|_| self.is_shells(popup)) else { return };
+        let (kind, hangs) = (Kind::of(popup), of(popup.positioner.anchor_rect));
+        let mut look = Look { opacity: Motion::at(0.), scale: Motion::at(self.folded()) };
+        for left in self.xdg.leaving.iter().filter(|left| left.kind == kind) {
+            look = left.look;
+            self.scene.remove(left.node);
+        }
+        self.forget_left();
+        if let Some(shown) = self.xdg.popups.iter().find(|p| p.node.is_some_and(|n| n != node) && Kind::of(p) == kind) {
+            look = shown.look;
+        }
+        let share = |at: f64, from: f64, length: f64| ((at - from) / length.max(1.)).clamp(0., 1.);
+        if let Some(node) = self.scene.node_mut(node) {
+            node.transform.origin = Point::new(
+                share(hangs.x + hangs.width / 2., rect.x, rect.width),
+                share(hangs.y + hangs.height / 2., rect.y, rect.height),
+            );
+        }
+        self.pull(node, &mut look, (1., 1.), Spring::OPEN);
+        self.xdg.popups[i].look = look;
+    }
+
+    /// Takes the node of a popup out of the picture, by and by when it is one of the shell that nothing has replaced.
+    pub(super) fn fold(&mut self, i: usize, node: NodeId) {
+        let popup = &self.xdg.popups[i];
+        let (root, kind, mut look) = (popup.popup.wl_surface().clone(), Kind::of(popup), popup.look);
+        let replaced = || self.xdg.popups.iter().any(|other| other.node.is_some() && Kind::of(other) == kind);
+        if !self.is_shells(popup) || replaced() {
+            self.drop_tree(&root);
+            self.scene.remove(node);
+            return self.forget_left();
+        }
+        let pictures = self.leave_tree(&root);
+        self.pull(node, &mut look, (0., self.folded()), Spring::CLOSE);
+        let rests = rests_at(self.now(), |time| look.opacity.is_settled(time) && look.scale.is_settled(time));
+        self.xdg.leaving.push(Leaving { kind, look, node, pictures });
+        self.at(rests, move |state| {
+            state.scene.remove(node);
+            state.forget_left();
+        });
+    }
+
+    /// Sends a popup to an opacity and a scale.
+    fn pull(&mut self, node: NodeId, look: &mut Look, (opacity, scale): (f64, f64), spring: Spring) {
+        let now = self.now();
+        look.opacity.pull(now, opacity, spring);
+        look.scale.pull(now, scale, spring);
+        if let Some(node) = self.scene.node_mut(node) {
+            (node.opacity, node.transform.scale) = (Value::Own(look.opacity), Value::Own(look.scale));
+        }
+    }
+
+    /// Frees the pictures of the popups whose node is gone, which goes with what it is in as well.
+    pub(crate) fn forget_left(&mut self) {
+        let gone: Vec<_> = self.xdg.leaving.extract_if(.., |left| self.scene.node(left.node).is_none()).collect();
+        gone.into_iter().flat_map(|left| left.pictures).for_each(|picture| self.remove_picture(picture));
+    }
+}

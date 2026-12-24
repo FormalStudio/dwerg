@@ -1,6 +1,7 @@
 //! The stub compositor with a scripted shell: every role is placed and drawn.
 
 mod drags;
+mod menus;
 mod opening;
 mod parts;
 mod typing;

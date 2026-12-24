@@ -3,6 +3,8 @@
 //! Smithay's `PopupManager` is not used: it walks from a popup to its parents without an end, so a client that makes a
 //! popup its own grandparent would stop the compositor. Here a popup hangs from a surface that was there before it.
 
+mod unfold;
+
 use std::collections::HashSet;
 
 use dwerg_layout::{Point, Rect};
@@ -22,6 +24,8 @@ use smithay::{
     },
 };
 
+pub(super) use unfold::Leaving;
+
 use super::Xdg;
 use crate::{
     State,
@@ -37,6 +41,7 @@ pub struct Popup {
     positioner: PositionerState,
     /// At its place, and holds its tree. There while it is shown.
     node: Option<NodeId>,
+    look: unfold::Look,
     /// It is a menu: it gets the keys, and a press beside it closes it.
     grabs: bool,
     /// It was told to go. It stays here until the client destroys it.
@@ -129,7 +134,15 @@ impl State {
         if dismissed {
             popup.send_popup_done();
         }
-        self.xdg.popups.push(Popup { popup, parent, positioner, node: None, grabs: false, dismissed });
+        self.xdg.popups.push(Popup {
+            popup,
+            parent,
+            positioner,
+            node: None,
+            look: Default::default(),
+            grabs: false,
+            dismissed,
+        });
         let mut depth = 0;
         let mut at = Some(self.xdg.popups.len() - 1);
         while let Some(i) = at {
@@ -261,10 +274,11 @@ impl State {
                 self.dismiss(i);
                 return true;
             };
-            let rect = Rect::new(at.x + rect.x, at.y + rect.y, rect.width, rect.height);
-            let Some(node) = self.scene.insert(above, Node::new(rect, Content::None)) else { return true };
+            let laid = Rect::new(at.x + rect.x, at.y + rect.y, rect.width, rect.height);
+            let Some(node) = self.scene.insert(above, Node::new(laid, Content::None)) else { return true };
             self.xdg.popups[i].node = Some(node);
             self.show_tree(root, node);
+            self.unfold(i, rect);
             self.refresh_focus();
         } else if let Some((_, at)) = self.popup_layer(&parent, hangs)
             && let Some(node) = self.xdg.popups[i].node.and_then(|node| self.scene.node_mut(node))
@@ -356,10 +370,10 @@ impl State {
     }
 
     fn take_off(&mut self, i: usize) {
+        if let Some(node) = self.xdg.popups[i].node.take() {
+            self.fold(i, node);
+        }
         self.xdg.popups[i].grabs = false;
-        let Some(node) = self.xdg.popups[i].node.take() else { return };
-        self.drop_tree(&self.xdg.popups[i].popup.wl_surface().clone());
-        self.scene.remove(node);
     }
 
     pub(super) fn remove_popup(&mut self, popup: &PopupSurface) {
