@@ -6,13 +6,10 @@ use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
 use dwerg_scene::{Content, ContentId, Node, NodeId};
 use smithay::{
-    backend::{
-        allocator::{dmabuf::Dmabuf, format::FormatSet},
-        renderer::{
-            ImportDma, Renderer as _,
-            gles::ffi,
-            utils::{import_surface, on_commit_buffer_handler, with_renderer_surface_state},
-        },
+    backend::renderer::{
+        Renderer as _,
+        gles::ffi,
+        utils::{import_surface, on_commit_buffer_handler, with_renderer_surface_state},
     },
     desktop::utils::bbox_from_surface_tree,
     output::Output,
@@ -31,7 +28,6 @@ use smithay::{
             CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData, TraversalAction,
             get_children, get_parent, is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
         },
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         presentation::PresentationState,
         shell::xdg::SurfaceCachedState,
@@ -124,8 +120,6 @@ pub struct Surfaces {
     last_content: u64,
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
-    dmabuf: DmabufState,
-    dmabuf_global: Option<DmabufGlobal>,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -139,8 +133,6 @@ impl Surfaces {
             trees: Vec::new(),
             last_content: 0,
             largest: i32::MAX,
-            dmabuf: DmabufState::new(),
-            dmabuf_global: None,
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -440,6 +432,7 @@ impl State {
             tree.on.replace(on.clone()).filter(|before| *before != on)
         });
         self.scale_for(root);
+        self.tell_feedback(root);
         before
     }
 
@@ -602,6 +595,10 @@ impl CompositorHandler for State {
             // It is in no frame, and no tree of the scene tells so.
             self.frame_unseen(&root, &[], self.unseen_wait(&root));
         }
+        if root == *surface {
+            // It can have become a game.
+            self.tell_feedback(&root);
+        }
         self.refresh_pointer();
         self.redraw_all();
     }
@@ -645,46 +642,17 @@ impl State {
         }
     }
 
-    /// Learns from the renderers what a client's buffer can be. Called when an output is added, since a GPU can come with
-    /// it.
-    pub(crate) fn offer_buffers(&mut self) {
-        let mut formats: Option<FormatSet> = None;
+    /// Learns from the renderers how large a client's buffer can be. Called when an output is added, since a GPU can come
+    /// with it.
+    pub(crate) fn measure_renderers(&mut self) {
         for device in self.backend.devices() {
             let Some(renderer) = self.backend.renderer(device) else { continue };
-            let gles = renderer.gles();
             let mut largest = 0;
             // SAFETY: the pointer is to one integer, which is what this name writes.
-            if gles.with_context(|gl| unsafe { gl.GetIntegerv(ffi::MAX_TEXTURE_SIZE, &mut largest) }).is_ok() {
+            if renderer.gles().with_context(|gl| unsafe { gl.GetIntegerv(ffi::MAX_TEXTURE_SIZE, &mut largest) }).is_ok()
+            {
                 self.surfaces.largest = self.surfaces.largest.min(largest);
             }
-            formats.get_or_insert_with(|| gles.dmabuf_formats());
-        }
-        if let Some(formats) = formats.filter(|formats| formats.iter().next().is_some())
-            && self.surfaces.dmabuf_global.is_none()
-        {
-            let global = self.surfaces.dmabuf.create_global::<Self>(&self.display, formats);
-            self.surfaces.dmabuf_global = Some(global);
-        }
-    }
-}
-
-impl DmabufHandler for State {
-    fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.surfaces.dmabuf
-    }
-
-    fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        let first = self.backend.devices().first().copied();
-        let gles = first.and_then(|device| self.backend.renderer(device)).map(|renderer| renderer.gles());
-        let answered = match gles.map(|gles| gles.import_dmabuf(&dmabuf, None)) {
-            Some(Ok(_)) => notifier.successful::<Self>().map(drop),
-            _ => {
-                notifier.failed();
-                Ok(())
-            }
-        };
-        if let Err(error) = answered {
-            tracing::debug!(%error, "a client left while its buffer was read");
         }
     }
 }

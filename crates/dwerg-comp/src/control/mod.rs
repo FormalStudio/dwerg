@@ -10,10 +10,14 @@ use std::{
 
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_render::DeviceId;
 use dwerg_settings::{Origin, Settings};
 use serde::{Deserialize, Serialize};
 use smithay::{
-    backend::input::{Axis, AxisSource},
+    backend::{
+        allocator::{Format, Fourcc, format::FormatSet},
+        input::{Axis, AxisSource},
+    },
     input::pointer::AxisFrame,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
@@ -22,7 +26,12 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, xdg::Wish,
+    Error, FrameRecord, State,
+    access::Kind,
+    backend::{self, headless::Headless},
+    fifo::may_tear,
+    frame::Log,
+    xdg::Wish,
 };
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
@@ -144,6 +153,13 @@ pub enum Command {
         /// The one that comes, as in `Connect`.
         by: String,
     },
+    /// Speak of GPUs that are not there, the one that all displays hang on first.
+    Gpus {
+        /// What each is.
+        gpus: Vec<Gpu>,
+        /// The number of the display's node, and the layouts it shows without drawing.
+        plane: Option<(u64, Vec<u64>)>,
+    },
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -172,6 +188,17 @@ impl From<Level> for dwerg_layout::Level {
             Level::OverFullscreen => Self::OverFullscreen,
         }
     }
+}
+
+/// A GPU for [`Command::Gpus`]. It reads one kind of pixel, `ARGB8888`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Gpu {
+    /// The number of its node.
+    pub node: u64,
+    /// Whether it is part of the processor.
+    pub integrated: bool,
+    /// The modifiers it reads.
+    pub modifiers: Vec<u64>,
 }
 
 /// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
@@ -460,6 +487,22 @@ impl State {
                 let backend = self.backend::<Headless>().ok_or("not a headless compositor")?;
                 backend.disconnect(output);
                 backend.connect(&by)?;
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Gpus { gpus, plane } => {
+                let formats = |modifiers: Vec<u64>| -> FormatSet {
+                    let format = |modifier: u64| Format { code: Fourcc::Argb8888, modifier: modifier.into() };
+                    modifiers.into_iter().map(format).collect()
+                };
+                let gpu = |(number, Gpu { node, integrated, modifiers }): (u32, Gpu)| backend::Gpu {
+                    device: DeviceId(number),
+                    node,
+                    integrated,
+                    formats: formats(modifiers),
+                };
+                let gpus = (0..).zip(gpus).map(gpu).collect();
+                let plane = plane.map(|(node, modifiers)| backend::Scanout { node, formats: formats(modifiers) });
+                self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
             Command::Report => return Ok(Reply::Report(self.report())),

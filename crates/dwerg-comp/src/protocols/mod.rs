@@ -1,7 +1,8 @@
-//! What apps use beside windows and input: the clipboard, the way to the front, and the list of windows. Who may see the
-//! ones that are not for everybody is [`access`](crate::access)'s to say.
+//! What apps use beside windows and input: the clipboard, the way to the front, the list of windows, and which buffers to
+//! share. Who may see the ones that are not for everybody is [`access`](crate::access)'s to say.
 
 mod activation;
+mod feedback;
 mod selection;
 mod windows;
 
@@ -14,6 +15,7 @@ pub struct Protocols {
     selections: selection::Selections,
     activation: activation::Activation,
     windows: windows::Windows,
+    buffers: feedback::Buffers,
 }
 
 impl Protocols {
@@ -22,6 +24,7 @@ impl Protocols {
             selections: selection::Selections::new(display, access),
             activation: activation::Activation::new(display),
             windows: windows::Windows::new(display, access),
+            buffers: feedback::Buffers::new(),
         }
     }
 }

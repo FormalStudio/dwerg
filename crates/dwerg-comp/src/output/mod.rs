@@ -150,9 +150,10 @@ impl State {
             }));
         }
         if !new.is_empty() {
-            self.offer_buffers();
+            self.measure_renderers();
             self.offer_sync();
         }
+        self.offer_buffers();
         self.apply(Command::SetOutputs(set));
         for id in ids {
             self.finish_surfaces(id);
