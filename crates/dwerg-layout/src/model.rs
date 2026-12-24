@@ -23,7 +23,8 @@ macro_rules! id {
 }
 
 id!(
-    /// A display. Given out by the backend, and not used twice in a session.
+    /// A monitor, not its connection: one that comes back has the same number for as long as the session lasts, on
+    /// whichever connector. Given out by the compositor.
     OutputId
 );
 id!(

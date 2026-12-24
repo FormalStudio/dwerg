@@ -51,6 +51,30 @@ impl Random {
         output
     }
 
+    /// All outputs there are from now on.
+    fn outputs(&mut self, desktop: &Desktop) -> Vec<Output> {
+        let mut all: Vec<_> = desktop.outputs().cloned().collect();
+        match self.below(6) {
+            0 => {}
+            1 => all.clear(),
+            2 => all.reverse(),
+            3 => {
+                let new = (1..=4).map(o).find(|id| all.iter().all(|output| output.id != *id));
+                if !all.is_empty() {
+                    all.remove(self.below(all.len() as u32) as usize);
+                }
+                let at = self.below(all.len() as u32 + 1) as usize;
+                new.into_iter().for_each(|id| all.insert(at, self.output(id)));
+            }
+            _ => {
+                let first = self.below(4);
+                all = (0..4).map(|i| o(1 + (first + i) % 4)).map(|id| self.output(id)).collect();
+                all.retain(|_| !self.one_in(2));
+            }
+        }
+        all
+    }
+
     fn state(&mut self) -> WindowState {
         WindowState {
             minimized: self.one_in(5),
@@ -80,8 +104,8 @@ fn command(random: &mut Random, desktop: &Desktop) -> Command {
                 .map(|_| Pin { workspace: random.below(9), output: o(1 + random.below(4)) })
                 .collect(),
         }),
-        1 | 2 => Command::SetOutput(random.output(on)),
-        3 => Command::RemoveOutput(on),
+        1 | 2 => Command::SetOutputs(random.outputs(desktop)),
+        3 => Command::SetOutput(random.output(on)),
         4..=8 => {
             let rect = random.rect();
             Command::AddWindow(NewWindow {
@@ -195,10 +219,12 @@ fn hold(desktop: &Desktop, rules: &Rules, known: &BTreeSet<WindowId>) {
         assert_eq!((desktop.primary_output(), desktop.output_in_use()), (None, None));
         // What waits is as it has to be as soon as there is an output, whichever.
         let mut connected = desktop.clone();
-        connected.apply(Command::SetOutput(Output { id: o(9), ..output(1) }));
+        connected.apply(Command::SetOutputs(vec![Output { id: o(9), ..output(1) }]));
         hold(&connected, rules, known);
         return;
     }
+    let primary = rules.primary.filter(|id| outputs.contains(id)).or(outputs.first().copied());
+    assert_eq!(desktop.primary_output(), primary);
     let mut seen: Vec<WindowId> = Vec::new();
     for output in &outputs {
         let row: Vec<_> = desktop.workspaces(*output).collect();
@@ -283,7 +309,8 @@ fn hold(desktop: &Desktop, rules: &Rules, known: &BTreeSet<WindowId>) {
     }
 }
 
-/// A window keeps its size, and its place in an output that is where it was. On another one it is inside.
+/// A window keeps its size and its place in its output. On another one, or when its own has another size, it is inside,
+/// and nothing says that it was anywhere else on the way.
 fn stay(before: &Desktop, after: &Desktop, command: &Command) {
     for is in after.all_windows() {
         let Some(was) = before.window(is.id) else { continue };
@@ -297,10 +324,16 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command) {
             continue;
         }
         assert_eq!(old.size(), new.size(), "{:?}", is.id);
-        match (output_of(before, was), output_of(after, is)) {
-            (Some(a), Some(b)) if a.rect != b.rect => assert_eq!(new, new.moved_into(b.work_area()), "{:?}", is.id),
-            (None, Some(_)) => {}
-            _ => assert_eq!(old, new, "{:?} moved", is.id),
+        // Where nobody sees them, the windows are as on the output that was the primary one.
+        let last = before.primary_output().and_then(|id| before.output(id)).cloned();
+        let (from, to) = (output_of(before, was), output_of(after, is));
+        let seen = to.is_some();
+        if let (Some(from), Some(to)) = (from, to.or(last)) {
+            let there = Rect { x: old.x + (to.rect.x - from.rect.x), y: old.y + (to.rect.y - from.rect.y), ..old };
+            let same = from.rect == to.rect || (from.id == to.id || !seen) && from.rect.size() == to.rect.size();
+            assert_eq!(new, if same { there } else { there.moved_into(to.work_area()) }, "{:?}", is.id);
+        } else if !seen {
+            assert_eq!(old, new, "{:?} moved", is.id);
         }
     }
 }
@@ -322,7 +355,9 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
     for raw in 1..=4 {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
-        assert_eq!(changes.contains(&Change::Output(on)), is.is_some() && was != is);
+        let is_primary = |desktop: &Desktop| desktop.primary_output() == Some(on);
+        let other = was != is || is_primary(before) != is_primary(after);
+        assert_eq!(changes.contains(&Change::Output(on)), is.is_some() && other);
         assert_eq!(changes.contains(&Change::OutputRemoved(on)), was.is_some() && is.is_none());
         let old: Vec<_> = before.workspaces(on).collect();
         for (i, workspace) in after.workspaces(on).enumerate() {
@@ -369,6 +404,10 @@ fn run(seeds: std::ops::Range<u64>) {
                 hold(&desktop, &rules, &known);
                 told(&before, &desktop, &changes);
                 stay(&before, &desktop, &command);
+                if let Command::SetOutputs(all) = &command {
+                    assert!(desktop.outputs().eq(all));
+                    assert!(!before.outputs().eq(all) || changes.is_empty(), "the same outputs again: {changes:?}");
+                }
                 desktop
             });
             desktop = check.unwrap_or_else(|_| {

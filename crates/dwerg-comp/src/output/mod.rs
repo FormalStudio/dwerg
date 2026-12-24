@@ -115,7 +115,9 @@ impl State {
             .map(|n| Rect::new(n.x / info.scale, n.y / info.scale, n.width / info.scale, n.height / info.scale));
         self.add_output_nodes(id, info.size, info.scale);
         self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
-        self.apply(Command::SetOutput(LayoutOutput { id, rect, reserved: Insets::default(), notch }));
+        let new = LayoutOutput { id, rect, reserved: Insets::default(), notch };
+        let all = self.desktop.layout().outputs().filter(|output| output.id != id).cloned().chain([new]);
+        self.apply(Command::SetOutputs(all.collect()));
         self.redraw(id);
     }
 
@@ -133,7 +135,8 @@ impl State {
     /// A display is gone. For the backend.
     pub fn remove_output(&mut self, id: OutputId) {
         let Some(entry) = self.outputs.entries.remove(&id) else { return };
-        self.apply(Command::RemoveOutput(id));
+        let left = self.desktop.layout().outputs().filter(|output| output.id != id).cloned();
+        self.apply(Command::SetOutputs(left.collect()));
         self.finish_surfaces(id);
         self.scene.remove_output(id);
         self.remove_frames(id);

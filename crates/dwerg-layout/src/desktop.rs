@@ -10,11 +10,14 @@ use crate::{
 pub enum Command {
     /// The settings of workspaces are these.
     SetRules(Rules),
-    /// A display was connected, or has another size, place or edge.
+    /// These are all displays there are. The first is the primary one while [`Rules::primary`] is not among them.
+    ///
+    /// The workspaces of one that is gone go to the primary output, behind those it has, and with [`Displays::Together`]
+    /// or from an output with a single workspace only their windows do. However many come and go, a window goes from its
+    /// old place to its new one in one step.
+    SetOutputs(Vec<Output>),
+    /// A display has another size, place or edge. Changes nothing for one that is not there.
     SetOutput(Output),
-    /// A display is gone. Its workspaces go to the primary output, and with [`Displays::Together`] or from an output
-    /// with a single workspace only their windows.
-    RemoveOutput(OutputId),
     /// A window has its first picture.
     AddWindow(NewWindow),
     /// A window is gone. Its dialogs stay, without a parent.
@@ -98,7 +101,7 @@ pub enum Command {
 /// What a [`Command`] changed. The new state is read from the [`Desktop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// An output is new or different.
+    /// An output is new or different, or it became the primary one or stopped being that.
     Output(OutputId),
     /// An output is gone.
     OutputRemoved(OutputId),
@@ -131,6 +134,8 @@ pub(crate) struct Screen {
 pub struct Desktop {
     /// Never empty: without a display there is [`OutputId::UNSEEN`].
     pub(crate) screens: BTreeMap<OutputId, Screen>,
+    /// The outputs in the order they were given.
+    pub(crate) order: Vec<OutputId>,
     /// The workspaces of an output are in their order, those of several mixed.
     pub(crate) workspaces: Vec<Workspace>,
     pub(crate) windows: BTreeMap<WindowId, Window>,
@@ -163,6 +168,7 @@ impl Desktop {
         let active = WorkspaceId::nth(first);
         let mut desktop = Self {
             screens: BTreeMap::from([(unseen, Screen { output, active })]),
+            order: vec![unseen],
             workspaces: vec![Workspace { id: active, output: unseen, windows: Vec::new() }],
             windows: BTreeMap::new(),
             raised: Vec::new(),
@@ -173,6 +179,7 @@ impl Desktop {
             rules: Rules::default(),
             next_workspace: first.saturating_add(1),
         };
+        desktop.share_out();
         desktop.settle();
         desktop
     }
@@ -185,10 +192,15 @@ impl Desktop {
             return moved.map(|w| w.rect = rect).map(|()| Change::Place(window)).into_iter().collect();
         }
         let before = self.clone();
+        let by_hand = matches!(command, Command::SetRect { .. });
         match command {
             Command::SetRules(rules) => self.rules = rules,
-            Command::SetOutput(output) => self.set_output(output),
-            Command::RemoveOutput(id) => self.remove_output(id),
+            Command::SetOutputs(outputs) => self.set_outputs(outputs),
+            Command::SetOutput(output) => {
+                if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {
+                    screen.output = output;
+                }
+            }
             Command::AddWindow(new) => self.add_window(new),
             Command::RemoveWindow(id) => {
                 self.windows.remove(&id);
@@ -230,6 +242,10 @@ impl Desktop {
             }
             Command::SetParent { window, parent } => self.set_parent(window, parent),
         }
+        self.share_out();
+        if !by_hand {
+            self.follow_outputs(&before);
+        }
         self.settle();
         self.changes_since(&before)
     }
@@ -253,7 +269,6 @@ impl Desktop {
 
     /// Makes everything true again that is always true.
     fn settle(&mut self) {
-        self.share_out();
         let follow: Vec<_> = self.windows.keys().copied().filter(|id| self.is_sticky(*id)).collect();
         for id in follow {
             if let Some(output) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) {
@@ -288,7 +303,10 @@ impl Desktop {
         let mut changes = Vec::new();
         let seen = |id: &OutputId| *id != OutputId::UNSEEN;
         for (id, screen) in self.screens.iter().filter(|(id, _)| seen(id)) {
-            if before.screens.get(id).map(|s| &s.output) != Some(&screen.output) {
+            let is_primary = |desktop: &Self| desktop.primary() == *id;
+            if before.screens.get(id).map(|s| &s.output) != Some(&screen.output)
+                || is_primary(before) != is_primary(self)
+            {
                 changes.push(Change::Output(*id));
             }
         }
@@ -469,9 +487,10 @@ impl Desktop {
         self.outputs().find(|output| output.id == id)
     }
 
-    /// All outputs.
+    /// All outputs, in the order of [`Command::SetOutputs`].
     pub fn outputs(&self) -> impl Iterator<Item = &Output> {
-        self.screens.values().map(|screen| &screen.output).filter(|output| output.id != OutputId::UNSEEN)
+        let seen = self.order.iter().filter(|id| **id != OutputId::UNSEEN);
+        seen.filter_map(|id| self.screens.get(id)).map(|screen| &screen.output)
     }
 
     /// The output with the dash and the search.
@@ -576,12 +595,12 @@ mod tests {
 
     fn screen() -> (Desktop, WindowId) {
         let mut desktop = Desktop::new();
-        desktop.apply(Command::SetOutput(Output {
+        desktop.apply(Command::SetOutputs(vec![Output {
             id: OutputId::new(1).unwrap(),
             rect: Rect::new(0., 0., 1920., 1080.),
             reserved: Insets { top: 32., ..Default::default() },
             notch: None,
-        }));
+        }]));
         (desktop, WindowId::new(1).unwrap())
     }
 
