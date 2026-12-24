@@ -6,8 +6,8 @@ use dwerg_ui::{
     gpui::{
         AnyWindowHandle, App, AppContext, Bounds, Context, Div, FocusHandle, InteractiveElement, IntoElement,
         KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role as Name, ScrollHandle, SharedString,
-        Size, StatefulInteractiveElement, Styled, TextRun, Window, WindowBackgroundAppearance, WindowBounds,
-        WindowHandle, WindowKind, WindowOptions, div, font, linear_color_stop, linear_gradient, point,
+        Size, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+        WindowKind, WindowOptions, div, linear_color_stop, linear_gradient, point,
         popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
         px, size,
     },
@@ -81,7 +81,7 @@ pub fn open(
         lines.extend((!lines.is_empty()).then_some(None));
         lines.extend(section.into_iter().map(Some));
     }
-    let widest = lines.iter().flatten().map(|row| text_width(&row.label, &style, window)).fold(px(0.), Pixels::max);
+    let widest = lines.iter().flatten().map(|row| style.text_width(&row.label, window)).fold(px(0.), Pixels::max);
     let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2.;
     let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
     let height = height(&heights(&lines, &style), place.room - around(&style)) + around(&style);
@@ -127,18 +127,6 @@ pub fn open(
             menu
         })
     })
-}
-
-fn text_width(text: &SharedString, style: &Style, window: &Window) -> Pixels {
-    let run = TextRun {
-        len: text.len(),
-        font: font(style.font()),
-        color: style.shell.text,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window.text_system().layout_line(text, style.shell.look.text_size, &[run], None).width
 }
 
 /// Where each line ends, from the top of the first.

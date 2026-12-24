@@ -10,6 +10,7 @@ pub mod apps;
 pub mod dash;
 mod focus;
 mod icon;
+mod label;
 pub mod look;
 mod menu;
 pub mod model;

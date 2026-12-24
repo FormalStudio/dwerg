@@ -1,14 +1,18 @@
 //! The dash: the pinned apps, those that run, and the button of the app grid.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use dwerg_ui::{
     dash::Dash as Shape,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, FocusHandle, Hsla,
         InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name,
-        ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Window, WindowHandle, div,
-        point, prelude::FluentBuilder, px, size,
+        ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, WindowHandle,
+        div, point, prelude::FluentBuilder, px, size,
     },
     soft::soft,
     style::Style,
@@ -20,6 +24,7 @@ use crate::{
     apps::{Apps, Entry, Offer},
     focus,
     icon::AppIcon,
+    label::{self, Labels},
     look::Look,
     menu::{self, Menu, Place, Row},
     model::{Desktop, Overview},
@@ -29,8 +34,13 @@ use crate::{
 /// How long the fill under an item takes to come and go.
 const FADE: f64 = 0.15;
 
+/// How long the pointer is on an item before its name is there. The name of the next one is there at once.
+const LABEL_WAITS: Duration = Duration::from_millis(300);
+
 /// The group of an item and its face.
 const PRESSED: &str = "item";
+
+const APPS: &str = "Apps";
 
 /// Something of the dash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -120,8 +130,21 @@ pub struct Dash {
     surface: Option<Surface>,
     /// The app whose menu is open.
     menu: Option<(Item, WindowHandle<Menu>)>,
+    names: Names,
     /// The size asked for last.
     asked: Size<Pixels>,
+}
+
+/// The name of the item in use, over it.
+#[derive(Default)]
+struct Names {
+    popup: Option<WindowHandle<Labels>>,
+    /// The item whose name is there or comes, and how far the apps were scrolled.
+    of: Option<(Item, Pixels)>,
+    comes: Option<Task<()>>,
+    shown: bool,
+    /// When the last one went.
+    went: Option<Instant>,
 }
 
 /// Opens the dash of a display.
@@ -165,6 +188,7 @@ impl Dash {
             scrolled: px(0.),
             surface: None,
             menu: None,
+            names: Names::default(),
             asked: Size::default(),
         };
         dash.know(cx);
@@ -231,9 +255,12 @@ impl Dash {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.know(cx);
         cx.notify();
-        // The compositor takes the keyboard from it when the overview closes.
-        if self.keyboard && self.desktop.read(cx).overview == Overview::Closed {
-            self.set_keyboard(false, cx);
+        // The compositor takes the keyboard from it when the overview closes, and closes what hangs from it.
+        if self.desktop.read(cx).overview == Overview::Closed {
+            self.names = Names::default();
+            if self.keyboard {
+                self.set_keyboard(false, cx);
+            }
         }
         let Some(surface) = self.surface.clone() else { return };
         // The scale is the window's, which can not be read while a window is what called this.
@@ -244,6 +271,7 @@ impl Dash {
                     let shape = dash.shape(Grid::of(window), cx);
                     dash.scrolled = dash.scrolled.min(shape.overflow());
                     if dash.asked != shape.size() {
+                        dash.forget_names(cx);
                         dash.asked = shape.size();
                         window.resize(dash.asked);
                     }
@@ -352,6 +380,92 @@ impl Dash {
         }
         // GPUI takes the pointer for where it was last, also when it has left the window.
         self.hovered.clone().filter(|_| window.is_window_hovered())
+    }
+
+    /// Sees to it that the name of the item in use is over it, after a while.
+    fn name_item(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let open = self.menu.is_none() && self.desktop.read(cx).overview != Overview::Closed;
+        let of = self.in_use(window).filter(|_| open).map(|item| (item, self.scrolled));
+        let names = &mut self.names;
+        if names.of == of {
+            return;
+        }
+        let stays = match (&names.of, &of) {
+            (Some((_, before)), Some((_, now))) => before == now,
+            _ => true,
+        };
+        let near = names.shown || names.went.is_some_and(|went| went.elapsed() < LABEL_WAITS);
+        let waits = !(self.keyboard || of.is_none() || near && stays);
+        names.of = of;
+        if waits && names.shown {
+            self.show_name(None, window, cx);
+        }
+        self.names.comes = Some(cx.spawn_in(window, async move |dash, cx| {
+            if waits {
+                cx.background_executor().timer(LABEL_WAITS).await;
+            }
+            let told = dash.update_in(cx, |dash, window, cx| {
+                let said = dash.said(window, cx);
+                dash.show_name(said, window, cx);
+            });
+            if let Err(error) = told {
+                tracing::debug!("the dash went before a name was over it: {error}");
+            }
+        }));
+    }
+
+    /// The name of the item in use and where its middle is.
+    fn said(&self, window: &Window, cx: &App) -> Option<label::Said> {
+        let (item, _) = self.names.of.as_ref()?;
+        let style = Look::of(cx).overview.on(window);
+        let shape = self.shape(style.shell.look.grid, cx);
+        let layout = Layout::new(shape, self.scrolled, &style, window);
+        let (name, left) = match item {
+            Item::Grid => (APPS.into(), layout.button()),
+            Item::App(id) => {
+                let entries = self.apps.read(cx).entries();
+                let index = entries.iter().position(|entry| entry.id == *id)?;
+                (entries[index].name.clone(), layout.app(index))
+            }
+        };
+        Some((name, left + shape.tile() / 2.))
+    }
+
+    fn show_name(&mut self, said: Option<label::Said>, window: &Window, cx: &mut Context<Self>) {
+        let now = said.is_some();
+        if self.names.shown && !now {
+            self.names.went = Some(Instant::now());
+        }
+        self.names.shown = now;
+        let shown = |popup: &WindowHandle<Labels>, cx: &mut Context<Self>| {
+            popup.update(cx, |labels, _, cx| labels.say(said.clone(), cx)).is_ok()
+        };
+        // It closes with the overview.
+        self.names.popup.take_if(|popup| !shown(popup, cx));
+        if !now || self.names.popup.is_some() {
+            return;
+        }
+        let width = self.desktop.read(cx).output(self.display, cx).map(|(_, output)| px(output.size.0 as f32));
+        let style = Look::of(cx).overview.on(window);
+        match label::open(window.window_handle(), self.asked, width.unwrap_or_default(), style, cx) {
+            Ok(popup) => {
+                shown(&popup, cx);
+                self.names.popup = Some(popup);
+            }
+            Err(error) => tracing::error!("no labels: {error:#}"),
+        }
+    }
+
+    fn forget_names(&mut self, cx: &mut Context<Self>) {
+        let names = std::mem::take(&mut self.names);
+        if let Some(popup) = names.popup {
+            cx.defer(move |cx| {
+                if let Err(error) = popup.update(cx, |_, window, _| window.remove_window()) {
+                    tracing::debug!("the labels went before: {error}");
+                }
+            });
+        }
+        cx.notify();
     }
 
     /// The fill under the item in use. It goes from one to the next, and appears where nothing was in use.
@@ -484,6 +598,7 @@ impl Render for Dash {
             Some(Bounds::new(point(x, top), size(tile, tile)))
         };
         let highlight = self.highlight(&style, place, window);
+        self.name_item(window, cx);
         let on_button = self.under == Some(Item::Grid);
         let fades = layout.fades();
         let highlight = highlight.map(|(bounds, share)| {
@@ -508,7 +623,7 @@ impl Render for Dash {
         let (side, ink) = (shape.icon(), style.shell.text);
         let icon =
             move || glyph(Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"), side, ink, nd_adwaita::button::STROKE);
-        let face = Face { name: "Apps".into(), icon: Rc::new(icon), runs: false };
+        let face = Face { name: APPS.into(), icon: Rc::new(icon), runs: false };
         let apps = self.item(Item::Grid, face, &style, (&shape, [px(0.); 2]), window, cx);
         div()
             .id("dash")

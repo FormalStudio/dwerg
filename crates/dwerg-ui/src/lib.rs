@@ -8,6 +8,7 @@
 pub mod bar;
 pub mod dash;
 pub mod dots;
+pub mod label;
 pub mod soft;
 pub mod spring;
 pub mod style;

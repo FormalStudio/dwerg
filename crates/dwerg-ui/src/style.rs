@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use nd_adwaita::{Grid, shell::Shell};
-use nd_gpui::gpui::{Div, FontWeight, Hsla, Pixels, SharedString, Styled, Window, div, px, rgb};
+use nd_gpui::gpui::{Div, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
 use nd_theme::{
     Metrics, OsTheme, Preset, Scheme, SystemFonts, TextStyle, TextStyles, ThemeRefinement, ThemeRegistry,
     color::{parse_hex, with_alpha},
@@ -211,6 +211,19 @@ impl Style {
     /// The interface font.
     pub fn font(&self) -> SharedString {
         self.font.clone()
+    }
+
+    /// How wide a line of [`Type::Body`] is.
+    pub fn text_width(&self, text: &SharedString, window: &Window) -> Pixels {
+        let run = TextRun {
+            len: text.len(),
+            font: font(self.font()),
+            color: self.shell.text,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.text_system().layout_line(text, self.shell.look.text_size, &[run], None).width
     }
 
     /// An element with the font, size and weight of this step.
