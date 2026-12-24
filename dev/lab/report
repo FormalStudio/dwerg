@@ -23,7 +23,7 @@ RENDERER = RESULT.get("renderer", "llvmpipe")
 REAL = RESULT.get("real", False)
 # QEMU copies every frame that a borrowed GPU draws back to memory, on the thread that draws. Times are its own.
 TIMED = "virgl" not in RENDERER
-LAB_OWN = ("lab-window", "labd")
+LAB_OWN = ("lab-window", "labd", "flock")
 esc = html.escape
 
 
@@ -41,9 +41,9 @@ METRICS = [("first_ms", "First changed frame", "ms"), ("settled_ms", "Settled", 
 
 
 def spread(values):
-    """Median, and half the range as a share of it: how far one more run may land away."""
-    m = statistics.median(values)
-    return {"median": m, "min": min(values), "max": max(values), "n": len(values)}
+    """What the sessions say, one value from each. `low` and `high` are what the page shows as the range."""
+    low, high = min(values), max(values)
+    return {"median": statistics.median(values), "min": low, "max": high, "low": low, "high": high, "n": len(values)}
 
 
 def shell_and_rest(slot, processes, key):
@@ -54,7 +54,8 @@ def shell_and_rest(slot, processes, key):
 
 
 def compare(a, b, points=False):
-    """The verdict on two sets of samples where lower is better.
+    """The verdict on two sets of samples where lower is better, one sample per session. Rounds in one session
+    share its luck, so they are no samples of their own.
 
     A winner needs both: ranges that do not overlap, and medians further apart than the larger
     range within one slot. Below four samples that happens by chance too often: once in five with two
@@ -74,9 +75,12 @@ def gather():
     labels = dict.fromkeys(l for s in RESULT["sessions"] for l in s["measures"])
     for label in labels:
         for key, title, unit in METRICS:
-            v = {s: [m[key] for x in SESSIONS[s] for m in x["measures"].get(label, []) if m] for s in (A, B)}
-            c = compare(v[A], v[B], unit == "%")
+            v = {s: [r for x in SESSIONS[s] if (r := [m[key] for m in x["measures"].get(label, []) if m and key in m])]
+                 for s in (A, B)}
+            c = compare(*([statistics.median(r) for r in v[s]] for s in (A, B)), unit == "%")
             if c:
+                for s in (A, B):
+                    c[s] |= {"low": min(map(min, v[s])), "high": max(map(max, v[s]))}
                 c["winner"] = c["winner"] if TIMED else None
                 rows.append({"label": label, "metric": key, "title": title, "unit": unit, **c})
     for kind, unit, scale in (("memory", "MiB", 1024), ("wakeups", "/s", 1), ("ns", "ms/s", 1e6)):
@@ -143,7 +147,7 @@ def table(rows):
     for r in rows:
         def cell(s):
             x = r[s]
-            rng = f'<small>{number(x["min"], r["unit"])} to {number(x["max"], r["unit"])}</small>' if x["n"] > 1 else ""
+            rng = f'<small>{number(x["low"], r["unit"])} to {number(x["high"], r["unit"])}</small>' if x["low"] < x["high"] else ""
             win = ' class="win"' if r["winner"] == s else ""
             return f'<td{win}>{number(x["median"], r["unit"])} {rng}</td>'
         verdict = esc(TITLE[r["winner"]]) if r["winner"] else "no clear difference"
@@ -244,7 +248,8 @@ nav a {{ margin-right: 14px; }} details {{ margin: 10px 0; }}
 </style><h1>{esc(TITLE[A])} and {esc(TITLE[B])}</h1>
 <p>{esc(RESULT["started"])}, on {esc(RESULT["host"])}. {esc(RESULT.get("build", ""))}. {esc(versions)}. {esc(builds)}</p>
 <p>Clear wins: {esc(TITLE[A])} {wins[A]}, {esc(TITLE[B])} {wins[B]}, of {len(rows)} numbers. A winner is marked only
-when the two ranges do not overlap and the medians are further apart than either range is wide.</p>
+with at least four sessions on each side, one value from each, when the two ranges do not overlap and the medians are
+further apart than either range is wide. The small range beside a number is that of all its rounds.</p>
 <p><strong>{esc(honest)}</strong> Reading a frame back cost {statistics.median(costs) / 1000 if costs else 0:.1f} ms in the median, in both.</p>
 <nav>{"".join(f'<a href="#{n}">{esc(RESULT["scenarios"].get(n, {"title": "Log in"})["title"])}</a>' for n in names)}</nav>
 {"".join(sections)}<section><h2>Every process</h2>{processes()}</section></html>"""
