@@ -35,9 +35,10 @@ desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 
 # Takes what some tests draw as the golden images of this architecture, once they have passed, and says which are new or
 # changed: `just bless roles::`, or an argument of nextest's. Look at the pictures first, in artifacts/golden.
+[positional-arguments]
 bless filter *arguments: build
     rm -rf artifacts/blessed
-    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ filter }} {{ arguments }}
+    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace "$@"
     {{ box }}cargo run --quiet --locked --package dwerg-test --bin dwerg-bless
 
 # What the last run of the tests measured, beside its limits.
