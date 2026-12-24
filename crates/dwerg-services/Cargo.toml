@@ -6,5 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+async-io.workspace = true
+chrono.workspace = true
+rustix.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zbus.workspace = true
+
 [lints]
 workspace = true

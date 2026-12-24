@@ -2,8 +2,25 @@
 //! output it is shown, never move, scale or fade a whole surface, and never run a timer for motion; the compositor does
 //! those.
 //!
-//! [`surface`] opens windows with a role and brings their events. Each part of the shell is a module of its own beside
-//! it.
+//! [`surface`] opens windows with a role and brings their events, [`model`] is the desktop they show, and [`look`] what
+//! they are drawn with. Each part of the shell is a module of its own beside them.
 #![warn(missing_docs)]
 
+pub mod apps;
+pub mod dash;
+mod focus;
+mod held;
+mod icon;
+mod label;
+pub mod look;
+mod menu;
+pub mod model;
+pub mod panel;
+mod parts;
+mod previews;
+mod search;
+mod shell;
 pub mod surface;
+mod words;
+
+pub use shell::Shell;

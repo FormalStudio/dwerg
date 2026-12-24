@@ -1,0 +1,251 @@
+//! The real shell on a compositor without a screen, at a time that stands still.
+
+use std::time::{Duration, Instant};
+
+use dwerg_comp::{ClockKind, control::Command};
+use dwerg_test::{Desk, DeskOptions, Image, Report, ScriptedClient, Window, program, root};
+use tempfile::TempDir;
+
+/// Codes of `linux/input-event-codes.h`.
+pub const LEFT: u32 = 0x110;
+pub const RIGHT_BUTTON: u32 = 0x111;
+pub const MIDDLE: u32 = 0x112;
+pub const ESCAPE: u32 = 1;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const ALT: u32 = 56;
+pub const LEFT_KEY: u32 = 105;
+pub const RIGHT: u32 = 106;
+pub const DOWN: u32 = 108;
+pub const UP: u32 = 103;
+pub const MENU: u32 = 127;
+const STATUS: [&str; 3] = ["network-wired-symbolic", "audio-volume-high-symbolic", "system-shutdown-symbolic"];
+
+/// A scene that is open.
+pub struct Stage {
+    pub desk: Desk,
+    pub app: ScriptedClient,
+    /// The windows of the scene, in its order.
+    pub windows: Vec<Window>,
+    folder: TempDir,
+}
+
+/// What is there when the shell starts.
+pub struct Scene<'a> {
+    pub outputs: &'a [&'a str],
+    pub settings: &'a str,
+    pub clock: &'a str,
+    pub language: &'a str,
+    /// The installed apps: name and icon. The id is `org.example.` and the name, and to start one leaves a file with its
+    /// name in the scene's folder.
+    pub apps: &'a [(&'a str, &'a str)],
+    /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
+    pub windows: &'a [&'a str],
+    /// What has the keyboard: nothing, `focus-bar`, `focus-layouts` or `focus-dash`.
+    pub focus: Option<&'a str>,
+}
+
+impl Default for Scene<'_> {
+    fn default() -> Self {
+        Self {
+            outputs: &["1920x1080"],
+            settings: "appearance.dark = true",
+            clock: "Dec 24\u{2002}10:10",
+            language: "en_US.UTF-8",
+            apps: &[],
+            windows: &["Notes"],
+            focus: None,
+        }
+    }
+}
+
+impl Scene<'_> {
+    pub fn open(self) -> Stage {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.toml");
+        std::fs::write(&file, self.settings).unwrap();
+        let installed = folder.path().join("applications");
+        std::fs::create_dir(&installed).unwrap();
+        // The container has no letters that are written from the right.
+        std::os::unix::fs::symlink(root().join("tests/fonts"), folder.path().join("fonts")).unwrap();
+        for (name, icon) in self.apps {
+            let started = folder.path().join(name);
+            let text = format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nIcon={icon}\nExec=touch \"{}\"\n",
+                started.display()
+            );
+            std::fs::write(installed.join(format!("org.example.{name}.desktop")), text).unwrap();
+        }
+        let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
+        shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
+        shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
+        shell.extend(STATUS.map(Into::into));
+        shell.extend(self.focus.map(Into::into));
+        let outputs = self.outputs.iter().map(ToString::to_string).collect();
+        let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
+        // Where a window opens depends on the room that the bars leave.
+        let panels = self.outputs.len();
+        let drawn = move |report: &Report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() >= panels;
+        desk.until("the bars are there", drawn);
+        let mut app = desk.connect();
+        let mut windows = Vec::new();
+        for name in self.windows {
+            let (name, title) = name.split_once(": ").unwrap_or((name, name));
+            let window = app.window(&format!("org.example.{name}"), (400, 300), 0xff80_8080);
+            window.toplevel.set_title(title.into());
+            windows.push(window);
+        }
+        app.sync();
+        // Not on the bar, which is under where it begins.
+        desk.control(&Command::Pointer { x: 320., y: 300. });
+        let stage = Stage { desk, app, windows, folder };
+        stage.rest(drawn);
+        stage
+    }
+}
+
+impl Stage {
+    /// Waits until something is so and the shell has nothing more to draw.
+    pub fn rest(&self, so: impl Fn(&Report) -> bool) {
+        let changes = |report: &Report| {
+            let commits: u64 = report.surfaces.iter().map(|surface| surface.commits).sum();
+            (commits, report.frames.iter().filter(|frame| frame.changed).count())
+        };
+        self.desk.control(&Command::Reset);
+        let (mut last, mut since, mut frame) = ((0, 0), Instant::now(), 0);
+        self.desk.until("the shell has drawn everything", |report| {
+            if changes(report) != last || !so(report) {
+                (last, since, frame) = (changes(report), Instant::now(), report.now);
+            }
+            // What can not be seen yet is told of a frame ten times a second of the desk's time only.
+            since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
+        });
+        self.desk.frame();
+    }
+
+    /// Closes the overview with 0, and opens it with 1, or with 2 for the app grid.
+    pub fn overview(&self, view: u32) {
+        self.desk.control(&Command::Overview { view });
+        self.rest(|_| true);
+    }
+
+    pub fn point(&self, x: f64, y: f64) {
+        self.desk.control(&Command::Pointer { x, y });
+        self.rest(|_| true);
+    }
+
+    /// Points at something and waits until a popup of it has been drawn.
+    pub fn point_for_popup(&self, x: f64, y: f64) {
+        self.desk.control(&Command::Pointer { x, y });
+        self.rest(has_popup);
+    }
+
+    /// Presses the left button or lets go of it.
+    pub fn button(&self, pressed: bool) {
+        self.desk.control(&Command::Button { code: LEFT, pressed });
+        self.rest(|_| true);
+    }
+
+    pub fn click(&self, code: u32) {
+        for pressed in [true, false] {
+            self.desk.control(&Command::Button { code, pressed });
+        }
+        self.rest(|_| true);
+    }
+
+    /// Takes along what is at one place to another, and waits until it hangs there and what is below has answered.
+    pub fn carry(&self, from: (f64, f64), to: (f64, f64)) {
+        self.point(from.0, from.1);
+        self.desk.control(&Command::Button { code: LEFT, pressed: true });
+        self.point(from.0 + 4., from.1 - 6.);
+        self.point(to.0, to.1);
+        self.settle();
+    }
+
+    /// Waits until what the compositor moves has come to rest too.
+    pub fn settle(&self) {
+        for _ in 0..12 {
+            self.desk.advance(Duration::from_millis(100));
+        }
+        self.rest(|_| true);
+    }
+
+    pub fn press(&self, code: u32) {
+        for pressed in [true, false] {
+            self.desk.control(&Command::Key { code, pressed });
+        }
+    }
+
+    pub fn key(&self, code: u32) {
+        self.press(code);
+        self.rest(|_| true);
+    }
+
+    /// The user's settings as they are now.
+    pub fn settings(&self) -> String {
+        std::fs::read_to_string(self.folder.path().join("settings.toml")).unwrap()
+    }
+
+    /// Changes them as the user does with an editor.
+    pub fn edit_settings(&self, from: &str, to: &str) {
+        let text = self.settings();
+        assert!(text.contains(from));
+        std::fs::write(self.folder.path().join("settings.toml"), text.replace(from, to)).unwrap();
+    }
+
+    /// Whether an app was started.
+    pub fn started(&self, name: &str) -> bool {
+        self.folder.path().join(name).exists()
+    }
+
+    /// The bar of an output that is this many pixels high.
+    pub fn bar(&self, output: u32, height: u32) -> Image {
+        crop(&self.desk.capture(output), 0, height)
+    }
+}
+
+/// Whether a popup of a surface of the shell has been drawn since the last reset.
+pub fn has_popup(report: &Report) -> bool {
+    let popup = |commit: &(Option<u32>, String)| commit.0.is_none() && commit.1.is_empty();
+    report.frames.iter().any(|frame| frame.commits.iter().any(popup))
+}
+
+/// These rows of a picture.
+pub fn crop(image: &Image, from: u32, height: u32) -> Image {
+    let row = image.width as usize * 4;
+    let pixels = image.pixels[from as usize * row..][..height as usize * row].to_vec();
+    Image { width: image.width, height, pixels }
+}
+
+/// Left, top, width and height.
+pub type Rect = [i64; 4];
+
+/// The smallest rectangle round what is different in two pictures.
+pub fn changed(before: &Image, after: &Image) -> Rect {
+    let places = (0..before.height).flat_map(|y| (0..before.width).map(move |x| (x, y)));
+    around(places.filter(|(x, y)| before.at(*x, *y) != after.at(*x, *y)))
+}
+
+pub fn around(places: impl Iterator<Item = (u32, u32)>) -> Rect {
+    let [mut left, mut top, mut right, mut bottom] = [i64::MAX, i64::MAX, 0, 0];
+    for (x, y) in places {
+        (left, right) = (left.min(x.into()), right.max(i64::from(x) + 1));
+        (top, bottom) = (top.min(y.into()), bottom.max(i64::from(y) + 1));
+    }
+    assert!(right > 0, "nothing is there");
+    [left, top, right - left, bottom - top]
+}
+
+/// GNOME's rectangles with this id, from left to right.
+pub fn gnome(scene: &str, id: &str) -> Vec<Rect> {
+    let file = root().join("docs/research/gnome/geometry.json");
+    let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let nodes = all[scene].as_array().unwrap().iter().filter(|node| node["id"] == id);
+    nodes.map(|node| ["x", "y", "w", "h"].map(|key| node[key].as_f64().unwrap() as i64)).collect()
+}
+
+pub fn near(what: &str, ours: Rect, theirs: Rect) {
+    let edges = |[x, y, width, height]: Rect| [x, y, x + width, y + height];
+    let off = edges(ours).into_iter().zip(edges(theirs)).map(|(a, b)| (a - b).abs()).max();
+    assert!(off <= Some(1), "{what} is at {ours:?}, GNOME's at {theirs:?}");
+}

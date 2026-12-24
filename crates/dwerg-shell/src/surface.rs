@@ -11,12 +11,13 @@ use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, tas
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_drag_v1::DwergDragV1,
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
 use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Render, Size, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, WindowVisibility, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, Size, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility, point, px, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::{
@@ -26,10 +27,17 @@ use wayland_client::{
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry::WlRegistry, wl_surface::WlSurface},
 };
-use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+use wayland_protocols::xdg::{
+    activation::v1::client::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1},
+        xdg_activation_v1::XdgActivationV1,
+    },
+    shell::client::xdg_popup::XdgPopup,
+};
 
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
+    dwerg_drag_v1::Event as DragEvent,
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Reason, State},
 };
@@ -110,12 +118,85 @@ impl Surface {
         self.role.ready(serial);
     }
 
+    /// Takes the keyboard while it can be seen, or lets go of it. For a panel, a dash and a banner.
+    pub fn set_keyboard(&self, on: bool) {
+        self.role.set_keyboard(on.into());
+        wayland_flush(&self.role);
+    }
+
     /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
     /// once for the panel of each.
     pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
         let [x, y] = [rect.origin.x, rect.origin.y].map(f64::from);
         let [width, height] = [rect.size.width, rect.size.height].map(f64::from);
         self.role.set_anchor(&parent.role, x, y, width, height);
+    }
+
+    /// Has the pointer carry the picture of `icon`, a surface with that role, from the last press on this one. The press
+    /// was at `held` in it. The listener hears what becomes of it, up to [`DragEvent::Landed`].
+    pub fn start_drag(
+        &self,
+        icon: &Surface,
+        held: Point<Pixels>,
+        cx: &mut App,
+        listener: impl Fn(DragEvent, &mut App) + 'static,
+    ) -> Option<Drag> {
+        let link = cx.default_global::<Link>().clone();
+        let mut shared = link.0.borrow_mut();
+        let serial = shared.surfaces.get(&self.role.id())?.window.press_serial()?;
+        let queue = &shared.wayland.as_ref()?.queue;
+        let object = self.role.start_drag(&icon.role, held.x.into(), held.y.into(), serial, queue, ());
+        shared.drags.insert(object.id(), Rc::new(listener));
+        wayland_flush(&object);
+        drop(shared);
+        Some(Drag { object, link })
+    }
+}
+
+/// Something that the pointer carries. It flies back when this is dropped before it was let go.
+pub struct Drag {
+    object: DwergDragV1,
+    link: Link,
+}
+
+impl Drag {
+    /// Answers [`DragEvent::Dropped`]: it lies in this rectangle of the surface below, or goes into it when that is empty,
+    /// or belongs back where it came from.
+    pub fn finish(&self, place: Option<Bounds<Pixels>>) {
+        let Bounds { origin, size } = place.unwrap_or_default();
+        let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
+        self.object.finish(place.is_some().into(), x, y, width, height);
+        wayland_flush(&self.object);
+    }
+
+    /// Says where in the picture of the surface it came from its place is now, or with an empty rectangle at which edge
+    /// that is out of sight.
+    pub fn set_home(&self, Bounds { origin, size }: Bounds<Pixels>) {
+        let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
+        self.object.set_home(x, y, width, height);
+        wayland_flush(&self.object);
+    }
+}
+
+impl Drop for Drag {
+    fn drop(&mut self) {
+        self.link.0.borrow_mut().drags.remove(&self.object.id());
+        self.object.destroy();
+        wayland_flush(&self.object);
+    }
+}
+
+/// What GPUI is told of every surface and popup of the shell.
+pub fn window(kind: WindowKind, size: Size<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size })),
+        titlebar: None,
+        focus: false,
+        kind,
+        window_background: WindowBackgroundAppearance::Transparent,
+        // To GPUI hardly any of them is ever in use, and it would draw them 30 times a second.
+        inactive_frame_interval: None,
+        ..Default::default()
     }
 }
 
@@ -142,15 +223,7 @@ pub fn open_surface<V: Render>(
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
     let first = options.size.map(|length| length.max(px(1.)));
-    let asked = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: first })),
-        titlebar: None,
-        focus: false,
-        kind,
-        display_id: options.display,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let asked = WindowOptions { display_id: options.display, ..window(kind, first) };
     // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
     let closes = !matches!(options.role, Role::Panel | Role::BarItem | Role::Lock);
     let window = cx.open_window(asked, |window, cx| {
@@ -174,8 +247,22 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
     Ok(desktop)
 }
 
+/// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
+/// and with nothing from a compositor that has no such tokens.
+pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<String>, &mut App) + 'static) {
+    let link = cx.default_global::<Link>().clone();
+    let mut shared = link.0.borrow_mut();
+    match shared.wayland.as_ref().and_then(|wayland| wayland.ask_token(app_id)) {
+        Some(token) => drop(shared.tokens.insert(token, Box::new(then))),
+        None => {
+            drop(shared);
+            then(None, cx);
+        }
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
-fn wayland_flush(object: &impl Proxy) {
+pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
         // An error here is the compositor's end, which GPUI sees as well and ends the process for.
         backend.flush().ok();
@@ -183,6 +270,7 @@ fn wayland_flush(object: &impl Proxy) {
 }
 
 type Listener<E> = Rc<dyn Fn(E, &mut App)>;
+type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 struct Known {
     window: SurfaceRoleEvents,
@@ -191,9 +279,21 @@ struct Known {
 
 struct Wayland {
     shell: DwergShellV1,
+    activation: Option<XdgActivationV1>,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
     unread: Option<EventQueue<Heard>>,
+}
+
+impl Wayland {
+    /// Names no press, for the compositor takes the shell's word that there was one.
+    fn ask_token(&self, app_id: &str) -> Option<ObjectId> {
+        let token = self.activation.as_ref()?.get_activation_token(&self.queue, ());
+        token.set_app_id(app_id.to_owned());
+        token.commit();
+        wayland_flush(&token);
+        Some(token.id())
+    }
 }
 
 #[derive(Default)]
@@ -201,6 +301,8 @@ struct Shared {
     wayland: Option<Wayland>,
     surfaces: HashMap<ObjectId, Known>,
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+    drags: HashMap<ObjectId, Listener<DragEvent>>,
+    tokens: HashMap<ObjectId, Then>,
 }
 
 #[derive(Clone, Default)]
@@ -217,7 +319,8 @@ impl Link {
     ) -> anyhow::Result<RoleObject> {
         let mut shared = self.0.borrow_mut();
         if shared.wayland.is_none() {
-            shared.wayland = Some(connect(&context.surface)?);
+            let backend = context.surface.backend().upgrade().context("GPUI has no connection")?;
+            shared.wayland = Some(connect(&Connection::from_backend(backend))?);
         }
         let wayland = shared.wayland.as_ref().context("just connected")?;
         let name = options.name.to_owned();
@@ -272,6 +375,12 @@ impl Link {
                     listener(event, cx);
                 }
             }
+            Event::Drag(id, event) => {
+                let listener = self.0.borrow().drags.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
             Event::Surface(id, event) => {
                 let known = self.0.borrow().surfaces.get(&id).map(|k| (k.window.clone(), k.listener.clone()));
                 let Some((window, listener)) = known else { return };
@@ -279,19 +388,25 @@ impl Link {
                     listener(event, cx);
                 }
             }
+            Event::Token(id, token) => {
+                let then = self.0.borrow_mut().tokens.remove(&id);
+                if let Some(then) = then {
+                    then(Some(token), cx);
+                }
+            }
         }
     }
 }
 
-/// Finds the global on GPUI's own connection.
-fn connect(surface: &WlSurface) -> anyhow::Result<Wayland> {
-    let backend = surface.backend().upgrade().context("GPUI has no connection")?;
-    let (globals, unread) = registry_queue_init::<Heard>(&Connection::from_backend(backend))?;
+/// Finds the globals on GPUI's own connection.
+fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
+    let (globals, unread) = registry_queue_init::<Heard>(connection)?;
     let queue = unread.handle();
     let shell = globals
         .bind(&queue, 1..=dwerg_protocol::VERSION, ())
         .context("this compositor has no dwerg_shell_v1 for this process, which Dwerg starts itself")?;
-    Ok(Wayland { shell, queue, unread: Some(unread) })
+    let activation = globals.bind(&queue, 1..=1, ()).ok();
+    Ok(Wayland { shell, activation, queue, unread: Some(unread) })
 }
 
 /// Does what every surface needs, and returns what only its owner can answer.
@@ -364,6 +479,8 @@ impl SurfaceRoleObject for RoleObject {
 enum Event {
     Surface(ObjectId, dwerg_surface_v1::Event),
     Desktop(ObjectId, DesktopEvent),
+    Drag(ObjectId, DragEvent),
+    Token(ObjectId, String),
 }
 
 /// What the queue has read and nobody has been told yet.
@@ -396,6 +513,28 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
     }
 }
 
+impl Dispatch<DwergDragV1, ()> for Heard {
+    fn event(heard: &mut Self, drag: &DwergDragV1, event: DragEvent, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        heard.0.push(Event::Drag(drag.id(), event));
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        asked: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            heard.0.push(Event::Token(asked.id(), token));
+            asked.destroy();
+        }
+    }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for Heard {
     fn event(
         _: &mut Self,
@@ -409,3 +548,120 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 }
 
 delegate_noop!(Heard: DwergShellV1);
+delegate_noop!(Heard: XdgActivationV1);
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
+
+    use dwerg_protocol::server::dwerg_shell_v1::{self, DwergShellV1 as Shell};
+    use wayland_protocols::xdg::activation::v1::server::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1 as Token},
+        xdg_activation_v1::{self, XdgActivationV1 as Activation},
+    };
+    use wayland_server::{self as server, DataInit, Display, DisplayHandle, GlobalDispatch, New, Resource};
+
+    use super::*;
+
+    /// A compositor that has tokens, or none, for as long as its client is there.
+    struct Server(String);
+
+    fn serve(tokens: bool) -> Connection {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        thread::spawn(move || {
+            let mut display = Display::<Server>::new().unwrap();
+            let mut handle = display.handle();
+            handle.create_global::<Server, Shell, ()>(1, ());
+            if tokens {
+                handle.create_global::<Server, Activation, ()>(1, ());
+            }
+            let client = handle.insert_client(theirs, Arc::new(())).unwrap();
+            let mut server = Server(String::new());
+            while client.get_credentials(&handle).is_ok() {
+                display.dispatch_clients(&mut server).unwrap();
+                display.flush_clients().unwrap();
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Connection::from_socket(ours).unwrap()
+    }
+
+    impl<R: Resource + 'static> GlobalDispatch<R, ()> for Server
+    where
+        Self: server::Dispatch<R, ()>,
+    {
+        fn bind(
+            _: &mut Self,
+            _: &DisplayHandle,
+            _: &server::Client,
+            new: New<R>,
+            (): &(),
+            init: &mut DataInit<'_, Self>,
+        ) {
+            init.init(new, ());
+        }
+    }
+
+    impl server::Dispatch<Shell, ()> for Server {
+        fn request(
+            _: &mut Self,
+            _: &server::Client,
+            _: &Shell,
+            _: dwerg_shell_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            _: &mut DataInit<'_, Self>,
+        ) {
+        }
+    }
+
+    impl server::Dispatch<Activation, ()> for Server {
+        fn request(
+            _: &mut Self,
+            _: &server::Client,
+            _: &Activation,
+            request: xdg_activation_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            init: &mut DataInit<'_, Self>,
+        ) {
+            if let xdg_activation_v1::Request::GetActivationToken { id } = request {
+                init.init(id, ());
+            }
+        }
+    }
+
+    impl server::Dispatch<Token, ()> for Server {
+        fn request(
+            server: &mut Self,
+            _: &server::Client,
+            token: &Token,
+            request: xdg_activation_token_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            _: &mut DataInit<'_, Self>,
+        ) {
+            match request {
+                xdg_activation_token_v1::Request::SetAppId { app_id } => server.0 = app_id,
+                xdg_activation_token_v1::Request::Commit => token.done(format!("for {}", server.0)),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_for_an_app_and_none_where_there_are_none() {
+        let mut wayland = connect(&serve(true)).unwrap();
+        let mut queue = wayland.unread.take().unwrap();
+        let mut heard = Heard::default();
+        let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app).unwrap(), app));
+        queue.roundtrip(&mut heard).unwrap();
+        let answers = heard.0.drain(..).map(|event| match event {
+            Event::Token(id, token) => (id, token),
+            _ => panic!("something else"),
+        });
+        assert_eq!(answers.collect::<Vec<_>>(), asked.map(|(id, app)| (id, format!("for {app}"))));
+
+        assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes").is_none());
+    }
+}
