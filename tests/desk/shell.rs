@@ -92,7 +92,8 @@ fn the_panels_stay_when_the_shell_is_killed() {
     desk.frame();
     let before = [desk.capture(1), desk.capture(2)];
     std::process::Command::new("kill").args(["-9", &shell.to_string()]).status().unwrap();
-    desk.until("the shell is gone", |r| r.surfaces.is_empty());
+    // There is another one at once, whose panels take longer.
+    desk.until("the shell is gone", |r| r.shell != Some(shell));
     desk.frame();
     assert!([desk.capture(1), desk.capture(2)] == before);
 }

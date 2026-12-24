@@ -372,12 +372,14 @@ fn a_label_goes_with_its_window() {
         let picture = desk.capture(1).bounds(rgba(GREEN)).unwrap();
         Some([picture[0] + picture[2] / 2. - 10., picture[1] + picture[3], 20., 10.])
     };
-    assert_eq!(label(), under());
+    // The middle of a window can be between two pixels.
+    let beside = || label().unwrap().iter().zip(under().unwrap()).all(|(label, under)| (label - under).abs() <= 0.5);
+    assert!(beside(), "{:?} {:?}", label(), under());
     let before = under();
     app.paint(&window.surface, (200, 160), GREEN);
     window.surface.commit();
     app.sync();
-    assert_eq!(label(), under(), "without a commit of the shell");
+    assert!(beside(), "without a commit of the shell: {:?} {:?}", label(), under());
     assert_ne!(under(), before);
     window.toplevel.destroy();
     app.sync();

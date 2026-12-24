@@ -1,0 +1,88 @@
+//! Pictures that the compositor made itself, on their way to every GPU.
+
+use std::sync::Arc;
+
+use dwerg_render::{DeviceId, Picture};
+use dwerg_scene::ContentId;
+use smithay::{
+    backend::{
+        allocator::Fourcc,
+        renderer::{
+            ImportMem, Offscreen,
+            gles::{GlesError, GlesTexture},
+        },
+    },
+    utils::{Rectangle, Transform},
+};
+
+use crate::State;
+
+/// Pixels: red, green, blue and alpha, the upper row first, with the colours multiplied by the alpha.
+pub(super) struct Pixels {
+    pub size: (u32, u32),
+    pub data: Vec<u8>,
+}
+
+/// How much goes to a GPU before the rest of the compositor has its turn. A frame waits for no more than one of these.
+const STRIP: usize = 1 << 20;
+
+struct Upload {
+    id: ContentId,
+    pixels: Arc<Pixels>,
+    opaque: bool,
+    textures: Vec<(DeviceId, GlesTexture)>,
+    /// The first row that is not there yet.
+    row: u32,
+}
+
+impl State {
+    /// Takes a picture to every GPU, a strip in each turn of the event loop, and does something when it is there.
+    pub(super) fn upload_picture(
+        &mut self,
+        pixels: Pixels,
+        opaque: bool,
+        done: impl FnOnce(&mut Self, ContentId) + 'static,
+    ) {
+        let size = (pixels.size.0 as i32, pixels.size.1 as i32);
+        let mut textures = Vec::new();
+        for device in self.backend.devices() {
+            let Some(renderer) = self.backend.renderer(device) else { continue };
+            match Offscreen::<GlesTexture>::create_buffer(renderer.gles(), Fourcc::Abgr8888, size.into()) {
+                Ok(texture) => textures.push((device, texture)),
+                Err(error) => tracing::warn!(%error, ?device, "there is no room for a picture"),
+            }
+        }
+        let id = self.surfaces.new_content();
+        self.upload_strip(Upload { id, pixels: Arc::new(pixels), opaque, textures, row: 0 }, done);
+    }
+
+    fn upload_strip(&mut self, mut upload: Upload, done: impl FnOnce(&mut Self, ContentId) + 'static) {
+        let (width, height) = upload.pixels.size;
+        let rows = (STRIP / (width as usize * 4).max(1)).max(1) as u32;
+        let rows = rows.min(height - upload.row);
+        let region = Rectangle::new((0, upload.row as i32).into(), (width as i32, rows as i32).into());
+        for (device, texture) in &upload.textures {
+            let Some(renderer) = self.backend.renderer(*device) else { continue };
+            let sent: Result<(), GlesError> = renderer.gles().update_memory(texture, &upload.pixels.data, region);
+            if let Err(error) = sent {
+                tracing::warn!(%error, ?device, "a picture could not be sent");
+            }
+        }
+        upload.row += rows;
+        if upload.row < height {
+            self.at(self.now(), move |state| state.upload_strip(upload, done));
+            return;
+        }
+        let size = (width as i32, height as i32).into();
+        let opaque =
+            if upload.opaque { vec![Rectangle::from_size((width.into(), height.into()).into())] } else { vec![] };
+        for (device, texture) in upload.textures {
+            if let Some(renderer) = self.backend.renderer(device) {
+                let opaque = opaque.clone();
+                let picture = Picture { texture, size, transform: Transform::Normal, opaque, buffer: None };
+                renderer.set_picture(upload.id, picture);
+            }
+        }
+        done(self, upload.id);
+    }
+}

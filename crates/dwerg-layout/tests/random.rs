@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 
 use common::{o, output, w, window};
 use dwerg_layout::{
-    Change, Command, Count, Desktop, Displays, Insets, Level, NewWindow, Output, OutputId, Pin, Point, Rect, Rules,
-    Size, Tile, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Change, Command, Count, Desktop, Displays, Insets, Level, NewWindow, Output, OutputId, Picker, Pin, Point, Rect,
+    Rules, Size, Tile, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
 /// SplitMix64, so that a failure is the same failure on every run.
@@ -243,7 +243,7 @@ fn hold(desktop: &Desktop, rules: &Rules, known: &BTreeSet<WindowId>) {
             }
             hold_layers(desktop, workspace);
             // With the sticky windows, whose parent can be on another workspace.
-            let mut windows = desktop.placement_at(*output, View::Desktop, workspace.id).windows;
+            let mut windows = desktop.placement_at(*output, View::Desktop, workspace.id, Picker::Gnome).windows;
             windows.retain(|(id, _)| {
                 desktop.window(*id).unwrap().workspace == workspace.id
                     || lineage(desktop, *id).any(|window| window.state.sticky)

@@ -1406,12 +1406,14 @@ name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
  "calloop-wayland-source",
+ "cosmic-text",
  "dwerg-anim",
  "dwerg-layout",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-scene",
  "dwerg-settings",
+ "image",
  "libc",
  "rustix 1.1.7",
  "serde",

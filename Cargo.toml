@@ -43,7 +43,9 @@ bitflags = "2"
 calloop-wayland-source = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 material-colors = "0.5"
 png = "0.18"
@@ -97,8 +99,8 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "calloop-wayland-source", "cosmic-text", "libc", "rustix", "serde", "serde_json", "thiserror", "tracing",
-  "wayland-client", "wayland-protocols",
+  "smithay", "calloop-wayland-source", "cosmic-text", "image", "libc", "rustix", "serde", "serde_json", "thiserror",
+  "tracing", "wayland-client", "wayland-protocols",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]

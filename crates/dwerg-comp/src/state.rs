@@ -1,4 +1,4 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, sync::Arc, time::Duration};
+use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
 
 use dwerg_scene::Scene;
 use dwerg_settings::Settings;
@@ -57,11 +57,13 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// The picture behind the windows, or none for a plain colour.
+    pub wallpaper: Option<PathBuf>,
     /// The settings to begin with.
     pub settings: Settings,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
-    pub control: Option<std::path::PathBuf>,
+    pub control: Option<PathBuf>,
 }
 
 /// What the compositor keeps for each client.
@@ -130,6 +132,7 @@ impl State {
     pub fn set_settings(&mut self, settings: Settings) {
         self.access.set_grants(grants(&settings));
         self.settings = Arc::new(settings);
+        self.show_backdrops();
         self.redraw_all();
     }
 
@@ -188,11 +191,13 @@ impl Compositor {
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
         access.set_grants(grants(&options.settings));
+        let mut scene = Scene::new();
+        let desktop = DesktopState::new(&mut scene);
         let mut state = State {
             settings: Arc::new(options.settings),
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
-            scene: Scene::new(),
+            scene,
             surfaces: Surfaces::new(&dh),
             sync: Sync::default(),
             fifo: Fifo::new(&dh),
@@ -202,13 +207,14 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh),
-            desktop: DesktopState::default(),
+            desktop,
             access,
             backend,
             signal: event_loop.get_signal(),
             handle,
             display: dh,
         };
+        state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
