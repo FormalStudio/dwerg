@@ -6,8 +6,10 @@
 #   dev/gnome-shots dark-1 light-2   only these variants
 #   dev/gnome-shots dark-1-overview  the overview with 1, 3, 8 and 20 windows and with nine workspaces. The first line
 #                                    includes it, at scale 1 and 2; its pictures are the ones at scale 1
+#   dev/gnome-shots light-2-frame    the frame of a libadwaita window. The first line includes it, dark and light
 #   dev/gnome-shots now-playing      the Now Playing extension instead, into docs/design/now-playing. Each variant is
-#                                    split over containers: panel and states, in dark also notch, in dark-1 also motion and keys
+#                                    split over containers: panel and states, in dark also notch, in dark-1 also motion and keys.
+#                                    now-playing dark-2-notch takes that part alone
 #
 # The extension comes from NOW_PLAYING, a checkout of FormalSnake/gnome-now-playing next to the ecosystem folder.
 # Aurora Top Bar, which it wraps around the notch with, is GPL and downloaded to artifacts/.
@@ -43,11 +45,12 @@ if [ "${1:-}" = now-playing ]; then
 fi
 variants=("$@")
 [ ${#variants[@]} -gt 0 ] || variants=(dark-1 dark-2 light-1 light-2)
-[ $# -gt 0 ] || [ $scenes = now-playing ] || variants+=(dark-1-overview dark-2-overview)
+[ $# -gt 0 ] || [ $scenes = now-playing ] || variants+=(dark-1-overview dark-2-overview dark-2-frame light-2-frame)
 jobs=("${variants[@]}")
 if [ $scenes = now-playing ]; then
     jobs=()
     for v in "${variants[@]}"; do
+        case $v in *-*-*) jobs+=("$v"); continue ;; esac
         jobs+=("$v-panel" "$v-states")
         case $v in dark-*) jobs+=("$v-notch") ;; esac
         case $v in dark-1) jobs+=("$v-motion" "$v-keys") ;; esac
@@ -57,18 +60,26 @@ fi
 docker build -q -t dwerg-gnome-shots --build-arg "BASE=$base" "$here/gnome-shots.d" >/dev/null
 mkdir -p "$out/shots" "$raw"
 
+run_shell() {
+    local v=$1 name=gnome-shots-$$-$1 code=0
+    # glycin decodes the wallpaper inside bubblewrap, which needs to create user namespaces.
+    timeout 300 docker run --rm --name "$name" --network none --cpus 2 --cpu-shares 256 --shm-size 512m \
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+        -v "$here/gnome-shots.d:/shots:ro" -v "$raw/$v:/out" \
+        ${mounts[@]+"${mounts[@]}"} -e SCENES="$scenes" -e PART="$4" -e SCHEME="$2" -e SCALE="$3" \
+        dwerg-gnome-shots python3 /shots/session.py >"$raw/$v/log" 2>&1 || code=$?
+    # The timeout ends the client, not the container.
+    [ $code != 124 ] || docker stop -t 1 "$name" >/dev/null 2>&1 || true
+    return $code
+}
+
 pids=()
 for v in "${jobs[@]}"; do
     mkdir -p "$raw/$v"
-    # Each draws in software; more at once and the shell misses its own timers.
-    while [ "$(jobs -rp | wc -l)" -ge 4 ]; do sleep 0.5; done
+    # Each draws in software on a host that others use too; more at once and the shell misses its own timers.
+    while [ "$(jobs -rp | wc -l)" -ge 2 ]; do sleep 0.5; done
     IFS=- read -r scheme scale part <<<"$v"
-    # glycin decodes the wallpaper inside bubblewrap, which needs to create user namespaces.
-    timeout 300 docker run --rm --network none --cpus 3 --shm-size 512m \
-        --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
-        -v "$here/gnome-shots.d:/shots:ro" -v "$raw/$v:/out" \
-        ${mounts[@]+"${mounts[@]}"} -e SCENES="$scenes" -e PART="${part:-}" -e SCHEME="$scheme" -e SCALE="$scale" \
-        dwerg-gnome-shots python3 /shots/session.py >"$raw/$v/log" 2>&1 &
+    run_shell "$v" "$scheme" "$scale" "${part:-}" &
     pids+=($!)
 done
 failed=0
@@ -94,10 +105,12 @@ if [ $scenes = now-playing ]; then
 else
     measured=()
     for v in "${variants[@]}"; do
-        case $v in dark-1 | *-overview) measured+=("$raw/$v/geometry.json") ;; esac
+        case $v in dark-1 | *-overview | *-frame) measured+=("$raw/$v/geometry.json") ;; esac
         [ "$v" != dark-2-overview ] || continue
         for f in "$raw/$v"/*.png; do
-            cp "$f" "$out/shots/$(basename "$f" .png)-${v%-overview}.png"
+            case $f in */raw-*) continue ;; esac
+            name=${v%-overview}
+            cp "$f" "$out/shots/$(basename "$f" .png)-${name%-frame}.png"
         done
     done
 fi

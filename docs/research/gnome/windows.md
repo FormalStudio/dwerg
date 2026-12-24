@@ -25,6 +25,29 @@ All in `windowManager.js`. Only the content moves: the window has its final geom
 * A window that opens while the overview is visible animates after the overview has closed.
 * Shadows are drawn by the client. Mutter 51 has no shadow of its own for Wayland windows.
 
+## The frame of a libadwaita window
+
+Shots: `window-frame-dark-2`, `window-frame-light-2`, a window without focus on the left and one with it on the right, over `#808080`.
+Libadwaita 1.10.0, GTK 4.24.2. Scenes in `geometry.json`: `window-frame-focused`, `-unfocused`, `-close-hover`, `-tiled-left` and `-maximized`,
+in light with `-light` behind them. Made by `dev/gnome-shots dark-2-frame light-2-frame`.
+
+Everything in the table was read from the running window: GTK's own render nodes and widget rectangles. The pixels of the pictures were compared
+with the hairlines, the first pixels of the shadow and the corner.
+
+| | Focused | Not focused | Tiled left | Maximised |
+| --- | --- | --- | --- | --- |
+| Corner radius | 15, all four | 15 | 0 | 0 |
+| Inner hairline, 1 px, over the content | white 7%, also in light | the same | none | none |
+| Outer hairline, 1 px, black 5% | yes | yes | instead: white 15%, light `rgba(0,0,6,0.12)` | none |
+| Shadow, no offset | blur 14, spread 5, black 15%; and blur 5, spread 2, black 10% | blur 10, spread 5, black 8% | none | none |
+| Header bar's opacity (title and buttons) | 1 | 0.5 | 1 | 1 |
+
+* **Header bar:** 46 high, without a line or a colour of its own: window and bar are `#222226`, light `#fafafb`.
+* **Title:** Adwaita Sans Bold 14.67 px (11 pt), white, light `rgba(0,0,6,0.8)`, centred in the window, 18 high from y 14.
+* **Buttons:** a circle of 24 (radius 12) in a target of 34. The close button's circle is 11 from the top and 11 from the right edge, the next ones
+  follow at a pitch of 37. Icon 16. Fill white 10%, light `rgba(0,0,6,0.08)`; **hover** white 15%, light `rgba(0,0,6,0.12)`. In light the icon has 80%.
+* The outer hairline is a shadow without blur, so it lies outside the window's geometry. The one of a tiled window shows only at its free edge.
+
 ## Placement and focus
 
 * New windows go to the centre of the work area (`center-new-windows`, true by default). When that spot is taken

@@ -33,7 +33,7 @@ Shots: `overview-*`. Vertical spacing is 2% of the height (`VERTICAL_SPACING_RAT
 | Item | Rule | Measured |
 | --- | --- | --- |
 | Search entry | 24em wide, pill, 12 below the panel | 370 x 37 at y 44 |
-| Workspace strip | only with more than 2 workspaces (`workspaceThumbnail.js:NUM_WORKSPACES_THRESHOLD`), at most 5% of monitor size | not in the shots |
+| Workspace strip | only with more than 2 workspaces (`workspaceThumbnail.js:NUM_WORKSPACES_THRESHOLD`), at most 5% of monitor size | 924 x 52 at 498, 100 with nine; a thumbnail is 73 x 40, the frame of the active one 79 x 46. The workspace is then 1398 x 763 at 261, 172 |
 | Workspace | what is left between entry and dash, monitor aspect | 1508 x 823 at 206, 112 |
 | Next workspace | scale 0.94 (`WORKSPACE_INACTIVE_SCALE`), its edge visible | 1418 x 774, starts at 1826 |
 | Dash | at most 16% of the height (`DASH_MAX_HEIGHT_RATIO`), 12 above the bottom | 580 x 100 at y 968 |
@@ -46,6 +46,10 @@ Shots: `overview-*`. Vertical spacing is 2% of the height (`VERTICAL_SPACING_RAT
   change when the workspace does.
 
 ## Window picker
+
+Shots: `overview-1`, `-3`, `-8`, `-20` and `-workspaces`, each `-dark-1`. In `geometry.json` the frames of the windows on the desktop are in
+`<scene>-desktop` and the previews in `<scene>`, as `#window-<n>`; scale 2 has `-scale-2` behind both. `overview-workspaces` has nine
+fixed workspaces with windows on the first, fifth and ninth, and the fifth in view.
 
 * Windows are laid out in rows. For each row count the layout is scored by window scale (weight 1) and used space
   (weight 0.1), and rows are added while the score improves (`workspace.js:LAYOUT_SCALE_WEIGHT`,
