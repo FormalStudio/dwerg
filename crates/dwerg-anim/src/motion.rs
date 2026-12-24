@@ -58,8 +58,12 @@ impl Spring {
     pub const QUICK: Self = Self { stiffness: 3600. };
     /// A panel opening. 150 ms.
     pub const OPEN: Self = Self { stiffness: 1960. };
+    /// A panel closing, faster than it opened. 110 ms.
+    pub const CLOSE: Self = Self { stiffness: 3600. };
     /// Something that changes its place or size. 220 ms.
     pub const MOVE: Self = Self { stiffness: 900. };
+    /// What a hand let go of, on its way back or to where it was thrown. 170 ms.
+    pub const SETTLE: Self = Self { stiffness: 1600. };
 
     /// From its ω, the square root of the stiffness, per second.
     pub const fn with_omega(omega: f64) -> Self {

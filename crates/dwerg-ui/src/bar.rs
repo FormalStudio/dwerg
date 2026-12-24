@@ -1,0 +1,86 @@
+//! The buttons of the top bar.
+
+use nd_adwaita::{fade::Held, icon::Glyph, icon::glyph};
+use nd_gpui::gpui::{
+    AnyElement, Div, FontFeatures, Hsla, IntoElement, ParentElement, Pixels, Stateful, Styled, div, px,
+};
+use nd_theme::color::with_alpha;
+
+use crate::style::{Style, Type};
+
+/// What is left free around a button's pill, which the button still takes a click on.
+const MARGIN: Pixels = px(3.);
+
+impl Style {
+    /// The height of the bar.
+    pub fn bar_height(&self) -> Pixels {
+        self.em(32.)
+    }
+
+    /// What a button of the bar is filled with, while it is `open` or while the pointer is on it.
+    pub fn bar_fill(&self, ink: Hsla, open: bool, held: Held) -> Hsla {
+        let share = match (open, held) {
+            (true, Held { hovered: true, .. } | Held { pressed: true, .. }) => 0.32,
+            (true, _) | (_, Held { pressed: true, .. }) => 0.28,
+            (_, Held { hovered: true, .. }) => 0.17,
+            _ => 0.,
+        };
+        with_alpha(ink, ink.a * share)
+    }
+
+    /// A button of the bar: as high as the bar, so that the edge of the screen belongs to it, with a pill of `fill` in it.
+    /// `ring` is shown while a key has the focus on it.
+    pub fn bar_button(
+        &self,
+        element: Stateful<Div>,
+        ink: Hsla,
+        fill: Hsla,
+        ring: bool,
+        content: impl IntoElement,
+    ) -> Stateful<Div> {
+        let high = self.bar_height() - MARGIN * 2.;
+        let pill = self.text(div(), Type::Title);
+        let pill = pill
+            .relative()
+            .flex()
+            .items_center()
+            .h(high)
+            .rounded(high / 2.)
+            .bg(fill)
+            .text_color(ink)
+            .whitespace_nowrap()
+            .child(content)
+            .children(ring.then(|| self.shell.focus_ring(false, high / 2.)));
+        element.flex().flex_none().items_center().h(self.bar_height()).px(MARGIN).cursor_default().child(pill)
+    }
+
+    /// The time in a button of the bar. The room at its sides is GNOME's for a dot that says that there is news.
+    pub fn bar_clock(&self, text: impl IntoElement) -> Div {
+        self.bar_text(text).px(px(22.))
+    }
+
+    /// Text in a button of the bar, its digits all as wide.
+    pub fn bar_text(&self, text: impl IntoElement) -> Div {
+        div().px(px(13.)).font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into())).child(text)
+    }
+
+    /// The icons of a button of the bar, in the line's direction.
+    pub fn bar_icons(&self, icons: impl IntoIterator<Item = Glyph>, ink: Hsla) -> Div {
+        let side = self.em(16.);
+        let icon = |icon| -> AnyElement {
+            div().px(px(4.)).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
+        };
+        self.row().gap(px(4.)).px(px(9.)).children(icons.into_iter().map(icon))
+    }
+
+    /// The dots of the workspaces, drawn for a view at `at`.
+    pub fn bar_dots(&self, dots: &crate::dots::Dots, at: f32, ink: Hsla) -> Div {
+        let row = div().relative().mx(px(12.)).w(dots.width()).h(dots.height());
+        row.children((0..dots.count()).map(|index| {
+            let dot = dots.dot(index, at);
+            let x = if self.is_rtl() { dots.width() - dot.x - dot.width } else { dot.x };
+            let ink = with_alpha(ink, ink.a * dot.opacity);
+            div().absolute().left(x).top(dot.y).w(dot.width).h(dot.height).rounded(dot.height / 2.).bg(ink)
+        }))
+    }
+}
