@@ -40,7 +40,7 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState};
+use crate::{State, fifo::has_turn, state::ClientState};
 
 struct Tree {
     root: WlSurface,
@@ -263,7 +263,7 @@ pub fn surface_size(surface: &WlSurface) -> Option<Size> {
     Some(Size::new(f64::from(size.w), f64::from(size.h)))
 }
 
-/// Whether a surface of the tree waits for a frame callback.
+/// Whether a surface of the tree waits for a frame callback, or a commit for the one before to have been seen.
 pub(crate) fn wants_frame(root: &WlSurface) -> bool {
     let mut wants = false;
     with_surface_tree_upward(
@@ -272,6 +272,7 @@ pub(crate) fn wants_frame(root: &WlSurface) -> bool {
         |_, _, ()| TraversalAction::DoChildren(()),
         |_, states, ()| {
             wants |= !states.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty();
+            wants |= has_turn(states);
         },
         |_, _, ()| true,
     );
@@ -466,7 +467,8 @@ impl State {
     /// The output a tree of surfaces is on, or none when it is not known yet.
     pub(crate) fn output_of(&self, root: &WlSurface) -> Option<OutputId> {
         let base = self.xdg.base(root);
-        self.shell_output(&base).or_else(|| self.window_output(self.xdg.window(&base)?))
+        let of_window = || self.window_output(self.xdg.window(&base)?);
+        self.shell_output(&base).or_else(|| self.layers.output(&base)).or_else(of_window)
     }
 
     /// Lets go of a picture on every device.
@@ -522,6 +524,7 @@ impl State {
         match self.shell_waits_for(root) {
             Some(true) => Duration::ZERO,
             Some(false) => Duration::from_millis(100),
+            None if self.is_game(root) => self.hidden_game_waits(root),
             None => Duration::from_secs(1),
         }
     }
@@ -558,6 +561,10 @@ impl CompositorHandler for State {
         &client.get_data::<ClientState>().expect("a client without data").compositor
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        self.watch_commits(surface);
+    }
+
     fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
         let above = std::iter::successors(Some(parent.clone()), get_parent).take(DEEPEST + 1).count();
         if above + height(surface) > DEEPEST {
@@ -579,10 +586,14 @@ impl CompositorHandler for State {
         if root == *surface && self.commit_shell(&root) {
             self.frame_soon(&root);
         } else {
-            if !self.commit_popup(&root) {
+            if !self.commit_popup(&root) && !self.commit_layer(&root) {
                 self.commit_window(&root);
             }
             self.surfaces.note_commit(&root);
+        }
+        if !self.surfaces.has_tree(&root) && with_states(surface, has_turn) {
+            // It is in no frame, and no tree of the scene tells so.
+            self.frame_unseen(&root, &[], self.unseen_wait(&root));
         }
         self.refresh_pointer();
         self.redraw_all();
@@ -596,8 +607,11 @@ impl CompositorHandler for State {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_unseen(surface);
+        self.forget_waits(surface);
+        self.forget_turns(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
+        self.layer_lost(surface);
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

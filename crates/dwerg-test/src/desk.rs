@@ -178,7 +178,11 @@ pub struct Desk {
 }
 
 const SOCKET: &str = "wayland-test";
-const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long anything may take: 30 seconds, or `DWERG_PATIENCE` for an emulated machine.
+fn patience() -> Duration {
+    Duration::from_secs(std::env::var("DWERG_PATIENCE").map_or(30, |seconds| seconds.parse().unwrap()))
+}
 
 impl Desk {
     /// Starts a compositor whose clock stands still, without a shell.
@@ -219,10 +223,10 @@ impl Desk {
             }
             let ended = desk.child.try_wait().unwrap();
             assert!(ended.is_none(), "the compositor ended: {ended:?}");
-            assert!(begin.elapsed() < PATIENCE, "the compositor did not open its control socket");
+            assert!(begin.elapsed() < patience(), "the compositor did not open its control socket");
             std::thread::sleep(Duration::from_millis(5));
         };
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        stream.set_read_timeout(Some(patience())).unwrap();
         desk.control = RefCell::new((BufReader::new(stream), 0));
         desk
     }
@@ -244,7 +248,7 @@ impl Desk {
     /// goes on once the shell, and each client that this process started or runs in a thread, has answered what it was
     /// told. So what they do takes no time, on a slow machine as on a fast one.
     pub fn advance(&self, by: Duration) {
-        run_down(by.as_nanos() as u64, PATIENCE, |left| {
+        run_down(by.as_nanos() as u64, patience(), |left| {
             self.settle();
             match self.control(&control::Command::Advance { nanoseconds: left }) {
                 Reply::Advanced { left } => left,
@@ -258,7 +262,7 @@ impl Desk {
     /// always goes on.
     pub fn settle(&self) {
         if self.clock == ClockKind::Virtual {
-            probe::settle(PATIENCE);
+            probe::settle(patience());
         }
     }
 
@@ -355,7 +359,7 @@ impl Desk {
     /// What there is and what it has cost.
     pub fn report(&self) -> Report {
         match self.control(&control::Command::Report) {
-            Reply::Report(report) => report,
+            Reply::Report(report) => *report,
             other => panic!("{other:?}"),
         }
     }
@@ -368,7 +372,7 @@ impl Desk {
             if so(&report) {
                 return report;
             }
-            assert!(begin.elapsed() < PATIENCE, "never so: {what}. {report:#?}");
+            assert!(begin.elapsed() < patience(), "never so: {what}. {report:#?}");
             self.frame();
             std::thread::sleep(Duration::from_millis(5));
         }

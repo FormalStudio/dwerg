@@ -15,10 +15,15 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::{Axis, AxisSource},
     input::pointer::AxisFrame,
-    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+    reexports::{
+        calloop::{Interest, Mode, PostAction, generic::Generic},
+        wayland_server::protocol::wl_surface::WlSurface,
+    },
 };
 
-use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, frame::Log, xdg::Wish};
+use crate::{
+    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, xdg::Wish,
+};
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
 const CLICK: f64 = 10.;
@@ -114,6 +119,13 @@ pub enum Command {
         listed: bool,
         /// Whether it may take the focus.
         focus: bool,
+    },
+    /// Have every buffer of a size not ready from now on, as if its client's GPU still drew into it, or ready again.
+    Ready {
+        /// Width and height in pixels.
+        size: (i32, i32),
+        /// Whether they are.
+        ready: bool,
     },
     /// Put other settings in place of the ones in use.
     Settings {
@@ -226,7 +238,7 @@ pub enum Reply {
         height: u32,
     },
     /// The answer to [`Command::Report`].
-    Report(Report),
+    Report(Box<Report>),
     /// It could not be done, and why.
     Failed(String),
 }
@@ -246,6 +258,12 @@ pub struct Report {
     pub windows: Vec<(u32, String, String)>,
     /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
     pub limits: Vec<(u32, [f64; 4])>,
+    /// Commits that wait for their buffer.
+    pub waiting: usize,
+    /// The windows that are taken for games.
+    pub games: Vec<u32>,
+    /// The windows that asked for frames that may tear.
+    pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
     pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
@@ -265,6 +283,8 @@ pub struct Output {
     pub scale: f64,
     /// From one frame to the next at its highest rate, in nanoseconds.
     pub period: u64,
+    /// How many buffers of clients its last frame was drawn from.
+    pub pictures: usize,
 }
 
 /// One of the shell's surfaces.
@@ -382,7 +402,7 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: None },
+                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
@@ -436,6 +456,7 @@ impl State {
                 let place = place.map(|(x, y)| Point::new(x, y));
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
+            Command::Ready { size, ready } => self.set_ready(size, ready),
             Command::Settings { toml } => {
                 let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
                 if let Some(mistake) = mistakes.into_iter().next() {
@@ -460,7 +481,7 @@ impl State {
                 backend.connect(&by)?;
                 self.set_outputs(self.backend.outputs());
             }
-            Command::Report => return Ok(Reply::Report(self.report())),
+            Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),
         }
@@ -481,7 +502,7 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period })
+            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
         };
         let window = |id| {
             let info = self.xdg.info(id);
@@ -492,6 +513,10 @@ impl State {
             let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
             (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
         };
+        let those = |so: &dyn Fn(&WlSurface) -> bool| {
+            let windows = self.desktop.layout().all_windows().map(|window| window.id);
+            windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
+        };
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
@@ -499,6 +524,9 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
+            waiting: self.sync.waiting(),
+            games: those(&|surface| self.is_game(surface)),
+            tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
