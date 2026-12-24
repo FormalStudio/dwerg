@@ -853,8 +853,9 @@ How Xwayland takes this, and whether it has to be offered the discrete GPU as a 
 
 ## Games
 
-The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the process
-carries `SteamAppId` or `WINEPREFIX` or has Steam's `reaper` as a parent. `apps."<id>".game` corrects a wrong guess either way.
+The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the
+file its process runs is Wine's own (Proton's too) or in a Steam library (`steamapps`). `apps."<id>".game` corrects a wrong guess either way. `WINEPREFIX`, `SteamAppId` and Steam's `reaper` as a parent say nothing: a profile
+can set the first for the whole session, and a browser that a game opens inherits the others. A program from elsewhere that was added to Steam by hand needs the setting, unless it runs in Wine.
 
 What follows from it:
 

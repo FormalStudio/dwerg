@@ -1,17 +1,26 @@
 //! Who sees which global.
 
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    io::{BufRead, BufReader, IoSliceMut, Read, Write},
+    mem::MaybeUninit,
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    },
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::Duration,
+    process::{Child, Command, Stdio},
 };
 
 use dwerg_comp::control;
 use dwerg_test::{Client, Desk, Role, program};
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::{
+    net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg},
+    process::{Pid, Signal, kill_process},
+};
 use tempfile::TempDir;
+use wayland_client::Connection;
+
+use crate::windows::client::App;
 
 const PRIVILEGED: &str = "dwerg_test_privileged_v1";
 const ROLES: &str = "dwerg_shell_v1";
@@ -178,27 +187,53 @@ fn a_namespace_does_not_make_a_program_another_one() {
     assert!(is_privileged(&run("-m", r#"exec "$1""#).stdout), "the allowed file, seen from another mount namespace");
 }
 
+/// A connection that this program made, for a client of the test's.
+fn lent_by(desk: &Desk, path: &Path, variables: &[(&str, &str)]) -> (Child, UnixStream, App) {
+    let (ours, its) = UnixStream::pair().unwrap();
+    let mut command = started(desk, path.to_str().unwrap());
+    let child = command.arg("--lend").envs(variables.iter().copied()).stdin(OwnedFd::from(its)).spawn().unwrap();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut lent = RecvAncillaryBuffer::new(&mut space);
+    let mut byte = [0];
+    recvmsg(&ours, &mut [IoSliceMut::new(&mut byte)], &mut lent, RecvFlags::CMSG_CLOEXEC).unwrap();
+    let files = lent.drain().find_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(files) => Some(files),
+        _ => None,
+    });
+    let connection = Connection::from_socket(files.unwrap().next().unwrap().into()).unwrap();
+    (child, ours, App::new(connection))
+}
+
 #[test]
-fn programs_that_do_not_answer_who_they_are_keep_nobody_waiting() {
+fn a_game_is_known_by_its_file_and_not_by_what_it_was_started_with() {
     let desk = Desk::start(&["640x480"]);
-    // The second time there are as many as are asked at once, together with the first.
-    for silent in [1, 15] {
-        desk.control(&control::Command::Silent { programs: silent });
-        let connect = |_| UnixStream::connect(desk.socket()).unwrap();
-        let mut strangers: Vec<_> = (0..silent).map(connect).collect();
-        for stranger in &mut strangers {
-            // `wl_display.sync`, which only a client gets an answer to.
-            stranger.write_all(&[1u32, 12 << 16, 2].map(u32::to_ne_bytes).concat()).unwrap();
-            stranger.set_nonblocking(true).unwrap();
-        }
-        let now = desk.report().now;
-        // The clock stands still, so this one did not wait, and neither did who let it in.
-        crate::windows::app(&desk).sync();
-        assert_eq!(desk.report().now, now);
-        let mut answered =
-            || strangers.iter_mut().filter_map(|one| one.read(&mut [0; 64]).ok()).filter(|n| *n > 0).count();
-        assert_eq!(answered(), 0, "nobody knows yet what they are");
-        desk.advance(Duration::from_millis(50));
-        assert_eq!(answered(), silent, "they are let in without an answer");
+    let (dir, plain) = copy_in(&home());
+    let wine = dir.path().join("wine64-preloader");
+    let library = dir.path().join("steamapps/common/Celeste");
+    std::fs::create_dir_all(&library).unwrap();
+    let steams = library.join("Celeste");
+    for path in [&wine, &steams] {
+        std::fs::copy(&plain, path).unwrap();
     }
+    let inherited = [("WINEPREFIX", "/home/user/.wine"), ("SteamAppId", "620")];
+    for (path, variables, game) in [(&plain, &inherited[..], false), (&wine, &[], true), (&steams, &[], true)] {
+        let (mut child, lender, mut app) = lent_by(&desk, path, variables);
+        app.window((100, 100), 0xffff_ffff);
+        let report = desk.report();
+        assert_eq!((report.windows.len(), report.games.len()), (1, usize::from(game)), "{path:?}");
+        drop((app, lender));
+        child.wait().unwrap();
+        desk.until("its window is gone", |report| report.windows.is_empty());
+    }
+}
+
+#[test]
+fn programs_that_come_and_go_leave_nothing_open() {
+    let desk = Desk::start(&["640x480"]);
+    let open = || std::fs::read_dir(format!("/proc/{}/fd", desk.pid())).unwrap().count();
+    drop(crate::windows::app(&desk));
+    desk.report();
+    let before = open();
+    (0..200).for_each(|_| drop(crate::windows::app(&desk)));
+    desk.until("as many are open as before", |_| open() <= before);
 }
