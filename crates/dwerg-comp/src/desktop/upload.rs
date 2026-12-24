@@ -37,7 +37,12 @@ struct Upload {
 
 impl State {
     /// Takes a picture to every GPU, a strip in each turn of the event loop, and does something when it is there.
-    pub(super) fn upload(&mut self, pixels: Pixels, opaque: bool, done: impl FnOnce(&mut Self, ContentId) + 'static) {
+    pub(super) fn upload_picture(
+        &mut self,
+        pixels: Pixels,
+        opaque: bool,
+        done: impl FnOnce(&mut Self, ContentId) + 'static,
+    ) {
         let size = (pixels.size.0 as i32, pixels.size.1 as i32);
         let mut textures = Vec::new();
         for device in self.backend.devices() {

@@ -157,7 +157,7 @@ impl State {
         if change != self.desktop.wallpaper.change {
             return;
         }
-        self.upload(pixels, true, move |state, paper| {
+        self.upload_picture(pixels, true, move |state, paper| {
             if change != state.desktop.wallpaper.change {
                 return state.remove_picture(paper);
             }

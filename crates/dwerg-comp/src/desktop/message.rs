@@ -53,7 +53,7 @@ impl State {
             move || write(text, scale as f32),
             move |state, pixels| {
                 let size = (f64::from(pixels.size.0) / scale, f64::from(pixels.size.1) / scale);
-                state.upload(pixels, false, move |state, id| state.show_words(output, id, size, scale));
+                state.upload_picture(pixels, false, move |state, id| state.show_words(output, id, size, scale));
             },
         );
     }
