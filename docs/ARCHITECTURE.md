@@ -134,6 +134,7 @@ list, borrow keys and type. So:
   own file of that name is the same one, and only in our user namespace, since in one of its own a process can set what the link says. The portal is
   `/usr/lib/xdg-desktop-portal-dwerg` in `xdg-desktop-portal-dwerg.service`: the unit alone proves nothing, since any program of the user can start one. An allowed program is a full path, and by default the file and every folder above it have to be writable by
   root only. A name counts nowhere, so renaming a program gains nothing. If anything cannot be read, the answer is no.
+  A file is looked at only when its path is an allowed one, since a program can run from a file system that it answers for itself, and keep whoever asks waiting.
   It protects from a copy under the same name, a link, a program that is handed a connection of another one, one whose process ended before it was looked
   at, and one in a mount or user namespace of its own (`tests/desk/access.rs`).
 * **A program in the home folder can be allowed too,** by its full path in the settings. What that costs, and what the settings say beside it:
@@ -143,6 +144,9 @@ list, borrow keys and type. So:
 * **Layer-shell is not privileged.** Overlays in games, Discord's for one, and small tools use it. Any app may put surfaces on its `top` and
   `overlay` layers. They are always below the lock and the authentication dialogs, and cannot take the keyboard from either. A
   sandboxed app may do so after the user has allowed it once.
+  A surface that names no output is on that of the focused window, and closes when that output goes. One that asks for the keyboard always has it
+  before any window does, one that takes it on demand from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
+  free begins below the panel and is at most half of the output each way, or one program could leave no room for windows.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 
 This is a fence against curious and careless programs, not against one that attacks. It does not protect against a process of the same

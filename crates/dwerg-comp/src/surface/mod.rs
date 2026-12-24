@@ -467,7 +467,8 @@ impl State {
     /// The output a tree of surfaces is on, or none when it is not known yet.
     pub(crate) fn output_of(&self, root: &WlSurface) -> Option<OutputId> {
         let base = self.xdg.base(root);
-        self.shell_output(&base).or_else(|| self.window_output(self.xdg.window(&base)?))
+        let of_window = || self.window_output(self.xdg.window(&base)?);
+        self.shell_output(&base).or_else(|| self.layers.output(&base)).or_else(of_window)
     }
 
     /// Lets go of a picture on every device.
@@ -585,7 +586,7 @@ impl CompositorHandler for State {
         if root == *surface && self.commit_shell(&root) {
             self.frame_soon(&root);
         } else {
-            if !self.commit_popup(&root) {
+            if !self.commit_popup(&root) && !self.commit_layer(&root) {
                 self.commit_window(&root);
             }
             self.surfaces.note_commit(&root);
@@ -610,6 +611,7 @@ impl CompositorHandler for State {
         self.forget_turns(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
+        self.layer_lost(surface);
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

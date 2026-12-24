@@ -107,6 +107,11 @@ impl Outputs {
         self.last.as_ref().is_some_and(|(last, _)| last == output)
     }
 
+    /// What one of them keeps free on an output.
+    pub(crate) fn reserved(&self, id: OutputId, by: Reserver) -> Insets {
+        self.entries.get(&id).and_then(|entry| entry.reserved.0.get(&by)).copied().unwrap_or_default()
+    }
+
     /// The output behind a client's object.
     pub fn from_resource(&self, resource: &WlOutput) -> Option<OutputId> {
         let output = Output::from_resource(resource)?;
@@ -147,6 +152,7 @@ impl State {
         self.apply(Command::SetOutputs(set));
         for id in ids {
             self.finish_surfaces(id);
+            self.finish_layers(id);
             self.scene.remove_output(id);
             self.remove_frames(id);
             for device in self.backend.devices() {
@@ -202,6 +208,9 @@ impl State {
         if output.reserved != reserved {
             output.reserved = reserved;
             self.apply(Command::SetOutput(output));
+            if by == Reserver::Panel {
+                self.arrange_layers(id);
+            }
         }
     }
 

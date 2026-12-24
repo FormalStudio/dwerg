@@ -54,6 +54,10 @@ use wayland_protocols::{
         },
     },
 };
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
+    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+};
 
 /// What the compositor said, in order.
 #[derive(Default)]
@@ -418,6 +422,8 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    ZwlrLayerShellV1,
+    ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpTextInputManagerV3,
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,

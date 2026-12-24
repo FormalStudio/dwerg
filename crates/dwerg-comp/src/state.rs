@@ -96,7 +96,6 @@ pub struct State {
     pub(crate) surfaces: Surfaces,
     pub(crate) sync: Sync,
     pub(crate) fifo: Fifo,
-    #[allow(dead_code, reason = "there is no layer-shell before WP 1H")]
     pub(crate) layers: Layers,
     pub(crate) outputs: Outputs,
     pub(crate) xdg: Xdg,
@@ -198,7 +197,7 @@ impl Compositor {
             surfaces: Surfaces::new(&dh),
             sync: Sync::default(),
             fifo: Fifo::new(&dh),
-            layers: Layers::new(&dh),
+            layers: Layers::new(&dh, &access),
             outputs: Outputs::new(&dh),
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
