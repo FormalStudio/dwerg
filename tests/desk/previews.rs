@@ -203,7 +203,7 @@ fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
         let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &["Notes: "], ..Scene::default() };
         let stage = Scene { settings: &settings, ..scene }.open();
         stage.overview(1);
-        let [x, y, ..] = WINDOW;
+        let [x, y, ..] = stage.previews()[0];
         hover(&stage, (x + 40) as f64, (y + 40) as f64);
         (around_it(&stage), stage.desk.capture(1).part((400, 860, 480, 90)))
     });
