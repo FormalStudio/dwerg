@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nd-adwaita.workspace = true
 nd-gpui.workspace = true
 
 [lints]

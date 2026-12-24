@@ -530,7 +530,7 @@ dependencies = [
  "anyhow",
  "arrayvec",
  "log",
- "nom",
+ "nom 8.0.0",
  "num-rational",
  "v_frame",
 ]
@@ -1240,6 +1240,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dirs-next"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b98cf8ebf19c3d1b223e151f99a4f9f0690dca41414773390fc824184ac833e1"
+dependencies = [
+ "cfg-if",
+ "dirs-sys-next",
+]
+
+[[package]]
 name = "dirs-sys"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1249,6 +1259,17 @@ dependencies = [
  "option-ext",
  "redox_users",
  "windows-sys 0.48.0",
+]
+
+[[package]]
+name = "dirs-sys-next"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4ebda144c4fe02d1f7ea1a7d9641b6fc6b580adcfa024ae48797ecdeb6825b4d"
+dependencies = [
+ "libc",
+ "redox_users",
+ "winapi",
 ]
 
 [[package]]
@@ -1509,6 +1530,7 @@ dependencies = [
 name = "dwerg-ui"
 version = "0.1.0"
 dependencies = [
+ "nd-adwaita",
  "nd-gpui",
 ]
 
@@ -2083,6 +2105,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "glow"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2120,7 +2148,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2184,7 +2212,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2285,7 +2313,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2487,7 +2515,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-wgpu"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2496,7 +2524,9 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-collections",
  "gpui-pre-util",
+ "harfrust",
  "itertools",
+ "libloading",
  "log",
  "parking_lot",
  "profiling",
@@ -2513,7 +2543,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3380,6 +3410,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mime"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "minimal-lexical"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3488,18 +3530,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-adwaita"
+version = "0.6.1"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
+dependencies = [
+ "nd-gesture",
+ "nd-gpui",
+ "nd-icons",
+ "nd-theme",
+]
+
+[[package]]
 name = "nd-core"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "serde",
  "web-time",
 ]
 
 [[package]]
+name = "nd-gesture"
+version = "0.6.1"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
+dependencies = [
+ "nd-core",
+]
+
+[[package]]
 name = "nd-gpui"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "blocking",
  "gpui-pre",
@@ -3509,9 +3570,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nd-icons"
+version = "0.6.1"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
+dependencies = [
+ "libloading",
+ "xdg-mime",
+]
+
+[[package]]
 name = "nd-theme"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=ac288516067896ae4cf916148a21c356cd16672b#ac288516067896ae4cf916148a21c356cd16672b"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=9caad3d0224de63b0f696f4a8674103c0cffd9be#9caad3d0224de63b0f696f4a8674103c0cffd9be"
 dependencies = [
  "nd-core",
  "nd-gpui",
@@ -3550,6 +3620,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "418abd1b6d34fbf6cae440dc874771b0525a604428704c76e48b29a5e67b8003"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "nom"
+version = "7.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
+dependencies = [
+ "memchr",
+ "minimal-lexical",
 ]
 
 [[package]]
@@ -5903,6 +5983,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
+
+[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7094,6 +7180,19 @@ name = "xcursor"
 version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
+
+[[package]]
+name = "xdg-mime"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "58d325d0ca93fb1984a56eb926f019acfc67bd2ec559b0dbf09cafcc92e81ec9"
+dependencies = [
+ "dirs-next",
+ "glob",
+ "mime",
+ "nom 7.1.3",
+ "unicase",
+]
 
 [[package]]
 name = "xim-ctext"
