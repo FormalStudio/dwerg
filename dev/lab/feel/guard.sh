@@ -17,8 +17,9 @@ case $1 in
   watch)
     shift
     for c; do case $c in
-      cpuw=[4-9][0-9]) echo "${c#*=}000000" > $limit ;;
-      peak=[4-9][0-9]) echo "${c#*=}000000" > $burst ;;
+      # Windows itself goes up to 135 and 175 on this laptop, so nothing above that is accepted.
+      cpuw=[4-9][0-9]|cpuw=1[0-3][0-5]) echo "${c#*=}000000" > $limit ;;
+      peak=[4-9][0-9]|peak=1[0-7][0-5]) echo "${c#*=}000000" > $burst ;;
       sched=off) scxctl stop ;;
       sched=*) scxctl switch -s "${c#*=}" -m gaming ;;
       *) echo "not known: $c"; exit 1 ;;
@@ -26,7 +27,7 @@ case $1 in
     heat=$(dirname "$(grep -l coretemp /sys/class/hwmon/*/name)")/temp1_input hot=0
     while sleep 0.5; do
       if [ "$(cat "$heat")" -gt 95000 ]; then hot=$((hot + 1)); else hot=0; fi
-      [ $hot -lt 4 ] || { echo "over 95 degrees, the game is stopped"; pkill -9 -u fstest1 -f 'Cyberpunk2077|dwerg-two-gpus/godot'; exit 1; }
+      [ $hot -lt 4 ] || { echo "over 95 degrees, the game is stopped"; pkill -9 -u fstest1 -f 'Cyberpunk2077|BeamNG|NoClaims|dwerg-two-gpus/godot'; exit 1; }
     done ;;
   restore)
     sed -n 1p $was > $limit; sed -n 2p $was > $burst

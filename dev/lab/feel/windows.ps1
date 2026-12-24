@@ -20,8 +20,9 @@ if (-not (Test-Path $pm)) {
 if ((Get-FileHash $pm).Hash -ne $hash) { throw "PresentMon does not match its hash" }
 
 $process = if ($Listen) { $Listen } else { Split-Path $Exe -Leaf }
+$session = "dwerg-feel-$Name"
 $watch = @("--process_name", $process, "--output_file", "$out\presentmon.csv", "--v1_metrics", "--date_time", "--no_console_stats",
-           "--no_track_input", "--stop_existing_session", "--session_name", "dwerg-feel")
+           "--no_track_input", "--stop_existing_session", "--session_name", $session)
 if ($Listen) { & $pm @watch; return }
 
 $kept = $null
@@ -48,6 +49,7 @@ try {
             if ($done) {
                 Start-Sleep 1
                 Copy-Item $done.FullName "$out\summary.json"
+                $own = Join-Path $done.DirectoryName "frames.csv"; if (Test-Path $own) { Copy-Item $own "$out\frames.csv" }
                 $s = Get-Content $done.FullName -Raw | ConvertFrom-Json
                 # PresentMon and nvidia-smi write local time, and feel.py reads both as such.
                 $end = [DateTimeOffset]::new($done.LastWriteTime).ToUnixTimeMilliseconds() / 1000
@@ -58,11 +60,13 @@ try {
         if (((Get-Date) - $began).TotalSeconds -gt 30 -and -not (Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue)) { "the game ended by itself"; break }
     }
 } finally {
-    Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | Stop-Process -Force
+    # A game that is still ending writes its settings again, so nothing is put back before it is gone.
+    Get-Process ([IO.Path]::GetFileNameWithoutExtension($Exe)) -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process $_ -Force; $_.WaitForExit(20000) | Out-Null }
     Unregister-ScheduledTask -TaskName "dwerg-feel" -Confirm:$false -ErrorAction SilentlyContinue
-    & $pm --terminate_existing_session --session_name dwerg-feel 2>$null | Out-Null
-    Start-Sleep 1
+    & $pm --terminate_existing_session --session_name $session 2>$null | Out-Null
+    $record.WaitForExit(20000) | Out-Null  # it still writes what it has buffered
     $record, $gpu, $cpu | Where-Object { -not $_.HasExited } | Stop-Process -Force
     if ($kept) { Copy-Item $kept $SettingsPath -Force } elseif ($Settings) { Remove-Item $SettingsPath }
+    if ($kept -and (Get-FileHash $kept).Hash -ne (Get-FileHash $SettingsPath).Hash) { "THE SETTINGS WERE NOT PUT BACK, they are in $kept" }
 }
 Get-ChildItem $out | Select-Object Name, Length

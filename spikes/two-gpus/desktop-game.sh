@@ -2,9 +2,13 @@
 # Cyberpunk's own benchmark on the g815's 240 Hz screen under one desktop, as the
 # slot user inside the lab's real-screen session. game-on-screens.sh starts it.
 #   desktop-game.sh <bare|sway|formalwm|gnome> <run folder>; sway shows nothing but the game
-# Environment: EXPLICIT=no turns NVIDIA's explicit sync off as the owner's launch options do,
+# Environment: EXPLICIT=no turns NVIDIA's explicit sync off (it costs 4 ms a frame, see proton-share),
+# The game gets the variables of the owner's own session; environment.txt is what it really had.
 # VRR=no, SHELL_ON=no leaves FormalShell out, GAME_ENV adds words to the game's environment,
+# PROTON names another Proton folder, with COMPAT for the prefix that goes with it.
 # BESIDE names a script to run beside the game.
+# GAME picks another game than Cyberpunk: noclaims (native), noclaims-proton, sync (proton-share/sync.sh) or stk
+# (SuperTuxKart's benchmark). SKIP seconds after the start the part that counts begins, and it lasts LENGTH.
 desk=$1 run=$2
 here=$HOME/dwerg-two-gpus
 mkdir -p "$run"; exec > "$run/session.log" 2>&1
@@ -12,27 +16,46 @@ stamp() { echo "$(date +%s.%N | cut -c1-14) $*" >> "$run/events.txt"; }
 echo $$ > "$run/pid"
 for _ in $(seq 50); do [ -e "$run/go" ] && break; sleep 0.1; done   # the realtime limit is set by then
 
+drive='--solo --world=town --quality=ultra --autodrive=tour --bots=7 --traffic=12 --perf --paint-seed=1 --quit-after=95'
+quiet='--resolution 2560x1440 --fullscreen --audio-driver Dummy'
+wine="exec python3 '${PROTON:-$here/proton11}/proton' runinprefix"
+case ${GAME:=cyberpunk} in
+  cyberpunk) match=Cyberpunk2077 play="cd '$here/cp77/bin/x64' && $wine Cyberpunk2077.exe -benchmark -skipStartScreen" ;;
+  noclaims) match=NoClaims play="cd '$here/noclaims/linux' && exec ./NoClaims.x86_64 $quiet -- $drive" ;;
+  noclaims-proton) match=NoClaims play="cd '$here/noclaims/windows' && $wine NoClaims.exe $quiet -- $drive" ;;
+  sync) match='godot/linux' play="exec bash '$here/godot/proj/sync.sh' '$run' ${ROUNDS:-1}" ;;
+  stk) match='bin/supertuxkart' play="cd '$here/stk' && export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia XDG_CONFIG_HOME='$here/stk-home' && MANGOHUD= exec ./run_game.sh --benchmark --no-sound --fullscreen --screensize=2560x1440" ;;
+esac
+compat=$here/${COMPAT:-compat} appid=1091500; [ "$GAME" = cyberpunk ] || compat=$here/compat-$GAME appid=0
+mkdir -p "$compat"
 cat > "$run/play.sh" <<P
 #!/usr/bin/env bash
-cd "$here/cp77/bin/x64" || exit 1
-export STEAM_COMPAT_DATA_PATH=$here/compat STEAM_COMPAT_CLIENT_INSTALL_PATH=$here/steam STEAM_COMPAT_APP_ID=1091500
-export PROTON_ENABLE_NVAPI=1 VKD3D_CONFIG=descriptor_heap DXVK_CONFIG_FILE=/etc/dxvk.conf __GL_GSYNC_ALLOWED=1
-export __GL_SHADER_DISK_CACHE_SIZE=10737418240 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
-export DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA HOME=$HOME XDG_CACHE_HOME=$here/cache
+export STEAM_COMPAT_DATA_PATH=$compat STEAM_COMPAT_CLIENT_INSTALL_PATH=$here/steam STEAM_COMPAT_APP_ID=$appid
+# What the owner's games get from the session, read from the machine by game-on-screens.sh, and nothing else.
+set -a; . $here/owner.env; set +a
+export HOME=$HOME XDG_CACHE_HOME=$here/cache
 # runinprefix leaves out the overrides that Proton sets when Steam starts a game, and without them
 # the game gets Wine's own Direct3D at a third of the speed.
 export WINEDLLOVERRIDES="d3d12,d3d12core,d3d11,d3d10core,d3d9,dxgi,nvapi64,nvofapi64,nvapi=n;nvcuda=b"
-[ "${EXPLICIT:-no}" = no ] && export __NV_DISABLE_EXPLICIT_SYNC=1
-export MANGOHUD=1 MANGOHUD_CONFIG="no_display,output_folder=$run,autostart_log=1,log_interval=0"
+[ "${EXPLICIT:-yes}" = yes ] || export __NV_DISABLE_EXPLICIT_SYNC=1
 ${GAME_ENV:+export $GAME_ENV}
-exec python3 "${PROTON:-$here/proton11}/proton" runinprefix "$here/cp77/bin/x64/Cyberpunk2077.exe" -benchmark -skipStartScreen > "$run/game.log" 2>&1
+[ "$GAME" != noclaims-proton ] || [ -d "$compat/pfx" ] || python3 "${PROTON:-$here/proton11}/proton" run wineboot -u
+env | sort > "$run/environment.txt"
+exec > "$run/game.log" 2>&1
+$play
 P
 chmod +x "$run/play.sh"; mkdir -p "$here/steam" "$here/cache"
-results="$here/compat/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults"
+results="$compat/pfx/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults"
 [ -z "$BESIDE" ] || "$here/$BESIDE" "$run" &
 
 # Ends when the benchmark has written its summary, which it does at its last frame.
 wait_for_result() {
+  if [ "$GAME" != cyberpunk ]; then
+    for _ in $(seq 120); do pgrep -u "$(id -u)" -f "$match" > /dev/null && break; sleep 1; done
+    sleep "${SKIP:-20}"; b=$(date +%s.%N); sleep "${LENGTH:-64}"
+    pgrep -u "$(id -u)" -f "$match" > /dev/null && printf '{"from": %s, "to": %s}' "$b" "$(date +%s.%N)" > "$run/window.json" || echo "the game ended by itself"
+    return
+  fi
   for i in $(seq "${LIMIT:-240}"); do
     s=$(find "$results" -name summary.json -newer "$run/pid" 2>/dev/null | head -1)
     [ -n "$s" ] && { sleep 1; cp "$s" "$run/summary.json"; cp "$(dirname "$s")/frames.csv" "$run/game.csv"
@@ -50,7 +73,7 @@ E
   done
   echo "no result in time"
 }
-stop_game() { pkill -TERM -u "$(id -u)" -f Cyberpunk2077; sleep 2; WINEPREFIX=$here/compat/pfx "$here/proton11/files/bin/wineserver" -k; pkill -9 -u "$(id -u)" -f 'winedevice|Cyberpunk2077'; }
+stop_game() { pkill -TERM -u "$(id -u)" -f "$match"; sleep 2; WINEPREFIX=$compat/pfx "$here/proton11/files/bin/wineserver" -k; pkill -9 -u "$(id -u)" -f "winedevice|$match"; }
 
 case $desk in
   bare)
@@ -107,6 +130,6 @@ S
     wait_for_result ;;
 esac
 stop_game
-kill $d; sleep 2; pkill -9 -u "$(id -u)" -f 'proton11|cp77|gamescope|dwerg-game/bus'; kill -9 $d 2>/dev/null
+kill $d; sleep 2; pkill -9 -u "$(id -u)" -f "proton11|cp77|noclaims/|gamescope|dwerg-game/bus"; kill -9 $d 2>/dev/null
 echo ended
 touch "$run/ended"
