@@ -58,7 +58,7 @@ impl Spring {
     pub const QUICK: Self = Self { stiffness: 3600. };
     /// A panel opening. 150 ms.
     pub const OPEN: Self = Self { stiffness: 1960. };
-    /// A panel closing, faster than it opened. 110 ms.
+    /// A panel closing. 110 ms.
     pub const CLOSE: Self = Self { stiffness: 3600. };
     /// Something that changes its place or size. 220 ms.
     pub const MOVE: Self = Self { stiffness: 900. };

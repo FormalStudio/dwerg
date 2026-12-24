@@ -147,6 +147,7 @@ impl State {
         for id in ids {
             self.finish_surfaces(id);
             self.scene.remove_output(id);
+            self.forget_left();
             self.remove_frames(id);
             for device in self.backend.devices() {
                 if let Some(renderer) = self.backend.renderer(device) {

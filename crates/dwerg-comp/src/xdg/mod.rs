@@ -51,6 +51,7 @@ pub struct Xdg {
     windows: BTreeMap<WindowId, Entry>,
     last: u32,
     popups: Vec<popup::Popup>,
+    leaving: Vec<popup::Leaving>,
     decorations: decoration::Decorations,
     #[cfg(feature = "test-control")]
     wishes: BTreeMap<String, Wish>,
@@ -87,6 +88,7 @@ impl Xdg {
             windows: BTreeMap::new(),
             last: 0,
             popups: Vec::new(),
+            leaving: Vec::new(),
             decorations: decoration::Decorations::new(display),
             #[cfg(feature = "test-control")]
             wishes: BTreeMap::new(),

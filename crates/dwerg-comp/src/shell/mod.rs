@@ -30,6 +30,7 @@ use smithay::{
 };
 
 pub(crate) use drag::Holder;
+pub(crate) use motion::rests_at;
 pub(crate) use parts::Number;
 use place::Spot;
 

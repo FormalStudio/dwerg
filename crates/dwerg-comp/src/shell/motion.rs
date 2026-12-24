@@ -72,7 +72,7 @@ impl Entrance {
 }
 
 /// The first moment from `now` on at which something that comes to rest is at rest.
-pub(super) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
+pub(crate) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
     let after = |ms: u64| now + Duration::from_millis(ms);
     let (mut moving, mut resting) = (0_u64, 1_u64);
     if rests(now) {

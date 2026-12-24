@@ -368,13 +368,16 @@
         For menus, submenus and tooltips. The popup is made with a null parent and handed over before its first commit.
         Its positioner's rectangle is in this surface's coordinates, and it follows the part that rectangle lies in. A
         popup with a grab is a menu: it gets the keyboard, and a click outside closes it. Without one it is a tooltip.
+        The keys of a menu under a popup with an input method go to that input method, also after give_back, and the
+        app keeps the focus.
       </description>
       <arg name="popup" type="object" interface="xdg_popup"/>
     </request>
 
     <request name="get_input_method">
       <description summary="let a popup type into the focused app">
-        popup only, once. From then on the popup borrows the keyboard when it opens and does not take the focus.
+        popup only, once. From then on the popup borrows the keyboard when it opens and does not take the focus, and
+        neither do its menus.
       </description>
       <arg name="id" type="new_id" interface="dwerg_input_method_v1"/>
     </request>

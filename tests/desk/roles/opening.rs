@@ -250,7 +250,7 @@ fn a_press_beside_a_menu_of_the_shell_closes_the_menu_and_not_what_it_hangs_from
     popup.role.get_popup(&menu.popup);
     menu.popup.grab(&shell.seat, 0);
     shell.show_popup(&menu, (60, 40), GREEN);
-    desk.frame();
+    rest(&desk);
     assert_eq!(desk.capture(1).at(170 + 20, 8 + 40), rgba(GREEN));
     point(&desk, 400., 180.);
     shell.sync();
