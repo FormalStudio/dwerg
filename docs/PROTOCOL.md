@@ -1,0 +1,159 @@
+# The role protocol
+
+What each role does, for whoever draws it in the shell and whoever places it in the compositor. The messages are in
+[`protocol/dwerg-shell-v1.xml`](../protocol/dwerg-shell-v1.xml), and a request or event named here is described there. The reasons are
+in [`ARCHITECTURE.md`](ARCHITECTURE.md), "The role protocol". Measures and motions come from `docs/research/gnome/`.
+
+The shell supplies a picture and a role. The compositor decides where it is, what is behind it, how it opens and who gets the keys.
+
+## Roles
+
+| Role | Output | Shown | Layer, behind it | Keyboard | A press outside |
+| --- | --- | --- | --- | --- | --- |
+| `panel` | one each | always | panel; black | with `set_keyboard` | nothing |
+| `bar_item` | one each | always | panel; nothing | none | nothing |
+| `dash` | one each | with the overview | overview; dash material | with `set_keyboard` | on empty background it closes the overview |
+| `search` | one each | with the overview | overview; nothing | while it is shown | the same |
+| `labels` | one each | with the overview | overview; nothing | none | the same |
+| `grid_page` | one each | in the app grid | overview; nothing | none | the same |
+| `popup` | in use | `open`, a key, a click | popup; popup material, shadow | while open, unless it has an input method | closes it, and goes no further |
+| `banner` | primary | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
+| `osd` | one each | a key, `open` | OSD; popup material | none, and lets the pointer through | nothing |
+| `switcher` | in use | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
+| `dialog` | in use | `open` | dialog; popup material over dimmed outputs | while open, nobody else gets it | nothing: it is modal |
+| `drag_icon` | in use | during a drag | drag; nothing | none | |
+| `lock` | one each | while locked | lock; black | always | |
+
+**Output.** "One each" is a surface for every output, made with that output. "In use" is one surface without an output: the output with the
+pointer or, after a key, with the focused window. "Primary" is made with the output that has the `primary` flag, and made again when
+that moves.
+
+**The highest one with a claim has the keyboard,** in the order lock, dialog, popup, search, dash, banner, panel, then the
+focused window. Letting go or closing gives it back to where it was. The app hears `wl_keyboard.leave`, unless the popup borrows.
+
+**Input region.** A surface takes the pointer inside its frame and corners, cut to its `wl_surface.set_input_region`. With parts, only
+picture parts take it. A `solid` part and an area no part covers let it through to what is below.
+
+**Modality.** `dialog` and `lock` keep every key and press from what is under them. `popup` keeps the one press that closes it: a press on another
+item of the panel closes the popup and opens that item's. All others let the rest of the desktop work.
+
+## Opening and closing
+
+* `open` takes effect with the next commit, `close` at once. A key or a click on the background opens and closes in the compositor, which
+  tells the shell with `opened` or `closed` and the reason.
+* **Opened by a reason other than `request`,** the surface shows what was committed last. So a closed popup is always drawn as it
+  should open: after `settled(closed)` the shell puts it back to its first page, and it commits when its data changes while it is closed.
+* **One popup is open at a time.** Another one closes it with the reason `replaced`, without a gap between them.
+* The overview, the lock and a removed output close popups with the reason `desktop`.
+* Input reaches a surface from `opened` on. From `closed` on it gets none.
+
+| Role | What the shell has to commit first | Without it |
+| --- | --- | --- |
+| `popup`, `banner`, `dialog` | nothing | it opens on the next frame with the last picture |
+| `osd` after a key | the commit that answers `update` with `ready` | after 100 ms it opens with the last picture, and the answer replaces it |
+| `switcher` | the same, from 150 ms after the key | it opens on the first frame after the answer; never when the key was let go before that |
+
+Alt+Tab changes the window in the compositor with or without a switcher on the screen.
+
+## What is kept ready
+
+* **Kept mapped while closed:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, and an OSD for each output.
+  `ARCHITECTURE.md` has their memory budget.
+* **Made when asked:** everything else. `toggle_surface` or a key for a name that does not exist sends `wanted`, and the surface the shell makes
+  opens with its first picture. App grid pages and search results are made when `overview` says that it begins to open, and
+  destroyed 10 s after it closed.
+* A surface without an output is told the scale, the bounds and a configure when another output comes into use while it is closed. A picture of the
+  other scale is shown scaled until the new one is there, at the same size on the screen.
+* Frame callbacks reach a hidden surface at most ten times a second, and at once when an `update` waits for it.
+
+## Parts
+
+A surface is shown whole, or cut into parts. The shell declares how a part looks at each stop, and the compositor draws every step
+between them. **A declared motion costs one commit at its start and none on the way.**
+
+| What moves | Driver | Stops |
+| --- | --- | --- |
+| Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
+| A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
+| The bar of an OSD | `track` | empty at 0, full at 1; `set_track` to the volume |
+| The title under a window's preview | `hover` | 0 and 1 |
+| The title of Now Playing under the notch | `track` | 0 behind the bar, 1 out |
+| A long title that scrolls | `track` | `source_x` at 0 and at its end, `fade_left` and `fade_right` for the soft edges |
+
+What cannot be said this way the shell animates itself, with one commit a frame **of that surface only**: a slider under the finger, a
+toggle's colour, a spinner. A colour that changes under a pointer is one of these, and lasts 150 ms.
+
+* A press belongs to the part it began on. Positions keep counting from that part until the release, wherever it moves.
+* Positions are in the picture, never on the screen. For assistive technology there is `position`, sent at rest.
+* All parts of a surface are replaced together, with the commit that has the picture they cut.
+
+**The notch.** A `bar_item` attaches parts to `notch_left`, `notch_right` and `notch_bottom`. On an output without a notch it is as wide as
+nothing and in the middle of the bar, so left and right meet. What is attached to `notch_bottom` is drawn behind the bar and comes out
+from under it.
+
+**Labels.** One `labels` surface holds the text of all previews of an output. Each part names its window with `target` and follows the
+preview through every motion.
+
+## Children
+
+* **A picture that redraws by itself** (a spectrum, a moving cover) is a desynchronised `wl_subsurface`. It costs no commit of its parent,
+  is clipped by the parent's corners and moves with the picture part that its middle lies in.
+* **Menus, submenus and tooltips** are `xdg_popup`s with a null parent, handed over with `get_popup` before their first commit. With a grab it is a
+  menu: it takes the keyboard, and a press outside closes it and all under it, but not the surface it hangs from. Without one it is a tooltip.
+* No role is the child of another. A popup belongs to a rectangle in the panel or in a `bar_item` through `set_anchor`.
+
+## Dragging
+
+| Between | How |
+| --- | --- |
+| Two surfaces of the shell (dash, app grid, folders) | `start_drag` with a `drag_icon`, and `add_drop_target` on both |
+| A surface of the shell and a workspace | the same; the compositor tells `over_workspace` |
+| The shell and an app, or two apps | `wl_data_device` |
+
+During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
+After `dropped` the shell has to answer with `finish`; a refused icon flies back.
+
+## Typing into an app
+
+Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused
+window without one. From `opened` it borrows the keyboard: the app keeps its focus, its caret and its selection. The shell gets each key with
+its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. `take_back`
+removes the last commit, back to when the popup opened.
+
+## Changing the colours
+
+1. The user picks a wallpaper. The compositor sends `wallpaper` with a copy of 128 px at most and keeps showing the old one.
+2. The shell makes the palette and sends `recolour` with that serial. For a change of theme alone the serial is 0 and there was no `wallpaper`.
+3. The compositor holds the last picture of each output, changes what is beneath, and fades. The shell writes the files of the toolkits in that
+   time. Without `recolour` within 500 ms the wallpaper changes alone, and one that comes later is treated like a change of theme.
+
+## When the shell goes away
+
+* Its connection ends, open popups disappear, and windows go on.
+* The last picture of every `panel` stays until a new shell commits one for the same output.
+* The new shell gets the whole model after `get_desktop`, up to `done`, and starts from that. It keeps nothing across a restart that is not in the
+  settings.
+* A wrong request is a protocol error and ends the connection, like a crash. A request about something that is gone (a window, a workspace, a
+  name) is ignored, because the model moves on by itself.
+
+## Who may use it
+
+The compositor hands the socket to what it starts: the shell, and the lock. No other client is told that `dwerg_shell_v1` exists. The lock can
+make `lock` surfaces and unlock, and nothing else; the shell can do all but that. `ARCHITECTURE.md`, "Who may use it", has the
+other privileged globals.
+
+## Asking for a change
+
+The protocol, this file, `crates/dwerg-comp/src/state.rs` and `frame.rs`, and the patch queues of the Smithay fork and of GPUI's roles have one owner,
+the core owner of `ROADMAP.md`. Everyone else asks, like this:
+
+1. Write the test that fails without it, in your own files, with `#[ignore = "needs <what>"]`, and commit it.
+2. Say in one paragraph what the shell or the compositor cannot say today, which test shows it, and what you would add. A part, a stop or a
+   commit budget is often enough, and needs no change.
+3. The core owner adds it with its description, a row here and the generated code, and takes the `#[ignore]` away.
+
+* Version 1 is open until the first release, so until then messages may still change shape. After that a version only adds, as the head of the XML
+  says.
+* A role is new when its keyboard, its modality or its layer is new. A new popup is a name and not a role.
+* A module or a field of `State` is one line. Ask for it before you start on what needs it.
+* A plugin has no protocol of its own. The shell draws what it describes, into the same roles, also when it replaces a whole part of the shell.
