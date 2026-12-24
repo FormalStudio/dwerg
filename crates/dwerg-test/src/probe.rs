@@ -29,12 +29,15 @@ fn threads(pids: &[u32]) -> BTreeMap<String, Ran> {
     all
 }
 
-/// The threads of some processes that ran while the test did nothing, with how often they were given a processor. One that
-/// never let go of it counts once. Empty when all were at rest.
+/// How long rest is measured, since the budgets are for this long: a slower timer is not seen in less.
+const REST: Duration = Duration::from_secs(20);
+
+/// The threads of some processes that ran in 20 seconds in which the test did nothing, with how often they were given a
+/// processor. One that never let go of it counts once. Empty when all were at rest.
 ///
 /// Waits first for a second without any of it, for 20 at most, since what was done before ends in its own time.
-pub fn wakeups(pids: &[u32], during: Duration) -> BTreeMap<String, u64> {
-    wakeups_after(pids, during, Duration::from_secs(20))
+pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
+    wakeups_after(pids, REST, Duration::from_secs(20))
 }
 
 fn wakeups_after(pids: &[u32], during: Duration, patience: Duration) -> BTreeMap<String, u64> {
@@ -70,8 +73,12 @@ mod tests {
     use super::*;
 
     fn ran(script: &str) -> u64 {
+        ran_in(script, Duration::from_secs(2))
+    }
+
+    fn ran_in(script: &str, during: Duration) -> u64 {
         let mut child = Command::new("bash").args(["-c", script]).spawn().unwrap();
-        let woken = wakeups_after(&[child.id()], Duration::from_secs(2), Duration::from_secs(1));
+        let woken = wakeups_after(&[child.id()], during, Duration::from_secs(1));
         child.kill().unwrap();
         child.wait().unwrap();
         woken.values().sum()
@@ -90,5 +97,10 @@ mod tests {
     #[test]
     fn one_wakeup_a_second_is_seen() {
         assert!(ran("exec 3<> <(:); while :; do read -t 0.9 -u 3; done") > 0);
+    }
+
+    #[test]
+    fn a_timer_of_ten_seconds_is_seen_at_rest() {
+        assert!(ran_in("exec 3<> <(:); while :; do read -t 10 -u 3; done", REST) > 0);
     }
 }
