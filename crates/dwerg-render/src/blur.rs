@@ -136,6 +136,7 @@ impl Blur {
     }
 
     /// Goes on from a picture that is at half its size already.
+    #[expect(clippy::disallowed_methods, reason = "bound for reading")]
     pub(crate) fn finish(
         &self,
         gles: &mut GlesRenderer,
