@@ -80,13 +80,13 @@ portal is asked as today. The portal still serves everybody else: GTK, Qt, Chrom
 
 ### Token names
 
-`nd-theme` maps Dwerg's names ([`shared/spec.md`](shared/spec.md#colour-roles)) to its own. Apps draw more than panels, so the file needs names that
-the shell has no use for. `nd-theme` reads them already. As long as the file lacks one, the app draws GNOME's value in its place, which looks right with GNOME's own
-colours and wrong with any other palette: a Flexoki card on GNOME's grey window.
+`nd-theme` maps Dwerg's names ([`shared/spec.md`](shared/spec.md#colour-roles)) to its own. Apps draw more than panels, so the file has names that
+the shell has no use for. When a file lacks one, the app draws GNOME's value in its place, which looks right with GNOME's own
+colours and wrong with any other palette: a Flexoki card on GNOME's grey window. 2P's test therefore wants every name in every palette.
 
-| Missing | For |
+| Name | For |
 | --- | --- |
-| `window`, `view`, `sidebar` | the window, a list or text in it, the column beside it. Needed first |
+| `window`, `view`, `sidebar` | the window, a list or text in it, the column beside it |
 | `danger`, `success`, `warning` | destructive buttons, wrong input, banners |
 | `selection` | selected text |
 | `osd`, `on-osd` | controls over a video or a picture |
@@ -175,8 +175,7 @@ Inside apps there is one source of numbers: `nd-gesture`, with the springs, the 
   scale again. Two fingers laid on a list that still moves stop it, over the hold gesture of `pointer-gestures`.
 * **Who has a swipe:** three and four fingers are the desktop's. Two fingers and pinches are the app's.
 
-One line in `shared/spec.md` does not fit any more: it lists selection under what does not animate. NativeDesktop's selection in sidebars, view switchers and
-segmented controls moves to the new item, and the owner wants that in the shell too. A selection moved by a key repeat still jumps.
+The selection in sidebars, view switchers and segmented controls moves to the new item, by the rule in `shared/spec.md`.
 
 **Elsewhere:** the same curves on every Linux desktop. macOS scrolls by itself.
 
@@ -344,7 +343,7 @@ For `ROADMAP.md` and `ARCHITECTURE.md`. Nothing here has been changed there yet.
 | --- | --- | --- |
 | 0 core | `protocol/dwerg-caret-popup-v1.xml`. `ARCHITECTURE.md`: `theme.json` also has the `desktop` key; the rule for a blur region at an edge; the resize border for every window whose shadow Dwerg draws | the stub accepts `open` |
 | 1D shell | starts apps with an activation token and says which icon it was; reads `Actions=`, `DBusActivatable` and the recent files for the menu | an action in the menu of a running `nd` app starts no second process |
-| 1A, 1D motion | the five named springs are in `dwerg-anim` and `nd-gesture`; "selection" leaves the list of what does not animate in `shared/spec.md` | a test in `dwerg-ui` compares the two tables |
+| 1A, 1D motion | the five named springs are in `dwerg-anim` and `nd-gesture`; the moving selection of `shared/spec.md` | a test in `dwerg-ui` compares the two tables |
 | 2B input | no change; says in its table that two fingers and pinches are the app's | |
 | 2C windows | opens from the icon that has the token, closes to it only while the dock is visible | film strip of both |
 | 2D app compatibility | `ext-background-effect-v1` with `capabilities` that follow power saver and the setting; `xdg-decoration`'s border mode when it is merged; `dwerg_caret_popup_v1` | a sidebar turns opaque on the frame after power saver starts, never see-through without blur |
