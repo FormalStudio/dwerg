@@ -35,6 +35,17 @@ id!(
     WindowId
 );
 
+impl OutputId {
+    /// The output that nobody sees, which holds the windows while no other is connected.
+    pub(crate) const UNSEEN: Self = Self(NonZeroU32::MAX);
+}
+
+impl WorkspaceId {
+    pub(crate) fn nth(number: NonZeroU32) -> Self {
+        Self(number)
+    }
+}
+
 /// A display and what of it can be used.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Output {
@@ -48,6 +59,27 @@ pub struct Output {
     pub notch: Option<Rect>,
 }
 
+impl Output {
+    /// What a maximized window covers: without what is reserved, and without the strip beside a notch, whether or not
+    /// a panel is there.
+    pub fn work_area(&self) -> Rect {
+        let mut edges = self.reserved;
+        if let Some(notch) = self.notch {
+            let Rect { width, height, .. } = self.rect;
+            let cuts = [notch.y + notch.height, width - notch.x, height - notch.y, notch.x + notch.width];
+            let least = cuts.into_iter().fold(f64::MAX, f64::min);
+            let [top, right, bottom, left] = cuts.map(|cut| if cut == least { cut } else { 0. });
+            edges.top = edges.top.max(top);
+            if top == 0. {
+                edges.right = edges.right.max(right);
+                edges.bottom = edges.bottom.max(bottom);
+                edges.left = edges.left.max(left);
+            }
+        }
+        self.rect.inset(edges)
+    }
+}
+
 /// Windows that are shown together.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Workspace {
@@ -55,7 +87,7 @@ pub struct Workspace {
     pub id: WorkspaceId,
     /// The output that shows it.
     pub output: OutputId,
-    /// Its windows, the lowest first.
+    /// Its windows, the lowest first, also minimized ones and those in no list.
     pub windows: Vec<WindowId>,
 }
 
@@ -71,7 +103,7 @@ pub struct WindowState {
     pub fullscreen: bool,
     /// Which windows it is over.
     pub level: Level,
-    /// On every workspace of its output.
+    /// On every workspace of its output: it is always on the active one, and comes along when that changes.
     pub sticky: bool,
     /// At an edge of the work area.
     pub tile: Option<Tile>,
@@ -117,7 +149,7 @@ pub struct Window {
     pub min_size: Size,
     /// The largest size it takes, when it has one.
     pub max_size: Option<Size>,
-    /// Whether the dash, the switcher and the overview have it.
+    /// Whether the dash, the switcher and the overview have it. One in no list is drawn, but never has the focus.
     pub listed: bool,
 }
 

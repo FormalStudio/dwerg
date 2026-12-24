@@ -5,8 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Rect, Size, View, WindowId, WindowState, WorkspaceId};
-use dwerg_scene::{Color, Content, Node, NodeId};
+use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Rect, Size, View, WindowId, WorkspaceId};
+use dwerg_scene::{Color, Content, Node, NodeId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::State;
@@ -26,7 +26,7 @@ pub enum Layer {
     Panel,
     /// Layer-shell's `top`: bars and docks, which a fullscreen window covers.
     LayerTop,
-    /// Windows that cover the output.
+    /// The fullscreen window in use, with its dialogs.
     Fullscreen,
     /// Windows that stay over a fullscreen one, [`Level::OverFullscreen`]: a notification an app draws itself.
     OverFullscreen,
@@ -66,11 +66,11 @@ impl Layer {
     ];
 
     /// Where a window belongs. In the overview all of them are previews, under the dash and the search.
-    fn of_window(state: &WindowState, view: View) -> Self {
-        match (view, state.level) {
+    fn of_window(level: Level, over_panel: bool, view: View) -> Self {
+        match (view, level) {
             (View::Windows | View::Apps, _) => Self::Windows,
             (View::Desktop, Level::OverFullscreen) => Self::OverFullscreen,
-            (View::Desktop, _) if state.fullscreen => Self::Fullscreen,
+            (View::Desktop, _) if over_panel => Self::Fullscreen,
             (View::Desktop, _) => Self::Windows,
         }
     }
@@ -107,6 +107,69 @@ impl DesktopState {
     pub fn layer(&self, output: OutputId, layer: Layer) -> Option<NodeId> {
         self.layers.get(&output).map(|layers| layers[layer as usize])
     }
+
+    fn add_layers(&mut self, scene: &mut Scene, output: OutputId, root: NodeId) {
+        if self.layers.contains_key(&output) {
+            return;
+        }
+        let layers = Layer::ALL.map(|_| scene.insert(root, Node::new(Rect::default(), Content::None)));
+        if layers.iter().all(Option::is_some) {
+            self.layers.insert(output, layers.map(|node| node.unwrap_or(root)));
+        }
+    }
+
+    /// Brings the windows' nodes up to what changed in the layout.
+    fn follow(&mut self, scene: &mut Scene, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::Window(id) => self.place_window(scene, *id),
+                Change::WindowRemoved(id) => {
+                    if let Some((node, _)) = self.windows.remove(id) {
+                        scene.remove(node);
+                    }
+                }
+                Change::Workspace(id) | Change::Stacking(id) => self.restack(scene, *id),
+                _ => {}
+            }
+        }
+    }
+
+    /// Puts the windows of a workspace into their layers, and into their order there.
+    fn restack(&mut self, scene: &mut Scene, id: WorkspaceId) {
+        let layout = &self.layout;
+        let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == id);
+        for window in workspace.map(|w| w.windows.clone()).unwrap_or_default() {
+            self.place_window(scene, window);
+            if let Some((node, _)) = self.windows.get(&window) {
+                scene.restack(*node, None);
+            }
+        }
+    }
+
+    /// Puts a window where the layout has it.
+    fn place_window(&mut self, scene: &mut Scene, id: WindowId) {
+        let layout = &self.layout;
+        let Some(window) = layout.window(id) else { return };
+        let on = layout.outputs().find(|o| layout.workspaces(o.id).any(|w| w.id == window.workspace));
+        let Some(on) = on else { return };
+        let rect =
+            Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
+        let layer = Layer::of_window(layout.level(id), layout.is_over_panel(id), self.view);
+        let Some(layer) = self.layer(on.id, layer) else { return };
+        let Some((node, before)) = self.windows.get(&id).copied() else {
+            if let Some(node) = scene.insert(layer, Node::new(rect, Content::None)) {
+                self.windows.insert(id, (node, layer));
+            }
+            return;
+        };
+        if let Some(node) = scene.node_mut(node) {
+            node.rect = rect.into();
+        }
+        if before != layer {
+            scene.reparent(node, layer);
+            self.windows.insert(id, (node, layer));
+        }
+    }
 }
 
 impl State {
@@ -117,22 +180,10 @@ impl State {
         if changes.is_empty() {
             return;
         }
+        self.desktop.follow(&mut self.scene, &changes);
         for change in &changes {
-            match change {
-                Change::Window(id) => {
-                    let workspace = self.desktop.layout.window(*id).map(|window| window.workspace);
-                    if let (true, Some(workspace)) = (self.place_window(*id), workspace) {
-                        self.restack(workspace);
-                    }
-                }
-                Change::WindowRemoved(id) => {
-                    if let Some((node, _)) = self.desktop.windows.remove(id) {
-                        self.scene.remove(node);
-                    }
-                }
-                Change::Stacking(id) => self.restack(*id),
-                Change::Focus(window) => self.xdg.activate(*window),
-                _ => {}
+            if let Change::Focus(window) = change {
+                self.xdg.activate(*window);
             }
         }
         self.tell_shell(&changes);
@@ -142,56 +193,12 @@ impl State {
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
         let root = self.scene.set_output(output, size, scale, Color { r: 0.14, g: 0.14, b: 0.16, a: 1. });
-        if self.desktop.layers.contains_key(&output) {
-            return;
-        }
-        let layers = Layer::ALL.map(|_| self.scene.insert(root, Node::new(Rect::default(), Content::None)));
-        if layers.iter().all(Option::is_some) {
-            self.desktop.layers.insert(output, layers.map(|node| node.unwrap_or(root)));
-        }
+        self.desktop.add_layers(&mut self.scene, output, root);
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|(node, _)| *node)
-    }
-
-    /// Puts the windows of a workspace into their layers, and into their order there.
-    fn restack(&mut self, id: WorkspaceId) {
-        let layout = &self.desktop.layout;
-        let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == id);
-        for window in workspace.map(|w| w.windows.clone()).unwrap_or_default() {
-            self.place_window(window);
-            if let Some((node, _)) = self.desktop.windows.get(&window) {
-                self.scene.restack(*node, None);
-            }
-        }
-    }
-
-    /// Puts a window where the layout has it, and says whether that is in another layer than before.
-    fn place_window(&mut self, id: WindowId) -> bool {
-        let layout = &self.desktop.layout;
-        let Some(window) = layout.window(id) else { return false };
-        let on = layout.outputs().find(|o| layout.workspaces(o.id).any(|w| w.id == window.workspace));
-        let Some(on) = on else { return false };
-        let rect =
-            Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
-        let layer = Layer::of_window(&window.state, self.desktop.view);
-        let Some(layer) = self.desktop.layer(on.id, layer) else { return false };
-        let Some((node, before)) = self.desktop.windows.get(&id).copied() else {
-            if let Some(node) = self.scene.insert(layer, Node::new(rect, Content::None)) {
-                self.desktop.windows.insert(id, (node, layer));
-            }
-            return true;
-        };
-        if let Some(node) = self.scene.node_mut(node) {
-            node.rect = rect.into();
-        }
-        if before != layer {
-            self.scene.reparent(node, layer);
-            self.desktop.windows.insert(id, (node, layer));
-        }
-        before != layer
     }
 
     /// A window's picture has this size now.
@@ -208,7 +215,7 @@ impl State {
         self.desktop.view = view;
         let layout = &self.desktop.layout;
         let workspaces: Vec<_> = layout.outputs().flat_map(|o| layout.workspaces(o.id)).map(|w| w.id).collect();
-        workspaces.into_iter().for_each(|workspace| self.restack(workspace));
+        workspaces.into_iter().for_each(|workspace| self.desktop.restack(&mut self.scene, workspace));
         self.overview_changed();
         self.refresh_focus();
         self.redraw_all();
@@ -232,20 +239,22 @@ impl State {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
+    use dwerg_anim::Time;
+    use dwerg_layout::{Insets, NewWindow, Output, Point, WindowState};
+
     use super::*;
 
     #[test]
     fn what_belongs_over_a_game_is_over_it_and_under_the_shell() {
-        let layer = |fullscreen, level| {
-            Layer::of_window(&WindowState { fullscreen, level, ..WindowState::default() }, View::Desktop)
-        };
+        let layer = |over_panel, level| Layer::of_window(level, over_panel, View::Desktop);
         let order = [
             layer(false, Level::Above),
             Layer::Panel,
             Layer::LayerTop,
             layer(true, Level::Normal),
-            layer(false, Level::OverFullscreen),
+            layer(true, Level::OverFullscreen),
             Layer::LayerOverlay,
             Layer::Banner,
             Layer::Dialog,
@@ -257,7 +266,100 @@ mod tests {
 
     #[test]
     fn every_window_is_a_preview_in_the_overview() {
-        let state = WindowState { fullscreen: true, level: Level::OverFullscreen, ..WindowState::default() };
-        assert_eq!(Layer::of_window(&state, View::Windows), Layer::Windows);
+        assert_eq!(Layer::of_window(Level::OverFullscreen, true, View::Windows), Layer::Windows);
+    }
+
+    /// An output with a panel, and windows that the scene can find.
+    struct Shown {
+        desktop: DesktopState,
+        scene: Scene,
+        panel: NodeId,
+    }
+
+    fn output() -> OutputId {
+        OutputId::new(1).unwrap()
+    }
+
+    fn id(raw: u32) -> WindowId {
+        WindowId::new(raw).unwrap()
+    }
+
+    impl Shown {
+        fn new() -> Self {
+            let (mut desktop, mut scene) = (DesktopState::default(), Scene::new());
+            let black = Color { r: 0., g: 0., b: 0., a: 1. };
+            let root = scene.set_output(output(), (1920, 1080), 1., black);
+            desktop.add_layers(&mut scene, output(), root);
+            let mut panel = Node::new(Rect::new(0., 0., 1920., 32.), Content::Color(black.into()));
+            panel.input = true;
+            let panel = scene.insert(desktop.layer(output(), Layer::Panel).unwrap(), panel).unwrap();
+            let mut shown = Self { desktop, scene, panel };
+            let rect = Rect::new(0., 0., 1920., 1080.);
+            let reserved = Insets { top: 32., ..Insets::default() };
+            shown.apply(Command::SetOutput(Output { id: output(), rect, reserved, notch: None }));
+            shown
+        }
+
+        fn apply(&mut self, command: Command) {
+            let changes = self.desktop.layout.apply(command);
+            self.desktop.follow(&mut self.scene, &changes);
+        }
+
+        fn open(&mut self, raw: u32, parent: Option<u32>, fullscreen: bool) {
+            self.apply(Command::AddWindow(NewWindow {
+                id: id(raw),
+                output: None,
+                place: None,
+                parent: parent.map(id),
+                size: Size::new(800., 600.),
+                min_size: Size::default(),
+                max_size: None,
+                state: WindowState { fullscreen, ..WindowState::default() },
+                focus: true,
+                listed: true,
+            }));
+            let node = self.scene.node_mut(self.desktop.windows[&id(raw)].0).unwrap();
+            node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());
+            node.input = true;
+        }
+
+        /// What is in front in the middle of the output, and at its top edge: a window's number, or 0 for the panel.
+        fn in_front(&self) -> (u32, u32) {
+            let at = |y| {
+                let (node, _) = self.scene.hit(output(), Time::ZERO, Point::new(960., y), |_, _| true).unwrap();
+                let window = self.desktop.windows.iter().find(|(_, (of, _))| *of == node).map(|(id, _)| id.raw());
+                window.unwrap_or_else(|| {
+                    assert_eq!(node, self.panel);
+                    0
+                })
+            };
+            (at(540.), at(10.))
+        }
+    }
+
+    #[test]
+    fn a_window_used_after_a_game_is_in_front_of_it_and_so_is_the_panel() {
+        let mut shown = Shown::new();
+        shown.open(1, None, false);
+        shown.open(2, None, true);
+        assert_eq!(shown.in_front(), (2, 2));
+        shown.apply(Command::ActivateWindow(id(1)));
+        assert_eq!(shown.in_front(), (1, 0));
+        assert!(shown.desktop.layout.window(id(2)).unwrap().state.fullscreen);
+        shown.apply(Command::ActivateWindow(id(2)));
+        assert_eq!(shown.in_front(), (2, 2));
+    }
+
+    #[test]
+    fn the_dialog_of_a_fullscreen_window_is_over_it() {
+        let mut shown = Shown::new();
+        shown.open(1, None, true);
+        shown.open(2, Some(1), false);
+        assert_eq!(shown.in_front(), (2, 1));
+        shown.open(3, None, false);
+        assert_eq!(shown.in_front(), (3, 0));
+        // Its parent is set on the way, as xdg-shell allows.
+        shown.apply(Command::SetParent { window: id(3), parent: Some(id(1)) });
+        assert_eq!(shown.in_front(), (3, 1));
     }
 }

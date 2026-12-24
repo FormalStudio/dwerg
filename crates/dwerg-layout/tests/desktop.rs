@@ -1,0 +1,410 @@
+//! What the window model does, command by command.
+
+#![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+
+mod common;
+
+use std::time::Duration;
+
+use common::{desktop, o, output, row, rules, shape, w, window};
+use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
+use dwerg_layout::{
+    Change, Command, Count, Desktop, Displays, Insets, Level, NewWindow, Output, Pin, Point, Rect, Rules, Size, Tile,
+    View, WindowState,
+};
+
+fn open(desktop: &mut Desktop, raw: u32) {
+    desktop.apply(Command::AddWindow(window(raw)));
+}
+
+fn go(desktop: &mut Desktop, output: u32, index: usize) -> Vec<Change> {
+    let workspace = row(desktop, output)[index];
+    desktop.apply(Command::ActivateWorkspace(workspace))
+}
+
+fn state(desktop: &mut Desktop, raw: u32, state: WindowState) -> Vec<Change> {
+    desktop.apply(Command::SetState { window: w(raw), state })
+}
+
+fn rect(desktop: &Desktop, raw: u32) -> Rect {
+    desktop.window(w(raw)).unwrap().rect
+}
+
+#[test]
+fn dynamic_workspaces_come_and_go_with_their_windows() {
+    let mut desktop = desktop(1, Rules::default());
+    assert_eq!(shape(&desktop, 1), "[]|");
+    open(&mut desktop, 1);
+    assert_eq!(shape(&desktop, 1), "[1]|");
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    assert_eq!(shape(&desktop, 1), "1|[2]|");
+    go(&mut desktop, 1, 2);
+    open(&mut desktop, 3);
+    go(&mut desktop, 1, 1);
+    let middle = row(&desktop, 1)[1];
+    desktop.apply(Command::RemoveWindow(w(2)));
+    // The active one stays while it is empty.
+    assert_eq!(shape(&desktop, 1), "1|[]|3|");
+    let changes = go(&mut desktop, 1, 2);
+    assert_eq!(shape(&desktop, 1), "1|[3]|");
+    assert!(changes.contains(&Change::WorkspaceRemoved(middle)));
+}
+
+#[test]
+fn a_window_can_be_put_between_two_workspaces() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    open(&mut desktop, 2);
+    let first = row(&desktop, 1)[0];
+    desktop.apply(Command::MoveToNewWorkspace { window: w(1), before: first });
+    assert_eq!(shape(&desktop, 1), "1|[2]|");
+    desktop.apply(Command::SetRules(rules(Count::Fixed(3), Displays::Primary)));
+    assert!(desktop.apply(Command::MoveToNewWorkspace { window: w(2), before: first }).is_empty());
+}
+
+#[test]
+fn a_fixed_count_stays_and_fewer_workspaces_keep_the_windows() {
+    let mut desktop = desktop(1, rules(Count::Fixed(4), Displays::Primary));
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 3);
+    open(&mut desktop, 2);
+    assert_eq!(shape(&desktop, 1), "1|||[2]");
+    desktop.apply(Command::SetRules(rules(Count::Fixed(2), Displays::Primary)));
+    assert_eq!(shape(&desktop, 1), "1|[2]");
+    desktop.apply(Command::SetRules(Rules::default()));
+    assert_eq!(shape(&desktop, 1), "1|[2]|");
+}
+
+#[test]
+fn on_the_primary_output_only_the_others_keep_their_windows() {
+    let mut desktop = desktop(2, Rules::default());
+    open(&mut desktop, 1);
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(2) }));
+    go(&mut desktop, 1, 1);
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("1|[]".into(), "[2]".into()));
+    assert_eq!(desktop.focus(), None);
+    // Unplugged, its window is on the workspace that is shown, inside of the output.
+    desktop.apply(Command::RemoveOutput(o(2)));
+    assert_eq!(shape(&desktop, 1), "1|[2]|");
+    assert_eq!(rect(&desktop, 2), Rect::new(560., 256., 800., 600.));
+}
+
+#[test]
+fn another_primary_output_gets_the_workspaces() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    desktop.apply(Command::SetOutput(output(2)));
+    desktop.apply(Command::SetRules(Rules { primary: Some(o(2)), ..Rules::default() }));
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]".into(), "1|[2]|".into()));
+    assert_eq!((desktop.primary_output(), desktop.output_in_use()), (Some(o(2)), Some(o(2))));
+    desktop.apply(Command::RemoveOutput(o(2)));
+    assert_eq!(shape(&desktop, 1), "1|[2]|");
+}
+
+#[test]
+fn together_all_outputs_switch_in_step() {
+    let mut desktop = desktop(2, rules(Count::Dynamic, Displays::Together));
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(1) }));
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]|".into(), "[1]|".into()));
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("|[2]|".into(), "1|[]|".into()));
+    // The focus goes to the other output with the switch, because that is where the window is.
+    go(&mut desktop, 1, 0);
+    assert_eq!(desktop.focus(), Some(w(1)));
+    assert_eq!(shape(&desktop, 2), "[1]||");
+    desktop.apply(Command::RemoveOutput(o(2)));
+    assert_eq!(shape(&desktop, 1), "[1]|2|");
+}
+
+/// The owner's setup: nine workspaces, 4 and 8 on the built-in panel, the rest on the monitor.
+fn pinned(panel: u32, monitor: u32) -> Rules {
+    let pins = [4, 8].map(|workspace| Pin { workspace, output: o(panel) }).to_vec();
+    Rules { count: Count::Fixed(9), displays: Displays::Separate, primary: Some(o(monitor)), pins }
+}
+
+#[test]
+fn pins_are_soft() {
+    let mut desktop = desktop(2, pinned(1, 2));
+    assert_eq!((row(&desktop, 1).len(), row(&desktop, 2).len()), (2, 7));
+    let numbers: Vec<_> = (1..=9).map(|number| desktop.numbered(number).unwrap()).collect();
+    assert_eq!(row(&desktop, 1), [numbers[3], numbers[7]]);
+    for (raw, number) in [(1, 1), (2, 4), (3, 8), (4, 9)] {
+        desktop.apply(Command::ActivateWorkspace(numbers[number - 1]));
+        open(&mut desktop, raw);
+    }
+    // Each output switches by itself, and a number leads to its output.
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("2|[3]".into(), "1||||||[4]".into()));
+    desktop.apply(Command::ActivateWorkspace(numbers[3]));
+    assert_eq!((desktop.output_in_use(), desktop.focus()), (Some(o(1)), Some(w(2))));
+
+    // The laptop alone has all nine, in their order.
+    desktop.apply(Command::RemoveOutput(o(2)));
+    assert_eq!(row(&desktop, 1), numbers);
+    assert_eq!(shape(&desktop, 1), "1|||[2]||||3|4");
+    // The monitor comes back with another number.
+    desktop.apply(Command::SetOutput(Output { id: o(3), ..output(2) }));
+    desktop.apply(Command::SetRules(pinned(1, 3)));
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 3)), ("[2]|3".into(), "1||||||[4]".into()));
+    assert_eq!(rect(&desktop, 4).x, 1920. + 560.);
+    assert!((1..=9).all(|number| desktop.numbered(number) == Some(numbers[number - 1])));
+}
+
+#[test]
+fn an_output_without_a_numbered_workspace_has_one_more() {
+    let mut desktop = desktop(2, rules(Count::Fixed(3), Displays::Separate));
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]||".into(), "[]".into()));
+    assert_eq!(desktop.numbered(4), None);
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(1) }));
+    let pins = vec![Pin { workspace: 3, output: o(2) }];
+    desktop.apply(Command::SetRules(Rules { pins, ..rules(Count::Fixed(3), Displays::Separate) }));
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]|".into(), "[1]".into()));
+}
+
+#[test]
+fn windows_wait_while_no_output_is_connected() {
+    let mut desktop = Desktop::new();
+    open(&mut desktop, 1);
+    assert_eq!((desktop.outputs().count(), desktop.output_in_use()), (0, None));
+    desktop.apply(Command::SetOutput(output(1)));
+    assert_eq!(shape(&desktop, 1), "[1]|");
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    let before = (rect(&desktop, 1), rect(&desktop, 2));
+    assert!(desktop.apply(Command::RemoveOutput(o(1))).contains(&Change::OutputRemoved(o(1))));
+    desktop.apply(Command::SetOutput(Output { id: o(2), ..output(1) }));
+    assert_eq!((shape(&desktop, 2), desktop.focus()), ("1|[2]|".into(), Some(w(2))));
+    assert_eq!((rect(&desktop, 1), rect(&desktop, 2)), before);
+}
+
+#[test]
+fn the_focus_goes_back_the_way_it_came() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    desktop.apply(Command::ActivateWindow(w(1)));
+    let order = |desktop: &Desktop| desktop.windows().map(|w| w.id.raw()).collect::<Vec<_>>();
+    assert_eq!(order(&desktop), [2, 3, 1]);
+    assert_eq!(desktop.apply(Command::RemoveWindow(w(1))).last(), Some(&Change::Focus(Some(w(3)))));
+    state(&mut desktop, 3, WindowState { minimized: true, ..Default::default() });
+    assert_eq!((desktop.focus(), order(&desktop)), (Some(w(2)), vec![3, 2]));
+    // A window that may not take the focus does not get it, not even as the only one.
+    let next = row(&desktop, 1)[1];
+    desktop.apply(Command::ActivateWorkspace(next));
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(4) }));
+    assert_eq!((desktop.focus(), order(&desktop)), (None, vec![4, 3, 2]));
+    // Activating a window goes where it is and shows it.
+    desktop.apply(Command::ActivateWindow(w(3)));
+    assert!(!desktop.window(w(3)).unwrap().state.minimized);
+    assert_eq!((desktop.focus(), shape(&desktop, 1)), (Some(w(3)), "[2 3]|4|".into()));
+}
+
+#[test]
+fn a_window_that_may_not_take_the_focus_opens_behind_the_one_that_has_it() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    open(&mut desktop, 2);
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(3) }));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(2))));
+}
+
+#[test]
+fn levels_order_the_windows_and_a_fullscreen_one_is_over_them_while_in_use() {
+    let mut desktop = desktop(1, Rules::default());
+    let level = |level| WindowState { level, ..Default::default() };
+    for (raw, level_of) in [(1, Level::OverFullscreen), (2, Level::Above), (3, Level::Normal), (4, Level::Normal)] {
+        desktop.apply(Command::AddWindow(NewWindow { state: level(level_of), ..window(raw) }));
+    }
+    assert_eq!(shape(&desktop, 1), "[3 4 2 1]|");
+    desktop.apply(Command::ActivateWindow(w(3)));
+    assert_eq!(shape(&desktop, 1), "[4 3 2 1]|");
+    state(&mut desktop, 3, WindowState { fullscreen: true, ..Default::default() });
+    assert_eq!(shape(&desktop, 1), "[4 2 3 1]|");
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(3)), ..window(5) }));
+    assert_eq!(shape(&desktop, 1), "[4 2 3 5 1]|");
+    let over_panel = |desktop: &Desktop| (1..=5).filter(|raw| desktop.is_over_panel(w(*raw))).collect::<Vec<_>>();
+    assert_eq!(over_panel(&desktop), [1, 3, 5]);
+    desktop.apply(Command::ActivateWindow(w(4)));
+    assert_eq!((shape(&desktop, 1), over_panel(&desktop)), ("[3 5 4 2 1]|".into(), vec![1]));
+    assert!(desktop.window(w(3)).unwrap().state.fullscreen);
+    desktop.apply(Command::ActivateWindow(w(5)));
+    assert_eq!((shape(&desktop, 1), over_panel(&desktop)), ("[4 2 3 5 1]|".into(), vec![1, 3, 5]));
+}
+
+#[test]
+fn a_dialog_is_at_least_on_the_level_of_its_parent() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(2) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), ..window(3) }));
+    let levels = |desktop: &Desktop| [1, 2, 3, 9].map(|raw| desktop.level(w(raw)));
+    state(&mut desktop, 2, WindowState { level: Level::Above, ..Default::default() });
+    assert_eq!(levels(&desktop), [Level::Normal, Level::Above, Level::Above, Level::Normal]);
+    state(&mut desktop, 1, WindowState { level: Level::OverFullscreen, ..Default::default() });
+    assert_eq!(levels(&desktop), [Level::OverFullscreen, Level::OverFullscreen, Level::OverFullscreen, Level::Normal]);
+}
+
+#[test]
+fn dialogs_stay_with_their_parent() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), size: Size::new(400., 200.), ..window(2) }));
+    assert_eq!(rect(&desktop, 2), Rect::new(760., 456., 400., 200.));
+    open(&mut desktop, 3);
+    desktop.apply(Command::ActivateWindow(w(1)));
+    assert_eq!(shape(&desktop, 1), "[3 1 2]|");
+    let next = row(&desktop, 1)[1];
+    desktop.apply(Command::MoveToWorkspace { window: w(2), workspace: next });
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[3]|1 2|".into(), Some(w(3))));
+    // One that opens there does not pull the user along.
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(4) }));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[3]|1 2 4|".into(), Some(w(3))));
+    desktop.apply(Command::RemoveWindow(w(1)));
+    assert_eq!(desktop.window(w(2)).unwrap().parent, None);
+}
+
+#[test]
+fn a_dialog_that_gets_its_parent_later_goes_to_it() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    open(&mut desktop, 3);
+    let changes = desktop.apply(Command::SetParent { window: w(3), parent: Some(w(1)) });
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("1 3|[2]|".into(), Some(w(2))));
+    assert!(changes.contains(&Change::Window(w(3))) && changes.contains(&Change::Focus(Some(w(2)))));
+}
+
+#[test]
+fn a_window_that_gets_a_parent_brings_its_own_dialogs() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    open(&mut desktop, 2);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 3);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(3)), ..window(4) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(4)), ..window(5) }));
+    let changes = desktop.apply(Command::SetParent { window: w(3), parent: Some(w(1)) });
+    assert_eq!(shape(&desktop, 1), "1 3 4 5 2|[]");
+    assert!([3, 4, 5].iter().all(|raw| changes.contains(&Change::Window(w(*raw)))));
+}
+
+#[test]
+fn a_sticky_window_comes_along_and_makes_no_workspace() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let sticky = WindowState { sticky: true, ..Default::default() };
+    desktop.apply(Command::AddWindow(NewWindow { state: sticky, ..window(2) }));
+    go(&mut desktop, 1, 1);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("1|[2]".into(), Some(w(2))));
+    // During a swipe it stays where it is.
+    let ids = row(&desktop, 1);
+    let place = |workspace| {
+        let placement = desktop.placement_at(o(1), View::Desktop, workspace);
+        placement.windows.into_iter().map(|(id, rect)| (id.raw(), rect.x)).collect::<Vec<_>>()
+    };
+    let at = rect(&desktop, 1).x;
+    assert_eq!(place(ids[0]), [(1, at), (2, at)]);
+    assert_eq!(place(ids[1]), [(1, at - 2020.), (2, at)]);
+}
+
+#[test]
+fn a_window_in_no_list_is_in_the_picture_and_nowhere_else() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 1);
+    let place = Some(Point::new(1601.5, -7.));
+    let changes = desktop.apply(Command::AddWindow(NewWindow { place, listed: false, ..window(2) }));
+    let workspace = row(&desktop, 1)[1];
+    assert_eq!(changes, [Change::Window(w(2)), Change::Stacking(workspace)]);
+    // To the pixel, also outside of the work area.
+    assert_eq!(rect(&desktop, 2), Rect::new(1601.5, -7., 800., 600.));
+    assert_eq!(shape(&desktop, 1), "1|[2]");
+    assert!(desktop.placement(o(1), View::Desktop).windows.contains(&(w(2), rect(&desktop, 2))));
+
+    assert!(desktop.apply(Command::ActivateWindow(w(2))).is_empty());
+    assert_eq!((desktop.focus(), desktop.windows().count(), desktop.all_windows().count()), (None, 1, 2));
+    for view in [View::Windows, View::Apps] {
+        assert!(desktop.placement(o(1), view).windows.iter().all(|(id, _)| *id != w(2)));
+    }
+    // It is not lost with a workspace that goes away under it.
+    desktop.apply(Command::ActivateWindow(w(1)));
+    desktop.apply(Command::SetRules(rules(Count::Fixed(1), Displays::Primary)));
+    assert_eq!(shape(&desktop, 1), "[2 1]");
+}
+
+#[test]
+fn a_window_goes_back_to_its_place_from_whatever_it_was() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let own = rect(&desktop, 1);
+    let area = Rect::new(0., 32., 1920., 1048.);
+    desktop.apply(Command::Tile { window: w(1), tile: Some(Tile::Right) });
+    assert_eq!(rect(&desktop, 1), Rect::new(960., 32., 960., 1048.));
+    state(&mut desktop, 1, WindowState { maximized: true, tile: Some(Tile::Right), ..Default::default() });
+    assert_eq!(rect(&desktop, 1), area);
+    state(&mut desktop, 1, WindowState { maximized: true, fullscreen: true, ..Default::default() });
+    assert_eq!(rect(&desktop, 1), Rect::new(0., 0., 1920., 1080.));
+    assert!(desktop.apply(Command::SetRect { window: w(1), rect: own }).is_empty());
+    state(&mut desktop, 1, WindowState { maximized: true, ..Default::default() });
+    // It follows its output.
+    let small = Output { rect: Rect::new(0., 0., 1000., 700.), ..output(1) };
+    desktop.apply(Command::SetOutput(small));
+    assert_eq!(rect(&desktop, 1), Rect::new(0., 32., 1000., 668.));
+    state(&mut desktop, 1, WindowState::default());
+    assert_eq!((rect(&desktop, 1), desktop.window(w(1)).unwrap().restore), (Rect::new(200., 100., 800., 600.), None));
+}
+
+#[test]
+fn the_safe_area_is_kept_with_and_without_a_panel() {
+    let mut desktop = desktop(1, Rules::default());
+    let notch = |notch, top| {
+        let reserved = Insets { top, ..Insets::default() };
+        Output { rect: Rect::new(0., 0., 1512., 982.), reserved, notch: Some(notch), ..output(1) }
+    };
+    for (cut, top, area) in [
+        (Rect::new(663., 0., 185., 38.), 0., Rect::new(0., 38., 1512., 944.)),
+        (Rect::new(663., 0., 185., 38.), 40., Rect::new(0., 40., 1512., 942.)),
+        // Turned to the right.
+        (Rect::new(1474., 400., 38., 185.), 32., Rect::new(0., 32., 1474., 950.)),
+    ] {
+        desktop.apply(Command::SetOutput(notch(cut, top)));
+        assert_eq!(desktop.work_area(o(1)), Some(area));
+    }
+}
+
+#[test]
+fn a_window_moved_to_another_output_is_on_the_workspace_shown_there() {
+    let mut desktop = desktop(2, rules(Count::Dynamic, Displays::Separate));
+    open(&mut desktop, 1);
+    let to = Rect::new(2100., 100., 800., 600.);
+    let changes = desktop.apply(Command::SetRect { window: w(1), rect: to });
+    assert_eq!((shape(&desktop, 1), shape(&desktop, 2)), ("[]|".into(), "[1]|".into()));
+    assert!(changes.contains(&Change::Window(w(1))));
+    assert_eq!((rect(&desktop, 1), desktop.output_in_use()), (to, Some(o(2))));
+    assert_eq!(desktop.apply(Command::SetRect { window: w(1), rect: Rect { x: 2101., ..to } }), [Change::Window(w(1))]);
+}
+
+#[test]
+fn after_a_swipe_what_is_typed_goes_to_the_new_workspace_at_once() {
+    let mut desktop = desktop(1, rules(Count::Fixed(9), Displays::Primary));
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    let at = |ms: u64| Time::from_start(Duration::from_millis(ms));
+    // A key goes back to the first one, and fingers catch that on its way and turn it round.
+    let mut progress = Motion::at(1.);
+    go(&mut desktop, 1, 0);
+    progress.to(at(0), 0., Style::new(250, Curve::EaseOutCubic));
+    assert_eq!(desktop.focus(), Some(w(1)));
+    let config = TrackerConfig { stops: 0..=8, distance: 400., fling: 600., long: false };
+    let mut tracker = Tracker::new(config, at(80), progress.sample(at(80)).value);
+    (1..=5).for_each(|i| progress.jump(tracker.update(at(80 + 8 * i), 12.)));
+    let release = tracker.release(at(120));
+    progress.release(at(120), release);
+    go(&mut desktop, 1, release.target as usize);
+    assert_eq!((release.target, desktop.focus()), (1., Some(w(2))));
+    assert!(!progress.is_settled(at(120)));
+}
