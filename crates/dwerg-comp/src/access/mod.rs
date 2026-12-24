@@ -197,6 +197,12 @@ fn filter(grants: &Arc<RwLock<Grants>>, global: Restricted) -> impl Fn(&Client) 
 }
 
 impl State {
+    /// Has the next programs that connect not answer whether they are games.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn set_silent(&self, programs: usize) {
+        peer::SILENT.store(programs, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Takes a connection to the public socket. What a client is offered can depend on whether it is a game, and it is
     /// offered that once, so it becomes a client when that is known.
     pub(crate) fn meet(&mut self, stream: UnixStream) {

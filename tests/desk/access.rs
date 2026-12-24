@@ -2,9 +2,10 @@
 
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 use dwerg_comp::control;
@@ -175,4 +176,29 @@ fn a_namespace_does_not_make_a_program_another_one() {
     assert!(!is_privileged(&inside("-rm")));
     assert!(!is_privileged(&run("-rm", r#"exec "$1""#).stdout), "the allowed file, where the link proves nothing");
     assert!(is_privileged(&run("-m", r#"exec "$1""#).stdout), "the allowed file, seen from another mount namespace");
+}
+
+#[test]
+fn programs_that_do_not_answer_who_they_are_keep_nobody_waiting() {
+    let desk = Desk::start(&["640x480"]);
+    // The second time there are as many as are asked at once, together with the first.
+    for silent in [1, 15] {
+        desk.control(&control::Command::Silent { programs: silent });
+        let connect = |_| UnixStream::connect(desk.socket()).unwrap();
+        let mut strangers: Vec<_> = (0..silent).map(connect).collect();
+        for stranger in &mut strangers {
+            // `wl_display.sync`, which only a client gets an answer to.
+            stranger.write_all(&[1u32, 12 << 16, 2].map(u32::to_ne_bytes).concat()).unwrap();
+            stranger.set_nonblocking(true).unwrap();
+        }
+        let now = desk.report().now;
+        // The clock stands still, so this one did not wait, and neither did who let it in.
+        crate::windows::app(&desk).sync();
+        assert_eq!(desk.report().now, now);
+        let mut answered =
+            || strangers.iter_mut().filter_map(|one| one.read(&mut [0; 64]).ok()).filter(|n| *n > 0).count();
+        assert_eq!(answered(), 0, "nobody knows yet what they are");
+        desk.advance(Duration::from_millis(50));
+        assert_eq!(answered(), silent, "they are let in without an answer");
+    }
 }

@@ -120,6 +120,11 @@ pub enum Command {
         /// Whether they are.
         ready: bool,
     },
+    /// Have the next programs that connect keep whoever reads their memory waiting, as one can that wants to.
+    Silent {
+        /// How many of them.
+        programs: usize,
+    },
     /// Put other settings in place of the ones in use.
     Settings {
         /// As in the user's file. What it leaves out is at its default.
@@ -441,6 +446,7 @@ impl State {
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
             Command::Ready { size, ready } => self.set_ready(size, ready),
+            Command::Silent { programs } => self.set_silent(programs),
             Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
             Command::Connect { output } => {
                 let output = output.parse()?;

@@ -31,6 +31,10 @@ const PARENTS: usize = 16;
 /// How many programs are asked at once whether they are a game. More of them do not answer, and the next ones count as none.
 const ASKED: usize = 16;
 
+/// How many of the next programs keep whoever reads their memory waiting for good.
+#[cfg(feature = "test-control")]
+pub(super) static SILENT: AtomicUsize = AtomicUsize::new(0);
+
 /// Says that nobody works on an answer any more, whether there is one or not.
 pub(super) struct Answered(pub Ping);
 
@@ -115,7 +119,13 @@ impl Peer {
             BUSY.fetch_sub(1, Ordering::Relaxed);
             return;
         }
+        #[cfg(feature = "test-control")]
+        let silent = SILENT.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1)).is_ok();
         let ask = move || {
+            #[cfg(feature = "test-control")]
+            while silent {
+                thread::park();
+            }
             let game = self.is_game();
             if self.runs() {
                 answer.get_or_init(|| game);
