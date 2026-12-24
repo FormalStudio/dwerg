@@ -16,11 +16,18 @@ then on any Linux machine.
    his own GNOME extension (FormalSnake/gnome-now-playing) carried over as it is, not a new design.
    The emoji picker is new and has to be better than Smile opened by a key, which he has today. So is a panel for AirPods and for Nothing and CMF headphones: battery, noise control, and
    the settings their own apps have.
-5. It has a plugin system.
+5. It has a plugin system, and a plugin cannot freeze or crash the desktop.
 6. Its apps are NativeDesktop apps. Trove is the file manager.
 
 7. It is designed better than FormalShell, the owner's earlier shell. FormalShell's features and
    service code may be reused, its look and layout may not. GNOME's finish is the lowest bar.
+
+8. It fixes what people commonly complain about in GNOME. Where nearly everyone agrees, the default
+   changes. Where people disagree, GNOME's behaviour stays the default and there is a setting.
+9. It can be configured. A behaviour someone reasonably wants different has a setting, in the
+   Settings app and in the file. What has no setting can be changed by a plugin: plugins may read
+   and set settings, and replace parts of the shell, not only add to it. None of this weakens
+   requirement 5's promise: a plugin cannot freeze the desktop.
 
 ## How we know
 
