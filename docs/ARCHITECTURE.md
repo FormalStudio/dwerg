@@ -222,7 +222,7 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, cosmic-text, image
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, cosmic-text, image, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay
   dwerg            the binary, which picks a backend                      comp, tty
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita
