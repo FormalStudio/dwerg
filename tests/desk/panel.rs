@@ -79,8 +79,7 @@ fn keys_go_through_the_bar_and_open_what_they_are_on() {
     assert!(stage.bar(1, 32) == first, "it goes round the end");
     stage.key(ENTER);
     assert!(stage.bar(1, 32) != first);
-    stage.key(ENTER);
-    assert!(stage.bar(1, 32) == first);
+    // The keyboard is the search entry's then, whose Escape closes the overview.
     stage.key(ESCAPE);
     let rest = stage.bar(1, 32);
     stage.key(RIGHT);

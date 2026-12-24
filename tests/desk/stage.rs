@@ -3,22 +3,28 @@
 use std::time::{Duration, Instant};
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_test::{Desk, DeskOptions, Image, Report, ScriptedClient, program, root};
+use dwerg_test::{Desk, DeskOptions, Image, Report, ScriptedClient, Window, program, root};
 use tempfile::TempDir;
 
 /// Codes of `linux/input-event-codes.h`.
 pub const LEFT: u32 = 0x110;
+pub const RIGHT_BUTTON: u32 = 0x111;
 pub const MIDDLE: u32 = 0x112;
 pub const ESCAPE: u32 = 1;
 pub const TAB: u32 = 15;
 pub const ENTER: u32 = 28;
 pub const RIGHT: u32 = 106;
+pub const DOWN: u32 = 108;
+pub const UP: u32 = 103;
+pub const MENU: u32 = 127;
 const STATUS: [&str; 3] = ["network-wired-symbolic", "audio-volume-high-symbolic", "system-shutdown-symbolic"];
 
 /// A scene that is open.
 pub struct Stage {
     pub desk: Desk,
-    _app: ScriptedClient,
+    pub app: ScriptedClient,
+    /// The windows of the scene, in its order.
+    pub windows: Vec<Window>,
     folder: TempDir,
 }
 
@@ -31,7 +37,7 @@ pub struct Scene<'a> {
     /// The installed apps: name and icon. The id is `org.example.` and the name, and to start one leaves a file with its
     /// name in the scene's folder.
     pub apps: &'a [(&'a str, &'a str)],
-    /// The names of the apps with a window, for each window. With one there are two workspaces.
+    /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
     /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
@@ -74,12 +80,17 @@ impl Scene<'_> {
         let outputs = self.outputs.iter().map(ToString::to_string).collect();
         let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
         let mut app = desk.connect();
+        let mut windows = Vec::new();
         for name in self.windows {
-            app.window(&format!("org.example.{name}"), (400, 300), 0xff80_8080);
+            let (name, title) = name.split_once(": ").unwrap_or((name, name));
+            let window = app.window(&format!("org.example.{name}"), (400, 300), 0xff80_8080);
+            window.toplevel.set_title(title.into());
+            windows.push(window);
         }
+        app.sync();
         // Not on the bar, which is under where it begins.
         desk.control(&Command::Pointer { x: 320., y: 300. });
-        let stage = Stage { desk, _app: app, folder };
+        let stage = Stage { desk, app, windows, folder };
         let panels = self.outputs.len();
         stage.rest(|report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() >= panels);
         stage
@@ -89,20 +100,37 @@ impl Scene<'_> {
 impl Stage {
     /// Waits until something is so and the shell has nothing more to draw.
     pub fn rest(&self, so: impl Fn(&Report) -> bool) {
-        let commits = |report: &Report| report.surfaces.iter().map(|surface| surface.commits).sum::<u64>();
-        let (mut last, mut since) = (0, Instant::now());
+        let changes = |report: &Report| {
+            let commits: u64 = report.surfaces.iter().map(|surface| surface.commits).sum();
+            (commits, report.frames.iter().filter(|frame| frame.changed).count())
+        };
+        self.desk.control(&Command::Reset);
+        let (mut last, mut since) = ((0, 0), Instant::now());
         self.desk.until("the shell has drawn everything", |report| {
-            if commits(report) != last || !so(report) {
-                (last, since) = (commits(report), Instant::now());
+            if changes(report) != last || !so(report) {
+                (last, since) = (changes(report), Instant::now());
             }
             since.elapsed() > Duration::from_millis(400)
         });
         self.desk.frame();
     }
 
+    /// Closes the overview with 0, and opens it with 1, or with 2 for the app grid.
+    pub fn overview(&self, view: u32) {
+        self.desk.control(&Command::Overview { view });
+        self.rest(|_| true);
+    }
+
     pub fn point(&self, x: f64, y: f64) {
         self.desk.control(&Command::Pointer { x, y });
         self.rest(|_| true);
+    }
+
+    /// Points at something and waits until a popup of it has been drawn.
+    pub fn point_for_popup(&self, x: f64, y: f64) {
+        self.desk.control(&Command::Pointer { x, y });
+        let popup = |commit: &(Option<u32>, String)| commit.0.is_none() && commit.1.is_empty();
+        self.rest(|report| report.frames.iter().any(|frame| frame.commits.iter().any(popup)));
     }
 
     pub fn click(&self, code: u32) {
@@ -121,6 +149,11 @@ impl Stage {
     pub fn key(&self, code: u32) {
         self.press(code);
         self.rest(|_| true);
+    }
+
+    /// The user's settings as they are now.
+    pub fn settings(&self) -> String {
+        std::fs::read_to_string(self.folder.path().join("settings.toml")).unwrap()
     }
 
     /// Whether an app was started.

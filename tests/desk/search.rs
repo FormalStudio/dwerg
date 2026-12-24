@@ -1,0 +1,120 @@
+//! The search entry in the overview.
+
+use dwerg_comp::control::Command;
+use dwerg_test::{Image, golden};
+
+use crate::stage::*;
+
+/// Letters of `linux/input-event-codes.h`.
+const A: u32 = 30;
+const C: u32 = 46;
+const E: u32 = 18;
+const N: u32 = 49;
+const O: u32 = 24;
+const T: u32 = 20;
+const CONTROL: u32 = 29;
+const BACKSPACE: u32 = 14;
+const HOME: u32 = 102;
+
+const PINS: &str = "dock.pinned = [\"org.example.Browser\"]\nappearance.dark = true\n";
+
+fn scene<'a>() -> Scene<'a> {
+    Scene { outputs: &["960x640"], settings: PINS, apps: &[("Browser", "text-html")], ..Scene::default() }
+}
+
+impl Stage {
+    /// The highest rows of the output, in which the entry is.
+    fn head(&self) -> Image {
+        crop(&self.desk.capture(1), 0, 110)
+    }
+
+    fn write(&self, letters: &[u32]) {
+        letters.iter().for_each(|code| self.press(*code));
+        self.rest(|_| true);
+    }
+}
+
+#[test]
+fn the_entry_is_where_gnomes_is() {
+    let stage = Scene { outputs: &["1920x1080"], ..scene() }.open();
+    let before = stage.head();
+    stage.overview(1);
+    let entry = gnome("overview-1", ".search-entry")[0];
+    let ours = stage.head();
+    let places = (34..110).flat_map(|y| (700..1220).map(move |x| (x, y)));
+    let ground = ours.at(700, 100);
+    near("the entry", around(places.filter(|(x, y)| ours.at(*x, *y) != ground)), entry);
+    stage.key(ESCAPE);
+    assert!(stage.head() == before, "Escape closes the overview");
+}
+
+#[test]
+fn what_is_typed_in_the_overview_is_in_the_entry() {
+    let stage = scene().open();
+    stage.overview(1);
+    let empty = stage.head();
+    golden!("shell", "search", empty);
+    stage.write(&[N, O, T, E]);
+    let written = stage.head();
+    golden!("shell", "search-written", written);
+
+    stage.press(HOME);
+    stage.write(&[A, BACKSPACE, C, BACKSPACE]);
+    stage.key(RIGHT);
+    assert!(stage.head() != written, "the caret is after the first letter");
+    stage.key(ESCAPE);
+    assert!(stage.head() == empty, "Escape empties it first");
+
+    stage.write(&[N, O, T, E]);
+    stage.point(645., 62.);
+    stage.click(LEFT);
+    assert!(stage.head() == empty, "so does its button");
+}
+
+#[test]
+fn the_keyboard_goes_from_the_entry_to_the_dash_and_back_with_a_letter() {
+    let stage = scene().open();
+    stage.overview(1);
+    let rest = stage.desk.capture(1);
+    stage.key(TAB);
+    assert!(stage.desk.capture(1) != rest, "the first item of the dash has the ring");
+    stage.write(&[N, O]);
+    let from_dash = stage.desk.capture(1);
+    stage.key(ESCAPE);
+    stage.write(&[N, O]);
+    assert!(stage.desk.capture(1) == from_dash, "the letters are in the entry and the ring is gone");
+
+    stage.key(ESCAPE);
+    stage.key(TAB);
+    stage.key(ENTER);
+    assert!(stage.started("Browser"));
+    stage.overview(1);
+    assert!(stage.desk.capture(1) == rest, "no ring the next time");
+    stage.write(&[N, O]);
+    assert!(stage.desk.capture(1) == from_dash);
+    stage.key(ESCAPE);
+    stage.key(ESCAPE);
+    stage.overview(1);
+    assert!(stage.desk.capture(1) == rest);
+}
+
+#[test]
+fn a_text_that_is_longer_than_the_entry_and_one_from_the_right() {
+    let stage = scene().open();
+    stage.overview(1);
+    for _ in 0..16 {
+        stage.write(&[N, O, T, E]);
+    }
+    golden!("shell", "search-long", stage.head());
+    stage.desk.control(&Command::Key { code: CONTROL, pressed: true });
+    stage.press(A);
+    stage.desk.control(&Command::Key { code: CONTROL, pressed: false });
+    stage.press(N);
+    stage.write(&[BACKSPACE]);
+    let settings = format!("{PINS}fonts.scale = 2.0");
+    let large = Scene { settings: &settings, language: "ar_EG.UTF-8", ..scene() }.open();
+    large.overview(1);
+    golden!("shell", "search-large-rtl", crop(&large.desk.capture(1), 0, 200));
+    large.write(&[N, O, T, E]);
+    golden!("shell", "search-written-large-rtl", crop(&large.desk.capture(1), 0, 200));
+}
