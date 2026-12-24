@@ -1,0 +1,378 @@
+//! A client whose every object is at hand and whose every event is kept as text, for protocols that `ScriptedClient`
+//! does not speak.
+#![expect(dead_code, reason = "the tests of windows and popups use the rest")]
+
+use std::{fs::File, io::Write, os::fd::AsFd};
+
+use dwerg_protocol::client::{
+    dwerg_drag_v1::DwergDragV1,
+    dwerg_input_method_v1::DwergInputMethodV1,
+    dwerg_shell_v1::{DwergShellV1, Role},
+    dwerg_surface_v1::{self, DwergSurfaceV1},
+};
+use rustix::fs::MemfdFlags;
+use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    backend::{ObjectId, WaylandError},
+    protocol::{
+        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard::WlKeyboard,
+        wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry,
+        wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+    },
+};
+use wayland_protocols::{
+    wp::{
+        fractional_scale::v1::client::{
+            wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        text_input::zv3::client::{
+            zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
+        },
+    },
+    xdg::{
+        decoration::zv1::client::{
+            zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+        },
+        shell::client::{
+            xdg_popup::XdgPopup,
+            xdg_positioner::{Anchor, Gravity, XdgPositioner},
+            xdg_surface::{self, XdgSurface},
+            xdg_toplevel::XdgToplevel,
+            xdg_wm_base::{self, XdgWmBase},
+        },
+    },
+};
+
+/// What the compositor said, in order.
+#[derive(Default)]
+pub struct Heard {
+    globals: Vec<(u32, String, u32)>,
+    events: Vec<(ObjectId, String)>,
+    serials: Vec<(ObjectId, u32)>,
+}
+
+/// The connection and what every test needs of it.
+pub struct App {
+    pub handle: QueueHandle<Heard>,
+    pub compositor: WlCompositor,
+    pub subcompositor: WlSubcompositor,
+    pub shm: WlShm,
+    pub wm: XdgWmBase,
+    pub seat: WlSeat,
+    pub pointer: WlPointer,
+    pub keyboard: WlKeyboard,
+    pub outputs: Vec<WlOutput>,
+    pub shell: Option<DwergShellV1>,
+    registry: WlRegistry,
+    connection: Connection,
+    queue: EventQueue<Heard>,
+    heard: Heard,
+}
+
+/// A window with all its objects.
+#[derive(Clone)]
+pub struct Window {
+    pub surface: WlSurface,
+    pub xdg: XdgSurface,
+    pub toplevel: XdgToplevel,
+}
+
+/// A popup with all its objects.
+#[derive(Clone)]
+pub struct Popup {
+    pub surface: WlSurface,
+    pub xdg: XdgSurface,
+    pub popup: XdgPopup,
+}
+
+/// A surface with a role.
+#[derive(Clone)]
+pub struct Part {
+    pub surface: WlSurface,
+    pub role: DwergSurfaceV1,
+}
+
+impl App {
+    /// On a socket, or as the client that a `ScriptedClient` is.
+    pub fn new(connection: Connection) -> Self {
+        let mut queue = connection.new_event_queue::<Heard>();
+        let handle = queue.handle();
+        let registry = connection.display().get_registry(&handle, ());
+        let mut heard = Heard::default();
+        queue.roundtrip(&mut heard).unwrap();
+        let find = |name: &str| heard.globals.iter().find(|g| g.1 == name).map(|g| (g.0, g.2));
+        let seat: WlSeat = registry.bind(find("wl_seat").unwrap().0, 5, &handle, ());
+        let shell = find("dwerg_shell_v1").map(|(name, version)| registry.bind(name, version, &handle, ()));
+        let outputs = heard.globals.iter().filter(|g| g.1 == "wl_output");
+        let mut app = Self {
+            compositor: registry.bind(find("wl_compositor").unwrap().0, 6, &handle, ()),
+            subcompositor: registry.bind(find("wl_subcompositor").unwrap().0, 1, &handle, ()),
+            shm: registry.bind(find("wl_shm").unwrap().0, 1, &handle, ()),
+            wm: registry.bind(find("xdg_wm_base").unwrap().0, 5, &handle, ()),
+            pointer: seat.get_pointer(&handle, ()),
+            keyboard: seat.get_keyboard(&handle, ()),
+            outputs: outputs.map(|g| registry.bind(g.0, 4, &handle, ())).collect(),
+            seat,
+            shell,
+            registry,
+            connection,
+            handle,
+            queue,
+            heard,
+        };
+        app.sync();
+        app
+    }
+
+    /// A global by its interface.
+    pub fn bind<I: Proxy + 'static>(&self) -> I
+    where
+        Heard: Dispatch<I, ()>,
+    {
+        let global = self.heard.globals.iter().find(|g| g.1 == I::interface().name).unwrap();
+        self.registry.bind(global.0, global.2.min(I::interface().version), &self.handle, ())
+    }
+
+    /// Sends everything and waits until the compositor has done it.
+    pub fn sync(&mut self) {
+        self.queue.roundtrip(&mut self.heard).unwrap();
+    }
+
+    /// The interface and code of the protocol error that the requests so far have to lead to.
+    pub fn error(&mut self) -> (String, u32) {
+        match self.queue.roundtrip(&mut self.heard) {
+            Err(wayland_client::DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
+            other => panic!("no protocol error: {other:?}"),
+        }
+    }
+
+    /// Whether the compositor has ended this client, with or without an error it could read.
+    pub fn is_dead(&mut self) -> bool {
+        (0..3).any(|_| self.queue.roundtrip(&mut self.heard).is_err())
+    }
+
+    /// What an object was told, in order.
+    pub fn told(&self, object: &impl Proxy) -> Vec<&str> {
+        let id = object.id();
+        self.heard.events.iter().filter(|(of, _)| *of == id).map(|(_, event)| event.as_str()).collect()
+    }
+
+    /// The last event of an object that begins like this.
+    pub fn last(&self, object: &impl Proxy, event: &str) -> Option<&str> {
+        self.told(object).into_iter().rfind(|told| told.starts_with(event))
+    }
+
+    /// Forgets the events so far.
+    pub fn forget(&mut self) {
+        self.heard.events.clear();
+    }
+
+    /// The serial of the last event of an object that had one.
+    pub fn serial(&self, object: &impl Proxy) -> u32 {
+        let id = object.id();
+        self.heard.serials.iter().rfind(|(of, _)| *of == id).expect("no event with a serial").1
+    }
+
+    /// Acknowledges the last configure.
+    pub fn ack(&self, xdg: &XdgSurface) {
+        xdg.ack_configure(self.serial(xdg));
+    }
+
+    pub fn surface(&self) -> WlSurface {
+        self.compositor.create_surface(&self.handle, ())
+    }
+
+    /// A buffer of one colour, 0xAARRGGBB, not multiplied by alpha.
+    pub fn buffer(&self, (width, height): (i32, i32), color: u32) -> WlBuffer {
+        let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
+        file.write_all(&color.to_le_bytes().repeat((width * height) as usize)).unwrap();
+        let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
+        let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
+        pool.destroy();
+        buffer
+    }
+
+    /// Attaches a picture of one colour, which the next commit shows.
+    pub fn paint(&self, surface: &WlSurface, size: (i32, i32), color: u32) {
+        surface.attach(Some(&self.buffer(size, color)), 0, 0);
+        surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+    }
+
+    /// A window that has asked for its first configure and got it.
+    pub fn bare_window(&mut self) -> Window {
+        let surface = self.surface();
+        let xdg = self.wm.get_xdg_surface(&surface, &self.handle, ());
+        let toplevel = xdg.get_toplevel(&self.handle, ());
+        surface.commit();
+        self.sync();
+        self.ack(&xdg);
+        Window { surface, xdg, toplevel }
+    }
+
+    /// A window of one colour.
+    pub fn window(&mut self, size: (i32, i32), color: u32) -> Window {
+        let window = self.bare_window();
+        self.paint(&window.surface, size, color);
+        window.surface.commit();
+        self.sync();
+        window
+    }
+
+    /// A positioner for a popup that hangs from the lower left corner of a rectangle.
+    pub fn below(&self, size: (i32, i32), (x, y, width, height): (i32, i32, i32, i32)) -> XdgPositioner {
+        let positioner = self.wm.create_positioner(&self.handle, ());
+        positioner.set_size(size.0, size.1);
+        positioner.set_anchor_rect(x, y, width, height);
+        positioner.set_anchor(Anchor::BottomLeft);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner
+    }
+
+    /// A popup before its first commit.
+    pub fn bare_popup(&self, parent: Option<&XdgSurface>, positioner: &XdgPositioner) -> Popup {
+        let surface = self.surface();
+        let xdg = self.wm.get_xdg_surface(&surface, &self.handle, ());
+        let popup = xdg.get_popup(parent, positioner, &self.handle, ());
+        Popup { surface, xdg, popup }
+    }
+
+    /// Gives a popup its picture, once it knows its size.
+    pub fn show_popup(&mut self, popup: &Popup, size: (i32, i32), color: u32) {
+        popup.surface.commit();
+        self.sync();
+        self.ack(&popup.xdg);
+        self.paint(&popup.surface, size, color);
+        popup.surface.commit();
+        self.sync();
+    }
+
+    /// Asks for a role and waits for the first configure.
+    pub fn part(&mut self, role: Role, name: &str, output: Option<usize>, size: (i32, i32)) -> Part {
+        let surface = self.surface();
+        let shell = self.shell.as_ref().expect("not the shell");
+        let output = output.map(|i| &self.outputs[i]);
+        let role = shell.get_surface(&surface, role, name.into(), output, &self.handle, ());
+        role.set_size(size.0, size.1);
+        surface.commit();
+        self.sync();
+        Part { surface, role }
+    }
+
+    /// Shows a picture of one colour in a surface with a role.
+    pub fn fill(&mut self, part: &Part, size: (i32, i32), color: u32) {
+        self.paint(&part.surface, size, color);
+        part.surface.commit();
+        self.sync();
+    }
+}
+
+impl Dispatch<WlRegistry, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlRegistry,
+        event: wl_registry::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_registry::Event::Global { name, interface, version } = event {
+            heard.globals.push((name, interface, version));
+        }
+    }
+}
+
+impl Dispatch<XdgWmBase, ()> for Heard {
+    fn event(_: &mut Self, wm: &XdgWmBase, event: xdg_wm_base::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            wm.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        xdg: &XdgSurface,
+        event: xdg_surface::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            heard.serials.push((xdg.id(), serial));
+        }
+        heard.events.push((xdg.id(), format!("{event:?}")));
+    }
+}
+
+impl Dispatch<DwergSurfaceV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        role: &DwergSurfaceV1,
+        event: dwerg_surface_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let dwerg_surface_v1::Event::Configure { serial, .. } = event {
+            role.ack_configure(serial);
+        }
+        if let dwerg_surface_v1::Event::Update { serial, .. } = event {
+            heard.serials.push((role.id(), serial));
+        }
+        heard.events.push((role.id(), format!("{event:?}")));
+    }
+}
+
+/// Keeps the events of these interfaces, and the serial of those that have one.
+macro_rules! keep {
+    ($($interface:ty $([$($event:path),+])?,)+) => {$(
+        impl Dispatch<$interface, ()> for Heard {
+            fn event(
+                heard: &mut Self,
+                object: &$interface,
+                event: <$interface as Proxy>::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                $(match &event {
+                    $($event { serial, .. } => heard.serials.push((object.id(), *serial)),)+
+                    _ => {}
+                })?
+                heard.events.push((object.id(), format!("{event:?}")));
+            }
+        }
+    )+};
+}
+
+use wayland_client::protocol::{wl_keyboard, wl_pointer};
+
+keep! {
+    WlBuffer,
+    WlCallback,
+    WlCompositor,
+    WlKeyboard [wl_keyboard::Event::Enter, wl_keyboard::Event::Key],
+    WlOutput,
+    WlPointer [wl_pointer::Event::Enter, wl_pointer::Event::Button],
+    WlRegion,
+    WlSeat,
+    WlShm,
+    WlShmPool,
+    WlSubcompositor,
+    WlSubsurface,
+    WlSurface,
+    WpFractionalScaleManagerV1,
+    WpFractionalScaleV1,
+    XdgPopup,
+    XdgPositioner,
+    XdgToplevel,
+    ZwpTextInputManagerV3,
+    ZwpTextInputV3,
+    ZxdgDecorationManagerV1,
+    ZxdgToplevelDecorationV1,
+    DwergShellV1,
+    DwergDragV1,
+    DwergInputMethodV1,
+}

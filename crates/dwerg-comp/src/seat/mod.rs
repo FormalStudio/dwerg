@@ -56,7 +56,7 @@ impl State {
         let output = self.output_in_use()?;
         let origin = self.outputs.rect(output)?;
         let at = Point::new(self.seats.pointer.x - origin.x, self.seats.pointer.y - origin.y);
-        self.scene.hit(output, self.now(), at)
+        self.scene.hit(output, self.now(), at, |_, _| true)
     }
 
     /// The pointer moved to a place on the desktop.
