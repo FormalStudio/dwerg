@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 #![allow(clippy::disallowed_methods, reason = "this process is not the compositor")]
 
+mod away;
+mod busy;
 mod hotplug;
 mod scanout;
 mod seat;

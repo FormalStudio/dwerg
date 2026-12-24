@@ -4,7 +4,7 @@
 //!
 //! What a piece of work needs is handed over to it and comes back with [`Done`], so nothing is locked on this side.
 
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 
 use dwerg_render::Time;
 use smithay::{
@@ -22,7 +22,10 @@ use smithay::{
     output::OutputModeSource,
     reexports::{
         calloop::channel::Sender,
-        drm::control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+        drm::{
+            Device as _,
+            control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+        },
     },
     utils::{Clock, Monotonic, Rectangle, Size, Transform},
 };
@@ -69,13 +72,13 @@ pub enum Done {
     Prepared {
         connector: connector::Handle,
         device: Box<DrmDevice>,
-        compositor: Result<Box<(Compositor, Mode, Vrr)>, String>,
+        compositor: Result<Box<(Compositor, Mode, Vrr)>, Refusal>,
     },
     /// The mode is set, or the driver has refused it. The time is what the kernel took.
     Lit {
         connector: connector::Handle,
         compositor: Box<Compositor>,
-        result: Result<Black, String>,
+        result: Result<Black, Refusal>,
         took: Duration,
     },
     PutOut {
@@ -85,8 +88,43 @@ pub enum Done {
     Flipped {
         connector: connector::Handle,
         compositor: Box<Compositor>,
-        result: Result<(), String>,
+        result: Result<(), Refusal>,
     },
+}
+
+/// Why a display does not have what was asked for.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The card was not this session's. That is heard of late, and is over again before it is heard of at times.
+    Taken,
+    Driver(String),
+}
+
+/// How long after the card was found to be another session's it is asked for again.
+pub const AGAIN: Duration = Duration::from_millis(100);
+
+/// Whether this session may set anything on the card.
+pub fn ours(card: &DrmDeviceFd) -> bool {
+    #[expect(
+        deprecated,
+        reason = "meant for clients; the kernel has no other question that only the card's owner may ask"
+    )]
+    let asked = card.generate_auth_token().and_then(|token| card.authenticate_auth_token(token));
+    !asked.is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+}
+
+/// What the driver says to something, and not what the kernel says to all who do not have the card.
+fn answer<T>(card: &DrmDeviceFd, mut ask: impl FnMut() -> Result<T, String>) -> Result<T, Refusal> {
+    // The second time is for a card that was away and is back.
+    for last in [false, true] {
+        match ask() {
+            Ok(it) => return Ok(it),
+            Err(_) if !ours(card) => return Err(Refusal::Taken),
+            Err(error) if last => return Err(Refusal::Driver(error)),
+            Err(_) => {}
+        }
+    }
+    Err(Refusal::Taken)
 }
 
 /// The time now, as the kernel stamps flips.
@@ -111,8 +149,12 @@ impl Work {
             Self::Prepare(what) => prepare(*what),
             Self::Light { connector, compositor, card } => {
                 let began = now();
-                let result = light(&compositor, card);
-                Done::Lit { connector, compositor, result, took: now() - began }
+                let result = answer(&card, || light(&compositor, card.clone()));
+                let took = now() - began;
+                if let Err(Refusal::Taken) = result {
+                    std::thread::sleep(AGAIN);
+                }
+                Done::Lit { connector, compositor, result, took }
             }
             Self::PutOut { connector, compositor, black } => {
                 // Dropping it switches the pipe off and waits until the kernel has.
@@ -180,7 +222,7 @@ pub fn flip(
     tell: Sender<Done>,
 ) -> std::io::Result<()> {
     let work = move || {
-        let result = compositor.queue_frame(number).map_err(|error| error.to_string());
+        let result = compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()));
         drop(tell.send(Done::Flipped { connector, compositor, result }));
     };
     std::thread::Builder::new().name("flip".into()).spawn(work).map(drop)
@@ -210,9 +252,10 @@ fn look(
 
 fn prepare(what: Preparation) -> Done {
     let Preparation { connector, crtc, modes, mut device, gbm, formats, name, builtin } = what;
-    let mut refused = String::from("it has no mode");
+    let card = device.device_fd().clone();
+    let mut refused = Refusal::Driver("it has no mode".into());
     for mode in modes {
-        match compositor(&mut device, &gbm, &formats, connector, crtc, mode) {
+        match answer(&card, || compositor(&mut device, &gbm, &formats, connector, crtc, mode)) {
             Ok(mut compositor) => {
                 let mut vrr = Vrr::new(builtin);
                 vrr.sync(&name, &mut Display(&mut compositor, connector));
@@ -222,8 +265,13 @@ fn prepare(what: Preparation) -> Done {
                     compositor: Ok(Box::new((compositor, mode, vrr))),
                 };
             }
+            Err(Refusal::Taken) => {
+                std::thread::sleep(AGAIN);
+                refused = Refusal::Taken;
+                break;
+            }
             Err(error) => {
-                tracing::warn!(?mode, %error, "the driver does not take a mode");
+                tracing::warn!(?mode, ?error, "the driver does not take a mode");
                 refused = error;
             }
         }

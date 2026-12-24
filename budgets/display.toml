@@ -9,3 +9,8 @@ waits-for = "dev/vm/run"
 limit = 2
 unit = "% of the refreshes of a display that show no new frame while another one comes and goes"
 waits-for = "dev/vm/run"
+
+[missed-on-a-busy-machine]
+limit = 2
+unit = "% of the refreshes of a display that show no new frame while three programs for each processor never rest"
+waits-for = "dev/vm/run"

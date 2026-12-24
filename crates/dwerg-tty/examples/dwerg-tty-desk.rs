@@ -1,7 +1,11 @@
 //! The compositor on real displays with its test control socket, as `tests/vm` starts it in the virtual machine:
-//! `dwerg-tty-desk <control socket> <wayland socket>`.
+//! `dwerg-tty-desk <control socket> <wayland socket>`. With `DWERG_TTY_TEST=loop` its main thread runs without a rest for a
+//! second, two seconds after the start.
 
-use dwerg_comp::{Compositor, Options};
+use std::time::{Duration, Instant};
+
+use dwerg_comp::{Compositor, Options, backend::BackendError};
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -12,6 +16,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let control = next()?.into();
     let socket = next()?.to_string_lossy().into_owned();
     let options = Options { socket: Some(socket), control: Some(control), pointer: true, ..Default::default() };
-    Compositor::new(options, dwerg_tty::open)?.run()?;
+    let loops = std::env::var("DWERG_TTY_TEST").is_ok_and(|test| test == "loop");
+    let compositor = Compositor::new(options, |handle| {
+        if loops {
+            let forever = |_, _: &mut (), _: &mut _| {
+                let begin = Instant::now();
+                while begin.elapsed() < Duration::from_secs(1) {}
+                TimeoutAction::Drop
+            };
+            let timer = Timer::from_duration(Duration::from_secs(2));
+            handle.insert_source(timer, forever).map_err(|error| BackendError::Unavailable(error.to_string()))?;
+        }
+        dwerg_tty::open(handle)
+    })?;
+    compositor.run()?;
     Ok(())
 }

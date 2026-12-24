@@ -94,6 +94,11 @@ impl Card {
         fs::write(self.dir.join(format!("connectors/{display}/status")), status).unwrap();
     }
 
+    /// Takes the whole card out of the machine.
+    pub fn lose(&self) {
+        fs::write(self.dir.join("enabled"), "0").unwrap();
+    }
+
     /// What the kernel has on its pipes and planes.
     pub fn state(&self) -> String {
         fs::read_to_string(format!("/sys/kernel/debug/dri/{}/state", self.number)).unwrap()

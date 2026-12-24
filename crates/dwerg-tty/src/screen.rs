@@ -80,6 +80,8 @@ pub struct Screen {
     pub early: Option<(Time, u64)>,
     /// Its first frame was seen, so it has a picture and takes others.
     pub lit: bool,
+    /// The compositor knows it. It goes on doing so while the display is lit anew, after another session had it.
+    pub known: bool,
     /// The time the last frame shows.
     pub shown_at: Time,
     /// The picture its mode was set with, until another one is seen.
@@ -125,6 +127,7 @@ impl Screen {
             flight: None,
             early: None,
             lit: false,
+            known: false,
             shown_at: Time::ZERO,
             black: None,
             number: 0,

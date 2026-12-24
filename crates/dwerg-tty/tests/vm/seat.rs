@@ -65,6 +65,11 @@ pub struct Seat {
 impl Seat {
     /// Starts it on a card, with other modes than the best ones for some connectors.
     pub fn start(card: &Card, modes: &str) -> Self {
+        Self::start_with(card, modes, &[])
+    }
+
+    /// The same with these in its environment.
+    pub fn start_with(card: &Card, modes: &str, environment: &[&str]) -> Self {
         let failed = Said;
         // logind starts a login on each terminal that is looked at, and that one hangs up whoever has the terminal.
         for terminal in [OURS, OTHER] {
@@ -101,10 +106,11 @@ impl Seat {
         }
         command.args(["-E", "XDG_SESSION_TYPE=wayland", "-E", "LIBSEAT_BACKEND=logind", "-E", "RUST_BACKTRACE=1"]);
         command.arg("-E").arg(format!("DWERG_GPU={}", card.path())).arg("-E").arg(format!("DWERG_MODES={modes}"));
-        for name in ["RUST_LOG", "DWERG_TTY_TEST"] {
-            if let Ok(value) = std::env::var(name) {
-                command.arg("-E").arg(format!("{name}={value}"));
-            }
+        for variable in environment {
+            command.args(["-E", variable]);
+        }
+        if let Ok(value) = std::env::var("RUST_LOG") {
+            command.arg("-E").arg(format!("RUST_LOG={value}"));
         }
         command.arg(program).arg(dir.join("control")).arg("wayland-test");
         assert!(command.status().unwrap().success());
@@ -272,6 +278,8 @@ impl Painter {
         let ends = Arc::new(AtomicBool::new(false));
         let end = ends.clone();
         let paint = move || {
+            // What is measured is not how late this is.
+            run("chrt", &["--rr", "-p", "1", &rustix::thread::gettid().to_string()]);
             for picture in pictures.iter().cycle().take_while(|_| !ends.load(Ordering::Relaxed)) {
                 let before = shell.heard.frames;
                 panel.surface.attach(Some(picture), 0, 0);
