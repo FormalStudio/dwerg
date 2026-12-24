@@ -55,7 +55,7 @@ pub struct Stop {
 
 /// A number that parts follow and the shell does not set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Number {
+enum Number {
     /// 0 closed, 1 window previews, 2 app grid.
     Overview,
     /// The index of the workspace that an output shows.
@@ -145,60 +145,27 @@ fn centred(size: Size, rect: Rect) -> (Point, f64) {
 }
 
 impl State {
-    /// The progress of a number, which begins with what holds now.
-    pub(crate) fn number(&mut self, number: Number) -> ProgressId {
-        if let Some(progress) = self.shell.numbers.get(&number) {
+    /// What a part follows.
+    fn number(&mut self, number: Number) -> ProgressId {
+        let window = match number {
+            Number::Overview => return self.desktop.overview(),
+            Number::Workspace(output) => return self.desktop.switch(output).unwrap_or(self.desktop.overview()),
+            Number::Hover(window) => window,
+        };
+        if let Some(progress) = self.shell.hovers.get(&window) {
             return *progress;
         }
-        let progress = self.scene.add_progress(Motion::at(self.number_now(number)));
-        self.shell.numbers.insert(number, progress);
+        let hovered = self.shell.hovered == Some(window);
+        let progress = self.scene.add_progress(Motion::at(hovered.into()));
+        self.shell.hovers.insert(window, progress);
         progress
-    }
-
-    fn number_now(&self, number: Number) -> f64 {
-        match number {
-            Number::Overview => f64::from(self.desktop.view() as u8),
-            Number::Workspace(output) => {
-                let layout = self.desktop.layout();
-                let active = layout.active_workspace(output);
-                layout.workspaces(output).position(|workspace| Some(workspace.id) == active).unwrap_or(0) as f64
-            }
-            Number::Hover(window) => (self.shell.hovered == Some(window)).into(),
-        }
-    }
-
-    /// Takes the numbers to what holds now, at once.
-    pub(super) fn take_numbers(&mut self) {
-        let numbers: Vec<_> = self.shell.numbers.iter().map(|(number, progress)| (*number, *progress)).collect();
-        for (number, progress) in numbers {
-            let now = self.number_now(number);
-            if let Some(progress) = self.scene.progress_mut(progress).filter(|progress| progress.target() != now) {
-                progress.jump(now);
-            }
-        }
     }
 
     /// Forgets the number of a window that is gone.
     pub(super) fn drop_hover(&mut self, window: WindowId) {
-        if let Some(progress) = self.shell.numbers.remove(&Number::Hover(window)) {
+        if let Some(progress) = self.shell.hovers.remove(&window) {
             self.scene.remove_progress(progress);
         }
-    }
-
-    /// Holds a number between two places of rest, as a finger does.
-    #[cfg(feature = "test-control")]
-    pub(crate) fn hold_number(&mut self, number: Number, at: f64) {
-        use dwerg_protocol::server::dwerg_desktop_v1::OverviewState;
-
-        let progress = self.number(number);
-        if let Some(progress) = self.scene.progress_mut(progress) {
-            progress.jump(at);
-        }
-        if number == Number::Overview {
-            let going = if at > 1. { OverviewState::Apps } else { OverviewState::Windows };
-            self.shell.desktops.iter().for_each(|desktop| desktop.overview(going));
-        }
-        self.redraw_all();
     }
 
     /// Another window's preview is pointed at, or none.
@@ -209,12 +176,13 @@ impl State {
         }
         let (now, style) = (self.now(), Style::new(200, Curve::EaseOutQuad));
         for window in before.into_iter().chain(window) {
-            let to = self.number_now(Number::Hover(window));
-            let progress = self.shell.numbers.get(&Number::Hover(window));
+            let to = (self.shell.hovered == Some(window)).into();
+            let progress = self.shell.hovers.get(&window);
             if let Some(progress) = progress.and_then(|progress| self.scene.progress_mut(*progress)) {
                 progress.to(now, to, style);
             }
         }
+        self.hover_preview(window);
         self.redraw_all();
     }
 
@@ -290,14 +258,14 @@ impl State {
             let at = self.scene.node(frame).map(|node| node.rect.at_rest()).unwrap_or_default();
             let bar = self.bar(on);
             let mut by = Point::default();
-            let holder = match part.attach {
+            let (holder, into) = match part.attach {
                 Attach::NotchLeft => {
                     by = Point::new(bar.notch.x - at.x, bar.notch.y - at.y);
-                    None
+                    (None, None)
                 }
                 Attach::NotchRight => {
                     by = Point::new(bar.notch.x + bar.notch.width - at.x, bar.notch.y - at.y);
-                    None
+                    (None, None)
                 }
                 Attach::NotchBottom => {
                     let place = Rect::new(bar.notch.x + bar.notch.width / 2., bar.height, 0., 0.);
@@ -306,15 +274,17 @@ impl State {
                     if let (Some(holder), Some(panel)) = (holder, bar.node) {
                         self.scene.restack(holder, Some(panel));
                     }
-                    holder
+                    (holder, holder)
                 }
                 Attach::WindowBottom | Attach::WindowCorner => {
                     let place = WindowId::new(part.target).and_then(|window| self.at_window(window, on, part.attach));
                     // One whose window is not on this output is not shown.
-                    let Some(place) = place else { continue };
-                    self.scene.insert(frame, Node::new(place, Content::None))
+                    let Some((workspace, point)) = place else { continue };
+                    let holder = self.scene.insert(frame, workspace);
+                    let point = Node::new(point, Content::None);
+                    (holder, holder.and_then(|holder| self.scene.insert(holder, point)))
                 }
-                _ => None,
+                _ => (None, None),
             };
             let zoom = (own.source.width / own.rect.width, own.source.height / own.rect.height);
             let source = |stop: &Stop| {
@@ -333,7 +303,7 @@ impl State {
                 input: part.kind == Kind::Picture,
                 ..Node::new(along.rect(|stop| moved(stop.rect, by)), content)
             };
-            let Some(node) = self.scene.insert(holder.unwrap_or(tree), node) else { continue };
+            let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
             pieces.push(Piece { part: part.clone(), node, holder, window });
@@ -446,20 +416,13 @@ impl State {
         }
     }
 
-    /// A point of a window's preview on an output, which follows its motion.
-    fn at_window(&self, window: WindowId, on: OutputId, attach: Attach) -> Option<RectValue> {
+    /// A point of a window's preview on an output, which follows its motion, in a node that follows its workspace.
+    fn at_window(&self, window: WindowId, on: OutputId, attach: Attach) -> Option<(Node, RectValue)> {
         if self.window_output(window) != Some(on) {
             return None;
         }
-        let rect = &self.scene.node(self.window_node(window)?)?.rect;
-        let across = if attach == Attach::WindowBottom { 0.5 } else { 1. };
-        let down = if attach == Attach::WindowBottom { 1. } else { 0. };
-        Some(RectValue {
-            x: sum(&rect.x, &rect.width, across),
-            y: sum(&rect.y, &rect.height, down),
-            width: 0.0.into(),
-            height: 0.0.into(),
-        })
+        let (across, down) = if attach == Attach::WindowBottom { (0.5, 1.) } else { (1., 0.) };
+        self.desktop.beside_window(window, across, down, self.moment())
     }
 
     /// Where a rectangle of a surface's picture is in the surface's frame, at rest.
@@ -541,22 +504,6 @@ impl Part {
     fn covers(&self, point: Point) -> bool {
         let at = |stop: &Stop| Rect::new(stop.source.0, stop.source.1, self.size.0, self.size.1).contains(point);
         self.kind == Kind::Picture && self.stops.iter().any(at)
-    }
-}
-
-/// `a` and a share of `b`, two numbers of one node that move together.
-fn sum(a: &Value, b: &Value, share: f64) -> Value {
-    match (a, b) {
-        (Value::Shared { progress, stops }, Value::Shared { stops: more, .. }) if stops.len() == more.len() => {
-            let both = stops.iter().zip(more);
-            let stops = both.map(|((at, a), (_, b))| (*at, Motion::at(a.target() + share * b.target())));
-            Value::Shared { progress: *progress, stops: stops.collect() }
-        }
-        (Value::Shared { progress, stops }, b) => {
-            let stops = stops.iter().map(|(at, a)| (*at, Motion::at(a.target() + share * b.at_rest())));
-            Value::Shared { progress: *progress, stops: stops.collect() }
-        }
-        (a, b) => (a.at_rest() + share * b.at_rest()).into(),
     }
 }
 

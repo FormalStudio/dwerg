@@ -1,15 +1,18 @@
-//! The layout as scene nodes, the overview, and the switch between workspaces.
-//!
-//! Until WP 1F lands nothing moves: a window is where the layout says, the overview shows the shell's part of it over the
-//! windows as they are, and there is no wallpaper.
+//! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
+
+mod hands;
+mod nodes;
+mod number;
+mod overview;
 
 use std::collections::BTreeMap;
 
-use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Rect, Size, View, WindowId, WorkspaceId};
-use dwerg_scene::{Color, Content, Node, NodeId, Scene, Snap};
+use dwerg_anim::Motion;
+use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
+use dwerg_scene::{Color, NodeId, ProgressId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use crate::State;
+use crate::{State, TimerId};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,31 +79,56 @@ impl Layer {
     }
 }
 
-/// The layout, and its nodes.
+/// The layout, its nodes, and where the overview is.
 #[derive(Debug)]
 pub struct DesktopState {
     layout: Desktop,
+    /// What the outputs show, or are on their way to.
     view: View,
-    layers: BTreeMap<OutputId, [NodeId; Layer::ALL.len()]>,
-    /// Each window's node, and the layer it is in.
-    windows: BTreeMap<WindowId, (NodeId, NodeId)>,
+    /// What they showed when nothing moved last.
+    rested: View,
+    /// From the desktop at 0 over the window previews at 1 to the app grid at 2. Everything follows this one.
+    overview: ProgressId,
+    /// The nodes know their places in the overview. They do from its first step until the desktop is at rest again.
+    play: bool,
+    /// With reduced motion things are at their next place at once, and a cover hides that.
+    still: bool,
+    /// That cover is there now.
+    covered: bool,
+    /// The shell heard that the overview goes somewhere, and not yet that it is there.
+    goes: bool,
+    cover: overview::Cover,
+    screens: BTreeMap<OutputId, nodes::Screen>,
+    windows: BTreeMap<WindowId, nodes::Shown>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
-}
-
-impl Default for DesktopState {
-    fn default() -> Self {
-        Self {
-            layout: Desktop::new(),
-            view: View::Desktop,
-            layers: BTreeMap::new(),
-            windows: BTreeMap::new(),
-            bare: Vec::new(),
-        }
-    }
+    /// The window whose preview is pointed at.
+    hovered: Option<WindowId>,
+    hands: hands::Hands,
+    rests: Option<TimerId>,
 }
 
 impl DesktopState {
+    pub(crate) fn new(scene: &mut Scene) -> Self {
+        Self {
+            layout: Desktop::new(),
+            view: View::Desktop,
+            rested: View::Desktop,
+            overview: scene.add_progress(Motion::at(0.)),
+            play: false,
+            still: false,
+            covered: false,
+            goes: false,
+            cover: overview::Cover::default(),
+            screens: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            bare: Vec::new(),
+            hovered: None,
+            hands: hands::Hands::default(),
+            rests: None,
+        }
+    }
+
     /// Outputs, workspaces and windows. Changed with [`State::apply`] only.
     pub fn layout(&self) -> &Desktop {
         &self.layout
@@ -111,80 +139,29 @@ impl DesktopState {
         self.view
     }
 
+    /// Whether anything of the overview is in the picture, or can be with the next frame.
+    pub(crate) fn has_overview(&self) -> bool {
+        self.play
+    }
+
+    /// Whether the shell is to hear yet that the overview is there.
+    pub(crate) fn overview_moves(&self) -> bool {
+        self.goes
+    }
+
     /// The node of a layer of an output.
     pub fn layer(&self, output: OutputId, layer: Layer) -> Option<NodeId> {
-        self.layers.get(&output).map(|layers| layers[layer as usize])
+        self.screens.get(&output).map(|screen| screen.layers[layer as usize])
     }
 
-    fn add_layers(&mut self, scene: &mut Scene, output: OutputId, root: NodeId) {
-        // They go with their output, which may come back under the same number.
-        if self.layers.get(&output).is_some_and(|layers| scene.node(layers[0]).is_some()) {
-            return;
-        }
-        let layers = Layer::ALL.map(|_| scene.insert(root, Node::new(Rect::default(), Content::None)));
-        if layers.iter().all(Option::is_some) {
-            self.layers.insert(output, layers.map(|node| node.unwrap_or(root)));
-        }
+    /// What everything in the overview follows.
+    pub(crate) fn overview(&self) -> ProgressId {
+        self.overview
     }
 
-    /// Brings the windows' nodes up to what changed in the layout.
-    fn follow(&mut self, scene: &mut Scene, changes: &[Change]) {
-        for change in changes {
-            match change {
-                Change::Window(id) | Change::Place(id) => self.place_window(scene, *id),
-                Change::WindowRemoved(id) => {
-                    if let Some((node, _)) = self.windows.remove(id) {
-                        scene.remove(node);
-                    }
-                }
-                Change::Workspace(id) | Change::Stacking(id) => self.restack(scene, *id),
-                _ => {}
-            }
-        }
-    }
-
-    /// Puts the windows of a workspace into their layers, and into their order there.
-    fn restack(&mut self, scene: &mut Scene, id: WorkspaceId) {
-        let layout = &self.layout;
-        let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == id);
-        for window in workspace.map(|w| w.windows.clone()).unwrap_or_default() {
-            self.place_window(scene, window);
-            if let Some((node, _)) = self.windows.get(&window) {
-                scene.restack(*node, None);
-            }
-        }
-    }
-
-    /// Puts a window where the layout has it. Its node is a new one when the last went away with the last output.
-    fn place_window(&mut self, scene: &mut Scene, id: WindowId) {
-        let layout = &self.layout;
-        let Some(window) = layout.window(id) else { return };
-        let on = layout.outputs().find(|o| layout.workspaces(o.id).any(|w| w.id == window.workspace));
-        let Some(on) = on else { return };
-        let rect =
-            Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
-        let layer = Layer::of_window(layout.level(id), layout.is_over_panel(id), self.view);
-        let Some(layer) = self.layer(on.id, layer) else { return };
-        let visible = layout.is_visible(id);
-        // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is dragged.
-        let snap = if layout.is_placed(id) { Snap::Edges } else { Snap::Size };
-        let known = self.windows.get(&id).copied().filter(|(node, _)| scene.node(*node).is_some());
-        let Some((node, before)) = known else {
-            if let Some(node) = scene.insert(layer, Node { visible, snap, ..Node::new(rect, Content::None) }) {
-                self.windows.insert(id, (node, layer));
-                self.bare.push(id);
-            }
-            return;
-        };
-        if let Some(node) = scene.node_mut(node) {
-            node.rect = rect.into();
-            node.visible = visible;
-            node.snap = snap;
-        }
-        if before != layer {
-            scene.reparent(node, layer);
-            self.windows.insert(id, (node, layer));
-        }
+    /// Which workspace an output shows, counted as the shell knows them.
+    pub(crate) fn switch(&self, output: OutputId) -> Option<ProgressId> {
+        self.screens.get(&output).map(|screen| screen.dots)
     }
 }
 
@@ -196,7 +173,10 @@ impl State {
         if changes.is_empty() {
             return;
         }
-        self.desktop.follow(&mut self.scene, &changes);
+        let now = self.moment();
+        self.desktop.still = self.settings.appearance.reduced_motion;
+        self.desktop.follow(&mut self.scene, &changes, now);
+        self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
         if changes.iter().any(|change| matches!(change, Change::Output(_) | Change::Workspace(_) | Change::Focus(_))) {
@@ -214,32 +194,20 @@ impl State {
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
-        let root = self.scene.set_output(output, size, scale, Color { r: 0.14, g: 0.14, b: 0.16, a: 1. });
-        self.desktop.add_layers(&mut self.scene, output, root);
+        let plain = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
+        let root = self.scene.set_output(output, size, scale, plain);
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), plain);
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
-        self.desktop.windows.get(&window).map(|(node, _)| *node)
+        self.desktop.windows.get(&window).map(|shown| shown.node)
     }
 
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
         self.apply(Command::SetSize { window: id, size });
-    }
-
-    /// Opens, changes or closes the overview.
-    pub fn show(&mut self, view: View) {
-        if self.desktop.view == view {
-            return;
-        }
-        self.desktop.view = view;
-        let layout = &self.desktop.layout;
-        let workspaces: Vec<_> = layout.outputs().flat_map(|o| layout.workspaces(o.id)).map(|w| w.id).collect();
-        workspaces.into_iter().for_each(|workspace| self.desktop.restack(&mut self.scene, workspace));
-        self.overview_changed();
-        self.refresh_focus();
-        self.redraw_all();
     }
 
     /// The scale a tree of surfaces is drawn at, sent when it is known.
@@ -262,7 +230,8 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Tile, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Tile, WindowState};
+    use dwerg_scene::{Content, Node, Snap};
 
     use super::*;
 
@@ -306,10 +275,11 @@ mod tests {
 
     impl Shown {
         fn new() -> Self {
-            let (mut desktop, mut scene) = (DesktopState::default(), Scene::new());
+            let mut scene = Scene::new();
+            let mut desktop = DesktopState::new(&mut scene);
             let black = Color { r: 0., g: 0., b: 0., a: 1. };
             let root = scene.set_output(output(), (1920, 1080), 1., black);
-            desktop.add_layers(&mut scene, output(), root);
+            desktop.add_layers(&mut scene, output(), root, Size::new(1920., 1080.), black);
             let mut panel = Node::new(Rect::new(0., 0., 1920., 32.), Content::Color(black.into()));
             panel.input = true;
             let panel = scene.insert(desktop.layer(output(), Layer::Panel).unwrap(), panel).unwrap();
@@ -322,7 +292,7 @@ mod tests {
 
         fn apply(&mut self, command: Command) {
             let changes = self.desktop.layout.apply(command);
-            self.desktop.follow(&mut self.scene, &changes);
+            self.desktop.follow(&mut self.scene, &changes, Time::ZERO);
         }
 
         fn open(&mut self, raw: u32, parent: Option<u32>, fullscreen: bool) {
@@ -338,7 +308,7 @@ mod tests {
                 focus: true,
                 listed: true,
             }));
-            let node = self.scene.node_mut(self.desktop.windows[&id(raw)].0).unwrap();
+            let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());
             node.input = true;
         }
@@ -347,7 +317,7 @@ mod tests {
         fn in_front(&self) -> (u32, u32) {
             let at = |y| {
                 let (node, _) = self.scene.hit(output(), Time::ZERO, Point::new(960., y), |_, _| true).unwrap();
-                let window = self.desktop.windows.iter().find(|(_, (of, _))| *of == node).map(|(id, _)| id.raw());
+                let window = self.desktop.windows.iter().find(|(_, shown)| shown.node == node).map(|(id, _)| id.raw());
                 window.unwrap_or_else(|| {
                     assert_eq!(node, self.panel);
                     0
@@ -387,7 +357,7 @@ mod tests {
     fn only_a_window_with_a_place_of_the_desktop_is_fitted_to_its_neighbours() {
         let mut shown = Shown::new();
         shown.open(1, None, false);
-        let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].0).unwrap().snap;
+        let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].node).unwrap().snap;
         assert_eq!(snap(&shown), Snap::Size);
         for (maximized, tile) in [(true, None), (false, Some(Tile::Left))] {
             let state = WindowState { maximized, tile, ..WindowState::default() };

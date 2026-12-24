@@ -159,6 +159,7 @@ impl State {
         if self.pointer_holds() {
             self.drag_moved(to);
         }
+        self.overview_dragged(to);
         self.seats.sent = None;
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
@@ -195,6 +196,7 @@ impl State {
         let at = self.seats.pointer;
         let under = self.focus_at(at);
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
+        let under = under.filter(|(surface, _)| !self.is_preview(surface));
         if self.seats.sent.as_ref() == Some(&under) {
             return;
         }
@@ -231,6 +233,9 @@ impl State {
             self.redraw_all();
             return false;
         }
+        if self.overview_pressed(root.as_ref(), at) {
+            return false;
+        }
         self.pressed_on(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
@@ -242,6 +247,7 @@ impl State {
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
+        self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -257,6 +263,7 @@ impl State {
             return;
         }
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
+            self.overview_released();
             return;
         }
         if pressed {
@@ -295,6 +302,7 @@ impl State {
     /// A wheel turned, or two fingers moved.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
         self.look_below_pointer();
+        self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -307,7 +315,10 @@ impl State {
         let code = (key + 8).into();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
-        let ended = pressed && key == ESCAPE && self.cancel_drag();
+        if !pressed {
+            self.desktop_key_up(key);
+        }
+        let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {

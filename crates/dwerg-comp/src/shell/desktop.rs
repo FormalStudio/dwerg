@@ -34,7 +34,12 @@ impl State {
         }
         layout.windows().for_each(|window| self.send_window(to, window.id));
         to.focus(self.listed(layout.focus()));
-        to.overview_settled(overview_state(self.desktop.view()));
+        let state = overview_state(self.desktop.view());
+        if self.desktop.overview_moves() {
+            to.overview(state)
+        } else {
+            to.overview_settled(state)
+        }
         to.done();
     }
 
@@ -65,10 +70,9 @@ impl State {
             }
             to.done();
         }
-        self.take_numbers();
-        let moves = |change: &Change| matches!(change, Change::Window(_) | Change::WindowRemoved(_) | Change::Place(_));
+        let moves = |change: &Change| !matches!(change, Change::Focus(_));
         let moved = changes.iter().any(moves);
-        if moved && self.desktop.view() != View::Desktop {
+        if moved && self.desktop.has_overview() {
             self.lay_labels();
         }
         for change in changes {
@@ -96,8 +100,12 @@ impl State {
         let state = overview_state(self.desktop.view());
         for to in &self.shell.desktops {
             to.overview(state);
-            to.overview_settled(state);
         }
+    }
+
+    pub(super) fn tell_overview_settled(&self) {
+        let state = overview_state(self.desktop.view());
+        self.shell.desktops.iter().for_each(|to| to.overview_settled(state));
     }
 
     fn send_output(&self, to: &DwergDesktopV1, id: OutputId) {

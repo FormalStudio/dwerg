@@ -189,11 +189,13 @@ impl Compositor {
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
         access.set_grants(grants(&options.settings));
+        let mut scene = Scene::new();
+        let desktop = DesktopState::new(&mut scene);
         let mut state = State {
             settings: Arc::new(options.settings),
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
-            scene: Scene::new(),
+            scene,
             surfaces: Surfaces::new(&dh),
             sync: Sync::new(&dh),
             fifo: Fifo::new(&dh),
@@ -203,7 +205,7 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh),
-            desktop: DesktopState::default(),
+            desktop,
             access,
             backend,
             signal: event_loop.get_signal(),

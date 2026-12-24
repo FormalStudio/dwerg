@@ -1,0 +1,669 @@
+//! The layout as nodes: one for each workspace in each layer of windows, the windows in them, and the wallpaper behind.
+//!
+//! All of it hangs from two progresses, the overview and the switch between the workspaces of an output. When the layout
+//! changes in the overview, what has another place goes there from where it is, with the speed it has.
+
+use std::collections::BTreeMap;
+
+use dwerg_anim::{Curve, Motion, Release, Sample, Style, Time};
+use dwerg_layout::{Change, Desktop, OutputId, Point, Rect, Size, View, WindowId, WorkspaceId};
+use dwerg_scene::{
+    Color, ColorValue, Content, Corners, Node, NodeId, ProgressId, RectValue, Scene, ShadowValue, Snap, Transform,
+    Value,
+};
+
+use super::{
+    DesktopState, Layer,
+    number::{Aim, Number},
+};
+
+/// The layers a workspace has a node in.
+const WINDOW_LAYERS: [Layer; 3] = [Layer::Windows, Layer::Fullscreen, Layer::OverFullscreen];
+/// How the switch between workspaces goes when no finger does it.
+const SWITCH: Style = Style::new(250, Curve::EaseOutCubic);
+/// Of a workspace in the overview, and of the row over the app grid.
+const RADIUS: f64 = 30.;
+/// A preview that is pointed at grows by this much on each side.
+const HOVER: f64 = 5.;
+/// Behind the workspaces on the desktop, which is seen between two of them, and in the overview.
+const GAP_COLOR: u32 = 0xff2e_2e33;
+pub(super) const OVERVIEW_COLOR: u32 = 0xff22_2226;
+
+/// What is on one output.
+#[derive(Debug)]
+pub(super) struct Screen {
+    pub layers: [NodeId; Layer::ALL.len()],
+    /// Behind all workspaces, and the wallpaper while there are none.
+    pub backdrop: NodeId,
+    pub first: NodeId,
+    /// In their order. Those that the layout has given up stay in it until they are out of the picture.
+    pub spaces: Vec<Space>,
+    /// Where in `spaces` the output is.
+    pub slide: ProgressId,
+    /// The same in the workspaces that the shell knows.
+    pub dots: ProgressId,
+    known: Vec<WorkspaceId>,
+    /// A finger has the switch.
+    pub held: bool,
+    /// How a finger let go of it, for the next change of the workspace in front.
+    pub release: Option<Release>,
+    /// The output's size and what is taken from its edges, as it was laid out last.
+    shape: Option<(Rect, Rect)>,
+    pub rests: Option<crate::TimerId>,
+}
+
+/// A workspace.
+#[derive(Debug)]
+pub(super) struct Space {
+    pub id: WorkspaceId,
+    /// One in each of [`WINDOW_LAYERS`].
+    nodes: [NodeId; 3],
+    /// What clips the wallpaper, which is in it.
+    pub back: NodeId,
+    place: Place,
+}
+
+/// Where a workspace is on its output.
+#[derive(Clone, Debug)]
+struct Place {
+    x: Number,
+    y: Number,
+    width: Number,
+    height: Number,
+    /// Around its middle.
+    scale: Number,
+}
+
+/// A window's node.
+#[derive(Debug)]
+pub(super) struct Shown {
+    pub node: NodeId,
+    pub output: OutputId,
+    workspace: WorkspaceId,
+    layer: usize,
+    size: Size,
+    x: Number,
+    y: Number,
+    scale: Number,
+}
+
+type Follows = (ProgressId, ProgressId);
+
+impl Place {
+    fn write(&self, node: &mut Node, (overview, slide): Follows) {
+        let value = |number: &Number| number.value(overview, slide);
+        let (x, y, width, height) = (value(&self.x), value(&self.y), value(&self.width), value(&self.height));
+        node.rect = RectValue { x, y, width, height };
+        node.transform = Transform { scale: value(&self.scale), ..Transform::default() };
+    }
+
+    /// The point of the output where something in the workspace is, and how large it is drawn there.
+    fn out(&self, view: usize, inside: [Sample; 3], slide: Sample, now: Time) -> Option<[Sample; 3]> {
+        let at = |number: &Number| number.at(view, slide, now);
+        let scale = at(&self.scale)?;
+        let out = |from: Sample, length: Sample, inside: Sample| {
+            let half = length.value / 2.;
+            let value = from.value + half + scale.value * (inside.value - half);
+            Sample { value, speed: from.speed + scale.value * inside.speed + scale.speed * (inside.value - half) }
+        };
+        let size = Sample {
+            value: inside[2].value * scale.value,
+            speed: inside[2].speed * scale.value + inside[2].value * scale.speed,
+        };
+        Some([out(at(&self.x)?, at(&self.width)?, inside[0]), out(at(&self.y)?, at(&self.height)?, inside[1]), size])
+    }
+
+    /// The other way round.
+    fn within(&self, view: usize, out: [Sample; 3], slide: Sample, now: Time) -> Option<[Sample; 3]> {
+        let at = |number: &Number| number.at(view, slide, now);
+        let scale = at(&self.scale).filter(|scale| scale.value > 0.)?;
+        let within = |from: Sample, length: Sample, out: Sample| {
+            let half = length.value / 2.;
+            let value = (out.value - from.value - half) / scale.value;
+            Sample { value: value + half, speed: (out.speed - from.speed - scale.speed * value) / scale.value }
+        };
+        let value = out[2].value / scale.value;
+        let size = Sample { value, speed: (out[2].speed - scale.speed * value) / scale.value };
+        Some([within(at(&self.x)?, at(&self.width)?, out[0]), within(at(&self.y)?, at(&self.height)?, out[1]), size])
+    }
+}
+
+/// An output in one view.
+struct Plan {
+    /// Of the workspace in front.
+    front: Rect,
+    /// Of each workspace as large as it is in front, and where its windows are in it.
+    spaces: BTreeMap<WorkspaceId, Rect>,
+    windows: BTreeMap<WindowId, Rect>,
+    /// From one workspace to the next, or none when all are in the picture whichever is in front.
+    step: Option<f64>,
+    /// How large one beside that in front is.
+    beside: f64,
+}
+
+impl Plan {
+    fn new(layout: &Desktop, output: OutputId, view: View, active: WorkspaceId) -> Self {
+        let placement = layout.placement_at(output, view, active);
+        let place =
+            |id: WorkspaceId| placement.workspaces.iter().find(|(other, _)| *other == id).map(|(_, rect)| *rect);
+        let front = place(active).unwrap_or_default();
+        let other = placement.workspaces.iter().map(|(id, _)| *id).find(|id| *id != active);
+        let beside = other.and_then(place).map_or(1., |rect| rect.width / front.width.max(1.));
+        let grid = view == View::Apps && layout.primary_output() == Some(output);
+        let row: Vec<_> = placement.workspaces.iter().map(|(_, rect)| rect.center().x).collect();
+        let step = row.windows(2).next().map_or(front.width * 1.05, |two| two[1] - two[0]);
+        let of = |window: WindowId| layout.window(window).map(|window| window.workspace);
+        let mut spaces = BTreeMap::new();
+        let mut windows = BTreeMap::new();
+        for (id, small) in &placement.workspaces {
+            spaces.insert(*id, small.centered(front.size()));
+        }
+        for (window, rect) in placement.windows {
+            // A sticky one is in the workspace in front, wherever it belongs.
+            let on = if is_sticky(layout, window) { Some(active) } else { of(window) };
+            let Some((small, large)) = on.and_then(|on| Some((place(on)?, *spaces.get(&on)?))) else { continue };
+            let large = rect.mapped(small, Rect { x: 0., y: 0., ..large });
+            windows.insert(window, large);
+        }
+        Self { front, spaces, windows, step: (!grid).then_some(step), beside }
+    }
+}
+
+/// Whether a window stays where it is while the workspaces change.
+fn is_sticky(layout: &Desktop, window: WindowId) -> bool {
+    let mut at = layout.window(window);
+    while let Some(window) = at {
+        if window.state.sticky {
+            return true;
+        }
+        at = window.parent.and_then(|parent| layout.window(parent));
+    }
+    false
+}
+
+/// The workspaces to show: those of the layout, and those it has given up behind what they were behind.
+fn merged(before: &[WorkspaceId], now: &[WorkspaceId], stays: impl Fn(usize) -> bool) -> Vec<WorkspaceId> {
+    let mut all = now.to_vec();
+    for (i, id) in before.iter().enumerate().filter(|(i, id)| !now.contains(id) && stays(*i)) {
+        let behind = before[..i].iter().rev().find_map(|id| all.iter().position(|other| other == id));
+        all.insert(behind.map_or(0, |behind| behind + 1), *id);
+    }
+    all
+}
+
+/// Counts a progress through workspaces in another list of them. It stays at the workspace it is at.
+fn recount(motion: &mut Motion, now: Time, before: &[WorkspaceId], after: &[WorkspaceId]) {
+    let at = motion.sample(now).value;
+    let both = before.iter().enumerate().filter_map(|(i, id)| {
+        let new = after.iter().position(|other| other == id)?;
+        Some((i as f64, new as f64))
+    });
+    let nearest = both.min_by(|a, b| (a.0 - at).abs().total_cmp(&(b.0 - at).abs()));
+    if let Some((before, after)) = nearest.filter(|(before, after)| before != after) {
+        motion.shift(after - before);
+    }
+}
+
+fn shadow(overview: ProgressId) -> ShadowValue {
+    let alpha = [0., 0.2, 0.2].into_iter().enumerate();
+    let a = Value::Shared { progress: overview, stops: alpha.map(|(i, a)| (i as f64, Motion::at(a))).collect() };
+    let color = ColorValue { a, ..Color::default().into() };
+    ShadowValue { offset: 4.0.into(), blur: 16.0.into(), spread: 4.0.into(), color }
+}
+
+/// A colour on the desktop and another in the overview.
+fn backdrop(overview: ProgressId) -> ColorValue {
+    let [from, to] = [GAP_COLOR, OVERVIEW_COLOR].map(Color::from_argb);
+    let part = |of: fn(&Color) -> f32| {
+        let stops = vec![(0., Motion::at(of(&from).into())), (1., Motion::at(of(&to).into()))];
+        Value::Shared { progress: overview, stops }
+    };
+    ColorValue { r: part(|c| c.r), g: part(|c| c.g), b: part(|c| c.b), a: 1.0.into() }
+}
+
+impl DesktopState {
+    /// The nodes of an output that has just come. What the layout has for it follows with the next change.
+    pub(super) fn add_layers(&mut self, scene: &mut Scene, output: OutputId, root: NodeId, size: Size, plain: Color) {
+        // They go with their output, which may come back under the same number.
+        if self.screens.get(&output).is_some_and(|screen| scene.node(screen.layers[0]).is_some()) {
+            return;
+        }
+        let layers = Layer::ALL.map(|_| scene.insert(root, Node::new(Rect::default(), Content::None)));
+        if !layers.iter().all(Option::is_some) {
+            return;
+        }
+        let layers = layers.map(|node| node.unwrap_or(root));
+        let all = Rect::new(0., 0., size.width, size.height);
+        let behind = layers[Layer::Background as usize];
+        let color = Content::Color(backdrop(self.overview));
+        let (backdrop, first) = (
+            scene.insert(behind, Node::new(all, color)),
+            scene.insert(behind, Node::new(all, Content::Color(plain.into()))),
+        );
+        let (Some(backdrop), Some(first)) = (backdrop, first) else { return };
+        let [slide, dots] = [(); 2].map(|()| scene.add_progress(Motion::at(0.)));
+        let screen = Screen {
+            layers,
+            backdrop,
+            first,
+            spaces: Vec::new(),
+            slide,
+            dots,
+            known: Vec::new(),
+            held: false,
+            release: None,
+            shape: None,
+            rests: None,
+        };
+        self.screens.insert(output, screen);
+    }
+
+    /// Forgets an output, whose nodes go with it.
+    pub(crate) fn forget_output(&mut self, scene: &mut Scene, output: OutputId) {
+        if let Some(screen) = self.screens.remove(&output) {
+            scene.remove_progress(screen.slide);
+            scene.remove_progress(screen.dots);
+        }
+    }
+
+    /// Brings the nodes up to what changed in the layout.
+    pub(super) fn follow(&mut self, scene: &mut Scene, changes: &[Change], now: Time) {
+        for change in changes {
+            if let Change::WindowRemoved(id) = change
+                && let Some(shown) = self.windows.remove(id)
+            {
+                scene.remove(shown.node);
+            }
+        }
+        // A window under the pointer moves with each of its events.
+        if !self.play && changes.iter().all(|change| matches!(change, Change::Place(_))) {
+            let moved =
+                changes.iter().filter_map(|change| if let Change::Place(id) = change { Some(*id) } else { None });
+            return moved.for_each(|id| self.put_window(scene, id));
+        }
+        self.arrange(scene, now);
+    }
+
+    /// A window that is nowhere but on the desktop has another place there.
+    fn put_window(&mut self, scene: &mut Scene, id: WindowId) {
+        let Some((window, shown)) = self.layout.window(id).zip(self.windows.get_mut(&id)) else { return };
+        let Some(on) = self.layout.output(shown.output) else { return };
+        if is_sticky(&self.layout, id) {
+            return self.arrange(scene, Time::ZERO);
+        }
+        shown.size = window.rect.size();
+        shown.x = Number::new(vec![Aim::Fixed(window.rect.x - on.rect.x)]);
+        shown.y = Number::new(vec![Aim::Fixed(window.rect.y - on.rect.y)]);
+        if let Some(node) = scene.node_mut(shown.node) {
+            node.rect =
+                Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height)
+                    .into();
+        }
+    }
+
+    /// Lays out everything on every output.
+    pub(super) fn arrange(&mut self, scene: &mut Scene, now: Time) {
+        let outputs: Vec<_> = self.layout.outputs().map(|output| output.id).collect();
+        outputs.into_iter().for_each(|output| self.arrange_output(scene, output, now));
+    }
+
+    /// Whether a switch of an output is on its way, or under a finger.
+    fn slides(&self, scene: &Scene, screen: &Screen, now: Time) -> bool {
+        screen.held || scene.progress(screen.slide).is_some_and(|slide| !slide.is_settled(now))
+    }
+
+    fn arrange_output(&mut self, scene: &mut Scene, output: OutputId, now: Time) {
+        let Some(mut screen) = self.screens.remove(&output) else { return };
+        if self.layout.output(output).is_some() {
+            self.arrange_spaces(scene, output, &mut screen, now);
+        }
+        self.screens.insert(output, screen);
+    }
+
+    fn arrange_spaces(&mut self, scene: &mut Scene, output: OutputId, screen: &mut Screen, now: Time) {
+        let (Some(on), Some(active)) = (self.layout.output(output), self.layout.active_workspace(output)) else {
+            return;
+        };
+        let ids: Vec<_> = self.layout.workspaces(output).map(|workspace| workspace.id).collect();
+        let before: Vec<_> = screen.spaces.iter().map(|space| space.id).collect();
+        let shape = (on.rect, on.work_area());
+        let new = screen.shape.is_none_or(|shape| shape.0.size() != on.rect.size());
+        screen.shape = Some(shape);
+
+        let sample = |scene: &Scene, id| scene.progress(id).map(|motion| motion.sample(now)).unwrap_or_default();
+        let old_slide = sample(scene, screen.slide);
+        let sliding = self.slides(scene, screen, now);
+        let stays = |i: usize| !new && (sliding || (old_slide.value - i as f64).abs() < 1.);
+        let order = merged(&before, &ids, stays);
+        let at = |list: &[WorkspaceId]| list.iter().position(|id| *id == active).unwrap_or(0) as f64;
+        let ends = [(screen.slide, &before, &order), (screen.dots, &screen.known, &ids)];
+        for (progress, before, after) in ends {
+            let Some(motion) = scene.progress_mut(progress) else { continue };
+            recount(motion, now, before, after);
+            let target = at(after);
+            if new {
+                motion.jump(target);
+            } else if screen.held || self.still && !self.covered {
+                continue;
+            } else if self.still {
+                motion.jump(target);
+            } else if let Some(release) = screen.release {
+                motion.release(now, Release { target, ..release });
+            } else {
+                motion.to(now, target, SWITCH);
+            }
+        }
+        screen.known.clone_from(&ids);
+        screen.release = None;
+        let slide = sample(scene, screen.slide);
+        let sliding = self.slides(scene, screen, now) || slide.value != at(&order);
+        let follows = (self.overview, screen.slide);
+        let glides = self.play && !self.still && !new;
+
+        let views: &[View] = if self.play { &[View::Desktop, View::Windows, View::Apps] } else { &[View::Desktop] };
+        let plans: Vec<_> = views.iter().map(|view| Plan::new(&self.layout, output, *view, active)).collect();
+        let front = at(&order);
+
+        let mut gone = std::mem::take(&mut screen.spaces);
+        // The windows need to know where the old ones were.
+        let was: BTreeMap<_, _> = gone.iter().map(|space| (space.id, space.place.clone())).collect();
+        for (i, id) in order.iter().enumerate() {
+            let known = gone.iter().position(|space| space.id == *id).map(|at| gone.remove(at));
+            let place = place(&plans, *id, i as f64, order.len(), was.get(id));
+            let place = match &known {
+                Some(space) if glides => {
+                    let old = &space.place;
+                    let glide = |old: &Number, new: Number| {
+                        let aims = (0..plans.len()).filter_map(|view| new.aim(view).cloned()).collect();
+                        Number::glide(aims, |view| old.at(view, old_slide, now), slide, now)
+                    };
+                    Place {
+                        x: glide(&old.x, place.x),
+                        y: glide(&old.y, place.y),
+                        width: glide(&old.width, place.width),
+                        height: glide(&old.height, place.height),
+                        scale: glide(&old.scale, place.scale),
+                    }
+                }
+                _ => place,
+            };
+            let is_new = known.is_none();
+            let Some(mut space) = known.or_else(|| Space::new(scene, screen, *id, place.clone(), self.overview)) else {
+                continue;
+            };
+            space.place = place;
+            let visible = self.play || sliding || i as f64 == front;
+            for node in space.nodes.into_iter().chain([space.back]) {
+                if let Some(node) = scene.node_mut(node) {
+                    space.place.write(node, follows);
+                    node.visible = visible;
+                }
+            }
+            if let Some(node) = scene.node_mut(space.back)
+                && is_new
+                && glides
+                && let Value::Own(opacity) = &mut node.opacity
+            {
+                opacity.jump(0.);
+                opacity.to(now, 1., Style::new(200, Curve::EaseOutQuad));
+            }
+            self.lay_back(scene, &space, shape, &plans);
+            screen.spaces.push(space);
+        }
+
+        let rested = if self.play { self.rested } else { View::Desktop };
+        let mut stacks: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+        let windows: Vec<_> =
+            self.layout.workspaces(output).flat_map(|w| w.windows.iter().map(|id| (w.id, *id))).collect();
+        for (on, id) in windows {
+            let sticky = is_sticky(&self.layout, id);
+            let on = if sticky { active } else { on };
+            let Some((index, space)) = screen.spaces.iter().enumerate().find(|(_, space)| space.id == on) else {
+                continue;
+            };
+            let Some(window) = self.layout.window(id) else { continue };
+            let size = window.rect.size();
+            let layer = Layer::of_window(self.layout.level(id), self.layout.is_over_panel(id), rested);
+            let layer = WINDOW_LAYERS.iter().position(|other| *other == layer).unwrap_or(0);
+            let parent = space.nodes[layer];
+            let desktop = plans[0].windows.get(&id).copied();
+            let home =
+                desktop.unwrap_or(Rect { x: window.rect.x - shape.0.x, y: window.rect.y - shape.0.y, ..window.rect });
+            let hovered = self.hovered == Some(id);
+            let place = |view: usize| match plans[view].windows.get(&id) {
+                Some(rect) if view == View::Windows as usize && hovered => {
+                    let more = (rect.width + 2. * HOVER) / rect.width.max(1.);
+                    rect.centered(Size::new(rect.width * more, rect.height * more))
+                }
+                Some(rect) => *rect,
+                // One that is in no list goes with the desktop.
+                None => {
+                    let front = plans[view].front;
+                    home.mapped(plans[0].front, Rect { x: 0., y: 0., ..front })
+                }
+            };
+            let step = plans[0].step.unwrap_or(0.);
+            let aims = |of: fn(&Rect) -> f64| {
+                (0..plans.len()).map(move |view| Aim::Fixed(of(&place(view)))).collect::<Vec<_>>()
+            };
+            let mut x = aims(|rect| rect.x);
+            if sticky {
+                x[0] = Aim::row(order.len(), |at| home.x + (at - index as f64) * step);
+            }
+            let y = aims(|rect| rect.y);
+            let scale: Vec<_> =
+                (0..plans.len()).map(|view| Aim::Fixed(place(view).width / size.width.max(1.))).collect();
+
+            let known = self.windows.get(&id).filter(|shown| scene.node(shown.node).is_some());
+            let was = |view: usize| -> Option<[Sample; 3]> {
+                let there = |aim: &Aim| aim.at(slide).value;
+                let Some(shown) = known else {
+                    // A new one grows from its middle.
+                    let from = |start: &Aim, side: f64| Sample { value: there(start) + side / 2., speed: 0. };
+                    let rect = place(view);
+                    return (view > 0)
+                        .then(|| [from(&x[view], rect.width), from(&y[view], rect.height), Sample::default()]);
+                };
+                let at = |number: &Number| number.at(view, old_slide, now);
+                // One that made itself larger is as wide as before.
+                let (scale, wider) = (at(&shown.scale)?, shown.size.width / size.width.max(1.));
+                let scale = Sample { value: scale.value * wider, speed: scale.speed * wider };
+                let inside = [at(&shown.x)?, at(&shown.y)?, scale];
+                let old = was.get(&shown.workspace).filter(|_| shown.output == output)?;
+                space.place.within(view, old.out(view, inside, old_slide, now)?, slide, now)
+            };
+            let was: Vec<_> = (0..plans.len()).map(|view| was(view).filter(|_| glides)).collect();
+            let number = |aims, part: usize| {
+                Number::glide(aims, |view| was.get(view).copied().flatten().map(|was| was[part]), slide, now)
+            };
+            let (x, y, scale) = (number(x, 0), number(y, 1), number(scale, 2));
+            // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is
+            // dragged.
+            let snap = if self.layout.is_placed(id) { Snap::Edges } else { Snap::Size };
+            let node = match known {
+                Some(shown) => {
+                    if (shown.workspace, shown.layer, shown.output) != (on, layer, output) {
+                        scene.reparent(shown.node, parent);
+                    }
+                    shown.node
+                }
+                None => {
+                    let Some(node) = scene.insert(parent, Node::new(Rect::default(), Content::None)) else { continue };
+                    self.bare.push(id);
+                    node
+                }
+            };
+            let listed = window.listed;
+            let shown = Shown { node, output, workspace: on, layer, size, x, y, scale };
+            if let Some(node) = scene.node_mut(node) {
+                let value = |number: &Number| number.value(follows.0, follows.1);
+                node.rect = RectValue {
+                    x: value(&shown.x),
+                    y: value(&shown.y),
+                    width: size.width.into(),
+                    height: size.height.into(),
+                };
+                node.transform.origin = Point::default();
+                node.transform.scale = value(&shown.scale);
+                node.visible = desktop.is_some();
+                node.snap = snap;
+                let shows = |view| if view == 0 || listed { 1. } else { 0. };
+                let shows = Number::new((0..plans.len()).map(|view| Aim::Fixed(shows(view))).collect());
+                node.opacity = value(&shows);
+            }
+            stacks.entry(parent).or_default().push(node);
+            self.windows.insert(id, shown);
+        }
+        for (parent, order) in stacks {
+            scene.restack_all(parent, &order);
+        }
+        // What was in them has gone elsewhere.
+        for space in gone {
+            space.nodes.into_iter().chain([space.back]).for_each(|node| scene.remove(node));
+        }
+        if let Some(node) = scene.node_mut(screen.first) {
+            node.visible = screen.spaces.is_empty();
+        }
+        if let Some(node) = scene.node_mut(screen.backdrop) {
+            node.rect = Rect::new(0., 0., shape.0.width, shape.0.height).into();
+        }
+    }
+
+    /// The wallpaper of a workspace, which shows as much of itself as the work area has.
+    fn lay_back(&self, scene: &mut Scene, space: &Space, (output, area): (Rect, Rect), plans: &[Plan]) {
+        let whole = Rect::new(0., 0., output.width, output.height);
+        let shown = |view: usize| {
+            let front = plans[view].front;
+            if view == 0 {
+                return whole;
+            }
+            let area = Rect { x: area.x - output.x, y: area.y - output.y, ..area };
+            whole.mapped(area, Rect { x: 0., y: 0., ..front })
+        };
+        let stops: Vec<_> = (0..plans.len()).map(|view| (view as f64, shown(view))).collect();
+        let rect = if stops.len() == 1 { whole.into() } else { RectValue::shared(self.overview, &stops) };
+        for child in scene.children(space.back).to_vec() {
+            if let Some(node) = scene.node_mut(child) {
+                node.rect = rect.clone();
+            }
+        }
+        let radius = plans.iter().enumerate().map(|(view, plan)| {
+            let share = plan.front.width / plans.get(1).map_or(1., |plan| plan.front.width.max(1.));
+            Aim::Fixed(if view == 0 { 0. } else { RADIUS * share })
+        });
+        let radius = Number::new(radius.collect()).value(self.overview, self.overview);
+        if let Some(node) = scene.node_mut(space.back) {
+            node.radius = Corners::<f64>::from(0.).map(|_| radius.clone());
+        }
+    }
+
+    /// Whether everything is where the overview and the switches have it.
+    pub(super) fn is_settled(&self, time: Time) -> bool {
+        let windows = self.windows.values().flat_map(|shown| [&shown.x, &shown.y, &shown.scale]);
+        let spaces = self.screens.values().flat_map(|screen| &screen.spaces);
+        let spaces = spaces.flat_map(|space| {
+            let Place { x, y, width, height, scale } = &space.place;
+            [x, y, width, height, scale]
+        });
+        windows.chain(spaces).all(|number| number.is_settled(time))
+    }
+
+    /// With reduced motion, the outputs that do not show their workspace yet.
+    pub(super) fn behind(&self, scene: &Scene) -> Vec<OutputId> {
+        let screens = self.screens.iter().filter(|(_, screen)| self.still && !screen.held);
+        let behind = screens.filter(|(output, screen)| {
+            let active = self.layout.active_workspace(**output);
+            let at = screen.spaces.iter().position(|space| Some(space.id) == active);
+            let slide = scene.progress(screen.slide).map(Motion::target);
+            at.zip(slide).is_some_and(|(at, slide)| at as f64 != slide)
+        });
+        behind.map(|(output, _)| *output).collect()
+    }
+
+    /// From one workspace to the next on an output, as it is shown at rest.
+    pub(super) fn step(&self, output: OutputId) -> f64 {
+        let active = self.layout.active_workspace(output);
+        let plan = active.map(|active| Plan::new(&self.layout, output, self.view, active));
+        // Over the app grid all workspaces are in the picture, and the smallest step is that of their row.
+        plan.map_or(1., |plan| plan.step.unwrap_or(plan.front.width).max(1.))
+    }
+
+    /// The place of a window's preview for something that goes with it: a node like that of its workspace, and in it the
+    /// point at a share of the way across and down.
+    pub(crate) fn beside_window(
+        &self,
+        window: WindowId,
+        across: f64,
+        down: f64,
+        now: Time,
+    ) -> Option<(Node, RectValue)> {
+        let shown = self.windows.get(&window)?;
+        let screen = self.screens.get(&shown.output)?;
+        let space = screen.spaces.iter().find(|space| space.id == shown.workspace)?;
+        let follows = (self.overview, screen.slide);
+        let mut frame = Node::new(Rect::default(), Content::None);
+        space.place.write(&mut frame, follows);
+        let value = |start: &Number, way: f64| start.plus(&shown.scale, way, now).value(follows.0, follows.1);
+        let (x, y) = (value(&shown.x, across * shown.size.width), value(&shown.y, down * shown.size.height));
+        Some((frame, RectValue { x, y, width: 0.0.into(), height: 0.0.into() }))
+    }
+}
+
+impl Screen {
+    pub(super) fn order(&self) -> Vec<WorkspaceId> {
+        self.spaces.iter().map(|space| space.id).collect()
+    }
+
+    /// A place between the workspaces shown as one between those that the shell knows.
+    pub(super) fn known_at(&self, at: f64) -> f64 {
+        let last = self.spaces.len().saturating_sub(1);
+        let known = |i: usize| {
+            let id = self.spaces.get(i).map(|space| space.id);
+            self.known.iter().position(|other| Some(*other) == id).map_or(i as f64, |i| i as f64)
+        };
+        let below = (at.max(0.) as usize).min(last);
+        let (from, to) = (known(below), known((below + 1).min(last)));
+        if at < 0. || below == last { from + at - below as f64 } else { from + (to - from) * (at - below as f64) }
+    }
+}
+
+/// Where a workspace is in each view. One that the layout has given up is beside the others until it is gone.
+fn place(plans: &[Plan], id: WorkspaceId, index: f64, count: usize, was: Option<&Place>) -> Place {
+    let aims = |of: &dyn Fn(usize, &Plan) -> Aim| -> Number {
+        Number::new(plans.iter().enumerate().map(|(view, plan)| of(view, plan)).collect())
+    };
+    let x = |view: usize, plan: &Plan| match plan.step {
+        Some(step) => Aim::row(count, |at| plan.front.x + (index - at) * step),
+        None => {
+            let known = plan.spaces.get(&id).map(|rect| Aim::Fixed(rect.x));
+            known.or_else(|| was?.x.aim(view).cloned()).unwrap_or(Aim::Fixed(plan.front.x))
+        }
+    };
+    let scale = |_: usize, plan: &Plan| {
+        if plan.beside == 1. {
+            return Aim::Fixed(1.);
+        }
+        Aim::row(count, |at| 1. - (1. - plan.beside) * (index - at).abs().min(1.))
+    };
+    Place {
+        x: aims(&x),
+        y: aims(&|_, plan| Aim::Fixed(plan.front.y)),
+        width: aims(&|_, plan| Aim::Fixed(plan.front.width)),
+        height: aims(&|_, plan| Aim::Fixed(plan.front.height)),
+        scale: aims(&scale),
+    }
+}
+
+impl Space {
+    fn new(scene: &mut Scene, screen: &Screen, id: WorkspaceId, place: Place, overview: ProgressId) -> Option<Self> {
+        let mut insert = |layer: Layer, node| scene.insert(screen.layers[layer as usize], node);
+        let plain = || Node::new(Rect::default(), Content::None);
+        let [windows, fullscreen, over] = WINDOW_LAYERS.map(|layer| insert(layer, plain()));
+        let back = insert(Layer::Background, Node { clip: true, shadows: vec![shadow(overview)], ..plain() });
+        let space = Self { id, nodes: [windows?, fullscreen?, over?], back: back?, place };
+        // The same pictures as behind an output without a workspace.
+        let first = scene.node(screen.first).map(|node| node.content.clone()).unwrap_or_default();
+        scene.insert(space.back, Node { input: true, ..Node::new(Rect::default(), first) });
+        Some(space)
+    }
+}

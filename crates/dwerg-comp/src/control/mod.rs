@@ -299,6 +299,8 @@ pub struct Frame {
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
     /// id of a window, neither of anything else.
     pub commits: Vec<(Option<u32>, String)>,
+    /// Where each window is drawn in it, by its number, in logical pixels of the output.
+    pub places: Vec<(u32, [f64; 4])>,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -313,6 +315,7 @@ impl From<&FrameRecord> for Frame {
             damaged: record.counters.damaged,
             stale: record.stale,
             commits: record.commits.clone(),
+            places: record.places.iter().map(|(id, r)| (id.raw(), [r.x, r.y, r.width, r.height])).collect(),
         }
     }
 }
@@ -411,11 +414,11 @@ impl State {
             }),
             Command::Hold { overview, workspace } => {
                 if let Some(at) = overview {
-                    self.hold_number(crate::shell::Number::Overview, at);
+                    self.hold_overview(at);
                 }
                 if let Some((output, at)) = workspace {
                     let output = OutputId::new(output).ok_or("0 is no output")?;
-                    self.hold_number(crate::shell::Number::Workspace(output), at);
+                    self.hold_switch(output, at);
                 }
             }
             Command::Wish { app, place, level, listed, focus } => {

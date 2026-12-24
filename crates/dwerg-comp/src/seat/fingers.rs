@@ -41,6 +41,9 @@ impl State {
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
         }
+        if self.seats.swallowed_fingers.contains(&finger) {
+            return self.overview_dragged(to);
+        }
         let Some(touch) = self.touch() else { return };
         let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
         touch.motion(self, None, &event);
@@ -53,7 +56,7 @@ impl State {
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
-            return;
+            return self.overview_released();
         }
         if self.holds(Holder::Finger(slot(finger))) {
             self.drop_drag();
@@ -67,6 +70,7 @@ impl State {
     pub fn touch_cancelled(&mut self) {
         self.cancel_drag();
         self.seats.swallowed_fingers.clear();
+        self.overview_press_cancelled();
         self.lose_fingers();
     }
 
@@ -86,6 +90,9 @@ impl State {
 
     /// This many fingers, three or more, began to move together on the touchpad.
     pub fn swipe_begun(&mut self, fingers: u32) {
+        if self.desktop_swipe_begun(fingers) {
+            return;
+        }
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeBeginEvent { serial: SERIAL_COUNTER.next_serial(), time: self.input_time(), fingers };
         pointer.gesture_swipe_begin(self, &event);
@@ -93,6 +100,9 @@ impl State {
 
     /// They moved on by this much, in logical pixels.
     pub fn swipe_moved(&mut self, by: Point) {
+        if self.desktop_swipe_moved(by) {
+            return;
+        }
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeUpdateEvent { time: self.input_time(), delta: (by.x, by.y).into() };
         pointer.gesture_swipe_update(self, &event);
@@ -100,6 +110,9 @@ impl State {
 
     /// They were lifted, or one more came down and it is no swipe any more.
     pub fn swipe_ended(&mut self, cancelled: bool) {
+        if self.desktop_swipe_ended(cancelled) {
+            return;
+        }
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeEndEvent { serial: SERIAL_COUNTER.next_serial(), time: self.input_time(), cancelled };
         pointer.gesture_swipe_end(self, &event);

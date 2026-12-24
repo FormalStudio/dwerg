@@ -1,0 +1,287 @@
+//! What a hand does and what the shell hears of it: keys, fingers, the pointer on the previews.
+
+use dwerg_comp::control::Touch;
+
+use super::*;
+use crate::windows::{app, rgba};
+
+const CLOSED: &str = "Overview { state: Value(Closed) }";
+const WINDOWS: &str = "Overview { state: Value(Windows) }";
+const APPS: &str = "Overview { state: Value(Apps) }";
+
+fn settled(state: &str) -> String {
+    state.replace("Overview", "OverviewSettled")
+}
+
+/// Where the last frame of an output has a window.
+fn place(desk: &Desk, window: u32) -> Option<[f64; 4]> {
+    let report = desk.report();
+    let places =
+        report.frames.iter().rev().find_map(|frame| frame.places.iter().find(|(id, _)| *id == window).copied());
+    places.map(|(_, place)| place)
+}
+
+fn middle(place: [f64; 4]) -> (f64, f64) {
+    (place[0] + place[2] / 2., place[1] + place[3] / 2.)
+}
+
+fn active(desk: &Desk) -> u32 {
+    desk.report().windows.last().unwrap().0
+}
+
+fn super_and(desk: &Desk, code: u32) {
+    key(desk, SUPER, true);
+    key(desk, code, true);
+    key(desk, code, false);
+    key(desk, SUPER, false);
+}
+
+#[test]
+fn super_opens_goes_on_to_the_apps_and_closes() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    tap(&desk);
+    rest(&desk);
+    tap(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS), CLOSED.into(), settled(CLOSED)]);
+    shell.forget();
+    tap(&desk);
+    desk.advance(ms(100));
+    tap(&desk);
+    rest(&desk);
+    tap(&desk);
+    rest(&desk);
+    let expected = [WINDOWS.into(), APPS.into(), settled(APPS), CLOSED.into(), settled(CLOSED)];
+    assert_eq!(told(&mut shell, &model), expected);
+    shell.forget();
+    // With another key, or a button of the mouse, it is no tap.
+    super_and(&desk, 30);
+    key(&desk, SUPER, true);
+    button(&desk, true);
+    button(&desk, false);
+    key(&desk, SUPER, false);
+    rest(&desk);
+    assert!(told(&mut shell, &model).is_empty());
+}
+
+#[test]
+fn a_swipe_that_turns_half_way_is_told_both_ways_and_settles_once() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    fingers(&desk);
+    desk.swipe_by((0., -200.), ms(160));
+    assert_eq!(told(&mut shell, &model), [WINDOWS]);
+    desk.swipe_by((0., 100.), ms(80));
+    assert_eq!(told(&mut shell, &model), [WINDOWS, CLOSED]);
+    desk.swipe_by((0., -40.), ms(64));
+    desk.swipe_by((0., 60.), ms(48));
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS, CLOSED, WINDOWS, CLOSED, &settled(CLOSED)]);
+}
+
+#[test]
+fn fingers_lifted_the_other_way_than_they_went_last_are_told() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    fingers(&desk);
+    desk.swipe_by((0., -270.), ms(400));
+    // Back a little, and still: the nearest place is the overview all the same.
+    desk.swipe_by((0., 20.), ms(80));
+    desk.advance(ms(300));
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS, CLOSED, WINDOWS, &settled(WINDOWS)]);
+}
+
+#[test]
+fn fingers_go_from_the_windows_to_the_apps_and_never_over_a_view() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    fingers(&desk);
+    desk.swipe_by((0., -2000.), ms(400));
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS)]);
+    shell.forget();
+    fingers(&desk);
+    desk.swipe_by((0., -200.), ms(80));
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [APPS.into(), settled(APPS)]);
+}
+
+#[test]
+fn a_shell_that_comes_during_a_motion_hears_its_end() {
+    let desk = Desk::start(&["640x480"]);
+    view(&desk, 1);
+    desk.advance(ms(100));
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS)]);
+}
+
+/// Three windows, and the overview half way open.
+fn half_open() -> (Desk, App) {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    for color in [RED, GREEN, BLUE] {
+        app.window((500, 400), color);
+    }
+    rest(&desk);
+    view(&desk, 1);
+    desk.advance(ms(60));
+    (desk, app)
+}
+
+#[test]
+fn a_click_on_a_preview_that_moves_opens_that_window() {
+    let (desk, _app) = half_open();
+    let (mut shell, model) = follower(&desk);
+    assert_eq!(active(&desk), 3);
+    // What is seen of the lowest one beside the others, which are in front of it.
+    let [x, y, ..] = place(&desk, 1).unwrap();
+    let at = (x + 5., y + 5.);
+    assert_eq!(desk.capture(1).at(at.0 as u32, at.1 as u32), rgba(RED));
+    point(&desk, at.0, at.1);
+    button(&desk, true);
+    button(&desk, false);
+    assert_eq!(active(&desk), 1);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [CLOSED.into(), settled(CLOSED)]);
+}
+
+#[test]
+fn a_preview_gets_no_input_and_its_window_does_again_afterwards() {
+    let (desk, mut app) = half_open();
+    rest(&desk);
+    let (x, y) = middle(place(&desk, 2).unwrap());
+    app.sync();
+    app.forget();
+    point(&desk, x, y);
+    desk.wheel(0., 1.);
+    desk.touch(Touch::Down { finger: 1, x, y });
+    desk.touch(Touch::Cancel);
+    app.sync();
+    assert!(app.told(&app.pointer.clone()).is_empty(), "{:?}", app.told(&app.pointer.clone()));
+    assert!(app.told(&app.touch.clone()).is_empty());
+    view(&desk, 0);
+    rest(&desk);
+    let (x, y) = middle(place(&desk, 3).unwrap());
+    point(&desk, x, y);
+    app.sync();
+    assert!(app.told(&app.pointer.clone()).iter().any(|event| event.contains("Enter")));
+}
+
+#[test]
+fn a_click_or_a_touch_beside_the_previews_closes() {
+    let (desk, _app) = half_open();
+    let (mut shell, model) = follower(&desk);
+    rest(&desk);
+    shell.sync();
+    shell.forget();
+    point(&desk, 640., 795.);
+    button(&desk, true);
+    assert!(told(&mut shell, &model).is_empty(), "before it is let go");
+    button(&desk, false);
+    assert_eq!(told(&mut shell, &model), [CLOSED]);
+    rest(&desk);
+    view(&desk, 1);
+    rest(&desk);
+    shell.sync();
+    shell.forget();
+    desk.touch(Touch::Down { finger: 1, x: 640., y: 795. });
+    desk.touch(Touch::Up { finger: 1 });
+    assert_eq!(told(&mut shell, &model), [CLOSED]);
+}
+
+/// The workspace on the first output that the shell was told of last as the one in front.
+fn in_front(shell: &mut App, model: &DwergDesktopV1) -> u32 {
+    shell.sync();
+    let last =
+        shell.told(model).into_iter().rfind(|event| event.starts_with("Workspace {") && event.contains("active: 1"));
+    let index = last.unwrap().split("index: ").nth(1).unwrap();
+    index.split(',').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn a_drag_on_the_wallpaper_switches_and_a_short_one_goes_back() {
+    let (desk, _app) = half_open();
+    rest(&desk);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    assert_eq!(in_front(&mut shell, &model), 0);
+    let drag = |by: f64| {
+        // Between the previews, the windows are not hit.
+        point(&desk, 1000., 795.);
+        button(&desk, true);
+        for step in 1..=10 {
+            desk.advance(ms(16));
+            point(&desk, 1000. + by * f64::from(step) / 10., 795.);
+        }
+        desk.advance(ms(200));
+    };
+    drag(-700.);
+    assert_eq!(in_front(&mut shell, &model), 0, "before it is let go");
+    button(&desk, false);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    rest(&desk);
+    drag(200.);
+    button(&desk, false);
+    rest(&desk);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    assert!(!told(&mut shell, &model).iter().any(|event| event.contains("Closed")), "a drag is no click");
+}
+
+#[test]
+fn a_click_on_the_workspace_beside_the_one_in_front_switches_to_it() {
+    let (desk, _app) = half_open();
+    rest(&desk);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    point(&desk, 1277., 400.);
+    button(&desk, true);
+    button(&desk, false);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    assert!(!told(&mut shell, &model).iter().any(|event| event.contains("Closed")));
+}
+
+#[test]
+fn super_with_a_number_and_a_swipe_go_to_a_workspace() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    app.window((500, 400), RED);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    super_and(&desk, TWO);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    rest(&desk);
+    let swipe = |by: f64, during: u64| {
+        fingers(&desk);
+        desk.swipe_by((by, 0.), ms(during));
+        lift(&desk);
+        rest(&desk);
+    };
+    swipe(60., 40);
+    assert_eq!(in_front(&mut shell, &model), 0, "a short and quick one");
+    swipe(-100., 800);
+    assert_eq!(in_front(&mut shell, &model), 0, "a short and slow one");
+    swipe(-260., 800);
+    assert_eq!(in_front(&mut shell, &model), 1);
+    assert!(told(&mut shell, &model).iter().all(|event| event.contains("Settled")), "the overview has not moved");
+}
+
+#[test]
+fn a_cancelled_swipe_goes_back() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    fingers(&desk);
+    desk.swipe_by((0., -250.), ms(80));
+    desk.swipe(Swipe::End { cancelled: true });
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS.into(), CLOSED.into(), settled(CLOSED)]);
+}
