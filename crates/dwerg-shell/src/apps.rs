@@ -147,10 +147,7 @@ impl Apps {
                     self.launch(app, what.clone(), cx);
                 }
             }
-            Offer::Pin => {
-                self.dock.pinned.push(id.to_owned());
-                self.repin(cx);
-            }
+            Offer::Pin => self.pin(id, None, cx),
             Offer::Unpin => {
                 self.dock.pinned.retain(|pin| of_pin(pin) != id);
                 self.repin(cx);
@@ -160,6 +157,30 @@ impl Apps {
                 let desktop = self.desktop.read(cx);
                 windows.unwrap_or_default().into_iter().for_each(|window| desktop.close(window));
             }
+        }
+    }
+
+    /// Pins an app before another one, or after all of them. One that is pinned moves there.
+    pub fn pin(&mut self, id: &str, before: Option<&str>, cx: &mut Context<Self>) {
+        let pins = with_pin(&self.dock.pinned, id, before);
+        if pins != self.dock.pinned {
+            self.dock.pinned = pins;
+            self.repin(cx);
+        }
+    }
+
+    /// Takes an app one place onwards or back among the pinned ones. One that only runs is after them.
+    pub fn step(&mut self, id: &str, onwards: bool, cx: &mut Context<Self>) {
+        let Some(at) = self.entries.iter().position(|entry| entry.id == id) else { return };
+        let pinned = |at: usize| self.entries.get(at).filter(|entry| entry.pinned).map(|entry| entry.id.clone());
+        let to = match (pinned(at).is_some(), onwards) {
+            (true, true) => pinned(at + 1).map(|_| pinned(at + 2)),
+            (true, false) => at.checked_sub(1).map(pinned),
+            (false, true) => None,
+            (false, false) => Some(None),
+        };
+        if let Some(before) = to {
+            self.pin(id, before.as_deref(), cx);
         }
     }
 
@@ -195,6 +216,15 @@ impl Apps {
 /// The app's id in a pin, which some write with the ending of its file.
 fn of_pin(pin: &str) -> &str {
     pin.strip_suffix(".desktop").unwrap_or(pin)
+}
+
+/// The pins with an app before another one, or after all of them. One that no app is installed for keeps its place.
+fn with_pin(pins: &[String], id: &str, before: Option<&str>) -> Vec<String> {
+    let (own, mut pins): (Vec<_>, Vec<_>) = pins.iter().cloned().partition(|pin| of_pin(pin) == id);
+    let at = before.and_then(|before| pins.iter().position(|pin| of_pin(pin) == before));
+    let own = own.into_iter().next().unwrap_or_else(|| id.to_owned());
+    pins.insert(at.unwrap_or(pins.len()), own);
+    pins
 }
 
 fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<(SharedString, Offer)>> {
@@ -303,6 +333,21 @@ mod tests {
         assert_eq!(shown(&pins, true, &windows), [std::slice::from_ref(&files), &others].concat());
         assert_eq!(shown(&pins, false, &windows), [files]);
         assert_eq!(shown(&[], true, &[]), []);
+    }
+
+    #[test]
+    fn a_pin_goes_before_another_or_to_the_end() {
+        let pins = ["a", "gone", "b.desktop", "c"].map(String::from);
+        for (id, before, after) in [
+            ("c", Some("b"), ["a", "gone", "c", "b.desktop"].as_slice()),
+            ("b", Some("a"), &["b.desktop", "a", "gone", "c"]),
+            ("a", None, &["gone", "b.desktop", "c", "a"]),
+            ("new", Some("a"), &["new", "a", "gone", "b.desktop", "c"]),
+            ("new", None, &["a", "gone", "b.desktop", "c", "new"]),
+            ("c", None, &["a", "gone", "b.desktop", "c"]),
+        ] {
+            assert_eq!(with_pin(&pins, id, before), after, "{id} before {before:?}");
+        }
     }
 
     #[test]

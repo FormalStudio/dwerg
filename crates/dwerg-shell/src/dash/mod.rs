@@ -1,5 +1,7 @@
 //! The dash: the pinned apps, those that run, and the button of the app grid.
 
+mod carry;
+
 use std::{
     collections::HashMap,
     rc::Rc,
@@ -8,11 +10,13 @@ use std::{
 
 use dwerg_ui::{
     dash::Dash as Shape,
+    glide::Glide,
     gpui::{
         AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, EventEmitter, FocusHandle, Hsla,
-        InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name,
-        ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, WindowHandle,
-        div, point, prelude::FluentBuilder, px, size,
+        InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        ParentElement, Pixels, Render, Role as Name, ScrollDelta, ScrollEvent, SharedString, Size,
+        StatefulInteractiveElement, Styled, Task, Window, WindowHandle, canvas, div, point, prelude::FluentBuilder, px,
+        size,
     },
     soft::soft,
     style::Style,
@@ -20,6 +24,7 @@ use dwerg_ui::{
 use nd_adwaita::{Fades, Glyph, Grid, ease::OUT_QUAD, glyph, selection::Slide};
 use nd_icons::Icon;
 
+use self::carry::{Carry, Press, Targets};
 use crate::{
     apps::{Apps, Entry, Offer},
     focus,
@@ -28,6 +33,7 @@ use crate::{
     look::Look,
     menu::{self, Menu, Place, Row},
     model::{Desktop, Overview, Seen},
+    parts::{self, Driver, Kind, Part, Stop},
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
@@ -53,22 +59,39 @@ enum Item {
 /// What is free above and below a menu that is as high as it can be.
 const MENU_FREE: Pixels = px(12.);
 
+/// What goes to its new place when the row changes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Spot {
+    App(SharedString),
+    /// The line between the pinned apps and the others.
+    Line,
+    /// The dash's end.
+    End,
+}
+
 /// Where things are in the dash's window, from its left edge.
 #[derive(Clone, Copy)]
 struct Layout {
+    /// With the place that is open for a carried app.
     shape: Shape,
+    /// The app that this place is before.
+    gap: Option<usize>,
     grid: Grid,
     rtl: bool,
     scrolled: Pixels,
-    /// Its window has another size than the dash for as long as the compositor has not answered.
+    /// How wide the dash is now, which is more or less than its shape while that changes.
+    wide: Pixels,
+    /// Its left edge. The window is wider, for one more app, so that it stays as it is while there is a place open.
     left: Pixels,
 }
 
 impl Layout {
-    fn new(shape: Shape, scrolled: Pixels, style: &Style, window: &Window) -> Self {
-        let grid = style.shell.look.grid;
-        let left = grid.round((window.viewport_size().width - shape.size().width) / 2.);
-        Self { shape, grid, rtl: style.is_rtl(), scrolled, left }
+    /// The same with a dash that is this wide on this output, in a window that is as far from both edges of it.
+    fn wide(self, wide: Pixels, output: Pixels, window: &Window) -> Self {
+        let window = window.viewport_size().width;
+        let wide = self.grid.round(wide).min(window);
+        // The compositor puts the dash on a whole pixel, and the window's middle is the output's.
+        Self { wide, left: ((output - wide) / 2.).round() - (output - window) / 2., ..self }
     }
 
     /// The left edge of what is this far from where the reading begins, in something this wide.
@@ -77,20 +100,38 @@ impl Layout {
     }
 
     fn list(&self) -> Pixels {
-        self.left + self.from(self.shape.padding(), self.shape.room(), self.shape.size().width)
+        self.left + self.from(self.shape.padding(), self.room(), self.wide)
+    }
+
+    /// The width of the apps that can be seen now.
+    fn room(&self) -> Pixels {
+        self.wide - (self.shape.size().width - self.shape.room())
     }
 
     fn button(&self) -> Pixels {
-        self.left + self.from(self.shape.button(), self.shape.tile(), self.shape.size().width)
+        let (tile, padding) = (self.shape.tile(), self.shape.padding());
+        self.left + self.from(self.wide - padding - tile, tile, self.wide)
     }
 
     /// Something in the list that begins this far into it, from the list's edge.
     fn in_list(&self, start: Pixels, long: Pixels) -> Pixels {
-        self.from(self.grid.round(start - self.scrolled), long, self.shape.room())
+        self.from(self.grid.round(start - self.scrolled), long, self.room())
+    }
+
+    /// How far into the list an app is.
+    fn start(&self, index: usize) -> Pixels {
+        self.shape.app(index + usize::from(self.gap.is_some_and(|gap| gap <= index)))
     }
 
     fn app(&self, index: usize) -> Pixels {
-        self.list() + self.in_list(self.shape.app(index), self.shape.tile())
+        self.list() + self.in_list(self.start(index), self.shape.tile())
+    }
+
+    /// The icon of an app.
+    fn icon(&self, index: usize) -> Bounds<Pixels> {
+        let (icon, inset) = (self.shape.icon(), (self.shape.tile() - self.shape.icon()) / 2.);
+        let corner = point(self.app(index) + inset, self.shape.padding() + inset);
+        Bounds { origin: corner, size: size(icon, icon) }
     }
 
     /// Over how much of the list's left and right end the apps fade out.
@@ -130,6 +171,13 @@ pub struct Dash {
     under: Option<Item>,
     fill: Fades<()>,
     slide: Slide,
+    /// The way of the apps to their places, and the size of the icons they have on it.
+    glide: Glide<Spot>,
+    icon: Pixels,
+    press: Option<Press>,
+    carry: Option<Carry>,
+    /// What the compositor knows of the picture: the dash in it, and where a carried app can be let go.
+    cut: Option<(Bounds<Pixels>, Targets)>,
     /// How far the apps are scrolled in the reading direction.
     scrolled: Pixels,
     surface: Option<Surface>,
@@ -161,7 +209,7 @@ pub fn open(
     cx: &mut App,
 ) -> anyhow::Result<Entity<Dash>> {
     let dash = cx.new(|cx| Dash::new(display, desktop, apps, largest, cx));
-    let first = dash.read(cx).shape(Grid::new(1.), cx).size();
+    let first = dash.read(cx).window_size(Grid::new(1.), cx);
     let options = SurfaceOptions { role: Role::Dash, name: "", display: Some(display), size: first };
     let view = dash.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
@@ -198,6 +246,11 @@ impl Dash {
             under: None,
             fill: Fades::default(),
             slide: Slide::default(),
+            glide: Glide::default(),
+            icon: px(0.),
+            press: None,
+            carry: None,
+            cut: None,
             scrolled: px(0.),
             surface: None,
             menu: None,
@@ -252,6 +305,25 @@ impl Dash {
         Shape::new(grid, self.apps.read(cx).counts(), size(px(width as f32), px(height as f32)), self.largest)
     }
 
+    /// Where everything is, or will be when it has come to rest.
+    fn layout(&self, window: &Window, cx: &App) -> Layout {
+        let style = Look::of(cx).overview.on(window);
+        let (grid, gap) = (style.shell.look.grid, self.carry.as_ref().and_then(Carry::gap));
+        let shape = self.shape(grid, cx);
+        let shape = if gap.is_some() { one_more(shape) } else { shape };
+        let wide = shape.size().width;
+        let scrolled = self.scrolled.min(shape.overflow());
+        let rest = Layout { shape, gap, grid, rtl: style.is_rtl(), scrolled, wide, left: px(0.) };
+        rest.wide(wide, px(self.seen.size.0 as f32), window)
+    }
+
+    /// The size of the window: that of the dash with one more app, as far from both edges of the output.
+    fn window_size(&self, grid: Grid, cx: &App) -> Size<Pixels> {
+        let Size { width, height } = one_more(self.shape(grid, cx)).size();
+        let beside = ((px(self.seen.size.0 as f32) - width) / 2.).floor();
+        size(px(self.seen.size.0 as f32) - beside * 2., height)
+    }
+
     /// Has a focus for each item and for no other.
     fn know(&mut self, cx: &mut Context<Self>) {
         let mut before = std::mem::take(&mut self.focus);
@@ -279,11 +351,10 @@ impl Dash {
         cx.defer(move |cx| {
             let done = surface.window().update(cx, |_, window, cx| {
                 dash.update(cx, |dash, cx| {
-                    let shape = dash.shape(Grid::of(window), cx);
-                    dash.scrolled = dash.scrolled.min(shape.overflow());
-                    if dash.asked != shape.size() {
+                    let size = dash.window_size(Grid::of(window), cx);
+                    if dash.asked != size {
                         dash.forget_names(cx);
-                        dash.asked = shape.size();
+                        dash.asked = size;
                         window.resize(dash.asked);
                     }
                 })
@@ -314,6 +385,10 @@ impl Dash {
         let typed = event.keystroke.key_char.clone().filter(|text| !commands && !text.trim().is_empty());
         if event.keystroke.key == "escape" || back {
             self.set_keyboard(false, cx);
+        } else if let Some(onwards) = moves(event, rtl) {
+            if let Some(Item::App(id)) = self.in_use(window) {
+                self.apps.update(cx, |apps, cx| apps.step(&id, onwards, cx));
+            }
         } else if let Some(text) = typed {
             self.set_keyboard(false, cx);
             cx.emit(Typed(text));
@@ -334,7 +409,7 @@ impl Dash {
     }
 
     fn scroll(&mut self, event: &ScrollEvent, rtl: bool, window: &Window, cx: &mut Context<Self>) {
-        let shape = self.shape(Grid::of(window), cx);
+        let shape = self.layout(window, cx).shape;
         let line = shape.tile();
         // A wheel that turns down goes on in the list, whichever way that is. Fingers move what is under them.
         let by = match event.delta {
@@ -350,7 +425,8 @@ impl Dash {
 
     /// Opens the menu of an app over its tile.
     fn open_menu(&mut self, id: &SharedString, by_key: bool, window: &Window, cx: &mut Context<Self>) {
-        let shape = self.shape(Grid::of(window), cx);
+        let layout = self.layout(window, cx);
+        let shape = layout.shape;
         let sections = self.apps.read(cx).offers(id, cx);
         let index = self.apps.read(cx).entries().iter().position(|entry| entry.id == *id);
         let Some(index) = index else { return };
@@ -360,7 +436,6 @@ impl Dash {
         };
         let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
         let style = Look::of(cx).overview.on(window);
-        let layout = Layout::new(shape, self.scrolled, &style, window);
         let place = Place {
             parent: window.window_handle(),
             over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
@@ -392,6 +467,9 @@ impl Dash {
         if let Some((item, _)) = &self.menu {
             return Some(item.clone());
         }
+        if self.carry.is_some() {
+            return self.below_hand();
+        }
         if self.keyboard {
             let focused = self.focus.iter().find(|(_, handle)| handle.is_focused(window));
             return focused.map(|(item, _)| item.clone());
@@ -413,7 +491,7 @@ impl Dash {
             _ => true,
         };
         let near = names.shown || names.went.is_some_and(|went| went.elapsed() < LABEL_WAITS);
-        let waits = !(self.keyboard || of.is_none() || near && stays);
+        let waits = !(self.keyboard || self.carry.is_some() || of.is_none() || near && stays);
         names.of = of;
         if waits && names.shown {
             self.show_name(None, window, cx);
@@ -435,10 +513,9 @@ impl Dash {
     /// The name of the item in use and where its middle is.
     fn said(&self, window: &Window, cx: &App) -> Option<label::Said> {
         let (item, _) = self.names.of.as_ref()?;
-        let style = Look::of(cx).overview.on(window);
-        let shape = self.shape(style.shell.look.grid, cx);
-        let layout = Layout::new(shape, self.scrolled, &style, window);
+        let layout = self.layout(window, cx);
         let (name, left) = match item {
+            Item::Grid if self.carry.is_some() => (words::UNPIN.into(), layout.button()),
             Item::Grid => (words::APPS.into(), layout.button()),
             Item::App(id) => {
                 let entries = self.apps.read(cx).entries();
@@ -446,7 +523,7 @@ impl Dash {
                 (entries[index].name.clone(), layout.app(index))
             }
         };
-        Some((name, left + shape.tile() / 2.))
+        Some((name, left + layout.shape.tile() / 2.))
     }
 
     fn show_name(&mut self, said: Option<label::Said>, window: &Window, cx: &mut Context<Self>) {
@@ -511,8 +588,8 @@ impl Dash {
         Some((bounds, fill.a))
     }
 
-    /// The app of an item that has a menu.
-    fn menu_of(&self, item: &Item) -> Option<SharedString> {
+    /// The app of an item, which has a menu and can be carried.
+    fn app_of(&self, item: &Item) -> Option<SharedString> {
         match item {
             Item::App(id) => Some(id.clone()),
             Item::Grid => None,
@@ -560,11 +637,13 @@ impl Dash {
                 cx.notify();
             }))
             .on_click(click)
-            .when_some(self.menu_of(&item), |button, id| {
-                button.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |dash, _, window, cx| dash.open_menu(&id, false, window, cx)),
-                )
+            .when_some(self.app_of(&item), |button, id| {
+                let pressed = id.clone();
+                let press = cx.listener(move |dash, event: &MouseDownEvent, _, _| {
+                    dash.press = Some(Press { id: pressed.clone(), at: event.position });
+                });
+                let menu = cx.listener(move |dash, _, window, cx| dash.open_menu(&id, false, window, cx));
+                button.on_mouse_down(MouseButton::Left, press).on_mouse_down(MouseButton::Right, menu)
             })
             .on_aux_click(move |event, window, cx| {
                 if event.is_middle_click() {
@@ -594,20 +673,98 @@ impl Dash {
     }
 }
 
+/// The same dash with a place for one more.
+fn one_more(shape: Shape) -> Shape {
+    let [pinned, running] = shape.counts();
+    shape.with([pinned + 1, running])
+}
+
+/// Whether a key moves the item with the focus, and then whether onwards.
+fn moves(event: &KeyDownEvent, rtl: bool) -> Option<bool> {
+    let modifiers = event.keystroke.modifiers;
+    let onwards = match event.keystroke.key.as_str() {
+        "right" => !rtl,
+        "left" => rtl,
+        _ => return None,
+    };
+    (modifiers.alt && !modifiers.control && !modifiers.platform).then_some(onwards)
+}
+
+impl Dash {
+    /// Hears of the pointer also beside the dash, where a quick hand is by the time it has gone far enough.
+    fn hand(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let dash = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                let pulled = dash.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, _, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        pulled.update(cx, |dash, cx| dash.pull(event.position, window, cx));
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| dash.update(cx, |dash, _| dash.press = None));
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// Tells the compositor how much of the picture is the dash and where a carried app can be let go in it, with the
+    /// commit that this frame ends with.
+    fn cut(&mut self, frame: Bounds<Pixels>, targets: Targets) {
+        let cut = Some((frame, targets));
+        let Some(surface) = self.surface.as_ref().filter(|_| self.cut != cut) else { return };
+        let role = surface.role();
+        parts::set(role, &[Part::new(Kind::Frame, Driver::Track, Size::default(), vec![(0, Stop::picture(frame))])]);
+        role.clear_drop_targets();
+        for (target, Bounds { origin, size }) in cut.iter().flat_map(|(_, targets)| targets) {
+            let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
+            role.add_drop_target(*target, x, y, width, height);
+        }
+        self.cut = cut;
+    }
+}
+
 impl Render for Dash {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         let grid = style.shell.look.grid;
-        let shape = self.shape(grid, cx);
-        let layout = Layout::new(shape, self.scrolled, &style, window);
-        let (rtl, tile, top, list, button) =
-            (style.is_rtl(), shape.tile(), shape.padding(), layout.list(), layout.button());
-
+        let rest = self.layout(window, cx);
+        let scrolls = self.scroll_below_hand(&rest, window, cx);
+        self.scrolled = self.scrolled.min(rest.shape.overflow());
+        let shape = rest.shape;
         let entries = self.apps.read(cx).entries().to_vec();
+        if std::mem::replace(&mut self.icon, shape.icon()) != shape.icon() {
+            self.glide = Glide::default();
+        }
+        self.glide.keep(|spot| match spot {
+            Spot::App(id) => entries.iter().any(|entry| entry.id == *id),
+            Spot::Line => shape.line().is_some(),
+            Spot::End => true,
+        });
+        let now = style.time().filter(|_| self.seen.overview != Overview::Closed);
+        let wide = self.glide.sample(Spot::End, shape.size().width, now);
+        let layout = Layout { scrolled: self.scrolled, ..rest }.wide(wide, px(self.seen.size.0 as f32), window);
+        let apps: Vec<_> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let start = self.glide.sample(Spot::App(entry.id.clone()), rest.start(index), now);
+                layout.in_list(start, shape.tile())
+            })
+            .collect();
+        let line = shape.line().map(|start| self.glide.sample(Spot::Line, start, now));
+        if scrolls || now.is_some_and(|now| self.glide.moving(now)) {
+            window.request_animation_frame();
+        }
+        let (rtl, tile, top, list, button) =
+            (layout.rtl, shape.tile(), shape.padding(), layout.list(), layout.button());
+
         let place = |item: &Item| {
             let x = match item {
                 Item::Grid => button,
-                Item::App(id) => layout.app(entries.iter().position(|entry| entry.id == *id)?),
+                Item::App(id) => list + apps[entries.iter().position(|entry| entry.id == *id)?],
             };
             Some(Bounds::new(point(x, top), size(tile, tile)))
         };
@@ -626,9 +783,10 @@ impl Render for Dash {
         let (behind, among) = if on_button { (highlight, None) } else { (None, highlight) };
         let tiles = entries.iter().enumerate().map(|(index, entry)| {
             let app = self.app(entry, &style, (&shape, fades), window, cx);
-            div().absolute().left(layout.app(index) - list).child(app)
+            let there = self.carry.as_ref().map_or(1., |carry| carry.leaves(&entry.id));
+            div().absolute().left(apps[index]).opacity(there).child(app)
         });
-        let line = shape.line().map(|start| {
+        let line = line.map(|start| {
             let (style, long, high) = (style.clone(), grid.hair(), shape.icon() * 0.75);
             let place = div().absolute().left(layout.in_list(start, long)).top((tile - high) / 2.);
             place.child(soft(fades, move || style.dash_line(&shape).into_any_element()))
@@ -638,7 +796,7 @@ impl Render for Dash {
         let icon =
             move || glyph(Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"), side, ink, nd_adwaita::button::STROKE);
         let face = Face { name: words::APPS.into(), icon: Rc::new(icon), runs: false };
-        let apps = self.item(Item::Grid, face, &style, (&shape, [px(0.); 2]), window, cx);
+        let grid_button = self.item(Item::Grid, face, &style, (&shape, [px(0.); 2]), window, cx);
         div()
             .id("dash")
             .role(Name::Toolbar)
@@ -653,7 +811,7 @@ impl Render for Dash {
                     .absolute()
                     .left(list)
                     .top(top)
-                    .w(shape.room())
+                    .w(layout.room())
                     .h(tile)
                     .overflow_hidden()
                     .children(among)
@@ -667,7 +825,16 @@ impl Render for Dash {
                     .top(top)
                     .rounded(px(16.))
                     .when(open, |button| button.bg(style.shell.text.opacity(0.1)))
-                    .child(apps),
+                    .child(grid_button),
             )
+            .child(self.hand(cx))
+            .child({
+                let (dash, high) = (cx.entity(), shape.size().height);
+                let frame = Bounds { origin: point(layout.left, px(0.)), size: size(layout.wide, high) };
+                let targets = self.targets(&layout, high, window.viewport_size().width, cx);
+                canvas(|_, _, _| (), move |_, (), _, cx| dash.update(cx, |dash, _| dash.cut(frame, targets)))
+                    .absolute()
+                    .size_0()
+            })
     }
 }

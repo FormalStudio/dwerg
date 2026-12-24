@@ -11,11 +11,12 @@ use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, tas
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_drag_v1::DwergDragV1,
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
 use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Render, Size, Window,
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, Size, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions, WindowVisibility, point, px, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
@@ -36,6 +37,7 @@ use wayland_protocols::xdg::{
 
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
+    dwerg_drag_v1::Event as DragEvent,
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Reason, State},
 };
@@ -128,6 +130,51 @@ impl Surface {
         let [x, y] = [rect.origin.x, rect.origin.y].map(f64::from);
         let [width, height] = [rect.size.width, rect.size.height].map(f64::from);
         self.role.set_anchor(&parent.role, x, y, width, height);
+    }
+
+    /// Has the pointer carry the picture of `icon`, a surface with that role, from the last press on this one. The press
+    /// was at `held` in it. The listener hears what becomes of it, up to [`DragEvent::Landed`].
+    pub fn start_drag(
+        &self,
+        icon: &Surface,
+        held: Point<Pixels>,
+        cx: &mut App,
+        listener: impl Fn(DragEvent, &mut App) + 'static,
+    ) -> Option<Drag> {
+        let link = cx.default_global::<Link>().clone();
+        let mut shared = link.0.borrow_mut();
+        let serial = shared.surfaces.get(&self.role.id())?.window.press_serial()?;
+        let queue = &shared.wayland.as_ref()?.queue;
+        let object = self.role.start_drag(&icon.role, held.x.into(), held.y.into(), serial, queue, ());
+        shared.drags.insert(object.id(), Rc::new(listener));
+        wayland_flush(&object);
+        drop(shared);
+        Some(Drag { object, link })
+    }
+}
+
+/// Something that the pointer carries. It flies back when this is dropped before it was let go.
+pub struct Drag {
+    object: DwergDragV1,
+    link: Link,
+}
+
+impl Drag {
+    /// Answers [`DragEvent::Dropped`]: it lies in this rectangle of the surface below, or goes into it when that is empty,
+    /// or belongs back where it came from.
+    pub fn finish(&self, place: Option<Bounds<Pixels>>) {
+        let Bounds { origin, size } = place.unwrap_or_default();
+        let [x, y, width, height] = [origin.x, origin.y, size.width, size.height].map(f64::from);
+        self.object.finish(place.is_some().into(), x, y, width, height);
+        wayland_flush(&self.object);
+    }
+}
+
+impl Drop for Drag {
+    fn drop(&mut self) {
+        self.link.0.borrow_mut().drags.remove(&self.object.id());
+        self.object.destroy();
+        wayland_flush(&self.object);
     }
 }
 
@@ -240,6 +287,7 @@ struct Shared {
     wayland: Option<Wayland>,
     surfaces: HashMap<ObjectId, Known>,
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+    drags: HashMap<ObjectId, Listener<DragEvent>>,
     tokens: HashMap<ObjectId, Then>,
 }
 
@@ -309,6 +357,12 @@ impl Link {
         match event {
             Event::Desktop(id, event) => {
                 let listener = self.0.borrow().desktops.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
+            Event::Drag(id, event) => {
+                let listener = self.0.borrow().drags.get(&id).cloned();
                 if let Some(listener) = listener {
                     listener(event, cx);
                 }
@@ -411,6 +465,7 @@ impl SurfaceRoleObject for RoleObject {
 enum Event {
     Surface(ObjectId, dwerg_surface_v1::Event),
     Desktop(ObjectId, DesktopEvent),
+    Drag(ObjectId, DragEvent),
     Token(ObjectId, String),
 }
 
@@ -441,6 +496,12 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
         _: &QueueHandle<Self>,
     ) {
         heard.0.push(Event::Desktop(desktop.id(), event));
+    }
+}
+
+impl Dispatch<DwergDragV1, ()> for Heard {
+    fn event(heard: &mut Self, drag: &DwergDragV1, event: DragEvent, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        heard.0.push(Event::Drag(drag.id(), event));
     }
 }
 

@@ -36,12 +36,15 @@ pub struct Dash {
     running: usize,
     /// The width there is for the apps.
     room: Pixels,
+    /// How wide all of it can be.
+    most: Pixels,
 }
 
 impl Dash {
     /// With the largest icons that fit, up to `largest`.
     pub fn new(grid: Grid, [pinned, running]: [usize; 2], output: Size<Pixels>, largest: Option<u32>) -> Self {
         let largest = largest.map_or(SIZES[0], |largest| largest.max(16) as f32);
+        let width = output.width - px(FREE * 2.);
         let whole = |icon: f32| Self {
             icon: grid.snap(px(icon)),
             tile: grid.snap(px(icon + INSET * 2.)),
@@ -52,15 +55,20 @@ impl Dash {
             pinned,
             running,
             room: Pixels::MAX,
+            most: width,
         };
-        let width = output.width - px(FREE * 2.);
         let fits = |dash: &Self| {
             dash.size().height + px(FREE) <= output.height * SHARE && dash.edges() + dash.apps_width() <= width
         };
         let sizes = SIZES.into_iter().filter(|size| *size < largest);
         let dash = std::iter::once(largest).chain(sizes).map(whole).find(fits);
-        let dash = dash.unwrap_or_else(|| whole(largest.min(SIZES[2])));
-        Self { room: dash.apps_width().min((width - dash.edges()).max(px(0.))), ..dash }
+        dash.unwrap_or_else(|| whole(largest.min(SIZES[2]))).with([pinned, running])
+    }
+
+    /// The same one with this many apps. Its icons keep their size.
+    pub fn with(self, [pinned, running]: [usize; 2]) -> Self {
+        let dash = Self { pinned, running, ..self };
+        Self { room: dash.apps_width().min((self.most - dash.edges()).max(px(0.))), ..dash }
     }
 
     /// What is beside the apps: the padding, the button of the app grid and its gap.
@@ -71,6 +79,11 @@ impl Dash {
 
     fn apps_width(&self) -> Pixels {
         self.count().checked_sub(1).map_or(px(0.), |last| self.app(last) + self.tile)
+    }
+
+    /// How many are pinned, and how many are not.
+    pub fn counts(&self) -> [usize; 2] {
+        [self.pinned, self.running]
     }
 
     /// How many apps there are.
@@ -210,6 +223,17 @@ mod tests {
         assert_eq!((both.line(), both.app(2)), (Some(px(164.)), px(173.)));
         assert_eq!(dash([3, 0], FULL_HD, None).line(), None);
         assert_eq!(dash([0, 3], FULL_HD, None).app(0), px(0.));
+    }
+
+    #[test]
+    fn one_more_app_does_not_change_the_icons() {
+        // Two more would not fit with icons as large as these.
+        let full = dash([22, 0], FULL_HD, None);
+        assert_eq!(full.icon(), px(64.));
+        let more = full.with([24, 0]);
+        assert_eq!((more.icon(), more.size().width), (px(64.), px(1896.)));
+        assert!(more.overflow() > px(0.));
+        assert_eq!(more.with([22, 0]), full);
     }
 
     #[test]
