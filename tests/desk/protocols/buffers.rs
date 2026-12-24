@@ -172,8 +172,9 @@ fn a_gpu_that_comes_later_brings_no_kind_of_pixels_that_an_app_would_be_ended_fo
     let window = window_at(&desk, &mut app, "steam_app_620", (0., 0.), (100, 100), BLUE);
     let own = buffers.get_surface_feedback(&window.surface, &app.handle, ());
     let strong = Gpu { codes: vec![PLAIN, BRIGHT], ..strong() };
-    desk.control(&Command::Gpus { gpus: vec![apps(), strong], plane: None });
+    // The display hangs on it, so a game is told of all that it reads.
+    desk.control(&Command::Gpus { gpus: vec![strong, apps()], plane: None });
     app.sync();
-    assert_eq!(told(&app, &own).last(), Some(&plain(STRONG, &[LINEAR])));
+    assert_eq!(told(&app, &own).last(), Some(&plain(STRONG, &[BLOCKS, LINEAR])));
     assert!(is_taken(&mut app, &buffers, PLAIN));
 }

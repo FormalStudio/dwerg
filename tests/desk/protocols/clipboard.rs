@@ -7,6 +7,7 @@ use std::{
     thread,
 };
 
+use dwerg_comp::control::Command;
 use dwerg_test::{Client, Desk};
 use wayland_client::{
     Proxy,
@@ -100,6 +101,36 @@ fn what_is_copied_in_one_app_is_pasted_in_the_next_one_with_the_keyboard() {
     desk.settle();
     first.sync();
     assert_eq!(offered(&first, &device), None, "its owner has gone");
+}
+
+/// An app answers Ctrl+C when it gets to it, and by then another window can have the keyboard.
+#[test]
+fn what_a_key_asked_for_is_copied_when_the_keyboard_has_gone_on() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut first, manager, device) = with_clipboard(&desk, "first", 0.);
+    let marks: ZwpPrimarySelectionDeviceManagerV1 = first.bind();
+    let marking = marks.get_device(&first.seat, &first.handle, ());
+    for pressed in [true, false] {
+        desk.control(&Command::Key { code: 46, pressed });
+    }
+    first.sync();
+    let key = first.serial(&first.keyboard);
+
+    let (mut second, _, other) = with_clipboard(&desk, "second", 300.);
+    let marked = second.bind::<ZwpPrimarySelectionDeviceManagerV1>().get_device(&second.seat, &second.handle, ());
+    second.sync();
+    assert_eq!((offered(&second, &other), second.made(&marked).len()), (None, 0));
+    for name in ["text/late", "text/later"] {
+        let copied = source(&mut first, &manager, &[name], b"");
+        device.set_selection(Some(&copied), key);
+        let mark = marks.create_source(&first.handle, ());
+        mark.offer(name.into());
+        marking.set_selection(Some(&mark), key);
+        first.sync();
+        second.sync();
+        assert_eq!(offered(&second, &other), Some(vec!["text/late".into()]), "one key copies once");
+        assert_eq!(second.made(&marked).len(), 1);
+    }
 }
 
 /// Whoever stands before a locked screen has a field to type into, and what was copied before must not come out of it.

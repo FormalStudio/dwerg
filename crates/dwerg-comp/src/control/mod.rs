@@ -72,6 +72,8 @@ pub enum Command {
     ShowPointer,
     /// Give programs no picture of the screen, or give them pictures again.
     Lock(bool),
+    /// Have the GPU not finish the pictures that programs ask for, or finish them.
+    HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
     /// Press or let go of a button of the pointer.
@@ -298,6 +300,8 @@ pub struct Report {
     pub windows: Vec<(u32, String, String)>,
     /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
     pub limits: Vec<(u32, [f64; 4])>,
+    /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
+    pub places: Vec<(u32, [f64; 4])>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
     /// The windows that are taken for games.
@@ -479,6 +483,7 @@ impl State {
             },
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
+            Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Compose { done, open } => {
@@ -582,6 +587,7 @@ impl State {
             let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
             (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
         };
+        let place = |w: &dwerg_layout::Window| (w.id.raw(), [w.rect.x, w.rect.y, w.rect.width, w.rect.height]);
         let those = |so: &dyn Fn(&WlSurface) -> bool| {
             let windows = self.desktop.layout().all_windows().map(|window| window.id);
             windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
@@ -593,6 +599,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
+            places: self.desktop.layout().windows().map(place).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),

@@ -1,0 +1,25 @@
+# A NativeDesktop app of its own, so that the desktop's build does not have all that apps are made with.
+[package]
+name = "nativedesktop-app"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+
+[build-dependencies]
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be", default-features = false, features = ["build"] }
+
+# GPUI with NativeDesktop's patches, which only its own workspace has without this.
+[patch.crates-io]
+gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+
+[profile.dev]
+debug = false
+
+[workspace]

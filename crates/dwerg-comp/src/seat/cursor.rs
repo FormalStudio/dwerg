@@ -247,6 +247,11 @@ impl State {
         self.tree_on_output(&surface);
     }
 
+    /// The size of the pointer in logical pixels, within what can be drawn.
+    pub(crate) fn cursor_size(&self) -> f64 {
+        self.settings.appearance.cursor_size.clamp(1, 256).into()
+    }
+
     /// What the pointer looks like on an output, or none while that is read from the theme. Shortens `next` to when a
     /// moving shape looks different.
     fn cursor_look(&mut self, output: OutputId, next: &mut Option<Duration>) -> Option<Option<Look>> {
@@ -256,8 +261,7 @@ impl State {
             CursorImageStatus::Named(icon) => *icon,
         };
         let scale = self.outputs.info(output)?.scale;
-        let size = f64::from(self.settings.appearance.cursor_size.clamp(1, 256));
-        let key = (icon, (size * scale).round() as u32);
+        let key = (icon, (self.cursor_size() * scale).round() as u32);
         let since = self.now() - self.seats.cursor.since;
         let Some(steps) = self.seats.cursor.shapes.get(&key) else {
             self.seats.cursor.shapes.insert(key, None);
