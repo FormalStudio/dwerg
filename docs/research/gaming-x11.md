@@ -27,7 +27,7 @@ Three more things follow from this report:
 * Discord's overlay finds layer-shell in Dwerg, but asks for two things the plan does not give it: `wp_fifo_manager_v1`, and a
   view of the game's window through `zwlr_foreign_toplevel_manager_v1`, which the plan hides from ordinary programs.
 * Push to talk outside Discord's window needs a global key. That is planned for M3, and M2 is the first login, which has Discord in it.
-* Eighteen of the owner's fixes have no place in the plan yet. They are marked **no** in [the table](#games).
+* Seventeen of the owner's fixes have no place in the plan yet. They are marked **no** in [the table](#games).
 
 ## Overlays
 
@@ -90,7 +90,7 @@ thing visible on the screen". Two ways out, in this order:
   KWin does this for surfaces that update often ([how](https://zamundaaa.github.io/wayland/2025/10/23/more-kms-offloading.html)) and draws them itself when the
   test fails.
 
-On g815 (NVIDIA) and on the MacBook neither has been measured.
+On the MacBook neither has been measured. On the NVIDIA of the g815 a composited frame waits for one frame of the game, see [Beside a game on the NVIDIA](#beside-a-game-on-the-nvidia).
 
 ### Who may use it
 
@@ -278,7 +278,7 @@ as the default and "none" in the lock and password fields.
 | VRR on for video too; cursor moves broke the game's rate | F `e0ed6bfa`, Y `vrr-cursor-only-commits` | partly: always on for the panel, off outside | 2A |
 | Scanout feedback changed all the time, so the game rebuilt its swapchain | `f3789e4c` | partly | 2D |
 | A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | no | 2D |
-| Slow or wrong copies between two GPUs | `11777662`, `91b0a76f` plus five | no, no target machine in M2 | 3E or later |
+| Slow or wrong copies between two GPUs | `11777662`, `91b0a76f`, `b5c0ab05` plus five | partly: 1B names the device. See [Two GPUs](#two-gpus) | 1B, 2A |
 | Stalls on NVIDIA from reads and new GL objects in each frame | `69d60c27`, `29c7f377` plus two | partly | 1B, 2A |
 | Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | no | 1B, 2A |
 | Buffer larger than the GPU takes ended the session | `68ad16b8` | no | 1C |
@@ -322,7 +322,8 @@ as the default and "none" in the lock and password fields.
   Launchers inside Proton with the Wayland driver may show [a white window](https://github.com/CachyOS/proton-cachyos#proton-wayland-quirks), which is Proton's to fix.
 * **Big Picture** is one fullscreen X11 window that must hand the focus to the game and back. On KDE
   [Resume fails](https://github.com/ValveSoftware/steam-for-linux/issues/13368): an X11 client's request to activate another X11 window has to be granted while it has the focus itself.
-* **Anti-cheat.** Nothing was found that looks at the compositor or the session. Whether a game runs depends on its Proton support.
+* **Anti-cheat.** Nothing was found that looks at the compositor or the session. Whether a game runs depends on its Proton support, and for Easy Anti-Cheat's second Linux version on the system: signed kernel, Secure Boot,
+  TPM and lockdown (the owner's `2026-12-02-gaming.md`). The g815 is set up for that, and Dwerg must not need a kernel argument that breaks it.
 * **Notifications while playing.** Held back while a game is fullscreen and focused, kept in the list, shown as a count afterwards. Critical ones and calls come through.
   Steam's own toasts are windows and are not touched.
 
@@ -339,6 +340,208 @@ Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-a
   desktop toast over a fullscreen Wayland window the case to get right.
 * **Steam itself is X11** and needs Xwayland at scale 2, with the external monitor at scale 1 beside it.
 * In a `muvm` machine an app would show up as an ordinary client whose Wayland or X11 connection is carried out of the guest. Nothing of the owner's uses it for games.
+
+## Two GPUs
+
+The owner's g815 is the reference for games (`VISION.md`). Measured on it on 2026-12-24, offscreen and as a test user, with the programs in
+[`spikes/two-gpus`](../../spikes/two-gpus). His session was locked and idle; no window and no real game was opened. Most rows come from one run
+of 4 to 9 seconds, so differences of a few percent mean nothing.
+
+**In short:** each screen is composited by the GPU it hangs on, apps and shell draw on the Intel, and games draw on the NVIDIA. One thread for both outputs still
+holds. While a game fills the NVIDIA, though, every frame that needs that GPU waits for about one frame of the game, and neither the thread plan nor a high
+context priority changes that. A fullscreen game must therefore reach scanout. For everything else there is NVIDIA's copy queue, which a game does not block.
+
+### The machine
+
+| | MUX 0, as it runs now | Hybrid (recorded 2026-08-19) |
+| --- | --- | --- |
+| NVIDIA RTX 5070 Laptop, 8151 MiB, PCI `0000:02:00.0` | `HDMI-A-1` (QD-OLED, 2560x1440, up to 240 Hz), panel as `eDP-2` (2560x1600), `DP-1` | `HDMI-A-1`, `DP-3`, `eDP-2` unconnected |
+| Intel Arrow Lake, PCI `0000:00:02.0`, `boot_vga` | `DP-2` (2560x2880, 60 Hz), `DP-3` | panel as `eDP-1`, `DP-1`, `DP-2` |
+
+* HDMI is always on the NVIDIA. The panel moves with the MUX, which takes a reboot. Card numbers and connector names change too, so settings of a
+  GPU go by PCI path.
+* The desk has one monitor on each GPU, so copies between them are the everyday case.
+* The spec keeps `nvidia-powerd` running (50 W to 115 W for the GPU) and gives the kernel thread that stamps page flips `SCHED_FIFO` 2, above the compositor's
+  `SCHED_RR` 1. As an ordinary thread it waited behind builds and the flip times were wrong.
+* The spec turns off NVIDIA's pool of freed buffers (`GLVidHeapReuseRatio` 0) by process name, for `formalwm`, browsers, Discord and others. Dwerg's processes have to join that list.
+
+### What the two can share
+
+XRGB8888, a position pattern drawn on one and compared on the other:
+
+| Buffer | Result |
+| --- | --- |
+| Modifiers | Intel offers 6 and NVIDIA 13. **`LINEAR` is the only one both list.** All others were refused by the other side |
+| Intel's `LINEAR`, read by NVIDIA through EGL | Right at 2560x1440, 2560x1600 and 2560x2880, only as an external texture. **Wrong pixels at widths 300, 37 and 1201**: the pitch problem of ShojiWM's `b5c0ab05` |
+| The same buffers through Vulkan, as a `VkBuffer` with its row length | Right at every one of those widths |
+| NVIDIA's `LINEAR` through GBM | Cannot be allocated for drawing, and NVIDIA cannot draw into Intel's through EGL. So GLES has only reading back in this direction |
+| NVIDIA into Intel's `LINEAR`, copied by Vulkan | Right |
+| Fences | A native fence of either driver is taken by the other as a GPU wait: 0 stale frames, and the thread is busy for 0.1 to 0.2 ms. Without the wait 60 of 60 were stale |
+
+**Vulkan copies of Intel's buffers can read old pixels.** In long runs with 2560x2880, NVIDIA's copy sometimes returned lines of 16 pixels (64 bytes) that were still zero
+or from an earlier frame, in up to 37 of 350 frames. Once a whole frame was old. Copying again 20 ms later often gave the same. That looks like stale lines in the processor's
+cache: Intel writes past it and NVIDIA's copy looks into it. That cause is inferred. What was tried:
+
+| Way | Wrong frames |
+| --- | --- |
+| Intel's buffer, read through EGL | 0 of 700 |
+| Intel's buffer, copied by Vulkan | 37, 9 and 1, in runs of 350, 250 and 350 |
+| The same, flushed once through `DMA_BUF_IOCTL_SYNC` after allocation | 24 of 350 |
+| Buffer lent by NVIDIA from CPU-cached memory | 201 of 350 |
+| Buffer lent by NVIDIA from uncached memory (`HOST_VISIBLE`, `HOST_COHERENT`, not `HOST_CACHED`) | 1 of 1,250 |
+| NVIDIA writes, Intel reads, any of these | 0 |
+
+So Intel to NVIDIA goes through EGL first. The Vulkan copy is not ready for use until a soak of it shows no wrong frame.
+
+### What a copy costs
+
+Milliseconds, median / 99%, at 120 copies a second with both GPUs otherwise idle. "Thread" is the time the calling thread is busy.
+
+| Copy | 2560x1440 | 2560x1600 | 2560x2880 | Thread |
+| --- | --- | --- | --- | --- |
+| Intel to NVIDIA, EGL, both halves | 6.8 / 8.7 | 3.8 / 4.9 | 10.0 / 11.9 | 0.1 to 0.3 |
+| of which NVIDIA's half by Vulkan | 0.65 / 1.0 | 0.70 / 1.0 | 1.2 / 1.9 | 0.02 |
+| Intel to NVIDIA, read back and uploaded | 5.9 / 13.9 | 7.6 / 8.6 | 9.7 / 15.8 | **5.2 to 8.8** |
+| NVIDIA to Intel, Vulkan, both halves | 1.5 / 6.5 | 1.9 / 7.2 | 2.7 / 7.0 | 0.06 |
+| NVIDIA to Intel, read back and uploaded | 4.4 / 9.3 | 4.5 / 13.2 | 6.7 / 14.9 | 2.8 to 3.7 |
+
+The Intel's part varies because its clock falls between frames. 2560x1440 ran first and looks dearer than the larger 2560x1600 for that reason. Reading back costs about as much
+in total, but it holds the compositor's thread, which is what ShojiWM's `11777662` found as well.
+
+### Which GPU composites
+
+A stand-in compositor redraws the whole of both outputs, 8 windows and a full blur, at 240 and 60 Hz. That is far more than a real frame. The game stand-in draws 2560x1440 as
+fast as it can and holds 2.9 GiB. Time is from the start of a frame to the end of its fence.
+
+| Arrangement | HDMI output ready after (median / 99%) | NVIDIA memory of the compositor | Game |
+| --- | --- | --- | --- |
+| No compositor | | | 118 fps, 8.4 / 9.7 ms |
+| Game scanned out, compositor on `DP-2` only | nothing to draw | 0 | 119 fps, 8.4 / 9.6 ms |
+| Each output on its own GPU | 2.6 / 6.1 ms without the game, **14.4 / 37 ms with it** | 99 MiB | 121 fps, 8.1 / 9.5 ms, worst 27 |
+| Both on the Intel, copied to HDMI | 8.0 / 14.0 ms without, **14.1 / 16.2 ms with it** | 34 MiB | 125 fps, 8.0 / 9.0 ms |
+
+* `DP-2` on the Intel stayed on time in every row (0 dropped of 301 frames).
+* The game's rate did not move by more than the spread between runs. What suffers is the desktop on the game's GPU.
+* The NVIDIA drew 79 to 83 W in all four, with the GPU at 100%.
+
+**Why FormalWM has `SHOJI_RENDER_DEVICE=integrated`.** The name misleads: it does not choose the GPU that composites. Since `5fde2c0d` (2026-12-05) every output is drawn by the GPU that
+drives it, and the variable names the GPU that *clients* are offered. The spec commit of the same day (`4508626e`) says it: "apps on the intel one and games on the rtx". Before it, the whole
+session ran on the NVIDIA. The commits around it are about memory: an idle compositor held 758 MiB of the 8 GB, and a game ran the card dry (`673eb480`). So the owner did not end on Intel
+compositing with a copy; he left it.
+
+| | Per screen (recommended) | All on the NVIDIA | All on the Intel |
+| --- | --- | --- | --- |
+| HDMI screen at 240 Hz | drawn where it is shown | the same | a whole frame of copying; a full redraw misses 4.17 ms |
+| `DP-2` | untouched by a game | waits for the game and is copied | the same as per screen |
+| Video memory | one screen's buffers | both screens and every app | the copy only |
+| NVIDIA asleep when no screen of its own is on | possible | never | possible |
+| Price | app buffers from the Intel are read by the NVIDIA, as `LINEAR` | | |
+
+Rules that follow:
+
+1. An output is composited by the GPU that drives it. A GPU that cannot do that (no GLES, no rendering offscreen) gets a copy.
+2. Clients and the shell are offered one render device, the integrated one, so they share buffers. A window's surface feedback names the modifiers of the GPU of the output it is on, which leaves
+   `LINEAR` for a window on the other GPU's screen.
+3. A game is offered the discrete GPU, as in `96c37e51`. Told apart as under [From the owner's repos](#from-the-owners-repos).
+4. A buffer from the other GPU is copied once into a texture of the GPU that shows it, damage only, on a GPU fence. If the import fails or the pitch is one NVIDIA reads wrongly, that surface alone falls back
+   to reading back on the upload thread.
+5. A window on both screens has its texture on both GPUs. The same goes for wallpaper, blur and previews: a texture belongs to a device, as `1B` already says.
+6. An output that appears on a GPU not in use opens that GPU then. When its last output leaves, its textures and context go within a few seconds.
+7. The mapping can be overridden per GPU by PCI path, for a machine where the guess is wrong.
+
+KWin arrived at the same: it now [composites each output on the GPU it is connected to](https://zamundaaa.github.io/wayland/2026/12/18/fixing-multi-gpu-2.html). Its author also describes how `linux-dmabuf` version 6 lets
+an app [learn about more than one GPU](https://zamundaaa.github.io/wayland/2026/07/31/fixing-multi-gpu.html), which Xwayland does not support, so for X11 games rule 3 stays necessary.
+
+### One thread, two devices
+
+The question was whether latches planned together on one thread hold when the outputs hang on two GPUs. **They do.** `pair.c` plans as the architecture does: over the thread for both, over the GPU only when both share it.
+240 Hz and 60 Hz, 4 seconds:
+
+| Outputs | Redraw | Missed at 240 Hz | Missed at 60 Hz | Thread per frame |
+| --- | --- | --- | --- | --- |
+| Both on the Intel | 900x700 | 0 of 600 | 0 of 149 | 0.16 / 0.09 ms |
+| Both on the Intel | almost all, with blur | 17 of 599 | 0 of 150 | 0.06 / 0.04 ms |
+| Both on the NVIDIA | either | 0 of 600 | 1 of 150 | 0.04 to 0.10 ms |
+| **HDMI on NVIDIA, `DP-2` on Intel** | 900x700 | 1 of 600 | 3 of 151 | 0.05 / 0.27 ms |
+| **HDMI on NVIDIA, `DP-2` on Intel** | almost all, with blur | 1 of 600 | 0 of 149 | 0.09 / 0.28 ms |
+
+* Switching between the two drivers costs 0.004 to 0.03 ms a frame.
+* The misses at 60 Hz are the Intel waking up: alone at 60 Hz a frame of 1.4 ms sometimes took 9 to 11. Its cost has to be learned per GPU, and the margin after a rest has to be larger.
+* **The plan needs one more rule.** In the first version an output whose last frame was still on its GPU stayed first in the queue, and the Intel's screen missed 236 frames although
+  each took 1.3 ms. An output with a frame pending must leave the plan until its fence signals. With that, 3 were missed beside the same game.
+* The slowest of the last 32 frames is a useless cost once a game shares the GPU: it says 9 ms, more than two periods. A GPU that is busy with a game has to be planned as "one frame at a time, as soon as the last is done".
+* A copy between the GPUs puts one frame in both queues, with the second half after the first.
+
+### Beside a game on the NVIDIA
+
+| What asks for the NVIDIA while the game runs | Ready after (median / 99%) |
+| --- | --- |
+| Small redraw of 900x700 in GLES (0.12 ms on an idle GPU) | 7.4 / 8.7 ms |
+| The same with a high priority context, which the driver grants | 7.3 / 7.6 ms |
+| Vulkan copy of 2560x1440 from the Intel, graphics queue | 8.0 / 8.2 ms |
+| **The same copy on the copy queue** | **0.71 / 0.99 ms** (0.70 / 0.91 when idle) |
+
+The game's own frame took 7.5 ms, so the first three wait for one frame of it. A 240 Hz desktop on that GPU then runs at about 130 Hz. What Dwerg does about it:
+
+* **A fullscreen game goes to scanout,** and then nothing of ours needs the GPU. An overlay or toast ends that, and each composited frame waits for a frame of the game. That makes rule 5 of the overlays and the overlay plane matter more here than on the MacBook.
+* A game in a window on HDMI: that output is paced by the game. One composited frame per frame of the game, never two in the queue.
+* A desktop on HDMI beside a game on the other screen: it follows at the game's rate. If that proves too slow on the real screens, that one output can be drawn on the Intel and sent over the copy queue. By the
+  parts that is 1.1 ms plus 0.7 ms for a small redraw. It has not been run end to end, and it needs the wrong pixels above solved.
+* A realtime context ([`EGL_NV_context_priority_realtime`](https://registry.khronos.org/EGL/extensions/NV/EGL_NV_context_priority_realtime.txt)) is not offered by this driver on this machine.
+
+### Video memory
+
+| Who | On the NVIDIA |
+| --- | --- |
+| `formalwm`, HDMI lit, at rest / after the screens had been off | 19 MiB / 109 MiB |
+| Xwayland | 2 MiB |
+| Shell and apps | 0, since they draw on the Intel |
+| The stand-in, 8 windows and blur at 2560x1440 | 99 MiB |
+
+**Budget: 120 MiB for Dwerg on the discrete GPU with one 2560x1440 screen, and 60 MiB while a game is scanned out there.** Three buffers of that screen are 42 MiB, the
+wallpaper and its blurred copy about 15, and the rest is for copies of windows. The shell and the portal take none.
+
+With a game that asks for 7,900 MiB the card gave it 7,424 and the compositor its 99. The game kept its rate (121 fps), and HDMI was no slower than before (14.2 / 17.4 ms). Neither side failed. Allocation that starts to fail
+later, in the middle of a frame, was not provoked. There the order is: blur caches, previews and window copies of what is not visible, swapchains of screens that are off or
+scanned out; then drop the frame and try again after 250 ms, as `75b8adb2` does. A client's buffer is never taken.
+
+### Sleep
+
+* **The NVIDIA did not sleep.** Its runtime state was active from boot on, also with both monitors off for more than six minutes, at 10 W. It holds `formalwm`, Xwayland and eight headless test compositors open,
+  with 252 MiB in use. NVIDIA's own conditions are that [no application uses the driver, or little memory is in use](https://download.nvidia.com/XFree86/Linux-x86_64/595.71.05/README/dynamicpowermanagement.html), 200 MB by
+  default. So with HDMI or the MUX on the NVIDIA there is nothing to win, and what wakes it could not be measured.
+* **In the hybrid position with nothing on HDMI** it can sleep, and this is where Dwerg has to be careful: open the device only for an output or a game; answer dmabuf feedback for games from a table made once and
+  kept, not by opening the GPU; start the shell with a Vulkan driver list that names the Intel only, because enumerating devices opens both; give Xwayland the integrated GPU.
+  KWin's author warns that [importing a sync timeline](https://zamundaaa.github.io/wayland/2026/12/18/fixing-multi-gpu-2.html) can wake a GPU as well.
+
+### Processor time
+
+A game with 54 busy threads on 18 cores, capped at 100 fps, beside the stand-in at 60 Hz on each GPU. `sched_ext` with `lavd` was running, as the spec has it.
+
+| Compositor runs as | Late or dropped, HDMI / `DP-2` | Game |
+| --- | --- | --- |
+| Ordinary process | 4 / 67 of about 300 | 100 fps, 99% at 14.6 ms |
+| `nice -10` | 98 / 223 | 94 fps, 99% at 23.0 ms |
+| **`SCHED_RR` 1** | **0 / 0** | 88 fps, 99% at 23.0 ms |
+
+`SCHED_RR` 1 is what keeps it on time, and it is what `2c744745` does. `nice` does not help under this scheduler. The price for the game is an upper bound: 54 spinning threads are worse than a game, and the stand-in redraws everything at each frame. Rules: only the
+compositor's main thread, reset on fork so that no child inherits it, below the NVIDIA flip thread and PipeWire, and a limit on realtime processor time so that a loop cannot freeze the machine. The shell stays an ordinary process.
+
+### OLED
+
+* A [test of a QD-OLED monitor](https://www.techspot.com/news/114134-oled-burn-test-30-month-update.html) with desktop work, no screensaver and a bar that is always there shows after 30 months: a line where two windows meet side by side, "clearly visible", and the bar "somewhat faint". The bar is dark and
+  the windows are light, so the rest of the screen wore and the bar did not. [After 24 months](https://www.pcgamer.com/hardware/gaming-monitors/after-two-years-and-over-6-000-hours-monitors-unboxeds-long-term-oled-gaming-monitor-test-shows-increasing-burn-in) the icons in the bar began to show.
+* So the screensaver and powering the output off come first. The owner's times are 10 and 15 minutes, both held by a fullscreen game or video.
+* **Do not shift the bar in M2.** No test was found that measures what a shift gains. A few pixels would soften the icons at best and do nothing for the bar's edge or the line between tiled windows, which is the worse mark. Hiding the bar on an OLED while a window is maximised would do more; offer it as a setting.
+
+### Testing it
+
+| Part | What | Where |
+| --- | --- | --- |
+| 1, done | Sharing, copies, fences, one thread over two devices, a load beside each arrangement, full memory, scheduling | `spikes/two-gpus/run-as-slot.sh`, on the render nodes, as a test user |
+| 1, on each driver update | `probe share`, `probe soak`, `vkshare <pci of the Intel> 1 20 nvidia`. A new modifier in common or a wrong pixel changes rule 4 | the same |
+| 2 | A VM with two virtual GPUs, one output on each: a window over both, moving across, output hotplug on the second GPU, a second GPU that goes away, a refused import that falls back. Rules and life cycle only; its times mean nothing | the lab, `dev/lab/scenarios/two-gpus.toml` |
+| 3 | On the real screens: a compositor on the Intel, on the NVIDIA and per screen, a game fullscreen on each monitor with ordinary apps open. Scanout or copy, VRR, tearing, frame times, memory, power. NVIDIA's plane with an Intel `LINEAR` buffer. The hybrid position with HDMI empty, for sleep | a session for a test user on the g815 |
 
 ## Test plan
 
@@ -359,7 +562,7 @@ Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-a
 **In the lab VM:** two outputs at 60 and 144 Hz with a tearing client, scanout ended and resumed by an overlay that empties itself, explicit sync with a
 late fence, and memory pressure through a client that allocates until it fails.
 
-**On g815** (offline today): Proton on Valve's build, NVIDIA scanout and tearing, VRR, two GPUs, HDR.
+**On g815:** Proton on Valve's build, NVIDIA scanout and tearing, VRR, HDR, and part 3 of [Two GPUs](#testing-it).
 **On the MacBook:** the overlay plane with a game that hides the cursor, Aurora's Proton, Steam at scale 2 beside scale 1, Discord's overlay and push to talk.
 
 **By hand, before M2 ends:** Counter-Strike 2 (native, raw input), a Unity and an Unreal game under Proton, one old game that changes the mode, Minecraft (Java),
@@ -378,6 +581,8 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | "Window frames" | An X11 window says what it is through its type and Motif hints; no frame, shadow or animation for notification, tooltip, menu, DND, splash, dock and override-redirect |
 | "Direct scanout" | Rule 5 on empty surfaces; the overlay plane goes to a layer surface while the pointer is hidden; tearing for a fullscreen window that asks |
 | "X11" | Replace with: the table [What Dwerg supports](#what-dwerg-supports-for-every-x11-window), the one X11 scale, work area and primary, forwarded keys |
+| "From a finger to the screen" | An output with a frame still on its GPU leaves the plan until its fence signals. A GPU busy with a game is planned one frame at a time. Costs are learned per GPU |
+| New: "Two GPUs" | The seven rules under [Which GPU composites](#which-gpu-composites), the memory budget of 120 and 60 MiB, what may open the discrete GPU |
 | New: "Games" | How a window is taken for a game (content type, app id, environment, parents) and what follows: focus, notifications, callbacks, GPU |
 
 ### `ROADMAP.md`
@@ -386,6 +591,9 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | --- | --- | --- |
 | 1C | `fifo-v1`, `commit-timing-v1`, tearing hint, callbacks for hidden windows, the short toplevel list, oversize buffers, the `wayland-backend` panic guard. In the scene: a place asked by the client, a layer above fullscreen, "in no list" | Fifo, tracker and overlay clients |
 | 1B, 2A | Memory exhaustion drops a frame and not the session; empty overlays do not end scanout; a refused async flip or VRR request falls back | Memory client; overlay that empties itself |
+| 1B, 2A | Copies between GPUs: `LINEAR` through EGL on a fence, damage only, reading back per surface as the fallback. The latch plan with two devices | `spikes/two-gpus` on the g815, the VM with two GPUs |
+| 2A | Opening and closing a GPU with its outputs; compositor thread at `SCHED_RR` 1 with reset on fork and a time limit | Hotplug on the second GPU; no missed frame with every core busy |
+| 2E | Dwerg's names in NVIDIA's list without a buffer pool; the shell's Vulkan drivers limited to the integrated GPU | Memory in the hardware report |
 | 2B | `xx-hotkey-v1`, pointer warp, lock and confinement that survive overlays, toasts and output changes, confinement by rule for games | Hotkey and overlay clients |
 | 2C | Game class; fullscreen on the output asked for and without size limits; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
 | 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, X11 scale and DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
@@ -408,7 +616,9 @@ possible and the compositor has to do it.
 
 A first round without a keyboard on the seat was thrown away: the satellite needs a focused window to attach an overlay to, and had none.
 
-* **Not run:** Discord, Steam, Proton and any game; anything on a GPU; drag and drop, IBus and XIM; Qt 4, Java Swing (the image has no compiler for the test
+The part on [two GPUs](#two-gpus) ran on the g815 itself (NVIDIA driver 620.85.02, Mesa 26.3.2, kernel 7.3.8), offscreen, on 18 of 24 cores.
+
+* **Not run:** Discord, Steam, Proton and any game; X11 on a GPU; drag and drop, IBus and XIM; Qt 4, Java Swing (the image has no compiler for the test
   program), JetBrains, Electron; `X11Wm` with two outputs or with a client scale.
 * **A test without a result:** the RandR mode change. The clients set a mode without an error, but on no stack did Xwayland mark the window as emulated, and the window
   filled the output in its full size. The rows about mode emulation rest on the owner's commits.
