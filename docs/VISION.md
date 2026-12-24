@@ -43,6 +43,12 @@ then on any Linux machine.
     included, which GNOME cannot show because it does not offer layer-shell. Dwerg offers the Wayland
     protocols that apps use in practice, whether or not GNOME accepts them. Old X11 apps keep working:
     placement, menus, tray icons, drag and drop, global shortcuts, screen sharing.
+    The owner's second machine is the reference for this: an ASUS laptop with an Intel and an NVIDIA
+    GPU and an OLED monitor. Dwerg, a normal set of apps and a game run on it at the same time, and
+    the game keeps the frame rate and frame pacing it has on that machine without the apps. Dwerg
+    works with either GPU driving a screen, takes little video memory from the game, and lets the
+    unused GPU sleep. On an OLED nothing stands still for hours: there is a screensaver, and the
+    screen goes off after it.
 
 ## How we know
 
