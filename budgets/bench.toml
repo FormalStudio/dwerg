@@ -2,7 +2,7 @@
 
 [memory-of-a-small-window]
 limit = 0.5
-unit = "MB, anonymous, more in the compositor"
+unit = "MB, anonymous, more in the compositor by the window"
 
 [wakeups-with-a-client-at-rest]
 limit = 0

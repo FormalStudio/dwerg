@@ -183,18 +183,22 @@ fn not_the_golden(name: &str, golden: &Image, planted: &Image, what: &str) {
     assert!(!dwerg_test::root().join(&marked).exists(), "{marked}");
 }
 
-/// A window of 512x512 pixels is 1 MB.
+/// A window of 512x512 pixels is 1 MB. By the window over eight of them, since compiling the shaders leaves memory free
+/// that the first ones are put into.
 #[test]
 fn one_megabyte_more_is_caught() {
     let more = |size| {
+        const WINDOWS: u32 = 8;
         let desk = Desk::start(&["1280x960"]);
         let mut app = desk.connect();
         app.window("org.example.First", (16, 16), BLUE);
         desk.advance(ms(500));
         let before = desk.memory();
-        app.window("org.example.Second", (size, size), BLUE);
+        for n in 0..WINDOWS {
+            app.window(&format!("org.example.Measured{n}"), (size, size), BLUE);
+        }
         desk.advance(ms(500));
-        desk.memory() - before
+        (desk.memory() - before) / f64::from(WINDOWS)
     };
     over_budget("memory-of-a-small-window", more(512));
     budget!("bench", "memory-of-a-small-window", more(16));
