@@ -6,11 +6,14 @@ and which package builds what. Drawing, scanout and the plan of frames are in [`
 ## In short
 
 * **A display that stays is not touched.** No commit for another display names it, nothing it draws with is made anew, and the main thread waits for no probe and no modeset.
+  Where the kernel makes the staying display wait, only its picture stands still: apps, input and the time of motions go on.
 * **A new display is prepared in the dark** and lights up with its wallpaper and panel. Its windows are there on the next frame.
 * **All displays change in one step.** The model gets the whole set at once, so a window has one old place and one new one.
 * **Every window has a home.** It is remembered when its display goes and used when that display returns, unless the user has said something else since.
-* **A display that vanishes is held for 1.5 s** before anything moves. One that comes needs no wait, because it takes only what is its own.
-* **While nobody can look, nothing moves:** screen off, asleep, or a hand in the middle of a drag or swipe.
+* **A display that vanishes is held for 1.5 s** before anything moves, or until somebody presses a key for it. One that comes needs no wait, because it takes only what is its own.
+* **Nothing moves under a hand** that drags or swipes, and what is lost while the screens are off or the machine sleeps is only looked at afterwards.
+* **Fixed workspaces keep their count and their numbers,** whichever display goes.
+* **No display is ever lit with a window in its first picture,** and none with a picture from before the lock.
 * **What cannot be promised:** a graphics driver may switch a staying display off for a moment by itself, and the kernel does not say so beforehand. Dwerg avoids what it can, sees it when it happens, and reports it.
 
 ## Why GNOME's feels broken
@@ -52,7 +55,7 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 | 2 | [Which monitor it is](#which-monitor-it-is), and from its settings mode, scale, place and layout. One nobody knows gets its own best mode at its highest rate, a scale by its size, and a place to the right of the others. It never becomes the primary one by itself | main, as a pure function |
 | 3 | All at the same time: the wallpaper at the display's size; buffers; pictures of the windows it will get, if it hangs on another GPU. The shell is told of the output and makes its panel at the right scale. | worker, `display`, upload, shell |
 | 4 | [Whether the driver takes it](#the-displays-that-stay) | `display` thread |
-| 5 | The first frame is drawn, wallpaper and panel, and goes out **in the commit that sets the mode.** No display lights up black | main draws, `display` thread commits |
+| 5 | The first frame is drawn, wallpaper and panel and [never a window](#the-lock), and goes out **in the commit that sets the mode.** No display lights up black | main draws, `display` thread commits |
 | 6 | The flip event: the display is lit. Now the model gets [the new set](#the-model), its workspaces go there, and each window hears of its new scale and size, once | main |
 | 7 | The next frame shows the windows, those of another size or scale stretched until they answer, as [with every command](tiling.md#what-is-drawn-while-windows-change-size), 1 s at most | main |
 
@@ -60,32 +63,63 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 * **The limit is 500 ms** for step 3. After it the display is lit with what there is. Without a wallpaper it shows the background colour of the theme and the wallpaper fades in. Without a panel its room is already kept, so no window moves when it comes, and it fades in. The display is in use either way.
 * **What the staying displays see:** a workspace that is shown there and belongs to the new one leaves by the normal switch, sideways, to the one shown there last. One that is not shown leaves unseen.
 * **The first display of a session** goes the same way with no limit on the panel's side: there is nothing else to look at.
-* **While the session is locked** the new display shows the lock, or its plain screen until the lock has drawn. Never a wallpaper with windows.
+* **While the session is locked** the new display shows [the lock](#the-lock) and nothing else.
 
 ## A display goes
 
 1. **For 1.5 s nothing moves.** The windows stay in the model where they are, on a display that is not lit. Their apps go on getting frame callbacks by the clock at the old rate, so a video or a game does not notice a link that drops for a second. Nobody is told of a new size.
-2. If it is back by then, a new mode is set on it, the last frame is shown again, and that was all.
-3. If not, the model gets the new set, and the workspaces go to the primary display, or if that is the one that went, to the one beside it.
+2. If it is back by then, it is lit like any other, wallpaper and panel first, with its windows on the next frame. Nothing has moved and no app has heard anything.
+3. If not, the model gets the new set, and [the table below](#where-workspaces-go) says where everything goes: to the primary display, or if that is the one that went, to the one beside it.
 
-The wait ends early when the user asks for something on the display that is gone: the overview, Alt+Tab, a click in the dash on a window there, or a number of a workspace there. It does not apply when the reason is known: the lid, "off" in Settings, Super+P, or a graphics card that is gone.
+**The wait ends early** as soon as somebody uses what is on the dark display, since they cannot see what they do:
 
-**Workspaces go over whole.** They are put behind those of the display that takes them, in their order, so its own keep their place and a swipe under way keeps its count. The display goes on showing what it showed, unless the focus was on the one that went: then it switches to that workspace, sideways, because the user was working there.
+* a key pressed while a window there has the focus, a movement or a click of the pointer while it is there, a new window that would open there,
+* the overview, Alt+Tab, a click in the dash on a window there, or the number of a workspace there.
 
-With `workspaces.displays = "primary"`, GNOME's way and the default, a secondary display has a single workspace, and its windows join the one that is shown, as in GNOME. With `"together"` they join the workspace of the same number. Each window remembers where it was in both cases, so the way back is exact.
+Text goes to the window it was meant for. A shortcut that acts on the window, such as Super+Q, only ends the wait and does nothing else: the window comes into view, and the next press is for it. A [game](../ARCHITECTURE.md#games) that has locked the pointer goes on getting its keys and movements without ending the wait,
+because that is where a move costs the most and no click can land elsewhere. The desktop's shortcuts end it there too.
+
+**All waits together last 3 s at most,** counted from the first loss, however often displays come and go meanwhile. There is no wait when the reason is known: the lid, "off" in Settings, Super+P, or a graphics card that is gone.
+
+### Where workspaces go
+
+"The other display" is the one that takes over. The *numbers* are the workspaces that Super and a number reach.
+
+| `workspaces.displays` | The primary display goes | A secondary one goes | The count |
+| --- | --- | --- | --- |
+| `"primary"`, the default: numbers on the primary display, one workspace without a number on each other | All numbers go over whole, in their order, and the other display is the primary one meanwhile. It shows the number that was shown. Its own single workspace ends, and its windows join that number, where they already are on the screen | Its single workspace ends, and its windows join the number that is shown | the same, fixed or dynamic. Super+1 to 9 mean what they meant |
+| `"together"`: each number is on all displays at once | Windows join the same number on the other display | the same | the same, fixed or dynamic |
+| `"separate"`, a fixed count: each number is on one display, by its pin or else the primary one | All its numbers go over whole and take their place by number among those that are there | the same | the same. Super+1 to 9 mean what they meant |
+| `"separate"`, dynamic: each display counts its own | Its workspaces go over whole, behind those of the other display, so that those keep their numbers and a swipe under way its count. The empty one at the end stays the only one | the same | each display's own, longer meanwhile |
+
+* **What the other display shows** stays as it was, unless the focus was on the one that went or the table says so: then it switches to that workspace, sideways, because the user was working there.
+* **A window that joins** a tiled workspace enters it as a new one would.
+* **With nine fixed workspaces** there are nine before, during and after, in all three modes, empty ones included.
+
+### Where they go when it returns
+
+| `workspaces.displays` | Goes back | Opened meanwhile |
+| --- | --- | --- |
+| `"primary"`, the primary one was gone | all numbers, whole. The windows of the other display's own workspace leave them again and are on it as before | goes along with the number it was opened on |
+| `"primary"`, a secondary one was gone | the windows with a [home](#what-returns-and-what-the-user-changed-meanwhile) there, to its single workspace | stays: it was opened on a workspace of the display that stayed |
+| `"together"` | the windows with a home there, on the same number | stays on the display it was opened on |
+| `"separate"`, fixed | the numbers whose pin names it, whole, also empty ones, and those without a pin if it is the primary one | goes along with the number it was opened on |
+| `"separate"`, dynamic | the workspaces that came from it, whole. If the user has emptied them all, it gets a new one | goes along with the workspace it was opened on |
+
+One rule is behind all of it: a workspace that was moved whole takes everything in it back, and one that was dissolved takes back what it had.
 
 ## What returns, and what the user changed meanwhile
 
-When a display goes, each window on it gets a **home**: display, workspace, place in the order, rectangle, the rectangle behind maximised or fullscreen, and state. A window that has one already keeps it, so two displays that go one after the other lose nothing. When the display returns:
+When a display goes, each window on it gets a **home**: display, workspace, place in the order, rectangle, the rectangle behind maximised or fullscreen, and state. So does each window of a workspace that ends because the primary display went, though it stays where it is. A window that has one already keeps it, so two displays that go one after the other lose nothing. A workspace that moves has a home too, the display. When the display returns:
 
 | Meanwhile the window was | Then |
 | --- | --- |
 | left alone | back as it was, to the pixel, whatever it was cut down to on the smaller screen |
 | moved or resized on its visiting workspace | it goes back with the workspace, keeps the size the user gave it, and the same relative place in the free area |
 | maximised, tiled, made fullscreen or minimised, or the reverse | it goes back in its new state. The old rectangle is the one it restores to |
-| moved by the user to a workspace of the display that stayed | it stays there, and its home is forgotten |
+| moved by the user to another workspace | it belongs to that one from then on, and its home is forgotten |
 | closed | nothing. In a tiled workspace the others have closed up |
-| opened on a visiting workspace, or put there | it goes along with the workspace |
+| opened meanwhile | [the table above](#where-they-go-when-it-returns) |
 
 * **A workspace the user moves to another display** has that as its new home.
 * **What the returning display shows** is the workspace it showed when it went, or, if the user has gone to another of its workspaces since, that one.
@@ -101,15 +135,16 @@ While a display is held it counts as there, so no layout changes for a link that
 | | On the display that goes | On one that stays |
 | --- | --- | --- |
 | Fullscreen game or video | goes on drawing while it is held. Then it is fullscreen on the display its workspace goes to, with one new size. It is never made a window. A game keeps its GPU | untouched, scanout included |
-| Focus | stays with its window | stays |
-| Pointer | goes to the display that takes the workspaces, at the same relative place, at the end of the wait | stays |
+| Focus | stays with its window, and the first key pressed for it ends the wait | stays |
+| Pointer | stays while the display is held. Then it goes to the display that takes the workspaces, at the same relative place | stays |
 | Popup or menu | an app's gets `popup_done` when its window moves, the shell's closes with the reason `desktop` | stays open |
 | Drag of a window or of an object | goes on at the pointer's new place. The other windows move after it has ended | goes on. What is to move waits until the button is up |
 | Swipe, or a border being pulled | ends as if the fingers were lifted | goes on, and the change waits for its end |
 | Overview | stays open, and the previews move in it by its own motion. A new display opens in it as well | stays open |
 | Switcher, dialog, picker | opens again on the display in use, with its content | stays |
 
-A hand holds up the change of the model only. Preparing and lighting a display goes on meanwhile.
+**A hand** is one of the compositor's own grabs: a window that is moved or resized, a border that is pulled, a drag of an object, a swipe, a preview dragged in the overview. A button that an app or a game has does not count, or one held in a game would block every change for as long as it is held. An app's popup does not either.
+It holds up the change of the model only. Preparing and lighting a display goes on meanwhile.
 
 ## When displays are not steady
 
@@ -118,14 +153,14 @@ A hand holds up the change of the model only. Preparing and lighting a display g
 | Case | What happens |
 | --- | --- |
 | A dock announces two monitors one after the other | Both are prepared at the same time. Two that are ready together are lit in one commit. Each takes its own workspaces when it is lit, straight from where they are, so none moves twice, however far apart the two come |
-| The dock is unplugged and they vanish one after the other | A second loss while the first is held starts the 1.5 s anew for both. Then all go in one step, and nothing passes through the second monitor on its way |
+| The dock is unplugged and they vanish one after the other | A second loss while the first is held starts the 1.5 s anew for both, within the 3 s for all waits together. Then all go in one step, and nothing passes through the second monitor on its way |
 | A monitor comes, goes and comes while it is being prepared | Nothing was lit and nothing had moved. The preparation goes on with the last state |
 | A monitor drops the link when it wakes or changes its input | Held for 1.5 s. If it takes longer, its windows come over and go back when it returns: one movement each way |
-| It drops the link **because we switched it off** | Not a change at all. While the screens are off, locked with the screens off, or the machine sleeps, the set is only noted. It is compared 5 s after the screens are on, or as soon as every monitor from before is back |
+| It drops the link **because we switched it off** | Not a change at all. While the screens are off, locked with the screens off, or the machine sleeps, a loss is only noted. **Losses** are looked at when every monitor from before is back, 5 s after the screens are on, when the session is unlocked, or at the first thing done on a dark display, whichever is first. A display that is **there** is lit at once, known or new |
 | It returns under another connector | [The same monitor](#which-monitor-it-is), so the same windows |
 | The link fails later (`link-status` is `BAD`) | Its mode is set again on that display alone. Windows and apps hear nothing |
 
-The 500 ms, 1.5 s and 5 s are starting values without a measurement behind them, in one place in the code and in no settings. 2A logs how long each link takes and how long each loss lasts, and the owner's monitor and dock decide.
+The 500 ms, 1.5 s, 3 s and 5 s are starting values without a measurement behind them, in one place in the code and in no settings. 2A logs how long each link takes and how long each loss lasts, and the owner's monitor and dock decide.
 
 ## Which monitor it is
 
@@ -145,9 +180,19 @@ The model's `OutputId` follows from this: **the same monitor has the same number
 **Rules that hold for every commit** (2A):
 
 1. **A staying display is never named in another's commit.** Only displays that are lit together share one.
-2. Commits that set a mode are sent with `NONBLOCK`, from the `display` thread, which lives as long as the change does. If a driver refuses that flag for a modeset, the same commit goes out blocking, from that thread. The main thread waits for neither.
-3. Frames of a lit display name its CRTC and planes and no connector. A probe holds the kernel's lock on the connectors while it reads the EDID (`drm_helper_probe_single_connector_modes`), and a frame that needs that lock would wait for the monitor's answer. Smithay's `page_flip` is right in this. A change of HDR metadata waits until the probe is done.
+2. **While a mode is being set, nothing that takes the kernel's modeset locks runs on the main thread.** That is from the first test that allows a modeset until the kernel is done. The mode is set by the `display` thread, and the commits of the staying displays on that card are made by a second one, `flip`. Both live only that long.
+   `NONBLOCK` alone does not help. A blocking commit keeps its locks until the light is on, and with the flag the check still holds them, on `amdgpu` all of them, while it waits up to 10 s for the frames under way on every display (`drm_atomic_uapi.c`, `drm_mode_atomic_ioctl`; `amdgpu_dm.c`, `do_aquire_global_lock`). A staying display's flip that asks for one of them waits inside the call, whatever flag it has itself.
+   So the picture on the glass can stand still for that time. **That gap is accepted, measured and reported.** Clients, input and the time of motions go on:
+   * Each staying display has one frame with that thread at most, and the next is drawn when that one is in. So the first picture after a gap is the one drawn at its beginning, and the second is where the motion is by then.
+   * Frame callbacks come by the clock at the display's rate meanwhile, as on a display that is held.
+   * No `TEST_ONLY` for planes either, since it takes the same locks. The last assignment the driver has taken stays, and what does not fit it is composited.
+   * Framebuffers are let go with `DRM_IOCTL_MODE_CLOSEFB`. `RMFB` takes every lock when the buffer is still on a plane (`drm_framebuffer.c`, `atomic_remove_fb`).
+
+   The mode itself still goes out with `NONBLOCK`, which on other drivers frees the locks early. If a driver refuses the flag for a modeset, the same commit goes out blocking.
+3. Frames of a lit display name its CRTC and planes and no connector. A probe holds the kernel's lock on the connectors while it reads the EDID (`drm_helper_probe_single_connector_modes`), and a frame that needs that lock would wait for the monitor's answer. Smithay's `page_flip` is right in this. **What needs that lock waits until the probe is done:** HDR metadata on every driver,
+   and on `amdgpu` also a switch of VRR and a change of the colour pipeline of the CRTC, for which the driver adds the connector by itself (`amdgpu_dm.c`, `amdgpu_dm_atomic_check`, `drm_atomic_add_affected_connectors`). The frame goes out without the change.
 4. Nothing a staying display draws with is freed or made again: buffers, textures, blur, wallpaper.
+5. **Before a commit is handed to the kernel, the thread that does it looks at the lock once more** ([The lock](#the-lock)).
 
 Smithay does it differently today: `initialize_output` and the first commit of an output run on the caller's thread and block, `clear` too, and a refusal makes it send new frames to all displays and then give all of them other buffers (`backend/drm/output.rs`, `surface/atomic.rs`). Its comment says that `amdgpu` can fail with `NONBLOCK` there, so
 the other way stays. The scanner of `smithay-drm-extras` probes every connector. So 2A drives this part itself, with patches in the fork's queue.
@@ -165,19 +210,41 @@ A staying display never gets another mode, rate or buffer format for the sake of
 | | When | What it is |
 | --- | --- | --- |
 | Intel | the core display clock has to change and the chip cannot do that in steps, `intel_cdclk.c` | all pipes off and on |
-| Intel | two monitors on one DisplayPort link, and compression has to go on, `intel_dp_mst.c` | the displays behind that dock, not the panel |
-| AMD | nearly every modeset, `amdgpu_dm.c`, `do_aquire_global_lock` | the check waits for the frames under way on all displays. A wait, not black, and on the `display` thread |
+| Intel | any modeset of a monitor that shares a DisplayPort link with others, as behind a dock or in a chain, `intel_dp_mst.c`, `mst_connector_atomic_topology_check` | the other monitors on that link are set anew as well, not the panel |
+| AMD | a modeset of a monitor that shares a DisplayPort link with others whose picture can be compressed (DSC), `amdgpu_dm.c`, `add_affected_mst_dsc_crtcs` | those others are set anew as well |
+| AMD | nearly every modeset, `amdgpu_dm.c`, `do_aquire_global_lock` | every lock is taken and the frames under way on all displays are waited for. Flips of staying displays wait with it: a picture that stands still, not black |
 | Apple, NVIDIA | not known | the first run on hardware says |
 
-It is found out by its effect: the staying display's flip comes more than one refresh late, or its next commit is refused with `EBUSY`. The report then names the driver, the connector and the length of the gap. Meanwhile **the last frame stays, if the hardware shows anything,** and motions go on by the clock, so the first frame afterwards is where the motion would be. Nothing is dimmed or faded to cover it.
-Two monitors lit in one commit are the one thing that makes it rarer.
+It is found out by its effect: the staying display's flip comes more than one refresh late, or its next commit is refused with `EBUSY`. The report then names the driver, the connector and the length of the gap, and whether the picture stood still in the call or the display was set anew. **The last frame stays, if the hardware shows anything,** and motions go on by the clock. Nothing is dimmed or faded to cover it.
+Two monitors lit in one commit are the one thing that makes it rarer, above all behind a dock.
+
+## The lock
+
+An unlocked desktop must not be seen on a locked machine, and a display that changes is where it can slip through: a frame drawn before the lock and committed after it, a picture that is still on a pipe, a display that lights up when the machine wakes. Four rules, for 2A, 2K and 2T:
+
+1. **A commit that sets a mode never carries a window.** Its picture is wallpaper and panel, or the lock. The windows come with the next frame, also on a display that was held. So a commit the kernel already has when the lock comes cannot show one.
+2. **Locking throws away every picture of the session that is waiting:** the prepared frame of a new display and the copies of windows made for it, frames that wait for the `flip` thread, and what a held display had last. It also raises a number that each frame carries from the moment it is drawn. The thread that hands a commit to the kernel compares it as the last thing before the call and drops the frame if it is older.
+3. **A held display's pipe is switched off by the lock.** In the kernel it goes on with its last picture, and a driver may light it again by itself: Intel's trains a link anew that comes back and sets the mode with what is on the pipe (`intel_dp_link_training.c`, `intel_dp_retrain_link`).
+4. **The session counts as locked for logind and for suspend when every pipe that is on shows the lock.** Dark, prepared and held displays are not waited for, only the commit that switches a held one off, and a display whose mode is being set counts as on. After a sleep the kernel restores each pipe with the picture it had (`drm_atomic_helper_resume`), so one that was forgotten would light up with it.
+   logind waits 5 s by default (`InhibitDelayMaxSec`) and then goes on; what can be seen then is a wallpaper and a panel, by the first rule.
+
+| A lock while the connector is | What happens |
+| --- | --- |
+| `dark` | nothing. Its first picture will be the lock's |
+| `preparing` | the prepared frame is thrown away, and the preparation goes on for the lock, or its plain screen until the lock has drawn |
+| `lighting`, and the commit is not in the kernel yet | the same, by the number |
+| `lighting`, and the kernel has it | wallpaper and panel for one refresh, then the lock, whose frame is ready by then |
+| `lit` | the lock on the next frame. One that waits behind another display's modeset is dropped, and the lock's takes its place |
+| `held` | its pipe goes off. If it returns, it goes through `preparing` like a new one, with the lock. The windows stay in the model, and the loss counts from [the unlocking](#when-displays-are-not-steady) |
+
+Unlocking does not need this: a lock that is shown for a frame too long tells nobody anything.
 
 ## Lid, sleep, and no display at all
 
 * **Lid closed with a monitor:** the panel goes at once, without the wait. Its workspaces move first and then it is switched off. **Opened:** it is known, with its mode and wallpaper, so nothing is probed and it is lit in one step.
 * **Lid closed without one:** `power.lid`, which suspends. No set changes and nothing moves.
 * **Lid closed and cable pulled, in any order:** either way the end is "no display". The machine suspends, and the windows are still at home.
-* **Sleep:** the lock is on every display first (2K). On waking, the panel is lit with the lock. The set is compared when every monitor from before is back, or after 5 s. A new monitor at the office and none from home is one step, not two. The lock is on each display from its first frame.
+* **Sleep:** [the lock](#the-lock) is first on every display that is on (2K). On waking, each display that is there is lit at once with the lock, a new one at the office too, and takes what is its own. What is missing is [looked at later](#when-displays-are-not-steady), at the latest when the session is unlocked, so the user never sees windows move.
 * **The last display goes:** the windows stay on an output nobody sees, which 1A has, with their sizes. Clients keep the last `wl_output` until there is another: some toolkits cannot live with none (Qt makes one up). Nothing is drawn, callbacks come once a second. The next display takes everything over, and homes still hold.
 * **The compositor starts without a display** and waits. No shell, no apps from autostart, until there is one.
 
@@ -196,7 +263,7 @@ Two monitors lit in one commit are the one thing that makes it rarer.
 
 ## Two graphics cards
 
-* **The displays of the other card cannot be disturbed by the kernel:** another device, other locks, other commits. What they share is our main thread, so rule 2 matters there as well.
+* **The displays of the other card cannot be disturbed by the kernel:** another device, other locks, other commits. What they share is our main thread, and that waits for neither card. Their frames stay on it, also while a mode is set on the other card.
 * **A display on a card that sleeps** opens it in step 3, on the `display` thread: context, shaders, the test pattern for copies ([Two GPUs](../ARCHITECTURE.md#two-gpus)). Here the limit of 500 ms does not hold, since without a context there is no frame. The display is dark for longer and nothing else waits.
 * **The windows it will get are copied there before it is lit,** or the first frame with them would wait for all copies at once.
 * **When its last display goes** the card stays open for 10 s, which is longer than the wait, and is then closed.
@@ -208,9 +275,9 @@ What `dwerg-layout` gets, and who adds it:
 
 * **`Command::SetOutputs(Vec<Output>)`**, all displays there are, in place of `SetOutput` for a new one and `RemoveOutput` (1A). One command, one row of changes, each window in it at most once. The first of them is the primary one while the rules' own is not there, so a new primary needs no second command.
 * **`OutputId` means a monitor** and not a connection (1A).
-* **Homes** (2T): a field of a window and a function in `homes.rs`, with no new command and no new change.
+* **Homes** (2T): a field of a window and one of a workspace, and a function in `homes.rs` that runs inside `SetOutputs`, with no new command and no new change. 1A already gives workspaces away as [the first table](#where-workspaces-go) says.
 
-The compositor's side is one small machine for each connector (`dark`, `preparing`, `lighting`, `lit`, `held`) without a clock or a device in it: it gets events with their time and says what to do and when to ask again. The tests run it by the thousand.
+The compositor's side is one small machine for each connector (`dark`, `preparing`, `lighting`, `lit`, `held`) without a clock or a device in it: it gets events with their time, the lock among them, and says what to do and when to ask again. The tests run it by the thousand.
 
 ## Budgets and tests
 
@@ -218,8 +285,11 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 
 | | Budget |
 | --- | --- |
-| Frames a staying display misses because of a change, and commits that set a mode and name it | 0, 0 |
-| Time the main thread is held in one piece by a change | 1 ms |
+| Commits that set a mode and name a staying display | 0 |
+| Frames a staying display misses because of a change, headless and with `vkms` | 0 |
+| The same on hardware | the driver's gap, reported with its length. No budget: it is not ours |
+| Calls that take a modeset lock on the main thread while a mode is set | 0 |
+| Time the main thread is held in one piece by a change, also when the kernel holds its locks for 3 s | 1 ms |
 | Sizes sent to a window for one change of the set, and for a change that leaves its size as it was | 1, 0 |
 | Movements of a window from one set to the next, however many events led there | 1 |
 | Movements and sizes when a display is back within the wait | 0, 0 |
@@ -227,13 +297,17 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 | From the probe's answer to the commit that lights the display | 500 ms at most |
 | From its flip to the frame with its windows | the next frame |
 | Windows lost, or drawn on no display or on two | 0 |
+| Frames with a window in a commit that sets a mode, and frames from before a lock handed to the kernel after it | 0, 0 |
 | Framebuffers and buffers more after 1,000 changes than before | 0 |
 
-**The model and the machine,** by random with a virtual clock, 10,000 rows of events in CI: displays that come, go, change size and scale, in any order and at any distance in time, with windows opened, moved, closed and tiled in between, in the three ways of `workspaces.displays` and with each layout.
+**The model and the machine,** by random with a virtual clock, 10,000 rows of events in CI: displays that come, go, change size and scale, in any order and at any distance in time, with windows opened, moved, closed and tiled in between, in the three ways of `workspaces.displays`, with dynamic workspaces and nine fixed ones. The layout is the free one here; 2S runs the same rows with its two.
 
 * No window is lost, each is on a display that is there, and none is outside its reach.
 * After any row that ends with the first set, every window the user left alone has its first rectangle, state, workspace and place in the order.
 * No window moves twice in one change, and none while a hand is down.
+* With nine fixed workspaces there are nine after every step, and Super with a number reaches the same one, whatever went.
+* No wait is longer than 3 s, however the events lie, and none goes on after an input aimed at the dark display.
+* A lock at any step: no frame from before it is handed over after it, and no windows in any commit that sets a mode.
 * Any mix of alike monitors gives each number to one monitor.
 
 **The desktop,** `tests/desk/displays.rs`, with the headless backend, which gets a time for a probe and for a link:
@@ -243,11 +317,15 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 * A shell that answers after 0, 400 and 600 ms and never.
 * A client that logs what it hears: the order above, one `configure`, never on no output. An X11 client, with the largest scale going away.
 * The last display goes and comes, with ten clients.
+* **A lock in each state of a connector,** by the six rows of [the table](#the-lock), and for each a suspend right after it. In no picture after the lock is a pixel of the session, except the one refresh the table allows, which has no window in it. With a backend that lights a held display again by itself.
+* A backend that holds the commits of all displays for 0.1, 1 and 3 s while it sets a mode: a client on the staying display gets its callbacks and its keys in time, the pointer's place is right, and the second picture after the gap is where the motion should be.
+* Super+Q, a letter, a pointer movement and a new window, each aimed at a display that is held; the same in a game that has locked the pointer.
+* Both tables of [where workspaces go](#where-workspaces-go), a row at a time, with a window opened, moved and closed meanwhile.
 * A backend that refuses modes: the steps of [a refusal](#the-displays-that-stay), and the staying display's frames count on.
 
 **In the VM,** on the real path through the kernel, `dev/vm/displays`. `vkms` has had connectors that can be connected and disconnected through configfs since Linux 6.19 (`connectors/*/status`). Three connectors, real clients, the overview opened and swiped by `uinput`, and 2,000 random changes at distances of 0 to 0.3 s, with the waits shortened to a tenth, which is about five minutes.
 The staying display's flips are counted by their sequence numbers, against a run without changes on the same machine. Beside it a real suspend with the connector changed while it sleeps.
-**What `vkms` cannot say:** its connectors have no EDID, so identity is given by the test, through the backend. It trains no link and never touches a staying display. That is seen on hardware only.
+**What `vkms` cannot say:** its connectors have no EDID, so identity is given by the test, through the backend. It trains no link, holds no lock for long and never touches a staying display. That is seen on hardware only.
 
 **By hand, on the MacBook with the owner's monitor and dock,** a list in the report of 2T, with an animation and once a game on the panel, filmed by a phone at 240 frames:
 
@@ -275,9 +353,9 @@ No link is trained there, so both look faster than on a desk. The comparison is 
 
 **2T, a package of its own,** after 1C and 1F: `crates/dwerg-comp/src/output`, `crates/dwerg-layout/src/homes.rs`, and the tests above. It was a word in 2A, half a line in 2C and nobody's as a whole, which is how it becomes what GNOME has. The owner's first login waits for it, since he docks every day.
 
-* **2A** gives the kernel's side: probing one connector, lighting displays without touching others, the refusals, what a driver did, in the report.
+* **2A** gives the kernel's side: probing one connector, lighting displays without touching others, the `flip` thread for the staying ones, the last look at the lock before each commit, the refusals, and what a driver did, in the report.
 * **1F** makes the nodes of an output and loads a wallpaper before the output is in the model. **1D**'s shell makes a panel for an output that has no workspaces yet.
-* **2C** keeps Super+P and output management for other programs, which go through the same machine. **2K** tells it of lid, sleep and screens that are off. **2O** has X11's order and scale, **2R** the second card, **4E** the homes after a login.
+* **2C** keeps Super+P and output management for other programs, which go through the same machine. **2K** tells it of the lock, lid, sleep and screens that are off, and answers logind by [the fourth rule](#the-lock). **2O** has X11's order and scale, **2R** the second card, **2S** the same tests with its layouts, **4E** the homes after a login.
 
 What 1A, 1C and 2A must have for this, so that nothing is written twice:
 
@@ -285,4 +363,4 @@ What 1A, 1C and 2A must have for this, so that nothing is written twice:
 | --- | --- |
 | 1A | `SetOutputs` with the whole set, the first being the primary one if the rules' is not there. `OutputId` is a monitor's for the session. `SetOutput` only changes one that is there |
 | 1C | `State::set_outputs` with the whole set in place of `add_output` and `remove_output`. Maker, model and serial in `OutputInfo`, and the matching as a function. A global is disabled first and removed later, and the last one stays. `enter` before `leave` |
-| 2A | No modeset and no probe on the main thread, none that names a staying display, from its first commit on |
+| 2A | No modeset and no probe on the main thread, none that names a staying display, from its first commit on. Commits that can come from another thread than the main one, and a number for the lock in each frame |

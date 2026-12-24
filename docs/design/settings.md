@@ -73,7 +73,7 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
 | `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
-| `gestures.three-horizontal` | action | `"sideways"`: the strip of a scrolling workspace, and past its end or in another layout the workspaces | s | I | read |
+| `gestures.three-horizontal` | action | `"sideways"`: the strip under the pointer on a scrolling workspace, and from its end or in another layout the workspaces | s | I | read |
 | `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
@@ -99,7 +99,7 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `keys.super` | action for a tap of Super | `"overview"` | s | G T | never |
 
 **Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
-are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles.
+are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles. A plugin's default shortcut has to hold Super, or Ctrl and Alt, else it stays unbound.
 
 ### Bar
 

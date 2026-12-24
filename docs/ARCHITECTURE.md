@@ -169,7 +169,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
@@ -210,6 +210,7 @@ What blocks the thread, and where it goes:
 * A client's buffer that is not ready: its commit is held back by a blocker (the fence of a dmabuf, or a point on a
   `linux-drm-syncobj` timeline) and the previous picture stays. Nothing on this thread waits for a GPU.
 * A monitor's answer to a probe, and the kernel while it sets a mode: the `display` thread ([Displays that come and go](#displays-that-come-and-go)).
+* The kernel's modeset locks, which a mode being set can hold for seconds and which the flip of another display may need: the `flip` thread. Its picture waits there, the main thread does not.
 * Xwayland: Smithay's window manager asks it and waits for the answer on this thread. That is the one exception, and [X11](#x11) says what ends such a wait.
 
 ## Crates
@@ -292,13 +293,13 @@ next frame will be seen.
 
 [`design/tiling.md`](design/tiling.md) has how they behave. What the rest of the design needs to know:
 
-* **An arrangement is a small tree:** windows, splits with shares, stacks, and at the top either free windows, one tree that fills the work area, or a strip of columns. A layout is a function from the last arrangement and what happened to the next.
-  Free, dwindle and scrolling are three of them and a plugin's is a fourth. What turns a tree into rectangles, with smallest sizes, gaps, borders and resting places, exists once, in `dwerg-layout`.
+* **An arrangement is a small tree:** windows and splits with shares, and at the top either free windows, one tree that fills the work area, or a strip of columns. A layout is a function from the last arrangement and what happened to the next.
+  Free, dwindle and scrolling are three of them and a plugin's is a fourth. What turns a tree into rectangles, with smallest sizes, gaps, borders and resting places, exists once, in `dwerg-layout`. A window that is minimised, dragged or without room keeps its leaf and is skipped.
 * **Each workspace has a layout,** its own or its display's.
 * **A window's rectangle may lie outside its output.** Its output is that of its workspace, and nobody finds it from the rectangle. A tile is drawn on that output only.
 * **A strip is one node with one offset.** Moving it under the finger computes no layout, sends no app a size and needs no commit of the shell.
 * **Sizes are sent, never waited for,** with one exception: the windows at a border under the hand show the last size that all of them have answered, for 100 ms at most.
-* **A plugin's layout is asked with a serial and never waited for.** When it stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
+* **A plugin's layout is asked with a serial and never waited for.** After 100 ms the question is withdrawn. When the plugin stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
 
 ## Window frames
 
@@ -627,10 +628,13 @@ input event -> main thread, stamped with its kernel time
 [`design/displays.md`](design/displays.md) has the whole of it, with what GNOME does and why it feels broken. What the rest of the design needs to know:
 
 * **A display that stays is not touched** when another comes or goes: no commit that sets a mode names it, nothing it draws with is made again, and the main thread waits for no probe and no modeset.
-* **A display is prepared in the dark,** 500 ms at most, and the commit that sets its mode carries its first picture. The model hears of it when it is lit, and its windows are there on the next frame.
+  **Its picture may stand still** while the kernel sets another display's mode, on `amdgpu` nearly always, because a flip waits for the same locks. Clients, input and the time of motions go on, and the gap is measured and reported.
+* **A display is prepared in the dark,** 500 ms at most, and the commit that sets its mode carries its first picture: wallpaper and panel, never a window. The model hears of it when it is lit, and its windows are there on the next frame.
 * **The model gets the whole set of displays in one command,** so a window moves once and hears of one size. An `OutputId` is a monitor's for the session, whatever socket it is in.
 * **Each window has a home** on the display it was taken from and goes back to it. What the user did meanwhile counts more.
-* **A lost display is held for 1.5 s,** and while the screens are off or the machine sleeps nothing is compared.
+* **A lost display is held for 1.5 s,** all waits together 3 s at most, and any input aimed at it ends the wait. While the screens are off or the machine sleeps a loss is only noted.
+* **Fixed workspaces keep their count and numbers** whichever display goes.
+* **Locking throws away every frame that waits,** and each frame carries a number that is compared with the lock's right before its commit ([The lock](design/displays.md#the-lock)).
 * **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
 * **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
 
@@ -713,7 +717,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
 | A change of colours | 1 full-screen quad a frame more until the fade ends, then none, and the held pictures are freed | not in the spike |
-| Frames a staying display misses because another comes or goes, and modeset commits that name it | 0, 0 | not in the spike |
+| Frames a staying display misses because another comes or goes, headless and with `vkms`, and modeset commits that name it. On hardware the driver's gap is reported | 0, 0 | not in the spike |
 | Movements of a window, and sizes sent to it, for one change of the displays | 1, 1 at most | not in the spike |
 | Sizes sent to apps, calls of a layout and commits by the shell while a strip moves under the finger | 0 | not in the spike |
 | Sizes sent to a window for one command or one change of the layout | 1 at most | not in the spike |
@@ -878,6 +882,7 @@ What makes that rare matters more:
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
 again. Nothing the user's other programs send can end the lock.
+No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
 ## Tests
 

@@ -243,7 +243,7 @@ has to name members, not only services.
 | [A whole part](#replacing-a-part) | the tree of the dock, calendar, quick settings, switcher or OSD | drawn by the shell; the core one takes over |
 | [Gesture action](#gesture-actions) | an id and a label | the user gives it a gesture; no finger positions |
 | [Curves](#curves-and-speeds) | numbers | checked, then the same formulas as the core's |
-| [Window manager](#window-layouts) | arrangements as trees, focus by direction, its own commands and keys; or a table as data | the compositor carries it out and never waits; the core's layout takes over |
+| [Window manager](#window-layouts) | arrangements as trees, focus by direction, its own commands and keys | the compositor carries it out and never waits; the core's layout takes over |
 | Background work | `every`, `at`, `when` online, unlocked or resumed | the shell owns the timers |
 
 **Data instead of callbacks** is the rule wherever the answer is needed within a frame. A plugin that has to be asked
@@ -359,30 +359,22 @@ No curve as a function: it would be called for each part in each frame.
 A plugin can be a window manager: where windows go, how the focus moves between them, and the commands and keys for it. That is [requirement 11](../VISION.md), so the spike decides how a plugin answers and not whether it may.
 [tiling.md](../design/tiling.md#a-plugin-as-window-manager) has the design. In short:
 
-* **It answers in the core's own language.** Free, dwindle and scrolling are functions that return an *arrangement*, a small tree of splits with shares, stacks and columns, and so is the plugin's. No rectangles: the compositor keeps the smallest sizes, lets the
+* **It answers in the core's own language.** Free, dwindle and scrolling are functions that return an *arrangement*, a small tree of splits with shares, or a row of columns, and so is the plugin's. No rectangles: the compositor keeps the smallest sizes, lets the
   user pull a border and moves a strip under the finger, all without asking.
 * **Nobody waits for it.** The compositor goes on with what it has, best with what the plugin has said beforehand for one more window, and moves the windows when the answer comes. That can be a second movement, never a missed frame.
 * **When it stops, nothing moves.** The core's layout goes on from the arrangement that is there.
 
-**As a table,** for a plugin without code. Trees for one, two, three and more windows, filled in the workspace's order:
-
-```toml
-[[layout]]
-id = "main-and-stack"
-windows.2 = { row = [0.6, 0.4] }
-windows.more = { row = [0.6, { share = 0.4, column = "rest" }] }
-```
-
-`dwerg-layout` computes it like its own, so the cost is that of a core layout.
-
-**As a question,** with an event, the workspace's windows as numbers with app id, limits and order, the free area, the last arrangement and a serial. It has no titles without `windows = "read"`, and needs `windows = "control"`, since it moves windows.
+**The question** has an event, the workspace's windows as numbers with app id, limits, order and whether one is away for the moment, the free area, the last arrangement and a serial. It has no titles without `windows = "read"`, and needs `windows = "control"`, since it moves windows.
 
 * **One question at a time.** Changes meanwhile are asked as one, with the newest state. An answer with an old serial, and one that nobody asked for, is dropped. So a plugin cannot move windows by itself, by a timer or in a loop.
+* **It is open for 100 ms.** Then it is withdrawn and counts as late, and the next goes out with the newest state, never with the same command again. So one that never answers is found as surely as one that is slow.
 * **Never during a drag, a resize or a gesture.** The question waits for the release.
 * **An answer raises no question,** so a layout cannot chase itself.
 * **Checked by the shell and again by the compositor:** each window at most once, none added, at most 64 windows and 32 levels, shares from 0.05 to 0.95, numbers that are finite. Windows it leaves out float. A wrong answer is dropped and counted.
-* **The focus** changes only in the answer to a command of its own, which means that the user pressed its key.
-* **Three answers in a row later than 100 ms, or wrong,** and the core's layout takes over until the plugin is started again.
+* **The focus** changes only in the answer to a command of its own, which means that the user pressed its key, and only if that answer is in time and no key, button or touch came after it.
+* **Its default keys** hold Super, or Ctrl and Alt together. Any other stays unbound until the user sets it.
+* **Three late or wrong ones in a row,** and the core's layout takes over until the plugin is started again.
+* **No stacks and no layouts as tables before 4A.** They come if a plugin needs them, stacks with a rule for what is hidden: as it is, no window can lie behind another tile.
 * **The way out is the core's.** `Super+T` changes the layout and `Super+Shift+T` lets a window float, whatever the plugin does.
 
 None of it has run. [What the spike has to settle](../design/tiling.md#what-the-spike-has-to-settle) lists the measurements before 4A fixes the message.
@@ -400,8 +392,8 @@ What the new powers could be used for, beyond [what the spike leaves open](#what
 | A switcher that hides a window or swaps two | Order and titles come from the shell. Windows without an entry are added at the end |
 | Reading window titles or notifications through a part | Elements are filled by the shell. The plugin gets numbers, unless it has the permission |
 | Settings that lock the user out: huge text, black on black, zero opacity | Ranges in each record. A theme whose text has less contrast than 3 to 1 is refused. After three crashes in a minute the shell starts without plugins, which clears their settings too. `dwerg plugin off` works from a terminal |
-| A window manager that hides windows, makes slivers of them or shuffles them | Windows it leaves out float over the others. No tile is smaller than its smallest size or 200 by 120 px. It moves nothing without a question, and Super+T ends it |
-| A window manager that takes the focus, to catch what is typed | Only as the answer to its own key, and only to a window of the same workspace |
+| A window manager that hides windows, makes slivers of them or shuffles them | Tiles never overlap, so none is behind another. Windows it leaves out float over the others. No tile is smaller than its smallest size or 200 by 120 px. It moves nothing without a question, and Super+T ends it |
+| A window manager that takes the focus, to catch what is typed | Only as the answer to its own key within 100 ms, only if nothing was pressed since, and only to a window of the same workspace. A key without Super or Ctrl+Alt is never bound by itself |
 | A flood of settings, trees or answers | Counted with the requests in flight, as for every other message |
 | Changing after it was reviewed | Automatic updates stop at a new permission, and `[[replace]]` and each setting count as one |
 

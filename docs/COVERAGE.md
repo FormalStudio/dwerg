@@ -198,6 +198,7 @@ which that list does not have.
 | Super+1 to 9 | 2B, 1A |
 | Super+Shift+1 to 9 | 2B, 1A |
 | Super+arrows, Super+keypad | 2C, among tiles 2S |
+| Super+Shift+arrows | 2C, among tiles 2S; Super+Ctrl+Shift+arrows to the next display everywhere |
 | Super+. | 2I |
 | Super+ñ | 4C |
 | Brightness keys, with Shift | 2F, 3E |
