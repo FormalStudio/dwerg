@@ -3,9 +3,9 @@
 The owner's GNOME extension, written down so that the port in Rust and GPUI can be built and tested against it. The port looks and
 works like the extension. It adds nothing: no lyrics, no larger cover, no other layout.
 
-* **Source:** `FormalSnake/gnome-now-playing` at `59b7a94`, version 1.2.0. A fact names its file and function as `file:function`, below
+* **Source:** `FormalSnake/gnome-now-playing` at `f623c40`, version 1.2.0 with an even ring around a checked button. A fact names its file and function as `file:function`, below
   `extension/`; `css` is `stylesheet.css`. What comes from GNOME Shell 51.2 and not from the extension says "GNOME".
-* **Measured:** the same commit, running in a headless GNOME Shell 51.2 on 1512 x 982 (the size of his MacBook's screen), Adwaita Sans
+* **Measured:** the extension running in a headless GNOME Shell 51.2 on 1512 x 982 (the size of his MacBook's screen), Adwaita Sans
   11 pt, blue accent. Sizes are logical pixels at scale 1 in dark unless a line says otherwise. Every rectangle is in
   [`geometry.json`](geometry.json), one scene per key, in the format of `docs/research/gnome/geometry.json`.
 * **Pictures:** [`shots/`](shots), made by `dev/gnome-shots now-playing`. The players, the song and the cover are made up.
@@ -80,6 +80,10 @@ Six bars, `visualizer.js:Visualizer`.
   music stops the steps go on until all bars are down, then the timer ends (`sync`, `spectrum.js:step`). Without motion the levels go to
   0 at once.
 * Measured in the container, on a loaded host: 33 to 35 ms between two drawings.
+
+* **A mistake not to carry over:** a block of sound read just before a pause can still arrive after it. `spectrum.js:_capture` then sets the
+  bars again, and they stay up for the whole pause (measured in the container: no player any more, and targets up to 0.29). Dwerg drops every block that arrives after the capture
+  was ended, so that the bars always fall to dots.
 
 **What it hears** (`spectrum.js`):
 
@@ -213,16 +217,21 @@ refuses (`panel.js:_syncConnect`). See [Cider](#cider).
 | Slider track | text colour at 24% | `_colors` |
 | Slider fill | 48% cover accent and 52% text colour; in light 27% and 73% | `_colors` |
 | Slider handle | text colour | `_colors` |
-| Checked button, Connect | text side (white, in light black) at 14%; checked has an inner line of 1 px at 55% | `css` |
-| Hover | the same at 10%, also on a checked button, which keeps its line | `css` |
+| Checked button (liked, shuffle, repeat) | a circle of 36 in the middle of the button's 40: a ring of 1 px, text side (white, in light black) at 55%, and inside it a fill at 14% | `css:.np-control:checked StIcon` |
+| Connect | the same fill at 14%, no ring | `css:.np-connect` |
+| Hover | the same side at 10% over the whole button; a checked button keeps its ring, and its fill goes to 10% | `css` |
 | Hover on play | a ring of 4 px, `rgba(128, 128, 128, 0.35)` | `css` |
-| Focus | border of 2 px, white 80%, in light black 80%; on play a ring of 3 px in the desktop's accent instead of a shadow | `css` |
+| Focus | a ring of 2 px at the edge of the button (its border), white 80%, in light black 80%, and nothing else; on play a ring of 3 px in the desktop's accent instead of a shadow | `css` |
 
 * **When the popup's own background is fully transparent** (Blur my Shell makes it so), the content gets a tint of its own: black at 40%, in light
   white at 22%, and 65% for Blur my Shell's "liquid glass" (`_colors`). This is what the owner sees. Dwerg draws the blur itself, so its
   popup material has to come to the same picture: blur, then black at 40%.
 * The test cover gives the accent `#eb663c`, the slider fill `rgb(245, 182, 161)` in dark and `rgb(88, 52, 44)` in light.
-* GNOME's icon button adds an inner ring of 2 px in the accent at 80% to a focused button. It shows inside the white border.
+* **Rule for the port: rings and outlines are equally thick all around, at every scale.** Draw a ring as the area between two circles, or two rounded
+  rectangles whose radii differ by its width, never as an inset shadow. St draws an inset shadow ring up to 1.8 times as thick on the
+  diagonals, which is why the extension draws the ring of a checked button as a border. This goes for the ring of a checked button, the
+  focus rings, the hover rings and the panel's border.
+* A focused button does not get the blue inner ring of GNOME's icon button (`css:.np-content .np-button:focus`).
 
 ### The cover's accent
 
@@ -494,6 +503,9 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 
 ## Test against it
 
+* **Pause:** a block that arrives after the pause leaves all six bars at 0.
+* **Rings:** along eight directions from the middle of a checked and of a focused button, the ring's width differs by less than half a device pixel at
+  scale 1, 1.25, 1.5 and 2.
 * **Geometry:** the scenes of `geometry.json` at scale 1, within 1 px. The state behind each scene is in `dev/gnome-shots.d/now-playing.js`, the players in
   `player.py`.
 * **Pictures:** side by side with `shots/`.

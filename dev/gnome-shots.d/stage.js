@@ -31,7 +31,7 @@ export async function settle() {
         return values.join();
     };
     let last = null;
-    for (let i = 0, still = 0; i < 30 && still < 2; i++) {
+    for (let i = 0, still = 0; i < 40 && still < 4; i++) {
         const now = state();
         still = now === last ? still + 1 : 0;
         last = now;

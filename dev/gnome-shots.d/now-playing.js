@@ -194,6 +194,17 @@ async function panel() {
     // Automatic would go on to whoever else plays.
     await set('web', {status: 'Paused'});
     await change({status: 'Paused'});
+    const {spectrum} = extension;
+    await wait(1500);
+    if (Math.max(...spectrum._target) > 0) {
+        // A block of sound that was read just before the pause sets the bars again, and they stay up.
+        console.warn(`gnome-shots: paused with a target of ${[...spectrum._target]} and player ${spectrum._player}`);
+        spectrum._target.fill(0);
+        extension.visualizer.sync(false, true);
+        spectrum.levels.fill(0);
+        extension.visualizer.actor.queue_repaint();
+        await wait(300);
+    }
     await capture('paused');
     values.pausedLevels = [...extension.spectrum.levels];
 }
@@ -313,6 +324,8 @@ async function song() {
 }
 
 async function scenes() {
+    // A new pointer starts in the corner that opens the overview.
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_boolean('enable-hot-corners', false);
     await scaleMonitor();
     if (Main.overview.visible) {
         Main.overview.hide();
