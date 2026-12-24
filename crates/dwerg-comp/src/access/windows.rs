@@ -25,9 +25,12 @@ use smithay::{
 use super::{Access, Restricted};
 use crate::{State, xdg::WindowInfo};
 
-/// The least time between two rounds of new names. An app can change its title as often as it likes, and libwayland ends a
-/// client that has not read as much as fits its buffer.
+/// The time between two rounds of news when an app never stops changing its windows. Without it such an app could end the
+/// client of a list: libwayland does that to one that has not read as much as fits its buffer.
 const BETWEEN: Duration = Duration::from_millis(100);
+
+/// How many rounds go out at once before that, so that what a user does is told without a wait.
+const AT_ONCE: u32 = 20;
 
 /// What a list says of a window.
 #[derive(Clone, PartialEq)]
@@ -133,9 +136,9 @@ fn states(window: &Known, version: u32) -> Vec<u8> {
 pub(crate) struct Lists {
     lists: Vec<List>,
     known: Vec<Known>,
-    /// No other name of a window is said before that.
-    next: Time,
-    /// A timer runs until then, since there is one to say.
+    /// When all rounds so far would have gone out with the time between them.
+    due: Time,
+    /// A timer runs for the news that was held back.
     waits: bool,
 }
 
@@ -154,28 +157,21 @@ impl State {
         if self.access.lists.lists.is_empty() {
             return;
         }
-        let (mut now, time) = (self.known_windows(), self.now());
-        let Lists { lists, known, next, waits } = &mut self.access.lists;
-        let mut renamed: Vec<_> = now
-            .iter_mut()
-            .filter_map(|window| Some((known.iter().find(|old| old.id == window.id)?, window)))
-            .filter(|(old, window)| old.info != window.info)
-            .collect();
-        let mut later = None;
-        if !renamed.is_empty() && time >= *next {
-            *next = time + BETWEEN;
-        } else if !renamed.is_empty() {
-            renamed.iter_mut().for_each(|(old, window)| window.info.clone_from(&old.info));
-            later = (!std::mem::replace(waits, true)).then_some(*next);
+        let (now, time) = (self.known_windows(), self.now());
+        let Lists { lists, known, due, waits } = &mut self.access.lists;
+        if *known == now {
+            return;
         }
-        if *known != now {
-            lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
-            *known = now;
+        if *due >= time + BETWEEN * AT_ONCE {
+            if !std::mem::replace(waits, true) {
+                // This is called again at the end of that turn.
+                self.at(time + BETWEEN, |state| state.access.lists.waits = false);
+            }
+            return;
         }
-        if let Some(at) = later {
-            // This is called again at the end of that turn.
-            self.at(at, |state| state.access.lists.waits = false);
-        }
+        *due = time.max(*due) + BETWEEN;
+        lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
+        *known = now;
     }
 
     fn known_windows(&self) -> Vec<Known> {
