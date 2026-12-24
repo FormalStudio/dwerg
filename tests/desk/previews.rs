@@ -36,7 +36,7 @@ fn hover(stage: &Stage, x: f64, y: f64) {
 fn a_preview_has_its_icon_and_under_the_pointer_a_title_and_a_button() {
     let stage = one("Shopping");
     stage.overview(1);
-    let [x, y, width, height] = stage.previews()[0];
+    let [x, y, _, height] = stage.previews()[0];
     let open = around_it(&stage);
     // GNOME has 30% of the icon on the preview. This one's paper is a little narrower than the icon.
     let below = (260..360).flat_map(|y| (180..300).map(move |x| (x, y)));
