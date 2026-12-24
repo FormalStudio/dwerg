@@ -1,6 +1,6 @@
 //! Displays as clients see them: `wl_output`, `xdg_output`, scale and place.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
 use smithay::reexports::wayland_server::DisplayHandle;
@@ -48,15 +48,30 @@ struct Entry {
     global: GlobalId,
 }
 
+/// How long a client may still bind the global of an output that is gone. It has not read that the global is gone when it
+/// asks for it, and would be ended for a mistake it did not make.
+const GLOBAL_STAYS: Duration = Duration::from_secs(10);
+
+/// How long the last output is still there when the next has come. A surface enters that one only once its client has bound
+/// it.
+const LAST_STAYS: Duration = Duration::from_secs(1);
+
 /// The outputs there are.
 pub struct Outputs {
     entries: BTreeMap<OutputId, Entry>,
+    /// The last one that was there while there is none. Clients keep it until [`LAST_STAYS`] after the next came, since some
+    /// toolkits cannot do without any.
+    last: Option<(Output, GlobalId)>,
     _manager: OutputManagerState,
 }
 
 impl Outputs {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
-        Self { entries: BTreeMap::new(), _manager: OutputManagerState::new_with_xdg_output::<State>(display) }
+        Self {
+            entries: BTreeMap::new(),
+            last: None,
+            _manager: OutputManagerState::new_with_xdg_output::<State>(display),
+        }
     }
 
     /// The numbers of all outputs.
@@ -77,6 +92,11 @@ impl Outputs {
     /// Smithay's object for it.
     pub fn output(&self, id: OutputId) -> Option<&Output> {
         self.entries.get(&id).map(|entry| &entry.output)
+    }
+
+    /// Whether it is the one that stays for clients while there is no other.
+    pub(crate) fn is_last(&self, output: &Output) -> bool {
+        self.last.as_ref().is_some_and(|(last, _)| last == output)
     }
 
     /// The output behind a client's object.
@@ -117,6 +137,14 @@ impl State {
         self.add_output_nodes(id, info.size, info.scale);
         self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
         self.apply(Command::SetOutput(LayoutOutput { id, rect, reserved: Insets::default(), notch }));
+        if let Some((last, _)) = self.outputs.last.clone() {
+            self.windows_placed();
+            self.after(LAST_STAYS, move |state| {
+                if let Some((output, global)) = state.outputs.last.take_if(|(output, _)| *output == last) {
+                    state.retire(output, global);
+                }
+            });
+        }
         self.redraw(id);
     }
 
@@ -138,7 +166,20 @@ impl State {
         self.finish_surfaces(id);
         self.scene.remove_output(id);
         self.remove_frames(id);
-        self.display.remove_global::<Self>(entry.global);
+        let mut gone = Some((entry.output, entry.global));
+        if self.outputs.entries.is_empty() {
+            std::mem::swap(&mut gone, &mut self.outputs.last);
+        }
+        if let Some((output, global)) = gone {
+            self.retire(output, global);
+        }
+    }
+
+    /// Tells the clients that an output is gone, once everything on it is on another.
+    fn retire(&mut self, output: Output, global: GlobalId) {
+        output.leave_all();
+        self.display.disable_global::<Self>(global.clone());
+        self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
     }
 }
 

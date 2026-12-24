@@ -29,6 +29,7 @@ use wayland_protocols::{
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
         },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::{
         decoration::zv1::client::{
@@ -48,6 +49,8 @@ use wayland_protocols::{
 #[derive(Default)]
 pub struct Heard {
     globals: Vec<(u32, String, u32)>,
+    /// Those that are gone, by the same numbers.
+    pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
     serials: Vec<(ObjectId, u32)>,
 }
@@ -66,7 +69,7 @@ pub struct App {
     pub shell: Option<DwergShellV1>,
     registry: WlRegistry,
     queue: EventQueue<Heard>,
-    heard: Heard,
+    pub heard: Heard,
 }
 
 /// A window with all its objects.
@@ -132,6 +135,12 @@ impl App {
         self.registry.bind(global.0, global.2.min(I::interface().version), &self.handle, ())
     }
 
+    /// Binds the output with this number in the order they were announced in, whether it is still there or not.
+    pub fn output(&self, index: usize) -> WlOutput {
+        let global = self.heard.globals.iter().filter(|g| g.1 == "wl_output").nth(index).unwrap();
+        self.registry.bind(global.0, 4, &self.handle, ())
+    }
+
     /// Sends everything and waits until the compositor has done it.
     pub fn sync(&mut self) {
         self.queue.roundtrip(&mut self.heard).unwrap();
@@ -159,6 +168,12 @@ impl App {
     /// The last event of an object that begins like this.
     pub fn last(&self, object: &impl Proxy, event: &str) -> Option<&str> {
         self.told(object).into_iter().rfind(|told| told.starts_with(event))
+    }
+
+    /// The names of the events of some objects, in the order they came in.
+    pub fn order(&self, objects: &[ObjectId]) -> Vec<&str> {
+        let events = self.heard.events.iter().filter(|(of, _)| objects.contains(of));
+        events.filter_map(|(_, event)| event.split([' ', '(']).next()).collect()
     }
 
     /// Forgets the events so far.
@@ -280,8 +295,10 @@ impl Dispatch<WlRegistry, ()> for Heard {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, version } = event {
-            heard.globals.push((name, interface, version));
+        match event {
+            wl_registry::Event::Global { name, interface, version } => heard.globals.push((name, interface, version)),
+            wl_registry::Event::GlobalRemove { name } => heard.removed.push(name),
+            _ => {}
         }
     }
 }
@@ -370,6 +387,8 @@ keep! {
     WlSurface,
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
+    WpViewport,
+    WpViewporter,
     XdgPopup,
     XdgPositioner,
     XdgToplevel,

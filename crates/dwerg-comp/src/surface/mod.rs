@@ -9,12 +9,14 @@ use smithay::{
     backend::{
         allocator::{dmabuf::Dmabuf, format::FormatSet},
         renderer::{
-            ImportDma, Renderer as _,
+            ImportDma, Renderer as _, buffer_dimensions,
             gles::ffi,
             utils::{import_surface, on_commit_buffer_handler, with_renderer_surface_state},
         },
     },
     desktop::utils::bbox_from_surface_tree,
+    output::Output,
+    reexports::wayland_protocols::wp::viewporter::server::wp_viewport::{self, WpViewport},
     reexports::wayland_server::{
         Client, DisplayHandle, Resource,
         protocol::{
@@ -23,7 +25,7 @@ use smithay::{
             wl_surface::{self, WlSurface},
         },
     },
-    utils::{IsAlive, Logical, Transform},
+    utils::{IsAlive, Logical, Rectangle, Transform},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -35,7 +37,7 @@ use smithay::{
         presentation::PresentationState,
         shell::xdg::SurfaceCachedState,
         shm::{ShmHandler, ShmState},
-        viewporter::ViewporterState,
+        viewporter::{ViewportCachedState, ViewporterState, ensure_viewport_valid},
     },
 };
 
@@ -46,13 +48,19 @@ struct Tree {
     /// What the surfaces are laid into, with its corner at the root's.
     node: NodeId,
     /// The output the surfaces have entered.
-    on: Option<OutputId>,
+    on: Option<Output>,
     /// The ones that have a picture, the root among them, the lowest first.
     surfaces: Vec<Shown>,
     /// Nodes that show pieces of the root's picture in place of the whole.
     pieces: Option<Vec<NodeId>>,
     /// Nodes that show the root's picture a second time, and take no input.
     previews: Vec<NodeId>,
+}
+
+impl Tree {
+    fn each_alive(&self, tell: impl Fn(&WlSurface)) {
+        self.surfaces.iter().map(|shown| &shown.surface).filter(|surface| surface.is_alive()).for_each(tell);
+    }
 }
 
 /// A surface of a tree that has a picture.
@@ -374,17 +382,36 @@ impl State {
     /// Tells the surfaces of a tree the output they are on and its scale, which is also what a root that has no picture
     /// yet should be drawn at.
     pub(crate) fn tree_on_output(&mut self, root: &WlSurface) {
+        let before = self.tree_enters(root);
+        self.tree_leaves(root, before.as_ref());
+    }
+
+    /// Whether the surfaces of a tree are still on another output than theirs is now.
+    pub(crate) fn is_tree_elsewhere(&self, root: &WlSurface) -> bool {
+        let on = self.output_of(root).and_then(|id| self.outputs.output(id));
+        let tree = self.surfaces.trees.iter().find(|tree| tree.root == *root);
+        on.zip(tree).is_some_and(|(on, tree)| tree.on.as_ref() != Some(on))
+    }
+
+    /// The first half of [`Self::tree_on_output`]. Gives the output the surfaces were on, which they leave once they were
+    /// told their size on the new one: a surface that is on no output is drawn at scale 1 by some toolkits. With no output
+    /// left they stay on the last.
+    pub(crate) fn tree_enters(&mut self, root: &WlSurface) -> Option<Output> {
+        let on = self.output_of(root).and_then(|id| self.outputs.output(id)).cloned();
+        let tree = self.surfaces.trees.iter_mut().find(|tree| tree.root == *root);
+        let before = on.zip(tree).and_then(|(on, tree)| {
+            tree.each_alive(|surface| on.enter(surface));
+            tree.on.replace(on.clone()).filter(|before| *before != on)
+        });
         self.scale_for(root);
-        let on = self.output_of(root);
-        let Some(tree) = self.surfaces.tree(root) else { return };
-        let before = std::mem::replace(&mut tree.on, on);
-        for surface in tree.surfaces.iter().map(|shown| &shown.surface).filter(|surface| surface.is_alive()) {
-            if let Some(before) = before.filter(|_| before != on).and_then(|id| self.outputs.output(id)) {
-                before.leave(surface);
-            }
-            if let Some(on) = on.and_then(|id| self.outputs.output(id)) {
-                on.enter(surface);
-            }
+        before
+    }
+
+    /// The second half.
+    pub(crate) fn tree_leaves(&mut self, root: &WlSurface, output: Option<&Output>) {
+        let output = output.filter(|output| !self.outputs.is_last(output));
+        if let Some((output, tree)) = output.zip(self.surfaces.tree(root)) {
+            tree.each_alive(|surface| output.leave(surface));
         }
     }
 
@@ -420,6 +447,7 @@ impl State {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
             return None;
         }
+        self.check_viewport(surface);
         for device in self.backend.devices() {
             let Some(renderer) = self.backend.renderer(device) else { continue };
             let gles = renderer.gles();
@@ -442,6 +470,29 @@ impl State {
         let view = with_renderer_surface_state(surface, |state| state.view()).flatten()?;
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
         Some(Imported { pictures, source, size: Size::new(f64::from(view.dst.w), f64::from(view.dst.h)) })
+    }
+
+    /// Ends a client that shows a piece its buffer does not have. Smithay looks for it too, but with the scale of the last
+    /// buffer, and at whole sizes only on a surface that had its viewport before its first picture.
+    fn check_viewport(&self, surface: &WlSurface) {
+        let Some(buffer) = with_renderer_surface_state(surface, |state| state.buffer().cloned()).flatten() else {
+            return;
+        };
+        let Some(pixels) = buffer_dimensions(&buffer) else { return };
+        let fine = with_states(surface, |states| {
+            let size = {
+                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+                let now = attributes.current();
+                pixels.to_logical(now.buffer_scale, now.buffer_transform.into())
+            };
+            let view = *states.cached_state.get::<ViewportCachedState>().current();
+            let is_whole = |src: Rectangle<f64, Logical>| src.size.w.fract() == 0. && src.size.h.fract() == 0.;
+            !ensure_viewport_valid(states, size) || view.dst.is_some() || view.src.is_none_or(is_whole)
+        });
+        if !fine {
+            let message = "a piece without a size of its own is in whole pixels";
+            self.end_client::<WpViewport>(surface, wp_viewport::Error::BadSize, message);
+        }
     }
 
     /// Sees to the callback of a tree that no output shows.

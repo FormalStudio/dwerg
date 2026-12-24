@@ -11,9 +11,12 @@ use client::{App, Popup, Window};
 use dwerg_comp::control::{Command, Level};
 use dwerg_protocol::client::dwerg_surface_v1::Placement;
 use dwerg_test::{Client, Desk, Role};
-use wayland_client::{Connection, protocol::wl_shm};
+use wayland_client::{Connection, Proxy, backend::ObjectId, protocol::wl_shm};
 use wayland_protocols::{
-    wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+    wp::{
+        fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        viewporter::client::wp_viewporter::WpViewporter,
+    },
     xdg::{
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::Mode,
@@ -136,7 +139,7 @@ fn click(desk: &Desk, x: f64, y: f64) {
 #[test]
 fn bad_arguments_end_the_client_that_sent_them_and_nobody_else() {
     type Attack = fn(&mut App);
-    let attacks: [(&str, Attack); 13] = [
+    let attacks: [(&str, Attack); 15] = [
         ("wl_subcompositor", |app| {
             let surface = app.surface();
             app.subcompositor.get_subsurface(&surface, &surface, &app.handle, ());
@@ -166,6 +169,20 @@ fn bad_arguments_end_the_client_that_sent_them_and_nobody_else() {
         ("wl_surface", |app| {
             let window = app.bare_window();
             app.paint(&window.surface, (100_000, 1), BLUE);
+            window.surface.commit();
+        }),
+        ("wp_viewport", |app| {
+            let window = app.window((200, 100), BLUE);
+            let view = app.bind::<WpViewporter>().get_viewport(&window.surface, &app.handle, ());
+            view.set_source(0.0, 0.0, 23.5, 100.0);
+            window.surface.commit();
+        }),
+        ("wp_viewport", |app| {
+            // Inside the buffer until its scale is 2.
+            let window = app.window((200, 100), BLUE);
+            let view = app.bind::<WpViewporter>().get_viewport(&window.surface, &app.handle, ());
+            view.set_source(50.0, 0.0, 51.0, 50.0);
+            window.surface.set_buffer_scale(2);
             window.surface.commit();
         }),
         ("xdg_wm_base", |app| {
@@ -538,6 +555,69 @@ fn a_window_and_its_popup_have_the_scale_of_their_output_and_not_of_the_pointers
         assert_eq!(app.last(scale, "PreferredScale"), Some("PreferredScale { scale: 180 }"));
         assert_eq!(app.last(surface, "Enter"), Some(second.as_str()));
     }
+}
+
+/// What a window and its popup are on two outputs of different scales, with an app that has heard all of it.
+fn on_the_second_of_two() -> (Desk, App, Window, Popup, [ObjectId; 3]) {
+    let desk = Desk::start(&["800x600", "960x720*1.5"]);
+    let mut app = app(&desk);
+    desk.control(&Command::Pointer { x: 900., y: 100. });
+    let window = app.window((100, 100), GREEN);
+    window.toplevel.set_maximized();
+    let popup = app.bare_popup(Some(&window.xdg), &app.below((50, 50), (0, 0, 10, 10)));
+    let scale = app.bind::<WpFractionalScaleManagerV1>().get_fractional_scale(&window.surface, &app.handle, ());
+    app.show_popup(&popup, (50, 50), BLUE);
+    app.forget();
+    let of_window = [window.surface.id(), scale.id(), window.toplevel.id()];
+    (desk, app, window, popup, of_window)
+}
+
+#[test]
+fn a_window_is_never_on_no_output_while_it_goes_to_another() {
+    let (desk, mut app, window, popup, of_window) = on_the_second_of_two();
+    desk.control(&Command::Disconnect { output: 2 });
+    app.sync();
+    let order = ["Enter", "PreferredBufferScale", "PreferredScale", "ConfigureBounds", "Configure", "Leave"];
+    assert_eq!(app.order(&of_window), order);
+    let (first, second) = (format!("Enter {{ output: {:?} }}", app.outputs[0]), &app.outputs[1]);
+    for surface in [&window.surface, &popup.surface] {
+        assert_eq!(app.last(surface, "Enter"), Some(first.as_str()));
+        assert_eq!(app.last(surface, "Leave"), Some(format!("Leave {{ output: {second:?} }}").as_str()));
+    }
+}
+
+#[test]
+fn an_output_can_be_bound_for_a_while_after_it_is_gone() {
+    let (desk, mut app, ..) = on_the_second_of_two();
+    let mut late = self::app(&desk);
+    desk.control(&Command::Disconnect { output: 2 });
+    desk.advance(ms(9_900));
+    app.output(1);
+    app.sync();
+    assert_eq!(app.heard.removed.len(), 1);
+    desk.advance(ms(200));
+    late.output(1);
+    assert!(late.is_dead());
+    app.sync();
+}
+
+#[test]
+fn clients_keep_the_last_output_until_there_is_another() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = app.window((100, 100), GREEN);
+    app.forget();
+    desk.control(&Command::Disconnect { output: 1 });
+    desk.advance(ms(20_000));
+    app.sync();
+    assert_eq!((app.last(&window.surface, "Leave"), app.heard.removed.len()), (None, 0));
+    desk.control(&Command::Connect { output: "800x600".into() });
+    app.sync();
+    app.output(1);
+    app.sync();
+    desk.advance(ms(1_000));
+    app.sync();
+    assert_eq!((app.order(&[window.surface.id()]), app.heard.removed.len()), (vec!["Enter", "Leave"], 1));
 }
 
 #[test]

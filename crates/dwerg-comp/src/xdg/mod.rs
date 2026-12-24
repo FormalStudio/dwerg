@@ -41,7 +41,6 @@ struct Entry {
     resize: Option<Serial>,
     /// Configures so far.
     configures: u64,
-    output: Option<OutputId>,
 }
 
 /// All windows.
@@ -194,6 +193,24 @@ impl State {
         self.xdg.wishes.insert(app_id, wish);
     }
 
+    /// Moves the upper left corner of a window, which is known by its client and by the number of its surface there.
+    #[cfg(feature = "test-control")]
+    pub fn put_window(&mut self, client: &crate::access::Kind, surface: u32, at: Point) {
+        let of_client = |surface: &WlSurface| {
+            let client_of = surface.client();
+            client_of
+                .is_some_and(|c| c.get_data::<crate::state::ClientState>().is_some_and(|data| data.kind == *client))
+        };
+        let found = self.xdg.windows.iter().find(|(_, entry)| {
+            let root = entry.toplevel.wl_surface();
+            root.id().protocol_id() == surface && of_client(root)
+        });
+        let Some(window) = found.map(|(id, _)| *id) else { return };
+        if let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) {
+            self.apply(Command::SetRect { window, rect: Rect::new(at.x, at.y, rect.width, rect.height) });
+        }
+    }
+
     /// Handles a commit in the tree of a window.
     pub(crate) fn commit_window(&mut self, root: &WlSurface) {
         let Some(id) = self.xdg.window(root) else { return };
@@ -296,17 +313,22 @@ impl State {
         let Some(window) = layout.window(id).cloned() else { return };
         let active = layout.focus() == Some(id);
         let room = output.and_then(|output| self.room(output, window.state.fullscreen)).unwrap_or(window.rect);
-        let Some(entry) = self.xdg.windows.get_mut(&id).filter(|entry| entry.mapped) else { return };
-        entry.configure(&window.state, active, window.rect.size(), room);
+        let Some(entry) = self.xdg.windows.get(&id).filter(|entry| entry.mapped) else { return };
         let root = entry.toplevel.wl_surface().clone();
-        if std::mem::replace(&mut entry.output, output) != output {
-            self.tree_on_output(&root);
+        let moved = self.is_tree_elsewhere(&root);
+        let left = if moved { self.tree_enters(&root) } else { None };
+        if let Some(entry) = self.xdg.windows.get_mut(&id) {
+            entry.configure(&window.state, active, window.rect.size(), room);
+        }
+        if moved {
+            self.tree_leaves(&root, left.as_ref());
+            self.popups_on_output(&root);
         }
         self.place_popups_again(&root);
     }
 
-    /// Tells the windows which one is active.
-    pub(crate) fn focus_changed(&mut self) {
+    /// Tells every window what the layout made of it: which one is active, and where they are.
+    pub(crate) fn windows_placed(&mut self) {
         let mapped = self.xdg.windows.iter().filter(|(_, entry)| entry.mapped).map(|(id, _)| *id);
         for id in mapped.collect::<Vec<_>>() {
             self.window_placed(id);
@@ -357,7 +379,6 @@ impl XdgShellHandler for State {
                 size: Size::default(),
                 resize: None,
                 configures: 0,
-                output: None,
             };
             self.xdg.windows.insert(id, entry);
         }

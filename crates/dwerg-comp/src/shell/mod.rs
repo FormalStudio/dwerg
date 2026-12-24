@@ -471,19 +471,21 @@ impl State {
         let s = &mut self.shell.surfaces[i];
         let from = std::mem::replace(&mut s.on, output);
         let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.sent.is_some());
-        if let Some(old) = self.outputs.output(from) {
-            old.leave(&root);
-        }
         if let Some(new) = self.outputs.output(output) {
             new.enter(&root);
         }
-        self.scale_for(&root);
+        let left = self.tree_enters(&root);
         if let (Some(node), Some(layer)) = (node, self.desktop.layer(output, place::layer(role))) {
             self.scene.reparent(node, layer);
         }
         if configured {
             self.configure(i, true);
         }
+        if let Some(old) = self.outputs.output(from) {
+            old.leave(&root);
+        }
+        self.tree_leaves(&root, left.as_ref());
+        self.popups_on_output(&root);
         self.place_again(i);
         if !self.shell.surfaces[i].parts.is_empty() {
             self.lay_parts(i);

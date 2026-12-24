@@ -166,6 +166,14 @@ impl State {
         popup.send_repositioned(token);
     }
 
+    /// The popups of a window or a surface of the shell go to another output with it.
+    pub(crate) fn popups_on_output(&mut self, base: &WlSurface) {
+        let popups: Vec<_> = self.xdg.popups.iter().map(|popup| popup.popup.wl_surface().clone()).collect();
+        for popup in popups.iter().filter(|popup| self.xdg.base(popup) == *base).collect::<Vec<_>>() {
+            self.tree_on_output(popup);
+        }
+    }
+
     /// Finds a place again for the popups that want one when what they hang from moves.
     pub(crate) fn place_popups_again(&mut self, base: &WlSurface) {
         for i in 0..self.xdg.popups.len() {

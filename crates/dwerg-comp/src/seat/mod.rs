@@ -144,6 +144,12 @@ impl State {
         self.refresh_pointer();
     }
 
+    /// The pointer moved by this much.
+    pub fn pointer_moved_by(&mut self, by: Point) {
+        let from = self.seats.pointer;
+        self.pointer_moved(Point::new(from.x + by.x, from.y + by.y));
+    }
+
     /// Looks again at what is under the pointer, after something moved below it.
     pub(crate) fn refresh_pointer(&mut self) {
         let Some(pointer) = self.seats.pointer_handle() else { return };

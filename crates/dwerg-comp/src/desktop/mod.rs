@@ -184,7 +184,7 @@ impl State {
         for change in &changes {
             match change {
                 Change::Window(id) => self.window_placed(*id),
-                Change::Focus(_) => self.focus_changed(),
+                Change::Focus(_) => self.windows_placed(),
                 _ => {}
             }
         }
