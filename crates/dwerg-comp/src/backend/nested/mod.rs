@@ -120,9 +120,13 @@ impl Backend for Nested {
         let submission = if drawn.damage.is_empty() {
             Submission::Unchanged
         } else {
-            let picture = self.renderer.read(&mut screen.target)?;
-            let shown = self.host.show(frame.output, &picture);
-            shown.map_err(|error| BackendError::Unavailable(format!("no buffer for a window: {error}")))?;
+            let picture = self.renderer.read(&mut screen.target).map_err(BackendError::from);
+            let shown = picture.and_then(|picture| {
+                let shown = self.host.show(frame.output, &picture);
+                shown.map_err(|error| BackendError::Unavailable(format!("no buffer for a window: {error}")))
+            });
+            // The same frame is tried again, and is no news to the target.
+            shown.inspect_err(|_| screen.target.forget())?;
             Submission::Queued
         };
         Ok((submission, self.renderer.counters() - before))
