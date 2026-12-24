@@ -221,7 +221,7 @@ impl State {
         if changed {
             self.take_feedback(output);
         }
-        self.keep_buffers(output);
+        self.keep_buffers(&frame);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));

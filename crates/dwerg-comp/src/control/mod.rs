@@ -120,11 +120,6 @@ pub enum Command {
         /// Whether they are.
         ready: bool,
     },
-    /// Have the next programs that connect keep whoever reads their memory waiting, as one can that wants to.
-    Silent {
-        /// How many of them.
-        programs: usize,
-    },
     /// Put other settings in place of the ones in use.
     Settings {
         /// As in the user's file. What it leaves out is at its default.
@@ -279,6 +274,8 @@ pub struct Output {
     pub scale: f64,
     /// From one frame to the next at its highest rate, in nanoseconds.
     pub period: u64,
+    /// How many buffers of clients its last frame was drawn from.
+    pub pictures: usize,
 }
 
 /// One of the shell's surfaces.
@@ -446,7 +443,6 @@ impl State {
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
             Command::Ready { size, ready } => self.set_ready(size, ready),
-            Command::Silent { programs } => self.set_silent(programs),
             Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
             Command::Connect { output } => {
                 let output = output.parse()?;
@@ -486,7 +482,7 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period })
+            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
         };
         let window = |id| {
             let info = self.xdg.info(id);

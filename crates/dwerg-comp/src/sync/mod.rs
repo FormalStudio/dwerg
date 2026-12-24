@@ -3,12 +3,16 @@
 //!
 //! The other end is here as well: a dmabuf goes back to its client when no screen shows it any more.
 
-use std::{collections::BTreeMap, os::fd::OwnedFd, sync::Arc};
+use std::{collections::BTreeMap, io, os::fd::OwnedFd, sync::Arc};
 
 use dwerg_layout::OutputId;
+use dwerg_scene::{Frame, Paint};
 use smithay::{
     backend::{
-        allocator::{Buffer as _, dmabuf::Dmabuf},
+        allocator::{
+            Buffer as _,
+            dmabuf::{Dmabuf, DmabufFlags, DmabufSource},
+        },
         renderer::{sync::Fence as _, utils::Buffer},
     },
     reexports::{
@@ -61,6 +65,9 @@ struct Wait {
 struct Screen {
     seen: Vec<Buffer>,
     drawn: Vec<Buffer>,
+    /// How many buffers of clients the last frame was drawn from, dmabufs or not.
+    #[cfg(feature = "test-control")]
+    pictures: usize,
 }
 
 /// What holds commits back, and what holds buffers.
@@ -92,7 +99,8 @@ impl Sync {
         }
     }
 
-    /// An output is gone.
+    /// An output is gone, and its buffers go back at once. A backend whose display may still show the last frame keeps its
+    /// own clone of `Renderer::picture(..).buffer` for each plane until the flip that takes it away.
     pub(crate) fn drop_buffers(&mut self, output: OutputId) {
         self.screens.remove(&output);
     }
@@ -101,6 +109,12 @@ impl Sync {
     #[cfg(feature = "test-control")]
     pub(crate) fn waiting(&self) -> usize {
         self.waits.len()
+    }
+
+    /// How many buffers of clients the last frame of an output was drawn from.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn pictures(&self, output: OutputId) -> usize {
+        self.screens.get(&output).map_or(0, |screen| screen.pictures)
     }
 }
 
@@ -123,6 +137,16 @@ fn acquire_point(surface: &WlSurface) -> Option<DrmSyncPoint> {
 /// Whether NVIDIA's driver chose how the pixels lie, by the vendor in the modifier.
 fn is_nvidias(dmabuf: &Dmabuf) -> bool {
     u64::from(dmabuf.format().modifier) >> 56 == 0x03
+}
+
+/// Tells when a dmabuf is ready, or is nothing when it is already. Two commits can wait for the same one, and the event loop
+/// takes a descriptor only once, so each has its own.
+fn fence(dmabuf: &Dmabuf) -> io::Result<Option<DmabufSource>> {
+    let mut own = Dmabuf::builder_from_buffer(dmabuf, DmabufFlags::empty());
+    for (handle, (offset, stride)) in dmabuf.handles().zip(dmabuf.offsets().zip(dmabuf.strides())) {
+        own.add_plane(handle.try_clone_to_owned()?, offset, stride);
+    }
+    Ok(own.build().and_then(|own| DmabufSource::new(own, Interest::READ).ok()))
 }
 
 impl State {
@@ -191,11 +215,14 @@ impl State {
                 }
                 Err(error) => Err(error.into()),
             },
-            Need::Fence(dmabuf) => {
-                let Ok((_, source)) = dmabuf.generate_blocker(Interest::READ) else { return };
-                let ready = move |(), _: &mut Dmabuf, state: &mut Self| ready(state).map(drop);
-                self.handle.insert_source(source, ready).map_err(|e| e.error)
-            }
+            Need::Fence(dmabuf) => match fence(&dmabuf) {
+                Ok(Some(source)) => {
+                    let ready = move |(), _: &mut Dmabuf, state: &mut Self| ready(state).map(drop);
+                    self.handle.insert_source(source, ready).map_err(|e| e.error)
+                }
+                Ok(None) => return,
+                Err(error) => Err(error.into()),
+            },
         };
         match source {
             Ok(source) => self.hold(number, surface, client, Some(source)),
@@ -253,15 +280,24 @@ impl State {
         }
     }
 
-    /// Keeps the dmabufs of a frame that was just drawn, since a GPU may still read them, or a plane show them.
-    pub(crate) fn keep_buffers(&mut self, output: OutputId) {
-        let shown = self.shown(output).flat_map(|root| self.surfaces.laid(root).0);
-        let contents: Vec<_> = shown.map(|laid| laid.content).collect();
+    /// Keeps the dmabufs of a frame that was just drawn, since a GPU may still read them, or a plane show them. The frame
+    /// says which, since it can show pictures whose surface is gone.
+    pub(crate) fn keep_buffers(&mut self, frame: &Frame) {
+        let output = frame.output;
         let device = self.outputs.info(output).map(|info| info.device);
         let Some(renderer) = device.and_then(|device| self.backend.renderer(device)) else { return };
-        let buffers = contents.iter().filter_map(|content| renderer.picture(*content)?.buffer.clone());
-        self.sync.screens.entry(output).or_default().drawn =
-            buffers.filter(|buffer| get_dmabuf(buffer).is_ok()).collect();
+        let seen = frame.quads.iter().filter(|quad| renderer.shown(output).contains(&quad.node));
+        let buffers = seen.filter_map(|quad| match quad.paint {
+            Paint::Picture { id, .. } => renderer.picture(id)?.buffer.clone(),
+            _ => None,
+        });
+        let buffers: Vec<_> = buffers.collect();
+        let screen = self.sync.screens.entry(output).or_default();
+        #[cfg(feature = "test-control")]
+        {
+            screen.pictures = buffers.len();
+        }
+        screen.drawn = buffers.into_iter().filter(|buffer| get_dmabuf(buffer).is_ok()).collect();
     }
 }
 
@@ -290,5 +326,46 @@ impl State {
         } else {
             self.sync.unready.entry(size).or_default();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+
+    use std::time::Duration;
+
+    use rustix::event::{EventfdFlags, eventfd};
+    use smithay::{
+        backend::allocator::{Fourcc, Modifier},
+        reexports::calloop::EventLoop,
+    };
+
+    use super::*;
+
+    /// An eventfd is ready to be read when it was written to, as a dmabuf is when the GPU is done with it.
+    #[test]
+    fn two_commits_wait_for_the_same_buffer() {
+        let gpu = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
+        let mut dmabuf = Dmabuf::builder((1, 1), Fourcc::Xrgb8888, Modifier::Linear, DmabufFlags::empty());
+        dmabuf.add_plane(gpu.try_clone().unwrap(), 0, 4);
+        let dmabuf = dmabuf.build().unwrap();
+        let mut events = EventLoop::<Vec<u32>>::try_new().unwrap();
+        for wait in [1, 2] {
+            let source = fence(&dmabuf).unwrap().unwrap();
+            let told = move |(), _: &mut Dmabuf, ready: &mut Vec<u32>| {
+                ready.push(wait);
+                Ok(())
+            };
+            events.handle().insert_source(source, told).unwrap();
+        }
+        let mut ready = Vec::new();
+        events.dispatch(Duration::ZERO, &mut ready).unwrap();
+        assert!(ready.is_empty());
+        rustix::io::write(&gpu, &1_u64.to_ne_bytes()).unwrap();
+        events.dispatch(Duration::ZERO, &mut ready).unwrap();
+        ready.sort_unstable();
+        assert_eq!(ready, [1, 2]);
+        assert!(fence(&dmabuf).unwrap().is_none(), "it is ready");
     }
 }
