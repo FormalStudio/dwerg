@@ -1,6 +1,6 @@
 //! One display that is lit, or about to be: its frames, when they are begun and when they were seen.
 
-use std::time::Duration;
+use std::{os::fd::OwnedFd, time::Duration};
 
 use dwerg_comp::{
     backend::{BackendError, OutputInfo},
@@ -31,8 +31,19 @@ pub struct Flight {
     rested: bool,
     /// What it cost the thread.
     thread: Duration,
+    /// The GPU still draws it.
+    drawing: bool,
     /// Whether the compositor waits to hear of it. It knows nothing of the one that sets the mode.
     pub asked_for: bool,
+}
+
+/// What came of drawing a frame.
+pub struct Drawn {
+    /// Whether there is something to hand over.
+    pub different: bool,
+    pub counters: Counters,
+    /// Reached when the GPU is done with it, or `None` when it is.
+    pub fence: Option<OwnedFd>,
 }
 
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
@@ -103,7 +114,7 @@ impl Screen {
         if !self.lit {
             return None;
         }
-        let pending = self.flight.as_ref().map(|_| Pending::Drawn);
+        let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         // One that is late is seen at the next refresh, and the one after it is free then.
         let free = if pending.is_some() {
             self.clock.next(now).map_or(self.shown_at, |at| at.max(self.shown_at))
@@ -124,13 +135,14 @@ impl Screen {
         })
     }
 
-    /// Draws a frame and leaves it with the compositor of its planes. Says whether there is something to hand over.
-    pub fn draw(
-        &mut self,
-        renderer: &mut Renderer,
-        frame: &Frame,
-        flags: FrameFlags,
-    ) -> Result<(bool, Counters), BackendError> {
+    /// When the GPU will be done with the frame it draws, as far as is known.
+    pub fn busy_until(&self) -> Option<Time> {
+        let last = self.flight.as_ref().filter(|last| last.drawing)?;
+        Some(last.began + last.thread + self.costs.expected(last.rested).1)
+    }
+
+    /// Draws a frame and leaves it with the compositor of its planes.
+    pub fn draw(&mut self, renderer: &mut Renderer, frame: &Frame, flags: FrameFlags) -> Result<Drawn, BackendError> {
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let Some(compositor) = &mut self.compositor else {
             return Err(failed(&"the last frame is still being handed over"));
@@ -142,6 +154,7 @@ impl Screen {
             .render_frame(renderer.gles(), &elements, Renderer::clear_color(frame), flags)
             .map_err(|error| failed(&error))?;
         let mut counters = renderer.counters() - before;
+        let mut fence = None;
         if let PrimaryPlaneElement::Swapchain(own) = &result.primary_element {
             // The bag of damage says whether anything was drawn into the buffer, which is also there when nothing was.
             let commit = own.damage.current_commit();
@@ -151,19 +164,33 @@ impl Screen {
                 counters.damaged += damage.unwrap_or(0);
                 if result.needs_sync() {
                     own.sync.wait().map_err(|_| failed(&"the wait for the GPU was interrupted"))?;
+                } else {
+                    fence = own.sync.export();
                 }
             }
         }
-        Ok((!result.is_empty, counters))
+        Ok(Drawn { different: !result.is_empty, counters, fence })
     }
 
-    /// A frame is about to be handed over.
-    pub fn takes_off(&mut self, began: Time, shown_at: Time, asked_for: bool) -> u64 {
+    /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of.
+    pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, asked_for: bool) -> u64 {
         self.number += 1;
-        let flight = Flight { shown_at, began, rested: self.rested(began), thread: now() - began, asked_for };
+        let flight = Flight { shown_at, began, rested: self.rested(began), thread: now() - began, drawing, asked_for };
+        if asked_for && !drawing {
+            self.costs.note(flight.rested, flight.thread, Duration::ZERO);
+        }
         self.flight = Some(flight);
         self.shown_at = shown_at;
         self.number
+    }
+
+    /// The GPU is done with a frame, which it could begin at `from` at the earliest, for another one before it.
+    pub fn finished(&mut self, number: u64, from: Time, at: Time) {
+        let Some(flight) = self.flight.as_mut().filter(|_| number == self.number) else { return };
+        flight.drawing = false;
+        let gpu = at - from.max(flight.began + flight.thread);
+        tracing::trace!(output = self.info.name, number, ?gpu, "a frame was drawn");
+        self.costs.note(flight.rested, flight.thread, gpu);
     }
 
     /// The frame in flight was seen. Says when.
@@ -191,7 +218,6 @@ impl Screen {
         );
         if flight.asked_for {
             self.black = None;
-            self.costs.note(flight.rested, flight.thread, Duration::ZERO);
             self.costs.seen(at <= flight.shown_at + self.clock.period() / 2);
         }
         Some((flight, at))

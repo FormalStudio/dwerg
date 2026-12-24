@@ -9,6 +9,7 @@
 #![warn(missing_docs)]
 
 mod clock;
+mod fence;
 mod monitor;
 mod priority;
 mod screen;
@@ -17,6 +18,7 @@ mod work;
 
 use std::{
     collections::{BTreeMap, VecDeque},
+    os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
 };
 
@@ -39,8 +41,9 @@ use smithay::{
     },
     reexports::{
         calloop::{
-            LoopHandle,
+            self, Interest, LoopHandle, PostAction, Readiness,
             channel::{Event as Message, Sender, channel},
+            generic::{Generic, NoIoDrop},
         },
         drm::control::{Device as _, Mode, connector, crtc},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -51,7 +54,7 @@ use smithay::{
 
 use crate::{
     monitor::{Monitor, Wish},
-    screen::Screen,
+    screen::{Drawn, Screen},
     work::{Done, Preparation, Work, now},
 };
 
@@ -135,7 +138,17 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let card =
         Card { fd, device: Some(device), gbm, formats, renderer, found: BTreeMap::new(), places: BTreeMap::new() };
     let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
-    let mut tty = Tty { card, wishes, known: Vec::new(), queue: VecDeque::new(), at_work: None, tell, paused: false };
+    let mut tty = Tty {
+        card,
+        wishes,
+        known: Vec::new(),
+        queue: VecDeque::new(),
+        at_work: None,
+        tell,
+        handle: handle.clone(),
+        idle_since: Time::ZERO,
+        paused: false,
+    };
     tty.look();
     Ok(Box::new(tty))
 }
@@ -262,6 +275,9 @@ struct Tty {
     /// What the `display` thread does, or `None` when there is none: whether modes are set.
     at_work: Option<bool>,
     tell: Sender<Done>,
+    handle: LoopHandle<'static, State>,
+    /// When the GPU was done with the last frame.
+    idle_since: Time,
     /// Another session has the displays.
     paused: bool,
 }
@@ -464,12 +480,21 @@ impl Tty {
                 (Some(Place::Refused(_)), None) => drop(self.card.places.remove(&key)),
                 (Some(Place::Screen(screen, _)), _) if !screen.lit && screen.flight.is_none() => {
                     let Some(compositor) = screen.compositor.take() else { continue };
-                    screen.takes_off(now(), now(), false);
+                    screen.takes_off(now(), now(), false, false);
                     self.enqueue(Work::Light { connector, compositor, card: self.card.fd.clone() });
                 }
                 _ => {}
             }
         }
+    }
+
+    /// The GPU is done with a frame.
+    fn drawn(&mut self, output: OutputId, number: u64, at: Time, news: &mut News) {
+        let before = std::mem::replace(&mut self.idle_since, at);
+        if let Some(screen) = self.card.screens_mut().find(|screen| screen.info.id == output) {
+            screen.finished(number, before, at);
+        }
+        news.replan = true;
     }
 
     /// A frame was seen.
@@ -560,7 +585,9 @@ impl Backend for Tty {
         }
         let wanted = self.card.screens().filter(|screen| wanted.contains(&screen.info.id));
         let jobs: Vec<_> = wanted.filter_map(|screen| screen.job(now)).collect();
-        latch::plan(now, &Busy::default(), &jobs)
+        let until = self.card.screens().filter_map(Screen::busy_until).max();
+        let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
+        latch::plan(now, &busy, &jobs)
     }
 
     fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
@@ -573,14 +600,24 @@ impl Backend for Tty {
             _ => None,
         });
         let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
-        let (different, counters) = screen.draw(renderer, frame, FrameFlags::empty())?;
+        let Drawn { different, counters, fence } = screen.draw(renderer, frame, FrameFlags::empty())?;
         screen.last = Some(frame.clone());
         if !different {
             screen.shown_at = frame.time;
             return Ok((Submission::Unchanged, counters));
         }
-        let number = screen.takes_off(began, frame.time, true);
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
+        let number = screen.takes_off(began, frame.time, fence.is_some(), true);
+        if let Some(fence) = fence {
+            let output = frame.output;
+            let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
+                with(state, |tty, news| tty.drawn(output, number, at, news));
+                Ok(PostAction::Remove)
+            };
+            let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+            self.handle.insert_source(source, reached).map_err(|error| failed(&error))?;
+        }
         if away {
             if let Some(compositor) = screen.compositor.take() {
                 work::flip(screen.connector, compositor, number, tell).map_err(|error| failed(&error))?;
