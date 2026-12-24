@@ -12,8 +12,7 @@ same app does on GNOME, KDE, macOS and Windows, where none of it may be missed.
   are Dwerg's, for every window alike.
 * **The app's id is its name everywhere:** window, desktop file, bus, notifications, media, settings. With it the dash icon, the dock's menu,
   progress, search and settings need no protocol of ours.
-* **Existing protocols do nearly all of it.** Two are private: `dwerg_drag_items_v1`, which drag and drop has already, and
-  `dwerg_caret_popup_v1`, with one request.
+* **Existing protocols do nearly all of it.** One is ours: `dwerg_drag_items_v1`, which drag and drop has already.
 * **Dwerg gives its own apps no secret advantage.** The file is documented, the bus names are the common ones, and a GTK or Qt app that uses them gets
   the same.
 
@@ -26,7 +25,7 @@ same app does on GNOME, KDE, macOS and Windows, where none of it may be missed.
 | [Blur](#blur-behind-sidebars-and-popovers) | blurs the region the app names | | names it, makes the colour above it see-through | opaque colour, unless the compositor offers the effect (KWin does) |
 | [Menus and popovers](#menus-and-popovers) | | | in the window, on the next frame | the same |
 | [Scrolling and gestures](#scrolling-gestures-and-springs) | scroll speed, gestures over the whole desktop | | curves inside the window, from the shell's table | the same curves; on macOS the system's |
-| [Opening and closing](#opening-from-the-icon) | the motion | gives the token and the icon's place | its id on the window, the token back | that desktop's motion |
+| [Opening and closing](#opening-from-the-icon) | the motion | gives the token, and the icon's place while the dock is visible | its id on the window, the token back | that desktop's motion |
 | [Dock: actions, progress, badge](#the-dock) | | shows them | says them on the bus and in the desktop file | KDE and Ubuntu's dock show them, GNOME the actions; macOS and Windows have their own calls |
 | [Settings](#settings-in-one-app) | | | installs a description of its settings | its own Preferences window, which exists on Dwerg too |
 | [Search](#search) | | asks and shows | answers `org.gnome.Shell.SearchProvider2` | the same in GNOME |
@@ -57,16 +56,14 @@ already ([ARCHITECTURE.md, "Colours"](../ARCHITECTURE.md#colours)); this adds wh
     "text-scale": 1.0,
     "hinting": "slight",
     "antialiasing": "greyscale",
-    "window-radius": 15,
     "window-buttons": ["close"],
-    "window-buttons-side": "right",
-    "blur": true
+    "window-buttons-side": "right"
   }
 }
 ```
 
 * **It is a result, not a setting.** Dwerg's `settings.toml` has layers, defaults and plugins, and an app should know none of that. Nobody edits this
-  file, and every key may be missing.
+  file, and every key may be missing. It is there from the session's first app on, also with GNOME's own colours. The portal is told the same values, after the file.
 * **One file, because it is one moment.** Written under another name and renamed into place, it is never read half. A change to dark sets the palette,
   the style and the contrast in one step.
 * **Read before the first window,** on the main thread. It is a few kilobytes. No process is started and no bus call is waited for.
@@ -75,7 +72,7 @@ already ([ARCHITECTURE.md, "Colours"](../ARCHITECTURE.md#colours)); this adds wh
   second fade below it would be seen as a delay. `nd-adwaita`'s own fade of 200 ms is for the other desktops.
 * **Settings an app has of its own win:** a theme picked in the app, a text size for its editor.
 
-`XDG_CURRENT_DESKTOP` naming Dwerg is what decides that this file is read. Without the file the app gets GNOME's colours, and the
+`XDG_CURRENT_DESKTOP` naming Dwerg is what decides that this file is read: after a change to GNOME it is still there, and old. Without the file the app gets GNOME's colours, and the
 portal is asked as today. The portal still serves everybody else: GTK, Qt, Chromium and sandboxed apps, which cannot see the file.
 
 ### Token names
@@ -86,7 +83,7 @@ colours and wrong with any other palette: a Flexoki card on GNOME's grey window.
 
 | Name | For |
 | --- | --- |
-| `window`, `view`, `sidebar` | the window, a list or text in it, the column beside it |
+| `window`, `view`, `sidebar`, `window-card` | the window, a list or text in it, the column beside it, a group of rows on it |
 | `danger`, `success`, `warning` | destructive buttons, wrong input, banners |
 | `selection` | selected text |
 | `osd`, `on-osd` | controls over a video or a picture |
@@ -120,11 +117,11 @@ shadow and hairline. The gains:
 
 **A see-through sidebar is the exception.** Its corners are neither opaque nor cut, and the middle of its edge is not opaque, so 2N would take it for a window
 with a shadow of its own. The rule that closes this: **a pixel in the app's blur region counts as the window's.** Nobody blurs behind
-their own shadow, so a blur region that reaches the edge says that the window does. It costs no protocol and is right for any
+their own shadow, so a blur region that reaches the edge says that the window does. The surface must be no larger than the window, as here. It costs no protocol and is right for any
 app that uses `ext-background-effect-v1`.
 
 **Resizing.** Without a margin the app has nothing outside its window to grab. The 10 px border that Dwerg has around windows with its own title bar must therefore
-be there for every window whose shadow it draws. Until it is, `nd` keeps its handles inside the edge.
+be there for every window whose shadow it draws and that can be resized. Until it is, `nd` keeps its handles inside the edge.
 
 **The standard way is on its way.** An [open merge request](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/537) adds a mode to `xdg-decoration`
 in which the compositor draws "shadows, outlines, rounded corners" and no title bar, with patches for KWin and Qt. It says exactly this. When it is merged, Dwerg offers it and
@@ -138,11 +135,11 @@ by which the app tells its own radius. Here it has none.
 `ext-background-effect-v1` is the protocol. NativeDesktop's GPUI speaks it, and sends the regions of its scene with each commit. Dwerg offers it and
 draws the effect with the blur it has for its popups: radius 30, brightness 0.6 in dark.
 
-* **The app makes its colour see-through only while the compositor says it can blur** (the `capabilities` event) and `desktop.blur` is on. In power saver Dwerg takes the
-  capability back, and the sidebar is opaque on the next frame. So text never lies on an unblurred window.
+* **The app makes its colour see-through only while the compositor says it can blur** (the `capabilities` event). Dwerg has the capability while `appearance.blur` is above 0, and takes it back
+  in power saver. The app then commits an opaque sidebar, and the blur goes with that commit. So text never lies on an unblurred window.
 * **The same numbers as the shell:** 80% in dark, 86% in light, and the second text a step stronger, as in [`shared/spec.md`](shared/spec.md#material).
 * **A popover inside the window** needs nothing from the compositor: GPUI blurs its own window under it.
-* **Default: off.** GNOME's sidebars are opaque, and Dwerg looks like GNOME until the user changes it. One switch turns it on for shell and apps together.
+* **One setting for shell and apps together,** `appearance.blur`. At 0 both are opaque, as in GNOME.
 
 **Elsewhere:** KWin offers the same protocol, and it works there as is. On GNOME the sidebar is opaque.
 
@@ -181,12 +178,12 @@ The selection in sidebars, view switchers and segmented controls moves to the ne
 
 ## Opening from the icon
 
-The compositor does this alone, for every app. What it needs from the app is to know which icon.
+The compositor does this alone, for every app, while the dock is visible. What it needs from the app is to know which icon.
 
-1. The shell starts the app with an `XDG_ACTIVATION_TOKEN` and tells the compositor which icon asked for it, and where that is.
+1. The shell starts the app with an `XDG_ACTIVATION_TOKEN`, and the dock says where the icon of that app is.
 2. The app's first window hands the token back with `xdg_activation_v1`. GPUI does. Its `app_id` is the name of its desktop file, which `nd` sets.
-3. The window opens out of the icon when that icon could be seen: the dash in the overview, the dock, a search result. Otherwise with GNOME's motion.
-4. **Closing goes back to the icon only when the dock is visible.** A window that flies to an icon nobody sees looks lost. Minimising does the same.
+3. The window opens out of the icon if the dock is still visible when it comes. Otherwise with GNOME's motion: the dash and a search result are gone by then, since the overview closes at the click and a window opens after that.
+4. **Closing and minimising go back to the icon,** also only while the dock is visible. A window that flies to an icon nobody sees looks lost.
 
 A second window, opened by the app, comes out of nothing with GNOME's motion, and a dialog over its parent. No request for a source
 rectangle: an app would have to say it for each window, and few would.
@@ -203,7 +200,7 @@ rectangle: an app would have to say it for each window, and few would.
 | **Running an action** | `ActivateAction` of `org.freedesktop.Application`, with `DBusActivatable=true`; else the action's `Exec` | calls it, with an activation token |
 | **Recent files** | `recently-used.xbel`, which `nd-system` writes | lists the app's last five in the menu |
 | **Windows** | nothing | knows them from the compositor |
-| **Badge, progress, attention** | the signal `com.canonical.Unity.LauncherEntry.Update` with `count`, `progress`, `urgent` | a badge, a bar under the icon. Taken from the name that owns the app's id only, and dropped when it leaves the bus |
+| **Badge, progress, attention** | the signal `com.canonical.Unity.LauncherEntry.Update` with `count`, `progress`, `urgent` | a badge, a bar under the icon. Taken from a process of that app only, told by the unit the shell started it in, and dropped when it leaves the bus |
 
 * `LauncherEntry` has an old name and no home, but it is what Chromium, Electron, Firefox and Nautilus send and what KDE and Ubuntu's dock show.
   A new interface would be spoken by our apps only.
@@ -219,7 +216,7 @@ rectangle: an app would have to say it for each window, and few would.
 Each `nd` app describes its settings already: one struct, from which come the checks, its Preferences page and the Nix and fspec modules (`nd-settings`). Dwerg's Settings app
 reads the same description and shows a page for the app, under Apps.
 
-1. `nd package` writes the schema to `share/nd-settings/<app id>.json`: keys, titles, help, kinds, ranges, defaults, and the path of the app's `config.toml`.
+1. `nd package` writes the schema to `share/nd-settings/<app id>.json`: keys, titles, help, kinds, ranges, and defaults. No path: the file is always `config.toml` in the config folder under the app's id.
 2. Settings lists the files, draws the page with the same form as the app, and finds each control in its search.
 3. A change is written by `nd-settings` into that `config.toml`, with the user's comments and order kept. The app watches the file and follows, running or
    not. Settings starts no app.
@@ -258,11 +255,9 @@ speak the protocol fully. What NativeDesktop's GPUI lacks today:
 | One undo step for one commit | Ctrl+Z after an emoji of several code points leaves half of it |
 
 * **The caret's rectangle** has to be sent with the same commit as the text, also while the field scrolls. Otherwise the picker opens a line away.
-* **One picker, not two.** On Dwerg, `nd`'s own picker gives way to the shell's. The key belongs to the desktop anyway. A button in the app ("smiley" in a chat) has to be able to open it,
-  and no protocol does this: `show_input_panel` of `text-input-v3` asks for the on-screen keyboard. So a private one:
-
-  **`dwerg_caret_popup_v1`**, one global with one request: `open(kind, seat, serial)`. `kind` is `emoji` or `clipboard`. The serial must be of the
-  last press or key on the focused surface, so an app can only answer its user. Nothing comes back: the text arrives as if typed. Open to every app.
+* **One picker, not two.** On Dwerg, `nd`'s own picker gives way to the shell's. The key belongs to the desktop anyway. A button in the app ("smiley" in a chat) opens it
+  by the shell's actions `emoji-picker` and `clipboard-history` on the bus (`org.freedesktop.Application`), with an activation token for the press. The compositor opens it at the caret only for a token of the last press or key on the
+  focused surface, so an app can only answer its user ([ARCHITECTURE.md](../ARCHITECTURE.md#asking-for-the-picker)). Nothing comes back: the text arrives as if typed. An app in a sandbox cannot reach the name and keeps its own picker.
 
 * **Paste** keeps formats: `nd` offers and reads plain text, HTML, images and files. An entry of the history is committed as text or offered as the clipboard to the focused app alone.
 
@@ -285,8 +280,8 @@ NativeDesktop apps are the first test of these bus names, as [`reuse.md`](../res
 ## Crashes and updates
 
 **A crash.** The app cannot say it, and today nobody does. The shell can, for every app: when it starts apps as transient services
-(`app-dwerg-<id>@<random>.service`, as systemd's rules for desktops allow besides scopes), systemd keeps the result, and `signal` or `core-dump` is a
-crash. A scope has no exit status. One notification follows: "Trove quit unexpectedly", with **Open again**. At its next start the app offers its own report, which `nd-diag` has
+(`app-dwerg-<id>@<random>.service`, as systemd's rules for desktops allow besides scopes, with `ExitType=cgroup` so that a launcher which ends does not take its app along), systemd keeps how the main process ended, and a signal or a core dump is a
+crash, unless the user forced the app to quit. A scope has no exit status. One notification follows: "Trove quit unexpectedly", with **Open again**. At its next start the app offers its own report, which `nd-diag` has
 written. Nothing is sent without a click. A crash loop gives one notification and not ten.
 
 **An app that hangs** is seen by the compositor, from an unanswered `ping`. That is the window dialog of 2C and needs nothing from the app, except that `nd` keeps answering on its main thread and not on another.
@@ -323,6 +318,13 @@ A plugin gives a tree of parts, and the shell draws it ([`plugins.md`](../resear
 | Global menu in the bar | GNOME has none, and the owner's apps have a header bar |
 | `xdg-toplevel-icon` | an installed app has an icon by its id |
 | A badge counted from unread notifications | the app knows what is unread; a count of banners is another number |
+| `dwerg_caret_popup_v1`, a protocol to open the picker | an action on the bus and an activation token do it, with the same proof that the user pressed something. A sandboxed app loses the button, not the key |
+| `window-radius` in the file | no app draws its corners here, and nothing else asked for it |
+| `blur` in the file | the protocol's capability says it, and two sources can differ for a frame |
+| A window that flies out of the dash or a search result | the overview has closed before the app's first window comes |
+| Badges only from the owner of the bus name with the app's id | an app can send the signal without owning such a name, and would lose its badge. The sender's process says whose it is |
+| The path of its settings file in an app's schema | a file that is installed could have Settings write anywhere |
+| Rows for 2B, 2C, 2G, 2H and 3C | nothing changes there: they had these rules already, or 2P and 3H do the work |
 | Live tiles or widgets of apps on the desktop | nobody asked. A plugin can do it |
 
 ## The order
@@ -335,38 +337,18 @@ What is seen most comes first, and the first three make the difference between "
 4. `text-input` in full, since Dwerg's picker and its clipboard history need it in our own apps first.
 5. Settings, search, crash notices, session restore.
 
-## Changes per package
+## The packages
 
-For `ROADMAP.md` and `ARCHITECTURE.md`. Nothing here has been changed there yet.
+Dwerg's part is in [`ROADMAP.md`](../ROADMAP.md), in the rows of 1D, 2D, 2F, 2I, 2N, 2P, 3G, 3H, 4A, 4C, 4E and 4F, and the reasons are in [`ARCHITECTURE.md`](../ARCHITECTURE.md#apps).
 
-| Package | Change | Its check |
-| --- | --- | --- |
-| 0 core | `protocol/dwerg-caret-popup-v1.xml`. `ARCHITECTURE.md`: `theme.json` also has the `desktop` key; the rule for a blur region at an edge; the resize border for every window whose shadow Dwerg draws | the stub accepts `open` |
-| 1D shell | starts apps with an activation token and says which icon it was; reads `Actions=`, `DBusActivatable` and the recent files for the menu | an action in the menu of a running `nd` app starts no second process |
-| 1A, 1D motion | the five named springs are in `dwerg-anim` and `nd-gesture`; the moving selection of `shared/spec.md` | a test in `dwerg-ui` compares the two tables |
-| 2B input | no change; says in its table that two fingers and pinches are the app's | |
-| 2C windows | opens from the icon that has the token, closes to it only while the dock is visible | film strip of both |
-| 2D app compatibility | `ext-background-effect-v1` with `capabilities` that follow power saver and the setting; `xdg-decoration`'s border mode when it is merged; `dwerg_caret_popup_v1` | a sidebar turns opaque on the frame after power saver starts, never see-through without blur |
-| 2F status | crash notice from a service's result, once per crash loop; `activation-token` on a clicked notification | an app that aborts gives one notification, one that quits none |
-| 2G settings store | hands 2P the values of the `desktop` key when one changes | each key of the settings that has a place in the file arrives there |
-| 2H Now Playing | nothing beyond MPRIS for `nd` apps | cover and icon of an `nd` player |
-| 2I emoji picker, 4C clipboard | open by `dwerg_caret_popup_v1`; an `nd` field is one of the test fields | commit, take back and Ctrl+Z in an `nd` field leave the text as it was |
-| 2N window frames | a pixel in the blur region counts as the window's; opaque region over the whole window needs no reading; resize border for windows without a title bar of ours | an `nd` window with a see-through sidebar has four round corners, a shadow, and its first frame has them |
-| 2P colours | writes the `desktop` key; adds `window`, `view`, `sidebar`, `danger`, `success`, `warning`, their `on-` colours, `selection`, `osd`, `on-osd` and `shadow` to the tokens, all through the contrast check | an `nd` app's first frame has the palette; a change is one fade |
-| 2Q drag and drop | none from here | |
-| 3C search | none: it asks `nd` apps like any provider | an `nd` provider that sleeps for 2 s delays nobody |
-| 3G Settings app | a page for each file in `share/nd-settings`, in its search too; writes with `nd-settings` | a change on the page reaches the running app, and the comments in its `config.toml` stay |
-| 3H dock | badge, progress and attention from `LauncherEntry`, for the owner of the id only | a program that signals for another's id changes nothing |
-| 4A plugins | each control of the API is a function of `nd-adwaita`, with its variants; the place picks the dialect | every control of the API is drawn by the crate |
-| 4E session restore | `xdg-session-management-v1` | ten `nd` windows on two outputs come back where they were |
-| 4F housekeeping | apps in transient services and not in scopes, which keep the result | still moves to the efficiency cores when hidden |
+## The work list for NativeDesktop
 
 | NativeDesktop | Change | Its check |
 | --- | --- | --- |
 | `nd-theme`, `nd-os-linux` | reads `desktop` from Dwerg's file before the first window; no `gsettings` and no portal for what the file has; follows it live | in a Dwerg session the first frame is the last one that changes colour, and no process is started |
 | `nd-os-linux` | no client frame in a Dwerg session; opaque region over the window; blur region up to the edge; later the border mode | the surface is as large as the window |
 | `nd-gesture` | the named springs; `motion-speed` | |
-| `nd-gpui` | `text-input-v3`: surrounding text both ways, content type, caret with the text; `dwerg_caret_popup_v1`; `xdg-session-management-v1`; `AnchoredPopup` for menus that do not fit | a scripted input method reads back what it wrote, and deletes it |
+| `nd-gpui` | `text-input-v3`: surrounding text both ways, content type, caret with the text; the picker by the shell's action with a token; `xdg-session-management-v1`; `AnchoredPopup` for menus that do not fit | a scripted input method reads back what it wrote, and deletes it |
 | `nd-ui`, `nd-system` | `app.dock()`: badge, progress, actions, on Linux, macOS and Windows; owns its id on the bus with `org.freedesktop.Application` | a second start opens the file in the first |
 | `nd-system` | a `SearchProvider` trait and a start without a window; the MPRIS and notification details above | the provider's process opens no GPU device |
 | `nd-settings`, `nd-cli` | `nd package` writes the schema, the provider's file, the bus service and the desktop actions, and fails when id and desktop file differ | the files of a packaged example are valid |

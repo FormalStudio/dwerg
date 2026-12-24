@@ -37,13 +37,14 @@ target: the compositor gets there with the `move` spring. The panel itself is no
 | `accent`, `on-accent` | theme, `#ffffff` | theme, `#ffffff` | `#4385be`, `#fffcf0` | |
 | `focus` | 60 % accent, 40 % white, at 80 % | accent at 80 % | as dark | the 2 px ring |
 
-The palette file has ten more names. The shell draws no window, but apps do ([`nativedesktop-apps.md`](../nativedesktop-apps.md#token-names)):
+The palette file has more names than the shell needs, since it draws no window and apps do ([`nativedesktop-apps.md`](../nativedesktop-apps.md#token-names)):
 
 | Role | Dark | Light | Flexoki dark | For |
 | --- | --- | --- | --- | --- |
 | `window` | `#222226` | `#fafafb` | `#100f0f` | an app's window |
 | `view` | `#1d1d20` | `#ffffff` | `#100f0f` | a list or a text in it |
 | `sidebar` | `#2e2e32` | `#ebebed` | `#1c1b1a` | the column beside it |
+| `window-card` | `#333337` | `#ffffff` | `#1c1b1a` | a group of rows on `window`. `card` is the one on `surface` |
 | `danger` | `#c01c28` | `#e01b24` | `#af3029` | fill of a destructive button, wrong input |
 | `success` | `#26a269` | `#2ec27e` | `#66800b` | |
 | `warning` | `#cd9309` | `#e5a50a` | `#ad8301` | |
