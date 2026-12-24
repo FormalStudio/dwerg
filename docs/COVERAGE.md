@@ -244,6 +244,23 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 | Emoji into X11 apps | 2I |
 | Screensaver and screen off for an OLED, also with a paused game | 2K |
 
+## Apps that feel at home
+
+From [`design/nativedesktop-apps.md`](design/nativedesktop-apps.md). Nothing here is for our own apps only.
+
+| Part | Package |
+| --- | --- |
+| Colours, fonts and motion in an app's first frame | 2P writes the file |
+| Shadow, corners and resize border for an app that draws none | 2N |
+| Blur behind an app's sidebar | 2D, its edge 2N |
+| Actions of an app in its menu | 1D; recent files 3H |
+| Badge, progress and attention on the icon | 3H, whose it is 2F |
+| A window out of its icon in the dock | 3H |
+| The emoji picker and the clipboard from an app's button | 2I, 4C |
+| Notice after a crash | 2F |
+| An app's settings in Settings | 3G |
+| Each window of an app back in its place | 4E |
+
 ## GNOME's apps for settings
 
 | App | Package |
