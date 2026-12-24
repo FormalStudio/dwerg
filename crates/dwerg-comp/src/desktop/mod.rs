@@ -362,4 +362,18 @@ mod tests {
         shown.apply(Command::SetParent { window: id(3), parent: Some(id(1)) });
         assert_eq!(shown.in_front(), (3, 1));
     }
+
+    #[test]
+    fn a_dialog_goes_with_its_minimized_parent() {
+        let mut shown = Shown::new();
+        shown.open(1, None, false);
+        shown.open(2, None, false);
+        shown.open(3, Some(2), false);
+        assert_eq!(shown.in_front(), (3, 0));
+        let state = |minimized| WindowState { minimized, ..WindowState::default() };
+        shown.apply(Command::SetState { window: id(2), state: state(true) });
+        assert_eq!(shown.in_front(), (1, 0));
+        shown.apply(Command::SetState { window: id(2), state: state(false) });
+        assert_eq!(shown.in_front(), (3, 0));
+    }
 }

@@ -408,3 +408,73 @@ fn after_a_swipe_what_is_typed_goes_to_the_new_workspace_at_once() {
     assert_eq!((release.target, desktop.focus()), (1., Some(w(2))));
     assert!(!progress.is_settled(at(120)));
 }
+
+#[test]
+fn a_dialog_elsewhere_is_not_fullscreen_because_its_parent_is() {
+    let game = WindowState { fullscreen: true, ..Default::default() };
+    // Moved to the other output, where it is a window like any other.
+    let mut two = desktop(2, Rules::default());
+    two.apply(Command::AddWindow(NewWindow { output: Some(o(2)), state: game, ..window(1) }));
+    two.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(2) }));
+    assert!(two.is_over_panel(w(1)) && two.is_over_panel(w(2)));
+    two.apply(Command::SetRect { window: w(2), rect: Rect::new(200., 200., 400., 300.) });
+    assert_eq!((shape(&two, 1), shape(&two, 2)), ("[2]|".into(), "[1]".into()));
+    assert!(two.is_over_panel(w(1)) && !two.is_over_panel(w(2)));
+
+    // On all workspaces, of which the game has one.
+    let mut one = desktop(1, Rules::default());
+    one.apply(Command::AddWindow(NewWindow { state: game, ..window(1) }));
+    let sticky = WindowState { sticky: true, ..Default::default() };
+    one.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), state: sticky, ..window(2) }));
+    assert!(one.is_over_panel(w(2)));
+    go(&mut one, 1, 1);
+    assert_eq!(shape(&one, 1), "1|[2]");
+    assert!(!one.is_over_panel(w(2)));
+}
+
+#[test]
+fn a_window_that_opens_without_the_focus_stays_behind_a_game_on_the_other_output() {
+    let mut desktop = desktop(2, Rules::default());
+    let state = WindowState { fullscreen: true, ..Default::default() };
+    desktop.apply(Command::AddWindow(NewWindow { state, ..window(1) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(2) }));
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(3) }));
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, output: Some(o(1)), ..window(4) }));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[4 1 2]|".into(), Some(w(3))));
+    assert!(desktop.is_over_panel(w(1)) && desktop.is_over_panel(w(2)) && !desktop.is_over_panel(w(4)));
+}
+
+#[test]
+fn windows_are_where_they_were_when_their_output_comes_back() {
+    let mut desktop = desktop(1, Rules::default());
+    let partly_outside = Some(Point::new(-300., 900.));
+    desktop.apply(Command::AddWindow(NewWindow { place: partly_outside, ..window(1) }));
+    desktop.apply(Command::AddWindow(NewWindow { place: partly_outside, ..window(2) }));
+    state(&mut desktop, 2, WindowState { maximized: true, ..Default::default() });
+    let before = [1, 2].map(|raw| desktop.window(w(raw)).cloned());
+    desktop.apply(Command::RemoveOutput(o(1)));
+    assert_eq!(rect(&desktop, 1), Rect::new(-300., 900., 800., 600.));
+    desktop.apply(Command::SetOutput(Output { id: o(2), ..output(1) }));
+    assert_eq!([1, 2].map(|raw| desktop.window(w(raw)).cloned()), before);
+}
+
+#[test]
+fn a_sticky_window_is_stacked_among_the_windows_a_swipe_goes_to() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 2);
+    let ids = row(&desktop, 1);
+    let swipe = |desktop: &Desktop, to: usize| -> Vec<u32> {
+        let windows = desktop.placement_at(o(1), View::Desktop, ids[to]).windows;
+        windows.iter().map(|(id, _)| id.raw()).collect()
+    };
+    go(&mut desktop, 1, 0);
+    let sticky = WindowState { sticky: true, level: Level::Above, ..Default::default() };
+    desktop.apply(Command::AddWindow(NewWindow { state: sticky, ..window(3) }));
+    assert_eq!((swipe(&desktop, 0), swipe(&desktop, 1)), (vec![1, 3, 2], vec![1, 2, 3]));
+    // As it will be when the swipe is over.
+    let ahead = swipe(&desktop, 1);
+    go(&mut desktop, 1, 1);
+    assert_eq!(swipe(&desktop, 1), ahead);
+}
