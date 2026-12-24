@@ -9,19 +9,21 @@ mod desktop;
 mod place;
 mod surface;
 
-use dwerg_layout::{OutputId, Rect, Size, View};
+use std::collections::BTreeSet;
+
+use dwerg_layout::{OutputId, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_lock_v1::{self, DwergLockV1},
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1, Reason, Visibility},
 };
-use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId};
+use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, Scene};
 use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
     },
-    utils::SERIAL_COUNTER,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
@@ -46,10 +48,10 @@ struct RoleSurface {
     on: OutputId,
     /// Has the material and the corners, and holds the surface's tree. Made with the first picture.
     node: Option<NodeId>,
-    configured: bool,
-    /// The size asked for, and the size and bounds that were sent last.
+    /// The size asked for, what was sent, and whether any of that was acknowledged.
     asked: (i32, i32),
-    sent: Option<((i32, i32), (i32, i32))>,
+    sent: Option<Sent>,
+    acknowledged: bool,
     open: bool,
     keyboard: bool,
     radius: Option<f64>,
@@ -62,11 +64,27 @@ struct RoleSurface {
     commits: u64,
 }
 
+/// The configures so far.
+struct Sent {
+    size: (i32, i32),
+    bounds: (i32, i32),
+    first: Serial,
+    last: Serial,
+}
+
+impl Sent {
+    fn has(&self, serial: u32) -> bool {
+        let serial = Serial::from(serial);
+        serial.is_no_older_than(&self.first) && self.last.is_no_older_than(&serial)
+    }
+}
+
 /// What takes effect with the next commit.
 #[derive(Default)]
 struct Pending {
     open: bool,
     resize: bool,
+    radius: Option<f64>,
     parts: Option<Vec<Part>>,
     ready: Option<u32>,
 }
@@ -85,10 +103,12 @@ pub struct Shell {
     surfaces: Vec<RoleSurface>,
     ghosts: Vec<Ghost>,
     desktops: Vec<DwergDesktopV1>,
+    /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
+    listed: BTreeSet<WindowId>,
 }
 
 /// One surface of the shell, for tests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceInfo {
     /// Its role, by its number in the protocol.
     pub role: u32,
@@ -98,6 +118,8 @@ pub struct SurfaceInfo {
     pub output: OutputId,
     /// The pixels of its picture, once it has one.
     pub picture: Option<(u32, u32)>,
+    /// Where it is on its output at rest, once it has a picture.
+    pub rect: Option<Rect>,
     /// Whether it is open.
     pub open: bool,
     /// Commits so far.
@@ -108,16 +130,16 @@ impl Shell {
     pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
         let filter = Box::new(access.filter(Restricted::Role));
         display.create_global::<State, DwergShellV1, _>(dwerg_protocol::VERSION, Global(filter));
-        Self { surfaces: Vec::new(), ghosts: Vec::new(), desktops: Vec::new() }
+        Self { surfaces: Vec::new(), ghosts: Vec::new(), desktops: Vec::new(), listed: BTreeSet::new() }
     }
 
-    /// All surfaces with a role.
-    pub fn surfaces(&self) -> Vec<SurfaceInfo> {
+    fn info(&self, scene: &Scene) -> Vec<SurfaceInfo> {
         let info = |s: &RoleSurface| SurfaceInfo {
             role: s.role.into(),
             name: s.name.clone(),
             output: s.on,
             picture: s.node.and_then(|_| picture_size(&s.surface)),
+            rect: s.node.and_then(|node| scene.node(node)).map(|node| node.rect.at_rest()),
             open: s.open,
             commits: s.commits,
         };
@@ -163,6 +185,11 @@ fn material(role: Role) -> Option<Material> {
 }
 
 impl State {
+    /// All surfaces of the shell.
+    pub fn shell_surfaces(&self) -> Vec<SurfaceInfo> {
+        self.shell.info(&self.scene)
+    }
+
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
     }
@@ -179,12 +206,12 @@ impl State {
         let picture = surface_size(root);
         let s = &mut self.shell.surfaces[i];
         s.commits += 1;
-        if !s.configured {
-            if picture.is_some() {
-                s.object.post_error(dwerg_surface_v1::Error::Unconfigured, "a buffer before the first configure");
-                return true;
-            }
-            s.configured = true;
+        if !s.acknowledged && picture.is_some() {
+            let message = "a buffer before the first configure was acknowledged";
+            s.object.post_error(dwerg_surface_v1::Error::Unconfigured, message);
+            return true;
+        }
+        if s.sent.is_none() {
             self.configure(i, true);
             return true;
         }
@@ -196,6 +223,7 @@ impl State {
             }
             s.parts = parts;
         }
+        s.radius = pending.radius.or(s.radius);
         if pending.ready.is_some() && pending.ready == s.update {
             s.update = None;
         }
@@ -220,7 +248,8 @@ impl State {
         let bounds = place::bounds(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
-        if !force && s.sent == Some((size, bounds)) {
+        let before = s.sent.as_ref();
+        if !force && before.is_some_and(|sent| (sent.size, sent.bounds) == (size, bounds)) {
             return;
         }
         if s.role == Role::Panel {
@@ -228,11 +257,13 @@ impl State {
             let scale = info.scale;
             s.object.notch(n.x / scale, n.y / scale, n.width / scale, n.height / scale);
         }
-        if s.sent.is_none_or(|(_, sent)| sent != bounds) {
+        if before.is_none_or(|sent| sent.bounds != bounds) {
             s.object.bounds(bounds.0, bounds.1);
         }
-        s.object.configure(SERIAL_COUNTER.next_serial().into(), size.0, size.1);
-        self.shell.surfaces[i].sent = Some((size, bounds));
+        let last = SERIAL_COUNTER.next_serial();
+        let first = before.map_or(last, |sent| sent.first);
+        s.object.configure(last.into(), size.0, size.1);
+        self.shell.surfaces[i].sent = Some(Sent { size, bounds, first, last });
     }
 
     fn map(&mut self, i: usize, size: Size) {
@@ -330,6 +361,7 @@ impl State {
         } else {
             object.closed(reason);
             object.settled(dwerg_surface_v1::State::Closed);
+            self.follow(i);
         }
         self.refresh_focus();
         self.refresh_pointer();
@@ -339,7 +371,9 @@ impl State {
     /// Opens or closes the popup or dialog of a name on the output in use, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: dwerg_surface_v1::Reason) {
         let Some(output) = self.output_in_use() else { return };
-        let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && s.on == output);
+        // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
+        let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
+        let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && there(s));
         match found {
             Some(i) => self.set_open(i, !self.shell.surfaces[i].open, reason),
             None => self.shell.desktops.iter().for_each(|d| d.wanted(name.into(), output.raw())),
@@ -348,19 +382,20 @@ impl State {
 
     /// The popups that are open and the surfaces that are not follow the output in use.
     pub(crate) fn output_in_use_changed(&mut self) {
-        let Some(output) = self.output_in_use() else { return };
-        for i in 0..self.shell.surfaces.len() {
-            let s = &self.shell.surfaces[i];
-            if s.fixed.is_none() && !s.open && s.on != output {
-                self.move_to(i, output);
-            }
+        (0..self.shell.surfaces.len()).for_each(|i| self.follow(i));
+    }
+
+    fn follow(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        if let Some(output) = self.output_in_use().filter(|output| s.fixed.is_none() && !s.open && s.on != *output) {
+            self.move_to(i, output);
         }
     }
 
     fn move_to(&mut self, i: usize, output: OutputId) {
         let s = &mut self.shell.surfaces[i];
         let from = std::mem::replace(&mut s.on, output);
-        let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.configured);
+        let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.sent.is_some());
         if let Some(old) = self.outputs.output(from) {
             old.leave(&root);
         }
@@ -417,17 +452,56 @@ impl State {
         order.into_iter().find_map(of).map(|s| s.surface.clone())
     }
 
-    /// A press outside of an open popup closes it.
-    pub(crate) fn shell_pressed(&mut self, root: Option<&WlSurface>) {
+    /// A press outside of an open popup closes it. True when it did, and then the press goes no further. One on the bar
+    /// leaves it to the shell, which closes the popup or opens another one in its place.
+    pub(crate) fn shell_pressed(&mut self, root: Option<&WlSurface>) -> bool {
         let on = root.and_then(|root| self.shell.index(root));
         if on.is_some_and(|i| matches!(self.shell.surfaces[i].role, Role::Panel | Role::BarItem)) {
-            return;
+            return false;
         }
+        let mut closed = false;
         for i in 0..self.shell.surfaces.len() {
-            if self.shell.surfaces[i].role == Role::Popup && on != Some(i) {
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Popup && s.open && on != Some(i) {
                 self.set_open(i, false, Reason::Pointer);
+                closed = true;
             }
         }
+        closed
+    }
+
+    /// The popup of the shell that is open.
+    pub(crate) fn shell_popup(&self) -> Option<&WlSurface> {
+        self.shell.surfaces.iter().find(|s| s.role == Role::Popup && s.open).map(|s| &s.surface)
+    }
+
+    /// The surface that takes all input while it is there: the lock, else a dialog.
+    pub(crate) fn shell_modal(&self) -> Option<&WlSurface> {
+        let of = |role| {
+            let mut all = self.shell.surfaces.iter();
+            all.find(|s| s.role == role && s.node.is_some() && (s.open || role == Role::Lock)).map(|s| &s.surface)
+        };
+        of(Role::Lock).or_else(|| of(Role::Dialog))
+    }
+
+    /// Whether a surface lets the pointer through to what is behind it.
+    pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
+        self.shell.index(root).is_some_and(|i| self.shell.surfaces[i].role == Role::Osd)
+    }
+
+    /// Where a surface of the shell is on the desktop, at rest.
+    pub(crate) fn shell_rect(&self, root: &WlSurface) -> Option<Rect> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        let (output, rect) = (self.outputs.rect(s.on)?, self.scene.node(s.node?)?.rect.at_rest());
+        Some(Rect::new(output.x + rect.x, output.y + rect.y, rect.width, rect.height))
+    }
+
+    /// The node that holds the menus of a surface of the shell, and the corner of that surface in it. They are not laid
+    /// into the surface's own node, which cuts off what is outside of its corners.
+    pub(crate) fn shell_popup_layer(&self, root: &WlSurface) -> Option<(NodeId, dwerg_layout::Point)> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        let rect = self.scene.node(s.node?)?.rect.at_rest();
+        Some((self.desktop.layer(s.on, place::layer(s.role))?, dwerg_layout::Point::new(rect.x, rect.y)))
     }
 
     /// An output is gone, and what the shell has on it.
@@ -553,9 +627,9 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     fixed,
                     on,
                     node: None,
-                    configured: false,
                     asked: (0, 0),
                     sent: None,
+                    acknowledged: false,
                     open: false,
                     keyboard: false,
                     radius: None,
@@ -570,6 +644,9 @@ impl Dispatch2<DwergShellV1, State> for Bound {
             }
             dwerg_shell_v1::Request::GetDesktop { id } => {
                 let desktop = init.init(id, desktop::Object);
+                if self.locks {
+                    return shell.post_error(Error::InvalidRole, "the lock process gets no windows");
+                }
                 state.send_model(&desktop);
                 state.shell.desktops.push(desktop);
             }

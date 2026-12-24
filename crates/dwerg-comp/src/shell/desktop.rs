@@ -39,7 +39,15 @@ impl State {
     }
 
     /// What is different, for a shell that follows.
-    pub(crate) fn tell_shell(&self, changes: &[Change]) {
+    pub(crate) fn tell_shell(&mut self, changes: &[Change]) {
+        let mut gone = Vec::new();
+        for change in changes {
+            match change {
+                Change::Window(id) if self.listed(Some(*id)) != 0 => _ = self.shell.listed.insert(*id),
+                Change::WindowRemoved(id) if self.shell.listed.remove(id) => gone.push(*id),
+                _ => {}
+            }
+        }
         for to in &self.shell.desktops {
             for change in changes {
                 match change {
@@ -48,9 +56,9 @@ impl State {
                     Change::Workspace(id) => self.send_workspace(to, *id),
                     Change::WorkspaceRemoved(id) => to.workspace_removed(id.raw()),
                     Change::Window(id) => self.send_window(to, *id),
-                    Change::WindowRemoved(id) => to.window_removed(id.raw()),
+                    Change::WindowRemoved(id) if gone.contains(id) => to.window_removed(id.raw()),
                     Change::Focus(id) => to.focus(self.listed(*id)),
-                    Change::Stacking(_) => {}
+                    Change::WindowRemoved(_) | Change::Stacking(_) => {}
                 }
             }
             to.done();
@@ -64,7 +72,7 @@ impl State {
     }
 
     /// A window calls itself something else.
-    pub(crate) fn window_changed(&self, surface: &WlSurface) {
+    pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
         let known = self.xdg.window(surface).filter(|id| self.desktop.layout().window(*id).is_some());
         if let Some(id) = known {
             self.tell_shell(&[Change::Window(id)]);
@@ -107,8 +115,7 @@ impl State {
         state.set(WindowState::Fullscreen, window.state.fullscreen);
         state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
-        let parent = window.parent.map_or(0, WindowId::raw);
-        to.window(id.raw(), window.workspace.raw(), parent, info.app_id, info.title, state);
+        to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
 

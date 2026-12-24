@@ -86,6 +86,7 @@ impl State {
         let notch = info
             .notch
             .map(|n| Rect::new(n.x / info.scale, n.y / info.scale, n.width / info.scale, n.height / info.scale));
+        self.offer_buffers();
         self.add_output_nodes(id, info.size, info.scale);
         self.outputs.entries.insert(id, Entry { info, rect, output, global });
         self.apply(Command::SetOutput(LayoutOutput { id, rect, reserved: Insets::default(), notch }));

@@ -102,7 +102,10 @@ impl State {
         }
         for change in &changes {
             match change {
-                Change::Window(id) => self.place_window(*id),
+                Change::Window(id) => {
+                    self.place_window(*id);
+                    self.window_placed(*id);
+                }
                 Change::WindowRemoved(id) => {
                     if let Some(node) = self.desktop.windows.remove(id) {
                         self.scene.remove(node);
@@ -117,7 +120,7 @@ impl State {
                         }
                     }
                 }
-                Change::Focus(window) => self.xdg.activate(*window),
+                Change::Focus(_) => self.focus_changed(),
                 _ => {}
             }
         }
@@ -178,7 +181,7 @@ impl State {
 
     /// The scale a tree of surfaces is drawn at, sent when it is known.
     pub(crate) fn scale_for(&self, root: &WlSurface) {
-        let output = self.shell_output(root).or_else(|| self.output_in_use());
+        let output = self.output_of(root).or_else(|| self.output_in_use());
         if let Some(info) = output.and_then(|output| self.outputs.info(output)) {
             self.set_scale(root, info.scale);
         }
@@ -186,7 +189,6 @@ impl State {
 
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
-        self.shell_pressed(root);
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
             self.apply(Command::ActivateWindow(window));
         }

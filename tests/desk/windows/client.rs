@@ -1,10 +1,10 @@
 //! A client whose every object is at hand and whose every event is kept as text, for protocols that `ScriptedClient`
 //! does not speak.
-#![expect(dead_code, reason = "the tests of windows and popups use the rest")]
 
 use std::{fs::File, io::Write, os::fd::AsFd};
 
 use dwerg_protocol::client::{
+    dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
     dwerg_shell_v1::{DwergShellV1, Role},
@@ -65,7 +65,6 @@ pub struct App {
     pub outputs: Vec<WlOutput>,
     pub shell: Option<DwergShellV1>,
     registry: WlRegistry,
-    connection: Connection,
     queue: EventQueue<Heard>,
     heard: Heard,
 }
@@ -116,7 +115,6 @@ impl App {
             seat,
             shell,
             registry,
-            connection,
             handle,
             queue,
             heard,
@@ -317,6 +315,7 @@ impl Dispatch<DwergSurfaceV1, ()> for Heard {
     ) {
         if let dwerg_surface_v1::Event::Configure { serial, .. } = event {
             role.ack_configure(serial);
+            heard.serials.push((role.id(), serial));
         }
         if let dwerg_surface_v1::Event::Update { serial, .. } = event {
             heard.serials.push((role.id(), serial));
@@ -375,4 +374,5 @@ keep! {
     DwergShellV1,
     DwergDragV1,
     DwergInputMethodV1,
+    DwergDesktopV1,
 }

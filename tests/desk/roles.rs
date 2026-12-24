@@ -2,9 +2,15 @@
 
 use std::time::Duration;
 
+use dwerg_comp::control::Command;
 use dwerg_protocol::client::dwerg_surface_v1::{Event, Reason};
 use dwerg_test::{Client, Desk, DeskOptions, Role, budget, golden, probe};
 use wayland_client::WEnum;
+
+use crate::windows::{
+    client::{App, Part},
+    shell,
+};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
@@ -37,8 +43,6 @@ fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
 
 #[test]
 fn a_popup_without_an_output_goes_with_the_one_in_use() {
-    use dwerg_comp::control::Command;
-
     let desk = Desk::start(&["640x480", "1280x960*2"]);
     let mut shell = desk.connect_as(Client::Shell);
     let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
@@ -49,6 +53,102 @@ fn a_popup_without_an_output_goes_with_the_one_in_use() {
     assert_ne!(desk.capture(1).at(320, 100), BLUE);
     assert_eq!(desk.capture(2).at(640, 200), BLUE, "scaled from the picture that was there");
     assert_eq!(desk.report().surfaces[0].output, 2);
+}
+
+#[test]
+fn a_popup_closed_on_the_other_output_opens_where_the_pointer_is() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let popup = shell.part(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, (300, 200), 0xff35_84e4);
+    let toggle = || drop(desk.control(&Command::Toggle { name: "calendar".into() }));
+    let is_open = || desk.report().surfaces[0].open;
+    desk.control(&Command::Pointer { x: 10., y: 300. });
+    toggle();
+    assert!(is_open());
+    desk.control(&Command::Pointer { x: 900., y: 470. });
+    toggle();
+    assert!(!is_open(), "its key closes it from the other output");
+
+    desk.control(&Command::Pointer { x: 10., y: 300. });
+    toggle();
+    desk.control(&Command::Pointer { x: 900., y: 470. });
+    desk.control(&Command::Button { code: 0x110, pressed: true });
+    desk.control(&Command::Button { code: 0x110, pressed: false });
+    assert!(!is_open());
+    toggle();
+    shell.sync();
+    assert!(shell.last(&model, "Wanted").is_none(), "it is there already");
+    assert!(is_open());
+    assert_eq!(desk.report().surfaces[0].output, 2);
+}
+
+#[test]
+fn a_commit_of_a_subsurface_is_not_one_of_the_surface_it_is_in() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let popup = shell.part(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, (300, 200), 0xff35_84e4);
+    let child = shell.surface();
+    shell.subcompositor.get_subsurface(&child, &popup.surface, &shell.handle, ()).set_desync();
+    popup.surface.commit();
+    shell.sync();
+    let commits = desk.report().surfaces[0].commits;
+    popup.role.open();
+    shell.paint(&child, (10, 10), 0xffff_ffff);
+    child.commit();
+    shell.sync();
+    let surface = desk.report().surfaces[0].clone();
+    assert_eq!((surface.open, surface.commits), (false, commits));
+}
+
+#[test]
+fn a_shell_that_breaks_the_protocol_is_told_how() {
+    type Mistake = fn(&mut App, &Part);
+    let (invalid_serial, unconfigured, invalid_popup) = (2, 3, 7);
+    let mistakes: [(u32, Mistake); 5] = [
+        (invalid_serial, |shell, part| part.role.ack_configure(shell.serial(&part.role).wrapping_add(1000))),
+        (invalid_serial, |_, part| part.role.ready(1)),
+        (unconfigured, |shell, _| {
+            let surface = shell.surface();
+            let shell_v1 = shell.shell.as_ref().unwrap();
+            shell_v1.get_surface(&surface, Role::Popup, "early".into(), None, &shell.handle, ());
+            surface.commit();
+            shell.paint(&surface, (10, 10), 0xffff_ffff);
+            surface.commit();
+        }),
+        (invalid_popup, |shell, part| {
+            let popup = shell.bare_popup(None, &shell.below((10, 10), (0, 0, 10, 10)));
+            part.role.get_popup(&popup.popup);
+            part.role.get_popup(&popup.popup);
+        }),
+        (invalid_popup, |shell, part| {
+            let window = shell.window((100, 100), 0xffff_ffff);
+            let popup = shell.bare_popup(Some(&window.xdg), &shell.below((10, 10), (0, 0, 10, 10)));
+            part.role.get_popup(&popup.popup);
+        }),
+    ];
+    let desk = Desk::start(&["640x480"]);
+    for (i, (code, mistake)) in mistakes.into_iter().enumerate() {
+        let mut shell = shell(&desk);
+        let part = shell.part(Role::Popup, "calendar", None, (300, 200));
+        shell.fill(&part, (300, 200), 0xff35_84e4);
+        mistake(&mut shell, &part);
+        assert_eq!(shell.error(), ("dwerg_surface_v1".into(), code), "mistake {i}");
+    }
+}
+
+#[test]
+fn the_lock_process_hears_nothing_of_the_windows() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = desk.connect();
+    app.window("secret", (100, 100), 0xffff_ffff);
+    let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
+    let model = lock.shell.as_ref().unwrap().get_desktop(&lock.handle, ());
+    let invalid_role = 1;
+    assert_eq!(lock.error(), ("dwerg_shell_v1".into(), invalid_role));
+    assert_eq!(lock.told(&model), [""; 0]);
 }
 
 #[test]

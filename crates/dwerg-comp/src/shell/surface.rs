@@ -106,7 +106,7 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if radius < 0. {
                     return object.post_error(Error::InvalidSize, "a negative radius");
                 }
-                s.radius = Some(radius);
+                s.pending.radius = Some(radius);
             }
             Request::SetPlacement { placement } => match placement {
                 WEnum::Value(Placement::Anchor | Placement::Caret | Placement::Pointer | Placement::Center) => {
@@ -192,11 +192,26 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 }
                 state.set_open(i, false, Reason::Request);
             }
-            Request::Ready { serial } => s.pending.ready = Some(serial),
-            Request::GetPopup { .. }
-            | Request::AckConfigure { .. }
-            | Request::ClearDropTargets
-            | Request::AddDropTarget { .. } => {}
+            Request::Ready { serial } => {
+                // Nothing sends an update yet.
+                if s.update != Some(serial) {
+                    return object.post_error(Error::InvalidSerial, "no update had this serial");
+                }
+                s.pending.ready = Some(serial);
+            }
+            Request::GetPopup { popup } => {
+                let root = s.surface.clone();
+                if !state.adopt_popup(&popup, &root) {
+                    object.post_error(Error::InvalidPopup, "it has a parent, or was committed already");
+                }
+            }
+            Request::AckConfigure { serial } => {
+                if s.sent.as_ref().is_none_or(|sent| !sent.has(serial)) {
+                    return object.post_error(Error::InvalidSerial, "no configure had this serial");
+                }
+                s.acknowledged = true;
+            }
+            Request::ClearDropTargets | Request::AddDropTarget { .. } => {}
             _ => {}
         }
     }

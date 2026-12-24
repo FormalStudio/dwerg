@@ -13,7 +13,7 @@ use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use serde::{Deserialize, Serialize};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless};
+use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, xdg::Wish};
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,6 +69,19 @@ pub enum Command {
         /// 0 closed, 1 windows, 2 apps.
         view: u32,
     },
+    /// Say what the next window of an app asks for, as a window of X11 does by itself.
+    Wish {
+        /// Its app id.
+        app: String,
+        /// Where on the desktop its upper left corner goes.
+        place: Option<(f64, f64)>,
+        /// Which windows it is over.
+        level: Level,
+        /// Whether the dash, the switcher and the overview have it.
+        listed: bool,
+        /// Whether it may take the focus.
+        focus: bool,
+    },
     /// Connect another display.
     Connect {
         /// Like those the compositor starts with, `1920x1080@120*2`.
@@ -85,6 +98,28 @@ pub enum Command {
     Reset,
     /// End the compositor.
     Quit,
+}
+
+/// Which windows a window is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Level {
+    /// The ones behind it.
+    Normal,
+    /// All normal ones.
+    Above,
+    /// Fullscreen ones as well.
+    OverFullscreen,
+}
+
+impl From<Level> for dwerg_layout::Level {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Normal => Self::Normal,
+            Level::Above => Self::Above,
+            Level::OverFullscreen => Self::OverFullscreen,
+        }
+    }
 }
 
 /// Who connects to a socket of [`Command::Listen`].
@@ -254,6 +289,10 @@ impl State {
                 1 => View::Windows,
                 _ => View::Apps,
             }),
+            Command::Wish { app, place, level, listed, focus } => {
+                let place = place.map(|(x, y)| Point::new(x, y));
+                self.wish(app, Wish { place, level: level.into(), listed, focus });
+            }
             Command::Connect { output } => {
                 let output = output.parse()?;
                 let info = self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
@@ -289,7 +328,7 @@ impl State {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
             outputs: self.outputs.ids().into_iter().map(scale).collect(),
-            surfaces: self.shell.surfaces().into_iter().map(surface).collect(),
+            surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             frames: self.frames.log.iter().flatten().map(Frame::from).collect(),
         }
