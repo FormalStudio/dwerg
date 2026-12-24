@@ -6,7 +6,7 @@ use wayland_client::{Proxy, protocol::wl_keyboard};
 use crate::stage::*;
 
 /// Colour icons of the theme that is in the container.
-const APPS: [(&str, &str); 7] = [
+pub const APPS: [(&str, &str); 7] = [
     ("Browser", "text-html"),
     ("Videos", "video-x-generic"),
     ("Music", "audio-x-generic"),
@@ -173,6 +173,8 @@ fn the_menu_of_an_app() {
         Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, windows: &windows, ..Scene::default() };
     let stage = scene.open();
     stage.overview(1);
+    // Beside the windows, whose labels come under the pointer.
+    stage.point(20., 500.);
     let rest = stage.desk.capture(1);
     // Three pinned, a line, two that run and the button, with icons of 48.
     let open = || {
