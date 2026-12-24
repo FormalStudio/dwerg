@@ -71,6 +71,8 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
+    /// The last frame could not be drawn, which the log has.
+    failing: bool,
     feedback: Option<OutputPresentationFeedback>,
     /// The nodes in the last frame.
     shown: BTreeSet<NodeId>,
@@ -96,8 +98,9 @@ impl Frames {
 }
 
 impl Progress {
+    /// Whether the backend is to keep room for its next frame.
     fn wants(&self) -> bool {
-        self.dirty || self.moving
+        (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed)
     }
 }
 
@@ -134,7 +137,7 @@ impl State {
             let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
             let plan = plans.iter().find(|plan| plan.output == output).copied();
             let next = match (stage, plan) {
-                (Stage::Drawn | Stage::Failed, _) => continue,
+                (Stage::Drawn, _) => continue,
                 (Stage::Planned(old, _), Some(new)) if old == new => continue,
                 (_, None) => Stage::None,
                 // Always through a timer: what asked for the frame may be in the middle of a change.
@@ -158,13 +161,19 @@ impl State {
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
-                tracing::error!(%error, ?output, "a frame was not drawn");
+                if !std::mem::replace(&mut progress.failing, true) {
+                    tracing::error!(%error, ?output, "a frame was not drawn, and is tried again until it is");
+                }
                 progress.stage = Stage::Failed;
                 progress.dirty = true;
                 self.after(RETRY, move |state| state.try_again(output));
-                return;
+                // Another output may have waited for this one.
+                return self.replan();
             }
         };
+        if std::mem::take(&mut progress.failing) {
+            tracing::warn!(?output, "frames are drawn again");
+        }
         progress.stage = Stage::Drawn;
         progress.moving = frame.moving;
         progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
@@ -192,10 +201,14 @@ impl State {
         self.replan();
     }
 
-    /// An output is gone. The others may have waited for its frames.
+    /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
+    /// callback, which the next frame of another one sees to.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
         if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
             self.cancel(timer);
+        }
+        for other in self.outputs.ids() {
+            self.mark(other);
         }
         self.replan();
     }

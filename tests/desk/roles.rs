@@ -1,7 +1,5 @@
 //! The stub compositor with a scripted shell: every role is placed and drawn.
 
-use std::time::Duration;
-
 use dwerg_comp::control::Command;
 use dwerg_protocol::client::dwerg_surface_v1::{Event, Reason};
 use dwerg_test::{Client, Desk, DeskOptions, Role, budget, golden, probe};
@@ -200,7 +198,7 @@ fn a_still_desktop_draws_nothing_and_wakes_nobody() {
     let mut shell = desk.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, 0xff00_0000);
-    let woken = probe::wakeups(&[desk.pid()], Duration::from_secs(5));
+    let woken = probe::wakeups(&[desk.pid()]);
     println!("{woken:?}");
     budget!("core", "compositor-wakeups", woken.values().sum::<u64>() as u32);
     budget!("core", "compositor-memory", desk.memory());

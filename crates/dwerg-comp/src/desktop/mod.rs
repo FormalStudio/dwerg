@@ -120,7 +120,10 @@ impl State {
         for change in &changes {
             match change {
                 Change::Window(id) => {
-                    self.place_window(*id);
+                    let workspace = self.desktop.layout.window(*id).map(|window| window.workspace);
+                    if let (true, Some(workspace)) = (self.place_window(*id), workspace) {
+                        self.restack(workspace);
+                    }
                     self.window_placed(*id);
                 }
                 Change::WindowRemoved(id) => {
@@ -154,30 +157,33 @@ impl State {
         self.desktop.windows.get(&window).map(|(node, _)| *node)
     }
 
+    /// Puts the windows of a workspace into their layers, and into their order there.
     fn restack(&mut self, id: WorkspaceId) {
         let layout = &self.desktop.layout;
         let workspace = layout.outputs().flat_map(|o| layout.workspaces(o.id)).find(|w| w.id == id);
-        for window in workspace.iter().flat_map(|w| &w.windows) {
-            if let Some((node, _)) = self.desktop.windows.get(window) {
+        for window in workspace.map(|w| w.windows.clone()).unwrap_or_default() {
+            self.place_window(window);
+            if let Some((node, _)) = self.desktop.windows.get(&window) {
                 self.scene.restack(*node, None);
             }
         }
     }
 
-    fn place_window(&mut self, id: WindowId) {
+    /// Puts a window where the layout has it, and says whether that is in another layer than before.
+    fn place_window(&mut self, id: WindowId) -> bool {
         let layout = &self.desktop.layout;
-        let Some(window) = layout.window(id) else { return };
+        let Some(window) = layout.window(id) else { return false };
         let on = layout.outputs().find(|o| layout.workspaces(o.id).any(|w| w.id == window.workspace));
-        let Some(on) = on else { return };
+        let Some(on) = on else { return false };
         let rect =
             Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
-        let (workspace, layer) = (window.workspace, Layer::of_window(&window.state, self.desktop.view));
-        let Some(layer) = self.desktop.layer(on.id, layer) else { return };
+        let layer = Layer::of_window(&window.state, self.desktop.view);
+        let Some(layer) = self.desktop.layer(on.id, layer) else { return false };
         let Some((node, before)) = self.desktop.windows.get(&id).copied() else {
             if let Some(node) = self.scene.insert(layer, Node::new(rect, Content::None)) {
                 self.desktop.windows.insert(id, (node, layer));
             }
-            return;
+            return true;
         };
         if let Some(node) = self.scene.node_mut(node) {
             node.rect = rect.into();
@@ -185,8 +191,8 @@ impl State {
         if before != layer {
             self.scene.reparent(node, layer);
             self.desktop.windows.insert(id, (node, layer));
-            self.restack(workspace);
         }
+        before != layer
     }
 
     /// A window's picture has this size now.
@@ -201,8 +207,9 @@ impl State {
             return;
         }
         self.desktop.view = view;
-        let windows: Vec<_> = self.desktop.windows.keys().copied().collect();
-        windows.into_iter().for_each(|window| self.place_window(window));
+        let layout = &self.desktop.layout;
+        let workspaces: Vec<_> = layout.outputs().flat_map(|o| layout.workspaces(o.id)).map(|w| w.id).collect();
+        workspaces.into_iter().for_each(|workspace| self.restack(workspace));
         self.overview_changed();
         self.refresh_focus();
         self.redraw_all();

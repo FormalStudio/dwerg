@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use dwerg_comp::{ClockKind, control::Command};
-use dwerg_test::{Desk, DeskOptions, Report, budget, golden, probe, program};
+use dwerg_test::{Client, Desk, DeskOptions, Report, Role, ScriptedClient, budget, golden, probe, program};
 
 fn start(clock: ClockKind) -> Desk {
     Desk::with(DeskOptions {
@@ -49,12 +49,17 @@ fn neither_process_wakes_up_at_rest() {
     let report = desk.until("everything is drawn", drawn);
     let shell = report.shell.unwrap();
     let of = |pid| {
-        let woken = probe::wakeups(&[pid], Duration::from_secs(5));
+        let woken = probe::wakeups(&[pid]);
         println!("{pid}: {woken:?}");
         woken.values().sum::<u64>() as u32
     };
-    budget!("core", "compositor-wakeups", of(desk.pid()));
-    budget!("core", "shell-wakeups", of(shell));
+    let compositor = desk.pid();
+    let (compositor, shell) = std::thread::scope(|both| {
+        let compositor = both.spawn(|| of(compositor));
+        (compositor.join().unwrap(), of(shell))
+    });
+    budget!("core", "compositor-wakeups", compositor);
+    budget!("core", "shell-wakeups", shell);
 }
 
 #[test]
@@ -67,4 +72,37 @@ fn the_panels_stay_when_the_shell_is_killed() {
     desk.until("the shell is gone", |r| r.surfaces.is_empty());
     desk.frame();
     assert!([desk.capture(1), desk.capture(2)] == before);
+}
+
+/// A popup is 8 px under what the panel keeps free.
+#[test]
+fn a_panel_gives_its_edge_back_unless_its_shell_died() {
+    const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
+    let desk = Desk::start(&["640x480"]);
+    let popup_is_at = |shell: &mut ScriptedClient, y: u32| {
+        let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
+        shell.fill(&popup, 0xff35_84e4);
+        popup.role.open();
+        popup.surface.commit();
+        shell.sync();
+        desk.advance(Duration::from_millis(500));
+        let picture = desk.capture(1);
+        assert_eq!((picture.at(320, y - 1) == BLUE, picture.at(320, y)), (false, BLUE));
+        popup.role.destroy();
+        popup.surface.destroy();
+        shell.sync();
+    };
+    let mut shell = desk.connect_as(Client::Shell);
+    let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, 0xff00_0000);
+    popup_is_at(&mut shell, 40);
+    panel.surface.attach(None, 0, 0);
+    panel.surface.commit();
+    popup_is_at(&mut shell, 8);
+
+    shell.fill(&panel, 0xff00_0000);
+    popup_is_at(&mut shell, 40);
+    drop(shell);
+    desk.until("the shell is gone", |r| r.surfaces.is_empty());
+    popup_is_at(&mut desk.connect_as(Client::Shell), 40);
 }

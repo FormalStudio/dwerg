@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # One run of desktop-game.sh on the g815's screens through the lab's session, with feel.py recording
 # beside it. Results land in ~/build/dwerg-feel-runs/<name> there.
-# game-on-screens.sh [VAR=value...] <name>-<n> <bare|formalwm|gnome>; on the skaibox
+# CPUW=<watts> and SCHED=<off or a scheduler> change those for this run through guard.sh.
+# game-on-screens.sh [VAR=value...] <name>-<n> <bare|sway|formalwm|gnome>; on the skaibox
 set -euo pipefail
 cd "$(dirname "$0")"
 env=()
-while [[ $1 == *=* ]]; do env+=("$1"); shift; done
+change=
+while [[ $1 == *=* ]]; do case $1 in CPUW=*) change+=" cpuw=${1#*=}" ;; SCHED=*) change+=" sched=${1#*=}" ;; *) env+=("$1") ;; esac; shift; done
+[[ $change =~ ^[a-z0-9=\ ]*$ ]] || { echo "bad change:$change" >&2; exit 1; }
 name=$1 desk=$2 dir=/home/fstest1/dwerg-two-gpus
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { echo "bad run name: $name" >&2; exit 1; }
 tar -c desktop-game.sh gnome-screens.py -C ../../../FormalShell/wm/dev shoji-ipc | ssh g815 "sudo -n -u fstest1 tar -x -C $dir"
@@ -17,6 +20,7 @@ ssh g815 "bash -s" <<S
 R=~/build/dwerg-feel-runs; O=\$R/$name; I=$dir/runs/$name
 pkill -f "[f]eel.py record"; sudo -n -u fstest1 rm -rf -- $dir/runs/$name; mkdir -p "\$O"
 bash \$R/calm.sh >&2
+sudo -n bash \$R/guard.sh start $change || exit 1
 { p=
   for _ in \$(seq 900); do p=\$(sudo -n -u fstest1 cat \$I/pid 2>/dev/null) && break; sleep 0.5; done
   [[ \$p =~ ^[1-9][0-9]*\$ && \$(stat -c %U /proc/\$p) = fstest1 ]] && sudo -n prlimit --pid "\$p" --rtprio=99 --nice=31
@@ -26,5 +30,7 @@ bash \$R/calm.sh >&2
   kill \$(cat \$O/recorder); sleep 2; } | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- $cmd
 sudo -n -u fstest1 tar -c -C \$I --exclude=config --exclude=cache --exclude=state . | tar -x -C \$O
 find \$O ! -type f ! -type d -delete
+sudo -n bash \$R/guard.sh stop
+journalctl -u dwerg-feel-guard -o cat -n 4 --no-pager | grep -E 'put back|over 95' > \$O/guard.txt; cat \$O/guard.txt
 python3 \$R/feel.py report \$O
 S

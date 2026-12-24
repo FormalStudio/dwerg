@@ -269,6 +269,11 @@ impl Desk {
         probe::memory(self.pid())
     }
 
+    /// What the compositor wrote to its log so far.
+    pub fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
+    }
+
     /// Whether the compositor still runs.
     pub fn is_alive(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
@@ -278,8 +283,7 @@ impl Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            let log = std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default();
-            eprintln!("--- the compositor's messages\n{log}---");
+            eprintln!("--- the compositor's messages\n{}---", self.log());
         }
         self.child.kill().ok();
         self.child.wait().ok();

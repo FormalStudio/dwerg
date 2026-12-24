@@ -296,9 +296,12 @@ impl State {
     fn unmap(&mut self, i: usize) {
         let s = &mut self.shell.surfaces[i];
         let Some(node) = s.node.take() else { return };
-        let root = s.surface.clone();
+        let (root, role, on) = (s.surface.clone(), s.role, s.on);
         self.drop_tree(&root);
         self.scene.remove(node);
+        if role == Role::Panel {
+            self.reserve(on, Reserver::Panel, Insets::default());
+        }
     }
 
     /// Puts the surface where its role belongs on the output it is on.
