@@ -70,7 +70,7 @@ mod tests {
     use super::*;
 
     fn ran(script: &str) -> u64 {
-        let mut child = Command::new("sh").args(["-c", script]).spawn().unwrap();
+        let mut child = Command::new("bash").args(["-c", script]).spawn().unwrap();
         let woken = wakeups_after(&[child.id()], Duration::from_secs(2), Duration::from_secs(1));
         child.kill().unwrap();
         child.wait().unwrap();
@@ -89,6 +89,6 @@ mod tests {
 
     #[test]
     fn one_wakeup_a_second_is_seen() {
-        assert!(ran("while :; do sleep 0.9; done") > 0);
+        assert!(ran("exec 3<> <(:); while :; do read -t 0.9 -u 3; done") > 0);
     }
 }
