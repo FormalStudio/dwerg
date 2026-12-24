@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use dwerg_anim::{Motion, Time};
 use dwerg_layout::{OutputId, Point, Rect};
@@ -6,6 +9,7 @@ use dwerg_layout::{OutputId, Point, Rect};
 use crate::{
     Blur, Clip, Color, ColorValue, Content, Corners, Frame, Group, Node, Paint, ProgressId, Quad, RectValue, Shadow,
     ShadowValue, Snap, Value,
+    progress::{Progress, Turned},
 };
 
 /// A node of the scene. Not used twice.
@@ -33,7 +37,7 @@ struct Root {
 pub struct Scene {
     nodes: BTreeMap<NodeId, Entry>,
     outputs: BTreeMap<OutputId, Root>,
-    progress: BTreeMap<ProgressId, Motion>,
+    progress: BTreeMap<ProgressId, Progress>,
     last: u64,
 }
 
@@ -187,18 +191,34 @@ impl Scene {
     /// Adds a progress for [`Value::Shared`].
     pub fn add_progress(&mut self, motion: Motion) -> ProgressId {
         let id = ProgressId(self.number());
-        self.progress.insert(id, motion);
+        self.progress.insert(id, Progress::new(motion));
         id
     }
 
     /// Reads a progress.
     pub fn progress(&self, id: ProgressId) -> Option<&Motion> {
-        self.progress.get(&id)
+        self.progress.get(&id).map(|progress| &progress.motion)
     }
 
     /// Moves a progress, and with it everything that follows it.
     pub fn progress_mut(&mut self, id: ProgressId) -> Option<&mut Motion> {
-        self.progress.get_mut(&id)
+        self.progress.get_mut(&id).map(|progress| &mut progress.motion)
+    }
+
+    /// Says that a progress is about to go elsewhere, or that a finger takes it when there is no `to`. What follows it
+    /// goes on from where it is with the speed it has. When whole numbers are on the way, it goes past the stops there
+    /// straight to its place at `to`, instead of turning a corner at each. Until [`end_turn`](Self::end_turn).
+    pub fn turn(&mut self, id: ProgressId, now: Time, to: Option<f64>) {
+        if let Some(progress) = self.progress.get_mut(&id) {
+            progress.turn(now, to);
+        }
+    }
+
+    /// A progress is where it was going, or is put somewhere else.
+    pub fn end_turn(&mut self, id: ProgressId) {
+        if let Some(progress) = self.progress.get_mut(&id) {
+            progress.end_turn();
+        }
     }
 
     /// Takes a progress away. What followed it is as at 0.
@@ -209,8 +229,16 @@ impl Scene {
     /// What an output shows at a moment, or none when there is no such output.
     pub fn sample(&self, output: OutputId, time: Time) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
-        let mut sampler =
-            Sampler { scene: self, time, output: root.scale, moving: false, quads: Vec::new(), groups: Vec::new() };
+        let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
+        let mut sampler = Sampler {
+            scene: self,
+            time,
+            output: root.scale,
+            turned: turned.collect(),
+            moving: false,
+            quads: Vec::new(),
+            groups: Vec::new(),
+        };
         let from = Inherited {
             origin: At::default(),
             scale: At { now: root.scale, end: root.scale },
@@ -263,6 +291,8 @@ struct Sampler<'a> {
     time: Time,
     /// The scale of the output.
     output: f64,
+    /// The progresses that are not simply at their value.
+    turned: BTreeMap<ProgressId, Rc<Turned>>,
     moving: bool,
     /// The one in front comes last.
     quads: Vec<Quad>,
@@ -293,6 +323,19 @@ impl Sampler<'_> {
     ) -> At<f64> {
         let at = self.scene.progress(progress).map_or(0., |motion| self.motion(motion).now);
         let Some((from, to)) = around(stops, at) else { return At::default() };
+        let Some(turned) = self.turned.get(&progress).cloned() else { return self.part_way(from, to, &of) };
+        self.moving |= turned.moving;
+        let end = if let Some((to, _)) = to.filter(|(_, share)| *share >= 0.5) { of(self, to) } else { of(self, from) };
+        let mut now = 0.;
+        for (part, place) in &turned.places {
+            if let Some((from, to)) = around(stops, *place) {
+                now += part * self.part_way(from, to, &of).now;
+            }
+        }
+        At { now, ..end }
+    }
+
+    fn part_way<T>(&mut self, from: &T, to: Option<(&T, f64)>, of: &impl Fn(&mut Self, &T) -> At<f64>) -> At<f64> {
         let from = of(self, from);
         to.map_or(from, |(to, share)| {
             let to = of(self, to);
@@ -319,8 +362,11 @@ impl Sampler<'_> {
     fn nearest<'a, T>(&self, progress: ProgressId, stops: &'a [(f64, T)]) -> Option<(&'a T, f64)> {
         let at = self.scene.progress(progress).map_or(0., |motion| motion.sample(self.time).value);
         let (from, to) = around(stops, at)?;
-        let Some((to, share)) = to else { return Some((from, 1.)) };
-        Some((if share < 0.5 { from } else { to }, (2. * share - 1.).abs()))
+        let (stop, near) = match to {
+            None => (from, 1.),
+            Some((to, share)) => (if share < 0.5 { from } else { to }, (2. * share - 1.).abs()),
+        };
+        Some((stop, self.turned.get(&progress).map_or(near, |turned| turned.near)))
     }
 
     fn rect(&mut self, rect: &RectValue) -> Rect {
@@ -609,6 +655,47 @@ mod tests {
         let speeds = [before[2] - before[1], after[1] - after[0]];
         assert!((speeds[0] - speeds[1]).abs() < 0.02 * speeds[0].abs(), "{before:?} {after:?}");
         assert!(speeds[0].abs() > 0.001, "{before:?}");
+    }
+
+    /// The progress of an overview with three stops, and something that goes to the left on the way to the second and to
+    /// the right on the way to the third. It is where it is at a number of microseconds, before and after a turn.
+    #[test]
+    fn a_way_past_a_stop_and_every_turn_on_it_are_without_a_corner() {
+        let (mut scene, output, root) = scene();
+        let progress = scene.add_progress(Motion::at(0.));
+        let stops = [(0., 40.), (1., 10.), (2., 70.)].map(|(at, x)| (at, Rect::new(x, 0., 10., 10.)));
+        let content = Content::Color(Color::default().into());
+        let node =
+            scene.insert(root, Node { snap: Snap::Off, ..Node::new(RectValue::shared(progress, &stops), content) });
+        let node = node.unwrap();
+        let style = Style::new(250, Curve::EaseOutSine);
+        let send = |scene: &mut Scene, now, to| {
+            scene.turn(progress, now, Some(to));
+            scene.progress_mut(progress).unwrap().to(now, to, style);
+        };
+        let mut worst = 0_f64;
+        let mut last = [0.; 2];
+        for step in 0..12_000_u64 {
+            let now = Time::ZERO + Duration::from_micros(step * 100);
+            match step {
+                0 => send(&mut scene, now, 1.),
+                // On to the third before it is at the second, back, and to the first.
+                1000 => send(&mut scene, now, 2.),
+                2100 => send(&mut scene, now, 1.),
+                2300 => send(&mut scene, now, 0.),
+                2900 => send(&mut scene, now, 2.),
+                _ => {}
+            }
+            let x = rect_of(&scene, output, node, now).x;
+            // It starts at its full speed, by its curve.
+            if step > 2 {
+                worst = worst.max((x - 2. * last[1] + last[0]).abs());
+            }
+            last = [last[1], x];
+        }
+        assert_eq!(last[1], 140.);
+        // Its spring does 0.0036 at the most. Along the stops, the corner at the second one is 0.2.
+        assert!(worst < 0.005, "{worst}");
     }
 
     #[test]
