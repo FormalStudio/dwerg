@@ -1,0 +1,66 @@
+#!/bin/sh
+# Builds the film of drag-and-drop.md and draws its strips and videos. Needs Docker, the image dwerg-dev
+# (dev/Dockerfile) and a checkout of NativeDesktop beside this repository, or in $ND.
+#   ./render          everything
+#   ./render strips    without the videos
+#   ./render at 1.5   one moment, dark at scale 2, into target/dnd/at/
+set -eu
+cd "$(dirname "$0")"
+root=$(git rev-parse --show-toplevel)
+nd=${ND:-$root/../nativedesktop}
+work=$root/target/dnd
+mkdir -p "$work/nd"
+if [ ! -f "$work/nd/rust-toolchain.toml" ]; then
+    git -C "$nd" archive 0d6a4bec crates/nd-gpui/vendor rust-toolchain.toml | tar -x -C "$work/nd"
+fi
+
+run() {
+    docker run --rm --init --name "$1" --cpus 4 --cpu-shares 256 -v "$root:/src" -v dwerg-cache:/cache \
+        -e CARGO_BUILD_JOBS=4 -e CARGO_TARGET_DIR=/src/target/dnd/build \
+        -e RUSTUP_TOOLCHAIN=1.98.1-x86_64-unknown-linux-gnu \
+        -w /src/docs/design/drag-and-drop dwerg-dev nice -n 19 bash -euc "$2" render "${3:-}"
+}
+
+run dwerg-dnd-build 'cargo build --locked --manifest-path prototype/Cargo.toml 2>&1 | tail -40; exit "${PIPESTATUS[0]}"'
+
+if [ "${1:-}" = at ]; then
+    run dwerg-dnd-film "/src/target/dnd/build/debug/dnd-film ${3:-2} ${4:-dark} /src/target/dnd/at at $2"
+    exit
+fi
+
+run dwerg-dnd-film '
+film=/src/target/dnd/build/debug/dnd-film
+out=/src/target/dnd/film
+threads=2
+# A row of the strip: where to cut, 420 by 280 logical pixels, and when.
+rows="316,352,0.70,0.90,0.95,1.02,1.12 778,235,1.24,1.32,1.38,1.46,1.90 236,140,2.52,2.80,3.18,3.25,3.42
+      384,292,3.95,4.02,4.07,4.14,4.40 440,232,6.51,6.55,6.60,6.70,7.10"
+times=$(for r in $rows; do echo "${r#*,*,}"; done | paste -sd,)
+
+strip() {
+    dir=$out/strip-$2-$1
+    $film "$1" "$2" "$dir" at "$times"
+    set --  "$1" "$2"
+    list=""
+    for r in $rows; do
+        IFS=, read -r x y a b c d e <<< "$r"
+        for t in $a $b $c $d $e; do
+            magick "$dir/at-$t.png" -crop "$((420 * $1))x$((280 * $1))+$((x * $1))+$((y * $1))" +repage "$dir/cut-$t.png"
+            list="$list $dir/cut-$t.png"
+        done
+    done
+    magick montage $list -tile 5x -geometry "+$((3 * $1))+$((3 * $1))" -background "#808080" -quality 88 "strip-$2-$1x.webp"
+}
+film() {
+    half=$(( 468 / 2 ))
+    $film 2 "$1" "$out/$1" 60 "0..$half" & a=$!
+    $film 2 "$1" "$out/$1" 60 "$half..468" & b=$!
+    wait $a; wait $b
+    ffmpeg -loglevel error -y -framerate 60 -i "$out/$1/%04d.png" -threads $threads -c:v libx264 -preset slow -crf 23 \
+        -pix_fmt yuv420p -movflags +faststart "film-$1.mp4"
+}
+strip 1 dark & s1=$!; strip 2 dark & s2=$!; strip 1 light & s3=$!; strip 2 light & s4=$!
+wait $s1; wait $s2; wait $s3; wait $s4
+[ "$1" = strips ] || { film dark; film light; }
+ls -l ./*.webp
+' "${1:-}"

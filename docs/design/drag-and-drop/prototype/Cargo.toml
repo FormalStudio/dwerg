@@ -1,0 +1,32 @@
+# The moving picture of docs/design/drag-and-drop.md. Built and run by ../render, which unpacks the pinned
+# NativeDesktop into target/dnd/nd first.
+[package]
+name = "dnd-film"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.11", default-features = false, features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.11", default-features = false, features = ["font-kit", "wayland", "x11", "test-support"] }
+gpui_linux = { package = "gpui-pre-linux", version = "=0.3.11", default-features = false, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.dev]
+debug = false
+incremental = false
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.dnd-film]
+opt-level = 3
+
+[patch.crates-io]
+gpui-pre = { path = "../../../../target/dnd/nd/crates/nd-gpui/vendor/gpui-pre" }
+gpui-pre-linux = { path = "../../../../target/dnd/nd/crates/nd-gpui/vendor/gpui-pre-linux" }
+gpui-pre-wgpu = { path = "../../../../target/dnd/nd/crates/nd-gpui/vendor/gpui-pre-wgpu" }
+gpui-pre-apple = { path = "../../../../target/dnd/nd/crates/nd-gpui/vendor/gpui-pre-apple" }
+gpui-pre-windows = { path = "../../../../target/dnd/nd/crates/nd-gpui/vendor/gpui-pre-windows" }
