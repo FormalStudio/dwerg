@@ -244,6 +244,8 @@ impl Render for Previews {
                 }));
             all.extend([place(cell.icon).child(icon), place(cell.title).child(title), place(cell.close).child(close)]);
         }
+        // What the window under the pointer wears is over the icons of the others.
+        parts.sort_by_key(|part| part.driver == Driver::Hover);
         let previews = cx.entity();
         let cut = canvas(|_, _, _| {}, move |_, (), _, cx| previews.update(cx, |previews, _| previews.cut(parts)));
         div().relative().size_full().children(all).child(cut.absolute().size_0())

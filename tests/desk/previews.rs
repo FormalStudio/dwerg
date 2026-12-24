@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Level};
 use dwerg_test::{Image, Role, golden};
 
 use crate::{dash::APPS, stage::*};
@@ -134,4 +134,27 @@ fn a_title_that_changes_on_the_desktop_costs_nothing() {
     stage.overview(1);
     hover(&stage, 460., 500.);
     golden!("shell", "preview-changed", around_it(&stage));
+}
+
+#[test]
+fn what_the_window_under_the_pointer_wears_is_over_the_dash_and_the_icon_of_another() {
+    let settings = "appearance.dark = true\ndock.pinned = []";
+    let mut stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
+    let place = |stage: &mut Stage, name: &str, place, size| {
+        let (app, level) = (format!("org.example.{name}"), Level::Normal);
+        stage.desk.control(&Command::Wish { app: app.clone(), place: Some(place), level, listed: true, focus: true });
+        stage.app.window(&app, size, 0xff80_8080)
+    };
+    let _below = place(&mut stage, "Notes", (440., 186.), (400, 300));
+    let _above = place(&mut stage, "Files", (740., 60.), (200, 120));
+    stage.overview(1);
+    hover(&stage, 600., 400.);
+    golden!("shell", "preview-over-all", stage.desk.capture(1).part((400, 100, 480, 540)));
+    // What can not be seen is not in the way of the dash.
+    let front = |stage: &Stage| stage.desk.report().windows.last().unwrap().1.clone();
+    assert_eq!(front(&stage), "org.example.Files");
+    stage.point(20., 500.);
+    stage.point(576., 562.);
+    stage.click(LEFT);
+    assert_eq!(front(&stage), "org.example.Notes");
 }
