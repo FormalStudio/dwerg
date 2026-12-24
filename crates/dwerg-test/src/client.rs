@@ -39,7 +39,7 @@ use wayland_protocols::{
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
-        xdg_toplevel::XdgToplevel,
+        xdg_toplevel::{self, XdgToplevel},
         xdg_wm_base::{self, XdgWmBase},
     },
 };
@@ -86,6 +86,8 @@ pub struct Heard {
     pub swipes: Vec<zwp_pointer_gesture_swipe_v1::Event>,
     /// Frame callbacks that were answered.
     pub frames: u32,
+    /// Windows that were asked to close.
+    pub closing: Vec<XdgToplevel>,
     /// Windows' configures: serial.
     windows: Vec<(XdgSurface, u32)>,
 }
@@ -382,6 +384,21 @@ impl Dispatch<XdgSurface, ()> for Heard {
     }
 }
 
+impl Dispatch<XdgToplevel, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        window: &XdgToplevel,
+        event: xdg_toplevel::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Close = event {
+            heard.closing.push(window.clone());
+        }
+    }
+}
+
 delegate_noop!(Heard: WlCompositor);
 delegate_noop!(Heard: WlShmPool);
 delegate_noop!(Heard: ZwpPointerGesturesV1);
@@ -390,7 +407,6 @@ delegate_noop!(Heard: ignore WlShm);
 delegate_noop!(Heard: ignore WlBuffer);
 delegate_noop!(Heard: ignore WlSurface);
 delegate_noop!(Heard: ignore WlOutput);
-delegate_noop!(Heard: ignore XdgToplevel);
 delegate_noop!(Heard: ignore DwergShellV1);
 delegate_noop!(Heard: ignore DwergDragV1);
 delegate_noop!(Heard: ignore DwergInputMethodV1);

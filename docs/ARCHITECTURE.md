@@ -147,7 +147,7 @@ list, borrow keys and type. So:
   sandboxed app may do so after the user has allowed it once.
   A surface that names no output is on that of the focused window, and closes when that output goes. One that asks for the keyboard always has it
   before any window does, one that takes it on demand when it appears on `top` or `overlay`, unless the lock, the
-  shell or a menu has it, and from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
+  shell or a menu has it, and from a press on it, until one beside it or until a window is picked, and none that a fullscreen window covers. What bars keep
   free begins below the panel and is at most half of the output each way, or one program could leave no room for windows.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 
@@ -235,10 +235,10 @@ crates/
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info
   dwerg            the binary, which picks a backend                      comp, tty
-  dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita
-  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings
-  dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates
-  dwerg-settings   records, layers, the files, watched by both processes  serde
+  dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
+  dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
+  dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
+  dwerg-settings   records, layers, the files, watched by both processes  serde, toml_edit, tempfile
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          zbus
@@ -744,7 +744,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Sizes sent to a window for one command or one change of the layout | 1 at most | not in the spike |
 | Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
 
-**Memory in CI.** Anonymous memory only, on x86-64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
+**Memory in CI.** Anonymous memory only, on x86-64 and aarch64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
 splits the pages of shared libraries among the processes that happen to run, and it contains the software renderer.
 
 | | Budget | Spike |
@@ -754,6 +754,12 @@ splits the pages of shared libraries among the processes that happen to run, and
 | Shell with bar, dash and the seven kept popups of M2 | 100 MB in M2; the figure for M3 is set at its end | 118 to 142 MB, reckoned: 58.4 and six times 10 to 14. The patches of 1G are in since, and its gate says what they save here |
 | Growth over 200 animations, compositor | 3 MB | 2.3 MB |
 | Growth over 200 animations, shell | 1 MB | 0 |
+
+**Huge pages.** Every process of Dwerg's own turns them off for itself (`PR_SET_THP_DISABLE`), and one that starts an app turns them
+back on for the app only. The switch covers each size the kernel has, also 2 MB on a kernel with pages of 16 KB. Without it the shell
+of M1 takes 159 MB on aarch64 instead of 45: from version 2.43 on glibc asks for huge pages there, and on x86-64 it does not. With
+pages of 16 KB the shell is expected to take 5 to 15 MB more, since each mapping, thread stack and arena ends in a page that is
+partly empty. That is an estimate, to be measured on the first such machine.
 
 **Now Playing.** Set by what the extension shows, see [above](#now-playing). "Holds still" is each case where the extension does.
 

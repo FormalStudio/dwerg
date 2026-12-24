@@ -8,7 +8,7 @@
 //! | `binary`, `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
 //! | `overview` | 1F |
-//! | `panel` | 1D |
+//! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `roles`, `windows` | 1C |
 
@@ -17,13 +17,18 @@
 mod access;
 mod bench;
 mod binary;
+mod costs;
+mod dash;
 mod frames;
 mod guests;
 mod latch;
 mod memory;
 mod overview;
 mod panel;
+mod previews;
 mod protocols;
 mod roles;
+mod search;
 mod shell;
+mod stage;
 mod windows;

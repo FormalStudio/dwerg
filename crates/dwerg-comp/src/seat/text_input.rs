@@ -49,11 +49,25 @@ impl State {
 
     /// Types into that field, which keeps the focus. False when there is none.
     pub fn type_text(&mut self, text: &str) -> bool {
+        self.compose(Some(text.to_owned()), None)
+    }
+
+    /// Writes into that field what an input method is done with, and what it is not done with, which takes the place of
+    /// what that was before. False when there is none.
+    pub(crate) fn compose(&mut self, done: Option<String>, open: Option<String>) -> bool {
         let input = self.seats.seat.text_input();
         if input.text_field().is_none() {
             return false;
         }
-        input.with_active_text_input(|field, _| field.commit_string(Some(text.to_owned())));
+        input.with_active_text_input(|field, _| {
+            if done.is_some() {
+                field.commit_string(done.clone());
+            }
+            if let Some(open) = &open {
+                let end = open.len() as i32;
+                field.preedit_string(Some(open.clone()), end, end);
+            }
+        });
         input.done(false);
         true
     }

@@ -142,7 +142,7 @@ impl ImageCopyCaptureHandler for State {
     fn cursor_capture_constraints(&mut self, source: &ImageCaptureSource, _: &WlPointer) -> Option<BufferConstraints> {
         let of = self.is_of(source).filter(|of| self.has_room() && self.captured_size(*of).is_some())?;
         let scale = self.outputs.info(self.captured_with(of)?)?.scale;
-        let side = pixels(f64::from(self.settings.appearance.cursor_size) * scale);
+        let side = pixels(self.cursor_size() * scale);
         Some(constraints((side, side).into(), self.captured_into(of)))
     }
 

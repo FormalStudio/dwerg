@@ -1,0 +1,143 @@
+use std::{collections::HashMap, path::PathBuf};
+
+use dwerg_settings::Settings;
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
+
+use crate::{
+    apps::Apps,
+    dash::{self, Dash, Typed},
+    look::Look,
+    model::{Action, Desktop},
+    panel::{self, Panel, Shown},
+    previews::{self, Previews},
+    search::{self, Leaves, Search},
+};
+
+/// The shell with all of its surfaces.
+pub struct Shell {
+    settings: Settings,
+    shown: Shown,
+    apps: Entity<Apps>,
+    bars: HashMap<DisplayId, Entity<Panel>>,
+    /// The labels of the windows in the overview.
+    previews: HashMap<DisplayId, Entity<Previews>>,
+    /// Of the primary display.
+    dash: Option<Entity<Dash>>,
+    search: Option<Entity<Search>>,
+}
+
+impl Shell {
+    /// Opens the shell on the displays there are, and on those that come later. What the user changes in it goes to
+    /// `file`.
+    pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
+        Look::set(&settings, cx);
+        let desktop = shown.desktop.clone();
+        let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
+        let shell = cx.new(|_| Self {
+            settings,
+            shown,
+            apps,
+            bars: HashMap::new(),
+            previews: HashMap::new(),
+            dash: None,
+            search: None,
+        });
+        shell.update(cx, |shell, cx| shell.cover(cx));
+        let covered = shell.clone();
+        cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
+        let primary = shell.clone();
+        cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
+        let asked = shell.clone();
+        cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
+        shell
+    }
+
+    /// Does what a key that opens no surface is for.
+    fn act(&self, action: &str, cx: &mut App) {
+        match action {
+            "focus-bar" => self.focus_bar(cx),
+            "focus-dash" => self.focus_dash(cx),
+            _ => {}
+        }
+    }
+
+    /// Gives the keyboard to the bar of the primary display.
+    pub fn focus_bar(&self, cx: &mut App) {
+        let primary = self.shown.desktop.read(cx).primary(cx).and_then(|display| self.bars.get(&display));
+        if let Some(bar) = primary.or_else(|| self.bars.values().next()) {
+            bar.update(cx, Panel::take_keyboard);
+        }
+    }
+
+    /// Gives the keyboard to the dash.
+    pub fn focus_dash(&self, cx: &mut App) {
+        if let Some(dash) = &self.dash {
+            dash.update(cx, Dash::take_keyboard);
+        }
+    }
+
+    /// Has the dash and the search entry on the primary display.
+    fn cover_primary(&mut self, cx: &mut Context<Self>) {
+        let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
+        if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
+            return;
+        }
+        if let Some(dash) = self.dash.take() {
+            dash.update(cx, |dash, cx| dash.remove(cx));
+        }
+        if let Some(search) = self.search.take() {
+            search.update(cx, |search, cx| search.remove(cx));
+        }
+        let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
+        match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
+            Ok(dash) => {
+                let typed = |shell: &mut Self, _, Typed(text): &Typed, cx: &mut Context<Self>| {
+                    let field = shell.search.as_ref().map(|search| search.read(cx).field().clone());
+                    field.iter().for_each(|field| field.update(cx, |field, cx| field.write(text, cx)));
+                };
+                cx.subscribe(&dash, typed).detach();
+                self.dash = Some(dash);
+            }
+            Err(error) => tracing::error!("no dash: {error:#}"),
+        }
+        match search::open(primary, self.shown.desktop.clone(), cx) {
+            Ok(search) => {
+                cx.subscribe(&search, |shell, _, Leaves, cx| shell.focus_dash(cx)).detach();
+                self.search = Some(search);
+            }
+            Err(error) => tracing::error!("no search entry: {error:#}"),
+        }
+    }
+
+    /// Gives every display its bar.
+    fn cover(&mut self, cx: &mut App) {
+        let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
+        self.bars.retain(|display, _| displays.contains(display));
+        self.previews.retain(|display, _| displays.contains(display));
+        for display in displays {
+            if self.bars.contains_key(&display) {
+                continue;
+            }
+            match self.open_bar(display, cx) {
+                Ok(bar) => drop(self.bars.insert(display, bar)),
+                Err(error) => {
+                    tracing::error!("no panel: {error:#}");
+                    cx.quit();
+                }
+            }
+            match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(previews) => drop(self.previews.insert(display, previews)),
+                Err(error) => tracing::error!("no labels for windows: {error:#}"),
+            }
+        }
+    }
+
+    fn open_bar(&self, display: DisplayId, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
+        let bar = panel::open(display, self.shown.clone(), &self.settings, cx)?;
+        // The first window opens the connection the model comes by.
+        if !self.shown.desktop.read(cx).is_followed() {
+            Desktop::follow(&self.shown.desktop, cx)?;
+        }
+        Ok(bar)
+    }
+}

@@ -30,6 +30,8 @@ that moves.
 
 **The highest one with a claim has the keyboard,** in the order lock, dialog, popup, search, dash, banner, panel, then the
 focused window. Letting go or closing gives it back to where it was. The app hears `wl_keyboard.leave`, unless the popup borrows.
+A dash that asked for it with `set_keyboard` goes before the search entry until it lets go or the overview closes, so that
+Tab leads from the entry to the dash.
 
 **Input region.** A surface takes the pointer inside its frame and corners, cut to its `wl_surface.set_input_region`. With parts, only
 picture parts take it. A `solid` part and an area no part covers let it through to what is below.
@@ -93,7 +95,7 @@ nothing and in the middle of the bar, so left and right meet. What is attached t
 from under it.
 
 **Labels.** One `labels` surface holds the text of all previews of an output. Each part names its window with `target` and follows the
-preview through every motion.
+preview through every motion. The surface lies over the dash, the search and the grid, which a title may reach into.
 
 ## Children
 
@@ -107,6 +109,12 @@ preview through every motion.
   round. A tooltip takes the place of another of the same surface without a fade, so it does not matter which of the two requests comes first.
 * No role is the child of another. A popup belongs to a rectangle in the panel or in a `bar_item` through `set_anchor`.
 
+## Starting an app
+
+The shell asks `xdg_activation_v1` for a token before it starts an app, and gives it to the app. It names the app and no press. A token that
+the shell's own client asked for is good without a serial, since the shell starts nothing unless the user asked for it, with a key as well
+as with the pointer. Without the global the app starts without a token.
+
 ## Dragging
 
 | Between | How |
@@ -117,7 +125,7 @@ preview through every motion.
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
 After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it
-flies back. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
+flies back: to where it was pressed, or to where `set_home` said last that this place is now, since a list can scroll during a drag. When it is there `landed` says so, and the picture that the surface commits next has the thing itself: the icon goes with that very frame. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
 outline is not known. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
 
 ## Typing into an app

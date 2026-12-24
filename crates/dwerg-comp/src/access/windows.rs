@@ -25,12 +25,19 @@ use smithay::{
 use super::{Access, Restricted};
 use crate::{State, xdg::WindowInfo};
 
-/// The time between two rounds of news when an app never stops changing its windows. Without it such an app could end the
-/// client of a list: libwayland does that to one that has not read as much as fits its buffer.
-const BETWEEN: Duration = Duration::from_millis(100);
+/// How long a list pays for the news of one window. An app can change its windows as often as it likes, and libwayland ends
+/// a client that has not read as much as fits its buffer.
+const PRICE: Duration = Duration::from_millis(20);
 
-/// How many rounds go out at once before that, so that what a user does is told without a wait.
-const AT_ONCE: u32 = 20;
+/// How many windows' news go out at once before that, so that what a user does is told without a wait. With names as long
+/// as [`LONGEST`] they fill less than half of a socket.
+const AT_ONCE: u32 = 100;
+
+/// How long the news that were held back wait.
+const LATER: Duration = Duration::from_millis(100);
+
+/// The most bytes of a title or an app id that a list is told.
+const LONGEST: usize = 256;
 
 /// What a list says of a window.
 #[derive(Clone, PartialEq)]
@@ -51,8 +58,16 @@ struct List {
     client: Client,
     /// It has all windows, and its requests count.
     whole: bool,
+    /// The client wants no new windows any more, and keeps the ones it has.
+    stopped: bool,
     /// None for a window whose handle the client has destroyed, since it does not want to hear of it.
     handles: BTreeMap<WindowId, Option<ZwlrForeignToplevelHandleV1>>,
+    /// What it was told of them.
+    told: Vec<Known>,
+    /// When everything it was told is paid for.
+    due: Time,
+    /// Windows with news that were held back, the ones that have waited longest first.
+    held: Vec<WindowId>,
 }
 
 impl List {
@@ -64,31 +79,52 @@ impl List {
         self.handles.get(&window)?.as_ref()
     }
 
-    /// Says what is different from what it was told before.
-    fn tell(&mut self, display: &DisplayHandle, before: &[Known], now: &[Known]) {
-        let shown: Vec<_> = now.iter().filter(|window| self.has(window)).collect();
-        let gone = self.handles.extract_if(.., |id, _| !shown.iter().any(|window| window.id == *id));
+    /// Says what is different from what it was told before, as much as there is room for.
+    fn tell(&mut self, display: &DisplayHandle, windows: &[Known], time: Time) {
+        let mut now: Vec<_> = windows.iter().filter(|window| self.has(window)).cloned().collect();
+        parents_in(&mut now);
+        let before = std::mem::take(&mut self.told);
+        let old = |id| before.iter().find(|old| old.id == id);
+        now.retain(|window| old(window.id).is_some() || !self.stopped);
+        let is_news =
+            |window: &&Known| old(window.id) != Some(*window) && !matches!(self.handles.get(&window.id), Some(None));
+        let mut news: Vec<_> = now.iter().filter(is_news).map(|window| window.id).collect();
+        // One that changes all the time goes behind the others, or they would never have their turn.
+        news.sort_by_key(|id| self.held.iter().position(|held| held == id).unwrap_or(usize::MAX));
+        let mut room = 0;
+        while room < news.len() && self.due < time + PRICE * AT_ONCE {
+            self.due = self.due.max(time) + PRICE;
+            room += 1;
+        }
+        self.held = news.split_off(room);
+        now.retain_mut(|window| {
+            !self.held.contains(&window.id) || old(window.id).map(|old| *window = old.clone()).is_some()
+        });
+        // One that is held back is told as the parent later.
+        parents_in(&mut now);
+        let gone = self.handles.extract_if(.., |id, _| !now.iter().any(|window| window.id == *id));
         gone.filter_map(|(_, handle)| handle).for_each(|handle| handle.closed());
-        let mut news = Vec::new();
-        for window in &shown {
-            let old = self.handles.get(&window.id).and_then(|_| before.iter().find(|old| old.id == window.id));
-            if old == Some(window) {
-                continue;
-            }
-            if old.is_none() {
-                let version = self.manager.version();
-                let made = self.client.create_resource::<_, _, State>(display, version, Handle(window.id));
-                // It fails for a client that is gone.
-                let Ok(handle) = made else { return };
-                self.manager.toplevel(&handle);
-                self.handles.insert(window.id, Some(handle));
-            }
-            news.push((old, *window));
+        for window in now.iter().filter(|window| old(window.id).is_none()) {
+            let version = self.manager.version();
+            let made = self.client.create_resource::<_, _, State>(display, version, Handle(window.id));
+            // It fails for a client that is gone.
+            let Ok(handle) = made else { return };
+            self.manager.toplevel(&handle);
+            self.handles.insert(window.id, Some(handle));
         }
         // A window can come before the one it is a dialog of.
-        for (old, window) in news {
-            self.say(old, window);
+        for window in &now {
+            let old = old(window.id);
+            if old != Some(window) {
+                self.say(old, window);
+            }
         }
+        self.told = now;
+    }
+
+    /// Whether anybody hears of it.
+    fn is_used(&self) -> bool {
+        !self.stopped || self.handles.values().any(Option::is_some)
     }
 
     fn say(&self, old: Option<&Known>, now: &Known) {
@@ -119,6 +155,18 @@ impl List {
     }
 }
 
+/// Leaves out the parents that are not among the windows.
+fn parents_in(windows: &mut [Known]) {
+    let ids: Vec<_> = windows.iter().map(|window| window.id).collect();
+    windows.iter_mut().for_each(|window| window.parent = window.parent.filter(|parent| ids.contains(parent)));
+}
+
+/// As much of a name as a list is told.
+fn short(mut name: String) -> String {
+    name.truncate(name.floor_char_boundary(LONGEST));
+    name
+}
+
 /// An array of numbers, as the protocol has it.
 fn states(window: &Known, version: u32) -> Vec<u8> {
     let fullscreen = version >= zwlr_foreign_toplevel_handle_v1::REQ_SET_FULLSCREEN_SINCE;
@@ -131,15 +179,22 @@ fn states(window: &Known, version: u32) -> Vec<u8> {
     all.into_iter().filter(|(_, is)| *is).flat_map(|(state, _)| u32::from(state).to_ne_bytes()).collect()
 }
 
-/// The lists there are, and what they were told last.
+/// The lists there are.
 #[derive(Default)]
 pub(crate) struct Lists {
     lists: Vec<List>,
+    /// The windows at the end of the last turn.
     known: Vec<Known>,
-    /// When all rounds so far would have gone out with the time between them.
-    due: Time,
-    /// A timer runs for the news that was held back.
+    /// A timer runs for the news that were held back.
     waits: bool,
+}
+
+impl Lists {
+    /// Has a list tell of no more windows. The ones it told of go on.
+    fn stop(&mut self, manager: &ZwlrForeignToplevelManagerV1) {
+        self.lists.iter_mut().filter(|list| list.manager == *manager).for_each(|list| list.stopped = true);
+        self.lists.retain(List::is_used);
+    }
 }
 
 struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);
@@ -158,31 +213,29 @@ impl State {
             return;
         }
         let (now, time) = (self.known_windows(), self.now());
-        let Lists { lists, known, due, waits } = &mut self.access.lists;
-        if *known == now {
+        let Lists { lists, known, waits } = &mut self.access.lists;
+        if *known == now && !lists.iter().any(|list| !list.held.is_empty()) {
             return;
         }
-        if *due >= time + BETWEEN * AT_ONCE {
-            if !std::mem::replace(waits, true) {
-                // This is called again at the end of that turn.
-                self.at(time + BETWEEN, |state| state.access.lists.waits = false);
-            }
-            return;
-        }
-        *due = time.max(*due) + BETWEEN;
-        lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
+        lists.iter_mut().for_each(|list| list.tell(&self.display, &now, time));
+        lists.retain(List::is_used);
         *known = now;
+        if lists.iter().any(|list| !list.held.is_empty()) && !std::mem::replace(waits, true) {
+            // This is called again at the end of that turn.
+            self.at(time + LATER, |state| state.access.lists.waits = false);
+        }
     }
 
     fn known_windows(&self) -> Vec<Known> {
         let layout = self.desktop.layout();
         let known = |window: &dwerg_layout::Window| {
             let surface = self.xdg.surface(window.id)?.clone();
+            let info = self.xdg.info(window.id);
             Some(Known {
                 id: window.id,
                 game: self.is_game(&surface),
                 surface,
-                info: self.xdg.info(window.id),
+                info: WindowInfo { title: short(info.title), app_id: short(info.app_id) },
                 state: window.state,
                 active: layout.focus() == Some(window.id),
                 output: self.window_output(window.id).and_then(|id| self.outputs.output(id)).cloned(),
@@ -194,9 +247,8 @@ impl State {
 
     /// A client has an object for an output only now, and may have the windows on it for longer.
     pub(crate) fn tell_lists_of_output(&self, output: &Output, resource: &WlOutput) {
-        let Lists { lists, known, .. } = &self.access.lists;
-        for list in lists.iter().filter(|list| list.manager.id().same_client_as(&resource.id())) {
-            for window in known.iter().filter(|window| window.output.as_ref() == Some(output)) {
+        for list in self.access.lists.lists.iter().filter(|list| list.manager.id().same_client_as(&resource.id())) {
+            for window in list.told.iter().filter(|window| window.output.as_ref() == Some(output)) {
                 if let Some(handle) = list.handle(window.id) {
                     handle.output_enter(resource);
                     handle.done();
@@ -219,19 +271,27 @@ impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, State> for Global {
     fn bind(
         &self,
         state: &mut State,
-        display: &DisplayHandle,
+        _: &DisplayHandle,
         client: &Client,
         resource: New<ZwlrForeignToplevelManagerV1>,
         init: &mut DataInit<'_, State>,
     ) {
         let manager = init.init(resource, Manager);
         let whole = state.access.filter(Restricted::ForeignToplevel)(client);
-        let mut list = List { manager, client: client.clone(), whole, handles: BTreeMap::new() };
-        if state.access.lists.lists.is_empty() {
-            state.access.lists.known = state.known_windows();
-        }
-        list.tell(display, &[], &state.access.lists.known);
+        let list = List {
+            manager,
+            client: client.clone(),
+            whole,
+            stopped: false,
+            handles: BTreeMap::new(),
+            told: Vec::new(),
+            due: Time::default(),
+            held: Vec::new(),
+        };
         state.access.lists.lists.push(list);
+        state.access.lists.known.clear();
+        // Now, since the client may ask for a sync next and take what came before for all there is.
+        state.tell_lists();
     }
 
     fn can_view(&self, client: &Client) -> bool {
@@ -252,13 +312,13 @@ impl Dispatch2<ZwlrForeignToplevelManagerV1, State> for Manager {
         _: &mut DataInit<'_, State>,
     ) {
         if let zwlr_foreign_toplevel_manager_v1::Request::Stop = request {
-            state.access.lists.lists.retain(|list| list.manager != *manager);
             manager.finished();
+            state.access.lists.stop(manager);
         }
     }
 
     fn destroyed(&self, state: &mut State, _: ClientId, manager: &ZwlrForeignToplevelManagerV1) {
-        state.access.lists.lists.retain(|list| list.manager != *manager);
+        state.access.lists.stop(manager);
     }
 }
 
@@ -313,5 +373,6 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
         for list in &mut state.access.lists.lists {
             list.handles.values_mut().for_each(|own| _ = own.take_if(|own| own == handle));
         }
+        state.access.lists.lists.retain(List::is_used);
     }
 }
