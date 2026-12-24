@@ -25,8 +25,8 @@ use smithay::{
 use super::{Access, Restricted};
 use crate::{State, xdg::WindowInfo};
 
-/// The least time between two things that lists are told. An app can change its windows as often as it likes, and libwayland
-/// ends a client that has not read as much as fits its buffer.
+/// The least time between two rounds of new names. An app can change its title as often as it likes, and libwayland ends a
+/// client that has not read as much as fits its buffer.
 const BETWEEN: Duration = Duration::from_millis(100);
 
 /// What a list says of a window.
@@ -133,9 +133,9 @@ fn states(window: &Known, version: u32) -> Vec<u8> {
 pub(crate) struct Lists {
     lists: Vec<List>,
     known: Vec<Known>,
-    /// Nothing is said before that.
+    /// No other name of a window is said before that.
     next: Time,
-    /// A timer runs until then, since there is something to say.
+    /// A timer runs until then, since there is one to say.
     waits: bool,
 }
 
@@ -154,21 +154,28 @@ impl State {
         if self.access.lists.lists.is_empty() {
             return;
         }
-        let now = self.known_windows();
-        let (time, next) = (self.now(), self.access.lists.next);
-        if self.access.lists.known == now || self.access.lists.waits {
-            return;
+        let (mut now, time) = (self.known_windows(), self.now());
+        let Lists { lists, known, next, waits } = &mut self.access.lists;
+        let mut renamed: Vec<_> = now
+            .iter_mut()
+            .filter_map(|window| Some((known.iter().find(|old| old.id == window.id)?, window)))
+            .filter(|(old, window)| old.info != window.info)
+            .collect();
+        let mut later = None;
+        if !renamed.is_empty() && time >= *next {
+            *next = time + BETWEEN;
+        } else if !renamed.is_empty() {
+            renamed.iter_mut().for_each(|(old, window)| window.info.clone_from(&old.info));
+            later = (!std::mem::replace(waits, true)).then_some(*next);
         }
-        if time < next {
-            self.access.lists.waits = true;
+        if *known != now {
+            lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
+            *known = now;
+        }
+        if let Some(at) = later {
             // This is called again at the end of that turn.
-            self.at(next, |state| state.access.lists.waits = false);
-            return;
+            self.at(at, |state| state.access.lists.waits = false);
         }
-        let Lists { lists, known, next, .. } = &mut self.access.lists;
-        lists.iter_mut().for_each(|list| list.tell(&self.display, known, &now));
-        *known = now;
-        *next = time + BETWEEN;
     }
 
     fn known_windows(&self) -> Vec<Known> {
@@ -277,13 +284,14 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
         }
         let window = self.0;
         let Some(mut now) = state.desktop.layout().window(window).map(|window| window.state) else { return };
+        let was_away = now.minimized;
         match request {
             Request::Activate { .. } => {
                 state.show(View::Desktop);
                 return state.apply(Command::ActivateWindow(window));
             }
             Request::Close => return state.xdg.close(window),
-            Request::SetMaximized => now.maximized = true,
+            Request::SetMaximized => (now.maximized, now.minimized) = (true, false),
             Request::UnsetMaximized => now.maximized = false,
             Request::SetMinimized => now.minimized = true,
             Request::UnsetMinimized => now.minimized = false,
@@ -294,12 +302,15 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
                 if let Some(workspace) = workspace.and_then(|output| layout.active_workspace(output)) {
                     state.apply(Command::MoveToWorkspace { window, workspace });
                 }
-                now.fullscreen = true;
+                (now.fullscreen, now.minimized) = (true, false);
             }
             Request::UnsetFullscreen => now.fullscreen = false,
             _ => return,
         }
         state.apply(Command::SetState { window, state: now });
+        if was_away && !now.minimized {
+            state.apply(Command::ActivateWindow(window));
+        }
     }
 
     fn destroyed(&self, state: &mut State, _: ClientId, handle: &ZwlrForeignToplevelHandleV1) {

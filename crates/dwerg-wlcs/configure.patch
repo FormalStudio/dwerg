@@ -1,0 +1,34 @@
+diff --git a/src/in_process_server.cpp b/src/in_process_server.cpp
+index 2c0254d..0999360 100644
+--- a/src/in_process_server.cpp
++++ b/src/in_process_server.cpp
+@@ -1922,8 +1922,15 @@ public:
+         wl_callback_add_listener(callback, &frame_listener, holder.release());
+     }
+ 
++    bool asked_for_configure = false;
++
+     void attach_visible_buffer(int width, int height)
+     {
++        if (!std::exchange(asked_for_configure, true))
++        {
++            wl_surface_commit(surface_);
++            owner_.roundtrip();
++        }
+         attach_buffer(width, height);
+         auto surface_rendered = std::make_shared<bool>(false);
+         add_frame_callback([surface_rendered](auto) { *surface_rendered = true; });
+diff --git a/tests/xdg_popup.cpp b/tests/xdg_popup.cpp
+index 1464a53..b894ef1 100644
+--- a/tests/xdg_popup.cpp
++++ b/tests/xdg_popup.cpp
+@@ -517,6 +517,9 @@ public:
+         zwlr_layer_surface_v1_set_keyboard_interactivity(
+             layer_surface,
+             ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
++        wl_surface_commit(surface);
++        this->client->roundtrip();
++        surface.add_frame_callback([this](auto) { surface_rendered = true; });
+         wait_for_frame_to_render();
+     }
+ 

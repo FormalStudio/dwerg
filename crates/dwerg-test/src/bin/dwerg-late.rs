@@ -4,6 +4,9 @@
 //! It shows blue and says `blue`, commits red with a sync point that nobody has reached and says `waiting`, and reaches the
 //! point at the next line it reads. Then come `red`, when that is on the screen, and `released`, when blue came back.
 //! The window stays until the next line, or the end of the input.
+//!
+//! With the argument `parts` it has subsurfaces instead, whose buffers are replaced before their parent commits, and ends
+//! well when these came back with that commit.
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 #![allow(clippy::print_stdout, reason = "the test reads it there")]
 
@@ -25,6 +28,8 @@ use wayland_client::{
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
         wl_registry::{self, WlRegistry},
+        wl_subcompositor::WlSubcompositor,
+        wl_subsurface::WlSubsurface,
         wl_surface::WlSurface,
     },
 };
@@ -71,6 +76,10 @@ impl Card {
         self.syncobj_timeline_signal(&[timeline], &[point]).unwrap();
     }
 
+    fn is_reached(&self, timeline: syncobj::Handle, point: u64) -> bool {
+        self.syncobj_timeline_wait(&[timeline], &[point], 0, true, true, false).is_ok()
+    }
+
     fn wait(&self, timeline: syncobj::Handle, point: u64) {
         self.syncobj_timeline_wait(&[timeline], &[point], i64::MAX, true, true, false).unwrap();
     }
@@ -83,6 +92,8 @@ struct Heard {
 }
 
 delegate_noop!(Heard: WlCompositor);
+delegate_noop!(Heard: WlSubcompositor);
+delegate_noop!(Heard: WlSubsurface);
 delegate_noop!(Heard: ignore WlSurface);
 delegate_noop!(Heard: ignore WlBuffer);
 delegate_noop!(Heard: ignore XdgToplevel);
@@ -175,9 +186,37 @@ fn main() {
         queue.blocking_dispatch(&mut heard).unwrap();
     }
 
-    let points = card.create_syncobj(false).unwrap();
-    let shared = card.syncobj_to_fd(points, false).unwrap();
-    let timeline = manager.import_timeline(shared.as_fd(), &handle, ());
+    let timeline = || {
+        let points = card.create_syncobj(false).unwrap();
+        let shared = card.syncobj_to_fd(points, false).unwrap();
+        (points, manager.import_timeline(shared.as_fd(), &handle, ()))
+    };
+    if std::env::args().nth(1).as_deref() == Some("parts") {
+        let parts: WlSubcompositor = globals.bind(&handle, 1..=1, ()).unwrap();
+        for next in ["nothing", "a buffer without points"] {
+            let part = compositor.create_surface(&handle, ());
+            let _role = parts.get_subsurface(&part, &surface, &handle, ());
+            let (points, timeline) = timeline();
+            let sync = manager.get_surface(&part, &handle, ());
+            card.reach(points, 1);
+            part.attach(Some(&paint(&card, &dmabuf, &handle, 0xff35_84e4)), 0, 0);
+            sync.set_acquire_point(&timeline, 0, 1);
+            sync.set_release_point(&timeline, 0, 2);
+            part.commit();
+            queue.roundtrip(&mut heard).unwrap();
+            assert!(!card.is_reached(points, 2), "the parent can still show it");
+            sync.destroy();
+            let buffer = (next != "nothing").then(|| paint(&card, &dmabuf, &handle, 0xffe0_1b24));
+            part.attach(buffer.as_ref(), 0, 0);
+            part.commit();
+            surface.commit();
+            queue.roundtrip(&mut heard).unwrap();
+            assert!(card.is_reached(points, 2), "it did not come back after {next}");
+        }
+        return println!("released");
+    }
+
+    let (points, timeline) = timeline();
     let sync = manager.get_surface(&surface, &handle, ());
     let commit = |color, acquire: u32, release: u32| {
         surface.attach(Some(&paint(&card, &dmabuf, &handle, color)), 0, 0);

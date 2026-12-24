@@ -106,9 +106,7 @@ fn readers(with_outputs: Vec<DeviceId>, offered: &[Gpu]) -> Vec<DeviceId> {
 
 fn is_games(client: &Client) -> bool {
     // Settled when it came: a global that a client has heard of and does not see any more ends it.
-    client
-        .get_data::<ClientState>()
-        .is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game.get() == Some(&true)))
+    client.get_data::<ClientState>().is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game))
 }
 
 impl State {

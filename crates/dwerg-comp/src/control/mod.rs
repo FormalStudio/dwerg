@@ -309,6 +309,8 @@ pub struct Output {
     pub scale: f64,
     /// From one frame to the next at its highest rate, in nanoseconds.
     pub period: u64,
+    /// How many buffers of clients its last frame was drawn from.
+    pub pictures: usize,
 }
 
 /// One of the shell's surfaces.
@@ -540,7 +542,7 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period })
+            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
         };
         let window = |id| {
             let info = self.xdg.info(id);
