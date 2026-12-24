@@ -294,3 +294,48 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     app.sync();
     assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
 }
+
+#[test]
+fn a_dash_that_asks_has_the_keyboard_before_search_until_it_lets_go_or_is_hidden() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let search = shell.part(Role::Search, "", Some(0), (300, 40));
+    shell.fill(&search, (300, 40), BLUE);
+    let dash = shell.part(Role::Dash, "", Some(0), (300, 60));
+    shell.fill(&dash, (300, 60), GREEN);
+    // Who hears a key that is pressed now: the search or the dash.
+    let typed = |shell: &mut App| {
+        key(&desk, A, true);
+        key(&desk, A, false);
+        shell.sync();
+        assert!(shell.last(&shell.keyboard, "Key {").is_some());
+        let entered = shell.last(&shell.keyboard, "Enter").unwrap();
+        [&search, &dash].map(|part| entered.contains(&format!("{:?}", part.surface)))
+    };
+    let (to_search, to_dash) = ([true, false], [false, true]);
+    desk.control(&Command::Overview { view: 1 });
+    assert_eq!(typed(&mut shell), to_search);
+    dash.role.set_keyboard(1);
+    shell.sync();
+    assert_eq!(typed(&mut shell), to_dash);
+    dash.role.set_keyboard(0);
+    shell.sync();
+    assert_eq!(typed(&mut shell), to_search);
+
+    dash.role.set_keyboard(1);
+    shell.sync();
+    desk.control(&Command::Overview { view: 0 });
+    desk.control(&Command::Overview { view: 1 });
+    assert_eq!(typed(&mut shell), to_search, "the overview was closed in between");
+}
+
+#[test]
+fn a_dash_has_a_material_of_its_own() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let dash = shell.part(Role::Dash, "", Some(0), (300, 60));
+    shell.fill(&dash, (300, 60), 0);
+    desk.control(&Command::Overview { view: 1 });
+    rest(&desk);
+    assert_eq!(desk.capture(1).at(320, 480 - 12 - 30), rgba(0xff38_383b));
+}

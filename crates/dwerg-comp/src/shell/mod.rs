@@ -220,6 +220,7 @@ fn material(role: Role) -> Option<Material> {
     let color = match role {
         Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem => return None,
         Role::Panel | Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Dash => Color::from_argb(0xff38_383b),
         _ => Color::from_argb(0xff36_363a),
     };
     Some(Material { color, blur: None, border: None })
@@ -510,7 +511,11 @@ impl State {
             let role = self.shell.surfaces[i].role;
             if matches!(role, Role::Dash | Role::Search | Role::Labels | Role::GridPage) {
                 self.place_again(i);
-                let shown = self.shell.surfaces[i].node.is_some() && visible(role, self.desktop.view());
+                let s = &mut self.shell.surfaces[i];
+                let shown = visible(role, self.desktop.view());
+                // Or the dash would have the keys of the next search.
+                s.keyboard &= shown;
+                let shown = shown && s.node.is_some();
                 self.tell_visibility(i, shown);
                 if shown {
                     self.tell_position(i);
@@ -533,7 +538,8 @@ impl State {
                 }
         };
         let of = |role: Role| self.shell.surfaces.iter().filter(takes).find(|s| s.role == role);
-        let order = [Role::Lock, Role::Dialog, Role::Popup, Role::Search, Role::Dash, Role::Banner, Role::Panel];
+        // Search always wants the keyboard, so a dash behind it would never get what it asks for.
+        let order = [Role::Lock, Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel];
         order.into_iter().find_map(of).map(|s| s.surface.clone())
     }
 
