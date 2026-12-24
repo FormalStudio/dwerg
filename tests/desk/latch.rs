@@ -40,6 +40,7 @@ fn a_variable_panel_gives_way_to_a_fixed_monitor() {
     assert!(never_on_the_gpu_together(&frames), "{frames:?}");
     let [panel, monitor] = frames;
     let period = 1_000_000_000_000 / 144_000;
+    assert!(monitor.len() >= 70, "{}", monitor.len());
     assert!(gaps(&monitor).all(|gap| gap == period), "a refresh was missed: {monitor:?}");
     assert!(panel.len() >= 55, "{}", panel.len());
     let shortest = 1_000_000_000_000 / 120_000;
@@ -55,6 +56,7 @@ fn two_fixed_outputs_both_keep_their_rate() {
     let frames = frames("640x480@120+takes=0.5x1.5", "640x480@144+takes=0.5x1.5");
     assert!(never_on_the_gpu_together(&frames), "{frames:?}");
     for (frames, rate) in frames.iter().zip([120_000, 144_000]) {
+        assert!(frames.len() >= rate as usize / 2000 - 2, "{} of {rate}", frames.len());
         assert!(gaps(frames).all(|gap| gap == 1_000_000_000_000 / rate), "a refresh was missed: {frames:?}");
     }
 }

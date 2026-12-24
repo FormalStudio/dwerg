@@ -18,9 +18,17 @@ image=dwerg-ci:$hash
 published=ghcr.io/formalstudio/dwerg-ci:$arch-$hash
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
-    if docker pull --quiet "$published" >/dev/null 2>&1; then
+    if said=$(docker pull --quiet "$published" 2>&1); then
         docker tag "$published" "$image"
     else
+        # Another image under a name that is there already would change every golden image made with the first.
+        case $said in
+        *"manifest unknown"* | *"not found"*) ;;
+        *)
+            echo "$published: $said" >&2
+            [ -z "${DWERG_PUBLISH-}" ] || exit 1
+            ;;
+        esac
         docker build --target ci --tag "$image" dev
         if [ -n "${DWERG_PUBLISH-}" ]; then
             docker tag "$image" "$published"

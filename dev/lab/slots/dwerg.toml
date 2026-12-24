@@ -8,5 +8,8 @@
 # processes and `title` to "Dwerg".
 title = "GNOME (in Dwerg's slot)"
 session = "dwerg"
+# How `lab run --real` starts it, and the script that arranges its screens.
+real = ["gnome-session"]
+screens = "gnome-screens.py"
 payload = "artifacts/lab-payload"
 shell = ["gnome-shell"]

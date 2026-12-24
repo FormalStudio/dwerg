@@ -48,8 +48,6 @@ fn neither_process_wakes_up_at_rest() {
     let desk = start(ClockKind::Real);
     let report = desk.until("everything is drawn", drawn);
     let shell = report.shell.unwrap();
-    // The software renderer's threads and the shell's pool go to sleep in their own time.
-    std::thread::sleep(Duration::from_secs(3));
     let of = |pid| {
         let woken = probe::wakeups(&[pid], Duration::from_secs(5));
         println!("{pid}: {woken:?}");

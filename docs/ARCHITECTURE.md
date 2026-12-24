@@ -303,6 +303,10 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
    terminal at 80% opacity has square corners without one opaque pixel, and in the notch of a GTK corner lies the
    app's own shadow. The middle of each edge is read too, for the shadow below.
 
+**A pixel in the app's blur region counts as the window's,** opaque or not (`ext-background-effect-v1`, its region as committed, also while the effect is off). Without that, a see-through sidebar has edges that look like a shadow. It holds for
+the pixels of a surface with that region and inside the window geometry, so a region laid carelessly over an app's own shadow gives nothing: a surface larger than its geometry never gets a shadow from us. An app that rounds itself and leaves the notch out of
+its region, as it must for a clean blur anywhere, is read as before. One that forgets the notch has a corner of blur there on every compositor, and ours clips it.
+
 | | |
 | --- | --- |
 | A square corner | clipped to the radius of GNOME's own windows |
@@ -312,6 +316,9 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
 | Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
+
+**The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a tiled or maximised edge, or for a fullscreen window. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
@@ -339,12 +346,15 @@ their Motif hints refuse it.
   The worker lays the title out into a small texture when the title, scale, style or focus changes. Colours, sizes and the button icons are
   the shell's tokens, read from `dwerg-settings`.
 * **It looks and behaves like GNOME's header bar:** centred title, buttons by the user's layout (his: close, on the right), dark and light, focused and
-  not, one shape with the window. Double click, right click for the window menu, drag, a resize border of 10 px outside the window, tiled and maximised as
+  not, one shape with the window. Double click, right click for the window menu, drag, the resize border as above, tiled and maximised as
   in `docs/research/gnome/windows.md`. Without the shell there is no window menu; everything else works.
 * **Switching while open is one step.** The outer rectangle stays, and the app's part shrinks or grows by the height of the bar. The bar belongs to the
   configure that announced it, so it comes and goes with the app's commit that acknowledges that configure. Apps
   do not wait for it: Kopuz changes its own drawing as soon as it has asked (`request_decorations` in its `gpui-pre-linux`), so
   its next picture could have two bars or none. Commits between the request and the acknowledgement are therefore held, for 100 ms at most.
+
+**The standard way is being written:** a mode of `xdg-decoration` for shadow, outline and corners without a title bar ([wayland-protocols 537](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/merge_requests/537)). 2N offers it once it is merged. Until then an app that
+wants Dwerg's frame leaves its own off and needs to say nothing.
 
 **Settings:** rounding on or off, the radius, an exception per app (also in the window menu), and the button layout.
 
@@ -383,12 +393,23 @@ app, to the value the portal's signal gives it; Qt got the signal itself. The wh
 | | Gets | What makes it read again | Seen |
 | --- | --- | --- | --- |
 | Shell, title bars | the palette as tokens | the shell swaps it and tells the compositor | not built |
-| NativeDesktop | `~/.local/state/dwerg/theme.json` | `nd-theme` watches the file. It looks for an app's own file and FormalShell's today; Dwerg's path is one more | its own live test does this for an app's file |
+| NativeDesktop | `~/.local/state/dwerg/theme.json`, [below](#the-file-apps-read) | `nd-theme` watches its folder | its own live test does this for an app's file |
 | **GTK 4, libadwaita** | `~/.config/gtk-4.0/dwerg.css`, imported by `gtk.css` | GTK reads `gtk.css` once, but parses it again, imports included, when a media feature changes. The portal's `contrast` therefore goes from 0 to 2 and back at once. GTK takes 2 as "less", which no style sheet asks for, and libadwaita turns high contrast on for 1 only. 2 is not a value the portal defines, so it does not stay | new colours within 12 ms of the change; high contrast stays off |
 | **GTK 3** | a theme of ours, on top of `adw-gtk3` if that is installed | GTK 3 reads a theme when its **name** changes, so there are two, `dwerg-a` and `dwerg-b`, used in turn | yes |
 | **Qt 6** | a `kdeglobals` in a folder of ours, added to `XDG_CONFIG_DIRS` | Qt's own KDE theme, built into it, reads it again after the portal's signal for `org.kde.kdeglobals.General`, `ColorScheme`. The session sets `QT_QPA_PLATFORMTHEME=kde` and `KDE_SESSION_VERSION=6` | new colours after 99 ms. No package is needed. `qt6ct` waits 3 s after a change of its file (`qt6ctplatformtheme.cpp`), so it is not used |
 | Ghostty, kitty, Alacritty | a colour file that their config imports | `SIGUSR2`, `SIGUSR1`, and Alacritty watches its files | read in their documents and source, not run |
 | Everything else | dark or light, and the accent, through the Settings portal | its signal | libadwaita takes the nearest of its nine accents from it |
+
+#### The file apps read
+
+`theme.json` has the palette, dark and light, and a table `desktop` with what else an app draws with: style, contrast, reduced motion and speed, fonts, text size, hinting, title bar buttons. A NativeDesktop app reads it before its first window, so
+the first frame is right, and starts no `gsettings` and waits for no portal. Any program may read it: names and types are in [nativedesktop-apps.md](design/nativedesktop-apps.md#the-look-from-one-file).
+
+* **It is a result and never a source.** `settings.toml` is the source. The file and the portal's signals are made from the same values in the same step, file first, so an app that hears both hears one thing.
+* **It is always there.** With GNOME's colours it holds GNOME's palette. The shell writes it at its start if anything differs, and that is before the session's first app is started: `settings.toml` can have changed while nobody was logged in.
+* **Each name is in each palette.** An app that misses one draws GNOME's value on somebody else's background.
+* **Only an app that can see it and is in a Dwerg session uses it.** One in a sandbox asks the portal, as everywhere. In a GNOME session the file is old, and `XDG_CURRENT_DESKTOP` keeps apps from it.
+* What the compositor can say better is not in it: the window's radius, which is no app's business here, and whether there is blur, which is a capability of the protocol.
 
 **What cannot follow while it runs,** and gets the colours when it is started again:
 
@@ -401,7 +422,7 @@ app, to the value the portal's signal gives it; Qt got the signal itself. The wh
 **The user's files stay the user's.** Everything Dwerg writes is in files of its own, and the only change to a file of the user is one line: the import at the
 top of `gtk.css` or of a terminal's config. What follows that line in the file wins over ours. When the file cannot be written, or
 defines the same colours itself as the owner's `gtk.css` does today, Settings says so and shows the line. Going back to GNOME's
-colours removes the files, the line and the theme's name, and puts back the theme that was set before. A running GTK 4 app then shows its
+colours removes the files for GTK and terminals, the line and the theme's name, and puts back the theme that was set before. A running GTK 4 app then shows its
 defaults (tested). Qt 6 is the exception: without the file its KDE theme would be light on a dark desktop, so the file stays and holds GNOME's colours.
 
 ### One change on the screen
@@ -416,8 +437,26 @@ style (`js/ui/layout.js`, `ScreenTransition`: the old picture for 250 ms, then 5
 4. When every visible window has committed, or after 250 ms, the old picture fades out over 500 ms and is dropped.
 
 An output with a fullscreen window is not held. An app that is later than 250 ms changes during the fade or after it, which is the one case where a
-change can be seen on its own. With no answer from the shell for 500 ms the wallpaper changes alone. The files are written again only if
-the palette differs.
+change can be seen on its own. With no answer from the shell for 500 ms the wallpaper changes alone. The toolkits' files are written again only if
+the palette differs, `theme.json` if anything in it does. A change of font or speed alone holds no picture.
+
+## Apps
+
+[nativedesktop-apps.md](design/nativedesktop-apps.md) says what makes an app feel like a part of the desktop. What that asks of Dwerg:
+
+**No app is recognised as ours.** Nothing in the compositor or the shell looks for NativeDesktop. The rules for frames and blur read what a window does, the bus names are the common ones, the file with the look and the form of a settings page are documented and open to
+any app. What our own apps have ahead of others is that they use all of it. Two limits: an app in a sandbox sees no file of the desktop, whoever made it, and GTK and Qt draw a shadow of their own, so their windows keep it.
+
+**An app is known by its id:** the name of its desktop file is the `app_id` of its windows. A program on the bus is matched to it by its process and not by what it says: the bus gives the process, and its cgroup is the unit the shell started the app in. So an app
+need not own a bus name with its id.
+
+**The shell starts each app as a transient service,** `app-dwerg-<id>@<random>.service`, not as a scope. A service keeps how its main process ended, so a crash can be told. `ExitType=cgroup` is part of it, since a program that only launches another and ends would otherwise take
+that one along. How the main process ended can be read while others of the unit still run, after a crash as soon as its core dump is written (tried with `systemd-run`). The shell passes an activation token.
+
+**Blur behind an app's window** (`ext-background-effect-v1`) is the blur of the popups, over one blurred picture for each window however many rectangles its region has. The capability follows `appearance.blur` and is taken back in power saver. The app then draws opaque
+colours, and until it has committed them, for 250 ms at most, the compositor goes on blurring: text never lies on a sharp picture of what is behind.
+
+**A page in Settings** comes from a schema file that an app installs. It names keys, titles and ranges, and no path: Settings writes the app's own `config.toml` in the config folder under its id and nothing else, so installing a file gives nobody a way to have another one written.
 
 ## Two built-in features that set requirements
 
@@ -473,7 +512,7 @@ offering it, and drops the content type when no other input method runs: a patch
 **Borrowed keys and commit** are `dwerg_input_method_v1` in the role protocol, given to one popup at a time. Besides keys and commit it
 can take back the last insert (`delete_surrounding_text`), which the picker's Backspace needs.
 
-1. The key opens the mapped `popup` at the caret, above or below it by the room there is, in the compositor. Without a
+1. The key, or a button in an app [that asks for it](#asking-for-the-picker), opens the mapped `popup` at the caret, above or below it by the room there is, in the compositor. Without a
    caret it opens in the middle of the focused window, and without a window in the middle of the output. Its place is fixed while it is open.
 2. The keyboard is borrowed in the same step, so no letter typed fast after the shortcut reaches the app. The app gets
    neither `wl_keyboard.leave` nor `text-input` `leave`: its caret stays, and so does its selection.
@@ -492,6 +531,15 @@ front of it. In a password field the picker does not remember what was used.
 
 GPUI needs `key` delivered as its ordinary key events, which joins the role patch. The same path serves the clipboard
 history, and later the on-screen keyboard. One case differs: an entry of the history chosen for an X11 app is not typed, since it can be a page long. It becomes the clipboard, which choosing it asks for anyway, and is pasted.
+
+#### Asking for the picker
+
+A chat has a button for emoji, and the picker of the desktop should open from it. **No protocol of our own is needed.** `text-input-v3` has `show_input_panel`, but by its own text that asks for an input panel such as an on-screen keyboard, which 4D will have to answer with one. What exists does it in two steps:
+
+1. The app gets a token from `xdg_activation_v1` with the serial of the press, and calls the action `emoji-picker` or `clipboard-history` of the shell's `org.freedesktop.Application` with it.
+2. The shell activates the popup's own surface with that token. The compositor opens it at the caret if the token's serial is the last press or key on the surface that has the focus. Any other token does nothing.
+
+So an app can only answer its user, as with a private protocol, and nothing comes back: the text arrives as if typed. A sandbox keeps apps from the shell's bus name, so those draw a picker of their own. The key works for them all the same.
 
 ## From a finger to the screen
 
@@ -768,6 +816,9 @@ What follows from it:
 * The rest of the desktop takes little from it: at rest it wakes nothing, a covered shell surface is not drawn, and memory that runs out costs a frame and not the session.
 
 ## When something crashes
+
+**An app.** The shell started it as a service, and `ExecMainCode` of the unit says how its main process ended. A signal or a core dump gives one notification with "Open again", and a loop of them one and not ten. Not when the session ends, and not when the user
+forced it to quit. Nothing is sent anywhere.
 
 **The shell.** Windows, focus, input and motion do not notice. The compositor drops open popups and keeps the last picture of the panel until a
 new shell commits its own. That takes work: Smithay lets go of a surface's textures when the surface is destroyed, and the panel of a

@@ -14,3 +14,14 @@ lock = "/tmp/dwerg-g815.lock"
 spare_gb = 6
 cores_away = 18
 cores_present = 12
+
+# `lab run --real`: the machine's own screens, on a VT beside the owner's locked session.
+[real]
+user = "fstest1"
+gpus = "NVIDIA RTX 5070 Laptop behind HDMI-A-1 and Intel Arrow Lake behind DP-2"
+vt = 8
+# Seconds after which systemd ends a session by itself.
+limit = 1500
+screens_lock = "/tmp/dwerg-g815-screens.lock"
+# Held on the skaibox, as FormalShell's rig does before it uses the same account.
+slot_lock = "/tmp/formalshell-g815-1.lock"

@@ -16,6 +16,11 @@ _forget:
 lint:
     {{ box }}cargo fmt --all --check
     {{ box }}cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
+    # Alone, as they are shipped: in the whole workspace each crate has the features that any other asked for.
+    {{ box }}cargo check --locked --package dwerg
+    {{ box }}cargo check --locked --package dwerg-shell
+    {{ box }}cargo check --locked --package dwerg-protocol --features client
+    {{ box }}cargo check --locked --package dwerg-protocol --features server
 
 # The programs the tests start.
 build:
