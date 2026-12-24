@@ -44,6 +44,13 @@ step towards the text colour. Every pair in the table that text uses is 4.5:1 or
 **White on GNOME's accent is 3.8:1.** That is enough for an icon (3:1), not for text. No text on `accent` in any size
 used here: labels go beside or under the accent, never on it.
 
+### In the bar and on the lock screen
+
+* The bar on an output with a notch is black in light mode as well, with the dark roles.
+* On a bar item's hover and open fill, the second text becomes `text`.
+* A card on the lock screen is black at 32 % over GNOME's lock wallpaper (blurred, 65 % brightness), with all text and icons
+  `#fafafb` in both modes: 4.7:1 over a white wallpaper.
+
 ### Material
 
 | | Surface colour over what is behind | Behind it |
@@ -136,7 +143,7 @@ GNOME's quick slider.
 * Optional stops: 4 px dots in `text-second`, under the knob, which holds within 6 px of one.
 * A click on the bar moves the knob there. A drag starts anywhere in the 28 px row. The knob is under the pointer on the
   next frame, with no smoothing.
-* Keys: `Left` and `Right` one step, `Page Up` and `Page Down` ten, `Home` and `End`. The scroll wheel is one step.
+* Keys: `Left` and `Right` one step, `Page Up` and `Page Down` ten (a song: 5 s and 30 s), `Home` and `End`. The scroll wheel is one step.
 * When the value changes from elsewhere, the knob jumps. It is never animated.
 
 ## Rows and cards
@@ -193,7 +200,7 @@ while typing.
   after a click.
 * A panel opened from the keyboard focuses its main control. Closing gives the focus back to the window.
 * `Tab` follows reading order. Arrows move inside a group.
-* Nothing smaller than 28 px takes a click.
+* Nothing smaller than 28 px takes a click. In the bar, whose items are 26 px high, 26.
 
 ## Icons
 

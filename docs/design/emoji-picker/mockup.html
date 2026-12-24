@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Emoji picker, Dwerg</title>
+<link rel="stylesheet" href="../shared/dwerg.css">
+<style>
+  .picker { width: 386px; height: 386px; z-index: 60; }
+  .query { position: absolute; left: 8px; right: 8px; top: 8px; height: 36px; border-radius: 12px; background: var(--control); display: flex; align-items: center; padding: 0 4px 0 11px; gap: 9px; }
+  .query .typed { white-space: pre; position: relative; }
+  .query .typed.hint { color: var(--text-second); }
+  .query .caret { width: 1px; height: 18px; background: var(--text); margin: 0 -9px 0 -9px; flex: none; }
+  .query .name { flex: 1; text-align: right; color: var(--text-second); min-width: 0; }
+  .query .ib { position: relative; flex: none; }
+  .grid { position: absolute; left: 12px; top: 48px; width: 360px; height: 280px; overflow: hidden; touch-action: none; }
+  .line { position: absolute; left: 0; width: 360px; height: 40px; display: flex; }
+  .line.head { align-items: end; padding: 0 6px 5px; color: var(--text-second); }
+  .cell { position: relative; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; font: 26px/1 "Noto Color Emoji", "Adwaita Sans"; }
+  .cell.sign { font: 400 20px/1 "Adwaita Sans", sans-serif; }
+  .cell.sel { background: var(--control); box-shadow: inset 0 0 0 2px var(--focus); }
+  .cell:active { background: var(--control-press); }
+  .cell .n { position: absolute; right: 2px; bottom: 2px; min-width: 14px; height: 14px; border-radius: 7px; background: var(--text); color: var(--surface); font: 700 10px/14px "Adwaita Sans"; text-align: center; }
+  .cell .more { position: absolute; right: 4px; bottom: 4px; width: 4px; height: 4px; border-radius: 2px; background: var(--text-second); }
+  .tabs { position: absolute; left: 8px; right: 8px; bottom: 8px; height: 36px; display: flex; justify-content: space-between; }
+  .tab { width: 32px; height: 36px; border-radius: 12px; display: grid; place-items: center; color: var(--text-second); }
+  .tab:hover { background: var(--control); color: var(--text); }
+  .tab.on { background: var(--control); color: var(--text); }
+  .none { position: absolute; left: 0; right: 0; top: 120px; text-align: center; }
+  .tones { padding: 6px; z-index: 70; }
+  .tones .two { display: flex; }
+  .tones .cell.on { background: var(--control-hover); }
+  .pasted { position: absolute; z-index: 65; }
+
+  .app { position: absolute; background: var(--window); color: var(--window-text); border-radius: 15px; box-shadow: 0 0 0 1px rgb(0 0 0 / .25), 0 12px 32px rgb(0 0 0 / .3); overflow: hidden; display: flex; flex-direction: column; }
+  .app header { height: 46px; flex: none; background: var(--window-head); display: grid; place-items: center; font-weight: 700; border-bottom: 1px solid var(--window-line); }
+  .app .talk { flex: 1; padding: 20px; display: flex; flex-direction: column; justify-content: flex-end; gap: 8px; }
+  .app .talk p { background: var(--bubble); padding: 9px 13px; border-radius: 16px; max-width: 70%; width: fit-content; }
+  .app .talk p.me { background: #1a5fb4; color: #fff; align-self: flex-end; }
+  .app .field { margin: 0 16px 16px; min-height: 40px; border-radius: 12px; background: var(--window-head); padding: 10px 14px; box-shadow: inset 0 0 0 2px var(--focus); white-space: pre-wrap; font-family: "Adwaita Sans", "Noto Color Emoji"; }
+  .app .doc { flex: 1; padding: 28px 36px; font-size: 17px; line-height: 27px; white-space: pre-wrap; font-family: "Adwaita Sans", "Noto Color Emoji"; }
+  .app .at { display: inline-block; width: 1.5px; height: 1.15em; background: var(--window-text); vertical-align: -0.2em; margin-right: -1.5px; }
+  .sheet { position: absolute; inset: 0; background: var(--wall-a); }
+  .label { position: absolute; font-weight: 700; color: #dfe8f2; }
+  [data-theme="light"] .label { color: #1b2f45; }
+</style>
+<body data-theme="dark">
+<script src="../shared/icons.js"></script>
+<script src="../shared/dwerg.js"></script>
+<script src="emoji-data.js"></script>
+<script>
+'use strict';
+const SIGNS = [
+  ['→', 'right arrow|flecha derecha|pijl rechts', ''], ['←', 'left arrow|flecha izquierda|pijl links', ''], ['↑', 'up arrow|flecha arriba|pijl omhoog', ''], ['↓', 'down arrow|flecha abajo|pijl omlaag', ''], ['↔', 'left right arrow|flecha izquierda y derecha|pijl links rechts', ''], ['↩', 'return arrow|flecha de retorno|enterpijl', 'enter intro'], ['⇒', 'implies|implica|dus', 'double arrow flecha pijl'],
+  ['€', 'euro|euro|euro', 'currency moneda valuta geld'], ['£', 'pound|libra|pond', 'currency moneda valuta'], ['¥', 'yen|yen|yen', 'currency moneda valuta'], ['¢', 'cent|centavo|cent', 'currency moneda valuta'], ['₿', 'bitcoin|bitcoin|bitcoin', 'currency moneda valuta'],
+  ['©', 'copyright|derechos de autor|auteursrecht', 'copyright'], ['®', 'registered|marca registrada|geregistreerd', ''], ['™', 'trademark|marca comercial|handelsmerk', 'tm'], ['°', 'degree|grado|graad', ''], ['№', 'numero|número|nummer', 'number'], ['§', 'section|sección|paragraafteken', ''], ['¶', 'paragraph|párrafo|alinea', ''],
+  ['±', 'plus minus|más menos|plusminus', ''], ['×', 'times|por|keer', 'multiply maal'], ['÷', 'divided by|dividido entre|gedeeld door', 'division'], ['≈', 'about equal|aproximado|ongeveer gelijk', 'approximately'], ['≠', 'not equal|distinto|ongelijk', ''], ['≤', 'less or equal|menor o igual|kleiner of gelijk', ''], ['≥', 'greater or equal|mayor o igual|groter of gelijk', ''], ['∞', 'infinity|infinito|oneindig', ''], ['√', 'square root|raíz cuadrada|wortel', ''], ['∑', 'sum|suma|som', ''], ['µ', 'micro|micro|micro', ''], ['π', 'pi|pi|pi', 'greek griego grieks'], ['Ω', 'omega|omega|omega', 'ohm greek griego grieks'],
+  ['…', 'ellipsis|puntos suspensivos|beletselteken', 'dots'], ['·', 'middle dot|punto medio|middenpunt', ''], ['•', 'bullet|viñeta|opsommingsteken', 'punto'], ['«', 'left guillemet|comillas de apertura|aanhalingsteken openen', 'quote'], ['»', 'right guillemet|comillas de cierre|aanhalingsteken sluiten', 'quote'], ['“', 'left double quote|comillas dobles de apertura|dubbel aanhalingsteken openen', ''], ['”', 'right double quote|comillas dobles de cierre|dubbel aanhalingsteken sluiten', ''], ['‘', 'left single quote|comilla simple de apertura|enkel aanhalingsteken openen', ''], ['’', 'apostrophe|apóstrofo|apostrof', 'comilla'], ['¿', 'inverted question mark|interrogación de apertura|omgekeerd vraagteken', ''], ['¡', 'inverted exclamation mark|exclamación de apertura|omgekeerd uitroepteken', ''],
+  ['ñ', 'n with tilde|eñe|n met tilde', 'letra'], ['ß', 'sharp s|eszett|ringel-s', 'letter letra'], ['ø', 'o with stroke|o con barra|o met streep', 'letter letra'], ['æ', 'ae ligature|ligadura ae|ae ligatuur', 'letter letra'], ['ç', 'c with cedilla|ce con cedilla|c met cedille', 'letter letra'], ['ë', 'e with trema|e con diéresis|e met trema', 'umlaut'], ['½', 'one half|un medio|een half', ''], ['¼', 'one quarter|un cuarto|een kwart', ''], ['²', 'squared|al cuadrado|kwadraat', ''], ['³', 'cubed|al cubo|derde macht', ''],
+  ['✓', 'check mark|marca de verificación|vinkje', 'visto'], ['✗', 'cross mark|cruz|kruisje', ''], ['■', 'square|cuadrado|vierkant', ''], ['●', 'circle|círculo|cirkel', ''], ['⌘', 'command key|tecla comando|commandotoets', ''],
+];
+const COLS = 9, STEP = 40, ROWS = 7;
+const TABS = [['emoji-recent', 'Most used'], ['emoji-people', 'Smileys and emotion'], ['emoji-body', 'People and body'], ['emoji-nature', 'Animals and nature'], ['emoji-food', 'Food and drink'],
+  ['emoji-travel', 'Travel and places'], ['emoji-activities', 'Activities'], ['emoji-objects', 'Objects'], ['emoji-symbols', 'Symbols'], ['emoji-flags', 'Flags'], ['accessories-character-map', 'Characters']];
+const TONES = ['', '🏻', '🏼', '🏽', '🏾', '🏿'];
+const TONE_NAMES = ['no skin tone', 'light', 'medium light', 'medium', 'medium dark', 'dark'];
+
+const fold = text => text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+const words = text => fold(text).split(/[^\p{L}\p{N}+]+/u).filter(Boolean);
+const ALL = [
+  ...EMOJI.map(([ch, group, names, more, one, two]) => {
+    const name = names.split('\t');
+    return { ch, group: group + 1, names: name, langs: name.map((n, l) => ({ name: words(n), more: more.split('\t')[l].split('|').flatMap(w => words(w)) })), one, two };
+  }),
+  ...SIGNS.map(([ch, names, more]) => ({ ch, group: 10, sign: true, names: names.split('|'), langs: names.split('|').map(name => ({ name: words(name), more: words(more) })) })),
+];
+const byChar = new Map(ALL.map(entry => [entry.ch, entry]));
+
+// Every word typed has to match. A whole word beats a beginning, a name beats a search word, use settles the rest.
+function search(text, uses) {
+  const asked = words(text);
+  if (!asked.length) return [];
+  const found = [];
+  for (const entry of ALL) {
+    let best = 0, lang = 0;
+    entry.langs.forEach(({ name, more }, l) => {
+      let sum = 0;
+      for (const word of asked) {
+        const score = name.includes(word) ? (name.length === asked.length ? 8 : name.at(-1) === word || name[0] === word ? 7 : 6) : more.includes(word) ? 5
+          : name.some(w => w.startsWith(word)) ? 4 : more.some(w => w.startsWith(word)) ? 2 : 0;
+        if (!score) return;
+        sum += score;
+      }
+      if (sum > best) [best, lang] = [sum, l];
+    });
+    if (!best) continue;
+    const { name } = entry.langs[lang];
+    found.push({ entry, lang, score: best + (name[0].startsWith(asked[0]) ? 1 : 0) - name.length * 0.1 + Math.min(3, Math.log2(1 + (uses.get(entry.ch) ?? 0)) / 2) });
+  }
+  return found.sort((a, b) => b.score - a.score).map(({ entry, lang }) => ({ entry, lang }));
+}
+
+class Picker {
+  constructor({ insert = () => {}, close = () => {} } = {}) {
+    Object.assign(this, { insert, close, text: '', stay: false, shift: false, alt: false, row: 0, col: 0, tab: 0, tones: null });
+    this.uses = new Map(['😂', '👍', '❤️', '🙏', '🎉', '🔥', '😅', '👀', '✨', '🤔', '🙌', '👋', '😍', '🚀', '✅', '😭', '💪', '→'].map((ch, i) => [ch, 40 - 2 * i]));
+    this.chosen = new Map([['👍', [3]], ['🙏', [3]]]);
+    this.lastTone = [3];
+    this.typed = el('span', 'typed');
+    this.name = el('span', 'name caption cut', { role: 'status' });
+    this.pin = Tip.bind(el('button', 'ib s28', { onclick: () => { this.stay = !this.stay; this.sync(); } }, icon('view-pin')), 'Keep open');
+    this.grid = el('div', 'grid', { role: 'grid', 'aria-label': 'Emoji' });
+    this.tabs = el('div', 'tabs', { role: 'tablist' }, TABS.map(([name, label], i) => Tip.bind(el('button', 'tab', { role: 'tab', onclick: () => this.go(i) }, icon(name)), label)));
+    this.node = el('section', 'surface r20 picker', { role: 'dialog', 'aria-label': 'Emoji' },
+      el('div', 'query', {}, icon('edit-find'), this.typed, el('i', 'caret'), this.name, this.pin), this.grid, this.tabs);
+    this.node.addEventListener('pointerdown', event => event.preventDefault());
+    addEventListener('pointerup', () => clearTimeout(this.press));
+    this.scroll = new Spring(0, y => this.draw(y));
+    this.grid.addEventListener('wheel', event => {
+      event.preventDefault();
+      this.closeTones();
+      const y = Math.max(0, Math.min(this.max, this.scroll.value + event.deltaY));
+      this.scroll.jump(y);
+      clearTimeout(this.rest);
+      this.rest = setTimeout(() => this.scroll.to(Math.round(y / STEP) * STEP, 'settle'), 90);
+    }, { passive: false });
+    this.reset();
+  }
+  get max() { return Math.max(0, (this.lines.length - ROWS) * STEP); }
+  get cell() { return this.lines[this.row]?.cells?.[this.col]; }
+
+  reset() {
+    Object.assign(this, { text: '', stay: false, inserted: [], tab: 0 });
+    this.closeTones();
+    this.layout();
+  }
+  shape(entry) {
+    if (!entry.one) return entry.ch;
+    const tone = this.chosen.get(entry.ch) ?? this.lastTone;
+    return this.toned(entry, tone);
+  }
+  toned(entry, [a, b = a]) {
+    if (!a && !b) return entry.ch;
+    if (entry.two && a !== b && a && b) return entry.two.replaceAll('~', TONES[a]).replaceAll('^', TONES[b]);
+    return entry.one.replaceAll('~', TONES[a || b]);
+  }
+  // The whole list as lines of one height: a heading or nine cells.
+  layout() {
+    const lines = [];
+    const add = list => { for (let i = 0; i < list.length; i += COLS) lines.push({ cells: list.slice(i, i + COLS) }); };
+    this.found = this.text.trim() ? search(this.text, this.uses) : null;
+    this.starts = [];
+    if (this.found) add(this.found.slice(0, 180));
+    else {
+      this.starts[0] = 0;
+      add([...this.uses].sort((a, b) => b[1] - a[1]).slice(0, 18).map(([ch]) => ({ entry: byChar.get(ch), lang: 0 })).filter(({ entry }) => entry));
+      for (let g = 1; g < TABS.length; g++) {
+        this.starts[g] = lines.length;
+        lines.push({ head: TABS[g][1] });
+        add(ALL.filter(entry => entry.group === g).map(entry => ({ entry, lang: 0 })));
+      }
+    }
+    this.lines = lines;
+    this.row = this.col = 0;
+    this.scroll.jump(0);
+    this.sync();
+  }
+  // Only the lines in view exist. A line crossing an edge has the opacity of the part of it that shows.
+  draw(y) {
+    if (!this.lines) return;
+    const first = Math.floor(y / STEP);
+    this.firstCells = this.lines[Math.ceil(y / STEP)]?.head ? Math.ceil(y / STEP) + 1 : Math.ceil(y / STEP);
+    const nodes = [];
+    for (let i = first; i <= first + ROWS && i < this.lines.length; i++) {
+      const line = this.lines[i];
+      const top = i * STEP - y;
+      const inside = Math.max(0, Math.min(STEP, top + STEP, ROWS * STEP - top)) / STEP;
+      if (!inside) continue;
+      const style = { transform: `translateY(${top}px)`, opacity: inside };
+      if (line.head) nodes.push(el('div', 'line head caption-strong', { style, textContent: line.head }));
+      else nodes.push(el('div', 'line', { style, role: 'row' }, line.cells.map(({ entry }, c) => {
+        const selected = i === this.row && c === this.col;
+        const cell = el('button', `cell ${entry.sign ? 'sign' : ''} ${selected ? 'sel' : ''}`, { role: 'gridcell', tabIndex: -1, 'aria-label': entry.names[0], textContent: this.shape(entry) });
+        if (selected && entry.one) cell.append(el('i', 'more'));
+        if (this.alt && i === this.firstCells) cell.append(el('span', 'n', { textContent: c + 1 }));
+        cell.addEventListener('pointermove', event => { if (event.movementX || event.movementY) this.select(i, c, false); });
+        cell.addEventListener('pointerdown', event => {
+          this.held = false;
+          if (event.button === 0) this.press = setTimeout(() => { this.held = true; this.select(i, c, false); this.openTones(); }, 400);
+        });
+        cell.addEventListener('click', event => { if (this.held) return; this.select(i, c, false); this.choose(event.shiftKey); });
+        cell.addEventListener('contextmenu', event => { event.preventDefault(); this.select(i, c, false); this.openTones(); });
+        return cell;
+      })));
+    }
+    if (this.found && !this.found.length) nodes.push(el('p', 'none second', { textContent: `Nothing found for “${this.text.trim()}”` }));
+    this.grid.replaceChildren(...nodes);
+    const on = this.found ? -1 : this.starts.findLastIndex(start => start * STEP <= y + 1);
+    [...this.tabs.children].forEach((tab, i) => { tab.classList.toggle('on', i === on); tab.setAttribute('aria-selected', i === on); });
+  }
+  sync() {
+    this.typed.textContent = this.text || 'Search';
+    this.typed.classList.toggle('hint', !this.text);
+    this.typed.nextSibling.style.order = this.text ? 0 : -1;
+    this.node.querySelector('.query svg').style.order = -2;
+    if (!this.text) this.typed.nextSibling.style.margin = '0 -8px 0 0'; else this.typed.nextSibling.style.margin = '0 0 0 -8px';
+    const cell = this.cell;
+    this.name.textContent = this.note ?? (cell ? cell.entry.names[cell.lang] : '');
+    const stay = this.stay || this.shift;
+    this.pin.classList.toggle('on', stay);
+    this.pin.setAttribute('aria-pressed', stay);
+    this.draw(this.scroll.value);
+  }
+  select(row, col, follow = true) {
+    if (row === this.row && col === this.col) return;
+    Object.assign(this, { row, col });
+    this.closeTones();
+    if (follow) {
+      const top = row * STEP, y = this.scroll.target;
+      const above = this.lines[row - 1]?.head ? top - STEP : top;
+      if (above < y) this.scroll.jump(above);
+      else if (top + STEP > y + ROWS * STEP) this.scroll.jump(top - (ROWS - 1) * STEP);
+    }
+    this.sync();
+  }
+  move(dx, dy) {
+    let { row, col } = this;
+    if (dy) {
+      do row += dy; while (this.lines[row]?.head);
+      if (!this.lines[row]) return;
+      col = Math.min(col, this.lines[row].cells.length - 1);
+    } else {
+      col += dx;
+      if (col < 0 || col >= (this.lines[row]?.cells.length ?? 0)) {
+        do row += dx; while (this.lines[row]?.head);
+        if (!this.lines[row]) return;
+        col = dx < 0 ? this.lines[row].cells.length - 1 : 0;
+      }
+    }
+    this.select(row, col);
+  }
+  go(tab) {
+    if (this.found) { this.text = ''; this.layout(); }
+    const start = this.starts[tab];
+    this.closeTones();
+    this.scroll.to(Math.min(this.max, start * STEP), 'move');
+    Object.assign(this, { row: start + (tab ? 1 : 0), col: 0 });
+    this.sync();
+  }
+  type(text) { this.text += text; this.note = null; this.layout(); }
+  choose(stay = false, shape) {
+    const cell = this.cell;
+    if (!cell) return;
+    this.uses.set(cell.entry.ch, (this.uses.get(cell.entry.ch) ?? 0) + 1);
+    const text = shape ?? this.shape(cell.entry);
+    this.closeTones();
+    this.inserted.push(text);
+    this.insert(text);
+    if (!stay && !this.stay) this.close();
+    else this.sync();
+  }
+
+  openTones() {
+    const entry = this.cell?.entry;
+    if (!entry?.one) return;
+    this.closeTones();
+    const own = this.chosen.get(entry.ch) ?? this.lastTone;
+    this.tones = { entry, at: [own[0], own[1] ?? own[0]], person: 0 };
+    this.strip = el('div', 'card menu tones', { role: 'menu', 'aria-label': 'Skin tone' });
+    this.node.append(this.strip);
+    this.drawTones();
+    const cols = 6;
+    const x = 12 + this.col * STEP + STEP / 2, y = 48 + this.row * STEP - this.scroll.target;
+    const width = cols * STEP + 12, height = (entry.two ? 80 : 40) + 12;
+    const below = y + STEP + 4 + height <= 48 + ROWS * STEP;
+    const left = Math.max(7, Math.min(384 - width - 7, x - width / 2));
+    Object.assign(this.strip.style, { left: left + 'px', top: (below ? y + STEP + 4 : y - height - 4) + 'px', transformOrigin: `${x - left}px ${below ? 0 : 100}%` });
+    new Spring(0, v => { if (this.strip) { this.strip.style.opacity = v; this.strip.style.transform = v === 1 ? '' : `scale(${0.96 + 0.04 * v})`; } }).to(1, 'quick');
+  }
+  drawTones() {
+    const { entry, at, person } = this.tones;
+    const line = who => el('div', 'two', {}, TONES.map((_, i) => {
+      const pair = [...at];
+      if (entry.two) { pair[who] = i; if (!i) pair.fill(0); else if (!pair[1 - who]) pair[1 - who] = i; } else pair.fill(i);
+      return el('button', `cell ${at[who] === i ? (who === person ? 'sel' : 'on') : ''}`, { role: 'menuitemradio', 'aria-label': TONE_NAMES[i], textContent: this.toned(entry, pair), onclick: () => { this.tones.at = pair; this.pickTone(); } });
+    }));
+    this.strip.replaceChildren(...(entry.two ? [line(0), line(1)] : [line(0)]));
+  }
+  toneKey(key) {
+    const { entry, at, person } = this.tones;
+    const set = i => {
+      if (entry.two) { at[person] = i; if (!i) at.fill(0); else if (!at[1 - person]) at[1 - person] = i; } else at.fill(i);
+      this.drawTones();
+    };
+    if (key === 'ArrowLeft') set((at[person] + 5) % 6);
+    else if (key === 'ArrowRight') set((at[person] + 1) % 6);
+    else if (/^[1-6]$/.test(key)) set(+key - 1);
+    else if (entry.two && (key === 'ArrowUp' || key === 'ArrowDown')) { this.tones.person = key === 'ArrowUp' ? 0 : 1; this.drawTones(); }
+    else if (key === 'Enter') this.pickTone();
+    else if (key === 'Escape' || key === 'ArrowDown') { this.closeTones(); }
+  }
+  pickTone() {
+    const { entry, at } = this.tones;
+    const tone = at[0] === at[1] ? [at[0]] : [...at];
+    this.chosen.set(entry.ch, tone);
+    this.lastTone = tone.slice(0, 1);
+    this.choose(this.shift);
+  }
+  closeTones() { this.strip?.remove(); this.strip = this.tones = null; }
+
+  // Returns false for a key the picker leaves alone.
+  key(event) {
+    const { key, altKey, ctrlKey, shiftKey } = event;
+    if (this.tones) this.toneKey(key);
+    else if (altKey && /^Digit[1-9]$/.test(event.code)) {
+      const first = this.firstCells, line = this.lines[first]?.cells;
+      const col = +event.code.at(-1) - 1;
+      if (line?.[col]) { this.select(first, col); this.choose(shiftKey); }
+    } else if (altKey && key === 'ArrowDown') this.openTones();
+    else if (ctrlKey && key === 'p') { this.stay = !this.stay; this.sync(); }
+    else if (ctrlKey && key === 'Backspace') { this.text = ''; this.layout(); }
+    else if (key === 'ArrowLeft') this.move(-1, 0);
+    else if (key === 'ArrowRight') this.move(1, 0);
+    else if (key === 'ArrowUp') this.move(0, -1);
+    else if (key === 'ArrowDown') this.move(0, 1);
+    else if (key === 'PageDown') for (let i = 0; i < ROWS - 1; i++) this.move(0, 1);
+    else if (key === 'PageUp') for (let i = 0; i < ROWS - 1; i++) this.move(0, -1);
+    else if (key === 'Tab') { const on = Math.max(0, [...this.tabs.children].findIndex(tab => tab.classList.contains('on'))); this.go((on + (shiftKey ? TABS.length - 1 : 1)) % TABS.length); }
+    else if (key === 'Enter') this.choose(shiftKey);
+    else if (key === 'Escape') { if (this.text) { this.text = ''; this.layout(); } else this.close(); }
+    else if (key === 'Backspace') {
+      if (this.text) { this.text = [...this.text].slice(0, -1).join(''); this.layout(); } else if (this.inserted.length) this.takeBack?.(this.inserted.pop());
+    } else if ([...key].length === 1 && !ctrlKey && !altKey) this.type(key);
+    else return false;
+    return true;
+  }
+  hold(name, down) { if (this[name] !== down) { this[name] = down; this.sync(); } }
+}
+
+/* ---- The desktop around it ---- */
+const ui = { theme: Params.get('theme') ?? 'dark', blur: Params.get('blur') ?? 'off', place: Params.get('place') ?? 'chat' };
+let output, field, caret, picker, text = '';
+const START = { chat: 'See you at the harbour at eight ', edge: 'Lunch on the terrace, bring sunscreen ', unknown: '', signs: 'Room temperature is 21 ' };
+
+function build() {
+  document.body.dataset.theme = ui.theme;
+  document.body.dataset.blur = ui.blur;
+  output?.remove();
+  output = el('main', 'output', { style: { width: '2560px', height: '1440px', left: 0, top: 0 } }, el('div', 'wall'));
+  document.body.prepend(output);
+  output.append(el('header', 'bar', {}, el('div', 'item', { style: { left: '12px', gap: '6px' } }, el('i', '', { style: { width: '29px', height: '8px', borderRadius: '4px', background: 'currentColor' } })), el('div', 'item num', { textContent: '21:14', style: { left: Shot ? '1253px' : 'calc(50vw - 27px)', padding: '0 9px' } })));
+  if (ui.place === 'sheet') { output.querySelector('.bar').remove(); return sheet(); }
+  text = START[ui.place];
+  const doc = ui.place === 'signs' || ui.place === 'unknown';
+  const size = doc ? { left: '120px', top: '96px', width: '760px', height: '560px' } : ui.place === 'edge' ? { left: '700px', top: Shot ? '700px' : 'calc(100vh - 56px - 480px)', width: '560px', height: Shot ? '720px' : '460px' } : { left: '120px', top: '96px', width: '620px', height: '420px' };
+  caret = el('i', 'at');
+  field = el('div', doc ? 'doc' : 'field');
+  output.append(el('div', 'app', { style: size }, el('header', '', { textContent: { signs: 'Notes', unknown: 'Old X11 app' }[ui.place] ?? 'Ana Prieto' }),
+    doc ? null : el('div', 'talk', {}, el('p', '', { textContent: 'The photos came out great' }), el('p', '', { textContent: 'Dinner tonight?' }), el('p', 'me', { textContent: 'Yes! The place by the water' })), field));
+  picker = new Picker({ insert: chars => { text += chars; write(); }, close: () => setOpen(false) });
+  picker.takeBack = chars => { if (text.endsWith(chars)) text = text.slice(0, -chars.length); write(); };
+  picker.node.style.display = 'none';
+  output.append(picker.node);
+  write();
+  setOpen(!Params.has('closed'));
+}
+function write() { field.replaceChildren(text, caret); }
+// 8 px under the caret, first column at the caret. Above it when there is no room. Without a caret, the middle of the window.
+function setOpen(open) {
+  if (!picker) return;
+  Tip.hide();
+  if (open) {
+    picker.reset();
+    const at = caret.getBoundingClientRect();
+    const view = Shot ? { w: 2560, h: 1440 } : { w: innerWidth, h: innerHeight - 56 };
+    let x = at.x - 33, y = at.bottom + 8;
+    if (y + 386 > view.h - 8) y = at.top - 8 - 386;
+    if (ui.place === 'unknown') {
+      const box = output.querySelector('.app').getBoundingClientRect();
+      x = box.x + (box.width - 386) / 2; y = box.y + (box.height - 386) / 2;
+    }
+    Object.assign(picker.node.style, { left: Math.round(Math.max(8, Math.min(view.w - 394, x))) + 'px', top: Math.round(Math.max(40, y)) + 'px' });
+  }
+  picker.node.style.display = open ? '' : 'none';
+  picker.closeTones();
+  caret.style.animation = '';
+}
+const isOpen = () => picker && picker.node.style.display !== 'none';
+
+addEventListener('keydown', event => {
+  if (event.target.closest?.('.mock') || ui.place === 'sheet') return;
+  if (event.ctrlKey && event.key === '.') { event.preventDefault(); return setOpen(!isOpen()); }
+  if (isOpen()) {
+    if (event.key === 'Shift') picker.hold('shift', true);
+    if (event.key === 'Alt') picker.hold('alt', true);
+    if (picker.key(event)) event.preventDefault();
+    return;
+  }
+  if (event.key === 'Backspace') text = [...text].slice(0, -1).join('');
+  else if (event.key === 'Enter') text += '\n';
+  else if ([...event.key].length === 1 && !event.ctrlKey && !event.altKey) text += event.key;
+  else return;
+  event.preventDefault();
+  write();
+});
+addEventListener('keyup', event => { if (picker && event.key === 'Shift') picker.hold('shift', false); if (picker && event.key === 'Alt') picker.hold('alt', false); });
+addEventListener('pointerdown', event => { if (isOpen() && !picker.node.contains(event.target) && !event.target.closest('.mock')) setOpen(false); });
+
+function sheet() {
+  output.style.width = '1700px'; output.style.height = '940px';
+  output.append(el('div', 'sheet'));
+  const show = (label, i, change) => {
+    const x = 32 + (i % 4) * 418, y = 26 + Math.floor(i / 4) * 458;
+    const p = new Picker();
+    Object.assign(p.node.style, { left: x + 'px', top: y + 30 + 'px' });
+    output.append(el('div', 'label', { textContent: label, style: { left: x + 8 + 'px', top: y + 'px' } }), p.node);
+    change(p);
+  };
+  show('Opened', 0, () => {});
+  show('Spanish: “cora”', 1, p => p.type('cora'));
+  show('Dutch: “vuur”', 2, p => p.type('vuur'));
+  show('Nothing found', 3, p => p.type('qwzx'));
+  show('Skin tone', 4, p => { p.type('wave'); p.select(0, p.found.findIndex(({ entry }) => entry.ch === '👋')); p.openTones(); });
+  show('Two people', 5, p => { p.type('holding hands'); p.select(0, 0); p.chosen.set(p.cell.entry.ch, [2, 5]); p.openTones(); });
+  show('Characters', 6, p => { p.go(10); });
+  show('Shift and Alt held', 7, p => { p.go(4); p.move(1, 0); p.hold('shift', true); p.hold('alt', true); });
+}
+
+document.body.append(el('nav', 'mock', { 'aria-label': 'Mockup' },
+  el('button', '', { textContent: 'Open or close (Ctrl+.)', onclick: event => { event.target.blur(); setOpen(!isOpen()); } }),
+  control('Where', [['chat', 'At the caret'], ['edge', 'Near the bottom edge'], ['unknown', 'No caret known'], ['signs', 'In a document'], ['sheet', 'All states']], ui.place, v => { ui.place = v; document.activeElement.blur(); document.body.style.overflow = v === 'sheet' ? 'auto' : ''; build(); }),
+  control('Theme', [['dark', 'Dark'], ['light', 'Light'], ['flexoki', 'Flexoki']], ui.theme, v => { ui.theme = v; document.activeElement.blur(); build(); }),
+  control('Blur', [['off', 'Off'], ['on', 'On']], ui.blur, v => { ui.blur = v; document.activeElement.blur(); build(); }),
+  control('Motion', [['1', 'Normal'], ['0.1', 'At 10 %'], ['0', 'Reduced']], '1', v => { Motion.reduced = v === '0'; Motion.speed = +v || 1; document.activeElement.blur(); })));
+
+Promise.all([document.fonts.load('700 14px "Adwaita Sans"'), document.fonts.load('26px "Noto Color Emoji"')]).then(() => {
+  build();
+  if (Params.has('q')) picker.type(Params.get('q'));
+  if (Params.has('tone')) picker.openTones();
+  document.documentElement.dataset.ready = 'yes';
+});
+</script>
+</body>
+</html>
