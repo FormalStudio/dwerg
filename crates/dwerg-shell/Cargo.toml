@@ -22,5 +22,8 @@ uuid.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

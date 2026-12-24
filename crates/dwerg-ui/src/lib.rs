@@ -6,6 +6,7 @@
 #![warn(missing_docs)]
 
 pub mod bar;
+pub mod dash;
 pub mod dots;
 pub mod spring;
 pub mod style;

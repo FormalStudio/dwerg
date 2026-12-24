@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 
 use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, WindowState};
-use dwerg_ui::gpui::{App, Entity, EventEmitter, SharedString};
+use dwerg_ui::gpui::{App, DisplayId, Entity, EventEmitter, SharedString};
+use uuid::Uuid;
 use wayland_client::WEnum;
 
 use crate::surface::{self, DesktopEvent};
@@ -20,6 +21,13 @@ pub struct Output {
     pub size: (i32, i32),
     /// Whether it is the main one.
     pub primary: bool,
+}
+
+impl Output {
+    /// The display's id, which GPUI makes from the connector.
+    fn uuid(&self) -> Uuid {
+        Uuid::new_v5(&Uuid::NAMESPACE_DNS, self.name.as_bytes())
+    }
 }
 
 /// A workspace.
@@ -180,6 +188,19 @@ impl Desktop {
         false
     }
 
+    /// The output that is a display of GPUI's, once the compositor has told of it.
+    pub fn output(&self, display: DisplayId, cx: &App) -> Option<(u32, &Output)> {
+        let uuid = cx.find_display(display)?.uuid().ok()?;
+        self.outputs.iter().find(|(_, output)| output.uuid() == uuid).map(|(id, output)| (*id, output))
+    }
+
+    /// GPUI's display of the primary output.
+    pub fn primary(&self, cx: &App) -> Option<DisplayId> {
+        let uuid = self.outputs.values().find(|output| output.primary)?.uuid();
+        let is_primary = |display: &DisplayId| cx.find_display(*display).and_then(|d| d.uuid().ok()) == Some(uuid);
+        cx.displays().iter().map(|display| display.id()).find(is_primary)
+    }
+
     /// How many workspaces an output has, and which one it shows.
     pub fn view(&self, output: u32) -> (usize, usize) {
         let of = || self.workspaces.values().filter(move |workspace| workspace.output == output);
@@ -247,8 +268,22 @@ impl Desktop {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A desktop with a window of each of these apps, numbered from 1 and each used after the one before it.
+    pub(crate) fn with_windows(apps: &[&str]) -> Desktop {
+        let mut desktop = Desktop::default();
+        for (app_id, number) in apps.iter().zip(1..) {
+            let mut opened = window(number, app_id);
+            if let DesktopEvent::Window { title, .. } = &mut opened {
+                *title = format!("Title {number}");
+            }
+            desktop.apply(opened);
+            desktop.apply(DesktopEvent::Focus { window: number });
+        }
+        desktop
+    }
 
     fn window(window: u32, app_id: &str) -> DesktopEvent {
         let state = WEnum::Value(WindowState::empty());

@@ -6,6 +6,10 @@
 //! they are drawn with. Each part of the shell is a module of its own beside them.
 #![warn(missing_docs)]
 
+pub mod apps;
+pub mod dash;
+mod focus;
+mod icon;
 pub mod look;
 pub mod model;
 pub mod panel;

@@ -1,153 +1,8 @@
-//! The real shell: panel, dash, search and labels.
+//! The top bar.
 
-use std::time::{Duration, Instant};
+use dwerg_test::golden;
 
-use dwerg_comp::{ClockKind, control::Command};
-use dwerg_test::{Desk, DeskOptions, Image, Report, ScriptedClient, golden, program, root};
-use tempfile::TempDir;
-
-const LEFT: u32 = 0x110;
-const ESCAPE: u32 = 1;
-const TAB: u32 = 15;
-const ENTER: u32 = 28;
-const RIGHT: u32 = 106;
-const NETWORK: &str = "network-wired-symbolic";
-const VOLUME: &str = "audio-volume-high-symbolic";
-const POWER: &str = "system-shutdown-symbolic";
-const STATUS: [&str; 3] = [NETWORK, VOLUME, POWER];
-
-/// The shell at a time that stands still, with a window so that there are two workspaces.
-struct Stage {
-    desk: Desk,
-    _app: ScriptedClient,
-    _settings: TempDir,
-}
-
-struct Scene<'a> {
-    outputs: &'a [&'a str],
-    settings: &'a str,
-    clock: &'a str,
-    language: &'a str,
-    windows: usize,
-    /// Whether the bar has the keyboard.
-    keyboard: bool,
-}
-
-impl Default for Scene<'_> {
-    fn default() -> Self {
-        Self {
-            outputs: &["1920x1080"],
-            settings: "appearance.dark = true",
-            clock: "Dec 24\u{2002}10:10",
-            language: "en_US.UTF-8",
-            windows: 1,
-            keyboard: false,
-        }
-    }
-}
-
-impl Scene<'_> {
-    fn open(self) -> Stage {
-        let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("settings.toml");
-        std::fs::write(&file, self.settings).unwrap();
-        let mut shell = vec!["env".into(), format!("LANG={}", self.language).into(), program("examples/stage").into()];
-        shell.extend([file.into_os_string(), self.clock.into()]);
-        shell.extend(STATUS.map(Into::into));
-        shell.extend(self.keyboard.then(|| "keyboard".into()));
-        let outputs = self.outputs.iter().map(ToString::to_string).collect();
-        let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
-        let mut app = desk.connect();
-        for _ in 0..self.windows {
-            app.window("org.example.Notes", (400, 300), 0xff80_8080);
-        }
-        // Not on the bar, which is under where it begins.
-        desk.control(&Command::Pointer { x: 320., y: 300. });
-        let stage = Stage { desk, _app: app, _settings: folder };
-        let panels = self.outputs.len();
-        stage.rest(|report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() >= panels);
-        stage
-    }
-}
-
-impl Stage {
-    /// Waits until something is so and the shell has nothing more to draw.
-    fn rest(&self, so: impl Fn(&Report) -> bool) {
-        let commits = |report: &Report| report.surfaces.iter().map(|surface| surface.commits).sum::<u64>();
-        let (mut last, mut since) = (0, Instant::now());
-        self.desk.until("the shell has drawn everything", |report| {
-            if commits(report) != last || !so(report) {
-                (last, since) = (commits(report), Instant::now());
-            }
-            since.elapsed() > Duration::from_millis(400)
-        });
-        self.desk.frame();
-    }
-
-    fn point(&self, x: f64, y: f64) {
-        self.desk.control(&Command::Pointer { x, y });
-        self.rest(|_| true);
-    }
-
-    fn click(&self) {
-        for pressed in [true, false] {
-            self.desk.control(&Command::Button { code: LEFT, pressed });
-        }
-        self.rest(|_| true);
-    }
-
-    fn key(&self, code: u32) {
-        for pressed in [true, false] {
-            self.desk.control(&Command::Key { code, pressed });
-        }
-        self.rest(|_| true);
-    }
-
-    /// The bar of an output that is this many pixels high.
-    fn bar(&self, output: u32, height: u32) -> Image {
-        crop(&self.desk.capture(output), 0, height)
-    }
-}
-
-/// These rows of a picture.
-fn crop(image: &Image, from: u32, height: u32) -> Image {
-    let row = image.width as usize * 4;
-    let pixels = image.pixels[from as usize * row..][..height as usize * row].to_vec();
-    Image { width: image.width, height, pixels }
-}
-
-/// Left, top, width and height.
-type Rect = [i64; 4];
-
-/// The smallest rectangle round what is different in two pictures.
-fn changed(before: &Image, after: &Image) -> Rect {
-    let places = (0..before.height).flat_map(|y| (0..before.width).map(move |x| (x, y)));
-    around(places.filter(|(x, y)| before.at(*x, *y) != after.at(*x, *y)))
-}
-
-fn around(places: impl Iterator<Item = (u32, u32)>) -> Rect {
-    let [mut left, mut top, mut right, mut bottom] = [i64::MAX, i64::MAX, 0, 0];
-    for (x, y) in places {
-        (left, right) = (left.min(x.into()), right.max(i64::from(x) + 1));
-        (top, bottom) = (top.min(y.into()), bottom.max(i64::from(y) + 1));
-    }
-    assert!(right > 0, "nothing is there");
-    [left, top, right - left, bottom - top]
-}
-
-/// The rectangles of GNOME's bar with this id, from left to right.
-fn gnome(scene: &str, id: &str) -> Vec<Rect> {
-    let file = root().join("docs/research/gnome/geometry.json");
-    let all: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    let nodes = all[scene].as_array().unwrap().iter().filter(|node| node["id"] == id);
-    nodes.map(|node| ["x", "y", "w", "h"].map(|key| node[key].as_f64().unwrap() as i64)).collect()
-}
-
-fn near(what: &str, ours: Rect, theirs: Rect) {
-    let edges = |[x, y, width, height]: Rect| [x, y, x + width, y + height];
-    let off = edges(ours).into_iter().zip(edges(theirs)).map(|(a, b)| (a - b).abs()).max();
-    assert!(off <= Some(1), "{what} is at {ours:?}, GNOME's at {theirs:?}");
-}
+use crate::stage::{ENTER, ESCAPE, LEFT, RIGHT, Scene, TAB, around, changed, gnome, near};
 
 #[test]
 fn the_bar_is_where_gnomes_is() {
@@ -203,18 +58,18 @@ fn a_click_opens_the_overview_and_a_pointer_that_leaves_leaves_no_trace() {
     let rest = stage.bar(1, 32);
     stage.point(36., 0.);
     let hovered = stage.bar(1, 32);
-    stage.click();
+    stage.click(LEFT);
     let open = stage.bar(1, 32);
     golden!("shell", "bar-open", open);
     assert!(rest != hovered && hovered != open);
-    stage.click();
+    stage.click(LEFT);
     stage.point(640., 400.);
     assert!(stage.bar(1, 32) == rest);
 }
 
 #[test]
 fn keys_go_through_the_bar_and_open_what_they_are_on() {
-    let stage = Scene { outputs: &["1280x720"], keyboard: true, ..Scene::default() }.open();
+    let stage = Scene { outputs: &["1280x720"], focus: Some("focus-bar"), ..Scene::default() }.open();
     let first = stage.bar(1, 32);
     stage.key(TAB);
     golden!("shell", "bar-focus", stage.bar(1, 32));

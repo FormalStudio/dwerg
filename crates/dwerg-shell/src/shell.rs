@@ -4,6 +4,8 @@ use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, DisplayId, Entity};
 
 use crate::{
+    apps::Apps,
+    dash::{self, Dash},
     look::Look,
     model::{Action, Desktop},
     panel::{self, Panel, Shown},
@@ -13,7 +15,10 @@ use crate::{
 pub struct Shell {
     settings: Settings,
     shown: Shown,
+    apps: Entity<Apps>,
     bars: HashMap<DisplayId, Entity<Panel>>,
+    /// Of the primary display.
+    dash: Option<Entity<Dash>>,
 }
 
 impl Shell {
@@ -21,10 +26,13 @@ impl Shell {
     pub fn start(settings: Settings, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
-        let shell = cx.new(|_| Self { settings, shown, bars: HashMap::new() });
+        let apps = Apps::start(&settings.dock, desktop.clone(), cx);
+        let shell = cx.new(|_| Self { settings, shown, apps, bars: HashMap::new(), dash: None });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
+        let primary = shell.clone();
+        cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_dash(cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         shell
@@ -32,16 +40,41 @@ impl Shell {
 
     /// Does what a key that opens no surface is for.
     fn act(&self, action: &str, cx: &mut App) {
-        if action == "focus-bar" {
-            self.focus_bar(cx);
+        match action {
+            "focus-bar" => self.focus_bar(cx),
+            "focus-dash" => self.focus_dash(cx),
+            _ => {}
         }
     }
 
     /// Gives the keyboard to the bar of the primary display.
     pub fn focus_bar(&self, cx: &mut App) {
-        let primary = cx.primary_display().and_then(|display| self.bars.get(&display.id()));
+        let primary = self.shown.desktop.read(cx).primary(cx).and_then(|display| self.bars.get(&display));
         if let Some(bar) = primary.or_else(|| self.bars.values().next()) {
             bar.update(cx, Panel::take_keyboard);
+        }
+    }
+
+    /// Gives the keyboard to the dash.
+    pub fn focus_dash(&self, cx: &mut App) {
+        if let Some(dash) = &self.dash {
+            dash.update(cx, Dash::take_keyboard);
+        }
+    }
+
+    /// Has the dash on the primary display.
+    fn cover_dash(&mut self, cx: &mut App) {
+        let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
+        if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
+            return;
+        }
+        if let Some(dash) = self.dash.take() {
+            dash.update(cx, |dash, cx| dash.remove(cx));
+        }
+        let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
+        match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
+            Ok(dash) => self.dash = Some(dash),
+            Err(error) => tracing::error!("no dash: {error:#}"),
         }
     }
 

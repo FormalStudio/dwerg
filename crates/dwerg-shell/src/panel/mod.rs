@@ -25,6 +25,7 @@ pub use items::{Item, Items};
 pub use time::Clock;
 
 use crate::{
+    focus,
     look::Look,
     model::{Desktop, Overview},
     surface::{Role, Surface, SurfaceOptions, open_surface},
@@ -62,8 +63,7 @@ pub struct Shown {
 /// The bar of one display.
 pub struct Panel {
     shown: Shown,
-    /// Whether a connector is that of its display.
-    is_here: Box<dyn Fn(&str) -> bool>,
+    display: DisplayId,
     items: Items,
     fades: Fades<Item>,
     focus: HashMap<Item, FocusHandle>,
@@ -78,10 +78,7 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
     let height = Look::of(cx).desktop.bar_height();
     let options = SurfaceOptions { role: Role::Panel, name: "", display: Some(display), size: size(px(0.), height) };
     let items = Items::new(&settings.bar);
-    let id = cx.find_display(display).and_then(|display| display.uuid().ok());
-    // The compositor knows an output by its connector, GPUI makes its number from that.
-    let is_here = move |name: &str| Some(uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes())) == id;
-    let panel = cx.new(|cx| Panel::new(shown, Box::new(is_here), items, cx));
+    let panel = cx.new(|cx| Panel::new(shown, display, items, cx));
     let view = panel.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
     panel.update(cx, |panel, _| panel.surface = Some(surface));
@@ -89,17 +86,17 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 }
 
 impl Panel {
-    fn new(shown: Shown, is_here: Box<dyn Fn(&str) -> bool>, items: Items, cx: &mut Context<Self>) -> Self {
+    fn new(shown: Shown, display: DisplayId, items: Items, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
-        Self { shown, is_here, items, fades: Fades::default(), focus, keyboard: false, surface: None, stepped: None }
+        Self { shown, display, items, fades: Fades::default(), focus, keyboard: false, surface: None, stepped: None }
     }
 
     /// The compositor's number of its display, once that is known.
-    fn output(&self, desktop: &Desktop) -> Option<u32> {
-        desktop.outputs.iter().find(|(_, output)| (self.is_here)(&output.name)).map(|(id, _)| *id)
+    fn output(&self, desktop: &Desktop, cx: &App) -> Option<u32> {
+        desktop.output(self.display, cx).map(|(id, _)| id)
     }
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
@@ -144,23 +141,16 @@ impl Panel {
         };
         let waits = self.stepped.is_some_and(|last| last.elapsed() < STEP);
         let desktop = self.shown.desktop.read(cx);
-        let Some(output) = self.output(desktop).filter(|_| by != 0. && !waits) else { return };
+        let Some(output) = self.output(desktop, cx).filter(|_| by != 0. && !waits) else { return };
         self.stepped = Some(Instant::now());
         desktop.step(output, if by < 0. { 1 } else { -1 });
     }
 
-    /// Moves the focus with Tab and the arrow keys, which wrap at the ends.
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let back = event.keystroke.modifiers.shift;
-        match event.keystroke.key.as_str() {
-            "tab" if back => window.focus_prev(cx),
-            "tab" => window.focus_next(cx),
-            "right" if rtl => window.focus_prev(cx),
-            "left" if rtl => window.focus_next(cx),
-            "right" => window.focus_next(cx),
-            "left" => window.focus_prev(cx),
-            "escape" => self.set_keyboard(false, cx),
-            _ => return,
+        if event.keystroke.key == "escape" {
+            self.set_keyboard(false, cx);
+        } else if !focus::step(event, rtl, window, cx) {
+            return;
         }
         cx.stop_propagation();
     }
@@ -171,7 +161,7 @@ impl Panel {
         let ink = style.bar.ink;
         let (name, content): (SharedString, AnyElement) = match item {
             Item::Workspaces => {
-                let (count, at) = self.output(desktop).map_or((0, 0), |output| desktop.view(output));
+                let (count, at) = self.output(desktop, cx).map_or((0, 0), |output| desktop.view(output));
                 if count == 0 {
                     return None;
                 }

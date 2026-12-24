@@ -1499,6 +1499,7 @@ dependencies = [
  "nd-adwaita",
  "nd-gpui",
  "nd-icons",
+ "tempfile",
  "tracing",
  "tracing-subscriber",
  "uuid",

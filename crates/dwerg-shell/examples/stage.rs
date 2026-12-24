@@ -1,10 +1,11 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
-//! icon>...`. With `keyboard` among the icons the bar has the keyboard.
+//! icon>...`. With `focus-bar` among the icons the bar has the keyboard, and with `focus-dash` the dash once the
+//! overview is open.
 
 use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell,
-    model::Desktop,
+    model::{Desktop, Overview},
     panel::{Clock, Shown, Status},
 };
 use dwerg_ui::gpui::{App, AppContext, SharedString};
@@ -19,7 +20,8 @@ fn main() {
     let file = arguments.next().expect("a settings file");
     let text: SharedString = arguments.next().expect("the clock's text").into();
     // A glyph keeps the name for as long as the program runs.
-    let (asks, icons): (Vec<&str>, _) = arguments.map(|name| &*name.leak()).partition(|name| *name == "keyboard");
+    let (asks, icons): (Vec<&str>, _) =
+        arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
     let settings = Settings::from_layers([(Origin::User, std::fs::read_to_string(file).expect("the settings"))]);
     let settings = settings.expect("settings without a mistake");
     gpui_platform::application().run(move |cx: &mut App| {
@@ -33,9 +35,18 @@ fn main() {
                 }
             }),
         };
+        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, shown, cx);
-        if !asks.is_empty() {
+        if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
         }
+        let mut waits = asks.contains(&"focus-dash");
+        cx.observe(&desktop, move |desktop, cx| {
+            if waits && desktop.read(cx).overview != Overview::Closed {
+                waits = false;
+                shell.update(cx, |shell, cx| shell.focus_dash(cx));
+            }
+        })
+        .detach();
     });
 }

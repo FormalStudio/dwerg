@@ -8,13 +8,14 @@
 //! | `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
 //! | `overview` | 1F |
-//! | `panel` | 1D |
+//! | `dash`, `panel`, `stage` | 1D |
 //! | `roles`, `windows` | 1C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
 mod access;
 mod bench;
+mod dash;
 mod frames;
 mod guests;
 mod latch;
@@ -23,4 +24,5 @@ mod overview;
 mod panel;
 mod roles;
 mod shell;
+mod stage;
 mod windows;
