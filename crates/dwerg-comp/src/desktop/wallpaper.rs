@@ -7,7 +7,7 @@ use std::{
 
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
-use dwerg_scene::{Content, ContentId, Node, NodeId, Value};
+use dwerg_scene::{Blur, Content, ContentId, Node, NodeId, Value};
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType, metadata::Orientation};
 
 use super::upload::Pixels;
@@ -18,6 +18,9 @@ const FADE: Style = Style::new(500, Curve::EaseOutQuad);
 /// The largest picture that is read, a side in pixels, and all that a decoder may take for it.
 const SIDE: u32 = 16_384;
 const MEMORY: u64 = 1 << 29;
+
+/// Behind the overview, in logical pixels.
+const RADIUS: f64 = 30.;
 
 type Pixel = (i32, i32);
 
@@ -33,6 +36,14 @@ pub(super) struct Wallpaper {
     /// The ones before, until nothing of them is seen.
     old: Vec<ContentId>,
     asked: bool,
+}
+
+/// The wallpaper that a node shows.
+fn paper_of(node: &Node) -> Option<ContentId> {
+    match node.content {
+        Content::Picture { id, .. } | Content::Wallpaper { id, .. } => Some(id),
+        _ => None,
+    }
 }
 
 /// Reads a picture the right way up, unless that takes more memory than this.
@@ -102,6 +113,12 @@ impl State {
         self.want_wallpaper();
     }
 
+    /// Has the blurred wallpaper behind the overview as strong as the settings have it. At 0 the overview is of one colour.
+    pub(crate) fn show_backdrops(&mut self) {
+        let strength = self.settings.appearance.blur.clamp(0., 1.);
+        self.desktop.show_blurred(&mut self.scene, strength);
+    }
+
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
     pub(super) fn want_wallpaper(&mut self) {
         if self.desktop.wallpaper.path.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
@@ -161,18 +178,24 @@ impl State {
             let Some(last) = children.last().and_then(|node| self.scene.node(*node)) else { continue };
             let content = match paper {
                 Some(id) => {
-                    if matches!(last.content, Content::Picture { id: there, .. } if there == id) {
+                    if paper_of(last) == Some(id) {
                         continue;
                     }
                     let size = self.outputs.info(output).map(|info| info.size).unwrap_or_default();
                     let source = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
-                    Content::Picture { id, source: source.into() }
+                    if self.desktop.is_blurred(holder) {
+                        let blur = Blur { radius: RADIUS, brightness: 1. };
+                        Content::Wallpaper { id, source, blur, blurred: 1.0.into() }
+                    } else {
+                        Content::Picture { id, source: source.into() }
+                    }
                 }
                 None => Content::Color(super::PLAIN.into()),
             };
             let mut opacity = Motion::at(0.);
             opacity.to(now, 1., FADE);
-            let node = Node { opacity: Value::Own(opacity), input: true, ..Node::new(last.rect.clone(), content) };
+            let node =
+                Node { opacity: Value::Own(opacity), input: last.input, ..Node::new(last.rect.clone(), content) };
             self.scene.insert(holder, node);
         }
         self.at(now + FADE.duration, State::take_down);
@@ -200,12 +223,7 @@ impl State {
         let sizes: Vec<_> = outputs.iter().filter_map(|id| self.outputs.info(*id)).map(|info| info.size).collect();
         let nodes = outputs.iter().flat_map(|output| self.desktop.holders(*output));
         let nodes = nodes.flat_map(|holder| self.scene.children(holder).to_vec());
-        let shown: Vec<_> = nodes
-            .filter_map(|node| match self.scene.node(node)?.content {
-                Content::Picture { id, .. } => Some(id),
-                _ => None,
-            })
-            .collect();
+        let shown: Vec<_> = nodes.filter_map(|node| paper_of(self.scene.node(node)?)).collect();
         let wallpaper = &mut self.desktop.wallpaper;
         let mut gone: Vec<_> = wallpaper.old.extract_if(.., |id| !shown.contains(id)).collect();
         gone.extend(

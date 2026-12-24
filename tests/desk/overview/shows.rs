@@ -1,6 +1,6 @@
 //! What the overview shows, with which places, and who may draw.
 
-use dwerg_test::{Role, gnome, golden};
+use dwerg_test::{Role, golden};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
@@ -262,30 +262,46 @@ fn a_fullscreen_window_becomes_a_preview_and_fills_the_output_again() {
     assert!(desk.capture(1) == full);
 }
 
-/// The scene of GNOME's shot with three windows, with the previews where GNOME has them.
+/// Each preview, and the icon of 64 pixels that the shell hangs 20.5 out of it, in the picture of the workspace.
 #[test]
-fn three_windows_go_where_gnome_puts_them() {
+fn previews_and_their_icons_stay_in_the_workspace() {
+    const PAPER: [u8; 4] = [250, 250, 250, 255];
     let desk = Desk::start(&["1920x1080"]);
     let mut shell = shell(&desk);
     let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, (1920, 32), 0xff00_0000);
+    super::wallpaper::hang(&desk, "white.png", (1920, 1080), |_, _| PAPER);
+    super::wallpaper::becomes(&desk, 1, (960, 540), PAPER);
     let mut app = app(&desk);
-    let before = gnome::scene("overview-3-desktop");
-    let names = ["#window-1", "#window-2", "#window-3"];
-    let _windows = names.map(|name| {
-        let [x, y, width, height] = before.all(name)[0];
-        window_at(&desk, &mut app, name, (x, y), (width as i32, height as i32), RED)
-    });
-    rest(&desk);
-    desk.control(&Command::Reset);
     view(&desk, 1);
-    rest(&desk);
-    let report = desk.report();
-    let last = report.frames.iter().rfind(|frame| !frame.places.is_empty()).unwrap();
-    let theirs = gnome::scene("overview-3");
-    for name in names {
-        let number = report.windows.iter().find(|window| window.1 == name).unwrap().0;
-        let ours = last.places.iter().find(|place| place.0 == number).unwrap().1;
-        theirs.check(name, &[ours], 2.).unwrap();
+    let mut windows = Vec::new();
+    for count in 1..=20_u32 {
+        let size = match count {
+            1 => (1900, 1000),
+            2 => (1800, 160),
+            3 => (240, 1000),
+            _ => (200 + count as i32 * 97 % 700, 120 + count as i32 * 61 % 500),
+        };
+        windows.push(app.window(size, RED));
+        rest(&desk);
+        let picture = desk.capture(1);
+        // The workspace beside it is of the same colour. This one has the middle.
+        let white = |x: u32, y: u32| picture.at(x, y) == PAPER;
+        let left = (0..960).rev().find(|x| !white(*x, 1080 / 2) && !white(*x, 200) && picture.at(*x, 540)[0] < 90);
+        let (left, y) = (left.unwrap() as f64 + 1., 540);
+        assert!(left > 100. && y > 0, "{count}: {left}");
+        let top = (0..540).find(|y| white(960, *y)).unwrap() as f64;
+        let bottom = (540..1080).rev().find(|y| white(960, *y)).unwrap() as f64 + 1.;
+        let report = desk.report();
+        let places = &report.frames.iter().rfind(|frame| !frame.places.is_empty()).unwrap().places;
+        assert_eq!(places.len(), count as usize);
+        for (_, [x, y, width, height]) in places {
+            let within = *x >= left + 23. && x + width <= 1920. - left - 23. && *y >= top + 23.;
+            assert!(
+                within && y + height + 20.5 <= bottom - 23.,
+                "{count}: {x} {y} {width} {height} in {left} {top} {bottom}"
+            );
+        }
+        desk.control(&Command::Reset);
     }
 }

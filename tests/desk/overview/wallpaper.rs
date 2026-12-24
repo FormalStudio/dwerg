@@ -155,3 +155,114 @@ fn a_large_wallpaper_holds_nothing_up() {
     println!("{} answers, 99 of 100 within {late:?}, the last after {:?}", waits.len(), waits.last());
     assert!(waits.len() > 50 && late < ms(16), "{} answers, {late:?}", waits.len());
 }
+
+/// What text on a colour is held against, as WCAG has it.
+fn contrast_with_white(color: [u8; 4]) -> f64 {
+    let part = |i: usize| {
+        let v = f64::from(color[i]) / 255.;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055_f64).powf(2.4) }
+    };
+    1.05 / (0.2126 * part(0) + 0.7152 * part(1) + 0.0722 * part(2) + 0.05)
+}
+
+#[test]
+fn white_text_beside_the_workspaces_is_readable_over_any_wallpaper_and_all_the_way() {
+    const WHITE: [u8; 4] = [255; 4];
+    let desk = Desk::start(&["1280x800"]);
+    hang(&desk, "white.png", (1280, 800), |_, _| WHITE);
+    becomes(&desk, 1, (640, 400), WHITE);
+    view(&desk, 1);
+    let mut last = 0;
+    // Where the dash is, from when the workspace has left that.
+    for _ in 0..40 {
+        desk.advance(ms(16));
+        let color = desk.capture(1).at(640, 780);
+        if color != WHITE && color[0] < 200 {
+            assert!(contrast_with_white(color) > 4.5, "{color:?}");
+            last = color[0];
+        }
+    }
+    assert!((85..=92).contains(&last), "the wallpaper is seen: {last}");
+}
+
+/// A sharp edge in the picture is a soft one behind the workspaces, and none without blur.
+#[test]
+fn the_wallpaper_behind_the_workspaces_is_blurred_once_and_as_strong_as_the_settings_say() {
+    let desk = Desk::start(&["1280x800"]);
+    let half = |x: u32, _| if x < 640 { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
+    hang(&desk, "halves.png", (1280, 800), half);
+    becomes(&desk, 1, (1000, 400), half(1000, 0));
+    let open = desk.cost(|| {
+        view(&desk, 1);
+        rest(&desk);
+    });
+    golden!("desktop", "backdrop", desk.capture(1));
+    let row = |desk: &Desk| (600..680).map(|x| desk.capture(1).at(x, 780)[0]).collect::<Vec<_>>();
+    let soft = row(&desk);
+    assert!(soft.windows(2).all(|two| two[1] >= two[0] && two[1] - two[0] <= 3), "{soft:?}");
+    assert!(soft[79] - soft[0] > 60, "{soft:?}");
+    view(&desk, 0);
+    // Long enough for everything that nobody uses to be let go.
+    desk.advance(ms(15_000));
+    let again = desk.cost(|| {
+        view(&desk, 1);
+        rest(&desk);
+    });
+    let passes = [&open, &again].map(|cost| cost.passes() - cost.frames.len() as u32);
+    // Both have a small copy of the wallpaper for the workspace beside this one, which is let go in between.
+    assert_eq!(passes[0] - passes[1], 7, "blurred once: {passes:?}");
+
+    desk.control(&Command::Settings { toml: "[appearance]\nblur = 0.5".into() });
+    rest(&desk);
+    let less = row(&desk);
+    assert!((30..45).contains(&(less[79] - less[0])), "{less:?}");
+    desk.control(&Command::Settings { toml: "[appearance]\nblur = 0".into() });
+    rest(&desk);
+    assert_eq!(row(&desk), [24; 80]);
+}
+
+/// While the overview is open, one fades to the other and the picture never gets darker or lighter than both.
+#[test]
+fn another_wallpaper_fades_in_behind_the_open_overview() {
+    let desk = Desk::start(&["1280x800"]);
+    hang(&desk, "grey.png", (1280, 800), |_, _| [100, 100, 100, 255]);
+    becomes(&desk, 1, (640, 400), [100, 100, 100, 255]);
+    view(&desk, 1);
+    rest(&desk);
+    let behind = |desk: &Desk| desk.capture(1).at(640, 790)[0];
+    let before = behind(&desk);
+    hang(&desk, "white.png", (1280, 800), |_, _| [255; 4]);
+    let mut seen = Vec::new();
+    let begin = Instant::now();
+    while desk.capture(1).at(640, 400) != [255; 4] {
+        assert!(begin.elapsed() < Duration::from_secs(30));
+        desk.advance(ms(16));
+        seen.push(behind(&desk));
+    }
+    rest(&desk);
+    let after = behind(&desk);
+    assert!(after > before + 30, "{before} {after}");
+    assert!(seen.is_sorted() && seen.iter().all(|now| (before..=after).contains(now)), "{seen:?}");
+}
+
+/// Next to it the shadow is darkest. What is lighter there is a line of the backdrop inside the workspace.
+#[test]
+fn the_wallpaper_of_a_workspace_reaches_its_edges_at_every_size() {
+    for output in ["1280x960@60*2", "1280x800", "1366x768", "1920x1200*1.5", "1000x700*1.25"] {
+        let desk = Desk::start(&[output]);
+        hang(&desk, "white.png", (1000, 800), |_, _| [255; 4]);
+        becomes(&desk, 1, (500, 400), [255; 4]);
+        view(&desk, 1);
+        rest(&desk);
+        let picture = desk.capture(1);
+        let (width, height) = (picture.width, picture.height);
+        let row: Vec<_> = (0..width).map(|x| picture.at(x, height / 2)[0]).collect();
+        let column: Vec<_> = (0..height).map(|y| picture.at(width / 2, y)[0]).collect();
+        for line in [&row, &column] {
+            let begin = line.iter().position(|v| *v == 255).unwrap();
+            let end = begin + line[begin..].iter().position(|v| *v != 255).unwrap();
+            assert!(line[begin - 1] <= line[begin - 5], "{output}: {begin}");
+            assert!(line[end] <= line[end + 4], "{output}: {:?}", &line[end..end + 5]);
+        }
+    }
+}

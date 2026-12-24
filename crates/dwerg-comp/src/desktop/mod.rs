@@ -211,6 +211,7 @@ impl State {
         let root = self.scene.set_output(output, size, scale, PLAIN);
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
         self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
+        self.show_backdrops();
         self.want_wallpaper();
     }
 

@@ -24,7 +24,8 @@ unit = "refreshes of two outputs without the next step of the overview"
 limit = 1
 unit = "commits of the shell while the overview or a switch goes from one place of rest to another"
 
-# Its small picture, made once when it is first shown at less than its size. The window beside needs none.
-[passes-for-a-preview]
-limit = 6
-unit = "times a framebuffer is drawn into, for each window, over an opening of the overview"
+# Each window's small picture, which takes 6 and is made when it is first shown at less than its size, and for each output
+# the blurred wallpaper, which takes 7 and is made once.
+[passes-for-an-opening]
+limit = 32
+unit = "times a framebuffer is drawn into beside the output's, over the first opening with three windows on two outputs"

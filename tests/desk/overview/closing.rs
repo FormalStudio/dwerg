@@ -70,7 +70,7 @@ fn the_overview_turns_round_a_switch_follows_and_the_shell_comes_back() {
     });
     is_punctual(&opens, ms(0)..ms(200));
     let extra = opens.passes() - opens.frames.len() as u32;
-    budget!("desktop", "passes-for-a-preview", f64::from(extra) / 3.);
+    budget!("desktop", "passes-for-an-opening", f64::from(extra));
     let overview = pictures(&desk);
     golden!("desktop", "closing-overview-1x", overview[0]);
     golden!("desktop", "closing-overview-2x", overview[1]);

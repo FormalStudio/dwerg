@@ -6,7 +6,7 @@ mod common;
 
 use common::{desktop, o, output, row, rules, w, window};
 use dwerg_layout::{
-    Command, Count, Desktop, Displays, NewWindow, Placement, Point, Rect, Rules, Size, View, WorkspaceId,
+    Command, Count, Desktop, Displays, NewWindow, Picker, Placement, Point, Rect, Rules, Size, View, WorkspaceId,
 };
 use serde_json::Value;
 
@@ -174,6 +174,57 @@ fn previews_are_apart_and_inside_on_any_output() {
                             || a.y + a.height <= b.y
                             || b.y + b.height <= a.y;
                         assert!(apart, "{raw} windows on {width} x {height}: {a:?} {b:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dwerg's own room for them, with an icon of 64 px on the lower edge of each.
+#[test]
+fn previews_and_their_icons_stay_in_the_workspace() {
+    const EDGE: f64 = 24.;
+    const HANGS: f64 = 20.5;
+    const APART: f64 = 12.;
+    let picker = Picker::Inside { edge: EDGE, hangs: HANGS, apart: APART };
+    let sizes: [(&str, &dyn Fn(u32) -> Size); 4] = [
+        ("mixed", &|i| Size::new(120. + f64::from(i * 97 % 700), 80. + f64::from(i * 61 % 500))),
+        ("alike", &|_| Size::new(900., 700.)),
+        ("very wide", &|i| if i == 1 { Size::new(1900., 200.) } else { Size::new(600., 400.) }),
+        ("very tall", &|i| if i == 1 { Size::new(260., 1000.) } else { Size::new(600., 400.) }),
+    ];
+    for (width, height) in [(1920., 1080.), (1512., 982.), (3440., 1440.), (1080., 1920.), (1280., 800.)] {
+        for (name, size) in sizes {
+            let mut desktop = desktop(1, rules(Count::Dynamic, Displays::Separate));
+            let rect = Rect { width, height, ..output(1).rect };
+            desktop.apply(Command::SetOutput(dwerg_layout::Output { rect, ..output(1) }));
+            for raw in 1..=20 {
+                let at = Point::new(f64::from(raw * 131 % 600), f64::from(raw * 71 % 400));
+                desktop.apply(Command::AddWindow(NewWindow { place: Some(at), size: size(raw), ..window(raw) }));
+                let active = desktop.active_workspace(o(1)).unwrap();
+                let placement = desktop.placement_at(o(1), View::Windows, active, picker);
+                let card = workspace_of(&placement, active);
+                let icon = |r: Rect| Rect::new(r.x + r.width / 2. - 32., r.y + r.height + HANGS - 64., 64., 64.);
+                let end = |r: Rect| (r.x + r.width, r.y + r.height);
+                let what = format!("{raw} {name} on {width} x {height}");
+                assert_eq!(placement.windows.len(), raw as usize);
+                for (i, (_, rect)) in placement.windows.iter().enumerate() {
+                    assert!(rect.width > 0. && rect.height > 0., "{what}: nothing is left of {rect:?}");
+                    let (right, bottom) = end(*rect);
+                    let within = rect.x >= card.x + EDGE - 0.01
+                        && rect.y >= card.y + EDGE - 0.01
+                        && right <= end(card).0 - EDGE + 0.01
+                        && bottom + HANGS <= end(card).1 - EDGE + 0.01;
+                    assert!(within, "{what}: {rect:?} in {card:?}");
+                    let icon = icon(*rect);
+                    assert!(icon.x >= card.x && icon.y >= card.y && end(icon).0 <= end(card).0, "{what}: {icon:?}");
+                    for (j, (_, other)) in placement.windows.iter().enumerate().filter(|(j, _)| *j != i) {
+                        let apart = end(icon).0 <= other.x
+                            || end(*other).0 <= icon.x
+                            || end(icon).1 + APART <= other.y + 0.01
+                            || end(*other).1 <= icon.y;
+                        assert!(apart, "{what}: the icon of {i} is on {j}");
                     }
                 }
             }

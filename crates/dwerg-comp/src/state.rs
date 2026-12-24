@@ -135,6 +135,7 @@ impl State {
     pub fn set_settings(&mut self, settings: Settings) {
         self.access.set_grants(grants(&settings));
         self.settings = Arc::new(settings);
+        self.show_backdrops();
         self.redraw_all();
     }
 

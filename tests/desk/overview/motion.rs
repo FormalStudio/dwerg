@@ -6,7 +6,7 @@ use dwerg_comp::control::Frame;
 use wayland_client::Proxy;
 
 use super::*;
-use crate::windows::{app, client::Window};
+use crate::windows::{app, client::Window, rgba};
 
 /// As much as the springs do to a window, in pixels per second each second: on the way to its preview, and on the way across
 /// the whole output when a switch turns round.
@@ -232,4 +232,24 @@ fn a_window_in_the_overview_is_not_configured() {
         let told = [app.told(&window.xdg), app.told(&window.toplevel)].concat();
         assert!(told.is_empty(), "{:?}: {told:?}", window.surface.id());
     }
+}
+
+/// The windows of an output that goes come to one where none of them was.
+#[test]
+fn windows_of_an_output_that_goes_grow_on_another_one() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut app = app(&desk);
+    point(&desk, 1900., 300.);
+    app.window((600, 400), GREEN);
+    view(&desk, 1);
+    rest(&desk);
+    desk.control(&Command::Disconnect { output: 2 });
+    let mut widths = Vec::new();
+    for _ in 0..40 {
+        desk.advance(ms(16));
+        widths.push(desk.capture(1).bounds(rgba(GREEN)).map_or(0., |place| place[2]));
+    }
+    let end = *widths.last().unwrap();
+    assert!(end > 200. && widths[0] < end / 3., "{widths:?}");
+    assert!(widths.windows(2).all(|two| two[1] - two[0] < end / 3.), "{widths:?}");
 }

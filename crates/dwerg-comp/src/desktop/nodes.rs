@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use dwerg_anim::{Curve, Motion, Release, Sample, Style, Time};
-use dwerg_layout::{Change, Desktop, OutputId, Point, Rect, Size, View, WindowId, WorkspaceId};
+use dwerg_layout::{Change, Desktop, OutputId, Picker, Point, Rect, Size, View, WindowId, WorkspaceId};
 use dwerg_scene::{
     Color, ColorValue, Content, Corners, Node, NodeId, ProgressId, RectValue, Scene, ShadowValue, Snap, Transform,
     Value,
@@ -27,14 +27,20 @@ const RADIUS: f64 = 30.;
 const HOVER: f64 = 5.;
 /// Behind the workspaces on the desktop, which is seen between two of them, and in the overview.
 const GAP_COLOR: u32 = 0xff2e_2e33;
-pub(super) const OVERVIEW_COLOR: u32 = 0xff22_2226;
+pub(super) const OVERVIEW_COLOR: u32 = 0xff18_181b;
+/// How much of the blurred wallpaper shows over that. White text on it has a contrast of 6 where the wallpaper is white.
+const WALLPAPER: f64 = 0.28;
+/// The icon that the shell lays over a preview's lower edge hangs out by this much.
+const PICKER: Picker = Picker::Inside { edge: 24., hangs: 20.5, apart: 12. };
 
 /// What is on one output.
 #[derive(Debug)]
 pub(super) struct Screen {
     pub layers: [NodeId; Layer::ALL.len()],
-    /// Behind all workspaces, and the wallpaper while there are none.
-    pub backdrop: NodeId,
+    /// Behind all workspaces, with the blurred wallpaper in it.
+    backdrop: NodeId,
+    blurred: NodeId,
+    /// The wallpaper while there are no workspaces.
     pub first: NodeId,
     /// In their order. Those that the layout has given up stay in it until they are out of the picture.
     pub spaces: Vec<Space>,
@@ -143,7 +149,7 @@ struct Plan {
 
 impl Plan {
     fn new(layout: &Desktop, output: OutputId, view: View, active: WorkspaceId) -> Self {
-        let placement = layout.placement_at(output, view, active);
+        let placement = layout.placement_at(output, view, active, PICKER);
         let place =
             |id: WorkspaceId| placement.workspaces.iter().find(|(other, _)| *other == id).map(|(_, rect)| *rect);
         let front = place(active).unwrap_or_default();
@@ -239,11 +245,16 @@ impl DesktopState {
         let (backdrop, first) =
             (scene.insert(behind, Node::new(all, color)), scene.insert(behind, Node::new(all, Content::None)));
         let (Some(backdrop), Some(first)) = (backdrop, first) else { return };
+        // Two wallpapers of which one fades in are one picture.
+        let blurred = Node { group: true, opacity: 0.0.into(), ..Node::new(all, Content::None) };
+        let Some(blurred) = scene.insert(backdrop, blurred) else { return };
+        scene.insert(blurred, Node::new(all, Content::Color(plain.into())));
         scene.insert(first, Node { input: true, ..Node::new(all, Content::Color(plain.into())) });
         let [slide, dots] = [(); 2].map(|()| scene.add_progress(Motion::at(0.)));
         let screen = Screen {
             layers,
             backdrop,
+            blurred,
             first,
             spaces: Vec::new(),
             slide,
@@ -454,9 +465,11 @@ impl DesktopState {
                 (0..plans.len()).map(|view| Aim::Fixed(place(view).width / size.width.max(1.))).collect();
 
             let known = self.windows.get(&id).filter(|shown| scene.node(shown.node).is_some());
+            // One that comes from another output is a new one here.
+            let was_here = known.filter(|shown| shown.output == output);
             let was = |view: usize| -> Option<[Sample; 3]> {
                 let there = |aim: &Aim| aim.at(slide).value;
-                let Some(shown) = known else {
+                let Some(shown) = was_here else {
                     // A new one grows from its middle.
                     let from = |start: &Aim, side: f64| Sample { value: there(start) + side / 2., speed: 0. };
                     let rect = place(view);
@@ -468,7 +481,7 @@ impl DesktopState {
                 let (scale, wider) = (at(&shown.scale)?, shown.size.width / size.width.max(1.));
                 let scale = Sample { value: scale.value * wider, speed: scale.speed * wider };
                 let inside = [at(&shown.x)?, at(&shown.y)?, scale];
-                let old = was.get(&shown.workspace).filter(|_| shown.output == output)?;
+                let old = was.get(&shown.workspace)?;
                 space.place.within(view, old.out(view, inside, old_slide, now)?, slide, now)
             };
             let was: Vec<_> = (0..plans.len()).map(|view| was(view).filter(|_| glides)).collect();
@@ -523,8 +536,10 @@ impl DesktopState {
         if let Some(node) = scene.node_mut(screen.first) {
             node.visible = screen.spaces.is_empty();
         }
-        if let Some(node) = scene.node_mut(screen.backdrop) {
-            node.rect = Rect::new(0., 0., shape.0.width, shape.0.height).into();
+        for node in [screen.backdrop, screen.blurred].into_iter().chain(scene.children(screen.blurred).to_vec()) {
+            if let Some(node) = scene.node_mut(node) {
+                node.rect = Rect::new(0., 0., shape.0.width, shape.0.height).into();
+            }
         }
     }
 
@@ -537,7 +552,9 @@ impl DesktopState {
                 return whole;
             }
             let area = Rect { x: area.x - output.x, y: area.y - output.y, ..area };
-            whole.mapped(area, Rect { x: 0., y: 0., ..front })
+            let shown = whole.mapped(area, Rect { x: 0., y: 0., ..front });
+            // Its edges and the workspace's are rounded to pixels apart, and nothing may be seen between them.
+            Rect::new(shown.x - 1., shown.y - 1., shown.width + 2., shown.height + 2.)
         };
         let stops: Vec<_> = (0..plans.len()).map(|view| (view as f64, shown(view))).collect();
         let rect = if stops.len() == 1 { whole.into() } else { RectValue::shared(self.overview, &stops) };
@@ -556,10 +573,27 @@ impl DesktopState {
         }
     }
 
-    /// The nodes whose children are the wallpaper: one of each workspace, and one behind them.
+    /// The nodes whose children are the wallpaper: one of each workspace, one for an output without any, and the blurred
+    /// one behind them.
     pub(super) fn holders(&self, output: OutputId) -> Vec<NodeId> {
         let screen = self.screens.get(&output).into_iter();
-        screen.flat_map(|screen| screen.spaces.iter().map(|space| space.back).chain([screen.first])).collect()
+        let holders = |screen: &Screen| [screen.first, screen.blurred];
+        screen.flat_map(|screen| screen.spaces.iter().map(|space| space.back).chain(holders(screen))).collect()
+    }
+
+    /// Whether the wallpaper in this node is the blurred one.
+    pub(super) fn is_blurred(&self, holder: NodeId) -> bool {
+        self.screens.values().any(|screen| screen.blurred == holder)
+    }
+
+    /// Has so much of the blurred wallpaper come with the overview, from 0 to 1.
+    pub(super) fn show_blurred(&self, scene: &mut Scene, strength: f64) {
+        for screen in self.screens.values() {
+            if let Some(node) = scene.node_mut(screen.blurred) {
+                let stops = vec![(0., Motion::at(0.)), (1., Motion::at(WALLPAPER * strength))];
+                node.opacity = Value::Shared { progress: self.overview, stops };
+            }
+        }
     }
 
     /// Whether everything is where the overview and the switches have it.

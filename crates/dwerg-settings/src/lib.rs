@@ -35,13 +35,21 @@ pub struct Invalid {
 }
 
 /// How things look.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Appearance {
     /// Dark instead of light.
     pub dark: bool,
     /// No motion that is only for show.
     pub reduced_motion: bool,
+    /// How strong a blur is, from 0 for none to 1.
+    pub blur: f64,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { dark: false, reduced_motion: false, blur: 1. }
+    }
 }
 
 /// Who may do what others may not.
@@ -124,7 +132,7 @@ mod tests {
             (Origin::Plugin("calm".into()), "[appearance]\ndark = false\nreduced-motion = true".into()),
         ])
         .unwrap();
-        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true });
+        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true, blur: 1. });
         assert_eq!(settings.origin("appearance.dark"), &Origin::User);
         assert_eq!(settings.origin("appearance.reduced-motion"), &Origin::Plugin("calm".into()));
         assert_eq!(settings.origin("access.programs"), &Origin::Default);
