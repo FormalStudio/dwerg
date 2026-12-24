@@ -8,7 +8,7 @@ use std::{
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
 use dwerg_scene::{Content, ContentId, Node, NodeId, Value};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType, metadata::Orientation};
 
 use super::upload::Pixels;
 use crate::State;
@@ -35,16 +35,27 @@ pub(super) struct Wallpaper {
     asked: bool,
 }
 
-/// Fills a display of each size with the picture, and cuts off what is too wide or too high.
-fn load(path: &Path, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, image::ImageError> {
+/// Reads a picture the right way up, unless that takes more memory than this.
+fn read(path: &Path, memory: u64) -> Result<DynamicImage, image::ImageError> {
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::no_limits();
-    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(SIDE), Some(SIDE), Some(MEMORY));
-    reader.limits(limits);
+    (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(SIDE), Some(SIDE), Some(memory));
+    reader.limits(limits.clone());
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation()?;
+    // A decoder counts what it needs itself, and not the picture it makes, nor the copy that is turned.
+    limits.reserve(decoder.total_bytes())?;
+    if orientation != Orientation::NoTransforms {
+        limits.reserve(decoder.total_bytes())?;
+    }
     let mut picture = DynamicImage::from_decoder(decoder)?;
     picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
+/// Fills a display of each size with the picture, and cuts off what is too wide or too high.
+fn load(path: &Path, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, image::ImageError> {
+    let picture = read(path, MEMORY)?;
     let fill = |size: &Pixel| {
         let (width, height) = (size.0.max(1) as u32, size.1.max(1) as u32);
         let fits = (picture.width(), picture.height()) == (width, height);
@@ -234,6 +245,17 @@ mod tests {
             let filled = cut(&strip, width, height);
             assert_eq!((filled.width(), filled.height()), (width, height));
         }
+    }
+
+    #[test]
+    fn a_small_file_with_a_large_picture_in_it_is_refused() {
+        let file = std::env::temp_dir().join(format!("dwerg-large-picture-{}.png", std::process::id()));
+        image::RgbaImage::new(2000, 2000).save(&file).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() < 100_000);
+        let (enough, less) = (read(&file, 16_000_000), read(&file, 15_999_999));
+        std::fs::remove_file(&file).unwrap();
+        assert!(enough.is_ok());
+        assert!(matches!(less, Err(image::ImageError::Limits(_))), "{less:?}");
     }
 
     #[test]
