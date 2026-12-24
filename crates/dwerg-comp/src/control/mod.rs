@@ -206,14 +206,25 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
-    /// The outputs' numbers and scales.
-    pub outputs: Vec<(u32, f64)>,
+    /// The outputs.
+    pub outputs: Vec<Output>,
     /// The shell's surfaces.
     pub surfaces: Vec<Surface>,
     /// The windows the layout knows, the one in use last at the end: number, app id, title.
     pub windows: Vec<(u32, String, String)>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+}
+
+/// One output.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Output {
+    /// Its number.
+    pub number: u32,
+    /// Its scale.
+    pub scale: f64,
+    /// From one frame to the next at its highest rate, in nanoseconds.
+    pub period: u64,
 }
 
 /// One of the shell's surfaces.
@@ -227,6 +238,8 @@ pub struct Surface {
     pub output: u32,
     /// The pixels of its picture, once it has one.
     pub picture: Option<(u32, u32)>,
+    /// Where it is on its output at rest, once it has a picture: left, top, width and height in logical pixels.
+    pub rect: Option<[f64; 4]>,
     /// Whether it is open.
     pub open: bool,
     /// Commits since it was made.
@@ -250,6 +263,8 @@ pub struct Frame {
     pub draws: u32,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// The shell's surfaces in it whose picture is older than an update they were sent.
+    pub stale: u32,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -262,6 +277,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            stale: record.stale,
         }
     }
 }
@@ -382,10 +398,15 @@ impl State {
             name: s.name,
             output: s.output.raw(),
             picture: s.picture,
+            rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
         };
-        let scale = |id: OutputId| (id.raw(), self.outputs.info(id).map_or(1., |info| info.scale));
+        let output = |id: OutputId| {
+            let info = self.outputs.info(id)?;
+            let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
+            Some(Output { number: id.raw(), scale: info.scale, period })
+        };
         let window = |id| {
             let info = self.xdg.info(id);
             (id.raw(), info.app_id, info.title)
@@ -393,7 +414,7 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
-            outputs: self.outputs.ids().into_iter().map(scale).collect(),
+            outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             frames: self.frames.log.iter().flatten().map(Frame::from).collect(),

@@ -9,6 +9,8 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::WARN.into()).from_env_lossy();
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
+    // Where the kernel gives them to everybody, 1 MB more is lost in a page of 2 MB. The shell inherits it.
+    rustix::thread::disable_transparent_huge_pages(true)?;
     let mut arguments = std::env::args_os().skip(1);
     let mut next = || arguments.next().ok_or("too few arguments");
     let control = next()?.into();

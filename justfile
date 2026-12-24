@@ -28,14 +28,14 @@ build:
 
 # The tests, all or those nextest's arguments choose.
 test *arguments: build
-    {{ box }}cargo nextest run --locked --workspace {{ arguments }}
+    {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ arguments }}
 
 # The tests of the whole desktop in one module of tests/desk, like `just desk roles`.
 desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 
 # Takes what the tests drew just now as the golden images of this architecture. Look at them first, in artifacts/golden.
 bless *arguments: build
-    DWERG_BLESS=1 {{ box }}cargo nextest run --locked --workspace {{ arguments }}
+    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ arguments }}
 
 # What the last run of the tests measured, beside its limits.
 budgets:

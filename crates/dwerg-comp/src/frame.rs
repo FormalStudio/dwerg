@@ -48,6 +48,8 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// The shell's surfaces in it whose picture is older than an update they were sent.
+    pub stale: u32,
 }
 
 /// What an output's next frame is doing.
@@ -178,8 +180,10 @@ impl State {
         progress.moving = frame.moving;
         progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let changed = submission != Submission::Unchanged;
-        if let Some(log) = &mut self.frames.log {
-            log.push(FrameRecord { output, drawn_at, shown_at, changed, counters });
+        if self.frames.log.is_some() {
+            let stale = self.stale(output);
+            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale };
+            self.frames.log.iter_mut().for_each(|log| log.push(record));
         }
         if changed {
             self.take_feedback(output);
@@ -192,6 +196,13 @@ impl State {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
+    }
+
+    /// The shell's surfaces that an output shows although they owe a newer picture.
+    fn stale(&self, output: OutputId) -> u32 {
+        let Some(progress) = self.frames.outputs.get(&output) else { return 0 };
+        let shown = self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node));
+        shown.filter(|(root, _)| self.shell_waits_for(root) == Some(true)).count() as u32
     }
 
     fn try_again(&mut self, output: OutputId) {

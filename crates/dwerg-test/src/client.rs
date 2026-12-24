@@ -220,12 +220,21 @@ impl ScriptedClient {
     }
 
     /// A buffer of one colour, 0xAARRGGBB, not multiplied by alpha.
-    pub fn buffer(&self, (width, height): (i32, i32), color: u32) -> WlBuffer {
-        let alpha = color >> 24;
-        let part = |shift: u32| ((color >> shift & 0xff) * alpha + 127) / 255;
-        let pixel = (alpha << 24 | part(16) << 16 | part(8) << 8 | part(0)).to_le_bytes();
+    pub fn buffer(&self, size: (i32, i32), color: u32) -> WlBuffer {
+        self.pixels(size, |_, _| color)
+    }
+
+    /// A buffer with a colour for each pixel, by its column and row.
+    pub fn pixels(&self, (width, height): (i32, i32), color: impl Fn(i32, i32) -> u32) -> WlBuffer {
+        let pixel = |color: u32| {
+            let alpha = color >> 24;
+            let part = |shift: u32| ((color >> shift & 0xff) * alpha + 127) / 255;
+            (alpha << 24 | part(16) << 16 | part(8) << 8 | part(0)).to_le_bytes()
+        };
+        let color = &color;
+        let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| pixel(color(x, y)))).collect();
         let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
-        file.write_all(&pixel.repeat((width * height) as usize)).unwrap();
+        file.write_all(&pixels).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
         pool.destroy();

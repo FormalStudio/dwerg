@@ -68,10 +68,12 @@ pub fn write(path: &Path, image: &Image) -> Result<(), String> {
     write().map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Reads a PNG that [`write`] made.
+/// Reads a PNG with 8 bits for each colour, with or without a palette.
 pub fn read(path: &Path) -> Result<Image, String> {
     let read = || -> Result<Image, Box<dyn std::error::Error>> {
-        let mut reader = png::Decoder::new(std::io::BufReader::new(File::open(path)?)).read_info()?;
+        let mut decoder = png::Decoder::new(std::io::BufReader::new(File::open(path)?));
+        decoder.set_transformations(png::Transformations::ALPHA);
+        let mut reader = decoder.read_info()?;
         let mut pixels = vec![0; reader.output_buffer_size().ok_or("too large")?];
         let info = reader.next_frame(&mut pixels)?;
         if info.color_type != png::ColorType::Rgba {

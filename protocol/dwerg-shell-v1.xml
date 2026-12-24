@@ -820,9 +820,7 @@
     </event>
 
     <event name="window_removed">
-      <description summary="a window is gone">
-        It can also be one that was never told.
-      </description>
+      <description summary="a window is gone"/>
       <arg name="window" type="uint"/>
     </event>
 
