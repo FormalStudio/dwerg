@@ -105,7 +105,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
 | `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
 | `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
 | `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |
@@ -123,7 +123,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 The tiles can be arranged because GNOME's own designers
 [plan the same](https://discourse.gnome.org/t/gnome-shell-and-mutter-development-gnome-shell-design-dreams/37690) for the reason people give: not everyone needs the same ones.
 
-An item is a name: `workspaces`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
+An item is a name: `workspaces`, `live`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
 that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
 screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
 
@@ -189,9 +189,13 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
+| `apps."<id>".vrr` | `"display"`: as the display's `vrr`, `"on"`, `"off"` | `"display"` | a, and in the game panel | O | never |
+| `apps."<id>".frame-limit` | none, or 20 to 1,000; only if [the spike](games.md#the-frame-limit) allows it | none | a, and in the game panel | O | never |
+| `apps."<id>".power-profile` | `"unchanged"`, `"performance"`, `"power-saver"`, while the app is in front | `"unchanged"` | a, and in the game panel | O | never |
+| `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | match; workspace, output, size, state, floating or a tile, on top, no shadow | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | match; workspace, output, size, state, floating or a tile, on top, no shadow, private | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
@@ -243,10 +247,16 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `notifications.lock-screen` | `"all"`, `"names"`, `"none"` | `"names"` | s | S | never |
 | `notifications.wake-screen` | switch | true | s | I | never |
 | `apps."<id>".notifications` | on, sound, banner, lock screen | GNOME's | s | S | read |
+| `live.lock-screen` | `"all"`, `"names"`, `"none"`: what is under way, on the lock | `"names"` | s | O | never |
+| `apps."<id>".live` | switch: [live activities](activities.md) of this app | true | s, also in the activity's menu | O | read |
 | `sound.volume-step`, `sound.maximum` | 1 to 20%, 100 or 150% | 6, 100 | a, s | G S | |
 | `capture.save` | `"both"`, `"clipboard"`, `"file"` | `"both"` | s, also in the capture bar | I | |
 | `capture.folder` | folder | Pictures/Screenshots | s | I | never |
 | `capture.audio` | `"none"`, `"system"`, `"microphone"`, `"both"` | `"none"` | in the capture bar | I | never |
+| `capture.hide-private` | switch: a recording leaves out what is private | true | in the capture bar | O | never |
+| `private.desktop` | switch: notifications and the like stay out of [a shared picture](private-sharing.md) | true | s, on Privacy | O | never |
+| `private.mirrored` | switch: a mirrored display gets the shared picture | true | s, on Privacy and Displays | O | never |
+| `apps."<id>".private` | `"auto"`: password managers and apps that say so, switch | `"auto"` | s, also in the window menu | O | never |
 | `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
 
 ### Displays
@@ -461,6 +471,9 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 3F | `capture.*`, sound of the system in a recording |
 | 3G | The pages and the Plugins page above. It finishes after 4A for that page |
 | 3H | `dock.*`; dash and dock as one part |
+| 3K | `live.lock-screen`, `apps."<id>".live`, the item `live` in `bar.left`, the action `live` in `keys` without a shortcut |
+| 3M | `apps."<id>".vrr`, `.frame-limit`, `.power-profile`, `.overlay-plane`; the action `game-panel` in `keys`, on Super+G |
+| 3N | `private.*`, `apps."<id>".private`, `capture.hide-private`, `private` in a window rule |
 | 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
 | 4B | After weather: sensors, an app menu, a face for GSConnect |
 | `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
