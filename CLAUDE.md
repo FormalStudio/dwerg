@@ -1,0 +1,18 @@
+# CLAUDE.md
+
+Dwerg is a Wayland desktop in Rust: a Smithay compositor, a GPUI shell, NativeDesktop apps.
+`docs/VISION.md` is what it has to be. `docs/research/` holds the measurements and comparisons
+decisions rest on.
+
+## Rules
+
+- GNOME Shell, mutter, niri and the extensions Dwerg replaces are GPL. Dwerg is MIT. Read them for
+  behaviour and measurements (sizes, durations, curves) and write those down as facts. Never copy or
+  translate their code, stylesheets or shaders. MIT and Apache sources (Smithay, ShojiWM,
+  FormalShell, NativeDesktop, GPUI) may be reused with their notice kept.
+- Nothing is done until a test ran it. A claim about speed or memory names the command that
+  measured it.
+- Comments state a constraint the code cannot. No em dashes anywhere.
+- Build output stays in `target/`, run artifacts in `artifacts/`. Neither is committed.
+- Never open a window or start a compositor on the owner's own session (the MacBook's or g815's).
+  Test headless.
