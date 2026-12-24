@@ -348,6 +348,29 @@ A stopped plugin keeps its place in the bar with its icon dimmed. Clicking it sh
 the line in the script and a button that copies both. The shell restarts it by itself first, after 1, 5 and 25
 seconds, and only then shows this. No notification: a broken plugin should not interrupt twice.
 
+### What the spike leaves open
+
+A security review of the spike found gaps that the 51 tests do not cover. The first four matter once a plugin has
+taken over the engine or keeps within each single limit, and all of them are requirements for the real host. Each one
+gets a hostile test.
+
+* **The sandbox must fail closed.** Landlock's default is best effort: on a kernel that lacks a rule the spike starts
+  anyway, with less protection and no error. The host requires every rule and refuses to run plugins otherwise.
+* **`prlimit64` reaches other processes.** Landlock does not cover it, so a captured runner could lower the limits of
+  the shell or the compositor. Seccomp allows it only for the caller itself and only to read. `tgkill` is allowed only
+  within the runner's own process, and `openat` only for reading.
+* **Replies are not bounded.** A plugin receives one reply per event but may answer it with 64 new requests, so the
+  shell's queue grows without end. The shell counts requests in flight per plugin and stops the plugin over the limit.
+  Names, paths and members have a maximum length.
+* **The shell accepts an answer it did not ask for.** That resets the watchdog, also for a plugin that was stopped. An
+  unasked message ends the runner, a stopped plugin's process ends with it, and the shell's outgoing buffer is capped.
+* **The runner does not check the size of its answer.** The shell then kills it with a message that names no cause. The
+  runner measures the encoded answer first and reports the limit, with the reason cut to a fixed length.
+* **The tree has a depth limit** as well as an element limit, checked before anything recurses over it.
+
+The review's note on Wasm memories does not apply: that runner was not chosen. The 64 MB limit on the process covers
+the same case for QuickJS.
+
 ### Settings
 
 A plugin declares settings in the manifest (`switch`, `choice`, `number`, `text`, `secret`, `key`, `list`) and never
