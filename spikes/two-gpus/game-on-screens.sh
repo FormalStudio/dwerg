@@ -29,6 +29,7 @@ bash \$R/calm.sh >&2
   (sleep 900 | python3 \$R/feel.py record \$O & echo \$! > \$O/recorder) > /dev/null 2>&1
   for _ in \$(seq 400); do sudo -n -u fstest1 test -e \$I/ended && break; sleep 1; kill -0 \$PPID || break; done
   kill \$(cat \$O/recorder); sleep 2; } | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- $cmd
+ended=\${PIPESTATUS[1]}; [ \$ended = 0 ] || echo "UNCLEAN END: real.py says \$ended, look for leftovers before the next run"
 sudo -n -u fstest1 tar -c -C \$I --exclude=config --exclude=cache --exclude=state . | tar -x -C \$O
 find \$O ! -type f ! -type d -delete
 systemctl is-active -q dwerg-feel-guard && [ ! -e \$O/no-guard ] && echo "in place to the end:${change:- nothing changed}" > \$O/guard.txt || echo "INVALID: the guard was not there to the end" > \$O/guard.txt
