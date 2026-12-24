@@ -21,10 +21,12 @@ from pathlib import Path
 TRACE = "/sys/kernel/tracing/instances/dwerg-feel"
 HITCH = 25.0  # ms, and any frame over twice the running median
 FLIP = re.compile(r"(\d+\.\d+): (drm_vblank_event_(?:delivered|queued)): file=(\w+), crtc=(\d+)")
-# time, energy of the package in uJ, its heat in 0.001 degrees, busy and all ticks, mean MHz of the six fastest cores
+# time, energy of the package in uJ, its heat in 0.001 degrees, busy and all ticks, mean MHz of the six fastest cores,
+# busy ticks of the fast cores alone
 CPU = r"""h=$(grep -l coretemp /sys/class/hwmon/*/name | head -1)
+fast=$(grep . /sys/devices/system/cpu/cpu*/cpufreq/cpuinfo_max_freq | sed 's/.*cpu\([0-9]*\)\/.*:/\1 /' | sort -k2 -rn | awk 'NR==1{m=$2} $2>m*0.95{printf " cpu%s ", $1}')
 while read -r _; do
-  echo "$(date +%s.%N),$(cat /sys/class/powercap/intel-rapl:0/energy_uj),$(cat "${h%name}temp1_input"),$(awk '/^cpu /{print $2+$3+$4+$7+$8 "," $2+$3+$4+$5+$6+$7+$8}' /proc/stat),$(cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq | sort -rn | head -6 | awk '{s+=$1} END {print int(s/6000)}')"
+  echo "$(date +%s.%N),$(cat /sys/class/powercap/intel-rapl:0/energy_uj),$(cat "${h%name}temp1_input"),$(awk '/^cpu /{print $2+$3+$4+$7+$8 "," $2+$3+$4+$5+$6+$7+$8}' /proc/stat),$(cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq | sort -rn | head -6 | awk '{s+=$1} END {print int(s/6000)}'),$(awk -v f="$fast" 'index(f, " " $1 " ") {s+=$2+$3+$4+$7+$8} END {print s}' /proc/stat)"
 done"""
 
 
@@ -226,11 +228,12 @@ def report(out, draw=True):
         h = json.loads((out / "held-back.json").read_text())
         result["held_back"] = {n: round((int(h["after"][n]) - int(h["before"][n])) / 1e6, 1) for n in h["before"]}
     if (out / "cpu.csv").exists():
-        rows = [[float(x) for x in r] for r in csv.reader(open(out / "cpu.csv")) if len(r) == 6 and all(r)]
+        rows = [[float(x) for x in r] for r in csv.reader(open(out / "cpu.csv")) if len(r) in (6, 7) and all(r)]
         rows = [r for r in rows if start <= r[0] <= stop]
         if len(rows) > 1:
             a, b = rows[0], rows[-1]
             result["cpu"] = {"cores_busy": round((b[3] - a[3]) / (b[4] - a[4]) * os.cpu_count(), 1),
+                             "fast_cores_busy": round((b[6] - a[6]) / (b[4] - a[4]) * os.cpu_count(), 1) if len(a) == 7 else None,
                              "watts": round((b[1] - a[1]) % 262143328850 / 1e6 / (b[0] - a[0]), 1), "celsius": round(statistics.fmean(r[2] for r in rows) / 1000, 1),
                              "mhz": round(statistics.fmean(r[5] for r in rows))}
     if cut:
@@ -290,7 +293,7 @@ def line(r):
     if h := r.get("held_back"):
         out.append("  the driver held the GPU's clock back for " + ", ".join(f"{v} s ({n})" for n, v in h.items()))
     if c := r.get("cpu"):
-        out.append(f"  cpu: {c['cores_busy']} cores busy, {c['watts']} W, fastest cores {c['mhz']} MHz, {c['celsius']} C")
+        out.append(f"  cpu: {c['cores_busy']} cores busy ({c['fast_cores_busy']} of them fast ones), {c['watts']} W, fastest cores {c['mhz']} MHz, {c['celsius']} C")
     if o := r.get("screen", {}).get("other_outputs"):
         out.append(f"  flips on other outputs: {o}")
     out += [f"    {w['at']:7.2f} s  {w['ms']:6.1f} ms  {'; '.join(w['beside'])}" for w in r.get("worst", [])]
