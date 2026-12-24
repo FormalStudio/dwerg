@@ -546,10 +546,6 @@ impl Part {
 
 /// `a` and a share of `b`, two numbers of one node that move together.
 fn sum(a: &Value, b: &Value, share: f64) -> Value {
-    let end = |value: &Value| match value {
-        Value::Own(motion) => motion.target(),
-        Value::Shared { stops, .. } => stops.first().map_or(0., |(_, motion)| motion.target()),
-    };
     match (a, b) {
         (Value::Shared { progress, stops }, Value::Shared { stops: more, .. }) if stops.len() == more.len() => {
             let both = stops.iter().zip(more);
@@ -557,10 +553,10 @@ fn sum(a: &Value, b: &Value, share: f64) -> Value {
             Value::Shared { progress: *progress, stops: stops.collect() }
         }
         (Value::Shared { progress, stops }, b) => {
-            let stops = stops.iter().map(|(at, a)| (*at, Motion::at(a.target() + share * end(b))));
+            let stops = stops.iter().map(|(at, a)| (*at, Motion::at(a.target() + share * b.at_rest())));
             Value::Shared { progress: *progress, stops: stops.collect() }
         }
-        (a, b) => (end(a) + share * end(b)).into(),
+        (a, b) => (a.at_rest() + share * b.at_rest()).into(),
     }
 }
 

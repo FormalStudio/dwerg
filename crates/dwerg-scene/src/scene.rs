@@ -276,26 +276,28 @@ impl Sampler<'_> {
     }
 
     fn at(&mut self, value: &Value) -> At<f64> {
-        let (progress, stops) = match value {
-            Value::Own(motion) => return self.motion(motion),
-            Value::Shared { progress, stops } => (progress, stops),
-        };
-        let at = self.scene.progress(*progress).map_or(0., |motion| self.motion(motion).now);
-        let end = match gap(stops, at) {
-            Some((from, to, share)) => if share < 0.5 { from } else { to }.1.target(),
-            None => outer(stops, at).map_or(0., Motion::target),
-        };
-        At { now: self.between(stops, at), end }
+        match value {
+            Value::Own(motion) => self.motion(motion),
+            Value::Shared { progress, stops } => self.between(*progress, stops, Self::motion),
+            Value::Nested { progress, inner, stops } => {
+                self.between(*progress, stops, |sampler, stops| sampler.between(*inner, stops, Self::motion))
+            }
+        }
     }
 
-    fn between(&mut self, stops: &[Stop], at: f64) -> f64 {
-        match gap(stops, at) {
-            Some(((_, a), (_, b), share)) => {
-                let (a, b) = (self.motion(a).now, self.motion(b).now);
-                a + (b - a) * share
-            }
-            None => outer(stops, at).map_or(0., |motion| self.motion(motion).now),
-        }
+    fn between<T>(
+        &mut self,
+        progress: ProgressId,
+        stops: &[(f64, T)],
+        of: impl Fn(&mut Self, &T) -> At<f64>,
+    ) -> At<f64> {
+        let at = self.scene.progress(progress).map_or(0., |motion| self.motion(motion).now);
+        let Some((from, to)) = around(stops, at) else { return At::default() };
+        let from = of(self, from);
+        to.map_or(from, |(to, share)| {
+            let to = of(self, to);
+            At { now: from.now + (to.now - from.now) * share, end: if share < 0.5 { from.end } else { to.end } }
+        })
     }
 
     fn value(&mut self, value: &Value) -> f64 {
@@ -305,9 +307,20 @@ impl Sampler<'_> {
     /// How near a value is to its end, from 0 to 1. Halfway between two stops of a progress, where a finger can hold it,
     /// there is none. It changes with the progress, so nothing jumps when the finger lets go.
     fn near(&self, value: &Value) -> f64 {
-        let Value::Shared { progress, stops } = value else { return 1. };
-        let at = self.scene.progress(*progress).map_or(0., |motion| motion.sample(self.time).value);
-        gap(stops, at).map_or(1., |(_, _, share)| (2. * share - 1.).abs())
+        match value {
+            Value::Own(_) => 1.,
+            Value::Shared { progress, stops } => self.nearest(*progress, stops).map_or(1., |(_, near)| near),
+            Value::Nested { progress, inner, stops } => self
+                .nearest(*progress, stops)
+                .map_or(1., |(stops, near)| near * self.nearest(*inner, stops).map_or(1., |(_, near)| near)),
+        }
+    }
+
+    fn nearest<'a, T>(&self, progress: ProgressId, stops: &'a [(f64, T)]) -> Option<(&'a T, f64)> {
+        let at = self.scene.progress(progress).map_or(0., |motion| motion.sample(self.time).value);
+        let (from, to) = around(stops, at)?;
+        let Some((to, share)) = to else { return Some((from, 1.)) };
+        Some((if share < 0.5 { from } else { to }, (2. * share - 1.).abs()))
     }
 
     fn rect(&mut self, rect: &RectValue) -> Rect {
@@ -454,20 +467,13 @@ struct Axis<'a> {
     move_by: &'a Value,
 }
 
-/// Where a progress has a value, and the value.
-type Stop = (f64, Motion);
-
-/// The two stops a progress is between, and how much of the way it has gone from the first.
-fn gap(stops: &[Stop], at: f64) -> Option<(&Stop, &Stop, f64)> {
-    let next = stops.iter().position(|(position, _)| *position > at)?;
-    let (from, to) = (stops.get(next.checked_sub(1)?)?, &stops[next]);
-    Some((from, to, (at - from.0) / (to.0 - from.0)))
-}
-
-/// What holds below the first stop or from the last one on.
-fn outer(stops: &[Stop], at: f64) -> Option<&Motion> {
-    let stop = if stops.first().is_some_and(|(first, _)| at < *first) { stops.first() } else { stops.last() };
-    stop.map(|(_, motion)| motion)
+/// The value of the stop a progress is at or has passed, or of the first one. Between two of them also that of the next
+/// one, and how much of the way there it has gone.
+fn around<T>(stops: &[(f64, T)], at: f64) -> Option<(&T, Option<(&T, f64)>)> {
+    let next = stops.partition_point(|(position, _)| *position <= at);
+    let from = stops.get(next.saturating_sub(1))?;
+    let to = stops.get(next).filter(|_| next > 0 && at > from.0);
+    Some((&from.1, to.map(|to| (&to.1, (at - from.0) / (to.0 - from.0)))))
 }
 
 fn scaled(blur: Blur, scale: f64) -> Blur {
@@ -518,6 +524,91 @@ mod tests {
         assert_eq!(rect(&scene), Rect::new(20., 0., 40., 20.));
         scene.progress_mut(progress).unwrap().jump(3.);
         assert_eq!(rect(&scene), Rect::new(40., 0., 60., 20.));
+    }
+
+    /// Something whose place goes by 30 with each step of a switch on the desktop and by 10 in the overview. The first
+    /// progress is that of the overview.
+    fn nested() -> (Scene, OutputId, NodeId, [ProgressId; 2]) {
+        let (mut scene, output, root) = scene();
+        let [progress, inner] = [0., 0.].map(|at| scene.add_progress(Motion::at(at)));
+        let row = |step: f64| vec![(0., Motion::at(50.3)), (1., Motion::at(50.3 - step))];
+        let mut node = Node::new(Rect::new(0., 0., 10., 10.), Content::Color(Color::from_argb(0xffff_0000).into()));
+        node.rect.x = Value::Nested { progress, inner, stops: vec![(0., row(30.)), (1., row(10.))] };
+        let node = scene.insert(root, node).unwrap();
+        (scene, output, node, [progress, inner])
+    }
+
+    fn ms(ms: u64) -> Time {
+        Time::ZERO + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_place_follows_two_progresses_at_once_and_rests_on_pixels() {
+        let (mut scene, output, node, progress) = nested();
+        let mut x = |at: [f64; 2]| {
+            progress.iter().zip(at).for_each(|(id, at)| scene.progress_mut(*id).unwrap().jump(at));
+            rect_of(&scene, output, node, Time::ZERO).x
+        };
+        assert_eq!([x([0., 0.]), x([1., 0.]), x([0., 1.]), x([1., 1.])], [101., 101., 41., 81.]);
+        assert!((x([0.5, 0.5]) - 80.6).abs() < 1e-9);
+        // It leaves the whole pixels bit by bit, whichever of the two moves.
+        for step in 0..1000 {
+            let at = |step: i32| f64::from(step) / 1000.;
+            for (a, b) in [
+                ([at(step), 1.], [at(step + 1), 1.]),
+                ([1., at(step)], [1., at(step + 1)]),
+                ([at(step), at(step)], [at(step + 1), at(step + 1)]),
+            ] {
+                let (a, b) = (x(a), x(b));
+                assert!((a - b).abs() < 0.08, "{step}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_of_two_progresses_rests_when_both_do() {
+        for (first, second) in [(100, 200), (200, 100)] {
+            let (mut scene, output, _, progress) = nested();
+            for (id, takes) in progress.iter().zip([first, second]) {
+                scene.progress_mut(*id).unwrap().to(ms(0), 1., Style::new(takes, Curve::EaseOutQuad));
+            }
+            let moving = |at| scene.sample(output, ms(at)).unwrap().moving;
+            assert!(moving(1) && moving(101) && moving(199) && !moving(200));
+        }
+    }
+
+    #[test]
+    fn a_stop_that_is_not_seen_costs_no_frame() {
+        let (mut scene, output, node, [overview, _]) = nested();
+        let Value::Nested { stops, .. } = &mut scene.node_mut(node).unwrap().rect.x else { unreachable!() };
+        stops[1].1[0].1.to(ms(0), 90., Style::new(100, Curve::EaseOutQuad));
+        assert!(!scene.sample(output, ms(50)).unwrap().moving);
+        assert_eq!(rect_of(&scene, output, node, ms(50)).x, 101.);
+        scene.progress_mut(overview).unwrap().jump(0.01);
+        assert!(scene.sample(output, ms(50)).unwrap().moving);
+    }
+
+    #[test]
+    fn a_place_of_two_progresses_turns_round_without_a_jump() {
+        let (mut scene, output, node, progress) = nested();
+        let to = |scene: &mut Scene, now, to: f64| {
+            for (id, takes) in progress.iter().zip([250, 200]) {
+                scene.progress_mut(*id).unwrap().to(now, to, Style::new(takes, Curve::EaseOutQuad));
+            }
+        };
+        to(&mut scene, ms(0), 1.);
+        // Places a tenth of a millisecond apart around the turn, from both motions.
+        let x = |scene: &Scene, micros: i64| {
+            let at = Time::ZERO + Duration::from_micros(80_000_u64.saturating_add_signed(micros));
+            rect_of(scene, output, node, at).x
+        };
+        let before = [-200, -100, 0].map(|at| x(&scene, at));
+        to(&mut scene, ms(80), 0.);
+        let after = [0, 100, 200].map(|at| x(&scene, at));
+        assert!((before[2] - after[0]).abs() < 1e-9, "{before:?} {after:?}");
+        let speeds = [before[2] - before[1], after[1] - after[0]];
+        assert!((speeds[0] - speeds[1]).abs() < 0.02 * speeds[0].abs(), "{before:?} {after:?}");
+        assert!(speeds[0].abs() > 0.001, "{before:?}");
     }
 
     #[test]
