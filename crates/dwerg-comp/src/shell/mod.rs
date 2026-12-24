@@ -300,7 +300,6 @@ impl State {
         }
         self.open_if_ready(i);
         self.handed_over(root);
-        self.look_below_drag();
         true
     }
 

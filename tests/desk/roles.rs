@@ -43,6 +43,10 @@ fn point(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
 }
 
+fn reduce_motion(desk: &Desk) {
+    desk.control(&Command::Settings { toml: "[appearance]\nreduced-motion = true".into() });
+}
+
 #[test]
 fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
     let desk = Desk::start(&["640x480@60", "1280x960@60*2+notch=200x64"]);

@@ -18,7 +18,7 @@ use wayland_client::{
         wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard::WlKeyboard,
         wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry,
         wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+        wl_subsurface::WlSubsurface, wl_surface::WlSurface, wl_touch::WlTouch,
     },
 };
 use wayland_protocols::{
@@ -65,6 +65,7 @@ pub struct App {
     pub seat: WlSeat,
     pub pointer: WlPointer,
     pub keyboard: WlKeyboard,
+    pub touch: WlTouch,
     pub outputs: Vec<WlOutput>,
     pub shell: Option<DwergShellV1>,
     registry: WlRegistry,
@@ -114,6 +115,7 @@ impl App {
             wm: registry.bind(find("xdg_wm_base").unwrap().0, 5, &handle, ()),
             pointer: seat.get_pointer(&handle, ()),
             keyboard: seat.get_keyboard(&handle, ()),
+            touch: seat.get_touch(&handle, ()),
             outputs: outputs.map(|g| registry.bind(g.0, 4, &handle, ())).collect(),
             seat,
             shell,
@@ -369,7 +371,7 @@ macro_rules! keep {
     )+};
 }
 
-use wayland_client::protocol::{wl_keyboard, wl_pointer};
+use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_touch};
 
 keep! {
     WlBuffer,
@@ -385,6 +387,7 @@ keep! {
     WlSubcompositor,
     WlSubsurface,
     WlSurface,
+    WlTouch [wl_touch::Event::Down],
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
     WpViewport,

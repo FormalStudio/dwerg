@@ -9,7 +9,7 @@ use dwerg_protocol::server::{
     dwerg_drag_v1::{self, DwergDragV1},
     dwerg_surface_v1::DwergSurfaceV1,
 };
-use dwerg_scene::{Color, ContentId, NodeId, Shadow};
+use dwerg_scene::{Color, ContentId, Corners, NodeId, Shadow};
 use smithay::{
     backend::input::TouchSlot,
     reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
@@ -114,8 +114,10 @@ impl State {
             Holder::Button(_) => pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time()),
             Holder::Finger(_) => touch.cancel(self),
         }
-        self.look_below_drag();
         self.refresh_pointer();
+        if matches!(holder, Holder::Button(_)) {
+            self.swallow_buttons();
+        }
         self.redraw_all();
     }
 
@@ -127,6 +129,11 @@ impl State {
     /// Whether this button or finger holds something.
     pub(crate) fn holds(&self, holder: Holder) -> bool {
         self.shell.drag.as_ref().is_some_and(|drag| drag.holder == holder && matches!(drag.phase, Phase::Held))
+    }
+
+    /// Whether a button of the pointer holds something.
+    pub(crate) fn pointer_holds(&self) -> bool {
+        self.shell.drag.as_ref().is_some_and(|drag| matches!(drag.holder, Holder::Button(_)))
     }
 
     /// The hand went somewhere else.
@@ -192,14 +199,19 @@ impl State {
 
     fn fly_home(&mut self) {
         let now = self.now();
+        let still = self.settings.appearance.reduced_motion;
         let Some(drag) = &mut self.shell.drag else { return };
+        if still {
+            let home = drag.home;
+            return self.fade_over(home, 1., Self::end_drag);
+        }
         drag.carry.release(now, Way::Home, &[drag.home]);
         let carry = drag.carry;
         self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::end_drag);
     }
 
     /// Lets it go. `then` is done at `until`.
-    fn fly(&mut self, until: Time, then: fn(&mut Self)) {
+    fn fly(&mut self, until: Time, then: impl FnOnce(&mut Self) + 'static) {
         let timer = self.at(until, then);
         let Some(drag) = &mut self.shell.drag else { return };
         let before = std::mem::replace(&mut drag.phase, Phase::Flying(timer));
@@ -208,6 +220,29 @@ impl State {
         }
         self.refresh_pointer();
         self.redraw_all();
+    }
+
+    /// The way without motion: it goes out where it is, and comes in at its place and in the size it has there.
+    fn fade_over(&mut self, to: (f64, f64), fit: f64, then: fn(&mut Self)) {
+        let gone = self.fade(0.);
+        self.fly(gone, move |state| {
+            let now = state.now();
+            if let Some(drag) = &mut state.shell.drag {
+                drag.carry.release(now, Way::SetDown, &[to]);
+                drag.fit.jump(fit);
+            }
+            let there = state.fade(1.);
+            state.fly(there, then);
+        });
+    }
+
+    /// Sets the opacity of what is carried, and says when it has it.
+    fn fade(&mut self, to: f64) -> Time {
+        let now = self.now();
+        let Some(drag) = &mut self.shell.drag else { return now };
+        drag.opacity.to(now, to, Style::new(100, Curve::Linear));
+        let opacity = drag.opacity;
+        rests_at(now, |time| opacity.is_settled(time))
     }
 
     /// The shell's answer to a drop.
@@ -226,21 +261,32 @@ impl State {
         let still = self.settings.appearance.reduced_motion;
         let Some(drag) = &mut self.shell.drag else { return };
         let Some(place) = place else {
+            if still {
+                let gone = self.fade(0.);
+                return self.fly(gone, Self::end_drag);
+            }
             let style = Style::new(200, Curve::EaseOutQuad);
             drag.opacity.to(now, 0., style);
-            drag.fit.to(now, 0.3, if still { style.at(Pace::OFF) } else { style });
+            drag.fit.to(now, 0.3, style);
             return self.fly(now + style.duration, Self::end_drag);
         };
         let fits = (place.width / size.width.max(1.)).min(place.height / size.height.max(1.));
-        drag.fit.pull(now, fits, if still { Spring::MOVE.at(Pace::OFF) } else { Spring::with_omega(25.) });
-        drag.carry.release(now, Way::SetDown, &[(place.x + place.width / 2., place.y + place.height / 2.)]);
+        let middle = (place.x + place.width / 2., place.y + place.height / 2.);
+        if still {
+            return self.fade_over(middle, fits, Self::land);
+        }
+        drag.fit.pull(now, fits, Spring::with_omega(25.));
+        drag.carry.release(now, Way::SetDown, &[middle]);
         let carry = drag.carry;
-        self.fly(rests_at(now, |time| carry.has_landed(0, time)), |state| {
-            let timer = state.after(HANDOVER, Self::end_drag);
-            if let Some(drag) = &mut state.shell.drag {
-                drag.phase = Phase::Landed(timer);
-            }
-        });
+        self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::land);
+    }
+
+    /// It is in its place, and waits for the picture there that has it.
+    fn land(&mut self) {
+        let timer = self.after(HANDOVER, Self::end_drag);
+        if let Some(drag) = &mut self.shell.drag {
+            drag.phase = Phase::Landed(timer);
+        }
     }
 
     /// A surface has another picture. One that a thing has just arrived in has it in that picture.
@@ -252,10 +298,7 @@ impl State {
     }
 
     fn end_drag(&mut self) {
-        let Some(node) = self.carried_node() else {
-            self.shell.drag = None;
-            return;
-        };
+        let node = self.carried_node();
         let Some(drag) = self.shell.drag.take() else { return };
         if let Phase::Dropped(timer) | Phase::Flying(timer) | Phase::Landed(timer) = drag.phase {
             self.cancel(timer);
@@ -263,7 +306,7 @@ impl State {
         if let Some((node, pictures)) = drag.left {
             self.scene.remove(node);
             pictures.into_iter().for_each(|id| self.remove_picture(id));
-        } else if let Some(node) = self.scene.node_mut(node) {
+        } else if let Some(node) = node.and_then(|node| self.scene.node_mut(node)) {
             node.visible = false;
         }
         self.refresh_pointer();
@@ -315,7 +358,9 @@ impl State {
             node.opacity = opacity.into();
             let color = Color { a: (0.55 * sheet.height) as f32, ..Color::default() };
             let shadow = Shadow { offset: 18. * sheet.height, blur: 30. * sheet.height, spread: 0., color };
-            node.shadows = vec![shadow.into()];
+            // That of a picture with another outline than its corners would be a box around it.
+            let round = node.radius != Corners::from(0.);
+            node.shadows = round.then(|| shadow.into()).into_iter().collect();
             node.visible = true;
         }
         !still

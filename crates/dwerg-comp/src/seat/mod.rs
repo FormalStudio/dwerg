@@ -37,7 +37,9 @@ pub struct Seats {
     /// The surface the pointer was sent to last and the point in it, so that a frame in which nothing moved below it is
     /// not a movement.
     sent: Option<(WlSurface, Point)>,
-    /// Buttons and fingers whose press closed something, and whose release nobody hears of either.
+    /// Buttons whose press a surface may have heard of.
+    pressed_buttons: BTreeSet<u32>,
+    /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
     /// Keys whose press the focused surface did not hear of.
@@ -65,6 +67,7 @@ impl Seats {
             seat,
             pointer: Point::default(),
             sent: None,
+            pressed_buttons: BTreeSet::new(),
             swallowed_buttons: BTreeSet::new(),
             swallowed_fingers: BTreeSet::new(),
             taken_keys: BTreeSet::new(),
@@ -142,7 +145,9 @@ impl State {
         if self.output_in_use() != before {
             self.output_in_use_changed();
         }
-        self.drag_moved(to);
+        if self.pointer_holds() {
+            self.drag_moved(to);
+        }
         self.seats.sent = None;
         self.refresh_pointer();
     }
@@ -155,6 +160,7 @@ impl State {
 
     /// Looks again at what is under the pointer, after something moved below it.
     pub(crate) fn refresh_pointer(&mut self) {
+        self.look_below_drag();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let at = self.seats.pointer;
         let under = self.focus_at(at);
@@ -207,7 +213,8 @@ impl State {
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
-            self.drop_drag();
+            self.seats.swallowed_buttons.remove(&button);
+            return self.drop_drag();
         } else if pressed && self.drags() {
             self.seats.swallowed_buttons.insert(button);
             return;
@@ -221,6 +228,19 @@ impl State {
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
             return;
         }
+        if pressed {
+            self.seats.pressed_buttons.insert(button);
+        } else {
+            self.seats.pressed_buttons.remove(&button);
+        }
+        self.send_button(&pointer, button, pressed);
+        if !pressed {
+            self.seats.sent = None;
+            self.refresh_pointer();
+        }
+    }
+
+    fn send_button(&mut self, pointer: &PointerHandle<Self>, button: u32, pressed: bool) {
         let event = ButtonEvent {
             serial: SERIAL_COUNTER.next_serial(),
             time: self.input_time(),
@@ -229,9 +249,15 @@ impl State {
         };
         pointer.button(self, &event);
         pointer.frame(self);
-        if !pressed {
-            self.seats.sent = None;
-            self.refresh_pointer();
+    }
+
+    /// The buttons that are down have nothing to do with a surface any more, and nobody hears when they are let go. For
+    /// when the pointer is on none.
+    pub(crate) fn swallow_buttons(&mut self) {
+        let Some(pointer) = self.seats.pointer_handle() else { return };
+        for button in std::mem::take(&mut self.seats.pressed_buttons) {
+            self.send_button(&pointer, button, false);
+            self.seats.swallowed_buttons.insert(button);
         }
     }
 
