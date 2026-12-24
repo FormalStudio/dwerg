@@ -12,6 +12,9 @@ then on any Linux machine.
    the external one) while the machine is busy, and can be interrupted and reversed at any point.
 3. It uses far less memory than GNOME.
 4. What people install extensions for is built in, starting with the owner's own set.
+   Now Playing and an emoji picker are part of the desktop, on from the first login, and both have
+   to be better than what he runs in GNOME today (his Now Playing extension, and Smile opened by a
+   key).
 5. It has a plugin system.
 6. Its apps are NativeDesktop apps. Trove is the file manager.
 

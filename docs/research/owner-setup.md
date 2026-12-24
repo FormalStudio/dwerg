@@ -23,11 +23,11 @@ Homes used below:
 | active-brightness | on | core: brightness per output, DDC/CI included |
 | session-resume | on | core per-output workspaces; settings for window rules and restore |
 | steady-logout | on | gone |
-| emoji-paste | on | plugin (picker), core protocol support (text input, popup at the caret) |
+| emoji-paste | on | core: built-in picker (owner's decision, 2026-12-24) |
 | touchid-ready | on | gone, plus one rule for the lock screen |
 | extra-brightness | on | setting per output, core colour pipeline |
 | aurora-shell | on | split, see its table |
-| now-playing | on | plugin, needs a bar slot around the notch |
+| now-playing | on | core: built in, bar slot around the notch (owner's decision, 2026-12-24) |
 | aurora-topbar | on | core: bar layout around the notch, capture indicator |
 | user-theme | on | setting: theme tokens |
 | dash-to-dock | off, kept | same dock as aurora-shell's |
@@ -405,5 +405,5 @@ Aurora's daemon.
 2. Import settings from the tables above, not from a dconf dump. Three live values are artefacts:
    `scroll-speed`, the empty tiling keys, and `edge-tiling`.
 3. Brightness, white point, HDR gain and safe area are properties of an output in one model.
-4. now-playing is the first plugin, since it needs the most from the API.
+4. now-playing and the emoji picker are built in (owner's decision, 2026-12-24).
 5. Clipboard history stays in memory by default; only pins are written.

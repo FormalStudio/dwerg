@@ -56,8 +56,8 @@ compositor. No second runtime is needed.
 | Crate | Lines | Tests | Verdict |
 | --- | --- | --- | --- |
 | `fs-theme` | 7,163 | 186 | copy `flexoki.rs` and the role mapping; the rest is FormalShell's look |
-| `fs-media` | 5,341 | 267 | usable for the now-playing plugin: artwork, lyrics, spectrum, picking a player. Brings `fs-js` |
-| `fs-kopuz` | 1,573 | 20 | usable for the now-playing plugin |
+| `fs-media` | 5,341 | 267 | usable for Now Playing: artwork, lyrics, spectrum, picking a player. Brings `fs-js` |
+| `fs-kopuz` | 1,573 | 20 | usable for Now Playing |
 | `fs-system` | about 9,770 | 427 | needs splitting: display and HDR logic, monitor layout, power, icon matching and screenshot editing are useful; key bindings and output code assume Hyprland |
 | `fs-info` | 6,647 | 353 | needs splitting: take the notification model, ICS parsing and weather; leave the agent and usage parts |
 | `fs-menu` | 11,239 | 334 | too tied (`fs-chrome`, `fs-devices`, `fs-theme`). Copy `search.rs`, `calc.rs`, `frecency.rs` (665 lines) and the emoji data |
@@ -118,7 +118,7 @@ NativeDesktop apps are therefore also the first compatibility test for Dwerg's b
 | music | Kopuz, FormalMusic |
 | messages | Messages |
 | notes, Markdown | FormalNotes; not a general text editor |
-| emoji picker (Smile) | Dwerg plugin |
+| emoji picker (Smile) | built into Dwerg |
 
 Ghostty (terminal), the Chromium-based browser, CanaryCode, Discord client, Steam and 1Password are not GNOME
 apps and work anywhere.
