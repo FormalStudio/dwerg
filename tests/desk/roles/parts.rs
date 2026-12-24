@@ -13,19 +13,19 @@ use crate::windows::{
 const RED: u32 = 0xffe0_1b24;
 const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
-/// The upper left corner of an open popup of 200 by 100 on an output of 640 by 480 without a panel.
+/// The upper left corner of an open popup of 200 by 100 on an output of 640 by 480 without a panel. It is round, so what
+/// is looked at there is a little further in.
 const CORNER: (u32, u32) = (220, 8);
 
 fn stop(part: &DwergSurfaceV1, at: u32, source: (f64, f64), rect: (f64, f64, f64, f64)) {
     part.add_stop(at, source.0, source.1, rect.0, rect.1, rect.2, rect.3, 0., 0., 0., 1., 0);
 }
 
-/// An open popup with square corners whose picture is red on the left and blue on the right half, with parts.
+/// An open popup whose picture is red on the left and blue on the right half, with parts.
 fn popup(desk: &Desk, shell: &mut App, parts: impl Fn(&DwergSurfaceV1)) -> Part {
     let popup = shell.part(Role::Popup, "calendar", None, (200, 100));
     shell.paint_with(&popup.surface, (200, 100), |x, _| if x < 100 { RED } else { BLUE });
     parts(&popup.role);
-    popup.role.set_radius(0.);
     popup.role.open();
     popup.surface.commit();
     shell.sync();
@@ -49,7 +49,7 @@ fn a_part_moves_without_a_commit_and_the_shell_hears_when_it_is_there() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = shell(&desk);
     let popup = popup(&desk, &mut shell, slider);
-    assert_eq!(at(&desk, 10, 10), rgba(BLUE), "a piece of the picture where the part is");
+    assert_eq!(at(&desk, 15, 15), rgba(BLUE), "a piece of the picture where the part is");
     assert_ne!(at(&desk, 50, 50), rgba(RED), "and nothing where none is");
     popup.role.set_track(7, 1., 200, Curve::Linear);
     popup.surface.commit();
@@ -60,7 +60,7 @@ fn a_part_moves_without_a_commit_and_the_shell_hears_when_it_is_there() {
     shell.sync();
     assert!(shell.last(&popup.role, "Arrived").is_none());
     desk.advance(ms(120));
-    assert_eq!(at(&desk, 190, 10), rgba(BLUE));
+    assert_eq!(at(&desk, 185, 15), rgba(BLUE));
     shell.sync();
     let arrived = shell.told(&popup.role).into_iter().filter(|event| event.starts_with("Arrived"));
     assert_eq!(arrived.collect::<Vec<_>>(), ["Arrived { track: 7 }"]);
@@ -70,7 +70,7 @@ fn a_part_moves_without_a_commit_and_the_shell_hears_when_it_is_there() {
     popup.surface.commit();
     shell.sync();
     desk.frame();
-    assert_eq!(at(&desk, 10, 10), rgba(BLUE), "at once");
+    assert_eq!(at(&desk, 15, 15), rgba(BLUE), "at once");
     popup.role.clear_parts();
     popup.surface.commit();
     shell.sync();
@@ -114,18 +114,18 @@ fn a_subsurface_goes_with_the_part_its_middle_is_in() {
     popup.surface.commit();
     shell.sync();
     desk.frame();
-    assert_eq!([at(&desk, 10, 10), at(&desk, 2, 2)], [rgba(GREEN), rgba(BLUE)]);
+    assert_eq!([at(&desk, 13, 13), at(&desk, 17, 17)], [rgba(GREEN), rgba(BLUE)]);
     popup.role.set_track(7, 1., 0, Curve::Linear);
     popup.surface.commit();
     shell.sync();
     desk.frame();
-    assert_eq!([at(&desk, 190, 10), at(&desk, 182, 2)], [rgba(GREEN), rgba(BLUE)]);
+    assert_eq!([at(&desk, 187, 13), at(&desk, 183, 17)], [rgba(GREEN), rgba(BLUE)]);
     let commits = desk.report().surfaces[0].commits;
     shell.paint(&child, (10, 10), RED);
     child.commit();
     shell.sync();
     desk.frame();
-    assert_eq!(at(&desk, 190, 10), rgba(RED));
+    assert_eq!(at(&desk, 187, 13), rgba(RED));
     assert_eq!(desk.report().surfaces[0].commits, commits);
 }
 
@@ -152,7 +152,7 @@ fn a_subsurface_outlives_the_part_it_was_in() {
     popup.surface.commit();
     shell.sync();
     desk.frame();
-    assert_eq!(at(&desk, 10, 10), rgba(RED), "and no part shows the subsurface");
+    assert_eq!(at(&desk, 13, 13), rgba(RED), "and no part shows the subsurface");
 }
 
 #[test]

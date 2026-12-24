@@ -12,6 +12,7 @@ use dwerg_test::{Client, Desk, DeskOptions, Role, budget, golden, probe};
 use wayland_client::WEnum;
 
 use crate::windows::{
+    app,
     client::{App, Part},
     ms, shell,
 };
@@ -66,6 +67,28 @@ fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
     assert_eq!(desk.capture(1).at(320, 100), BLUE);
     golden!("core", "popup-1x", desk.capture(1));
     golden!("core", "panel-2x", desk.capture(2));
+}
+
+/// GNOME's: 2 down, a blur of 4, which is a deviation of 2, and black at 20%. The golden images have it over a dark
+/// background only, where it can hardly be seen.
+#[test]
+fn the_shadow_of_a_popup_is_as_dark_as_it_should_be_over_white() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, mut shell) = (app(&desk), shell(&desk));
+    app.window((640, 480), 0xffff_ffff);
+    let popup = shell.part(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, (300, 200), 0xff35_84e4);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    rest(&desk);
+    let picture = desk.capture(1);
+    let under = (200..480).find(|y| picture.at(320, *y) != BLUE).unwrap();
+    // How much of a normal distribution is above -0.75, -0.25, 0.25 and 0.75 deviations.
+    for (y, share) in (under..).zip([0.773, 0.599, 0.401, 0.227]) {
+        let (dark, wanted) = (255. - f64::from(picture.at(320, y)[0]), 255. * 0.2 * share);
+        assert!((dark - wanted).abs() < 2.5, "{} px under the popup: {dark} and not {wanted}", y - under);
+    }
 }
 
 #[test]
