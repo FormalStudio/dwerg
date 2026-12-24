@@ -131,16 +131,7 @@ impl Blur {
         let size = (half(piece.size.w), half(piece.size.h));
         let target = self.pool.take(frame.renderer().as_mut(), Format::Fine, size)?;
         // The frame's own framebuffer can be a window's, which only the frame's context has. It is bound for reading.
-        frame.with_context(|gl| {
-            let mut bound = 0;
-            // SAFETY: the context is current. Smithay's `copy_framebuffer` leaves the framebuffer without a read buffer,
-            // so after a screenshot this would copy nothing.
-            unsafe {
-                gl.GetIntegerv(ffi::READ_FRAMEBUFFER_BINDING, &mut bound);
-                gl.ReadBuffer(if bound == 0 { ffi::BACK } else { ffi::COLOR_ATTACHMENT0 });
-            }
-            self.blit(gl, piece, (&target, size));
-        })?;
+        frame.with_context(|gl| self.blit(gl, piece, (&target, size)))?;
         self.finish(frame.renderer().as_mut(), target, size, plan)
     }
 
