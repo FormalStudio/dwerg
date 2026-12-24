@@ -183,7 +183,8 @@ impl State {
         progress.stage = Stage::None;
         progress.dirty = false;
         let carried = self.pose_drag(shown_at);
-        let Some(frame) = self.scene.sample(output, shown_at) else { return };
+        let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
+        frame.cursor = self.cursor_node(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,

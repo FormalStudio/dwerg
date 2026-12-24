@@ -19,6 +19,7 @@
 //! | [`shell_process`] | Starting the shell and starting it again | 1F |
 //! | [`latch`] | When each output's next frame is begun | the core owner, then 2A |
 //! | [`backend`] | What draws and shows frames | the core owner; `headless` 1C, `nested` 1H |
+//! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
 
 #[cfg(all(feature = "test-control", not(debug_assertions)))]
@@ -35,6 +36,7 @@ pub mod latch;
 pub mod layers;
 pub mod output;
 pub mod process;
+pub mod protocols;
 pub mod seat;
 pub mod shell;
 pub mod shell_process;

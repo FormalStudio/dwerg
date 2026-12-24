@@ -22,6 +22,7 @@ use crate::{
     layers::Layers,
     output::Outputs,
     process,
+    protocols::Protocols,
     seat::Seats,
     shell::Shell,
     shell_process::ShellProcess,
@@ -57,12 +58,18 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
+    pub pointer: bool,
     /// The settings to begin with.
     pub settings: Settings,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<std::path::PathBuf>,
 }
+
+/// How many bytes are kept for a client that does not read. One that has more to read is ended, and what fills its socket
+/// can be another one's doing: a clipboard, or the title of a window.
+pub(crate) const MOST_UNREAD: usize = 1 << 20;
 
 /// What the compositor keeps for each client.
 pub(crate) struct ClientState {
@@ -106,6 +113,7 @@ pub struct State {
     pub(crate) shell_process: ShellProcess,
     pub(crate) seats: Seats,
     pub(crate) desktop: DesktopState,
+    pub(crate) protocols: Protocols,
 }
 
 impl State {
@@ -132,7 +140,12 @@ impl State {
     /// here.
     pub fn set_settings(&mut self, settings: Settings) {
         self.access.set_grants(grants(&settings));
+        let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
+        let same_theme = themes(&settings) == themes(&self.settings);
         self.settings = Arc::new(settings);
+        if !same_theme {
+            self.cursor_theme_changed();
+        }
         self.redraw_all();
     }
 
@@ -168,6 +181,7 @@ impl Compositor {
         let handle = event_loop.handle();
         let display = Display::<State>::new().map_err(|e| failed(&e))?;
         let dh = display.handle();
+        dh.set_default_max_buffer_size(MOST_UNREAD);
 
         let socket = match &options.socket {
             Some(name) => ListeningSocketSource::with_name(name),
@@ -202,8 +216,9 @@ impl Compositor {
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
-            seats: Seats::new(&dh),
+            seats: Seats::new(&dh, options.pointer),
             desktop: DesktopState::default(),
+            protocols: Protocols::new(&dh, &access),
             access,
             backend,
             signal: event_loop.get_signal(),
@@ -247,6 +262,7 @@ impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
         self.look_below_pointer();
+        self.tell_names();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");
         }

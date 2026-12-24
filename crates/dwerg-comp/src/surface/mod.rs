@@ -361,13 +361,7 @@ impl State {
         let mut grown = false;
         for (surface, at) in found {
             let known = old.get(&surface).copied();
-            let content = known.map_or_else(
-                || {
-                    self.surfaces.last_content += 1;
-                    ContentId(self.surfaces.last_content)
-                },
-                |(_, content)| content,
-            );
+            let content = known.map_or_else(|| self.new_content(), |(_, content)| content);
             let Some(Imported { pictures, source, size }) = self.import(&surface) else { continue };
             for (device, picture) in pictures {
                 if let Some(renderer) = self.backend.renderer(device) {
@@ -413,6 +407,9 @@ impl State {
         for root in committed.collect::<Vec<_>>() {
             self.update_tree(&root);
             self.lay_previews(&root);
+            if self.is_cursor(&root) {
+                self.place_cursor();
+            }
             self.frame_soon(&root);
         }
     }
@@ -465,8 +462,17 @@ impl State {
 
     /// The output a tree of surfaces is on, or none when it is not known yet.
     pub(crate) fn output_of(&self, root: &WlSurface) -> Option<OutputId> {
+        if self.is_cursor(root) {
+            return self.output_in_use();
+        }
         let base = self.xdg.base(root);
         self.shell_output(&base).or_else(|| self.window_output(self.xdg.window(&base)?))
+    }
+
+    /// The name for a new picture.
+    pub(crate) fn new_content(&mut self) -> ContentId {
+        self.surfaces.last_content += 1;
+        ContentId(self.surfaces.last_content)
     }
 
     /// Lets go of a picture on every device.
@@ -572,6 +578,7 @@ impl CompositorHandler for State {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.note_commit(surface);
+        self.commit_cursor(surface);
         if is_sync_subsurface(surface) {
             return;
         }
@@ -598,6 +605,9 @@ impl CompositorHandler for State {
         self.forget_unseen(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
+        if self.is_cursor(surface) {
+            self.hide_cursor();
+        }
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

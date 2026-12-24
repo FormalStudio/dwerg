@@ -35,13 +35,23 @@ pub struct Invalid {
 }
 
 /// How things look.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Appearance {
     /// Dark instead of light.
     pub dark: bool,
     /// No motion that is only for show.
     pub reduced_motion: bool,
+    /// The cursor theme by its name, or the system's own.
+    pub cursor: Option<String>,
+    /// The size of the pointer, in logical pixels.
+    pub cursor_size: u32,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { dark: false, reduced_motion: false, cursor: None, cursor_size: 24 }
+    }
 }
 
 /// Who may do what others may not.
@@ -124,7 +134,7 @@ mod tests {
             (Origin::Plugin("calm".into()), "[appearance]\ndark = false\nreduced-motion = true".into()),
         ])
         .unwrap();
-        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true });
+        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true, ..Default::default() });
         assert_eq!(settings.origin("appearance.dark"), &Origin::User);
         assert_eq!(settings.origin("appearance.reduced-motion"), &Origin::Plugin("calm".into()));
         assert_eq!(settings.origin("access.programs"), &Origin::Default);

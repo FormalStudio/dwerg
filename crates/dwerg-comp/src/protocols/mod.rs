@@ -1,0 +1,27 @@
+//! What apps use beside windows and input: the clipboard, the way to the front, and the list of windows. Who may see the
+//! ones that are not for everybody is [`access`](crate::access)'s to say.
+
+mod activation;
+mod selection;
+mod windows;
+
+use smithay::reexports::wayland_server::DisplayHandle;
+
+use crate::access::Access;
+
+/// The state of all of them.
+pub struct Protocols {
+    selections: selection::Selections,
+    activation: activation::Activation,
+    windows: windows::Windows,
+}
+
+impl Protocols {
+    pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
+        Self {
+            selections: selection::Selections::new(display, access),
+            activation: activation::Activation::new(display),
+            windows: windows::Windows::new(display, access),
+        }
+    }
+}
