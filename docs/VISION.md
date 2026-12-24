@@ -32,6 +32,12 @@ then on any Linux machine.
    Extension Manager and dconf-editor is in it: finding, installing, updating, configuring and
    removing plugins, fonts, themes, startup apps, title bar buttons, and a search over all of it.
 
+10. Games and X11 apps work, without workarounds. Steam, Proton, Wine and Heroic, on the MacBook and
+    on x86 machines with NVIDIA or AMD. In-game overlays appear over a fullscreen game, Discord's
+    included, which GNOME cannot show because it does not offer layer-shell. Dwerg offers the Wayland
+    protocols that apps use in practice, whether or not GNOME accepts them. Old X11 apps keep working:
+    placement, menus, tray icons, drag and drop, global shortcuts, screen sharing.
+
 ## How we know
 
 GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.
