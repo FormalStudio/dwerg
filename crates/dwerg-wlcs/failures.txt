@@ -48,6 +48,9 @@ XdgSurfaceStableTest.creating_xdg_surface_from_wl_surface_with_existing_role_is_
 # The client is ended by an error of the decoration, whose error it is. The test asks for one of the manager.
 XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned
 
+# The source has a broken width too, without a size to draw it at, and that error comes first.
+WpViewporterTest.source_rectangle_out_of_buffer_bounds_raises_protocol_error
+
 # They go out with the answer to the window's first commit. The test makes none.
 XdgDecorationV1Test.set_mode_client_results_in_a_configure_event
 XdgDecorationV1Test.set_mode_server_results_in_a_configure_event
