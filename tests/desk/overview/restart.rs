@@ -151,6 +151,56 @@ fn a_shell_that_fails_at_once_in_its_scope_is_a_crash() {
     assert!(starts(dir.path())[1].contains(WITHOUT));
 }
 
+/// Its manager hangs, and it would wait for that much longer than anyone does for a desktop.
+#[test]
+fn a_systemd_that_does_not_answer_costs_one_wait_and_no_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    let old = desk.until("there is a shell", drawn).shell.unwrap();
+    systemd_run(&desk, "#!/bin/sh\nexec sleep 1000\n");
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    let waits = |report: &Report| report.shell.is_some_and(|pid| pid != old);
+    let waiting = desk.until("systemd is asked", waits).shell;
+    desk.advance(ms(9900));
+    assert_eq!(desk.report().shell, waiting);
+    desk.advance(ms(200));
+    desk.until("the shell is back", |report| report.shell != waiting && drawn(report));
+    // With the wait these would be three.
+    kill(&desk);
+    let starts = starts(dir.path());
+    assert_eq!(starts.len(), 3);
+    assert!(starts.iter().all(|start| !start.contains(WITHOUT)), "{starts:?}");
+    assert_eq!(desk.log().matches("no scope of its own").count(), 1);
+}
+
+/// What systemd took is not taken from the shell's own time.
+#[test]
+fn the_shell_has_its_whole_time_after_a_slow_systemd() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    let old = desk.until("there is a shell", drawn).shell.unwrap();
+    let (slow, runs) = (dir.path().join("slow"), dir.path().join("runs"));
+    std::fs::write(&slow, "").unwrap();
+    // The shell in the scope hangs.
+    let text = format!(
+        "{GIVES}while [ -e '{}' ]; do sleep 0.01; done\nexec \"$1\" \"$2\" \"$3\" sh -c 'echo > \"{}\"; exec sleep 1000'\n",
+        slow.display(),
+        runs.display()
+    );
+    systemd_run(&desk, &text);
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    let waits = |report: &Report| report.shell.is_some_and(|pid| pid != old);
+    let slow_one = desk.until("systemd is asked", waits).shell;
+    desk.advance(ms(8000));
+    std::fs::remove_file(&slow).unwrap();
+    desk.until("it runs", |_| runs.exists());
+    desk.advance(ms(9900));
+    assert_eq!(desk.report().shell, slow_one, "it has had 9.9 s");
+    desk.advance(ms(200));
+    desk.until("it is ended", |report| report.shell != slow_one);
+    assert!(!desk.log().contains("no scope of its own"), "that is a crash");
+}
+
 /// What a start leaves open would be in the shell for as long as it runs.
 #[test]
 fn a_shell_has_one_socket_also_when_systemd_run_is_missing() {

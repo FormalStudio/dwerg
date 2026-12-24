@@ -34,9 +34,10 @@ const WORDS: &str = "The desktop's panel stopped three times within a minute.\nI
 #[derive(Debug, Default)]
 pub struct ShellProcess {
     child: Option<Child>,
-    /// Says whether it has run at all, when it is in a scope: `systemd-run` ends in its place when there is none to be had.
+    /// Until it runs, when it is to be in a scope: says that it does. `systemd-run` ends in its place when there is none
+    /// to be had, or waits for a manager that does not answer.
     ran: Option<UnixStream>,
-    /// When it is ended for not having the desktop's own protocol yet.
+    /// When it is ended for not having the desktop's own protocol yet, or a scope.
     patience: Option<TimerId>,
     command: Vec<OsString>,
     display: String,
@@ -107,7 +108,7 @@ impl State {
         let Some((program, arguments)) = shell.command.split_first() else { return Ok(()) };
         let (ran, mut command) = if scope {
             let (ran, says) = UnixStream::pair()?;
-            ran.set_nonblocking(true)?;
+            self.watch_scope(&ran)?;
             (Some(ran), in_a_scope(program, says))
         } else {
             (None, Command::new(program))
@@ -132,21 +133,53 @@ impl State {
         let shell = &mut self.shell_process;
         (shell.child, shell.ran) = (Some(child), ran);
         self.insert_client(ours, Kind::Shell);
-        let patience = self.at(self.now() + COMES, Self::shell_should_be_there);
-        self.shell_process.patience = Some(patience);
+        self.wait_for_the_shell();
         Ok(())
+    }
+
+    /// Hears that the shell runs in its scope, or that it never will.
+    fn watch_scope(&self, ran: &UnixStream) -> io::Result<()> {
+        ran.set_nonblocking(true)?;
+        let source = Generic::new(ran.try_clone()?, Interest::READ, Mode::Level);
+        let watched = self.handle.insert_source(source, |_, _, state| {
+            state.scope_answers();
+            Ok(PostAction::Remove)
+        });
+        watched.map(drop).map_err(|error| io::Error::other(error.to_string()))
+    }
+
+    /// Whether the shell runs just now for the first time. Its own time begins with that, however long systemd took.
+    fn scope_answers(&mut self) -> bool {
+        let runs = self.shell_process.ran.as_mut().is_some_and(|ran| matches!(ran.read(&mut [0]), Ok(1)));
+        if runs {
+            self.shell_process.ran = None;
+            self.wait_for_the_shell();
+        }
+        runs
+    }
+
+    fn wait_for_the_shell(&mut self) {
+        let patience = self.at(self.now() + COMES, Self::shell_should_be_there);
+        if let Some(before) = self.shell_process.patience.replace(patience) {
+            self.cancel(before);
+        }
     }
 
     /// It has the desktop's own protocol, or has ended.
     pub(crate) fn stop_waiting_for_the_shell(&mut self) {
+        // One that has the protocol runs, also when that is heard of first.
+        self.shell_process.ran = None;
         if let Some(patience) = self.shell_process.patience.take() {
             self.cancel(patience);
         }
     }
 
-    /// Ends one that hangs before anything of it is seen, which counts as any other end.
+    /// Ends one that hangs before anything of it is seen, which counts as any other end once it runs.
     fn shell_should_be_there(&mut self) {
         self.shell_process.patience = None;
+        if self.scope_answers() {
+            return;
+        }
         let Some(child) = &mut self.shell_process.child else { return };
         tracing::error!("the shell has not connected in {COMES:?}");
         if let Err(error) = child.kill() {
@@ -169,12 +202,14 @@ impl State {
     fn shell_ended(&mut self) {
         let status = self.shell_process.child.take().map(|mut child| child.wait());
         tracing::error!(?status, "the shell ended");
+        self.scope_answers();
+        let never_ran = self.shell_process.ran.is_some();
+        let too_late = self.shell_process.patience.is_none();
         self.stop_waiting_for_the_shell();
         let now = self.now();
         let shell = &mut self.shell_process;
         let by_itself = status.and_then(Result::ok).is_some_and(|status| status.code().is_some());
-        let refused = |mut ran: UnixStream| !matches!(ran.read(&mut [0]), Ok(1));
-        if shell.ran.take().is_some_and(refused) && by_itself {
+        if never_ran && (by_itself || too_late) {
             tracing::warn!("systemd gives the shell no scope of its own");
             shell.unscoped = true;
             self.at(now, State::start_shell_again);
