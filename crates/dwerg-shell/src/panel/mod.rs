@@ -73,6 +73,8 @@ pub struct Panel {
     shown: Shown,
     display: DisplayId,
     seen: Seen,
+    /// Whether the overview is on its way.
+    moving: bool,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -129,11 +131,16 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 impl Panel {
     fn new(shown: Shown, display: DisplayId, items: Items, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
-            let seen = desktop.read(cx).seen(panel.display, cx);
-            if seen == panel.seen {
+            let desktop = desktop.read(cx);
+            let (seen, moving) = (desktop.seen(panel.display, cx), desktop.moving);
+            let look = Look::of(cx);
+            // Only what is cut in other pieces for a motion is drawn again when that ends.
+            let cuts = moving != panel.moving && Pieces::two_inks(look.desktop.bar.ink, look.overview.bar.ink);
+            let before = (panel.seen.clone(), panel.views);
+            panel.see(seen, moving);
+            if !cuts && before.0 == panel.seen && before.1 == panel.views {
                 return;
             }
-            panel.see(seen);
             // In the overview the search entry goes before it.
             if panel.keyboard && panel.seen.overview != Overview::Closed {
                 panel.set_keyboard(false, cx);
@@ -145,11 +152,13 @@ impl Panel {
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
-        let seen = shown.desktop.read(cx).seen(display, cx);
+        let desktop = shown.desktop.read(cx);
+        let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
         let mut panel = Self {
             shown,
             display,
             seen: Seen::default(),
+            moving: false,
             items,
             fades: Fades::default(),
             focus,
@@ -160,18 +169,18 @@ impl Panel {
             places: Places::default(),
             parts: Vec::new(),
         };
-        panel.see(seen);
+        panel.see(seen, moving);
         panel
     }
 
-    fn see(&mut self, seen: Seen) {
+    fn see(&mut self, seen: Seen, moving: bool) {
         // The end that the overview left keeps the workspace that was in view there.
-        if seen.moving {
+        if moving {
             self.views[usize::from(seen.overview != Overview::Closed)] = seen.at;
         } else {
             self.views = [seen.at; 2];
         }
-        self.seen = seen;
+        (self.seen, self.moving) = (seen, moving);
     }
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
@@ -350,7 +359,7 @@ impl Panel {
             rtl: style.is_rtl(),
             views: self.views,
             overview_is: match self.seen.overview {
-                _ if self.seen.moving => Is::Moving,
+                _ if self.moving => Is::Moving,
                 Overview::Closed => Is::Closed,
                 _ => Is::Open,
             },

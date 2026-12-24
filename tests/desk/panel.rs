@@ -170,6 +170,32 @@ fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
     }
 }
 
+#[test]
+fn nothing_is_drawn_again_when_the_overview_has_come_to_rest() {
+    // In the light look the dots are cut in other pieces for the way, as they change their ink, and once more after it.
+    for (dark, times) in [(true, 1), (false, 2)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
+        stage.overview(1);
+        stage.overview(0);
+        for view in [1, 0] {
+            let cost = stage.desk.cost(|| {
+                stage.desk.control(&Command::Overview { view });
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(30));
+                    stage.desk.advance(Duration::from_millis(100));
+                }
+            });
+            let of = |wanted: Role| -> u64 {
+                let these = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(wanted));
+                these.map(|(_, commits)| commits).sum()
+            };
+            let (bar, dash) = (of(Role::Panel), of(Role::Dash));
+            assert!((1..=times).contains(&bar) && dash == 1, "{bar} and {dash}, dark {dark}, to {view}");
+        }
+    }
+}
+
 /// GPUI would draw a window that is not in use 30 times a second, and no surface of the shell is ever in use to it.
 #[test]
 fn the_bar_answers_in_the_next_frame_also_right_after_another_answer() {

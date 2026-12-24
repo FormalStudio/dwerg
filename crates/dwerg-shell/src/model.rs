@@ -83,8 +83,6 @@ pub struct Seen {
     pub at: usize,
     /// Where the overview is or is going.
     pub overview: Overview,
-    /// Whether it is on its way there.
-    pub moving: bool,
     /// The keyboard layout, when there are several.
     pub layout: Option<Layout>,
 }
@@ -235,7 +233,6 @@ impl Desktop {
             workspaces,
             at,
             overview: self.overview,
-            moving: self.moving,
             layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
         }
     }
