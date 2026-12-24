@@ -373,7 +373,10 @@ impl State {
         if let Some(node) = self.xdg.popups[i].node.take() {
             self.fold(i, node);
         }
-        self.xdg.popups[i].grabs = false;
+        let had_keys = std::mem::take(&mut self.xdg.popups[i].grabs) && self.is_typists(&self.xdg.popups[i]);
+        if had_keys {
+            self.may_have_given_back();
+        }
     }
 
     pub(super) fn remove_popup(&mut self, popup: &PopupSurface) {

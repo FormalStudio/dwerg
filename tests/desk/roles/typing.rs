@@ -344,6 +344,61 @@ fn a_menu_of_the_picker_has_the_keys_through_it_and_leaves_the_app_everything() 
 }
 
 #[test]
+fn a_menu_of_a_picker_that_gave_the_keys_back_has_them_until_it_closes() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, _input, popover) = renaming(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    toggle(&desk, "emoji-picker");
+    method.give_back();
+    shell.sync();
+    let click = || {
+        point(&desk, 150., 130.);
+        button(&desk, true);
+        button(&desk, false);
+    };
+    let keys = |app: &mut App| {
+        app.sync();
+        let keys = app.told(&app.keyboard).into_iter().filter(|event| event.starts_with("Key {")).count();
+        app.forget();
+        keys
+    };
+    click();
+    let menu = skin_tones(&mut shell, &picker);
+    shell.forget();
+    press(&desk, A);
+    key(&desk, SHIFT, true);
+    shell.sync();
+    assert!(shell.last(&menu.popup, "PopupDone").is_none());
+    assert_eq!(shell.told(&method).len(), 3, "{:?}", shell.told(&method));
+    assert_eq!(keys(&mut app), 0);
+
+    close(&mut shell, menu);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Modifiers").unwrap().contains("mods_depressed: 1"), "it is still held");
+    app.forget();
+    key(&desk, SHIFT, false);
+    assert_eq!(keys(&mut app), 0, "it never heard the press");
+    shell.forget();
+    press(&desk, A);
+    shell.sync();
+    assert_eq!(shell.told(&method), [""; 0]);
+    assert_eq!(keys(&mut app), 2);
+
+    click();
+    skin_tones(&mut shell, &picker);
+    key(&desk, A, true);
+    drop(shell);
+    app.sync();
+    desk.advance(ms(1000));
+    key(&desk, A, false);
+    app.sync();
+    assert_eq!(heard(&app), [""; 0], "neither the key nor that the menu had it");
+    press(&desk, A);
+    assert_eq!(keys(&mut app), 2);
+    assert_eq!(app.told(&popover.popup), [""; 0]);
+}
+
+#[test]
 fn a_press_beside_the_pickers_menu_closes_it_and_one_beside_the_picker_closes_both() {
     let desk = Desk::start(&["640x480"]);
     let (mut app, _input, popover) = renaming(&desk);

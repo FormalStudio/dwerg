@@ -102,7 +102,7 @@ preview through every motion.
 * **Menus, submenus and tooltips** are `xdg_popup`s with a null parent, handed over with `get_popup` before their first commit. With a grab it is a
   menu: it takes the keyboard, and a press outside closes it and all under it, but not the surface it hangs from. Without one it is a tooltip.
   A menu of a popup that types into the app (below) takes no focus: its keys come through the input method as well, the app keeps its caret and
-  what it has open, and a press outside of both closes both. The compositor moves them all: they grow from the rectangle of their positioner and
+  what it has open, and a press outside of both closes both. It has them after `give_back` too, until it closes. The compositor moves them all: they grow from the rectangle of their positioner and
   fade, with the springs `open` and `close`, or only fade with reduced motion. One that comes back at the same rectangle while it closes turns
   round. A tooltip takes the place of another of the same surface without a fade, so it does not matter which of the two requests comes first.
 * No role is the child of another. A popup belongs to a rectangle in the panel or in a `bar_item` through `set_anchor`.

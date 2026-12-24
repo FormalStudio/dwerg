@@ -100,7 +100,7 @@ fn bits(modifiers: &ModifiersState) -> Modifiers {
 }
 
 impl State {
-    /// The popup that has the keys while the app has the focus.
+    /// The popup that has the keys while the app has the focus, for itself or for a menu that it has open.
     fn borrower(&self) -> Option<&Typing> {
         // Another menu of the shell has the keys itself. One of the app has the focus, and what it holds can be typed into.
         let menu = self.menu().is_some_and(|menu| self.shell_output(&self.xdg.base(menu)).is_some());
@@ -108,7 +108,7 @@ impl State {
             return None;
         }
         let open = self.shell.surfaces.iter().find(|s| s.open && s.typing.is_some())?;
-        open.typing.as_ref().filter(|typing| typing.borrowed)
+        open.typing.as_ref().filter(|typing| typing.borrowed || self.typists_menu().is_some())
     }
 
     /// Whether the next key goes to a popup that types into the focused app.
@@ -166,6 +166,14 @@ impl State {
     fn stop_repeat(&mut self) {
         if let Some(repeat) = self.shell.keys.repeat.take() {
             self.cancel(repeat.timer);
+        }
+    }
+
+    /// The popup does not borrow the keys any more, or a menu of it closed. If nothing has them now, the app does.
+    pub(crate) fn may_have_given_back(&mut self) {
+        if !self.borrows_keys() {
+            self.stop_repeat();
+            self.tell_modifiers();
         }
     }
 
@@ -237,8 +245,7 @@ impl State {
             dwerg_input_method_v1::Request::Borrow => typing.borrowed = open,
             dwerg_input_method_v1::Request::GiveBack => {
                 typing.borrowed = false;
-                self.stop_repeat();
-                self.tell_modifiers();
+                self.may_have_given_back();
             }
             dwerg_input_method_v1::Request::Commit { text } => {
                 if open {
