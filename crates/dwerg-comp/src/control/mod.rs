@@ -256,7 +256,7 @@ pub struct Surface {
 }
 
 /// One frame.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
     /// Its output.
     pub output: u32,
@@ -266,14 +266,17 @@ pub struct Frame {
     pub shown_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
-    /// Times a framebuffer was bound.
-    pub passes: u32,
+    /// Times a framebuffer was drawn into.
+    pub passes: u64,
     /// Quads drawn.
-    pub draws: u32,
+    pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
+    /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// id of a window, neither of anything else.
+    pub commits: Vec<(Option<u32>, String)>,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -287,6 +290,7 @@ impl From<&FrameRecord> for Frame {
             draws: record.counters.draws,
             damaged: record.counters.damaged,
             stale: record.stale,
+            commits: record.commits.clone(),
         }
     }
 }

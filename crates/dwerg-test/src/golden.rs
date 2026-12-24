@@ -20,15 +20,15 @@ pub fn check(package: &str, name: &str, image: &Image) -> Result<(), String> {
 
 fn check_in(root: &Path, package: &str, name: &str, image: &Image, bless: bool) -> Result<(), String> {
     let file = format!("{package}/{}/{name}.png", std::env::consts::ARCH);
-    if bless {
-        return write(&root.join(BLESSED).join(&file), image);
-    }
     let artifact = root.join("artifacts/golden").join(&file);
     let different = artifact.with_extension("different.png");
-    write(&artifact, image)?;
     if different.exists() {
         fs::remove_file(&different).map_err(|e| e.to_string())?;
     }
+    if bless {
+        return write(&root.join(BLESSED).join(&file), image);
+    }
+    write(&artifact, image)?;
     let advice = "Look at artifacts/golden/, and if it is right, take it with `just bless` and the name of the test";
     let expected =
         read(&root.join(GOLDEN).join(&file)).map_err(|e| format!("no golden image {file}: {e}. {advice}"))?;
@@ -159,6 +159,10 @@ mod tests {
         assert_eq!(read(&marked).unwrap().at(2, 1), [255, 0, 80, 255]);
         check(&picture(), false).unwrap();
         assert!(!marked.exists());
+        check(&image, false).unwrap_err();
+        assert!(marked.exists());
+        check(&image, true).unwrap();
+        assert!(!marked.exists(), "it is what `just bless` was called for");
     }
 
     #[test]

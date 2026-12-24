@@ -60,13 +60,13 @@ pub struct Picture {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     /// Times a framebuffer was bound.
-    pub passes: u32,
+    pub passes: u64,
     /// Quads drawn.
-    pub draws: u32,
+    pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
     /// Shaders compiled.
-    pub shaders: u32,
+    pub shaders: u64,
 }
 
 impl Sub for Counters {
@@ -228,7 +228,7 @@ impl Renderer {
         target.drawn = true;
         self.gles.wait(&result.sync)?;
         self.counters.passes += 1;
-        self.counters.draws += elements.len() as u32;
+        self.counters.draws += elements.len() as u64;
         self.counters.damaged += damage.iter().map(|r| r.size.w as u64 * r.size.h as u64).sum::<u64>();
         Ok(Drawn { damage, counters: self.counters() - before })
     }

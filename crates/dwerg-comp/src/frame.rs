@@ -16,12 +16,13 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::Monotonic,
+    wayland::compositor::is_sync_subsurface,
 };
 
 use crate::{
     State, TimerId,
     backend::{Schedule, Submission},
-    surface::wants_frame,
+    surface::{root_of, wants_frame},
 };
 
 /// A frame that was seen.
@@ -36,7 +37,7 @@ pub struct Presented {
 }
 
 /// What a frame was and cost, for tests and for the report.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameRecord {
     /// Where.
     pub output: OutputId,
@@ -50,6 +51,9 @@ pub struct FrameRecord {
     pub counters: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
+    /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// id of a window, neither of anything else.
+    pub commits: Vec<(Option<u32>, String)>,
 }
 
 /// What happened since the control socket forgot what was before.
@@ -90,6 +94,8 @@ struct Progress {
     feedback: Option<OutputPresentationFeedback>,
     /// The nodes in the last frame.
     shown: BTreeSet<NodeId>,
+    /// The roots of the trees that committed since the last frame, wherever they are. Only with a log.
+    committed: Vec<WlSurface>,
 }
 
 /// The frames of all outputs.
@@ -193,9 +199,11 @@ impl State {
         progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let changed = submission != Submission::Unchanged;
         if self.frames.log.is_some() {
-            let stale = self.stale(output);
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale };
-            self.frames.log.iter_mut().for_each(|log| log.frames.push(record));
+            let (stale, commits) = (self.stale(output), self.new_in(output));
+            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale, commits };
+            if let Some(log) = &mut self.frames.log {
+                log.frames.push(record);
+            }
         }
         if changed {
             self.take_feedback(output);
@@ -219,9 +227,38 @@ impl State {
 
     /// The shell's surfaces that an output shows although they owe a newer picture.
     fn stale(&self, output: OutputId) -> u32 {
-        let Some(progress) = self.frames.outputs.get(&output) else { return 0 };
-        let shown = self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node));
-        shown.filter(|(root, _)| self.shell_waits_for(root) == Some(true)).count() as u32
+        self.shown(output).filter(|root| self.shell_waits_for(root) == Some(true)).count() as u32
+    }
+
+    /// The roots of the trees in the last frame of an output.
+    fn shown(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> {
+        let progress = self.frames.outputs.get(&output);
+        let trees = progress.into_iter().flat_map(|progress| self.surfaces.trees().map(move |tree| (progress, tree)));
+        trees.filter(|(progress, (_, node))| progress.shown.contains(node)).map(|(_, (root, _))| root)
+    }
+
+    /// A surface was committed, which a frame shows from now on.
+    pub(crate) fn note_commit(&mut self, surface: &WlSurface) {
+        if self.frames.log.is_some() && !is_sync_subsurface(surface) {
+            let root = root_of(surface);
+            for progress in self.frames.outputs.values_mut() {
+                if !progress.committed.contains(&root) {
+                    progress.committed.push(root.clone());
+                }
+            }
+        }
+    }
+
+    /// What the last frame of an output shows a commit of for the first time.
+    fn new_in(&mut self, output: OutputId) -> Vec<(Option<u32>, String)> {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return Vec::new() };
+        let committed = std::mem::take(&mut progress.committed);
+        let name = |root: &WlSurface| match (self.shell_name(root), self.xdg.window(root)) {
+            (Some((role, name)), _) => (Some(role), name),
+            (None, Some(window)) => (None, self.xdg.info(window).app_id),
+            (None, None) => (None, String::new()),
+        };
+        self.shown(output).filter(|root| committed.contains(*root)).map(name).collect()
     }
 
     fn try_again(&mut self, output: OutputId) {

@@ -9,7 +9,7 @@ use std::{
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{
-    Client, Desk, DeskOptions, Image, Role, RoleSurface, ScriptedClient, Swipe, Touch, budget, golden, probe,
+    Client, Desk, DeskOptions, Image, Motion, Role, RoleSurface, ScriptedClient, Swipe, Touch, budget, golden, probe,
 };
 use wayland_client::{
     WEnum,
@@ -18,6 +18,9 @@ use wayland_client::{
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1 as swipe;
 
 const BLUE: u32 = 0xff35_84e4;
+const PANEL: Motion<'_> = Motion::Commits(Role::Panel, "");
+/// Of an output with 60 a second.
+const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -320,7 +323,6 @@ fn one_more_damaged_pixel_is_caught() {
 /// A picture for each of 20 refreshes, but for the ones that are left out.
 #[test]
 fn late_frames_are_caught_at_the_start_in_the_middle_and_at_the_end() {
-    const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
     let missed = |late: &[u32]| {
         let (desk, mut shell, panel) = with_panel("640x480@60");
         let cost = desk.cost(|| {
@@ -332,13 +334,60 @@ fn late_frames_are_caught_at_the_start_in_the_middle_and_at_the_end() {
             }
         });
         // A picture that is there 1 ms before a refresh is still in time for it.
-        cost.missed(1, ms(2)..REFRESH * 20)
+        cost.missed(1, PANEL, ms(2)..REFRESH * 20)
     };
     assert_eq!([&[0, 1, 2][..], &[10], &[17, 18, 19]].map(missed), [3, 1, 3]);
     over_budget("late-frames", missed(&[0]));
     over_budget("late-frames", missed(&[10]));
     over_budget("late-frames", missed(&[19]));
     budget!("bench", "late-frames", missed(&[]));
+}
+
+/// The popup leaves one refresh out, and an app draws in just that one.
+#[test]
+fn a_late_popup_is_not_hidden_by_an_app() {
+    let (desk, mut shell, _) = with_panel("640x480@60");
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (400, 300), BLUE);
+    let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, BLUE);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    desk.advance(ms(500));
+    let cost = desk.cost(|| {
+        for step in 0..20 {
+            if step == 10 {
+                app.commit(&window.surface, (400, 300), 0xff00_ff00);
+            } else {
+                shell.fill(&popup, 0xff00_0000 | (step + 1));
+            }
+            desk.advance(REFRESH);
+        }
+    });
+    assert_eq!(cost.frames.iter().filter(|frame| frame.changed).count(), 20);
+    assert_eq!(cost.missed(1, Motion::Commits(Role::Popup, "calendar"), ms(2)..REFRESH * 20), 1);
+}
+
+#[test]
+fn a_motion_of_the_compositor_that_does_not_happen_is_late() {
+    let (desk, ..) = with_panel("640x480@60");
+    let cost = desk.cost(|| desk.advance(REFRESH * 10));
+    assert_eq!(cost.missed(1, Motion::Compositor, Duration::ZERO..REFRESH * 10), 10);
+}
+
+#[test]
+#[should_panic(expected = "\"org.example.App\")] committed on output 1, so its frames say nothing")]
+fn a_commit_during_a_motion_of_the_compositor_ends_the_test() {
+    let desk = Desk::start(&["640x480@60"]);
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (400, 300), BLUE);
+    desk.advance(ms(500));
+    let cost = desk.cost(|| {
+        app.commit(&window.surface, (400, 300), 0xff00_ff00);
+        desk.advance(REFRESH * 10);
+    });
+    cost.missed(1, Motion::Compositor, Duration::ZERO..REFRESH * 10);
 }
 
 #[test]
@@ -375,7 +424,7 @@ fn a_client_that_draws_at_its_callbacks_is_late_for_none() {
         desk.advance(ms(120));
     });
     assert!(drawing.is_some_and(|drawing| drawing.is_finished()), "it still waits for a callback");
-    assert_eq!((cost.commits(), cost.passes(), cost.missed(1, ms(2)..ms(90))), (6, 6, 0));
+    assert_eq!((cost.commits(), cost.passes(), cost.missed(1, PANEL, ms(2)..ms(90))), (6, 6, 0));
 
     let (desk, shell, panel) = with_panel("640x480@60");
     animate(shell, panel, 60);
@@ -495,6 +544,22 @@ fn a_profile_with_debug_assertions_is_caught_however_it_gets_them() {
     assert_eq!(planted(package), ["release: dwerg-comp"]);
     let inherited = format!("{package}[profile.dist]\ninherits = \"release\"");
     assert_eq!(planted(&inherited), ["dist: dwerg-comp", "release: dwerg-comp"]);
+}
+
+#[test]
+fn bless_takes_tests_by_name_or_expression_and_nothing_else() {
+    let takes = |filters: &[&str]| {
+        let mut check = Process::new("just");
+        check.arg("_tests-by-name").args(filters).current_dir(dwerg_test::root());
+        check.output().unwrap().status.success()
+    };
+    assert!(takes(&["roles::"]));
+    assert!(takes(&["wheel", "-E", "test(/strip|panel/)"]));
+    for wrong in [&[][..], &[""], &[" "], &["--no-capture"], &["--"], &["wheel", "--run-ignored=all"], &["-E", ""]] {
+        assert!(!takes(wrong), "{wrong:?}");
+    }
+    let bless = Process::new("just").args(["--show", "bless"]).current_dir(dwerg_test::root()).output().unwrap();
+    assert!(String::from_utf8(bless.stdout).unwrap().contains("_tests-by-name \"$@\""));
 }
 
 /// The features `dwerg-comp` has when a package is built alone.

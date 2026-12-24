@@ -33,13 +33,22 @@ test *arguments: build
 # The tests of the whole desktop in one module of tests/desk, like `just desk roles`.
 desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 
-# Takes what some tests draw as the golden images of this architecture, once they have passed, and says which are new or
-# changed: `just bless roles::`, or an argument of nextest's. Look at the pictures first, in artifacts/golden.
+# `just bless roles::`, or `just bless -E 'test(/popup/)'`. Look at the pictures first, in artifacts/golden. They are taken
+# only when all of these tests have passed.
+# Takes what some tests draw as the golden images of this architecture, and says which are new or changed.
 [positional-arguments]
-bless filter *arguments: build
+bless +tests:
+    @{{ just_executable() }} _tests-by-name "$@"
+    @{{ just_executable() }} build
     rm -rf artifacts/blessed
     DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace "$@"
     {{ box }}cargo run --quiet --locked --package dwerg-test --bin dwerg-bless
+
+# Any other option of nextest's, or nothing, would choose all of them.
+[positional-arguments, private]
+_tests-by-name *tests:
+    @[ $# -gt 0 ] || { echo "which tests?" >&2; exit 1; }
+    @for test in "$@"; do case "$test" in -E) ;; -* | "" | " "*) echo "not the name of a test: '$test'" >&2; exit 1 ;; esac; done
 
 # What the last run of the tests measured, beside its limits.
 budgets:

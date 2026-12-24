@@ -418,6 +418,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.note_commit(surface);
         if is_sync_subsurface(surface) {
             return;
         }

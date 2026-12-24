@@ -32,7 +32,7 @@ pub mod probe;
 use std::path::Path;
 
 pub use client::{RoleSurface, ScriptedClient, Window};
-pub use desk::{Cost, Desk, DeskOptions, Image, program};
+pub use desk::{Cost, Desk, DeskOptions, Image, Motion, program};
 pub use dwerg_comp::control::{Client, Report, Swipe, Touch};
 pub use dwerg_protocol::client::dwerg_shell_v1::Role;
 

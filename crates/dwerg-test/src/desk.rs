@@ -15,6 +15,7 @@ use dwerg_comp::{
     ClockKind,
     control::{self, Client, Frame, Reply, Report, Swipe, Touch},
 };
+use dwerg_protocol::client::dwerg_shell_v1::Role;
 use tempfile::TempDir;
 
 use crate::{ScriptedClient, probe};
@@ -103,12 +104,12 @@ impl Cost {
 
     /// Times a framebuffer was drawn into.
     pub fn passes(&self) -> u32 {
-        self.frames.iter().map(|frame| frame.passes).sum()
+        self.frames.iter().map(|frame| frame.passes).sum::<u64>() as u32
     }
 
     /// Quads drawn.
     pub fn draws(&self) -> u32 {
-        self.frames.iter().map(|frame| frame.draws).sum()
+        self.frames.iter().map(|frame| frame.draws).sum::<u64>() as u32
     }
 
     /// Pixels in the damage.
@@ -123,18 +124,36 @@ impl Cost {
         self.frames.iter().map(|frame| frame.stale).sum()
     }
 
-    /// Refreshes of an output that got no new frame while something was to move, from and to these moments of the run. Each
-    /// of them is a late frame, and so are those before the first new frame and after the last one. The first refresh that
-    /// counts is the one after `from`, so that is when the motion can be seen for the first time, not when it is asked for.
-    /// For an output with a fixed rate.
-    pub fn missed(&self, output: u32, moving: Range<Duration>) -> u32 {
+    /// Refreshes of an output that did not show the next step of a motion, from and to these moments of the run. Each of
+    /// them is a late frame, and so are those before the first step and after the last one. The first refresh that counts is
+    /// the one after `from`, so that is when the motion can be seen for the first time, not when it is asked for. For an
+    /// output with a fixed rate.
+    pub fn missed(&self, output: u32, motion: Motion<'_>, during: Range<Duration>) -> u32 {
         let period = self.periods[&output];
-        let [from, to] = [moving.start, moving.end].map(|moment| self.begun + moment.as_nanos() as u64);
+        let [from, to] = [during.start, during.end].map(|moment| self.begun + moment.as_nanos() as u64);
         let refreshes = (to / period).saturating_sub(from / period);
-        assert!(refreshes > 0, "output {output} has no refresh in {moving:?}");
-        let new = |f: &&Frame| f.output == output && f.changed && f.shown_at > from && f.shown_at <= to;
-        refreshes.saturating_sub(self.frames.iter().filter(new).count() as u64) as u32
+        assert!(refreshes > 0, "output {output} has no refresh in {during:?}");
+        let on_time = |f: &&Frame| f.output == output && f.changed && f.shown_at > from && f.shown_at <= to;
+        let steps = self.frames.iter().filter(on_time).filter(|frame| match motion {
+            Motion::Commits(role, name) => frame.commits.iter().any(|of| of.0 == Some(role.into()) && of.1 == name),
+            Motion::Compositor => {
+                let commits = &frame.commits;
+                assert!(commits.is_empty(), "{commits:?} committed on output {output}, so its frames say nothing");
+                true
+            }
+        });
+        refreshes.saturating_sub(steps.count() as u64) as u32
     }
+}
+
+/// What moves, for [`Cost::missed`].
+#[derive(Clone, Copy, Debug)]
+pub enum Motion<'a> {
+    /// A surface of the shell, by its role and name, with a commit for each step. What else changes is no step of it.
+    Commits(Role, &'a str),
+    /// The compositor moves something by itself, and nobody commits. Nothing else may change on that output, since a frame
+    /// does not say what for: a commit there ends the test, and a second motion of the compositor's hides a late frame.
+    Compositor,
 }
 
 /// How a [`Desk`] starts.
@@ -225,17 +244,14 @@ impl Desk {
     /// goes on once the shell, and each client that this process started or runs in a thread, has answered what it was
     /// told. So what they do takes no time, on a slow machine as on a fast one.
     pub fn advance(&self, by: Duration) {
-        let mut left = by.as_nanos() as u64;
-        loop {
+        run_down(by.as_nanos() as u64, PATIENCE, |left| {
             self.settle();
-            left = match self.control(&control::Command::Advance { nanoseconds: left }) {
+            match self.control(&control::Command::Advance { nanoseconds: left }) {
                 Reply::Advanced { left } => left,
                 other => panic!("{other:?}"),
-            };
-            if left == 0 {
-                return self.settle();
             }
-        }
+        });
+        self.settle();
     }
 
     /// Waits until the compositor and all clients have done what they can do without time going on. With a real clock it
@@ -416,6 +432,26 @@ impl Drop for Desk {
     }
 }
 
+/// Takes steps until nothing is left. Ends the test when none of them moved the clock for as long as it has patience, as when
+/// a client is told again and again to draw at once and never draws what it was asked for.
+fn run_down(mut left: u64, patience: Duration, step: impl Fn(u64) -> u64) {
+    let mut moved = Instant::now();
+    loop {
+        let now = step(left);
+        if now == 0 {
+            return;
+        }
+        if now < left {
+            moved = Instant::now();
+        }
+        assert!(
+            moved.elapsed() < patience,
+            "something is due again and again at the same moment, {now} ns from the end"
+        );
+        left = now;
+    }
+}
+
 /// The path of a program of the workspace, like `dwerg-shell` or `examples/fixture`. `just test` builds them first.
 pub fn program(name: &str) -> PathBuf {
     let test = std::env::current_exe().unwrap();
@@ -435,6 +471,20 @@ mod tests {
         assert_eq!((row.width, row.height), (2 + 8 + 2, 2));
         let at = |x, y| row.at(x, y)[0];
         assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(9, 1), at(10, 0), at(11, 1)], [11, 15, 255, 255, 21, 25]);
+    }
+
+    #[test]
+    #[should_panic(expected = "again and again at the same moment, 70 ns from the end")]
+    fn a_clock_that_stands_still_ends_the_test() {
+        run_down(100, Duration::from_millis(50), |left| left.min(70));
+    }
+
+    #[test]
+    fn a_clock_that_moves_on_slowly_has_its_time() {
+        run_down(20, Duration::from_millis(50), |left| {
+            std::thread::sleep(Duration::from_millis(5));
+            left - 1
+        });
     }
 
     #[test]
