@@ -26,9 +26,9 @@ What decided it:
   an engine bug from reaching other plugins. With it in place, WebAssembly's stronger isolation has little left to
   add.
 
-What it gives up: plugins cannot draw their own pixels, run shaders, or change parts of the shell nobody made an
-extension point for. That is the price of the three promises: a plugin cannot drop a frame, crash the shell or read
-what it was not given.
+What it gives up: plugins cannot draw their own pixels, run shaders, or reach into the shell's code. They can change settings
+and take the place of whole parts, but each through an extension point made for it. That is the price of the three promises: a
+plugin cannot drop a frame, crash the shell or read what it was not given.
 
 ## Measurements
 
@@ -215,6 +215,9 @@ list them for a plugin that is off. An unknown key is an error.
 | `location = "city"` or `"exact"` | rounded or exact position | shell |
 | `inhibit` | keeping the machine awake, always visible in quick settings | shell |
 | `search` | what the user types in the overview | shell |
+| `settings = { read = [keys], set = [keys] }` | these [settings](#settings-of-the-desktop), and no others | shell, by each setting's record |
+| `sensors` | load, memory, temperatures, fans, network rates, at most once a second | shell |
+| `apps` | the installed apps with names and icons, and the bookmarked places. Opening one, only as the result of a click or a key | shell |
 
 A plugin always has its own storage (5 MB), its settings, the time, the locale and the theme's tokens.
 
@@ -236,6 +239,11 @@ has to name members, not only services.
 | Key bindings | an id, a label and a default in the manifest | the compositor binds them. A taken key stays unbound, the user picks another |
 | Notification filters | match and action (silence, hide, keep), as data | evaluated by the shell with a linear-time regex |
 | Theme | colours, radius, icons, wallpaper, as data | no code, so no process |
+| Settings | values for named settings, in a layer of their own | range and type checked, gone with the plugin |
+| [A whole part](#replacing-a-part) | the tree of the dock, calendar, quick settings, switcher or OSD | drawn by the shell; the core one takes over |
+| [Gesture action](#gesture-actions) | an id and a label | the user gives it a gesture; no finger positions |
+| [Curves](#curves-and-speeds) | numbers | checked, then the same formulas as the core's |
+| [Window layout](#window-layouts) | a table, or a split tree when asked | the core layout is there first |
 | Background work | `every`, `at`, `when` online, unlocked or resumed | the shell owns the timers |
 
 **Data instead of callbacks** is the rule wherever the answer is needed within a frame. A plugin that has to be asked
@@ -245,10 +253,175 @@ has to name members, not only services.
 
 * **Compositor effects and shaders.** A shader with an endless loop hangs the GPU, and the reset takes every app's
   graphics with it. No sandbox around the plugin helps. Materials are the compositor's; a theme picks their values.
-* **Layouts as code.** The compositor would wait for the plugin or place the window twice. Zones cover the common
-  case. Whole layouts are core.
-* **Replacing parts of the shell.** The dock, the overview and the lock screen have settings, not hooks. The lock
-  screen and the greeter load no plugins at all.
+* **The lock screen, the greeter and the authentication dialogs.** No plugin runs there, draws there or is told about them.
+* **The overview as a whole.** Its windows and workspaces are the compositor's, moving under the finger. Badges, actions, search and the dash
+  can be a plugin's.
+
+### Settings of the desktop
+
+A plugin may read and set settings of Dwerg itself. [settings.md](../design/settings.md#where-a-value-comes-from) has the layers: a plugin's value lies above the default and below the
+user's, disappears with the plugin, and Settings shows whose it is.
+
+```toml
+[permissions]
+settings = { read = ["appearance.style"], set = ["appearance.wallpaper"] }
+```
+
+```js
+settings.desktop.set("appearance.wallpaper", file);
+settings.desktop.on("appearance.style", choose);
+```
+
+* **By name, no wildcards.** The dialog lists each with its label. A new one in an update waits for the user, like any permission.
+* **Each setting's record says `set`, `read` or `never`.** `never` covers all that a hostile plugin would want: lock, idle and sleep, allowed programs,
+  start at login, commands, input devices, the clipboard, what the lock screen shows, and the plugin list itself. Key bindings and gestures can
+  be read. A plugin that could set them could put itself on Super+L.
+* **No files.** A setting that takes a file accepts one from the plugin's own folder or storage.
+* **Cost.** The shell checks the value and writes the layer; both processes read it on a worker and swap a pointer. At most 4 changes a second for each plugin, the
+  last value wins. Settings that would restart an output (mode, rate, scale, HDR) are `never`, since that is the one change that drops frames by itself.
+* **A theme that fights the user** by setting a value again and again gets nowhere: the user's value is above it.
+
+### Replacing a part
+
+```toml
+[[replace]]
+part = "dock"
+```
+
+One plugin per part. The user chooses it on the part's page in Settings, where the core one is always in the list. The plugin supplies a tree; the
+shell draws it into the same surface, with the same role, so the compositor notices nothing: motion, hiding, blur, screen edge and dismissal stay its own.
+
+| Part | The plugin decides | Stays with the core |
+| --- | --- | --- |
+| `dock` (and the dash) | what is in it and in which order, labels, groups | edge, size limits, hiding, pressure, reserved space, drag and drop |
+| `calendar` | the whole popup, with `month`, `events` and `messages` as ready elements | the messages' text, unless the plugin has `notifications = "read"` |
+| `quick-settings` | which tiles, their order, pages, its own rows | the top row: battery, settings, lock, power, and the marks for camera, microphone and screen sharing |
+| `switcher` | how an entry looks and is arranged | the order, the selection, the switching |
+| `osd` | what surrounds the value | the value, the time it shows |
+
+New elements for this: `app` (icon, running dots, badge, its menu), `window` (title, icon and live picture), `tile`, `month`, `events`, `messages`, and `value`. The shell or the
+compositor fills them. **A plugin places a window's picture and never receives it**: `window` is a frame which the compositor fills, as it does for the core
+switcher.
+
+**Why it cannot drop a frame: the plugin is not asked while something happens.**
+
+* The tree is made *before* it is needed, when windows, apps or notifications change, and kept. Opening shows what is there, on the next frame, like
+  the core popups.
+* What changes with every key press is bound and not computed. In the switcher the shell marks the selected `window`, in the OSD it moves
+  `value`. A plugin hears of neither until it is over.
+* The switcher has 150 ms before it appears anyway. If the tree does not match the current list of windows by then, the core list is shown. A plugin
+  never delays Alt+Tab, and cannot make it lie: entries for windows that are gone are removed by the shell.
+* The limits stay as they are: 1,000 elements, 64 KB, one event at a time. The shell decodes off its main thread and draws the part as a cached view of
+  its own. **Cost:** an update of a panel item costs the shell 19 µs. A dock has perhaps 200 elements, and was not measured. That is a test for 4A,
+  against the budget of the frame.
+
+**When it stops.** The core part needs no start: its data is in the shell in any case, because plugins get it from there. So the shell draws the core's
+tree into the surface in its next commit. An open popup keeps the last picture until then, one frame. The plugin is started again after 1, 5 and
+25 s, as always, but **the part changes back only while it is closed or at rest**, never under the pointer. After the third failure the core part
+stays, and Settings says why. A tree that is empty, over a limit, or lacks what the part must have counts as stopped.
+
+**Memory.** The kept surface is shared, so a replaced popup costs the plugin's process (2.2 MB for the first, 0.44 MB for each further one) and its tree.
+
+### Gesture actions
+
+```toml
+[[gesture-action]]
+id = "notes"
+label = "Show notes"
+opens = "notes"   # one of its popups; without this line the action runs on release
+```
+
+* The action appears in Settings beside the core's, and nothing happens until the user gives it a gesture. The plugin can suggest one, which the dialog shows.
+* **With `opens`,** the compositor pulls the popup with the finger, between its two states closed and open. It uses the last picture, so
+  the plugin has no part in the movement. It hears that the popup opens and may update it.
+* **Without,** the plugin gets one event after the release.
+* No deltas, positions or speeds. They would be 120 messages a second that could only arrive late, and they say how somebody moves.
+* **Cost:** none while the fingers move.
+
+### Curves and speeds
+
+```toml
+[motion.workspace]
+spring = { stiffness = 600, damping = 1.0 }
+[motion.open]
+curve = [0.2, 0.0, 0.0, 1.0]
+time = 180
+```
+
+Data in a theme or a plugin, chosen as `motion.curves`. The names are those of `dwerg-anim`. A time is 0 to 1,000 ms; x of a curve lies in 0 to 1 and y in −0.5 to 1.5; damping is 0.6 to
+2, so that a spring comes to rest. What lies outside is an error at load. After that a value is the same closed formula as the core's, which is why it
+costs nothing. Gestures under the finger ignore it, reduced motion and `motion.speed` come after it.
+
+No curve as a function: it would be called for each part in each frame.
+
+### Window layouts
+
+**As a table,** which covers most tiling extensions. For one, two, three and more windows it lists the places, in parts of the free area:
+
+```toml
+[[layout]]
+id = "main-and-stack"
+windows.1 = [[0, 0, 1, 1]]
+windows.2 = [[0, 0, 0.6, 1], [0.6, 0, 0.4, 1]]
+windows.more = { first = [0, 0, 0.6, 1], rest = "rows" }   # rows, columns or grid in what is left
+```
+
+`dwerg-layout` computes it like its own. No question is asked, so the cost is that of a core layout.
+
+**As a question, answered later.** It can work, if nobody waits for the answer:
+
+1. A window opens. The compositor places it by the core layout at once and sends its first size.
+2. In the same moment the shell asks the plugin: the workspace's windows as numbers with app id, minimum size and order, the free area, and a serial.
+   It sends no titles without `windows = "read"`.
+3. The plugin answers with a **split tree**: rows and columns with shares, and windows as leaves. Not rectangles, for two reasons. The compositor can enforce
+   minimum sizes, and the user can drag a border between two windows later without asking the plugin.
+4. The compositor moves the windows there, as any other change of layout. An answer with an old serial is dropped.
+
+The answer usually comes before the app has drawn anything: a round trip took 29 µs in the spike, and an app needs several milliseconds for its first frame. Then the app
+gets one corrected size and nobody sees a second movement. When it comes late, the windows glide from the core's places to the plugin's. That
+is the price, and it is a movement, not a dropped frame.
+
+* **One question at a time.** Changes meanwhile are asked as one, with the newest state.
+* **Never during a drag, a resize or a gesture.** The question waits for the release.
+* **An answer raises no question,** so a layout cannot chase itself.
+* **Checked:** each window exactly once, none added, at most 64 leaves and 8 levels, shares between 0.05 and 0.95. A wrong answer is dropped and counted.
+* **Three answers in a row later than 100 ms, or wrong,** and the workspace returns to the core layout until the plugin is started again.
+* It needs `windows = "control"`, since it moves windows.
+
+**Do the table first.** The question adds a message to the protocol between shell and compositor and a second movement that people will see on a busy
+machine. None of it has run. The spike for it is: open 20 windows in a row with a plugin that answers after 0, 20 and 200 ms, and count frames,
+sizes sent to each app and the movements that can be seen.
+
+### Holding up against a hostile plugin
+
+What the new powers could be used for, beyond [what the spike leaves open](#what-the-spike-leaves-open), whose limits all apply here too.
+
+| Attack | What stops it |
+| --- | --- |
+| **A password dialog in a replaced popup.** The tree has labels, an `entry` and a button, which is all it takes | The rules below |
+| A fake lock screen or a fullscreen picture | No part covers the screen. Popups have a maximum size, parts have their edge. Only the compositor dims the desktop |
+| A dock that starts something else than its icon shows | The `app` element carries an app id, and the shell draws icon and name from the app's desktop file. A plugin's own picture on a button cannot start an app without `apps`, and then only on a click |
+| Quick settings that hide the camera mark, or show "locked" | That row is the core's. `panel` items follow the same rule |
+| A switcher that hides a window or swaps two | Order and titles come from the shell. Windows without an entry are added at the end |
+| Reading window titles or notifications through a part | Elements are filled by the shell. The plugin gets numbers, unless it has the permission |
+| Settings that lock the user out: huge text, black on black, zero opacity | Ranges in each record. A theme whose text has less contrast than 3 to 1 is refused. After three crashes in a minute the shell starts without plugins, which clears their settings too. `dwerg plugin off` works from a terminal |
+| A flood of settings, trees or answers | Counted with the requests in flight, as for every other message |
+| Changing after it was reviewed | Automatic updates stop at a new permission, and `[[replace]]` and each setting count as one |
+
+**Against the fake password dialog:**
+
+* **A plugin cannot open a popup.** Only a click, a key or a gesture of the user does. So no dialog appears by itself, which is what makes
+  a real one believable.
+* **An `entry` never hides its text,** and there is no element that does. Passwords and tokens are settings of type `secret`, typed in the Settings app and kept in
+  the keyring.
+* **A surface with an `entry` names its owner.** The shell puts the plugin's icon and name in a line of its own at the bottom, outside the tree. `dock`, `osd` and `switcher` accept no
+  `entry` and never get the keyboard.
+* **The real dialog looks like nothing a plugin can make.** It closes every popup, and the compositor dims the whole desktop with the bar and dock included.
+  Its role is only given to the shell's own dialog, on the inherited socket.
+* **What remains.** Somebody can still be talked into typing a password in a visible field below the words "Weather, a plugin". And any *app* can draw a
+  window that looks like a dialog, on every desktop. These rules make a plugin no better at it than an app.
+
+Each row and each rule becomes a hostile test, beside the 51 that exist.
 
 ### The interface tree and GPUI
 
@@ -375,7 +548,8 @@ the same case for QuickJS.
 
 A plugin declares settings in the manifest (`switch`, `choice`, `number`, `text`, `secret`, `key`, `list`) and never
 draws a settings page. The Settings app builds one from the manifest, with the permissions, the resource use and the
-off switch on the same page. Values live in `~/.config/dwerg/plugins/<id>.toml`, except secrets, which go to the
+off switch on the same page, and finds each setting in its search, also while the plugin is off. The page lists as well what the
+plugin changes: settings of the desktop, parts, keys and gestures, each with a way to take it back. Values live in `~/.config/dwerg/plugins/<id>.toml`, except secrets, which go to the
 keyring. A change reaches the running plugin as an event.
 
 ### Install and distribution
@@ -402,8 +576,8 @@ What each one touches was read from its source on 2026-12-24.
 | GSConnect | **A service plus a plugin** for its face |
 | now-playing | Core. As a plugin: most of it, without the parts that make it special |
 | clipboard-indicator | **Core.** Not possible as a plugin, on purpose |
-| tiling-assistant | **Core.** Custom zones can come from a plugin |
-| dash-to-dock | **Core** |
+| tiling-assistant | **Core.** Zones and layouts can come from a plugin |
+| dash-to-dock | **Core**, and a plugin can replace the dock |
 | blur-my-shell | **Core** |
 
 **Weather indicator.** Above. Complete within the API.
@@ -435,12 +609,15 @@ that hands over one entry at a time.
 
 **Tiling Assistant.** Grabs, snap previews, resizing neighbours together and the popup that fills the other half all
 happen during a drag, on every frame, inside the compositor. A plugin would be asked where the window goes 120 times a
-second. The core tiles. A plugin can supply zones and rules, and with `windows = "control"` arrange windows on a key
+second. The core tiles. A plugin can supply zones, rules and [layouts](#window-layouts), and with `windows = "control"` arrange windows on a key
 press.
 
 **Dash to Dock.** It takes the overview's dash, reserves screen edge, hides from windows, reacts to drags and shows
 previews. It is a second home for shell parts, not an addition to them. The core has a dock with settings for edge,
-size and hiding. A plugin can give an app a badge or progress through the overview's data.
+size and hiding. A plugin can give an app a badge or progress through the overview's data, or [replace the dock](#replacing-a-part)'s
+content and leave edge, hiding and drags to the core.
+
+The twenty most installed extensions are in [settings.md](../design/settings.md#the-twenty-most-installed-extensions).
 
 **Blur my Shell.** Shaders over other parts' actors. There is nothing to extend: the material behind each surface is
 the compositor's, with a strength setting, and a theme can choose it.
@@ -456,5 +633,7 @@ the compositor's, with a strength setting, and a theme can choose it.
 3. **The spike shares one plugin folder** between runners, so its file rule is wider than the design's.
 4. **QuickJS updates matter.** Dwerg has to ship a fixed engine soon after an advisory, which `cargo audit` in CI has
    to say.
-5. **People will ask for monkeypatching.** The answer is a new extension point or a core feature. If the answer is too
-   often "no", plugins will not replace extensions.
+5. **People will ask for monkeypatching.** The answer is a setting, a replaced part, a new extension point or a core feature. If the
+   answer is too often "no", plugins will not replace extensions.
+6. **None of the parts, layouts and gestures above has run.** The numbers come from a panel item with a popup. A dock with 200 elements,
+   the change back to the core part and the late layout each need a spike before 4A fixes the API.

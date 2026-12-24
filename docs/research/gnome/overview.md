@@ -153,7 +153,7 @@ Shots: `search-*`.
 
 ## Gestures
 
-All of it is `swipeTracker.js`.
+All of it is `swipeTracker.js`. [gestures.md](gestures.md) has the details, the physical distances, scrolling and the pointer.
 
 * Three fingers or more on a touchpad: up and down for the overview, left and right for workspaces. On a touch
   screen exactly three fingers.
@@ -170,7 +170,9 @@ All of it is `swipeTracker.js`.
     the swipe began.
   * Time is the remaining distance over the velocity, times 3 (`DURATION_MULTIPLIER`), and stays within 100 and
     400 ms. The upper limit grows with log2 of the points crossed. A release without speed uses 0.002 per ms.
-* A swipe can start during any animation and takes over from the current value. A cancelled one returns to its start.
+* A swipe takes over the current value of an overview animation or of an earlier swipe. It cannot start during a workspace switch made with a
+  key, which turns the tracker off (`workspaceAnimation.js:animateSwitch`). A cancelled swipe returns to its start on a touch screen; on a
+  touchpad it counts as a release.
 * The overview swipe runs through all three states: from the desktop one long swipe up can stop at the picker only,
   a second goes to the grid.
 * Super+scroll switches workspaces outside the overview, and plain scroll does so inside it. A mouse wheel moves

@@ -1,0 +1,430 @@
+# Settings
+
+What can be configured, where each value lives, and the one app that shows it all. Requirement 9 of [VISION.md](../VISION.md). The complaints behind
+the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what plugins may do with them in [plugins.md](../research/plugins.md).
+
+## The rules
+
+1. **A setting exists because someone asked for it.** The "from" column says who. What has no such mark stays out until somebody does.
+2. **The default is GNOME's**, unless the complaints table changed it. Those are marked **new**.
+3. **Three levels.** *Shown* is on its page. *Advanced* is on the same page behind one row, "Advanced". *File* is only in the file and in the search
+   of Settings, which offers to open the file at the line. A setting on a level nobody finds is the same as none, so the search covers all three.
+4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
+   for the import, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
+   permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
+
+## Where a value comes from
+
+```
+default in code  <  plugin  <  your file
+```
+
+| Layer | Where | Written by |
+| --- | --- | --- |
+| Default | code | |
+| Plugin | `~/.local/state/dwerg/plugin-settings.toml`, one table per plugin | the shell, never by hand |
+| You | `~/.config/dwerg/settings.toml` | Settings, an editor, fspec |
+
+* **Only what differs is written.** The file of someone who changed four things has four lines. Resetting a setting removes its line.
+* **A plugin's values go when the plugin goes.** Turning it off drops its table, and what was below shows again. No clean-up code runs in the
+  plugin, so none can be forgotten. The owner's machine shows what this prevents: three dconf values there were left or blanked by extensions
+  (`docs/research/owner-setup.md`).
+* **You win.** A value in your file beats a plugin's.
+* **Unless you hand the setting over.** The rule above alone would break the plugins people want: anyone has set a wallpaper, so a wallpaper plugin would never
+  show one. When a plugin is turned on and wants a setting you have set, the dialog lists it with your value: "Wallpaper: *Dunes.jxl*. Let Wallpaper of the Day change it?" Yes
+  writes one line to your file, `plugins.may-change."org.example.wallpapers" = ["appearance.wallpaper"]`. For that key the plugin is above you until it is
+  off, and your value is still there underneath. Changing the setting by hand takes it back.
+* **Two plugins, one setting:** the one turned on last wins, the dialog says so when it happens, and the setting's page lets you choose.
+* **A crash changes nothing.** The layer stays while a plugin restarts. After the shell has given up on it, or started without plugins, the
+  shell clears the layer. If the shell itself is dead, the compositor keeps the last values, so the desktop does not rearrange itself during a restart.
+
+**In the Settings app** a value that is not the default has a dot beside its label. Its menu says where it came from and offers the way back:
+
+> Set by **Night Colours** (a plugin) · Default: off · *Use my own value* · *Open plugin*
+
+**Both processes read both files**, on a worker, and swap the merged value whole. Every value is checked against its record. A mistake in your file keeps
+the last good version and says which line is wrong. A wrong value in a plugin's layer is dropped alone, and counts as that plugin's error. A swap costs the main
+thread a pointer; what follows from it (a new bar, other gaps) is a normal animated change.
+
+## The settings
+
+"From": **S** GNOME Settings, **T** Tweaks, **G** guides through dconf or gsettings, **X** a popular extension, **I** issue or thread, **O** the owner's setup. Level: **s** shown,
+**a** advanced, **f** file. "Plugin": what a plugin may do with the right permission; empty means set and read.
+
+### Touchpad, mouse and gestures
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `touchpad.enabled` | `"always"`, `"no-mouse"`, `"never"` | `"always"` | s | S | never |
+| `touchpad.speed`, `mouse.speed` | −1 to 1 | 0 | s | S | |
+| `touchpad.acceleration`, `mouse.acceleration` | `"adaptive"`, `"flat"` | `"adaptive"` | a, s | S T | |
+| `touchpad.scroll-speed`, `mouse.scroll-speed` | 0.05 to 5 | 1 | s | I O | |
+| `touchpad.natural-scroll`, `mouse.natural-scroll` | switch | true, false | s | S | |
+| `touchpad.scroll-method` | `"two-fingers"`, `"edge"` | `"two-fingers"` | s | S | |
+| `touchpad.tap-to-click` | switch | true | s | S | |
+| `touchpad.tap-and-drag`, `touchpad.drag-lock` | switch | true, false | a | G | |
+| `touchpad.three-finger-drag` | switch | false | a | I | |
+| `touchpad.secondary-click` | `"two-fingers"`, `"corner"`, `"none"` | `"two-fingers"` | s | S T | |
+| `touchpad.off-while-typing` | 0 to 5000 ms, 0 is off | 500 | s, as a switch | S | |
+| `mouse.primary-button` | `"left"`, `"right"` | `"left"` | s | S | |
+| `mouse.middle-click-paste` | switch | false | s | T G | |
+| `mouse.double-click` | 100 to 1000 ms | 400 | a | S | |
+| `pointing-stick.speed`, `pointing-stick.acceleration` | as above | 0, `"adaptive"` | s, when there is one | T | |
+| `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
+| `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
+| `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
+| `gestures.three-horizontal`, `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
+| `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
+| `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
+
+* **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
+* Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
+* `apps."<id>".scroll-speed` multiplies the device's. The owner needs 0.21 for Chromium alone.
+* With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so.
+
+### Keyboard and shortcuts
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `keyboard.layouts` | list of layout and variant | the system's | s | S | read |
+| `keyboard.layout-per-window` | switch | false | s | S | |
+| `keyboard.options` | list of xkb options | none | s, as a list with search | T G | never |
+| `keyboard.repeat`, `.repeat-delay`, `.repeat-rate` | switch, ms, per second | true, 500, 33 | s | S | |
+| `keyboard.num-lock` | `"remember"`, `"on"`, `"off"` | `"remember"` | a | G | |
+| `keys.<action>` | list of shortcuts | [GNOME's](../research/gnome/windows.md#keys) | s | S G | read |
+| `[[keys.command]]` | name, shortcut, command | none | s | S | never |
+| `keys.super` | action for a tap of Super | `"overview"` | s | G T | never |
+
+**Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
+are shown on both rows, and the second stays unbound.
+
+### Bar
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
+| `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
+| `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |
+| `bar.height` | 24 to 48 px, or `"notch"` | GNOME's, `"notch"` where there is one | a | X O | |
+| `bar.tray` | `"shown"`, `"menu"`, `"off"` | `"shown"` **new** | s | X I | |
+| `bar.tray-max` | 0 to 20 before the menu | 5 | a | O | |
+| `bar.battery-percentage` | switch | false | s | S | |
+| `bar.lock-keys` | switch | true **new** | s | X I | |
+| `quick-settings.tiles` | ordered list of tiles; what is not in it is hidden | GNOME's | s, with an edit button in the popup | I | read |
+| `clock.format` | `"24h"`, `"12h"` | the region's | s | S | |
+| `clock.date`, `clock.weekday`, `clock.seconds` | switch | true, false, false | s | S | |
+| `clock.week-numbers` | switch | false | s | S | |
+| `clock.first-day` | a day, or `"region"` | `"region"` | s | S | |
+
+The tiles can be arranged because GNOME's own designers
+[plan the same](https://discourse.gnome.org/t/gnome-shell-and-mutter-development-gnome-shell-design-dreams/37690) for the reason people give: not everyone needs the same ones.
+
+An item is a name: `workspaces`, `clock`, `now-playing`, `tray`, `indicators`, `input`, `status`, `drives`, or `"plugin:<id>/<panel>"`. `plugins` stands for all of a plugin's items
+that are not named elsewhere, so a new plugin appears without a change here. An item in no list is hidden, with one exception: camera, microphone and
+screen sharing are shown while they are in use, whatever the lists say. Around a notch, `center` is divided over its two sides.
+
+### Dock and dash
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `dock.show` | `"overview"`, `"windows"` (hides from them), `"always"` | `"overview"` | s | X I O | |
+| `dock.edge` | `"bottom"`, `"left"`, `"right"` | `"bottom"` | s | X O | |
+| `dock.icon-size` | 24 to 96 px | GNOME's | s | X O | |
+| `dock.displays` | `"primary"`, `"all"` | `"primary"` | s | X | |
+| `dock.click` | `"focus"`, `"focus-or-minimise"`, `"new-window"`, `"previews"` | `"focus"` | s | X | |
+| `dock.running` | switch: running apps that are not pinned | true | a | X | |
+| `dock.trash`, `dock.drives` | switch | false, false | s | X O | |
+| `dock.pressure`, `dock.show-time`, `dock.hide-time` | px, ms, ms | 150, 200, 160 | f | O | |
+| `dock.pinned` | list of app ids | GNOME's | s, by dragging | S | read |
+
+`"overview"` means the dash, exactly as GNOME has it. The dash and the dock are one part with one list and one look.
+
+### Workspaces and overview
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `workspaces.count` | `"dynamic"`, or 1 to 36 | `"dynamic"` | s | S O | |
+| `workspaces.names` | list | none | s | O | |
+| `workspaces.displays` | `"primary"`, `"together"`, `"separate"` | `"primary"` | s | S I O | |
+| `[[workspaces.pin]]` | workspace, output | none | s, under each display | O | |
+| `overview.at-login` | switch | false **new** | s | I X | |
+| `overview.hot-corner` | `"off"`, or a corner | `"top-left"` | s | S | |
+| `overview.middle-click-closes` | switch | false | a | I | |
+| `overview.grid-order` | `"manual"`, `"alphabetical"` | `"manual"` | s, with a reset button | X I | |
+| `overview.providers` | ordered list | all | s | S | read |
+
+### Windows
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `windows.buttons` | `"close"`, `"minimise-close"`, `"all"`, or a list | `"close"` | s | T G I | |
+| `windows.buttons-side` | `"left"`, `"right"` | `"right"` | s | T G | |
+| `windows.double-click`, `.middle-click`, `.right-click` | action on a title bar | `"maximise"`, `"none"`, `"menu"` | a | T | |
+| `windows.focus` | `"click"`, `"sloppy"`, `"mouse"` | `"click"` | s | S T | |
+| `windows.raise` | `"click"`, `"never"`, or ms after focus | `"click"` | a | T | |
+| `windows.focus-new` | `"asked"`, `"always"`, `"never"` | `"asked"` **new** | a | I | |
+| `windows.centre-new` | switch | true | a | T | |
+| `windows.attach-dialogs` | switch | false | a | T | |
+| `windows.modifier` | `"super"`, `"alt"`, `"none"` | `"super"` | s | T G | |
+| `windows.modifier-resizes` | switch: right button resizes | false | s | T G | |
+| `windows.corner-radius` | `"app"`, or 0 to 24 px | `"app"` | a | X | |
+| `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
+| `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
+| `tiling.gap`, `tiling.outer-gap` | 0 to 64 px | 0, 0 | s | X | |
+| `tiling.layout` | `"free"`, or the name of a layout | `"free"` | s | X I | |
+| `tiling.zones` | list of named rectangles | none | s, drawn | X | |
+| `switcher.alt-tab`, `switcher.super-tab` | `"apps"`, `"windows"` | `"apps"` | s | G X | |
+| `switcher.workspace` | `"all"`, `"current"` | `"all"` for apps, `"current"` for windows | s | S G | |
+| `switcher.display` | `"primary"`, `"pointer"` | `"primary"` | a | I | |
+| `[[windows.rule]]` | match; workspace, output, size, state, on top, no shadow | none | s, "always open here" in the window menu | X O | |
+
+* `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
+  buttons; Settings says so once.
+* `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
+* `windows.corner-radius = "app"` leaves a window's own corners. A number clips all of them alike.
+
+### Appearance and motion
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `appearance.style` | `"light"`, `"dark"`, `"sun"`, or two times | `"light"`: GNOME's dark shell and light apps | s | S X I | |
+| `appearance.accent` | one of GNOME's nine, a colour, `"wallpaper"` | `"blue"` | s | S X | |
+| `appearance.theme` | a theme's name | `"dwerg"` | s | T X O | |
+| `appearance.colours.<token>` | colour | the theme's | f | X O | |
+| `appearance.radius` | 0 to 2, a factor | 1 | a | X | |
+| `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
+| `appearance.wallpaper`, `.wallpaper-dark` | file | ours | s | S | |
+| `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
+| `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
+| `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
+| `appearance.gtk3-theme` | name | `"adw-gtk3"`, if installed | a | T | |
+| `fonts.interface`, `.document`, `.monospace` | font and size | GNOME's | s | T O | |
+| `fonts.scale` | 0.5 to 3 | 1 | s | S T | |
+| `fonts.hinting`, `.antialiasing` | as in Tweaks | `"slight"`, `"greyscale"` | a | T | |
+| `motion.speed` | 0.25 to 4, or `"off"` | 1 | s | X I | |
+| `motion.reduced` | switch | false | s | S | read |
+| `motion.curves` | a set of curves by name | `"gnome"` | a | X | |
+
+`motion.speed` divides times and stiffens springs alike. It does not touch a gesture under the finger. Reduced motion wins over both.
+
+### Notifications, OSD, capture and clipboard
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `notifications.position` | six places at the top and bottom | `"top"` | s | X I | |
+| `notifications.time` | 1 to 60 s, or `"until-closed"` | 4 | s | X I | |
+| `notifications.do-not-disturb` | switch | false | s | S | |
+| `notifications.lock-screen` | `"all"`, `"names"`, `"none"` | `"names"` | s | S | never |
+| `notifications.wake-screen` | switch | true | s | I | never |
+| `apps."<id>".notifications` | on, sound, banner, lock screen | GNOME's | s | S | read |
+| `sound.volume-step`, `sound.maximum` | 1 to 20%, 100 or 150% | 6, 100 | a, s | G S | |
+| `capture.save` | `"both"`, `"clipboard"`, `"file"` | `"both"` | s, also in the capture bar | I | |
+| `capture.folder` | folder | Pictures/Screenshots | s | I | never |
+| `capture.audio` | `"none"`, `"system"`, `"microphone"`, `"both"` | `"none"` | in the capture bar | I | never |
+| `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
+
+### Displays
+
+One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
+`white-point`, `hdr-gain`, `safe-area` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
+goes black for a moment, which is a dropped frame.
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `night-light.when` | `"off"`, `"sun"`, or two times | `"off"` | s | S | |
+| `night-light.temperature` | 1700 to 4700 K | 2700 | s | S G | |
+
+### Power, lock and session
+
+| Key | Type | Default | Level | From | Plugin |
+| --- | --- | --- | --- | --- | --- |
+| `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
+| `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
+| `power.dim` | switch | true | s | S | never |
+| `power.lid`, `power.lid-docked` | `"suspend"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
+| `power.button` | `"suspend"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
+| `power.saver-on-low-battery` | switch | true | s | S | never |
+| `power.critical` | `"suspend"`, `"hibernate"`, `"power-off"` | the system's | a | G | never |
+| `lock.on-screen-off`, `lock.delay` | switch, seconds | true, 0 | s | S | never |
+| `session.restore` | switch | true | s | S | never |
+| `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
+| `session.confirm-logout` | switch | true | a | G | never |
+| `privacy.allowed-programs` | list of paths | none | s | O | never |
+
+`session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps.
+
+`"docked"` means an external display is connected. That is what GNOME does today without saying so.
+
+### Not a setting
+
+| Asked for | Why not |
+| --- | --- |
+| The 16 px and 0.6 px/ms of a swipe | They tell a swipe from an accident. `gestures.distance` answers the wish behind it |
+| Style sheets for the shell | A style sheet is written against the shell's insides and breaks with them. Tokens do not |
+| Turning off the shell's checks for old plugins | GNOME has `disable-extension-version-validation` since extensions break. Plugins have a numbered API |
+| Desktop icons | See [the complaints](../research/gnome-complaints.md), row 14 |
+| Legacy GTK 2 themes, Emacs keys in GTK | GTK settings, which the bridge passes on if they are already set |
+
+## One Settings app
+
+An `nd` app (3G). It writes your file, and asks the shell for everything that is alive: devices, networks, plugins.
+
+### Pages
+
+| Group | Page | Has |
+| --- | --- | --- |
+| | **Search**, always at the top | everything below, see "Search" |
+| Devices | Wi-Fi and network · Bluetooth · Displays · Sound · Power · Printers | night light is on Displays, the lid on Power |
+| | Touchpad and mouse | with a picture that shows each gesture while it is chosen |
+| | Keyboard and shortcuts | layouts, xkb options, every shortcut in one list with search |
+| Desktop | Appearance | style, accent, theme, wallpaper, fonts, icons, cursor, motion |
+| | Bar and dock | the real bar, drawn large, whose items can be dragged |
+| | Windows and tiling | buttons first, then focus, tiling, switcher, rules |
+| | Workspaces and overview | |
+| | Notifications | |
+| Apps | Apps | per app: notifications, permissions, scroll speed, rules, default for file types, start at login, space used |
+| | **Plugins** | next section |
+| System | Privacy and lock · Accessibility · Date, language and region · Users · About | |
+
+Everything shown can be reached in two clicks. Each page ends in "Advanced", closed, and in "Reset this page", which lists what it will change first.
+
+### Plugins page
+
+| Function | GNOME has it in | Here |
+| --- | --- | --- |
+| Browse, search, sort by popular, new, recently updated | Extension Manager | yes, from the index |
+| Screenshots, description, version, author, website, donate | Extension Manager | yes |
+| Comments and ratings | Extension Manager | **no.** They need accounts and moderation. The link to the plugin's own issue tracker is there |
+| Install | Extension Manager, website | yes, after the permissions in words |
+| Install from a file | command line | yes, marked as not reviewed |
+| Install an older version | Extension Manager | yes, from the index. It then stays there until the user updates it |
+| Install one made for another GNOME version | Extension Manager | **not needed**, the API number decides |
+| Check what the next GNOME release breaks | Extension Manager's upgrade assistant | **not needed**, CI starts every published plugin against a new release |
+| Turn one on or off, all off at once | both | yes |
+| Settings of one | both, a window by its author | yes, a page like all others, and in the search |
+| Remove | both | yes, and its settings and data with it |
+| Updates | shell, at the next login | at once, without logging out |
+| Error with details and a copy button | both | yes |
+| User and system extensions apart | both | a mark on those that came as a package. They can be turned off and not removed |
+| Which settings it changes, which parts it replaces, its keys | nothing | yes, with a way to take each back |
+| Processor and battery use | nothing | yes |
+
+### Search
+
+One index, made from the settings' records and the manifests of installed plugins, so it needs no plugin to run and cannot miss a setting. Each entry holds the label, search words, the key, and
+**GNOME's old name**: `button-layout`, "minimize" and "title bar buttons" all find `windows.buttons`, so guides written for GNOME keep working as search terms. A result is the control itself and can be used
+from the list. The overview's search shows the same entries through 3C.
+
+### Every switch of Tweaks
+
+Read from GNOME Tweaks 49.0, `gtweak/tweaks/`.
+
+| Tweaks page | Switch | Here |
+| --- | --- | --- |
+| Appearance | Cursor, Icons, Shell | `appearance.cursor`, `.icons`, `.theme` |
+| | Legacy Applications | `appearance.gtk3-theme` |
+| | Default image, Dark Style image, Adjustment | `appearance.wallpaper`, `.wallpaper-dark`, `.wallpaper-fit` |
+| Fonts | Interface, Document, Monospace text | `fonts.*` |
+| | Hinting, Antialiasing, Scaling Factor | `fonts.hinting`, `.antialiasing`, `.scale` |
+| Keyboard | Show Extended Input Sources | **no switch**: the list has all, the common ones first |
+| | Overview Shortcut (left or right Super) | `keys.super`, which takes one side too |
+| | Additional Layout Options | `keyboard.options` |
+| | Emacs Input | **no**, a GTK 3 setting that GTK 4 ignores |
+| Mouse and touchpad | Middle Click Paste | `mouse.middle-click-paste` |
+| | Disable Secondary Click, Touchpad Acceleration | `touchpad.secondary-click`, `.acceleration` |
+| | Pointing Stick acceleration, scrolling method | `pointing-stick.*` |
+| Sound | System Sound Theme | `appearance.sounds` |
+| Startup Applications | add, remove | `session.autostart` |
+| Windows | Double-, Middle-, Secondary-Click | `windows.double-click`, `.middle-click`, `.right-click` |
+| | Maximize, Minimize, Placement | `windows.buttons`, `windows.buttons-side` |
+| | Attach Modal Dialogs, Center New Windows | `windows.attach-dialogs`, `windows.centre-new` |
+| | Window Action Key, Resize with Secondary-Click | `windows.modifier`, `windows.modifier-resizes` |
+| | Window Focus, Raise Windows When Focused | `windows.focus`, `windows.raise` |
+
+### What guides change with dconf or gsettings
+
+From [Arch's GNOME page](https://wiki.archlinux.org/title/GNOME), [its tips](https://wiki.archlinux.org/title/GNOME/Tips_and_tricks) and
+[It's FOSS](https://itsfoss.com/gnome-minimize-button). The schema prefix is `org.gnome.` unless a line says otherwise.
+
+| Guides change | Here |
+| --- | --- |
+| `desktop.wm.preferences button-layout` | `windows.buttons` |
+| `desktop.wm.keybindings switch-windows` | `switcher.alt-tab` |
+| `shell.app-switcher current-workspace-only` | `switcher.workspace` |
+| `mutter overlay-key` | `keys.super` |
+| `desktop.input-sources xkb-options` | `keyboard.options` |
+| `desktop.wm.preferences mouse-button-modifier`, `resize-with-right-button` | `windows.modifier`, `windows.modifier-resizes` |
+| `desktop.interface clock-show-date`, `desktop.calendar show-weekdate` | `clock.date`, `clock.week-numbers` |
+| `desktop.interface gtk-enable-primary-paste` | `mouse.middle-click-paste` |
+| `desktop.interface cursor-blink` | **no control**: passed to GTK if it is set. Nobody but the guide asked |
+| `desktop.background picture-uri`, `picture-options`, `primary-color` | `appearance.wallpaper`; a colour is allowed in place of a file |
+| `desktop.peripherals.touchpad click-method` | `touchpad.secondary-click` |
+| `desktop.sound allow-volume-above-100-percent` | `sound.maximum` |
+| `settings-daemon.plugins.media-keys volume-step` | `sound.volume-step` |
+| `settings-daemon.plugins.color night-light-temperature` | `night-light.temperature` |
+| `settings-daemon.plugins.power power-button-action`, `sleep-inactive-*` | `power.button`, `power.suspend-*` |
+| `desktop.session idle-delay` | `power.screen-off` |
+| `desktop.lockdown disable-lock-screen` | **no.** Turning the lock off when the screen goes dark is `lock.on-screen-off`. Super+L always works |
+| `shell disable-user-extensions` | "All plugins off" on the Plugins page |
+| `desktop.interface gtk-theme`, `icon-theme` | `appearance.*` |
+| Dash to Dock's `disable-overview-on-startup` | `overview.at-login`, off already |
+| `CriticalPowerAction` in UPower's file | `power.critical`. It asks for the password, since the file is the system's |
+
+## The twenty most installed extensions
+
+By downloads on 2026-12-24. **D** default, **S** setting, **P** plugin, **no** not possible.
+
+| Extension | M | In Dwerg | What is still missing |
+| --- | --- | --- | --- |
+| Argos | 13.8 | **P**, rewritten in JavaScript | Its idea, any script's output in the bar, is a **no**: a plugin starts no programs |
+| Dash to Dock | 12.7 | **S** `dock.*`; another look **P** | |
+| User Themes | 8.0 | **S** `appearance.theme` | GNOME style sheets do not load |
+| Blur my Shell | 6.4 | **D**, `appearance.blur` | Blur behind an app that does not ask for it: **no** |
+| Dash to Panel | 5.5 | **S** `bar.edge`, `bar.displays`; the list of windows in it **P** | Window previews from the bar need the `window` element |
+| Vitals | 3.4 | **P** with `sensors` | |
+| AppIndicator | 3.3 | **D** `bar.tray` | |
+| Caffeine | 3.3 | **D** | |
+| Applications Menu | 3.1 | **P** with `apps` | |
+| ArcMenu | 3.0 | **P** with `apps`, on Super through `keys.super` | Its thirty layouts are its author's work |
+| GSConnect | 2.9 | A service and a **P** | Nothing reads the clipboard but the service |
+| Clipboard Indicator | 2.7 | **D** `clipboard.history` | |
+| OpenWeather | 2.6 | **P**, ours | |
+| Just Perfection | 2.4 | **S** `bar.*`, `motion.speed`, `notifications.*`, `overview.*` | It has a switch for nearly every part of the shell. The rare ones have no equal here |
+| Hide Top Bar | 2.1 | **S** `bar.hide` | |
+| Sound Device Chooser | 2.1 | **D** | |
+| Removable Drive Menu | 2.0 | **S** `drives` in the bar, `dock.drives` | |
+| Desktop Icons NG | 2.0 | **no** in the shell; a program can, over layer-shell | |
+| Places Status Indicator | 1.9 | **P** with `apps` | |
+| Coverflow Alt-Tab | 1.7 | The list **P**, the flight through space **no** | It needs transforms of its own in every frame |
+
+Fifteen are covered without a plugin or with one we ship. Three are possible for others to write. **Two are not possible**: Desktop Icons NG inside the shell, and Coverflow's
+motion. Parts of three more are not: running scripts (Argos), style sheets (User Themes), blur for any app (Blur my Shell).
+
+## Proposed changes to other files
+
+To paste, package by package. Nothing here has been written into those files.
+
+| Where | Change |
+| --- | --- |
+| `ARCHITECTURE.md`, "Settings" | Values have three layers: default, plugin, user. Both processes read `settings.toml` and `~/.local/state/dwerg/plugin-settings.toml` on a worker and swap the merged value. One record per setting is the source of checks, controls, search and permissions |
+| `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
+| 0 core, `protocol/` | An optional layout answer: workspace, serial, a split tree. A gesture action with two declared states |
+| 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed` and curves as checked data. Workspaces `together`, `primary`, `separate`. Split trees and layout tables in `dwerg-layout` |
+| 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
+| 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
+| 2B | `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
+| 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; `tiling.layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
+| 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
+| 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
+| 2G | The record per setting, the layers, `plugins.may-change`, GNOME's names for import and search |
+| 2K | `power.lid` and `power.lid-docked`; the lock starts with the first keyboard layout and shows it |
+| 2M | `bar.*`; bar at the bottom and on every display; `drives` |
+| 3C | `overview.grid-order` and its reset; settings in the search from 2G's index |
+| 3F | `capture.*`, sound of the system in a recording |
+| 3G | The pages and the Plugins page above. It finishes after 4A for that page |
+| 3H | `dock.*`; dash and dock as one part |
+| 4A | What [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
+| 4B | After weather: sensors, an app menu, a face for GSConnect |
+| `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
+| `crates/dwerg-settings` | The layers have one test each: a plugin turned off leaves no trace, your value wins, a handover returns your value, a bad value in a plugin's layer hurts only that plugin |
