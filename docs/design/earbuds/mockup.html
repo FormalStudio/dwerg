@@ -1,0 +1,500 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Headphones, Dwerg</title>
+<link rel="stylesheet" href="../shared/dwerg.css">
+<style>
+  :root, [data-theme="dark"] { --critical: #ff938c; --tile: #48484c; --drop: rgb(0 0 0 / .34); }
+  [data-theme="light"] .stage .away { opacity: .6; }
+  [data-theme="light"] { --critical: #b3261e; --tile: #e0e0e1; --drop: rgb(0 0 0 / .2); }
+  [data-theme="flexoki"] { --critical: #e8705f; --tile: #282726; --drop: rgb(0 0 0 / .5); }
+
+  .hp { position: relative; width: 402px; border-radius: 36px; overflow: hidden; }
+  .hp .page { padding: 18px; }
+  .head { position: relative; height: 38px; }
+  .head > .title { position: absolute; left: 50px; top: 9.5px; right: 50px; }
+  .head .pill { left: 0; }
+  .head .r { right: 0; }
+
+  /* Everything stands on one floor, at one scale. */
+  .stage { position: relative; margin-top: 12px; }
+  .stage .thing { position: absolute; bottom: 0; transform: translateX(-50%); }
+  .stage .thing img { display: block; }
+  .stage .thing::before { content: ""; position: absolute; left: 14%; right: 14%; bottom: 0; height: 3px; border-radius: 50%; background: var(--drop); box-shadow: 0 1px 7px 2px var(--drop); }
+  .stage .thing img { position: relative; }
+  .stage .sym { color: var(--text-second); } .stage .sym::before { display: none; }
+  .stage .away { opacity: .45; }
+  .levels { position: relative; height: 36px; margin-top: 12px; } .levels.single { height: 19px; }
+  .level { position: absolute; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; white-space: nowrap; }
+  .level .title { display: flex; align-items: center; gap: 6px; height: 19px; }
+  .level .caption { margin-top: 2px; }
+  .crit { color: var(--critical); }
+
+  /* Noise control */
+  .noise { position: relative; margin-top: 18px; outline: none; }
+  .track56 { position: relative; height: 56px; border-radius: 28px; background: var(--control); touch-action: none; }
+  .noise .seg { position: absolute; top: 0; bottom: 0; display: grid; place-items: center; }
+  .noise .thumb { position: absolute; top: 4px; bottom: 4px; left: 0; border-radius: 24px; background: var(--accent); color: var(--on-accent); overflow: hidden; }
+  .noise .thumb .seg { top: -4px; bottom: -4px; }
+  .noise .names { position: relative; height: 15px; margin-top: 8px; }
+  .noise .names span { position: absolute; transform: translateX(-50%); white-space: nowrap; color: var(--text-second); }
+  .noise .names span.on { color: var(--text); font-weight: 700; }
+  .noise.idle .track56 > .seg, .noise .seg.no { opacity: .4; }
+  .noise.idle .names span { color: var(--text-second); font-weight: 400; }
+  .keys .noise:focus .track56, .noise.ring .track56 { box-shadow: inset 0 0 0 2px var(--focus); }
+  .noise.ring { box-shadow: none; }
+  .noise.small { margin: 0; } .noise.small .track56 { height: 40px; border-radius: 20px; } .noise.small .track56 { background: var(--track); } .noise.small .thumb { border-radius: 16px; }
+
+  .extra { position: relative; margin-top: 10px; height: 43px; }
+  .extra .slider { left: -6px; right: -6px; top: 0; }
+  .extra .ends { position: absolute; top: 28px; left: 0; right: 0; height: 15px; }
+  .extra .ends span { position: absolute; white-space: nowrap; }
+  .stop { position: absolute; top: 12px; width: 4px; height: 4px; margin-left: -2px; border-radius: 2px; background: var(--text-second); } .stop.on { background: var(--on-accent); }
+  .say { margin-top: 14px; text-align: center; min-height: 15px; }
+  .bigbtn { display: flex; align-items: center; justify-content: center; gap: 9px; width: 100%; height: 38px; margin-top: 18px; border-radius: 19px; background: var(--control); outline: none; }
+  .bigbtn:hover { background: var(--control-hover); } .bigbtn:active { background: var(--control-press); }
+  .keys .bigbtn:focus, .keys .trow:focus, .keys .setrow:focus { box-shadow: inset 0 0 0 2px var(--focus); }
+  .note { margin-top: 18px; }
+  .note ol { margin: 8px 0 0; padding-left: 20px; } .note li { margin-top: 4px; }
+
+  /* Settings page */
+  .scroll { margin-top: 12px; overflow-y: auto; scrollbar-width: none; scroll-snap-type: y mandatory; } .scroll > * { scroll-snap-align: start; }
+  .scroll::-webkit-scrollbar { display: none; }
+  .sect { height: 48px; padding: 0 0 8px 15px; display: flex; align-items: flex-end; }
+  .setrow { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 6px 15px; background: var(--card); outline: none; text-align: left; }
+  .setrow.first { border-radius: 18px 18px 0 0; } .setrow.last { border-radius: 0 0 18px 18px; } .setrow.first.last { border-radius: 18px; }
+  .setrow > * { position: relative; } .setrow .grow { flex: 1; min-width: 0; }
+  button.setrow:hover::before { content: ""; position: absolute; inset: 0 6px; border-radius: 12px; background: var(--control-hover); }
+  button.setrow:hover .second { color: var(--text); }
+  .sw { width: 46px; height: 26px; border-radius: 13px; background: var(--track); flex: none; box-shadow: inset 0 0 0 99px rgb(128 128 128 / .16); }
+  .sw::after { content: ""; display: block; width: 20px; height: 20px; margin: 3px; border-radius: 10px; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .3); transition: transform .1s ease-out; }
+  .sw.on { background: var(--accent); box-shadow: none; } .sw.on::after { transform: translateX(20px); }
+  .band { display: grid; grid-template-columns: 62px 1fr 34px; align-items: center; height: 48px; padding: 0 15px; background: var(--card); }
+  .band .slider { position: relative; } .band .num { text-align: right; }
+  .beat { background: var(--card); border-radius: 18px; padding: 15px; }
+
+  .menu.sw-menu { left: 18px; top: 62px; width: 364px; z-index: 5; }
+
+  /* Quick settings, drawn after GNOME's */
+  .surface.qs { background: color-mix(in srgb, var(--surface) 64%, #000); } .qs { width: 402px; border-radius: 36px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+  .dim { filter: brightness(.64); }
+  .tile { width: 176px; height: 48px; border-radius: 24px; background: var(--tile); display: flex; align-items: center; gap: 9px; padding-left: 15px; }
+  .tile { overflow: hidden; } .tile .words { flex: 1; min-width: 0; } .tile .more { width: 37px; height: 48px; flex: none; display: grid; place-items: center; background: rgb(255 255 255 / .1); border-left: 1px solid rgb(255 255 255 / .12); }
+  .tile.on { background: var(--accent); color: var(--on-accent); }
+  .sub { background: var(--card); border-radius: 24px; padding: 13px; }
+  .trow { display: flex; align-items: center; gap: 12px; width: 100%; height: 52px; padding: 0 12px 0 6px; border-radius: 12px; outline: none; }
+  .trow:hover, .trow.hover { background: var(--control-hover); } .trow:hover .second { color: var(--text); }
+  .trow.short { height: 37px; padding: 0 12px; }
+
+  /* The moment and the key's OSD: GNOME's OSD colours, dark in both modes */
+  .osd { --text: #fff; --text-second: #c2c2c4; --critical: #ff938c; --drop: rgb(0 0 0 / .34); background: #2e2e33; color: #fff; border: 1px solid rgb(255 255 255 / .06); box-shadow: 0 2px 8px rgb(0 0 0 / .25); }
+  .moment { display: flex; align-items: flex-end; gap: 24px; height: 118px; padding: 17px 24px; border-radius: 36px; }
+  .moment .who { align-self: center; max-width: 170px; }
+  .moment .col { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .moment .col .art { height: 62px; display: flex; align-items: flex-end; }
+  .moment .cols { display: flex; gap: 16px; }
+  .moment .title { display: block; }
+  .modeosd { display: flex; align-items: center; gap: 18px; height: 63px; padding: 0 28px 0 22px; border-radius: 32px; }
+
+  .page-sheet { position: absolute; inset: 0; background: var(--wall-a); }
+  .cellname { color: #fff; margin: 0 0 8px 4px; }
+  [data-theme="light"] .cellname { color: #222226; }
+  .static { position: relative; }
+</style>
+<body>
+<script src="../shared/icons.js"></script>
+<script src="../shared/dwerg.js"></script>
+<script src="icons.js"></script>
+<script>
+'use strict';
+const glyph = (name, size) => {
+  const box = document.createElement('span');
+  box.innerHTML = `<svg class="i" width="${size}" height="${size}" viewBox="0 -960 960 960" aria-hidden="true">${SOUND[name]}</svg>`;
+  return box.firstChild;
+};
+const deviceIcon = (d, size = 16) => d.whole ? icon('audio-headphones', size) : glyph('earbuds', size);
+
+const MODES = {
+  transparency: ['Transparency', 'transparency'],
+  off: ['Off', 'off'],
+  adaptive: ['Adaptive', 'adaptive'],
+  nc: ['Noise cancelling', 'nc'],
+};
+const PRO = { id: 'pro', name: 'AirPods Pro', art: 'airpods_pro_3', mm: { left: 30.9, right: 30.9, case: 47.2 }, px: { left: [79, 124], right: [80, 124], case: [248, 189] }, modes: ['transparency', 'adaptive', 'nc'], level: { adaptive: ['More noise', 'Less noise'] } };
+const CMF = { id: 'cmf', name: 'CMF Headphone Pro', art: 'b175_black', whole: true, modes: ['transparency', 'off', 'adaptive', 'nc'], level: { nc: ['Low', 'Mid', 'High'] } };
+const BUDS = { id: 'buds', name: 'CMF Buds Pro 2', art: 'b172_orange', mm: { left: 31, right: 31, case: 55.5 }, modes: ['transparency', 'off', 'adaptive', 'nc'], level: { nc: ['Low', 'Mid', 'High'] } };
+const OLD = { id: 'old', name: 'AirPods', art: 'airpods_2', mm: { left: 40.5, right: 40.5, case: 53.5 }, modes: [] };
+const PLAIN = { id: 'plain', name: 'Office Headset', whole: true, modes: [] };
+
+const at = (level, more = {}) => ({ level, ...more });
+const STATES = {
+  both: ['Two buds and a case', PRO, { left: at(82), right: at(79), case: at(64) }, { mode: 'adaptive', value: .5 }],
+  headset: ['A headphone, one battery', CMF, { whole: at(76) }, { mode: 'nc', value: 1 }],
+  one: ['One bud in, one charging', PRO, { left: at(82), right: at(41, { where: 'charging', away: true }), case: at(64) }, { mode: 'transparency' }],
+  low: ['Low battery', BUDS, { left: at(9), right: at(12), case: at(30) }, { mode: 'off' }],
+  out: ['Both buds out', PRO, { left: at(82, { where: 'out' }), right: at(79, { where: 'out' }), case: at(64) }, { mode: 'adaptive', idle: 'Put in an earbud to change noise control' }],
+  connecting: ['Connecting', PRO, { left: {}, right: {}, case: {} }, { idle: 'Connecting…', busy: true, dim: true }],
+  lost: ['Pairing lost', PRO, null, { lost: true, dim: true }],
+  elsewhere: ['On another device', PRO, { left: at(80), right: at(80), case: at(60) }, { idle: 'Playing on another device', act: 'Connect', hide: true }],
+  held: ['Held by another app', PRO, { left: at(80), right: at(80), case: at(60) }, { idle: 'Another app controls these AirPods', hide: true }],
+  few: ['Few features', OLD, { left: at(68), right: at(71), case: at(90) }, {}],
+  plain: ['No picture', PLAIN, { whole: at(55) }, {}],
+  several: ['Several headsets', PRO, { left: at(82), right: at(79), case: at(64) }, { mode: 'adaptive', value: .5, menu: true }],
+  none: ['No headphones', null, null, {}],
+};
+
+/* The stage: one floor, one scale, 2 px per millimetre unless something would not fit. */
+const COLUMNS = { left: 48, right: 144, case: 278, whole: 182 };
+const LABEL = { left: 'Left', right: 'Right', case: 'Case' };
+const WHERE = { charging: 'charging', out: 'not worn', case: 'in case' };
+const batteryIcon = b => b.where === 'charging' ? `battery-level-${Math.max(10, Math.round(b.level / 10) * 10)}-charging` : `battery-level-${Math.max(10, Math.round(b.level / 10) * 10)}`;
+
+function picture(device, part, scale = 2, height = 0) {
+  const h = part === 'whole' ? height || 124 : part === 'duo' ? height : Math.min(124, device.mm[part] * scale);
+  /* The file has 8 px of shadow around a thing that is 4 px per millimetre, 280 px (whole) or 96 px (duo) high. */
+  const rim = 8 * h / ({ whole: 280, duo: 96 }[part] ?? Math.round(device.mm[part] * 4));
+  return el('img', '', { src: `art/${device.art}_${part}.webp`, alt: '', draggable: false, style: { height: h + 2 * rim + 'px', margin: -rim + 'px' } });
+}
+
+function stage(device, parts, extra) {
+  const names = device.whole ? ['whole'] : ['left', 'right', 'case'];
+  const tallest = !device.art ? 96 : device.whole ? 124 : Math.max(...Object.values(device.mm)) * 2;
+  return el('div', 'stage', { style: { height: Math.round(Math.min(124, tallest)) + 'px', opacity: extra.dim ? .45 : 1 } }, names.map(name => {
+    const box = el('div', 'thing' + (parts?.[name]?.away ? ' away' : ''), { style: { left: COLUMNS[name] + 'px' } });
+    if (device.art) box.append(picture(device, name));
+    else box.append(icon('audio-headphones', 96)), box.classList.add('sym');
+    return box;
+  }));
+}
+
+function levels(device, parts) {
+  const names = device.whole ? ['whole'] : ['left', 'right', 'case'];
+  return el('div', 'levels' + (device.whole ? ' single' : ''), {}, names.map(name => {
+    const b = parts[name], known = b.level != null, crit = known && b.level <= 20 && b.where !== 'charging';
+    const text = [LABEL[name], WHERE[b.where]].filter(Boolean).join(', ');
+    return el('div', 'level', { style: { left: COLUMNS[name] + 'px' } },
+      el('div', 'title num' + (crit ? ' crit' : ''), {}, known && icon(batteryIcon(b)), known ? `${b.level}%` : ''),
+      text && el('div', 'caption second', {}, text));
+  }));
+}
+
+/* Noise control: the thumb is a window onto a second row of icons, so an icon changes colour exactly where the thumb covers it. */
+class Noise {
+  constructor(device, state, { small = false, change = () => {} } = {}) {
+    Object.assign(this, { device, state, modes: device.modes, small, change });
+    const n = this.modes.length, width = small ? 338 : 364, inset = small ? 4 : 4;
+    this.step = (width - inset * 2) / n; this.inset = inset;
+    const seg = (m, i, dx) => el('span', 'seg', { style: { left: inset + i * this.step - dx + 'px', width: this.step + 'px' } }, glyph(MODES[m][1], small ? 20 : 24));
+    this.under = this.modes.map((m, i) => seg(m, i, 0));
+    this.over = this.modes.map((m, i) => seg(m, i, 0));
+    this.inner = el('div', '', { style: { position: 'absolute', inset: 0, width: width + 'px' } }, this.over);
+    this.thumb = el('div', 'thumb', { style: { width: this.step + 'px' } }, this.inner);
+    this.track = el('div', 'track56', {}, this.under, state.mode && !state.idle && this.thumb);
+    this.names = this.modes.map((m, i) => el('span', 'caption', { textContent: MODES[m][0], style: { left: inset + (i + .5) * this.step + 'px' } }));
+    this.node = el('div', 'noise' + (small ? ' small' : '') + (state.idle ? ' idle' : ''), { role: 'radiogroup', tabIndex: state.idle ? -1 : 0, 'aria-label': 'Noise control' },
+      this.track, !small && el('div', 'names', {}, this.names));
+    this.spring = new Spring(Math.max(0, this.modes.indexOf(state.mode)), v => {
+      const x = this.inset + v * this.step;
+      this.thumb.style.transform = `translateX(${x}px)`;
+      this.inner.style.transform = `translateX(${-x}px)`;
+    });
+    this.mark();
+    if (state.idle) return;
+    this.track.onpointerdown = e => this.down(e);
+    this.node.onkeydown = e => {
+      const i = this.modes.indexOf(state.mode), to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: n - 1 }[e.key] ?? (/^[1-9]$/.test(e.key) ? e.key - 1 : null);
+      if (to == null || !this.modes[to]) return;
+      e.preventDefault(); this.pick(to);
+    };
+    this.node.onwheel = e => { e.preventDefault(); };
+  }
+  mark() { this.names.forEach((s, i) => s.classList.toggle('on', !this.state.idle && this.modes[i] === this.state.mode)); this.node.setAttribute('aria-valuetext', MODES[this.state.mode]?.[0] ?? ''); }
+  pick(i) {
+    this.spring.to(i, 'settle');
+    if (this.modes[i] === this.state.mode) return;
+    this.state.mode = this.modes[i]; this.mark(); this.change();
+  }
+  down(e) {
+    this.track.setPointerCapture(e.pointerId);
+    const left = this.track.getBoundingClientRect().left + this.inset, scale = this.track.getBoundingClientRect().width / this.track.offsetWidth;
+    const pos = x => (x - left) / scale / this.step - .5, max = this.modes.length - 1;
+    const start = pos(e.clientX), hit = Math.max(0, Math.min(max, Math.round(start)));
+    const held = Math.abs(start - this.spring.value) <= .5;
+    let grab = held ? start - this.spring.value : 0, moved = false, trail = [[e.timeStamp, start]];
+    if (!held) this.spring.to(hit, 'settle');
+    this.track.onpointermove = m => {
+      const p = pos(m.clientX);
+      if (!moved && Math.abs(p - start) * this.step < 4) return;
+      if (!moved) { moved = true; grab = p - this.spring.value; }
+      trail = [...trail.filter(t => m.timeStamp - t[0] < 80), [m.timeStamp, p]];
+      const want = p - grab, over = want < 0 ? want : want > max ? want - max : 0;
+      this.spring.jump(want - over + over * .15);
+    };
+    this.track.onpointerup = this.track.onpointercancel = () => {
+      this.track.onpointermove = this.track.onpointerup = this.track.onpointercancel = null;
+      if (!moved) return this.pick(hit);
+      const [a, b] = [trail[0], trail.at(-1)], speed = b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) * 1000 : 0;
+      this.spring.speed = speed;
+      this.pick(Math.max(0, Math.min(max, Math.round(this.spring.value + speed * .12))));
+    };
+  }
+}
+
+function slider(value, change, { stops = 0, name } = {}) {
+  const fill = el('div', 'fill'), knob = el('div', 'knob'), node = el('div', 'slider', { tabIndex: 0, role: 'slider', 'aria-label': name });
+  const dots = stops ? Array.from({ length: stops }, (_, i) => el('i', 'stop', { style: { left: `calc(14px + (100% - 28px) * ${i / (stops - 1)})` } })) : [];
+  const put = v => { value = v; const x = `calc(14px + (100% - 28px) * ${v})`; dots.forEach((d, i) => d.classList.toggle('on', i / (stops - 1) < v)); knob.style.left = x; fill.style.width = `calc(${x} - 6px)`; };
+  node.append(el('div', 'track'), fill, ...dots, knob); put(value);
+  const snap = v => stops ? Math.round(v * (stops - 1)) / (stops - 1) : v;
+  const move = e => { const r = node.getBoundingClientRect(), v = snap(Math.max(0, Math.min(1, (e.clientX - r.left - 14) / (r.width - 28)))); if (v !== value) { put(v); change(v); } };
+  node.onpointerdown = e => { node.setPointerCapture(e.pointerId); move(e); node.onpointermove = move; node.onpointerup = () => { node.onpointermove = null; }; };
+  node.onkeydown = e => {
+    const one = stops ? 1 / (stops - 1) : .05, by = { ArrowLeft: -one, ArrowRight: one, ArrowDown: -one, ArrowUp: one, PageDown: -.1, PageUp: .1 }[e.key];
+    if (by == null) return; e.preventDefault(); const v = snap(Math.max(0, Math.min(1, value + by))); put(v); change(v);
+  };
+  return node;
+}
+
+function levelRow(device, state) {
+  const names = device.level?.[state.mode];
+  if (!names || state.idle) return null;
+  const three = names.length === 3, value = state.value ?? (three ? 1 : .5);
+  return el('div', 'extra', {}, slider(value, v => { state.value = v; }, { stops: three ? 3 : 0, name: three ? 'Strength' : 'Adaptive level' }),
+    el('div', 'ends caption second', {}, names.map((n, i) => el('span', '', { textContent: n, style: i === 0 ? { left: 0 } : i === names.length - 1 ? { right: 0 } : { left: '50%', transform: 'translateX(-50%)' } }))));
+}
+
+/* The panel */
+class Panel {
+  constructor(id, { page = 'main', live = false, pick = () => {}, max } = {}) {
+    this.live = live; this.max = max ?? (Shot ? 900 : 480); this.pickState = pick;
+    this.node = el('div', 'surface r36 hp static', { role: 'dialog' });
+    this.height = new Spring(0, h => { if (live) this.node.style.height = h + 'px'; });
+    this.load(id, page, true);
+  }
+  load(id, page = 'main', first = false) {
+    this.id = id;
+    const [, device, parts, extra] = STATES[id];
+    this.device = device; this.parts = parts; this.state = { ...extra };
+    this.show(page, first);
+  }
+  show(page, first = false) {
+    this.page = page;
+    const content = el('div', 'page', {}, ...{ main: () => this.main(), settings: () => this.settings(), eq: () => this.eq(), heart: () => this.heart() }[page]());
+    this.node.replaceChildren(content);
+    if (this.state.menu && page === 'main') this.node.append(this.menu());
+    if (!this.live) return;
+    const h = content.offsetHeight + 2;
+    first ? this.height.jump(h) : this.height.to(h, 'move');
+    if (!first && !Motion.reduced) content.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' });
+    this.fade();
+  }
+  resize() { if (this.live) this.height.to(this.node.firstChild.offsetHeight + 2, 'move'); }
+  head(title, back) {
+    if (back) return el('div', 'head', {}, iconButton('go-previous', 'Back', () => this.show(back), 'fill'), el('div', 'title cut', { textContent: title }));
+    const many = this.state.menu != null;
+    return el('div', 'head', {},
+      el('button', 'pill' + (many ? '' : ' flat'), { tabIndex: many ? 0 : -1, onclick: () => { this.state.menu = !this.state.menu; this.show('main'); } },
+        this.device ? deviceIcon(this.device) : icon('audio-headphones'), el('span', 'title cut', { textContent: title }), many && Object.assign(icon('pan-down'), {})),
+      this.device && !this.state.lost && this.device !== PLAIN && !this.state.hide && iconButton('emblem-system', 'Settings', () => this.show('settings'), 'fill r'));
+  }
+  main() {
+    const { device, parts, state } = this;
+    if (!device) return [this.head('No headphones'), el('div', 'stage', { style: { height: '96px' } }, el('div', 'thing sym', { style: { left: '182px', opacity: .5 } }, icon('audio-headphones', 96))),
+      el('button', 'bigbtn title', { textContent: 'Pair headphones' })];
+    const out = [this.head(device.name), stage(device, parts, state)];
+    if (state.lost) return [...out, el('div', 'note', {}, el('div', 'title', { textContent: 'The pairing was lost' }),
+      el('ol', 'second', {}, el('li', '', { textContent: 'Put both AirPods in the case and open the lid.' }), el('li', '', { textContent: 'Tap the front of the case twice. The light flashes white.' }))),
+      el('button', 'bigbtn title', { textContent: 'Pair again' })];
+    out.push(levels(device, parts));
+    if (device.modes.length && !state.hide) {
+      const redraw = () => { this.slot.replaceChildren(...[levelRow(device, state)].filter(Boolean)); this.resize(); };
+      this.noise = new Noise(device, state, { change: () => { state.value = undefined; redraw(); } });
+      this.slot = el('div', '', {}, levelRow(device, state));
+      out.push(this.noise.node, this.slot);
+    }
+    if (state.idle) out.push(el('div', 'say caption', { role: 'status', textContent: state.idle, style: state.hide ? { marginTop: '18px', fontSize: '14.667px', lineHeight: '19px' } : {} }));
+    if (state.act) out.push(el('button', 'bigbtn title', { textContent: state.act }));
+    return out;
+  }
+  menu() {
+    const row = (d, line, now, button) => el('button', 'row', { onclick: () => this.pickState(d === CMF ? 'headset' : 'both') }, deviceIcon(d),
+      el('span', 'grow', {}, el('div', 'title cut', { textContent: d.name }), el('div', 'caption second cut num', { textContent: line })),
+      now && icon('object-select'), button && el('span', 'ib s32', { 'aria-label': 'Connect' }, icon('bluetooth-active')));
+    return el('div', 'card menu sw-menu', { role: 'menu' }, row(PRO, 'Left 82%, right 79%', true), row(CMF, '76%', false), row(OLD, 'Not connected', false, true));
+  }
+  rows(groups) {
+    return groups.flatMap(([name, rows]) => [name && el('div', 'sect caption-strong second', { textContent: name }), ...rows.map((r, i) => {
+      const [title, value, go] = r, sw = typeof value === 'boolean';
+      const node = el(sw || go ? 'button' : 'div', 'setrow' + (i ? '' : ' first') + (i === rows.length - 1 ? ' last' : ''), {},
+        el('span', 'grow', {}, el('div', 'title cut', { textContent: title }), r[3] && el('div', 'caption second', { textContent: r[3] })),
+        sw ? el('span', 'sw' + (value ? ' on' : '')) : value === '✓' ? icon('object-select') : value && el('span', 'second num', { textContent: value }), go && go !== 'press' && icon('pan-end'));
+      if (sw) { node.setAttribute('role', 'switch'); node.setAttribute('aria-checked', value); node.onclick = () => { r[1] = !r[1]; node.children[1].classList.toggle('on', r[1]); node.setAttribute('aria-checked', r[1]); }; }
+      else if (typeof go === 'function') node.onclick = go;
+      return node;
+    })]).filter(Boolean);
+  }
+  list(groups, max) { this.scroll = el('div', 'scroll', { onscroll: () => this.fade(), style: { maxHeight: max + 'px' } }, this.rows(groups)); return this.scroll; }
+  /* A row that crosses an edge has the opacity of the part that is inside, and the row next to it takes over the round corner. */
+  fade() {
+    if (!this.scroll?.isConnected) return;
+    const box = this.scroll.getBoundingClientRect(), rows = [...this.scroll.children];
+    const part = rows.map(row => { const r = row.getBoundingClientRect(); return Math.max(0, Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top)) / r.height; });
+    rows.forEach((row, i) => {
+      row.style.opacity = part[i];
+      if (!row.classList.contains('setrow')) return;
+      const top = row.classList.contains('first') ? 18 : 18 * (1 - part[i - 1]), low = row.classList.contains('last') ? 18 : 18 * (1 - part[i + 1]);
+      row.style.borderRadius = `${top}px ${top}px ${low}px ${low}px`;
+    });
+  }
+  settings() {
+    const go = page => () => this.show(page);
+    const max = this.max;
+    if (this.device === CMF || this.device === BUDS) return [this.head(this.device.name, 'main'), this.list([
+      ['', [['Equaliser', 'Pop', go('eq')], ['Spatial audio', 'Off', true], ['Personal sound', false], ['Low latency', false]]],
+      ['Controls', [['Button', 'Assistant', true], ['Slider', 'Bass', true], ['Hold the roller', '3 modes', true]]],
+      ['Headphones', [['Connected devices', '2', true], ['Version', '1.0.1.60'], ['Disconnect', '', 'press']]],
+    ], max)];
+    return [this.head('AirPods Pro', 'main'), this.list([
+      ['', [['Conversation awareness', true], ['Personalised volume', false], ['Noise cancelling with one AirPod', true], ['Equaliser', 'Off', go('eq')]]],
+      ['Wearing', [['Pause when taken out', true], ['Pause when you fall asleep', false], ['Heart rate', '', go('heart')]]],
+      ['Controls', [['Press and hold, left', 'Noise control', true], ['Press and hold, right', 'Noise control', true], ['Swipe for volume', true], ['Nod or shake', false, , 'Open or dismiss a notification']]],
+      ['AirPods', [['Name', 'AirPods Pro', true], ['Version', '8B40'], ['Disconnect', '', 'press']]],
+    ], max)];
+  }
+  eq() {
+    const cmf = this.device === CMF || this.device === BUDS;
+    this.preset ??= cmf ? 'Custom' : '';
+    const band = (name, v) => { const n = el('span', 'num caption second', {}), put = x => { const d = Math.round(x * 12 - 6); n.textContent = d > 0 ? '+' + d : d; }; put(v); return el('div', 'band', {}, el('span', '', { textContent: name }), slider(v, put, { name }), n); };
+    const bands = [band('Bass', .75), band('Middle', .5), band('Treble', .58)]; bands[0].style.borderRadius = '18px 18px 0 0'; bands[2].style.borderRadius = '0 0 18px 18px';
+    const box = el('div', '', { style: { marginTop: '12px' } }, bands);
+    if (!cmf) return [this.head('Equaliser', 'settings'), el('div', '', { style: { marginTop: '12px' } }, this.rows([['', [['Custom sound', true]]]])), box];
+    return [this.head('Equaliser', 'settings'), el('div', '', { style: { marginTop: '12px' } }, this.rows([['', ['Pop', 'Rock', 'Electronic', 'Vocals', 'Classical', 'Custom'].map(p => [p, p === this.preset ? '✓' : '', () => { this.preset = p; this.show('eq'); }])]]).map(n => { n.querySelectorAll('svg').forEach((s, i, a) => { if (i === a.length - 1) s.remove(); }); return n; })),
+      this.preset === 'Custom' && box].filter(Boolean);
+  }
+  heart() {
+    const points = [71, 72, 74, 73, 76, 79, 78, 75, 74, 72, 70, 71, 73, 72, 72], w = 334, h = 64;
+    const xy = points.map((p, i) => [i / (points.length - 1) * w, h - (p - 66) / 16 * h]);
+    const line = xy.map(([x, y], i) => i ? `C${(xy[i - 1][0] + x) / 2} ${xy[i - 1][1]} ${(xy[i - 1][0] + x) / 2} ${y} ${x} ${y}` : `M${x} ${y}`).join('');
+    const chart = el('div', '', { style: { marginTop: '12px' } }); chart.innerHTML = `<svg width="${w}" height="${h + 4}" style="display:block;overflow:visible" aria-hidden="true"><path d="${line}" fill="none" stroke="var(--text)" stroke-width="2" stroke-linecap="round"/></svg>`;
+    return [this.head('Heart rate', 'settings'), el('div', 'beat', { style: { marginTop: '12px' } }, el('div', '', { style: { display: 'flex', alignItems: 'baseline', gap: '6px' } }, el('span', 'heading num', { textContent: '72' }), el('span', 'second', { textContent: 'beats per minute' })), chart,
+      el('div', 'caption second', { style: { display: 'flex', justifyContent: 'space-between', marginTop: '8px' } }, el('span', '', { textContent: '15 minutes ago' }), el('span', '', { textContent: 'Now' })))];
+  }
+}
+
+/* Quick settings with the Bluetooth menu open */
+function quick(state, open) {
+  const [, device, parts, extra] = STATES[state], st = { ...extra };
+  const ib = (n, cls = 'fill') => el('span', `ib ${cls}`, { style: { position: 'relative' } }, icon(n));
+  const bar = (n, v) => el('div', '', { style: { position: 'relative', height: '28px' } }, el('span', 'ib s28', {}, icon(n)), Object.assign(slider(v, () => {}, { name: n }), { style: 'left:34px;right:0' }));
+  const tile = (n, t, s, on, menu) => el('div', 'tile' + (on ? ' on' : ''), {}, icon(n), el('span', 'words', {}, el('div', 'title cut', { textContent: t }), s && el('div', 'caption cut', { textContent: s })), menu && el('span', 'more', {}, icon('pan-end')));
+  const text = el('div', 'caption second num');
+  const say = () => { text.textContent = `${MODES[st.mode][0]}, ${device.whole ? parts.whole.level : Math.min(parts.left.level, parts.right.level)}%`; }; say();
+  const row = el('button', 'trow', { onclick: open }, el('span', '', { style: { width: '44px', display: 'grid', placeItems: 'center' } }, picture(device, device.whole ? 'whole' : 'duo', 1, device.whole ? 38 : 28)),
+    el('span', 'grow', { style: { flex: 1 } }, el('div', 'title', { textContent: device.name }), text), icon('pan-end'));
+  return el('div', 'surface r36 qs static', {},
+    el('div', 'dim', { style: { display: 'flex', gap: '12px', height: '38px' } }, el('span', 'pill', { style: { position: 'relative', gap: '9px' } }, icon('battery-level-80'), el('span', 'title num', { textContent: '83%' })), el('span', '', { style: { flex: 1 } }), ib('applets-screenshooter'), ib('emblem-system'), ib('system-lock-screen'), ib('system-shutdown')),
+    el('div', 'dim', {}, bar('audio-volume-high', .62)), el('div', 'dim', {}, bar('display-brightness', .8)),
+    el('div', '', { style: { display: 'flex', gap: '12px' } }, el('div', 'dim', {}, tile('network-wireless-signal-excellent', 'Wi-Fi', 'Harbour', true, true)), el('div', 'dim', {}, tile('bluetooth-active', 'Bluetooth', device.name, true, true))),
+    el('div', 'sub', {}, el('div', '', { style: { display: 'flex', alignItems: 'center', gap: '12px', height: '54px', paddingBottom: '12px' } }, el('span', 'ib on', { style: { position: 'relative', width: '42px', height: '42px' } }, icon('bluetooth-active', 24)), el('span', 'heading', { textContent: 'Bluetooth' })),
+      row, el('div', '', { style: { margin: '6px 0 12px' } }, new Noise(device, st, { small: true, change: say }).node),
+      el('div', 'trow short', {}, icon('input-mouse'), el('span', '', { textContent: 'MX Master 3S', style: { flex: 1 } }), el('span', 'second', { textContent: 'Disconnect' })),
+      el('div', '', { style: { height: '1px', margin: '9px 0', background: 'var(--track)' } }), el('div', 'trow short', {}, el('span', '', { textContent: 'Bluetooth Settings' }))),
+    el('div', 'dim', { style: { display: 'flex', gap: '12px' } }, tile('power-profile-balanced', 'Power Mode', 'Balanced', false, true), tile('night-light', 'Night Light')));
+}
+
+/* Case open, or just connected */
+function moment(state, line, act, lidShut = false) {
+  const [, device, parts] = STATES[state], names = device.whole ? ['whole'] : lidShut ? ['left', 'right'] : ['left', 'right', 'case'];
+  return el('div', 'osd moment static', { role: 'status' },
+    el('div', 'cols', {}, names.map(n => { const b = parts[n], crit = b.level <= 20; return el('div', 'col', {}, el('div', 'art', { style: { opacity: b.away ? .45 : 1 } }, device.whole ? picture(device, 'whole', 1, 62) : picture(device, n, 62 / 47.2 * (device.mm.case > 50 ? .85 : 1))), el('div', 'caption-strong num' + (crit ? ' crit' : ''), { textContent: b.level + '%' })); })),
+    el('div', 'who', {}, el('div', 'title cut', { textContent: device.name }), act ? el('button', 'title', { textContent: act, style: { marginTop: '9px', height: '32px', padding: '0 15px', borderRadius: '16px', background: 'rgb(255 255 255 / .13)' } }) : el('div', 'second', { textContent: line })));
+}
+const modeOsd = mode => el('div', 'osd modeosd static', { role: 'status' }, glyph(MODES[mode][1], 32), el('span', 'title', { textContent: MODES[mode][0] }));
+
+function barItem(state, onclick) {
+  const [, device, parts] = STATES[state]; if (!device || !parts) return null;
+  const low = Math.min(...['left', 'right', 'whole'].map(n => parts[n]?.level ?? 100));
+  return el('button', 'item hot', { onclick, 'aria-label': `${device.name}, ${low}%`, style: { padding: '0 9px', gap: '5px', position: 'absolute', outline: 'none' } }, deviceIcon(device), low <= 20 && el('span', 'num', { textContent: low + '%' }));
+}
+function output(w, h, ...kids) {
+  const items = el('div', 'item', { style: { right: '3px', padding: '0 9px', gap: '10px' } }, icon('network-wireless-signal-excellent'), icon('audio-volume-high'), icon('battery-level-80'));
+  return el('div', 'output', { style: { width: w + 'px', height: h + 'px', inset: 'auto', position: 'relative', borderRadius: '12px' } }, el('div', 'wall'),
+    el('div', 'bar', {}, el('div', 'item', { style: { left: '50%', transform: 'translateX(-50%)', padding: '0 12px' } }, 'Dec 24  21:14'), items), kids);
+}
+const place = (node, x, y) => { Object.assign(node.style, { position: 'absolute', left: x + 'px', top: y + 'px' }); return node; };
+const named = (name, node) => el('div', '', {}, el('div', 'cellname title', { textContent: name }), node);
+
+/* Pictures of everything */
+const SHEETS = {
+  states() {
+    const columns = [['both', 'one', 'out'], ['headset', 'low', 'connecting'], ['lost', 'elsewhere', 'held'], ['few', 'plain', 'none', 'several']];
+    return el('div', '', { style: { display: 'flex', gap: '28px', padding: '28px', width: '1748px', height: '1310px' } }, columns.map(c => el('div', '', { style: { display: 'flex', flexDirection: 'column', gap: '22px' } }, c.map(id => {
+      const p = new Panel(id); return named(STATES[id][0], p.node);
+    }))));
+  },
+  place() {
+    const one = (state, node, extra) => { const b = barItem(state); b.classList.add('open'); b.style.right = '104px'; const o = output(560, 620, place(node, 560 - 402 - 6, 38), extra); o.querySelector('.bar').append(b); return o; };
+    const low = (() => { const b = barItem('low'); b.style.right = '104px'; const o = output(560, 300); o.querySelector('.bar').append(b); return o; })();
+    const centre = (node, h) => { Object.assign(node.style, { position: 'absolute', bottom: '40px', left: '50%', transform: 'translateX(-50%)' }); return node; };
+    const still = (state, node) => { const b = barItem(state); if (b) b.style.right = '104px'; const o = output(560, 220, centre(node)); if (b) o.querySelector('.bar').append(b); return o; };
+    return el('div', '', { style: { display: 'grid', gridTemplateColumns: '560px 560px', gap: '22px 28px', padding: '28px', width: '1204px', height: '1492px', alignContent: 'start' } },
+      named('Panel, from the bar', one('both', new Panel('both').node)), named('Bluetooth in quick settings', (() => { const o = output(560, 620, place(quick('headset'), 152, 38)); const b = barItem('headset'); b.style.right = '104px'; o.querySelector('.bar').append(b); return o; })()),
+      named('Connected', still('both', moment('both', 'Connected'))), named('Case opened, not connected', output(560, 220, centre(moment('elsewhere', '', 'Connect')))),
+      named('Connected, one battery', still('headset', moment('headset', 'Connected'))), named('Low battery, in the bar too', still('low', moment('low', 'Battery low'))),
+      named('Noise control by key', still('both', modeOsd('nc'))), named('Connected, the case is shut', still('both', moment('both', 'Connected', '', true))));
+  },
+  deeper() {
+    const make = (id, page, more) => new Panel(id, { page, ...more }).node, column = (...kids) => el('div', '', { style: { display: 'flex', flexDirection: 'column', gap: '22px' } }, kids);
+    const short = new Panel('both', { page: 'settings', max: 480 });
+    requestAnimationFrame(() => { short.scroll.scrollTop = 96; short.fade(); });
+    return el('div', '', { style: { display: 'flex', gap: '28px', padding: '28px', width: '1748px', height: '1024px' } },
+      column(named('Settings, AirPods Pro', make('both', 'settings'))), column(named('Settings, CMF Headphone Pro', make('headset', 'settings'))),
+      column(named('Equaliser, CMF Headphone Pro', make('headset', 'eq')), named('Heart rate, AirPods Pro 3', make('both', 'heart'))),
+      column(named('Settings, scrolled', short.node), named('Equaliser, AirPods Pro', make('both', 'eq'))));
+  },
+};
+
+/* The live mockup */
+function live() {
+  const theme = Params.get('theme') ?? 'dark'; let current = Params.get('state') ?? 'both';
+  document.documentElement.dataset.theme = theme;
+  const screen = el('div', 'output', { style: { inset: '0 0 56px 0' } }, el('div', 'wall')), bar = el('div', 'bar');
+  screen.append(bar); document.body.append(screen);
+  const holder = el('div', '', { style: { position: 'absolute', right: '6px', top: '38px', zIndex: 20 } }), popup = new Popup(holder), qsHolder = el('div', '', { style: { position: 'absolute', right: '6px', top: '38px', zIndex: 19 } }), qsPopup = new Popup(qsHolder);
+  const low = el('div', '', { style: { position: 'absolute', left: '50%', bottom: '58px', zIndex: 60, translate: '-50% 0' } }), osd = new Popup(low, '50% 100%'); let timer;
+  screen.append(holder, qsHolder, low);
+  const flash = (node, ms) => { clearTimeout(timer); low.replaceChildren(node); node.onpointerenter = () => clearTimeout(timer); node.onpointerleave = () => { timer = setTimeout(() => osd.set(false), 1000); }; node.onclick = () => { osd.set(false); toggle(true); }; osd.set(true); timer = setTimeout(() => osd.set(false), ms); };
+  let panel;
+  const toggle = open => { qsPopup.set(false); popup.set(open); if (open) { panel.show('main', true); holder.querySelector('.noise')?.focus({ preventScroll: true }); } };
+  const setQs = open => { popup.set(false); if (open) { const s = ['both', 'headset', 'low'].includes(current) ? current : 'both'; qsHolder.replaceChildren(quick(s, () => toggle(true))); } qsPopup.set(open); };
+  const load = id => {
+    current = id; const open = !panel || popup.isOpen; holder.replaceChildren(); panel = new Panel('none'); panel = null;
+    const p = new Panel(id, { live: true, pick: load }); holder.append(p.node); panel = p; p.show('main', true); if (open) popup.set(true);
+    const item = barItem(id, () => toggle(!popup.isOpen)); if (item) item.style.right = '104px';
+    bar.replaceChildren(el('div', 'item', { style: { left: '50%', transform: 'translateX(-50%)', padding: '0 12px' } }, 'Dec 24  21:14'),
+      el('button', 'item hot', { onclick: () => setQs(!qsPopup.isOpen), 'aria-label': 'System', style: { right: '3px', padding: '0 9px', gap: '10px' } }, icon('network-wireless-signal-excellent'), icon('audio-volume-high'), icon('battery-level-80')), item ?? '');
+  };
+  addEventListener('keydown', e => {
+    if (e.key === 'Escape') { if (qsPopup.isOpen) setQs(false); else if (panel.page !== 'main') panel.show(panel.page === 'settings' ? 'main' : 'settings'); else popup.set(false); }
+    if (e.key === 'n' && panel.device?.modes.length && !panel.state.idle) { const m = panel.device.modes, i = (m.indexOf(panel.state.mode) + 1) % m.length; if (panel.page === 'main') panel.noise.pick(i); else panel.state.mode = m[i]; if (!popup.isOpen) flash(modeOsd(m[i]), 1500); }
+  });
+  document.body.append(el('div', 'mock', {},
+    control('State', Object.entries(STATES).map(([id, s]) => [id, s[0]]), current, load),
+    control('Theme', [['dark', 'Dark'], ['light', 'Light'], ['flexoki', 'Flexoki']], theme, t => { document.documentElement.dataset.theme = t; }),
+    control('Speed', [['1', 'Full'], ['.1', 'One tenth']], '1', v => { Motion.speed = +v; }),
+    control('Motion', [['on', 'On'], ['off', 'Reduced']], 'on', v => { Motion.reduced = v === 'off'; }),
+    control('Blur', [['off', 'Off'], ['on', 'On']], 'off', v => { document.documentElement.dataset.blur = v; }),
+    el('button', '', { onclick: () => flash(moment(['headset', 'low'].includes(current) ? current : 'both', 'Connected'), 3000), textContent: 'Connect' }),
+    el('button', '', { onclick: () => flash(moment('elsewhere', '', 'Connect'), 6000), textContent: 'Open case' }),
+    el('button', '', { onclick: () => setQs(!qsPopup.isOpen), textContent: 'Quick settings' }),
+    el('span', '', { textContent: 'N: next noise mode', style: { opacity: .7 } })));
+  load(current);
+}
+
+if (Params.has('sheet')) {
+  document.documentElement.dataset.theme = Params.get('theme') ?? 'dark';
+  document.documentElement.classList.add('shot');
+  document.body.style.overflow = 'visible'; document.body.style.height = 'auto'; document.body.style.background = document.documentElement.dataset.theme === 'light' ? '#c9cbd1' : '#17171a';
+  document.body.append(SHEETS[Params.get('sheet')]());
+} else live();
+</script>

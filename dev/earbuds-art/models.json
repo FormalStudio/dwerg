@@ -1,0 +1,2842 @@
+[
+ {
+  "set": "airpods_1",
+  "maker": "Apple",
+  "model": "AirPods 1",
+  "color": "White",
+  "number": "A1523 A1722",
+  "product_id": [
+   "2002"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_1_left.png",
+    "sha256": "1d3da8e766641536e4d84ca24a63bb34656f16a3f6409e5f8739f10e08f96f58",
+    "mm": 40.5,
+    "white": 215
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_1_right.png",
+    "sha256": "c5595d918c70c4de8e781a0f4e9fd7a0d4e4b66e7fbf733e179e1768078b83a4",
+    "mm": 40.5,
+    "white": 216
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_1_case.png",
+    "sha256": "48add0d01591b8ae351250511d93e23e517184066fc76f6c06901b9e7aca245c",
+    "mm": 53.5,
+    "white": 216
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_1_buds.png",
+    "sha256": "b355ee2b8d25c8c0c669ab6a44ea7d6880a4d4971537e671f1b07ac5f32c99f2",
+    "white": 215
+   }
+  }
+ },
+ {
+  "set": "airpods_2",
+  "maker": "Apple",
+  "model": "AirPods 2",
+  "color": "White",
+  "number": "A2032 A2031",
+  "product_id": [
+   "200F"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_2_left.png",
+    "sha256": "d63ec83ee5fcb59c4d2743b44e5d742f7a2e2358a7d90c57ea1c8af04f9f548d",
+    "mm": 40.5,
+    "white": 215
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_2_right.png",
+    "sha256": "eeef2d6e93f3f5e488a496f99d66f67cfbed9c626b36c269e4c149bb85755b26",
+    "mm": 40.5,
+    "white": 216
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_2_case.png",
+    "sha256": "e79222705037d8b4b58e434b31a51bb3208ceadb16540704f8582717acb7e746",
+    "mm": 53.5,
+    "white": 216
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_2_buds.png",
+    "sha256": "0736663f0416491424f93377a43dd52002442a5b775d4044a691765f31f4c9d1",
+    "white": 215
+   }
+  }
+ },
+ {
+  "set": "airpods_3",
+  "maker": "Apple",
+  "model": "AirPods 3",
+  "color": "White",
+  "number": "A2565 A2564",
+  "product_id": [
+   "2013"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_3_left.png",
+    "sha256": "11dcc25e95c9846023d2735968565a1a70017adbd2b8700bd913653c47473ba6",
+    "mm": 30.8,
+    "white": 216
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_3_right.png",
+    "sha256": "43e7af090fe035b6d90ee930725b07c4f8339bbb9c53e0feda5ae64215852d64",
+    "mm": 30.8,
+    "white": 216
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_3_case.png",
+    "sha256": "8f0154cdd55854d5c57136c5f3c32172e6d20d5754d714e733637af178e691da",
+    "mm": 46.4,
+    "white": 214
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_3_buds.png",
+    "sha256": "821f48aef787427d91da35b0cbd87a114488a5d378de8f283e8694977b80fd6f",
+    "white": 216
+   }
+  }
+ },
+ {
+  "set": "airpods_4",
+  "maker": "Apple",
+  "model": "AirPods 4",
+  "color": "White",
+  "number": "A3053 A3050 A3054",
+  "product_id": [
+   "2019"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_left.png",
+    "sha256": "ef6aaf7c80c38ceb4250fcfc860785b69849550b907158d12bcc83737307349e",
+    "mm": 30.2,
+    "white": 211
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_right.png",
+    "sha256": "82f005398272a763e7f03322eb4f830c4c8d8a9fa763f66f5d5fc12c6034b57b",
+    "mm": 30.2,
+    "white": 212
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_case.png",
+    "sha256": "781652acc41d187aba12c141d1da77e7f07b1a1c50a769ba400ff7337eb34b1b",
+    "mm": 46.2,
+    "white": 222
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_buds.png",
+    "sha256": "a33bdef8f19daaa397976837e95db6f529d2523bb0c07aab971de9f2637a458a",
+    "white": 212
+   }
+  }
+ },
+ {
+  "set": "airpods_4_anc",
+  "maker": "Apple",
+  "model": "AirPods 4 (ANC)",
+  "color": "White",
+  "number": "A3056 A3055 A3057",
+  "product_id": [
+   "201B"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_anc_left.png",
+    "sha256": "ef6aaf7c80c38ceb4250fcfc860785b69849550b907158d12bcc83737307349e",
+    "mm": 30.2,
+    "white": 211
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_anc_right.png",
+    "sha256": "82f005398272a763e7f03322eb4f830c4c8d8a9fa763f66f5d5fc12c6034b57b",
+    "mm": 30.2,
+    "white": 212
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_anc_case.png",
+    "sha256": "781652acc41d187aba12c141d1da77e7f07b1a1c50a769ba400ff7337eb34b1b",
+    "mm": 46.2,
+    "white": 222
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_4_anc_buds.png",
+    "sha256": "d0e29e489bf54678f45e78cf4f6b831629be99e017327322a06418e5973eea4c",
+    "white": 212
+   }
+  }
+ },
+ {
+  "set": "airpods_5",
+  "maker": "Apple",
+  "model": "AirPods 5",
+  "color": "White",
+  "number": "A3531 A3532 A3533",
+  "product_id": [
+   "2036"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_left.png",
+    "sha256": "c48b7c18c942745cd83ac986592098df115bc5461ee0aac9c902e5caded48e43",
+    "mm": 30.2
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_right.png",
+    "sha256": "bcd962207e7d76597be04473b32eb52fd6c3157236dff649562fad5f2c4eb464",
+    "mm": 30.2
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_case.png",
+    "sha256": "031ff8055a88049cb45ed9c13904dfe26751876cfd5fc130e4d4eee865b3a9c2",
+    "mm": 46.2
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_buds.png",
+    "sha256": "4650ac994ac35bed0e94f77041e246f719a5208e9d5670971199a0f31f637350"
+   }
+  }
+ },
+ {
+  "set": "airpods_5_wireless",
+  "maker": "Apple",
+  "model": "AirPods 5 with Wireless Charging Case",
+  "color": "White",
+  "number": "A3439 A3440 A3441",
+  "product_id": [
+   "2030"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_wireless_left.png",
+    "sha256": "c48b7c18c942745cd83ac986592098df115bc5461ee0aac9c902e5caded48e43",
+    "mm": 30.2
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_wireless_right.png",
+    "sha256": "bcd962207e7d76597be04473b32eb52fd6c3157236dff649562fad5f2c4eb464",
+    "mm": 30.2
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_wireless_case.png",
+    "sha256": "031ff8055a88049cb45ed9c13904dfe26751876cfd5fc130e4d4eee865b3a9c2",
+    "mm": 46.2
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_5_wireless_buds.png",
+    "sha256": "bf89c76b86a331fbd690153923d3566337a4927efef93ea2dcf7f8ed3ffb38bf"
+   }
+  }
+ },
+ {
+  "set": "airpods_pro_1",
+  "maker": "Apple",
+  "model": "AirPods Pro 1",
+  "color": "White",
+  "number": "A2084 A2083",
+  "product_id": [
+   "200E"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_1_left.png",
+    "sha256": "4fc58770778752b634a526c32ac49304f2c6c71b2a6f96b46280b6cce8a7d7e0",
+    "mm": 30.9,
+    "white": 218
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_1_right.png",
+    "sha256": "8d0a1928f91b380915f15c5b1cace458a5943e476e182bc64490bc48250d0085",
+    "mm": 30.9,
+    "white": 219
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_1_case.png",
+    "sha256": "3d3fe8b7576b208639fa73a8ef32abf4d1568d2718c4888f454f9af9db96fde9",
+    "mm": 45.2,
+    "white": 215
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_1_buds.png",
+    "sha256": "1f8fd071656189fa27dfeec90b964c6b88fdb3478e339db28a0cc9c91403bdf6",
+    "white": 219
+   }
+  }
+ },
+ {
+  "set": "airpods_pro_2",
+  "maker": "Apple",
+  "model": "AirPods Pro 2",
+  "color": "White",
+  "number": "A2931 A2699 A2698 A3047 A3048 A3049",
+  "product_id": [
+   "2014",
+   "2024"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_2_left.png",
+    "sha256": "8d08f5849c5820051a801e214034a30a30d64d8d8e287671f41df41383cecbf1",
+    "mm": 30.9,
+    "white": 216
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_2_right.png",
+    "sha256": "f0e44ba39ebf8377aa8642ce4068e230c1b04e21f754fe6ce6255fe21d4c9ecc",
+    "mm": 30.9,
+    "white": 216
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_2_case.png",
+    "sha256": "872f330135a6fd525f92b641378c26550ba494ed14af45b45ce403a5c754845c",
+    "mm": 45.2,
+    "white": 210
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_2_buds.png",
+    "sha256": "280f92a73322e5518bef3fe5be43f7cdb00a773b00b8c2ee3428d9bb1625b7ed",
+    "white": 216
+   }
+  }
+ },
+ {
+  "set": "airpods_pro_3",
+  "maker": "Apple",
+  "model": "AirPods Pro 3",
+  "color": "White",
+  "number": "A3063 A3064 A3065",
+  "product_id": [
+   "2027",
+   "2028"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_3_left.png",
+    "sha256": "6c4ed00239c1c1ea7ce8801041c23a89a5d999b1ad1696905204a1fccba0aeef",
+    "mm": 30.9
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_3_right.png",
+    "sha256": "d57d27555f1c3f1392cb789000890236e7395178aeac67998eaf73ff5b35d449",
+    "mm": 30.9
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_3_case.png",
+    "sha256": "126c02fab5be85b8e96170acba414dfa1be9fda35977981ab4acb6177ae776db",
+    "mm": 47.2
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/kavishdevar/librepods/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/res-apple/drawable/airpods_pro_3_buds.png",
+    "sha256": "648e1e0404bd846eecd7c58bca04f5ebdb9ad829153a80487ad8f3e0c03037de"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_silver",
+  "maker": "Apple",
+  "model": "AirPods Max 1",
+  "color": "Silver",
+  "number": "A2096",
+  "product_id": [
+   "200A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-silver-202011?wid=1200&fmt=png-alpha",
+    "sha256": "92b414f0c5fe0e66bcfb97381720d907f72452f7aaecda9cfbe8722374808893",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_space_gray",
+  "maker": "Apple",
+  "model": "AirPods Max 1",
+  "color": "Space Gray",
+  "number": "A2096",
+  "product_id": [
+   "200A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-spacegray-202011?wid=1200&fmt=png-alpha",
+    "sha256": "5cd0aec0fd18ebbaa221f4cbec16441d98ec8912142c74fb5ffce55b6a408404",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_sky_blue",
+  "maker": "Apple",
+  "model": "AirPods Max 1",
+  "color": "Sky Blue",
+  "number": "A2096",
+  "product_id": [
+   "200A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-skyblue-202011?wid=1200&fmt=png-alpha",
+    "sha256": "f9dcc5f455d6f92f40f19f3a2b72c4bc5a0701d921ea6d58e0225a44ef64da5f",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_pink",
+  "maker": "Apple",
+  "model": "AirPods Max 1",
+  "color": "Pink",
+  "number": "A2096",
+  "product_id": [
+   "200A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-pink-202011?wid=1200&fmt=png-alpha",
+    "sha256": "202a89e1e030805dfb68953d17014045047dbd3262c8d7a22dbaee89becf4649",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_green",
+  "maker": "Apple",
+  "model": "AirPods Max 1",
+  "color": "Green",
+  "number": "A2096",
+  "product_id": [
+   "200A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-green-202011?wid=1200&fmt=png-alpha",
+    "sha256": "49c5bab695bdd2cf60918f707a891dbeff4b1dd04f8962d209d90ee52f775aef",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_usb_c_midnight",
+  "maker": "Apple",
+  "model": "AirPods Max 1 (USB-C)",
+  "color": "Midnight",
+  "number": "A3184",
+  "product_id": [
+   "201F"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-midnight_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "d8dca78a192f4584133b382ba2820a0db91d7922fa99e07cad762aa02619eb35",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_usb_c_starlight",
+  "maker": "Apple",
+  "model": "AirPods Max 1 (USB-C)",
+  "color": "Starlight",
+  "number": "A3184",
+  "product_id": [
+   "201F"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-starlight_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "abe04c0e6ef62d3a8eee4610cc67529fa2dc87fe71e210ae2e2f94c305925aee",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_usb_c_blue",
+  "maker": "Apple",
+  "model": "AirPods Max 1 (USB-C)",
+  "color": "Blue",
+  "number": "A3184",
+  "product_id": [
+   "201F"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-blue_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "0d1b7a584a9d4aee0b1afc58d1d50fcd28bc9a390e0f4de68bbc65df45b513b9",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_usb_c_purple",
+  "maker": "Apple",
+  "model": "AirPods Max 1 (USB-C)",
+  "color": "Purple",
+  "number": "A3184",
+  "product_id": [
+   "201F"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-purple_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "0d87d3c10b7418df6892c98f5777cf5061c51fd3814a4f7360163d231c54bc98",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_1_usb_c_orange",
+  "maker": "Apple",
+  "model": "AirPods Max 1 (USB-C)",
+  "color": "Orange",
+  "number": "A3184",
+  "product_id": [
+   "201F"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-orange_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "a08364ab61c7fa6461197076d852b8c217d6392bd668f9627214b35b50f9d8d3",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_midnight",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Midnight",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-midnight_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "d8dca78a192f4584133b382ba2820a0db91d7922fa99e07cad762aa02619eb35",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_starlight",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Starlight",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-starlight_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "abe04c0e6ef62d3a8eee4610cc67529fa2dc87fe71e210ae2e2f94c305925aee",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_blue",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Blue",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-blue_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "0d1b7a584a9d4aee0b1afc58d1d50fcd28bc9a390e0f4de68bbc65df45b513b9",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_purple",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Purple",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-purple_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "0d87d3c10b7418df6892c98f5777cf5061c51fd3814a4f7360163d231c54bc98",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_orange",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Orange",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-select-202409-orange_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "a08364ab61c7fa6461197076d852b8c217d6392bd668f9627214b35b50f9d8d3",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "airpods_max_2_red",
+  "maker": "Apple",
+  "model": "AirPods Max 2",
+  "color": "Silver (RED)",
+  "number": "A3454",
+  "product_id": [
+   "202D"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://store.storeimages.cdn-apple.com/1/as-images.apple.com/is/airpods-max-finish-select-202611-red_FV1?wid=1200&fmt=png-alpha",
+    "sha256": "35c881f0bc176ab176ed8bdf274a07a0fe7433d57e9908618978ae4110c508e8",
+    "crop": "first"
+   }
+  }
+ },
+ {
+  "set": "b155_black",
+  "maker": "Nothing",
+  "model": "Ear (2)",
+  "color": "Black",
+  "number": "B155",
+  "fast_pair": [
+   "ACC520"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032893637_Model=ear%20%282%29_Black,%20Status=L.png",
+    "sha256": "673b0b74cdd4859a17fcb8b74f0ebda89fdefe3861cba355a22875d8afae4597",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032893686_Model=ear%20%282%29_Black,%20Status=R.png",
+    "sha256": "c13ea02b16d35d04679b6fed7c12b366543a4ee37ba029d3c14c03031e4f1459",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032893532_Model=ear%20%282%29_Black,%20Status=Case.png",
+    "sha256": "926045e3ae0e8aa26b5e4b2485091551a5b34aed06a7a84631fdedd3cc384f0c",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032893429_Model=ear%20%282%29_Black,%20Status=Group.png",
+    "sha256": "0d993d91beebeffe13ab05c92a41a1585e4cf6a20a582f29b258bb6553a78078"
+   }
+  }
+ },
+ {
+  "set": "b155_white",
+  "maker": "Nothing",
+  "model": "Ear (2)",
+  "color": "White",
+  "number": "B155",
+  "fast_pair": [
+   "DEE8C0"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032848953_Model=ear%20%282%29_White,%20Status=L.png",
+    "sha256": "527b9f7c9a7826d0d2f77f9761a0239326812271378441cf57d10230d6f74b8e",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032849071_Model=ear%20%282%29_White,%20Status=R.png",
+    "sha256": "68723b3cfc75ffd2174ab9859641a5c32eb526c6291b21d84dde1d19bfd4c973",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032848829_Model=ear%20%282%29_White,%20Status=Case.png",
+    "sha256": "ff75d26d66700e02933d6ff5226702ddd7d6bbb874b26d9fb88aebd3a6a972ae",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744032848673_Model=ear%20%282%29_White,%20Status=Group.png",
+    "sha256": "0da61b909d19d0b76ba222ac648cb935481899f6f9c73a2bb830865bf0f4af1f"
+   }
+  }
+ },
+ {
+  "set": "b157_white",
+  "maker": "Nothing",
+  "model": "Ear (stick)",
+  "color": "White",
+  "number": "B157",
+  "fast_pair": [
+   "1016DD"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749145424_Model=ear%20%281%29_Stick,%20Status=L.png",
+    "sha256": "2605a8d923e67fdb09c3597bf8807c9eb8a895e1f7c169decbd7e87bccf341da",
+    "mm": 30.4
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517179707_Model=ear%20%281%29_Stick,%20Status=R.png",
+    "sha256": "ae3cc990c6e3853dde9c992523121c773c92fe663c25ed7874cf37e3851e6702",
+    "mm": 30.4
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749145343_Model=ear%20%281%29_Stick,%20Status=Case.png",
+    "sha256": "98b5ce907583f86c9a11fde73b195e6fd7cae7bf5c2d68abb21675ab0be130de",
+    "mm": 29.9
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749145198_Model=ear%20%281%29_Stick,%20Status=Group.png",
+    "sha256": "7c9a184496533ed4b90cb2dd918a0fa39cbdd12ad52de0589ec7ed74f9414c8b"
+   }
+  }
+ },
+ {
+  "set": "b162_black",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "Black",
+  "number": "B162",
+  "fast_pair": [
+   "03464E"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749877131_Model=Cleffa_Black,%20Status=L.png",
+    "sha256": "50ae6d577aed77dfb137b74373761c5e6cbdb1c9ff8d7d5170a3bf5322dfe61d",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516929180_Model=ear%20%28a%29_Black,%20Status=R.png",
+    "sha256": "801af8d93b729aa6b2d23620d106af53ab43f4f84724b9f694c9f4e77a3f84a4",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749876999_Model=Cleffa_Black,%20Status=Case.png",
+    "sha256": "88d83163e0cb3422332c1def69707fd74c4cc00c9967eac779802ae3ab5493cc",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749876861_Model=Cleffa_Black,%20Status=Group.png",
+    "sha256": "e62dd3ed1d52e0d4a71ce7aba5859a1c836e5348e8ca895e7c9dd4a6b988bb8e"
+   }
+  }
+ },
+ {
+  "set": "b162_white",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "White",
+  "number": "B162",
+  "fast_pair": [
+   "5E3FBC"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749824041_Model=Cleffa_White,%20Status=L.png",
+    "sha256": "2fedcd170b9eb8b7485af070e4746450306e4b2e1e5b21cb811e6ac05580e293",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516945770_Model=ear%20%28a%29_White,%20Status=R.png",
+    "sha256": "9dcf9f0f1274599f6eee8b50b7066abceb8971172fca4e9376bb1b0653620d10",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749823942_Model=Cleffa_White,%20Status=Case.png",
+    "sha256": "db00bd9bcc8ebcb9e57077dc264ee71316c848326aa6f6b66a9aa10e64fbc295",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749823800_Model=Cleffa_White,%20Status=Group.png",
+    "sha256": "6049f17a0654ab0f424b2f11242d37a460666fe9925335b3bdb865a627d7f218"
+   }
+  }
+ },
+ {
+  "set": "b162_yellow",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "Yellow",
+  "number": "B162",
+  "fast_pair": [
+   "8B6380"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749930809_Model=Cleffa_Yellow,%20Status=L.png",
+    "sha256": "e41a8dba05c19b1e542af356b2af65d3baa9ed97c697030a4be4031159956d4c",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516913758_Model=ear%20%28a%29_Yellow,%20Status=R.png",
+    "sha256": "fd261d2aa8c39486678f2477fd3eb37b5ef3e647f90115fcfae4ab38d7023fb8",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749930706_Model=Cleffa_Yellow,%20Status=Case.png",
+    "sha256": "0f4b69674af32a231f4b62779374fe947a4e628f9ec802f824bb0916ee76e7a4",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749930563_Model=Cleffa_Yellow,%20Status=Group.png",
+    "sha256": "6dbdcbc94ed117e9dbe23fa8835c059083a74383aa2aeb342c2ad8d1f88fdad9"
+   }
+  }
+ },
+ {
+  "set": "b170_black",
+  "maker": "Nothing",
+  "model": "Headphone (1)",
+  "color": "Black",
+  "number": "B170",
+  "fast_pair": [
+   "C19ECD"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1750670100575_Elekid-Black.png",
+    "sha256": "30cac0d049ab1753d3672b91cac3d042a3a74219bbbcf707558a9bc94c69543e"
+   }
+  }
+ },
+ {
+  "set": "b170_white",
+  "maker": "Nothing",
+  "model": "Headphone (1)",
+  "color": "White",
+  "number": "B170",
+  "fast_pair": [
+   "2D6FDA"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1750670036075_Elekid-White.png",
+    "sha256": "bd54c78c4c234bb954665de2e0cdd08bab9391cd3c416c96d5bb3bb07771e3b5"
+   }
+  }
+ },
+ {
+  "set": "b171_black",
+  "maker": "Nothing",
+  "model": "Ear",
+  "color": "Black",
+  "number": "B171",
+  "fast_pair": [
+   "A20444"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749604309_Model=Entei_Black,%20Status=L.png",
+    "sha256": "26f7971a0aa8c85ee3fc27d615c109f786232b3fe78f59a42466428fae699004",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517142012_Model=ear%20%282024%29_Black,%20Status=R.png",
+    "sha256": "48bdf5f0b2d35ed18b4c9ba39a25a83bd84f6d94f264bbcf3bf2fc47ac68f4e2",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749604213_Model=Entei_Black,%20Status=Case.png",
+    "sha256": "229c2ab74e386c30ae2af4c0e124ccbbd18fbb9ffa93fae8568cf8625dac76d9",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749604146_Model=Entei_Black,%20Status=Group.png",
+    "sha256": "c260b97299d2b94d607d45a150516a8bfc1fb087d5ad8afea33730d47afc1334"
+   }
+  }
+ },
+ {
+  "set": "b171_white",
+  "maker": "Nothing",
+  "model": "Ear",
+  "color": "White",
+  "number": "B171",
+  "fast_pair": [
+   "FEB1C7"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749521806_Model=Entei_White,%20Status=L.png",
+    "sha256": "c3ae9cfd8ce8470d0b681cc266db0936606722427530a4548516af5471516f3c",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517150962_Model=ear%20%282024%29_White,%20Status=R.png",
+    "sha256": "a5536604065fb248d0e4d38aed3a2b5e19eeab66fa74857b64c9a845e4f3ec81",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741749521714_Model=Entei_White,%20Status=Case.png",
+    "sha256": "fb7bcff425cbcb0b375490f8323d8d4e114528a4b65933b4b8e6327b527a88b3",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://platform-watch-china.s3.cn-north-1.amazonaws.com.cn/device_sku/1744269568008_Model=ear%20%282024%29_White,%20Status=Group.png",
+    "sha256": "af6203f10cf085e241619ccab08246884742b6f41babdef3b0b2427e1cb252e0"
+   }
+  }
+ },
+ {
+  "set": "b173_black",
+  "maker": "Nothing",
+  "model": "Ear (3)",
+  "color": "Black",
+  "number": "B173",
+  "fast_pair": [
+   "7D46E5"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373565755_Fera_Black_transparent%201.png",
+    "sha256": "a223aa83c1388e5b6a9d70f1fc258889952e77eeaf0137fa3439b06b93117742",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373565928_Fera_Black_transparent%201%281%29.png",
+    "sha256": "3ff60992d7af407b02d83753da6019d0f154b7d416dc8b12d011aeebc353f335",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756809312696_box%E9%BB%91.png",
+    "sha256": "529c42ffcf382af1d6948d742a5ea584e006039d5fff645d15447ab26f033f72",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756293884673_Nothing.png",
+    "sha256": "81ca59540b3d866ed931effca0f97e87b637a19d535a7c7d643a6189c838fd20"
+   }
+  }
+ },
+ {
+  "set": "b173_white",
+  "maker": "Nothing",
+  "model": "Ear (3)",
+  "color": "White",
+  "number": "B173",
+  "fast_pair": [
+   "C1EBFD"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373547450_Fera_Black_transparent%201%282%29.png",
+    "sha256": "1b6009cf3e59ee6568f7f1a94bec391c9281de415420eec23058c68ed8098716",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373547574_Fera_Black_transparent%201%283%29.png",
+    "sha256": "1a09088c7275f3bfaffadbb3dae4a91fe77423d5bb9c56ff265c3a663431cbd6",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756809302382_box%E7%99%BD.png",
+    "sha256": "89f77feddf2b8b90a6119d3f3afecc07d066b8ab940a25231a6eb72b069a238c",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756293927722_devices.png",
+    "sha256": "e42928ed088e8e101a6d2db9b94cb08ff6b9966e048ff1dca48b332483760c38"
+   }
+  }
+ },
+ {
+  "set": "b174_blue",
+  "maker": "Nothing",
+  "model": "Ear (open)",
+  "color": "Blue",
+  "number": "B174",
+  "fast_pair": [
+   "CC3444"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1777347516615_Bule%20left.png",
+    "sha256": "995961cde0f44427e09ccadf4c2ecf899868d4698687fbaf16a339dde225c98c",
+    "mm": 51.3
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1777347516680_Bule%20right.png",
+    "sha256": "dbbfb2f20401e2ba85ac7ddebe26e33f4eb4aa71619fbdd51fecf4923961be43",
+    "mm": 51.3
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1776825598351_Nothing%20audio%20devices%20%283%29.png",
+    "sha256": "ca12e516384c4b2066ad9cb6a7723e8820734beacb8438ff86a25587159f7bfc",
+    "mm": 44.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1777347516490_Ear%20open%20blue%20-%20group.png",
+    "sha256": "d5a6584fb32b8f230380b2fd424ee5911bf9115ad5b8cd06dc978a3a4479be54"
+   }
+  }
+ },
+ {
+  "set": "b174_white",
+  "maker": "Nothing",
+  "model": "Ear (open)",
+  "color": "White",
+  "number": "B174",
+  "fast_pair": [
+   "FC3AAF"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743688041865_1730719703745_left.png",
+    "sha256": "7a7abc7463cdddb7f1eaae81366d41ef8b8487b4d3d02ba454aeeda50274ac63",
+    "mm": 51.3
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743688041920_1730719704231_right.png",
+    "sha256": "a7dbe684e6eee0abe81101499414fc0a8c20542fb438625195e50a5a9e2200d2",
+    "mm": 51.3
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743583621461_Model=ear%20%28open%29,%20Status=Case.png",
+    "sha256": "1d1e2fdc6d2c2101e8cafa040d7ba47c8ca320868c02b25bb2217dfc696ec151",
+    "mm": 44.0
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743583621333_Model=ear%20%28open%29,%20Status=Group.png",
+    "sha256": "9f4a7ef6d9e70c2e88fd8434dc3dc0d2208be4d6c6a4a943a2ae6d90dc6ae792"
+   }
+  }
+ },
+ {
+  "set": "b181_black",
+  "maker": "Nothing",
+  "model": "Ear (1)",
+  "color": "Black",
+  "number": "B181",
+  "fast_pair": [
+   "624011"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748587328_Model=ear%20%281%29_Black,%20Status=L.png",
+    "sha256": "5353c432388c09ff392174446732b1a028b322aebe42eac8a4f3bcc91888cc59",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517053541_Model=ear%20%281%29_Black,%20Status=R.png",
+    "sha256": "6a8f01226ede9d2d0ec8fcaa83a6981cd7df6647406d231ce5eb7f2a1b6f6a79",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748587294_Model=Entei_Black,%20Status=Case.png",
+    "sha256": "229c2ab74e386c30ae2af4c0e124ccbbd18fbb9ffa93fae8568cf8625dac76d9",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748587140_Model=ear%20%281%29_Black,%20Status=Group.png",
+    "sha256": "f7a99eb3ac24503d5c55b1bcf7d1dbdace36e9141593ae9eff3cd4049b9dd140"
+   }
+  }
+ },
+ {
+  "set": "b181_white",
+  "maker": "Nothing",
+  "model": "Ear (1)",
+  "color": "White",
+  "number": "B181",
+  "fast_pair": [
+   "31D53D"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748382720_Model=ear%20%281%29_White,%20Status=L.png",
+    "sha256": "a06cf1107bbb17de1695ca9835be890dbeb4909f5bb5aee547e73f69ddc853b1",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517062110_Model=ear%20%281%29_White,%20Status=R.png",
+    "sha256": "79204ec73ae5e6d8c0b02af3c1c46f40736cefe48d45da14b9f8eca172266273",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748382623_Model=ear%20%281%29_White,%20Status=Case.png",
+    "sha256": "090041acf6ee1cad7d4a3159ed6c892715e8df89dca60418a0b0d7bc4d22b3fe",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741748500238_Model=ear%20%281%29_White,%20Status=Group.png",
+    "sha256": "247ecc3c8fea7a9d6a18e5f414028e0a9788638a8f05f5c08a3abf8c303f5da5"
+   }
+  }
+ },
+ {
+  "set": "b183_black",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "Black",
+  "number": "B183",
+  "fast_pair": [
+   "C34F3B"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770389466_Model=Cleffa_Black,%20Status=L.png",
+    "sha256": "50ae6d577aed77dfb137b74373761c5e6cbdb1c9ff8d7d5170a3bf5322dfe61d",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516890076_Model=ear%20%28a%29_Black,%20Status=R.png",
+    "sha256": "801af8d93b729aa6b2d23620d106af53ab43f4f84724b9f694c9f4e77a3f84a4",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770389346_Model=Cleffa_Black,%20Status=Case.png",
+    "sha256": "88d83163e0cb3422332c1def69707fd74c4cc00c9967eac779802ae3ab5493cc",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770389279_Model=Cleffa_Black,%20Status=Group.png",
+    "sha256": "e62dd3ed1d52e0d4a71ce7aba5859a1c836e5348e8ca895e7c9dd4a6b988bb8e"
+   }
+  }
+ },
+ {
+  "set": "b183_white",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "White",
+  "number": "B183",
+  "fast_pair": [
+   "404D6D"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770432876_Model=Cleffa_White,%20Status=L.png",
+    "sha256": "2fedcd170b9eb8b7485af070e4746450306e4b2e1e5b21cb811e6ac05580e293",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516880589_Model=ear%20%28a%29_White,%20Status=R.png",
+    "sha256": "9dcf9f0f1274599f6eee8b50b7066abceb8971172fca4e9376bb1b0653620d10",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770432761_Model=Cleffa_White,%20Status=Case.png",
+    "sha256": "db00bd9bcc8ebcb9e57077dc264ee71316c848326aa6f6b66a9aa10e64fbc295",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770432533_Model=Cleffa_White,%20Status=Group.png",
+    "sha256": "6049f17a0654ab0f424b2f11242d37a460666fe9925335b3bdb865a627d7f218"
+   }
+  }
+ },
+ {
+  "set": "b183_yellow",
+  "maker": "Nothing",
+  "model": "Ear (a)",
+  "color": "Yellow",
+  "number": "B183",
+  "fast_pair": [
+   "839E9A"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770484942_Model=Cleffa_Yellow,%20Status=L.png",
+    "sha256": "e41a8dba05c19b1e542af356b2af65d3baa9ed97c697030a4be4031159956d4c",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743516862262_Model=ear%20%28a%29_Yellow,%20Status=R.png",
+    "sha256": "fd261d2aa8c39486678f2477fd3eb37b5ef3e647f90115fcfae4ab38d7023fb8",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770484833_Model=Cleffa_Yellow,%20Status=Case.png",
+    "sha256": "0f4b69674af32a231f4b62779374fe947a4e628f9ec802f824bb0916ee76e7a4",
+    "mm": 47.6
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741770484761_Model=Cleffa_Yellow,%20Status=Group.png",
+    "sha256": "6dbdcbc94ed117e9dbe23fa8835c059083a74383aa2aeb342c2ad8d1f88fdad9"
+   }
+  }
+ },
+ {
+  "set": "b186_black",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "Black",
+  "number": "B186",
+  "fast_pair": [
+   "BFD53B"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408980339_Elekid%20-%20Black.png",
+    "sha256": "3a7e43000e4a72e083fb655b68c0ee1d2d3191dbfe6a8541d6539cf46f9c9a55"
+   }
+  }
+ },
+ {
+  "set": "b186_pink",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "Pink",
+  "number": "B186",
+  "fast_pair": [
+   "98D02B"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408841600_Elekid%20-%20Pink.png",
+    "sha256": "fa0bcc2e36c165effbdfc9634e291cdef1ff51c9f53e60bc77e57921c6f289a4"
+   }
+  }
+ },
+ {
+  "set": "b186_white",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "White",
+  "number": "B186",
+  "fast_pair": [
+   "DE8953"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408937554_Elekid%20-%20White.png",
+    "sha256": "a1b7e2faadb3fe0b8d50f81243974e3c6d0798fb1db2009a3f9776a91e9914cf"
+   }
+  }
+ },
+ {
+  "set": "b190_black",
+  "maker": "Nothing",
+  "model": "Ear (3a)",
+  "color": "Black",
+  "number": "B190",
+  "fast_pair": [
+   "E9C3BE"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404738097_L%403x%20%287%29_%E5%89%AF%E6%9C%AC.png",
+    "sha256": "4ff31ac744cddf34dae4db07b379b8b877dc6bc5113eff05d262c58ad48cda97",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404738130_R%403x%20%288%29_%E5%89%AF%E6%9C%AC.png",
+    "sha256": "ff26901a279d737f0af5745f745ab0504f38ad06448553c2d384351ffd74dda2",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404738068_Jumpluff%20-%20Black%20-%20Case%402x.png",
+    "sha256": "68e1d71bf3fc90c42931f2f9f9545a4d1fd2bbeccd0947bfdc82a6ce0b953bad",
+    "mm": 46.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404737992_Jumpluff%20-%20black%402x.png",
+    "sha256": "1ef47d328577327326df2b589fe12bd51bfccf836f2b4cca84e6e92078f1aa9a"
+   }
+  }
+ },
+ {
+  "set": "b190_pink",
+  "maker": "Nothing",
+  "model": "Ear (3a)",
+  "color": "Pink",
+  "number": "B190",
+  "fast_pair": [
+   "148887"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405080315_L%403x%20%287%29_%E5%89%AF%E6%9C%AC2.png",
+    "sha256": "1d4ed4232dc6f02c35c42e502013110a3d0f3427b306b9888eedc0fa7014ca48",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405080349_R%403x%20%288%29_%E5%89%AF%E6%9C%AC2.png",
+    "sha256": "a9bcd8724c98e068ee1629ff16efca175323402ce9d9ae34acd067bac2e1d93b",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405080284_Jumpluff%20-%20Pink%20-%20Case%402x.png",
+    "sha256": "e7e58f9d6c807509ad9aa01ff9770d0ea7df3492d48a2580514add755d9c2ea2",
+    "mm": 46.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405080197_Jumpluff%20-%20Pink%402x.png",
+    "sha256": "7aa193831a6ac51bb6df046a43bae2d783a80b0566c5c8f16a7f378f17b09af2"
+   }
+  }
+ },
+ {
+  "set": "b190_white",
+  "maker": "Nothing",
+  "model": "Ear (3a)",
+  "color": "White",
+  "number": "B190",
+  "fast_pair": [
+   "7B2328"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404770588_L%403x%20%287%29.png",
+    "sha256": "2acb86adf1dd9857d5ddb6542ab506689c77ee6817b1c3785c1bf33df6df2fe5",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404770644_R%403x%20%288%29.png",
+    "sha256": "293add772f1eea1dfdd6ee5ae3d2fda5d216c3faaa537f0a62e0e7ccb2b9e2ab",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404094717_Jumpluff%20-%20White%20-%20Case%402x.png",
+    "sha256": "36f2f6815ad119b274f54408da8b1b2812304d78e16b26e9e70a80330a257d61",
+    "mm": 46.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780404094640_Jumpluff%20-%20White%402x.png",
+    "sha256": "157bc69485657b0b2157ccce56a36757ea0c9f705c1cdb1554a6e0347f5e7f45"
+   }
+  }
+ },
+ {
+  "set": "b190_yellow",
+  "maker": "Nothing",
+  "model": "Ear (3a)",
+  "color": "Yellow",
+  "number": "B190",
+  "fast_pair": [
+   "DB45D3"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405717071_L%403x%20%287%29_%E5%89%AF%E6%9C%AC3.png",
+    "sha256": "dedbe7351b1fcdcc3eb00b92bed0e097bac6102024ffa4725f7fa3595e02a902",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405717113_R%403x%20%288%29_%E5%89%AF%E6%9C%AC3.png",
+    "sha256": "08f5e1bd6bb61c64e20add692edd1074a99fa59f8a72f8e26b1bb637b6852ecb",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405717035_Jumpluff%20-%20Yellow%20-%20Case%402x.png",
+    "sha256": "1b2402952a68d8d40d47743eab607a40f9a7465df089f629bddae13742592f43",
+    "mm": 46.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1780405716955_Jumpluff%20-%20Yellow%402x.png",
+    "sha256": "2d3cd4e3fc12cb242eafe20066f264320ece6bfc35c9e8b5088fcb9b8015c9aa"
+   }
+  }
+ },
+ {
+  "set": "b191_black",
+  "maker": "Nothing",
+  "model": "Ear (note)",
+  "color": "Black",
+  "number": "B191",
+  "fast_pair": [
+   "3824DB"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680639550_20261126-160228.png",
+    "sha256": "d67ac2ac05c6fa5a426139d9b7b6ef79a5271055a8850c463adadb9edbdfdaca",
+    "mm": 31.0,
+    "crop": "first"
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680639550_20261126-160228.png",
+    "sha256": "d67ac2ac05c6fa5a426139d9b7b6ef79a5271055a8850c463adadb9edbdfdaca",
+    "mm": 31.0,
+    "crop": "last"
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680639550_20261126-160228.png",
+    "sha256": "d67ac2ac05c6fa5a426139d9b7b6ef79a5271055a8850c463adadb9edbdfdaca"
+   }
+  },
+  "no_picture": [
+   "case"
+  ]
+ },
+ {
+  "set": "b191_white",
+  "maker": "Nothing",
+  "model": "Ear (note)",
+  "color": "White",
+  "number": "B191",
+  "fast_pair": [
+   "F5C1ED"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680600028_20261126-160232.png",
+    "sha256": "eb6e34a2a91a7075886eb55c56a58edcbd4066f44656cde1aa34d4fe4f5e87a0",
+    "mm": 31.0,
+    "crop": "first"
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680600028_20261126-160232.png",
+    "sha256": "eb6e34a2a91a7075886eb55c56a58edcbd4066f44656cde1aa34d4fe4f5e87a0",
+    "mm": 31.0,
+    "crop": "last"
+   },
+   "case": {
+    "url": "https://cdn.shopify.com/s/files/1/0376/5420/0459/files/Ear_note_White.webp",
+    "sha256": "8295042d65981a49662df955ef77b167e74774813b5c60a1f5777e0f45642fdd",
+    "mm": 60.0
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1795680600028_20261126-160232.png",
+    "sha256": "eb6e34a2a91a7075886eb55c56a58edcbd4066f44656cde1aa34d4fe4f5e87a0"
+   }
+  }
+ },
+ {
+  "set": "b192_black",
+  "maker": "Nothing",
+  "model": "Headphone (1) Pro",
+  "color": "Black",
+  "number": "B192",
+  "fast_pair": [
+   "CDFDEC"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1789900111015_Lanturn-black@2x.png",
+    "sha256": "2eaa8f42f5d3df4c77afe9787ab104a298fc876c4fa84e0e1100864756bac5fb"
+   }
+  }
+ },
+ {
+  "set": "b192_white",
+  "maker": "Nothing",
+  "model": "Headphone (1) Pro",
+  "color": "White",
+  "number": "B192",
+  "fast_pair": [
+   "086485"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1789900099084_Lanturn-Sliver@2x.png",
+    "sha256": "7f5fd9680f255e9202588a756252320e992729d7e78e9f40422ca51948862ae3"
+   }
+  }
+ },
+ {
+  "set": "b198_black",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "Black",
+  "number": "B198",
+  "fast_pair": [
+   "6F6C71"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408980339_Elekid%20-%20Black.png",
+    "sha256": "3a7e43000e4a72e083fb655b68c0ee1d2d3191dbfe6a8541d6539cf46f9c9a55"
+   }
+  }
+ },
+ {
+  "set": "b198_pink",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "Pink",
+  "number": "B198",
+  "fast_pair": [
+   "A292C6"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408841600_Elekid%20-%20Pink.png",
+    "sha256": "fa0bcc2e36c165effbdfc9634e291cdef1ff51c9f53e60bc77e57921c6f289a4"
+   }
+  }
+ },
+ {
+  "set": "b198_white",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "White",
+  "number": "B198",
+  "fast_pair": [
+   "810478"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408937554_Elekid%20-%20White.png",
+    "sha256": "a1b7e2faadb3fe0b8d50f81243974e3c6d0798fb1db2009a3f9776a91e9914cf"
+   }
+  }
+ },
+ {
+  "set": "b198_yellow",
+  "maker": "Nothing",
+  "model": "Headphone (a)",
+  "color": "Yellow",
+  "number": "B198",
+  "fast_pair": [
+   "97EF75",
+   "79B3A9"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1769408702018_Elekid%20-%20Yellow.png",
+    "sha256": "f0bc7454c7b35412806626e95ca4d9415d319516d2ef4940ea2b3463939bf75a"
+   }
+  }
+ },
+ {
+  "set": "b201_black",
+  "maker": "Nothing",
+  "model": "Ear (3)",
+  "color": "Black",
+  "number": "B201",
+  "fast_pair": [
+   "056133"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373565755_Fera_Black_transparent%201.png",
+    "sha256": "a223aa83c1388e5b6a9d70f1fc258889952e77eeaf0137fa3439b06b93117742",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373565928_Fera_Black_transparent%201%281%29.png",
+    "sha256": "3ff60992d7af407b02d83753da6019d0f154b7d416dc8b12d011aeebc353f335",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756809312696_box%E9%BB%91.png",
+    "sha256": "529c42ffcf382af1d6948d742a5ea584e006039d5fff645d15447ab26f033f72",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756293884673_Nothing.png",
+    "sha256": "81ca59540b3d866ed931effca0f97e87b637a19d535a7c7d643a6189c838fd20"
+   }
+  }
+ },
+ {
+  "set": "b201_white",
+  "maker": "Nothing",
+  "model": "Ear (3)",
+  "color": "White",
+  "number": "B201",
+  "fast_pair": [
+   "77FDD8"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373547450_Fera_Black_transparent%201%282%29.png",
+    "sha256": "1b6009cf3e59ee6568f7f1a94bec391c9281de415420eec23058c68ed8098716",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756373547574_Fera_Black_transparent%201%283%29.png",
+    "sha256": "1a09088c7275f3bfaffadbb3dae4a91fe77423d5bb9c56ff265c3a663431cbd6",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756809302382_box%E7%99%BD.png",
+    "sha256": "89f77feddf2b8b90a6119d3f3afecc07d066b8ab940a25231a6eb72b069a238c",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1756293927722_devices.png",
+    "sha256": "e42928ed088e8e101a6d2db9b94cb08ff6b9966e048ff1dca48b332483760c38"
+   }
+  }
+ },
+ {
+  "set": "b163_black",
+  "maker": "CMF",
+  "model": "Buds Pro",
+  "color": "Dark Grey",
+  "number": "B163",
+  "fast_pair": [
+   "ADD2C4"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768231346_Model=Buds%20Pro_Black,%20Status=L.png",
+    "sha256": "59361f1da0a778dcfabc047b822f1f07c79ffa9df05e4108c6c281e264afaa33",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517365116_Model=Buds%20Pro_Black,%20Status=R.png",
+    "sha256": "a67b82e227ee470de3d7030f9a4a525ee0cc49fea05011b808066188b8cd45bc",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768231238_Model=Buds%20Pro_Black,%20Status=Case.png",
+    "sha256": "a7d34130fa7587213f464a069e3af2032476bea47a65bee090788d1d75fb339e",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768231106_Model=Buds%20Pro_Black,%20Status=Group.png",
+    "sha256": "a4a35f68b8704fa30305c951bf9743d19c194010937315abc1616889edab97ac"
+   }
+  }
+ },
+ {
+  "set": "b163_orange",
+  "maker": "CMF",
+  "model": "Buds Pro",
+  "color": "Orange",
+  "number": "B163",
+  "fast_pair": [
+   "5F8F82"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741767800646_Model=Buds%20Pro_Orange,%20Status=L.png",
+    "sha256": "10d0300e3dae53ca40de5eb41931d90f2d5c10529367d8a782acb3389579fc8f",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517385322_Model=Buds%20Pro_Orange,%20Status=R.png",
+    "sha256": "82d8814761d2c32cffcd3d86b42cfdb1bf1df91c7be5903095ae13362786311e",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741767800458_Model=Buds%20Pro_Orange,%20Status=Case.png",
+    "sha256": "cccc08883c20bc9f11e121f780e596b932b1b49ebe3f97c86654b5db1dab084f",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741767800384_Model=Buds%20Pro_Orange,%20Status=Group.png",
+    "sha256": "9b1c3483fe70b592250f9d171b475c7d1ba2d981c54e6b2d19b610c112d09927"
+   }
+  }
+ },
+ {
+  "set": "b163_white",
+  "maker": "CMF",
+  "model": "Buds Pro",
+  "color": "Light Grey",
+  "number": "B163",
+  "fast_pair": [
+   "2EB1CA"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768151340_Model=Buds%20Pro_White,%20Status=L.png",
+    "sha256": "ce47900b3e4ee4938ae616504729861a84f1742423bf79aff6ed5d0f5b47d950",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517375992_Model=Buds%20Pro_White,%20Status=R.png",
+    "sha256": "685099f731e626d75298fc5abff3b9c1f7539279bb67331def16d7ba837d5b17",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768151217_Model=Buds%20Pro_White,%20Status=Case.png",
+    "sha256": "57c4669b156aa95488e3b0656dad8f9080a02adc58fd20cd96acbfeb88d5feee",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768151061_Model=Buds%20Pro_White,%20Status=Group.png",
+    "sha256": "00aa0de88e16370249eeec2b2e59e4bfd8e8feef47071d2de932c29f11bd837b"
+   }
+  }
+ },
+ {
+  "set": "b164_black",
+  "maker": "CMF",
+  "model": "Neckband Pro",
+  "color": "Dark Grey",
+  "number": "B164",
+  "fast_pair": [
+   "AE35FD"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769049849_Colour=Black.png",
+    "sha256": "4e9c1d24cda3ea05237a319ad3a5d415b717e6ee1f83c65b79aec585ab327b82"
+   }
+  }
+ },
+ {
+  "set": "b164_orange",
+  "maker": "CMF",
+  "model": "Neckband Pro",
+  "color": "Orange",
+  "number": "B164",
+  "fast_pair": [
+   "4DFC4A"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768937776_Colour=Orange.png",
+    "sha256": "1b09f534976c34e4331b9a05f4289138acdd2ef916b2648a97c1866ad95f2901"
+   }
+  }
+ },
+ {
+  "set": "b164_white",
+  "maker": "CMF",
+  "model": "Neckband Pro",
+  "color": "Light Grey",
+  "number": "B164",
+  "fast_pair": [
+   "26C190"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741768999178_Colour=White.png",
+    "sha256": "d192a96fb465234b1aa45ce85140c5af8066f106d6473d310f18d695687a5175"
+   }
+  }
+ },
+ {
+  "set": "b168_black",
+  "maker": "CMF",
+  "model": "Buds",
+  "color": "Dark Grey",
+  "number": "B168",
+  "fast_pair": [
+   "150A27"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769684575_Model=Buds_Black,%20Status=L.png",
+    "sha256": "5bef98b6faf43ba9d77a2efb7342de5fe2958b3b855202173e095f818e105e66",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517445404_Model=Buds_Black,%20Status=R.png",
+    "sha256": "43be600d05bfa54c9b3eae73ef0cb50ff7942e75d6d59214c4c53d71e6ab4dbc",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769684480_Model=Buds_Black,%20Status=Case.png",
+    "sha256": "283710b0605817926159494a7af0723ab85bb933391684bec3b1b7d4da1744e1",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769684352_Model=Buds_Black,%20Status=Group.png",
+    "sha256": "a8aa39d37f66611db2510957fd0ac965ecbd9d764042dd06f4a21179597ef6a6"
+   }
+  }
+ },
+ {
+  "set": "b168_orange",
+  "maker": "CMF",
+  "model": "Buds",
+  "color": "Orange",
+  "number": "B168",
+  "fast_pair": [
+   "D35E18"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769556972_Model=Buds_Orange,%20Status=L.png",
+    "sha256": "1658e8a67975473182f1934249b2c485f7def472467e36c7d3d816d945f8e144",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517464400_Model=Buds_Orange,%20Status=R.png",
+    "sha256": "2373c748e6cd2137c1dffe764643f11310620cc4682a3d287389d1c1c9dd7632",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769556859_Model=Buds_Orange,%20Status=Case.png",
+    "sha256": "16f01e35b7b58315e6009f8e865d311973c7dcc7c7bf1d4ea865036bcb238b61",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769556748_Model=Buds_Orange,%20Status=Group.png",
+    "sha256": "4fd9f85eb413b854cc850941f1a3dc6fe7e22bbe4399637f34842d9917abe49c"
+   }
+  }
+ },
+ {
+  "set": "b168_white",
+  "maker": "CMF",
+  "model": "Buds",
+  "color": "Light Grey",
+  "number": "B168",
+  "fast_pair": [
+   "ACCE54"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769629537_Model=Buds_White,%20Status=L.png",
+    "sha256": "62571508c2c733d716992229c617ac56892449440e0ed6ac1b2c4a25f99bc657",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517423163_Model=Buds_White,%20Status=R.png",
+    "sha256": "6f157513a757d64cf2ebcd14120b7bd8c3b2c9ad1ca810a45f6eb37fbdaf708f",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769629422_Model=Buds_White,%20Status=Case.png",
+    "sha256": "c73435610d87e5eeab7478693921f2906895c4c85f8e491bc394726043d93ebb",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769629251_Model=Buds_White,%20Status=Group.png",
+    "sha256": "7d4d240a2cc3c8dce21dda1c40362ff46ad906671e03ece04f89bfc8207e06ae"
+   }
+  }
+ },
+ {
+  "set": "b172_black",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Dark Grey",
+  "number": "B172",
+  "fast_pair": [
+   "F29566"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769767533_Model=Buds%20Pro%202_Black,%20Status=L.png",
+    "sha256": "dfdce447cc807b80853e325007cdedabb0cd200a603f75463591cf2744d18fbc",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517514216_Model=Buds%20Pro%202_Black,%20Status=R.png",
+    "sha256": "2f5406740528aaacc933d5d7b5185ef3a52a3de861d4b22a7f610af8a5238d7a",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769767415_Model=Buds%20Pro%202_Black,%20Status=Case.png",
+    "sha256": "ef8ec48083cc6e9d297fea1f9c3ad6af635dc0e70b67299e3708da7781f8ca4a",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769767287_Model=Buds%20Pro%202_Black,%20Status=Group.png",
+    "sha256": "37a4e8cf154a262476cb82e5fe342d55bd9fee91db79a7008e239bd00454d180"
+   }
+  }
+ },
+ {
+  "set": "b172_blue",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Blue",
+  "number": "B172",
+  "fast_pair": [
+   "2B353E"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769974381_Model=Buds%20Pro%202_Blue,%20Status=L.png",
+    "sha256": "88e5d7b65ed647ce47cdad77c28a5fcb6d8db203d5cbaee6ed3fa5a5484ceae6",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517527693_Model=Buds%20Pro%202_Blue,%20Status=R.png",
+    "sha256": "afae9fda53285fe9a84b6f3d567cc4887d32bac8257342775b9f6d661d88851a",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769974276_Model=Buds%20Pro%202_Blue,%20Status=Case.png",
+    "sha256": "39bdbdf3e0077a3aebae55a45fdd417551aba7c4cb74484ce393ef54ad5b95d8",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769974135_Model=Buds%20Pro%202_Blue,%20Status=Group.png",
+    "sha256": "69c899e437bc3b065003a9938d0d8d7b4a8721e115e7453b50e630a673ce660c"
+   }
+  }
+ },
+ {
+  "set": "b172_orange",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Orange",
+  "number": "B172",
+  "fast_pair": [
+   "A7B220"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769919101_Model=Buds%20Pro%202_Orange,%20Status=L.png",
+    "sha256": "75852e7a51bb5557c16624bb542129d4f2ca93b62fdd48fafd31b202b06b6b54",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517497436_Model=Buds%20Pro%202_Orange,%20Status=R.png",
+    "sha256": "bcb33de16c513532adc573fcc8d65612140df1450007c3ca9e2e661c5eeeeeb7",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769919006_Model=Buds%20Pro%202_Orange,%20Status=Case.png",
+    "sha256": "a25989bcf1808ec102f4ce55db2f796c20b868f3a4fc549e51071014adb5b122",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769918851_Model=Buds%20Pro%202_Orange,%20Status=Group.png",
+    "sha256": "dfc35a819430f60d79683a77f2804ff3eec268ef75759e064e53918716b0709c"
+   }
+  }
+ },
+ {
+  "set": "b172_white",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Light Grey",
+  "number": "B172",
+  "fast_pair": [
+   "CA36A6"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769879819_Model=Buds%20Pro%202_White,%20Status=L.png",
+    "sha256": "f3e9ba799e12f9cdf82ea1bdd0584c6c75a3a2f14bf9c830084197731245d994",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1743517505290_Model=Buds%20Pro%202_White,%20Status=R.png",
+    "sha256": "2f90e5af1405a53f0fdf9ac09410c532a513ea672f3ee696a97dbbc07435bfa9",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769879694_Model=Buds%20Pro%202_White,%20Status=Case.png",
+    "sha256": "68c6c716c6b7da02c3336bfaa6c53c75ac959e72babdab24d78c9a798b783957",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1741769879554_Model=Buds%20Pro%202_White,%20Status=Group.png",
+    "sha256": "f88f511bb0b48538d7c639031fb29d46f6592d4eb3d2510db7abd0eea1d4a424"
+   }
+  }
+ },
+ {
+  "set": "b175_black",
+  "maker": "CMF",
+  "model": "Headphone Pro",
+  "color": "Dark Grey",
+  "number": "B175",
+  "fast_pair": [
+   "1EFB39"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1755252113794_01.png",
+    "sha256": "1d59ef063c1c733d768dc8915f42034deb71dce573185dd7b0e4c6e878b65ef8"
+   }
+  }
+ },
+ {
+  "set": "b175_green",
+  "maker": "CMF",
+  "model": "Headphone Pro",
+  "color": "Light Green",
+  "number": "B175",
+  "fast_pair": [
+   "563DA5"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1755252068443_06.png",
+    "sha256": "5470c7e24c5d138b62c4866532361eb7f8c0839b50afd9335ee51f9dbc3ffcfb"
+   }
+  }
+ },
+ {
+  "set": "b175_white",
+  "maker": "CMF",
+  "model": "Headphone Pro",
+  "color": "Light Grey",
+  "number": "B175",
+  "fast_pair": [
+   "73C9EB"
+  ],
+  "parts": {
+   "whole": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1755252092399_02.png",
+    "sha256": "98af074a251c0df2ddeb890cfc08515b76608b9d0e586a075f400ce2e3f31db6"
+   }
+  }
+ },
+ {
+  "set": "b179_black",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Dark Grey",
+  "number": "B179",
+  "fast_pair": [
+   "19EF24"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122235_Buds%202_Dark%20grey,%20Status=L.png",
+    "sha256": "81aca29d0ccf1459612733b93dece519ad47669658a69966a62066710341ca00",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122364_Buds%202_Dark%20grey,%20Status=R.png",
+    "sha256": "f3f4c1fd089bfe12d98a91e56c4c74e5f3e5885d159441b87809e923cc70f838",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122103_Buds%202_Dark%20grey,%20Status=Case.png",
+    "sha256": "7b57703253de6995be2ff817f1a2f3ff487fd5c8329c21b1c6683a7401f309ac",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011121959_Buds%202_Dark%20grey,%20Status=Group.png",
+    "sha256": "fc3a5a3fffce543eedd2c8532ec92ec4428818c12d260adf52ede6f456061a5a"
+   }
+  }
+ },
+ {
+  "set": "b179_green",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Light Green",
+  "number": "B179",
+  "fast_pair": [
+   "FF2AB0"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152872_Buds%202_Light%20green,%20Status=L.png",
+    "sha256": "243fc88ae6b46ef5dc4e07e675425d5df652d546d5ea3d74ee731cf1a09c28e1",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152985_Buds%202_Light%20green,%20Status=R.png",
+    "sha256": "67aa7985ffbef8dcff21c22f4ab1ee6b9f89bd32e745bcd47030458b272cbf8b",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152708_Buds%202_Light%20green,%20Status=Case.png",
+    "sha256": "0655b5e2af7f2e21e4e950121eff308248ef75ad9bf489790ef7cc401908f960",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152606_Buds%202_Light%20green,%20Status=Group.png",
+    "sha256": "c495a27eaff37751c4e36a8a6c2bef78985a23ae8e00be47f6e6817ec9cb4674"
+   }
+  }
+ },
+ {
+  "set": "b179_orange",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Orange",
+  "number": "B179",
+  "fast_pair": [
+   "D9AB5D"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177616_Buds%202_Orange,%20Status=L.png",
+    "sha256": "16f592d7348003cdca79ad23292de09d5a968b44fc7b47f752db234361a9bdd4",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177663_Buds%202_Orange,%20Status=R.png",
+    "sha256": "77322cb10210db3a95f22ec1d417306a6623fc47d72c16d86a638d098eaa4dc0",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177477_Buds%202_Orange,%20Status=Case.png",
+    "sha256": "6cb962ea22eabfe9145c6a82e98bb3ccf4dbfb8f797ec0db76e4da05e98f42f0",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177324_Buds%202_Orange,%20Status=Group.png",
+    "sha256": "5a37534a6d167b2314db0fc9d51b77b8d8576c7ffe9eab6221262eb188fe88a5"
+   }
+  }
+ },
+ {
+  "set": "b184_blue",
+  "maker": "CMF",
+  "model": "Buds 2 Plus",
+  "color": "Blue",
+  "number": "B184",
+  "fast_pair": [
+   "5C587F"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744788228544_Buds2plusL.png",
+    "sha256": "3f774f84754dec536091441a77a110689524b42890d45bca67764e2555a9cf15",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744788228673_Buds2plusR.png",
+    "sha256": "da50250c63c7adb4571199650fc1801352867ac29593e25eb3b95e916f5776cc",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744788228396_Buds2plusCase.png",
+    "sha256": "f199f46ee3a952dc0b6dc59e19da99b55271451c3db2e9a56d3607e0d3094d57",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744788228233_Buds2plusGroup.png",
+    "sha256": "73e2f4df99a83af40641cb2f469076394d09a7a8e775756387c631c79e53872b"
+   }
+  }
+ },
+ {
+  "set": "b184_white",
+  "maker": "CMF",
+  "model": "Buds 2 Plus",
+  "color": "Light Grey",
+  "number": "B184",
+  "fast_pair": [
+   "4AEB6E"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744787153263_20250416-150405.png",
+    "sha256": "61f92a1a73ec19e0e6e1dd12da7d4b40d50a4a8193ed59854580efbaeb4294b2",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744787153396_20250416-150411.png",
+    "sha256": "f78545674815c6af9d6f557d8138732982d82085ae160d938d36d1bf105fcc15",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744787153165_20250416-150358.png",
+    "sha256": "e3d72013c2e54c08ce519152fd2f47e05426ab471699fcc3cae5a7c40103c87d",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744787153027_20250416-150326.png",
+    "sha256": "8104a1ea5bd511b3c4d450f11e815cfb340430ec672b3941da5abae9ff09e5b2"
+   }
+  }
+ },
+ {
+  "set": "b185_black",
+  "maker": "CMF",
+  "model": "Buds 2a",
+  "color": "Dark Grey",
+  "number": "B185",
+  "fast_pair": [
+   "70F8E3"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791169589_blackleftbuds.png",
+    "sha256": "bfad5332ca1d64b60b4380797ffc2f9bea7cc6aa7bf600681476a3141c3b286d",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791169631_blackrightbuds.png",
+    "sha256": "48e82e231fc8f2dfd978f91810903f9f095e811fac4646cf842c149d9661d427",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791169485_blackcase.png",
+    "sha256": "39bebc37c0ee691a4c8f1e0a85d18cf9ca0836ba285fee708a07d8278862575c",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://platform-watch-china.s3.cn-north-1.amazonaws.com.cn/device_sku/1745476894238_Model=Buds%202a_Black,%20Status=Group.png",
+    "sha256": "001ae43caf618784fbb6169ee385b57c8152220725c02b875819418699084ba4"
+   }
+  }
+ },
+ {
+  "set": "b185_orange",
+  "maker": "CMF",
+  "model": "Buds 2a",
+  "color": "Orange",
+  "number": "B185",
+  "fast_pair": [
+   "509CAE"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744790726489_orange%20left%20buds.png",
+    "sha256": "e7e3fb9a148adcc72be48b14e6117ad3ac22998ad7ac1b30b62cefe6fd51ea7e",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744790726527_orange%20right%20buds.png",
+    "sha256": "e18adf64ebe0beb609ae9b6b371cdcb04d4792af6f02c14dc42e3d6e35fdc9d2",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744790726448_orange%20case.png",
+    "sha256": "fa1d86e08ed5cb6362f7418e75f3de5ef621ee19c095cd0b31502645f1943180",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://platform-watch-china.s3.cn-north-1.amazonaws.com.cn/device_sku/1745479073273_Model=Buds%202a_Orange,%20Status=Group.png",
+    "sha256": "be97ecb00245a673c7d261c4c2452163936228912c75fdce3b87259426ca1df2"
+   }
+  }
+ },
+ {
+  "set": "b185_white",
+  "maker": "CMF",
+  "model": "Buds 2a",
+  "color": "Light Grey",
+  "number": "B185",
+  "fast_pair": [
+   "ED5412"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791094331_lightgreyleft%20buds.png",
+    "sha256": "72443fe06778a7dc8cbab40d4aa3d7a42c358ceb24a5661aa75ea662ad296e6b",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791094372_lightgreyrightbuds.png",
+    "sha256": "fa897a085269c4771da70b4bab174c69a3a1d93e0235670848c64012d04b91f2",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744791094278_lightgreycase.png",
+    "sha256": "685f38642d8819a27ee603ce6ec11cad6e9780f13be35a7781ca57d292fe47f3",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://platform-watch-china.s3.cn-north-1.amazonaws.com.cn/device_sku/1745479027221_Model=Buds%202a_Light%20grey,%20Status=Group.png",
+    "sha256": "5ffb59eff656f86da89af2b22347ed66ad4c231bcad5896ba3d9186bd328258a"
+   }
+  }
+ },
+ {
+  "set": "b187_black",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Dark Grey",
+  "number": "B187",
+  "fast_pair": [
+   "2F45F5"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265979_Model=Buds%20Pro%202_Black,%20Status=L.png",
+    "sha256": "dfdce447cc807b80853e325007cdedabb0cd200a603f75463591cf2744d18fbc",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438266107_Model=Buds%20Pro%202_Black,%20Status=R.png",
+    "sha256": "cef9a71204f075b89555ceb6c605d76153783bb17dfec6dd07b354f855a17329",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265833_Model=Buds%20Pro%202_Black,%20Status=Case.png",
+    "sha256": "ef8ec48083cc6e9d297fea1f9c3ad6af635dc0e70b67299e3708da7781f8ca4a",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265648_Model=Buds%20Pro%202_Black,%20Status=Group.png",
+    "sha256": "37a4e8cf154a262476cb82e5fe342d55bd9fee91db79a7008e239bd00454d180"
+   }
+  }
+ },
+ {
+  "set": "b187_blue",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Blue",
+  "number": "B187",
+  "fast_pair": [
+   "0F1A4F"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438483077_Model=Buds%20Pro%202_Blue,%20Status=L.png",
+    "sha256": "88e5d7b65ed647ce47cdad77c28a5fcb6d8db203d5cbaee6ed3fa5a5484ceae6",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742443393759_Model=Buds%20Pro%202_Blue,%20Status=R.png",
+    "sha256": "8bf2b209c368cd3a4a43571c9498c56f2537711393288323587a4e1afb383a26",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438482974_Model=Buds%20Pro%202_Blue,%20Status=Case.png",
+    "sha256": "39bdbdf3e0077a3aebae55a45fdd417551aba7c4cb74484ce393ef54ad5b95d8",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438482898_Model=Buds%20Pro%202_Blue,%20Status=Group.png",
+    "sha256": "69c899e437bc3b065003a9938d0d8d7b4a8721e115e7453b50e630a673ce660c"
+   }
+  }
+ },
+ {
+  "set": "b187_orange",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Orange",
+  "number": "B187",
+  "fast_pair": [
+   "1253C0"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425779_Model=Buds%20Pro%202_Orange,%20Status=L.png",
+    "sha256": "75852e7a51bb5557c16624bb542129d4f2ca93b62fdd48fafd31b202b06b6b54",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742443374752_Model=Buds%20Pro%202_Orange,%20Status=R.png",
+    "sha256": "63eda0163642600af4248ae6d0053b58023e4bedd5bccbc2361087bafb58808c",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425593_Model=Buds%20Pro%202_Orange,%20Status=Case.png",
+    "sha256": "a25989bcf1808ec102f4ce55db2f796c20b868f3a4fc549e51071014adb5b122",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425427_Model=Buds%20Pro%202_Orange,%20Status=Group.png",
+    "sha256": "dfc35a819430f60d79683a77f2804ff3eec268ef75759e064e53918716b0709c"
+   }
+  }
+ },
+ {
+  "set": "b187_white",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Light Grey",
+  "number": "B187",
+  "fast_pair": [
+   "E1BE45"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313765_Model=Buds%20Pro%202_White,%20Status=L.png",
+    "sha256": "f3e9ba799e12f9cdf82ea1bdd0584c6c75a3a2f14bf9c830084197731245d994",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742556036970_1742443329609_Model=Buds%20Pro%202_White,%20Status=R.png",
+    "sha256": "018192abc53a8ffa98268331ec58471e085cabde0087415caee2a35fb894f93a",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313636_Model=Buds%20Pro%202_White,%20Status=Case.png",
+    "sha256": "68c6c716c6b7da02c3336bfaa6c53c75ac959e72babdab24d78c9a798b783957",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313475_Model=Buds%20Pro%202_White,%20Status=Group.png",
+    "sha256": "f88f511bb0b48538d7c639031fb29d46f6592d4eb3d2510db7abd0eea1d4a424"
+   }
+  }
+ },
+ {
+  "set": "b189_black",
+  "maker": "CMF",
+  "model": "Clip Pro",
+  "color": "Dark Grey",
+  "number": "B189",
+  "fast_pair": [
+   "DA1280"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781425432677_Igglybuff%20-%20Black%20-%20L@2x.png",
+    "sha256": "1c8ffe0253f8d62a519dd514f8c2e56e639fb9faf55db42c12a29e0bfaf23c2c",
+    "mm": 27.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781425432711_Igglybuff%20-%20Black%20-%20R@2x.png",
+    "sha256": "f8de4727cc07b5024cb0e6bff6a3991662d1d914dde3e61a9d3334ead588125d",
+    "mm": 27.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781425432646_Igglybuff%20-%20Black%20-%20Case@2x.png",
+    "sha256": "350d7f6a31f97f2fde598901a185fd5fc3d0b59315b1bc96fc725961a089c8f0",
+    "mm": 34.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1783652965522_Igglybuff%20-%20Black@2x.png",
+    "sha256": "5c228d5b04c248ff600f92f19fdd0e36ce5143c0fe1f978980d53f939f23d245"
+   }
+  }
+ },
+ {
+  "set": "b189_blue",
+  "maker": "CMF",
+  "model": "Clip Pro",
+  "color": "Light Blue",
+  "number": "B189",
+  "fast_pair": [
+   "8F28ED"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781453563444_Igglybuff%20-%20Blue%20-%20L@2x.png",
+    "sha256": "f5ab34003b91fd0dc72a900eb2f717e896be1feaf3d323c51efabb42769805d2",
+    "mm": 27.0
+   },
+   "right": {
+    "url": "https://platform-watch-china.cdn.bcebos.com/device_sku/1781518927919_centralblueright.png",
+    "sha256": "904de277967254293e1cd662d8a076716f5e25eaaf65b1bfaa176d1ebcbaa9f5",
+    "mm": 27.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781453563408_Igglybuff%20-%20Black%20-%20Case@2x_%E5%89%AF%E6%9C%AC.png",
+    "sha256": "c2b1fb3a16ecb92a084b2a54a0947d49f67df31b822a2d079c268517d67cb8b1",
+    "mm": 34.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1783652915691_Igglybuff%20-%20Black@2x%20%281%29.png",
+    "sha256": "39537979e7d62c856458fa3b8933663f28ddcd8808f58dba70e365228544ca12"
+   }
+  }
+ },
+ {
+  "set": "b189_orange",
+  "maker": "CMF",
+  "model": "Clip Pro",
+  "color": "Coral",
+  "number": "B189",
+  "fast_pair": [
+   "E6673A"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781452772098_Igglybuff%20-%20Grey%20-%20L@2x_%E5%89%AF%E6%9C%AC.png",
+    "sha256": "a8e7797dfa91c0563fee1851f0e962178d63aa2cbd8729958890435d6e71f159",
+    "mm": 27.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781452772125_Igglybuff%20-%20Grey%20-%20R@2x%20%281%29.png",
+    "sha256": "8dae453d2f5c67027a100f62d9f7a813f3f6ab7bc970bf5406b782eca36efde1",
+    "mm": 27.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781452772066_Igglybuff%20-%20Orange%20-%20Case@2x.png",
+    "sha256": "18019e8b3e89c290928c4be6633e5d417113bde9b5073a77843557f4a989aa1c",
+    "mm": 34.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1783652936180_Igglybuff%20-%20Black@2x%20%283%29.png",
+    "sha256": "6c6d751024d89424a46ffa47247f51d6c78f3dd3f53db810a13d4d3e2604dab8"
+   }
+  }
+ },
+ {
+  "set": "b189_white",
+  "maker": "CMF",
+  "model": "Clip Pro",
+  "color": "Light Grey",
+  "number": "B189",
+  "fast_pair": [
+   "DCD2CB"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781451637061_Igglybuff%20-%20Grey%20-%20L@2x.png",
+    "sha256": "1cc5bd21f2cb8688d16f9e5e12dbfc2a7a61f6e90f4aa55d0eca79a8fc7dabc0",
+    "mm": 27.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781451789119_Igglybuff%20-%20Grey%20-%20R@2x.png",
+    "sha256": "f3ce36403db3d872decdcf8e318cb4809702c8d26a8cea1caeaaecbcb3718850",
+    "mm": 27.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1781451637028_Igglybuff%20-%20Grey%20-%20Case@2x.png",
+    "sha256": "b6f2728914c9040721604e0a796eca2afb9b96a36d035b14c836389d6e850794",
+    "mm": 34.0
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1783652947858_Igglybuff%20-%20Black@2x%20%282%29.png",
+    "sha256": "47673c49b87e61b7fb4b341806a8d47070d83e95a42ba0fd3e14246498ed6aa9"
+   }
+  }
+ },
+ {
+  "set": "b193_black",
+  "maker": "CMF",
+  "model": "Buds Neo",
+  "color": "Black",
+  "number": "B193",
+  "fast_pair": [
+   "B9A055"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846770910_L@3x.png",
+    "sha256": "fc05317c2a0b1c3613ec6a7588a626cce271e1533ad9a26dcf2df3a21756c000",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846770983_R@3x.png",
+    "sha256": "161007eecf9eb5bab696e84f49e2e2209d6974a38261321b881b21a43ddbd8a1",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778663698105_Larvitar%20-%20Dark%20grey@2x.png",
+    "sha256": "adce9043d41ab7adecdaf95f2d899cf569c876407ce124390a60d573fe86f81d",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778663698029_Larvitar%20-%20Dark%20grey@2x%20%281%29.png",
+    "sha256": "8e1730a27d42ea8da5d9eb40dd4688544797e5102cd18f4c9995c882d13f2cec"
+   }
+  }
+ },
+ {
+  "set": "b193_blue",
+  "maker": "CMF",
+  "model": "Buds Neo",
+  "color": "Dark Blue",
+  "number": "B193",
+  "fast_pair": [
+   "7EFA9B"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846941588_L@3x%20%286%29.png",
+    "sha256": "2f5291050790023d3cb4824efd75f388212b6b4ea63270f0cd692624a732ae9e",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846941654_R@3x%20%281%29.png",
+    "sha256": "20fdc04914bc6de0d8c0983d560fc2814cbc89070879772a376b14c2a20da740",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778732704890_Larvitar%20-%20Blue@2x%20%281%29.png",
+    "sha256": "8144fac8ee707db0ba15d380c7c71276c7283c1ba83fb6ed8f0ebd03e07ca8f3",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778732704815_Larvitar%20-%20Blue@2x.png",
+    "sha256": "44ac6f3d24eec66597ac21082fa45ccee2520ca8f2499a8c2c0e1c82680fc73e"
+   }
+  }
+ },
+ {
+  "set": "b193_white",
+  "maker": "CMF",
+  "model": "Buds Neo",
+  "color": "White",
+  "number": "B193",
+  "fast_pair": [
+   "8919B6"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846869980_L@3x%20%285%29.png",
+    "sha256": "2e7cb6cf00e4a7a9563d5142bcf1d9b35ce53f761edab715c2699b82155c25d3",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778846870039_R@3x%20%285%29.png",
+    "sha256": "4e986e1b0cb56ffa86ce98acaffcfc36dd0b9b779fe2ec1c4240efae70623a1b",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778675656425_Larvitar%20-%20Orange@2x%20%281%29.png",
+    "sha256": "b178c674a97f67a28188f48b7949c285585251a84502d89c6a3ef33481870e5c",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://d1zc89dd4u2mk2.cloudfront.net/device_sku/1778675656352_Larvitar%20-%20Orange@2x.png",
+    "sha256": "1690cb52e3d841b0a751cf17dbd1dccdb0c9788e27f8af017875618775912764"
+   }
+  }
+ },
+ {
+  "set": "b195_black",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Dark Grey",
+  "number": "B195",
+  "fast_pair": [
+   "F51D3D"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265979_Model=Buds%20Pro%202_Black,%20Status=L.png",
+    "sha256": "dfdce447cc807b80853e325007cdedabb0cd200a603f75463591cf2744d18fbc",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438266107_Model=Buds%20Pro%202_Black,%20Status=R.png",
+    "sha256": "cef9a71204f075b89555ceb6c605d76153783bb17dfec6dd07b354f855a17329",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265833_Model=Buds%20Pro%202_Black,%20Status=Case.png",
+    "sha256": "ef8ec48083cc6e9d297fea1f9c3ad6af635dc0e70b67299e3708da7781f8ca4a",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438265648_Model=Buds%20Pro%202_Black,%20Status=Group.png",
+    "sha256": "37a4e8cf154a262476cb82e5fe342d55bd9fee91db79a7008e239bd00454d180"
+   }
+  }
+ },
+ {
+  "set": "b195_blue",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Blue",
+  "number": "B195",
+  "fast_pair": [
+   "1D07D4"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438483077_Model=Buds%20Pro%202_Blue,%20Status=L.png",
+    "sha256": "88e5d7b65ed647ce47cdad77c28a5fcb6d8db203d5cbaee6ed3fa5a5484ceae6",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742443393759_Model=Buds%20Pro%202_Blue,%20Status=R.png",
+    "sha256": "8bf2b209c368cd3a4a43571c9498c56f2537711393288323587a4e1afb383a26",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438482974_Model=Buds%20Pro%202_Blue,%20Status=Case.png",
+    "sha256": "39bdbdf3e0077a3aebae55a45fdd417551aba7c4cb74484ce393ef54ad5b95d8",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438482898_Model=Buds%20Pro%202_Blue,%20Status=Group.png",
+    "sha256": "69c899e437bc3b065003a9938d0d8d7b4a8721e115e7453b50e630a673ce660c"
+   }
+  }
+ },
+ {
+  "set": "b195_green",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Green",
+  "number": "B195",
+  "fast_pair": [
+   "53BFE6"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_green_left.webp",
+    "sha256": "419605573d016c50c82ee2e76f97b797fe5c6e6715a0c9e3a9debd2ab2484cbd",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_green_right.webp",
+    "sha256": "2ac8a18c21e755451b85437fabcdca203238194ccaacdfeed144d85b7830f534",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_green_case.webp",
+    "sha256": "eb3307bd88926fe61d0cb48994c7941e5cca8a7e3917837aa893e16c195f8222",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_green_duo.webp",
+    "sha256": "8dbbcfff5e338e0423d3853ead84aa9fab5e00b3f710c699f2602b20c3d7705e"
+   }
+  }
+ },
+ {
+  "set": "b195_orange",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Orange",
+  "number": "B195",
+  "fast_pair": [
+   "9EAC04"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425779_Model=Buds%20Pro%202_Orange,%20Status=L.png",
+    "sha256": "75852e7a51bb5557c16624bb542129d4f2ca93b62fdd48fafd31b202b06b6b54",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742443374752_Model=Buds%20Pro%202_Orange,%20Status=R.png",
+    "sha256": "63eda0163642600af4248ae6d0053b58023e4bedd5bccbc2361087bafb58808c",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425593_Model=Buds%20Pro%202_Orange,%20Status=Case.png",
+    "sha256": "a25989bcf1808ec102f4ce55db2f796c20b868f3a4fc549e51071014adb5b122",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438425427_Model=Buds%20Pro%202_Orange,%20Status=Group.png",
+    "sha256": "dfc35a819430f60d79683a77f2804ff3eec268ef75759e064e53918716b0709c"
+   }
+  }
+ },
+ {
+  "set": "b195_pink",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Pink",
+  "number": "B195",
+  "fast_pair": [
+   "072714"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_pink_left.webp",
+    "sha256": "b0cf5e5bb201e9c0df4e6f757c452ed57c2f2e745f99c64c84a8dae507bd07a9",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_pink_right.webp",
+    "sha256": "1da5fd3a1b5a93b4030e4bcf59b371d07c7be7aafa2e3189ddfe5517225eede5",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_pink_case.webp",
+    "sha256": "e92752a15f08138ca54704775ec9d5cd5fc71ccaf1480283b11e9a1e8a40c838",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://raw.githubusercontent.com/radiance-project/ear-web/d076e1371572fbf0a14b441f9b3cafbf9a237e04/res/assets/b187_pink_duo.webp",
+    "sha256": "cd6b57d8bdf34f16381b5f29daebc0bf08fca5796d5cf189bc465779077d8533"
+   }
+  }
+ },
+ {
+  "set": "b195_white",
+  "maker": "CMF",
+  "model": "Buds Pro 2",
+  "color": "Light Grey",
+  "number": "B195",
+  "fast_pair": [
+   "A544CE"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313765_Model=Buds%20Pro%202_White,%20Status=L.png",
+    "sha256": "f3e9ba799e12f9cdf82ea1bdd0584c6c75a3a2f14bf9c830084197731245d994",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742556036970_1742443329609_Model=Buds%20Pro%202_White,%20Status=R.png",
+    "sha256": "018192abc53a8ffa98268331ec58471e085cabde0087415caee2a35fb894f93a",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313636_Model=Buds%20Pro%202_White,%20Status=Case.png",
+    "sha256": "68c6c716c6b7da02c3336bfaa6c53c75ac959e72babdab24d78c9a798b783957",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1742438313475_Model=Buds%20Pro%202_White,%20Status=Group.png",
+    "sha256": "f88f511bb0b48538d7c639031fb29d46f6592d4eb3d2510db7abd0eea1d4a424"
+   }
+  }
+ },
+ {
+  "set": "b197_black",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Dark Grey",
+  "number": "B197",
+  "fast_pair": [
+   "3B1320"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122235_Buds%202_Dark%20grey,%20Status=L.png",
+    "sha256": "81aca29d0ccf1459612733b93dece519ad47669658a69966a62066710341ca00",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122364_Buds%202_Dark%20grey,%20Status=R.png",
+    "sha256": "f3f4c1fd089bfe12d98a91e56c4c74e5f3e5885d159441b87809e923cc70f838",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011122103_Buds%202_Dark%20grey,%20Status=Case.png",
+    "sha256": "7b57703253de6995be2ff817f1a2f3ff487fd5c8329c21b1c6683a7401f309ac",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011121959_Buds%202_Dark%20grey,%20Status=Group.png",
+    "sha256": "fc3a5a3fffce543eedd2c8532ec92ec4428818c12d260adf52ede6f456061a5a"
+   }
+  }
+ },
+ {
+  "set": "b197_green",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Light Green",
+  "number": "B197",
+  "fast_pair": [
+   "359A7D"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152872_Buds%202_Light%20green,%20Status=L.png",
+    "sha256": "243fc88ae6b46ef5dc4e07e675425d5df652d546d5ea3d74ee731cf1a09c28e1",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152985_Buds%202_Light%20green,%20Status=R.png",
+    "sha256": "67aa7985ffbef8dcff21c22f4ab1ee6b9f89bd32e745bcd47030458b272cbf8b",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152708_Buds%202_Light%20green,%20Status=Case.png",
+    "sha256": "0655b5e2af7f2e21e4e950121eff308248ef75ad9bf489790ef7cc401908f960",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011152606_Buds%202_Light%20green,%20Status=Group.png",
+    "sha256": "c495a27eaff37751c4e36a8a6c2bef78985a23ae8e00be47f6e6817ec9cb4674"
+   }
+  }
+ },
+ {
+  "set": "b197_orange",
+  "maker": "CMF",
+  "model": "Buds 2",
+  "color": "Orange",
+  "number": "B197",
+  "fast_pair": [
+   "00FDED"
+  ],
+  "parts": {
+   "left": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177616_Buds%202_Orange,%20Status=L.png",
+    "sha256": "16f592d7348003cdca79ad23292de09d5a968b44fc7b47f752db234361a9bdd4",
+    "mm": 31.0
+   },
+   "right": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177663_Buds%202_Orange,%20Status=R.png",
+    "sha256": "77322cb10210db3a95f22ec1d417306a6623fc47d72c16d86a638d098eaa4dc0",
+    "mm": 31.0
+   },
+   "case": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177477_Buds%202_Orange,%20Status=Case.png",
+    "sha256": "6cb962ea22eabfe9145c6a82e98bb3ccf4dbfb8f797ec0db76e4da05e98f42f0",
+    "mm": 55.5
+   },
+   "duo": {
+    "url": "https://dmen2t88o28qi.cloudfront.net/device_sku/1744011177324_Buds%202_Orange,%20Status=Group.png",
+    "sha256": "5a37534a6d167b2314db0fc9d51b77b8d8576c7ffe9eab6221262eb188fe88a5"
+   }
+  }
+ }
+]
