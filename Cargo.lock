@@ -1392,6 +1392,7 @@ name = "dwerg-layout"
 version = "0.1.0"
 dependencies = [
  "dwerg-anim",
+ "serde_json",
 ]
 
 [[package]]
