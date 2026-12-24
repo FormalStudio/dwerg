@@ -9,7 +9,7 @@
 //! its own section to [`Settings`] as a struct with `#[serde(default)]`.
 #![warn(missing_docs)]
 
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -35,13 +35,130 @@ pub struct Invalid {
 }
 
 /// How things look.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Appearance {
     /// Dark instead of light.
     pub dark: bool,
     /// No motion that is only for show.
     pub reduced_motion: bool,
+    /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
+    pub colours: BTreeMap<String, String>,
+    /// The icon theme, by the name of its folder.
+    pub icons: String,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { dark: false, reduced_motion: false, colours: BTreeMap::new(), icons: "Adwaita".into() }
+    }
+}
+
+/// Text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Fonts {
+    /// How much larger than its set size all text is.
+    pub scale: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self { scale: 1. }
+    }
+}
+
+/// The top bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Bar {
+    /// Its items from the edge where a line of text begins.
+    pub left: Vec<String>,
+    /// Its items in the middle.
+    pub center: Vec<String>,
+    /// Its items up to the edge where a line of text ends.
+    pub right: Vec<String>,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        let list = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+        Self {
+            left: list(&["workspaces"]),
+            center: list(&["clock"]),
+            right: list(&["plugins", "tray", "indicators", "input", "status"]),
+        }
+    }
+}
+
+/// How many hours the clock counts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hours {
+    /// 0 to 23.
+    #[serde(rename = "24h")]
+    Day,
+    /// Twice 1 to 12.
+    #[serde(rename = "12h")]
+    HalfDay,
+}
+
+/// The clock in the bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Clock {
+    /// Its hours, or the region's.
+    pub format: Option<Hours>,
+    /// The day and the month.
+    pub date: bool,
+    /// The day of the week.
+    pub weekday: bool,
+    /// The seconds.
+    pub seconds: bool,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self { format: None, date: true, weekday: false, seconds: false }
+    }
+}
+
+/// What a click on an app in the dock does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Click {
+    /// Goes to the app's window, or starts it.
+    #[default]
+    Focus,
+    /// The same, and out of sight when it is there already.
+    FocusOrMinimise,
+    /// Opens another window.
+    NewWindow,
+}
+
+/// The dash of the overview, and the dock it becomes on the desktop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Dock {
+    /// The apps that are always in it, by the names of their desktop files.
+    pub pinned: Vec<String>,
+    /// What a click does.
+    pub click: Click,
+    /// Whether running apps that are not pinned are in it.
+    pub running: bool,
+    /// The largest size of an icon, or GNOME's.
+    pub icon_size: Option<u32>,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        let gnome = ["Epiphany", "Calendar", "Music", "Nautilus", "Software", "TextEditor"];
+        Self {
+            pinned: gnome.iter().map(|app| format!("org.gnome.{app}")).collect(),
+            click: Click::Focus,
+            running: true,
+            icon_size: None,
+        }
+    }
 }
 
 /// Who may do what others may not.
@@ -59,6 +176,10 @@ pub struct Access {
 struct Values {
     appearance: Appearance,
     access: Access,
+    fonts: Fonts,
+    bar: Bar,
+    clock: Clock,
+    dock: Dock,
 }
 
 /// All settings, with where each comes from.
@@ -68,6 +189,14 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Who may do what others may not.
     pub access: Access,
+    /// Text.
+    pub fonts: Fonts,
+    /// The top bar.
+    pub bar: Bar,
+    /// The clock in the bar.
+    pub clock: Clock,
+    /// The dash and the dock.
+    pub dock: Dock,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
 }
@@ -90,7 +219,8 @@ impl Settings {
         read.iter().for_each(|(_, table)| merge(&mut all, table));
         let values: Values =
             all.try_into().map_err(|e: toml::de::Error| Invalid { origin: Origin::User, error: e.to_string() })?;
-        Ok(Self { appearance: values.appearance, access: values.access, layers: read })
+        let Values { appearance, access, fonts, bar, clock, dock } = values;
+        Ok(Self { appearance, access, fonts, bar, clock, dock, layers: read })
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.
@@ -124,10 +254,23 @@ mod tests {
             (Origin::Plugin("calm".into()), "[appearance]\ndark = false\nreduced-motion = true".into()),
         ])
         .unwrap();
-        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true });
+        assert!(settings.appearance.dark && settings.appearance.reduced_motion);
         assert_eq!(settings.origin("appearance.dark"), &Origin::User);
         assert_eq!(settings.origin("appearance.reduced-motion"), &Origin::Plugin("calm".into()));
         assert_eq!(settings.origin("access.programs"), &Origin::Default);
+    }
+
+    #[test]
+    fn a_list_of_the_user_takes_the_place_of_the_default_and_leaves_the_others() {
+        let settings = Settings::from_layers([(
+            Origin::User,
+            "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"".into(),
+        )])
+        .unwrap();
+        assert!(settings.bar.left.is_empty());
+        assert_eq!(settings.bar.center, ["clock"]);
+        assert_eq!((settings.clock.format, settings.clock.date), (Some(Hours::HalfDay), true));
+        assert_eq!((settings.dock.click, settings.dock.running), (Click::NewWindow, true));
     }
 
     #[test]

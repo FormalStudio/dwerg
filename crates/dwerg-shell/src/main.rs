@@ -1,8 +1,15 @@
-//! The shell's binary: a panel on every output. The compositor starts it and gives it its connection.
+//! The shell's binary. The compositor starts it and gives it its connection.
+
+use std::path::PathBuf;
 
 use clap::Parser;
-use dwerg_shell::surface::{Role, SurfaceOptions, open_surface};
-use dwerg_ui::gpui::{App, AppContext, Context, IntoElement, Render, Styled, Window, black, div, px, size};
+use dwerg_settings::{Origin, Settings};
+use dwerg_shell::{
+    Shell,
+    model::Desktop,
+    panel::{Clock, Shown, Status},
+};
+use dwerg_ui::gpui::{App, AppContext};
 use nd_gpui::gpui_platform;
 
 /// The Dwerg desktop's shell. It does not start by itself: the compositor does that.
@@ -10,12 +17,25 @@ use nd_gpui::gpui_platform;
 #[command(version)]
 struct Arguments {}
 
-struct Panel;
-
-impl Render for Panel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(black())
-    }
+/// The user's settings, or the defaults when there are none or they are wrong.
+fn settings() -> Settings {
+    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".config"));
+    let folder = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let Some(file) = folder.or_else(home).map(|folder| folder.join("dwerg/settings.toml")) else {
+        return Settings::default();
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+        Err(error) => {
+            tracing::error!("{}: {error}", file.display());
+            return Settings::default();
+        }
+    };
+    Settings::from_layers([(Origin::User, text)]).unwrap_or_else(|error| {
+        tracing::error!("{}: {error}", file.display());
+        Settings::default()
+    })
 }
 
 fn main() {
@@ -25,17 +45,12 @@ fn main() {
         .init();
     Arguments::parse();
     gpui_platform::application().run(|cx: &mut App| {
-        for display in cx.displays() {
-            let options = SurfaceOptions {
-                role: Role::Panel,
-                name: "",
-                display: Some(display.id()),
-                size: size(px(0.), px(32.)),
-            };
-            if let Err(error) = open_surface(cx, options, |_, _| {}, |_, cx| cx.new(|_| Panel)) {
-                tracing::error!("no panel: {error:#}");
-                cx.quit();
-            }
-        }
+        let settings = settings();
+        let shown = Shown {
+            desktop: cx.new(|_| Desktop::default()),
+            clock: Clock::start(&settings.clock, cx),
+            status: cx.new(|_| Status::default()),
+        };
+        Shell::start(settings, shown, cx);
     });
 }

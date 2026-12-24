@@ -1,0 +1,290 @@
+//! The desktop as the compositor tells it: outputs, workspaces, windows and the overview.
+//!
+//! Everything that shows any of it reads the one [`Desktop`] entity, which changes in whole steps: observers hear of a
+//! change once, at the compositor's `done`.
+
+use std::collections::BTreeMap;
+
+use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, WindowState};
+use dwerg_ui::gpui::{App, Entity, EventEmitter, SharedString};
+use wayland_client::WEnum;
+
+use crate::surface::{self, DesktopEvent};
+
+/// A display.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Output {
+    /// The connector, like `eDP-1`, which is also the name of its `wl_output`.
+    pub name: String,
+    /// Its size in logical pixels.
+    pub size: (i32, i32),
+    /// Whether it is the main one.
+    pub primary: bool,
+}
+
+/// A workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Workspace {
+    /// The output it is on.
+    pub output: u32,
+    /// Its place among those of the output, from 0.
+    pub index: u32,
+    /// Whether the output shows it.
+    pub active: bool,
+}
+
+/// A window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Window {
+    /// The workspace it is on, or 0.
+    pub workspace: u32,
+    /// The window it is a dialog of, or 0.
+    pub parent: u32,
+    /// The app's id, by which its desktop file is found.
+    pub app_id: String,
+    /// The title.
+    pub title: String,
+    /// Whether it is out of sight.
+    pub minimized: bool,
+    /// Whether it asks for attention.
+    pub urgent: bool,
+}
+
+/// A keyboard layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// Like `en`.
+    pub short: SharedString,
+    /// Like `English (US)`.
+    pub name: SharedString,
+}
+
+/// All of it, by the compositor's numbers.
+#[derive(Default)]
+pub struct Desktop {
+    /// The displays.
+    pub outputs: BTreeMap<u32, Output>,
+    /// The workspaces of all displays.
+    pub workspaces: BTreeMap<u32, Workspace>,
+    /// The windows that belong in a list.
+    pub windows: BTreeMap<u32, Window>,
+    /// The windows, the one focused last at the end.
+    recent: Vec<u32>,
+    /// The focused window.
+    pub focus: Option<u32>,
+    /// The keyboard layouts, in the order they are switched in.
+    pub layouts: Vec<Layout>,
+    layout: usize,
+    /// Where the overview is or is going.
+    pub overview: Overview,
+    /// Whether all of it has come once.
+    whole: bool,
+    commands: Option<DwergDesktopV1>,
+}
+
+/// A key that opens no surface was pressed: its name in the settings' key bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Action(pub String);
+
+impl EventEmitter<Action> for Desktop {}
+
+/// The overview's places of rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overview {
+    /// The desktop.
+    #[default]
+    Closed,
+    /// The previews of the windows.
+    Windows,
+    /// The app grid.
+    Apps,
+}
+
+impl Desktop {
+    /// Has the model follow the compositor. There has to be a surface already.
+    pub fn follow(model: &Entity<Self>, cx: &mut App) -> anyhow::Result<()> {
+        let heard = model.clone();
+        let commands = surface::desktop(cx, move |event, cx| {
+            heard.update(cx, |desktop, cx| {
+                if let DesktopEvent::Action { name } = event {
+                    cx.emit(Action(name));
+                } else if desktop.apply(event) {
+                    cx.notify();
+                }
+            });
+        })?;
+        model.update(cx, |desktop, _| desktop.commands = Some(commands));
+        Ok(())
+    }
+
+    /// Whether it follows the compositor.
+    pub fn is_followed(&self) -> bool {
+        self.commands.is_some()
+    }
+
+    /// Takes an event in. Returns whether everything is whole again.
+    fn apply(&mut self, event: DesktopEvent) -> bool {
+        match event {
+            DesktopEvent::Output { output, name, width, height, flags, .. } => {
+                let primary = OutputFlags::from_bits_truncate(flags.into()).contains(OutputFlags::Primary);
+                self.outputs.insert(output, Output { name, size: (width, height), primary });
+            }
+            DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
+            DesktopEvent::Workspace { workspace, output, index, active } => {
+                self.workspaces.insert(workspace, Workspace { output, index, active: active != 0 });
+            }
+            DesktopEvent::WorkspaceRemoved { workspace } => drop(self.workspaces.remove(&workspace)),
+            DesktopEvent::Window { window, workspace, parent, app_id, title, state } => {
+                let state = WindowState::from_bits_truncate(state.into());
+                let [minimized, urgent] = [WindowState::Minimized, WindowState::Urgent].map(|one| state.contains(one));
+                let known = Window { workspace, parent, app_id, title, minimized, urgent };
+                if self.windows.insert(window, known).is_none() {
+                    // The model comes in the order of the focus. Later, one that opens without it was never used.
+                    let at = if self.whole { 0 } else { self.recent.len() };
+                    self.recent.insert(at, window);
+                }
+            }
+            DesktopEvent::WindowRemoved { window } => {
+                self.windows.remove(&window);
+                self.recent.retain(|known| *known != window);
+            }
+            DesktopEvent::Focus { window } => {
+                self.focus = (window != 0).then_some(window);
+                if self.recent.contains(&window) {
+                    self.recent.retain(|known| *known != window);
+                    self.recent.push(window);
+                }
+            }
+            DesktopEvent::Layout { index, short_name, name } => {
+                self.layouts.truncate(index as usize);
+                self.layouts.push(Layout { short: short_name.into(), name: name.into() });
+            }
+            DesktopEvent::ActiveLayout { index } => {
+                self.layout = index as usize;
+                return true;
+            }
+            DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
+                self.overview = match state {
+                    WEnum::Value(OverviewState::Windows) => Overview::Windows,
+                    WEnum::Value(OverviewState::Apps) => Overview::Apps,
+                    _ => Overview::Closed,
+                };
+                return true;
+            }
+            DesktopEvent::Done => {
+                self.whole = true;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// How many workspaces an output has, and which one it shows.
+    pub fn view(&self, output: u32) -> (usize, usize) {
+        let of = || self.workspaces.values().filter(move |workspace| workspace.output == output);
+        (of().count(), of().find(|workspace| workspace.active).map_or(0, |workspace| workspace.index as usize))
+    }
+
+    /// The windows from the one used last to the one used longest ago.
+    pub fn recent(&self) -> impl Iterator<Item = (u32, &Window)> {
+        self.recent.iter().rev().filter_map(|id| Some((*id, self.windows.get(id)?)))
+    }
+
+    /// The keyboard layout in use.
+    pub fn layout(&self) -> Option<&Layout> {
+        self.layouts.get(self.layout)
+    }
+
+    /// Goes to the next keyboard layout.
+    pub fn next_layout(&self) {
+        let next = (self.layout + 1) % self.layouts.len().max(1);
+        self.command(|desktop| desktop.set_layout(next as u32));
+    }
+
+    /// Goes to a window.
+    pub fn activate(&self, window: u32) {
+        self.command(|desktop| desktop.activate_window(window));
+    }
+
+    /// Asks a window to close.
+    pub fn close(&self, window: u32) {
+        self.command(|desktop| desktop.close_window(window));
+    }
+
+    /// Goes to the workspace that is this many further on an output, if there is one.
+    pub fn step(&self, output: u32, by: i32) {
+        let (_, at) = self.view(output);
+        let to = self.workspaces.iter().find(|(_, workspace)| {
+            workspace.output == output && i64::from(workspace.index) == at as i64 + i64::from(by)
+        });
+        if let Some((id, _)) = to {
+            self.command(|desktop| desktop.activate_workspace(*id));
+        }
+    }
+
+    /// Opens or closes the overview.
+    pub fn show(&self, overview: Overview) {
+        let state = match overview {
+            Overview::Closed => OverviewState::Closed,
+            Overview::Windows => OverviewState::Windows,
+            Overview::Apps => OverviewState::Apps,
+        };
+        self.command(|desktop| desktop.show_overview(state));
+    }
+
+    /// Opens or closes the popup of this name on the output in use, as its key does.
+    pub fn toggle(&self, name: &str) {
+        self.command(|desktop| desktop.toggle_surface(name.to_owned()));
+    }
+
+    fn command(&self, send: impl FnOnce(&DwergDesktopV1)) {
+        if let Some(desktop) = &self.commands {
+            send(desktop);
+            surface::wayland_flush(desktop);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window(window: u32, app_id: &str) -> DesktopEvent {
+        let state = WEnum::Value(WindowState::empty());
+        DesktopEvent::Window { window, workspace: 1, parent: 0, app_id: app_id.into(), title: String::new(), state }
+    }
+
+    fn recent(desktop: &Desktop) -> Vec<u32> {
+        desktop.recent().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn windows_are_in_the_order_of_their_last_use() {
+        let mut desktop = Desktop::default();
+        [window(1, "a"), window(2, "b"), window(3, "c"), DesktopEvent::Focus { window: 2 }, DesktopEvent::Done]
+            .into_iter()
+            .for_each(|event| {
+                desktop.apply(event);
+            });
+        assert_eq!(recent(&desktop), [2, 3, 1]);
+        desktop.apply(window(4, "d"));
+        assert_eq!(recent(&desktop), [2, 3, 1, 4], "it opened behind the others");
+        desktop.apply(DesktopEvent::Focus { window: 4 });
+        desktop.apply(DesktopEvent::Focus { window: 0 });
+        assert_eq!((recent(&desktop), desktop.focus), (vec![4, 2, 3, 1], None));
+        desktop.apply(DesktopEvent::WindowRemoved { window: 2 });
+        assert_eq!(recent(&desktop), [4, 3, 1]);
+    }
+
+    #[test]
+    fn a_change_is_seen_when_it_is_whole() {
+        let mut desktop = Desktop::default();
+        let workspace = |workspace, index, active| DesktopEvent::Workspace { workspace, output: 7, index, active };
+        assert!(!desktop.apply(workspace(1, 0, 0)));
+        assert!(!desktop.apply(workspace(2, 1, 1)));
+        assert!(!desktop.apply(DesktopEvent::Workspace { workspace: 3, output: 8, index: 0, active: 1 }));
+        assert!(desktop.apply(DesktopEvent::Done));
+        assert_eq!((desktop.view(7), desktop.view(8), desktop.view(9)), ((2, 1), (1, 0), (0, 0)));
+    }
+}

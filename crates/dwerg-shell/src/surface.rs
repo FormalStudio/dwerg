@@ -110,6 +110,12 @@ impl Surface {
         self.role.ready(serial);
     }
 
+    /// Takes the keyboard while it can be seen, or lets go of it. For a panel, a dash and a banner.
+    pub fn set_keyboard(&self, on: bool) {
+        self.role.set_keyboard(on.into());
+        wayland_flush(&self.role);
+    }
+
     /// Says from which rectangle of a panel or a bar item it opens. For a surface that goes with the output in use,
     /// once for the panel of each.
     pub fn set_anchor(&self, parent: &Surface, rect: Bounds<Pixels>) {
@@ -175,7 +181,7 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
 }
 
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
-fn wayland_flush(object: &impl Proxy) {
+pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
         // An error here is the compositor's end, which GPUI sees as well and ends the process for.
         backend.flush().ok();

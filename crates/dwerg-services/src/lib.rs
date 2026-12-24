@@ -4,3 +4,5 @@
 //! WP 2F and its neighbours fill it with FormalShell's `fs-*` crates (`docs/research/reuse.md`), one module for each
 //! service. Nothing here wakes up while nothing changes.
 #![warn(missing_docs)]
+
+pub mod clock;

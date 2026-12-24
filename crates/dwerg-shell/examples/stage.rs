@@ -1,0 +1,41 @@
+//! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
+//! icon>...`. With `keyboard` among the icons the bar has the keyboard.
+
+use dwerg_settings::{Origin, Settings};
+use dwerg_shell::{
+    Shell,
+    model::Desktop,
+    panel::{Clock, Shown, Status},
+};
+use dwerg_ui::gpui::{App, AppContext, SharedString};
+use nd_adwaita::Glyph;
+use nd_gpui::gpui_platform;
+use nd_icons::Icon;
+
+#[allow(clippy::expect_used, reason = "the test shows the message")]
+fn main() {
+    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    let mut arguments = std::env::args().skip(1);
+    let file = arguments.next().expect("a settings file");
+    let text: SharedString = arguments.next().expect("the clock's text").into();
+    // A glyph keeps the name for as long as the program runs.
+    let (asks, icons): (Vec<&str>, _) = arguments.map(|name| &*name.leak()).partition(|name| *name == "keyboard");
+    let settings = Settings::from_layers([(Origin::User, std::fs::read_to_string(file).expect("the settings"))]);
+    let settings = settings.expect("settings without a mistake");
+    gpui_platform::application().run(move |cx: &mut App| {
+        let shown = Shown {
+            desktop: cx.new(|_| Desktop::default()),
+            clock: cx.new(|_| Clock { spoken: text.clone(), text }),
+            status: cx.new(|_| match icons.is_empty() {
+                true => Status::default(),
+                false => {
+                    Status { icons: icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect() }
+                }
+            }),
+        };
+        let shell = Shell::start(settings, shown, cx);
+        if !asks.is_empty() {
+            shell.update(cx, |shell, cx| shell.focus_bar(cx));
+        }
+    });
+}
