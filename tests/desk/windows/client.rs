@@ -148,6 +148,11 @@ impl App {
         self.queue.roundtrip(&mut self.heard).unwrap();
     }
 
+    /// Sends everything and does not wait.
+    pub fn flush(&self) {
+        self.queue.flush().unwrap();
+    }
+
     /// The interface and code of the protocol error that the requests so far have to lead to.
     pub fn error(&mut self) -> (String, u32) {
         match self.queue.roundtrip(&mut self.heard) {

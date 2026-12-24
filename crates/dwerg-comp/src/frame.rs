@@ -178,6 +178,7 @@ impl State {
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
         let drawn_at = self.now();
+        self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;

@@ -115,6 +115,7 @@ impl State {
             Holder::Finger(_) => touch.cancel(self),
         }
         self.refresh_pointer();
+        self.look_below_pointer();
         if matches!(holder, Holder::Button(_)) {
             self.swallow_buttons();
         }
@@ -141,7 +142,7 @@ impl State {
         let now = self.now();
         if let Some(drag) = self.shell.drag.as_mut().filter(|drag| matches!(drag.phase, Phase::Held)) {
             drag.carry.moved(now, to.x, to.y);
-            self.look_below_drag();
+            self.refresh_pointer();
             self.redraw_all();
         }
     }

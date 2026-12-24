@@ -1,6 +1,8 @@
 //! Windows, their popups and subsurfaces, and who gets the input.
 
 pub mod client;
+mod cost;
+mod input;
 
 use std::{
     os::{fd::AsFd, unix::net::UnixStream},
@@ -503,6 +505,23 @@ fn a_surface_that_stops_being_a_subsurface_is_gone_at_once() {
     assert_eq!((picture.at(115, 120), picture.at(140, 120)), (rgba(GREEN), rgba(GREEN)), "with what is in it");
     app.sync();
     assert!(app.last(&app.pointer, "Enter").unwrap().contains(&format!("{:?}", window.surface)));
+
+    // Given to another window while the first one still has it in its picture, it is drawn in the new one alone.
+    let other = window_at(&desk, &mut app, "other", (300., 100.), (100, 100), GREEN);
+    let again = app.subcompositor.get_subsurface(&video, &window.surface, &app.handle, ());
+    again.set_position(10, 10);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    assert_eq!(desk.capture(1).at(115, 120), rgba(BLUE));
+    again.destroy();
+    let moved = app.subcompositor.get_subsurface(&video, &other.surface, &app.handle, ());
+    moved.set_position(10, 10);
+    other.surface.commit();
+    app.sync();
+    desk.frame();
+    let picture = desk.capture(1);
+    assert_eq!((picture.at(115, 120), picture.at(315, 120)), (rgba(GREEN), rgba(BLUE)));
 }
 
 #[test]

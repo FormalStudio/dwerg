@@ -1,6 +1,6 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
-use std::{ffi::CString, time::Duration};
+use std::{collections::HashMap, ffi::CString, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::{DeviceId, Picture};
@@ -50,6 +50,8 @@ struct Tree {
     on: Option<Output>,
     /// The ones that have a picture, the root among them, the lowest first.
     surfaces: Vec<Shown>,
+    /// It has to be laid again.
+    committed: bool,
     /// Nodes that show pieces of the root's picture in place of the whole.
     pieces: Option<Vec<NodeId>>,
     /// Nodes that show the root's picture a second time, and take no input.
@@ -63,14 +65,24 @@ impl Tree {
 }
 
 /// A surface of a tree that has a picture.
-struct Shown {
-    surface: WlSurface,
+pub(crate) struct Shown {
+    pub surface: WlSurface,
     node: NodeId,
     content: ContentId,
     /// The piece of the picture that is the whole surface, and the surface's size.
     source: Rect,
     /// From the corner of the root.
     rect: Rect,
+}
+
+impl Shown {
+    /// A point of the picture as a point of the surface.
+    pub fn at(&self, point: Point) -> Point {
+        let Self { source, rect, .. } = self;
+        let x = (point.x - source.x) * rect.width / source.width;
+        let y = (point.y - source.y) * rect.height / source.height;
+        Point::new(x, y)
+    }
 }
 
 impl Tree {
@@ -100,6 +112,9 @@ pub(crate) struct Laid {
 /// How many surfaces can hang from one another, popups and subsurfaces alike. Every walk over a tree recurses, and the
 /// stack is everybody's, so a client that goes deeper is ended.
 pub(crate) const DEEPEST: usize = 64;
+
+/// How many surfaces a tree can have. Every commit in it goes through all of them, and the time is everybody's.
+const MOST: usize = 2000;
 
 /// Every surface tree that is in the scene.
 pub struct Surfaces {
@@ -158,24 +173,27 @@ impl Surfaces {
         }
     }
 
+    /// Has a tree laid again at the end of the turn.
+    fn note_commit(&mut self, root: &WlSurface) {
+        if let Some(tree) = self.tree(root) {
+            tree.committed = true;
+        }
+    }
+
     fn tree(&mut self, root: &WlSurface) -> Option<&mut Tree> {
         self.trees.iter_mut().find(|tree| tree.root == *root)
     }
 
-    fn shown(&self, node: NodeId) -> Option<(&Tree, &Shown)> {
-        self.trees.iter().find_map(|tree| {
-            let piece = tree.pieces.as_ref().is_some_and(|pieces| pieces.contains(&node));
-            let shown = if piece { tree.own() } else { tree.surfaces.iter().find(|shown| shown.node == node) };
-            Some((tree, shown?))
-        })
-    }
-
-    /// The surface a node shows, with a point of the node's picture as a point of that surface.
-    pub fn at_node(&self, node: NodeId, point: Point) -> Option<(&WlSurface, Point)> {
-        let (_, Shown { surface, source, rect, .. }) = self.shown(node)?;
-        let x = (point.x - source.x) * rect.width / source.width;
-        let y = (point.y - source.y) * rect.height / source.height;
-        Some((surface, Point::new(x, y)))
+    /// What each node shows, with the root of its tree.
+    pub(crate) fn by_node(&self) -> HashMap<NodeId, (&WlSurface, &Shown)> {
+        let mut all = HashMap::new();
+        for tree in &self.trees {
+            all.extend(tree.surfaces.iter().map(|shown| (shown.node, (&tree.root, shown))));
+            if let Some((pieces, own)) = tree.pieces.as_ref().zip(tree.own()) {
+                all.extend(pieces.iter().map(|piece| (*piece, (&tree.root, own))));
+            }
+        }
+        all
     }
 
     /// The root of the tree a surface is in, with a point of the surface as a point of the root.
@@ -184,11 +202,6 @@ impl Surfaces {
             let rect = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
             Some((tree.root.clone(), Point::new(point.x + rect.x, point.y + rect.y)))
         })
-    }
-
-    /// The root surface of a tree one of whose nodes this is.
-    pub fn root_at_node(&self, node: NodeId) -> Option<&WlSurface> {
-        self.shown(node).map(|(tree, _)| &tree.root)
     }
 }
 
@@ -223,6 +236,11 @@ pub(crate) fn geometry(root: &WlSurface) -> Option<Rect> {
 /// The height of the tree of subsurfaces under a surface, itself included.
 fn height(surface: &WlSurface) -> usize {
     1 + get_children(surface).iter().filter(|child| *child != surface).map(height).max().unwrap_or(0)
+}
+
+/// How many surfaces a tree of subsurfaces has, the root included.
+fn size(root: &WlSurface) -> usize {
+    1 + get_children(root).iter().filter(|child| *child != root).map(size).sum::<usize>()
 }
 
 /// The pixels of a surface's picture, or nothing before it has one.
@@ -275,6 +293,7 @@ impl State {
             node,
             on: None,
             surfaces: Vec::new(),
+            committed: false,
             pieces: None,
             previews: Vec::new(),
         });
@@ -330,9 +349,13 @@ impl State {
             },
             |_, _, _| true,
         );
+        #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]
+        let mut old: HashMap<_, _> =
+            old.into_iter().map(|shown| (shown.surface, (shown.node, shown.content))).collect();
         let mut surfaces = Vec::with_capacity(found.len());
+        let mut grown = false;
         for (surface, at) in found {
-            let known = old.iter().find(|shown| shown.surface == surface).map(|shown| (shown.node, shown.content));
+            let known = old.get(&surface).copied();
             let content = known.map_or_else(
                 || {
                     self.surfaces.last_content += 1;
@@ -357,18 +380,17 @@ impl State {
                 None => self.scene.insert(parent, Node { input: true, ..Node::new(rect, content_of_node) }),
             };
             let Some(node) = node else { continue };
-            self.scene.restack(node, None);
             if let Some(node) = self.scene.node_mut(node) {
                 node.visible = whole || surface != *root;
             }
+            grown |= old.remove(&surface).is_none();
             surfaces.push(Shown { surface, node, content, source, rect });
         }
-        let is_new = |shown: &Shown| !old.iter().any(|before| before.surface == shown.surface);
-        let grown = surfaces.iter().any(is_new);
-        for gone in old.iter().filter(|before| !surfaces.iter().any(|shown| shown.surface == before.surface)) {
-            self.scene.remove(gone.node);
-            self.remove_picture(gone.content);
+        for (node, content) in old.into_values() {
+            self.scene.remove(node);
+            self.remove_picture(content);
         }
+        self.scene.restack_all(parent, &surfaces.iter().map(|shown| shown.node).collect::<Vec<_>>());
         if let Some(tree) = self.surfaces.tree(root) {
             tree.surfaces = surfaces;
         }
@@ -376,6 +398,18 @@ impl State {
             self.tree_on_output(root);
         }
         self.lay_children(root);
+    }
+
+    /// Lays the trees that something was committed in since the last time, or taken out of. Once for each turn of the
+    /// event loop and before a frame, since a client can commit each of its surfaces in one turn.
+    pub(crate) fn lay_committed(&mut self) {
+        let trees = self.surfaces.trees.iter_mut();
+        let committed = trees.filter_map(|tree| std::mem::take(&mut tree.committed).then(|| tree.root.clone()));
+        for root in committed.collect::<Vec<_>>() {
+            self.update_tree(&root);
+            self.lay_previews(&root);
+            self.frame_soon(&root);
+        }
     }
 
     /// Tells the surfaces of a tree the output they are on and its scale, which is also what a root that has no picture
@@ -473,8 +507,7 @@ impl State {
 
     /// Sees to the callback of a tree that no output shows.
     pub(crate) fn frame_soon(&mut self, root: &WlSurface) {
-        let nodes = self.surfaces.trees().find(|(surface, _)| *surface == root).map(|(_, nodes)| nodes);
-        if let Some(nodes) = nodes {
+        if let Some(nodes) = self.surfaces.trees.iter().find(|tree| tree.root == *root).map(Tree::nodes) {
             self.frame_unseen(root, &nodes, self.unseen_wait(root));
         }
     }
@@ -525,6 +558,9 @@ impl CompositorHandler for State {
         if above + height(surface) > DEEPEST {
             let error = wl_subcompositor::Error::BadParent;
             self.end_client::<WlSubcompositor>(surface, error, &format!("over {DEEPEST} subsurfaces in each other"));
+        } else if size(&root_of(parent)) > MOST {
+            let error = wl_subcompositor::Error::BadParent;
+            self.end_client::<WlSubcompositor>(surface, error, &format!("over {MOST} surfaces in a tree"));
         }
     }
 
@@ -535,20 +571,20 @@ impl CompositorHandler for State {
             return;
         }
         let root = root_of(surface);
-        if root != *surface || !self.commit_shell(&root) {
+        if root == *surface && self.commit_shell(&root) {
+            self.frame_soon(&root);
+        } else {
             if !self.commit_popup(&root) {
                 self.commit_window(&root);
             }
-            self.update_tree(&root);
-            self.lay_previews(&root);
+            self.surfaces.note_commit(&root);
         }
-        self.frame_soon(&root);
         self.refresh_pointer();
         self.redraw_all();
     }
 
     fn subsurface_destroyed(&mut self, _: &WlSurface, parent: &WlSurface) {
-        self.update_tree(&root_of(parent));
+        self.surfaces.note_commit(&root_of(parent));
         self.refresh_pointer();
         self.redraw_all();
     }
@@ -557,10 +593,7 @@ impl CompositorHandler for State {
         self.forget_unseen(surface);
         self.shell_surface_lost(surface);
         self.drop_tree(surface);
-        let of = self.surfaces.trees.iter().find(|tree| tree.surfaces.iter().any(|shown| shown.surface == *surface));
-        if let Some(root) = of.map(|tree| tree.root.clone()) {
-            self.update_tree(&root);
-        }
+        self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();
         self.redraw_all();
     }

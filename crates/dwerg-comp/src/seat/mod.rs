@@ -34,9 +34,11 @@ pub struct Seats {
     seat: Seat<State>,
     /// On the desktop.
     pointer: Point,
-    /// The surface the pointer was sent to last and the point in it, so that a frame in which nothing moved below it is
-    /// not a movement.
-    sent: Option<(WlSurface, Point)>,
+    /// The surface that was under the pointer last and the point in it, or that there was none, so that a frame in which
+    /// nothing moved below it is not a movement. None when the pointer itself moved.
+    sent: Option<Option<(WlSurface, Point)>>,
+    /// Something may have moved below the pointer.
+    moved_below: bool,
     /// Buttons whose press a surface may have heard of.
     pressed_buttons: BTreeSet<u32>,
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
@@ -67,6 +69,7 @@ impl Seats {
             seat,
             pointer: Point::default(),
             sent: None,
+            moved_below: false,
             pressed_buttons: BTreeSet::new(),
             swallowed_buttons: BTreeSet::new(),
             swallowed_fingers: BTreeSet::new(),
@@ -114,16 +117,17 @@ impl State {
         let output = self.output_at(at)?;
         let origin = self.outputs.rect(output)?;
         let modal = self.shell_modal();
+        let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
-            let Some((surface, point)) = self.surfaces.at_node(node, point) else { return false };
-            let base = self.surfaces.root_at_node(node).map(|root| self.xdg.base(root));
-            takes_input(surface, point)
-                && modal.is_none_or(|modal| base.as_ref() == Some(modal))
-                && base.is_some_and(|base| !self.shell_ignores_pointer(&base))
+            let Some((root, shown)) = surfaces.get(&node) else { return false };
+            let base = self.xdg.base(root);
+            takes_input(&shown.surface, shown.at(point))
+                && modal.is_none_or(|modal| base == *modal)
+                && !self.shell_ignores_pointer(&base)
         };
         let (node, point) = self.scene.hit(output, self.now(), Point::new(at.x - origin.x, at.y - origin.y), takes)?;
-        let (surface, point) = self.surfaces.at_node(node, point)?;
-        Some((surface.clone(), point))
+        let (_, shown) = surfaces.get(&node)?;
+        Some((shown.surface.clone(), shown.at(point)))
     }
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
@@ -149,7 +153,9 @@ impl State {
             self.drag_moved(to);
         }
         self.seats.sent = None;
+        // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
+        self.look_below_pointer();
     }
 
     /// The pointer moved by this much.
@@ -158,17 +164,28 @@ impl State {
         self.pointer_moved(Point::new(from.x + by.x, from.y + by.y));
     }
 
-    /// Looks again at what is under the pointer, after something moved below it.
+    /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event
+    /// loop, since that goes through all of the scene, and every commit of every client asks for it.
     pub(crate) fn refresh_pointer(&mut self) {
+        self.seats.moved_below = true;
+    }
+
+    /// Looks for what is under the pointer when that may have changed. At the end of a turn, and before anything that goes
+    /// to what is under it.
+    pub(crate) fn look_below_pointer(&mut self) {
+        self.lay_committed();
+        if !std::mem::take(&mut self.seats.moved_below) {
+            return;
+        }
         self.look_below_drag();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let at = self.seats.pointer;
         let under = self.focus_at(at);
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
-        if under.is_some() && under == self.seats.sent || under.is_none() && pointer.current_focus().is_none() {
+        if self.seats.sent.as_ref() == Some(&under) {
             return;
         }
-        self.seats.sent.clone_from(&under);
+        self.seats.sent = Some(under.clone());
         // Smithay subtracts the second value from the pointer's place, which has to give the point in the surface.
         let focus = under.map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let event = MotionEvent {
@@ -211,6 +228,7 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
+        self.look_below_pointer();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -263,6 +281,7 @@ impl State {
 
     /// A wheel turned, or two fingers moved.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
+        self.look_below_pointer();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         pointer.axis(self, frame);
         pointer.frame(self);
