@@ -108,7 +108,7 @@ pub struct Screen {
     /// Until when the pointer waits, for which there is a timer.
     pub held: Option<Time>,
     /// Whether something that is seen is on an overlay plane.
-    pub overlaid: bool,
+    overlaid: bool,
     /// How long the last call took that handed a frame over from another thread.
     pub call: Duration,
     /// What it showed.
@@ -155,6 +155,11 @@ impl Screen {
             call: Duration::ZERO,
             did: report::Display { mode: format!("{width}x{height}@{hertz:.3}"), ..Default::default() },
         }
+    }
+
+    /// Whether something is on an overlay plane, or will be when the frame in flight is seen.
+    pub fn overlaid(&self) -> bool {
+        self.overlaid || self.flight.as_ref().is_some_and(|flight| flight.overlaid)
     }
 
     fn rested(&self, now: Time) -> bool {

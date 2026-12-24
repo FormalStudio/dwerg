@@ -563,7 +563,7 @@ impl Tty {
         if self.paused || self.foreign {
             return;
         }
-        let overlaid = self.card.screens().any(|screen| screen.overlaid);
+        let overlaid = self.card.screens().any(Screen::overlaid);
         for (key, (connector, monitor)) in self.card.found.clone() {
             match (self.card.places.get_mut(&key), monitor) {
                 // Those give up their overlay planes first.

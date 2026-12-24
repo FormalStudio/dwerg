@@ -1,6 +1,6 @@
 //! The compositor on real displays with its test control socket, as `tests/vm` starts it in the virtual machine:
-//! `dwerg-tty-desk <control socket> <wayland socket>`. With `DWERG_TTY_TEST=loop` its main thread runs without a rest for a
-//! second, two seconds after the start.
+//! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that. With
+//! `DWERG_TTY_TEST=loop` its main thread runs without a rest for a second, two seconds after the start.
 
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut next = || arguments.next().ok_or("too few arguments");
     let control = next()?.into();
     let socket = next()?.to_string_lossy().into_owned();
-    let options = Options { socket: Some(socket), control: Some(control), pointer: true, ..Default::default() };
+    let shell = arguments.collect();
+    let options = Options { socket: Some(socket), control: Some(control), pointer: true, shell, ..Default::default() };
     let loops = std::env::var("DWERG_TTY_TEST").is_ok_and(|test| test == "loop");
     let compositor = Compositor::new(options, |handle| {
         if loops {
