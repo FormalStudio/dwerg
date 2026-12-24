@@ -449,13 +449,15 @@ fn slots(cards: &[Card]) -> io::Result<Vec<(&Card, u32)>> {
 /// A look asks for the buffer after its flip was reported, and by then the desktop can have committed the next
 /// one, which is not on the screen yet. A commit between the flip and the question shows that. An output takes
 /// one commit per flip, so the next flip tells: if it finds the same buffer, the look was early and the change
-/// belongs to the next flip. Which screen a commit was for is not known, so a commit to the other screen in that
-/// same moment, with a flip that repeats a buffer, is taken for an early look too.
+/// goes to the next flip. It is not sure, because what the first flip brought was never seen. Which screen a
+/// commit was for is not known, so a commit to the other screen in that same moment, with a flip that repeats a
+/// buffer, is taken for an early look too.
 fn resolve(frames: &[Frame], flips: &[Flip], commits: &[u64]) -> (Vec<Frame>, Vec<Flip>) {
     let raced = |f: &Flip| commits.iter().any(|c| (f.t + 1..=f.seen).contains(c));
     let looked = |f: &Flip| frames.iter().any(|s| (s.output, s.t) == (f.output, f.t));
-    let flips: Vec<Flip> = flips.iter().map(|f| Flip { looked: looked(f), ..*f }).collect();
+    let mut flips: Vec<Flip> = flips.iter().map(|f| Flip { looked: looked(f), ..*f }).collect();
     let mut out = frames.to_vec();
+    let mut early = Vec::new();
     for frame in &mut out {
         let mut own = flips.iter().filter(|f| f.output == frame.output);
         let before = own.clone().take_while(|f| f.t < frame.t).last();
@@ -466,9 +468,14 @@ fn resolve(frames: &[Frame], flips: &[Flip], commits: &[u64]) -> (Vec<Frame>, Ve
             if raced(next) {
                 frame.sure = false;
             } else if next.fb == flip.fb {
+                early.push((flip.output, flip.t));
+                frame.sure = false;
                 frame.t = next.t;
             }
         }
+    }
+    for flip in &mut flips {
+        flip.looked &= !early.contains(&(flip.output, flip.t));
     }
     (out, flips)
 }
@@ -857,7 +864,13 @@ mod tests {
     fn a_look_that_raced_a_commit_gives_its_change_to_the_next_flip() {
         // Buffer 2 is committed at 105, after the flip at 100 and before the look at 110 asks.
         let looks = [seen(100, 2, 500), seen(200, 2, 0), seen(300, 3, 400)];
-        assert_eq!(times(&looks, &[90, 105, 280]), [(200, 500, true), (200, 0, true), (300, 400, true)]);
+        assert_eq!(times(&looks, &[90, 105, 280]), [(200, 500, false), (200, 0, true), (300, 400, true)]);
+        // What came at 100 was not seen, so that refresh is not a missed one.
+        let (flips, frames): (Vec<_>, Vec<_>) = looks.iter().cloned().unzip();
+        assert_eq!(
+            resolve(&frames, &flips, &[90, 105, 280]).1.iter().map(|f| f.looked).collect::<Vec<_>>(),
+            [false, true, true]
+        );
         // The same without the race: a desktop that shows one buffer twice.
         assert_eq!(times(&looks, &[90, 180, 280])[0], (100, 500, true));
         // The commit was for the other screen, because this one went on to another buffer.

@@ -88,6 +88,13 @@ class Host:
         folder.mkdir()
         for name in ("labd", "window"):
             setattr(self, name, Path(shutil.copy2(getattr(self, name), folder)))
+        self.real, self.bin = folder / "real", folder / "bin"
+        self.bin.mkdir()
+        shutil.copy2(HERE / "real/real.py", self.bin)
+        (self.bin / "host.json").write_text(json.dumps(self.settings))
+        self.real.mkdir()
+        for f in REAL:
+            (shutil.copytree if f.is_dir() else shutil.copy2)(f, self.real / f.name)
         self.payloads = {}
         for name, slot in slots.items():
             source = REPO / slot.get("payload", "-") / self.arch
@@ -197,9 +204,8 @@ class Real(Guest):
         self.on, self.command, self.writing = host, slot["real"], threading.Lock()
         self.place, tree = f"{host.dir}/real-runs/{run}", host.payloads.get(name, Path("-")) / "root"
         host.run(f"mkdir -p ~/{self.place}/real; find ~/{host.dir}/real-runs -mindepth 1 -maxdepth 1 -mtime +1 -exec rm -rf {{}} +")
-        subprocess.run(["rsync", "-a", "--delete", "--chmod=D755,F755", str(host.labd), str(host.window), *map(str, REAL),
-                        f"{host.name}:{self.place}/real/"], check=True)
-        host.run(f"cp -r bin ~/{self.place}/")
+        subprocess.run(["rsync", "-a", "--delete", "--chmod=D755,F755", str(host.labd), str(host.window), f"{host.real}/", f"{host.name}:{self.place}/real/"], check=True)
+        subprocess.run(["rsync", "-a", "--delete", f"{host.bin}/", f"{host.name}:{self.place}/bin/"], check=True)
         self.options = ["--beat"]
         if tree.is_dir():
             subprocess.run(["rsync", "-a", "--delete", f"{tree}/", f"{host.name}:{self.place}/root-{name}/"], check=True)
