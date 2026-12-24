@@ -21,7 +21,7 @@ struct Arguments {
     no_plugins: bool,
 }
 
-/// The user's settings, or the defaults when there are none or they are wrong.
+/// The user's settings, and the default of each one that the file does not say or has a mistake in.
 fn settings(file: &Path) -> Settings {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -31,10 +31,9 @@ fn settings(file: &Path) -> Settings {
             return Settings::default();
         }
     };
-    Settings::from_layers([(Origin::User, text)]).unwrap_or_else(|error| {
-        tracing::error!("{}: {error}", file.display());
-        Settings::default()
-    })
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
+    mistakes.iter().for_each(|mistake| tracing::error!("{}: {mistake}", file.display()));
+    settings
 }
 
 fn main() {

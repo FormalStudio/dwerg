@@ -178,6 +178,13 @@ impl Stage {
         std::fs::read_to_string(self.folder.path().join("settings.toml")).unwrap()
     }
 
+    /// Changes them as the user does with an editor.
+    pub fn edit_settings(&self, from: &str, to: &str) {
+        let text = self.settings();
+        assert!(text.contains(from));
+        std::fs::write(self.folder.path().join("settings.toml"), text.replace(from, to)).unwrap();
+    }
+
     /// Whether an app was started.
     pub fn started(&self, name: &str) -> bool {
         self.folder.path().join(name).exists()

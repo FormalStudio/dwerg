@@ -9,13 +9,15 @@
 //! its own section to [`Settings`] as a struct with `#[serde(default)]`.
 #![warn(missing_docs)]
 
+mod check;
 mod write;
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use write::{NotWritten, write_pinned};
+pub use check::Mistake;
+pub use write::{NotWritten, PinChange, of_pin, write_pin};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
 pub fn user_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -33,16 +35,6 @@ pub enum Origin {
     Plugin(String),
     /// The user's file.
     User,
-}
-
-/// A layer that could not be read.
-#[derive(Debug, thiserror::Error)]
-#[error("{origin:?}: {error}")]
-pub struct Invalid {
-    /// Which one.
-    pub origin: Origin,
-    /// What is wrong, with the line.
-    pub error: String,
 }
 
 /// How things look.
@@ -214,24 +206,33 @@ pub struct Settings {
 
 impl Settings {
     /// Reads layers over the defaults, each as the text of a TOML file. The order is the origins', not the given one.
-    /// One wrong layer makes the whole invalid, and the caller keeps the settings it has.
-    pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>) -> Result<Self, Invalid> {
-        let mut read = Vec::new();
+    ///
+    /// Each key stands on its own: a wrong value leaves its key as it was in `last`, and an unknown one counts for
+    /// nothing. A layer that is not TOML stays as it was there as a whole. All of that is told.
+    pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>, last: &Self) -> (Self, Vec<Mistake>) {
+        let (mut read, mut mistakes) = (Vec::new(), Vec::new());
         for (origin, text) in layers {
-            // As the whole type first, since only that knows the line of a wrong value.
-            let checked = toml::from_str::<Values>(&text).and_then(|_| toml::from_str::<toml::Table>(&text));
-            match checked {
-                Ok(table) => read.push((origin, table)),
-                Err(error) => return Err(Invalid { origin, error: error.to_string() }),
-            }
+            let before = last.layers.iter().find(|(of, _)| *of == origin).map(|(_, table)| table);
+            let table = check::layer(&origin, &text, before, &mut mistakes);
+            read.push((origin, table));
         }
         read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
-        let values: Values =
-            all.try_into().map_err(|e: toml::de::Error| Invalid { origin: Origin::User, error: e.to_string() })?;
-        let Values { appearance, access, fonts, bar, clock, dock } = values;
-        Ok(Self { appearance, access, fonts, bar, clock, dock, layers: read })
+        let Values { appearance, access, fonts, bar, clock, dock } = match all.try_into() {
+            Ok(values) => values,
+            Err(error) => {
+                let error: toml::de::Error = error;
+                mistakes.push(Mistake {
+                    origin: Origin::User,
+                    key: String::new(),
+                    line: None,
+                    error: error.to_string(),
+                });
+                return (last.clone(), mistakes);
+            }
+        };
+        (Self { appearance, access, fonts, bar, clock, dock, layers: read }, mistakes)
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.
@@ -258,26 +259,30 @@ fn merge(into: &mut toml::Table, from: &toml::Table) {
 mod tests {
     use super::*;
 
+    fn read(layers: impl IntoIterator<Item = (Origin, &'static str)>) -> Settings {
+        let layers = layers.into_iter().map(|(origin, text)| (origin, text.to_owned()));
+        let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+        assert_eq!(mistakes, []);
+        settings
+    }
+
     #[test]
     fn the_user_wins_over_a_plugin_and_each_value_knows_its_origin() {
-        let settings = Settings::from_layers([
-            (Origin::User, "[appearance]\ndark = true".into()),
-            (Origin::Plugin("calm".into()), "[appearance]\ndark = false\nreduced-motion = true".into()),
-        ])
-        .unwrap();
+        let calm = Origin::Plugin("calm".into());
+        let settings = read([
+            (Origin::User, "[appearance]\ndark = true"),
+            (calm.clone(), "[appearance]\ndark = false\nreduced-motion = true"),
+        ]);
         assert!(settings.appearance.dark && settings.appearance.reduced_motion);
         assert_eq!(settings.origin("appearance.dark"), &Origin::User);
-        assert_eq!(settings.origin("appearance.reduced-motion"), &Origin::Plugin("calm".into()));
+        assert_eq!(settings.origin("appearance.reduced-motion"), &calm);
         assert_eq!(settings.origin("access.programs"), &Origin::Default);
     }
 
     #[test]
     fn a_list_of_the_user_takes_the_place_of_the_default_and_leaves_the_others() {
-        let settings = Settings::from_layers([(
-            Origin::User,
-            "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"".into(),
-        )])
-        .unwrap();
+        let settings =
+            read([(Origin::User, "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"")]);
         assert!(settings.bar.left.is_empty());
         assert_eq!(settings.bar.center, ["clock"]);
         assert_eq!((settings.clock.format, settings.clock.date), (Some(Hours::HalfDay), true));
@@ -285,8 +290,26 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_value_names_its_line() {
-        let error = Settings::from_layers([(Origin::User, "[appearance]\n\ndark = 3".into())]).unwrap_err();
-        assert!(error.error.contains("line 3"), "{error}");
+    fn a_mistake_costs_its_own_key_only_and_names_its_line() {
+        let last = read([(Origin::User, "[appearance]\ndark = true\n[fonts]\nscale = 1.5")]);
+        let text = "[appearance]\ndark = 3\nicons = \"Mine\"\ncolours = { a = \"#fff\", b = 1 }\n\n\
+                    [dock]\npinned = [\"mine.A\"]\nrunning = 1\n[dock2]\nx = 1\ny = 2";
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, text.into())], &last);
+        assert_eq!(settings.dock.pinned, ["mine.A"]);
+        assert_eq!((settings.appearance.dark, &*settings.appearance.icons), (true, "Mine"), "dark is as it was");
+        assert_eq!(settings.appearance.colours, BTreeMap::from([("a".into(), "#fff".into())]));
+        assert_eq!((settings.dock.running, settings.fonts.scale), (true, 1.), "and what it never was is the default");
+        let mut told: Vec<_> = mistakes.iter().map(|mistake| (&*mistake.key, mistake.line)).collect();
+        told.sort();
+        let lines = [("appearance.colours.b", 4), ("appearance.dark", 2), ("dock.running", 8), ("dock2", 9)];
+        assert_eq!(told, lines.map(|(key, line)| (key, Some(line))));
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_leaves_everything_as_it_was() {
+        let last = read([(Origin::User, "[appearance]\ndark = true")]);
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, "[fonts]\nscale = 2\n[dock".into())], &last);
+        assert_eq!(settings, last);
+        assert!(mistakes[0].to_string().contains("line 3"), "{}", mistakes[0]);
     }
 }

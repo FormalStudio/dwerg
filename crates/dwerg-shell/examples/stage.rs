@@ -24,8 +24,9 @@ fn main() {
     // A glyph keeps the name for as long as the program runs.
     let (asks, icons): (Vec<&str>, _) =
         arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
-    let settings = Settings::from_layers([(Origin::User, std::fs::read_to_string(&file).expect("the settings"))]);
-    let settings = settings.expect("settings without a mistake");
+    let written = std::fs::read_to_string(&file).expect("the settings");
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, written)], &Settings::default());
+    mistakes.iter().for_each(|mistake| tracing::error!("{mistake}"));
     gpui_platform::application().run(move |cx: &mut App| {
         let shown = Shown {
             desktop: cx.new(|_| Desktop::default()),

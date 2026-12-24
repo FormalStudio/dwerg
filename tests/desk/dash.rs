@@ -491,6 +491,25 @@ fn the_keyboard_moves_an_app_too() {
 }
 
 #[test]
+fn a_pin_goes_into_the_file_as_it_is_now_whatever_else_is_wrong_in_it() {
+    let settings = pinned(2, "[dock2]\n# Mine\nx = 1\n");
+    let scene = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() };
+    let stage = Scene { focus: Some("focus-dash"), ..scene }.open();
+    stage.overview(1);
+    stage.edit_settings("Videos\"", "Videos\", \"org.example.Music\"");
+    let with_alt = |code| {
+        stage.desk.control(&Command::Key { code: ALT, pressed: true });
+        stage.key(code);
+        stage.desk.control(&Command::Key { code: ALT, pressed: false });
+    };
+    with_alt(RIGHT);
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser"], "it goes to the end, which is another one now");
+    assert!(stage.settings().ends_with("[dock2]\n# Mine\nx = 1\n"));
+    with_alt(LEFT_KEY);
+    assert_eq!(pins(&stage), ["Videos", "Browser", "Music"], "the dash has the one of the editor too");
+}
+
+#[test]
 fn apps_that_do_not_fit_scroll_under_a_carried_one() {
     let names: Vec<_> = (0..40).map(|i| format!("App{i}")).collect();
     let apps: Vec<_> = names.iter().enumerate().map(|(i, name)| (name.as_str(), APPS[i % APPS.len()].1)).collect();

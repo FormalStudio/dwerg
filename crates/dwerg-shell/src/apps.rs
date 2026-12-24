@@ -1,9 +1,9 @@
 //! The apps of the dash: the pinned ones and those that run, each with its windows.
 
-use std::{path::PathBuf, sync::Once};
+use std::path::PathBuf;
 
 use dwerg_services::apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch};
-use dwerg_settings::{Click, Dock, write_pinned};
+use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
 use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
 use crate::{
@@ -48,8 +48,9 @@ pub struct Apps {
     dock: Dock,
     /// The user's settings.
     file: Option<PathBuf>,
-    /// The last change on its way there.
+    /// The last change on its way there, and how many there were.
     saves: Task<()>,
+    changes: usize,
     /// Until they are read there is no telling which pins are apps.
     installed: Option<AllApps>,
     entries: Vec<Entry>,
@@ -60,17 +61,25 @@ impl Apps {
     pub fn start(dock: &Dock, file: Option<PathBuf>, desktop: Entity<Desktop>, cx: &mut App) -> Entity<Self> {
         let this = cx.new(|cx| {
             cx.observe(&desktop, |apps: &mut Self, _, cx| apps.refresh(cx)).detach();
-            Self { desktop, dock: dock.clone(), file, saves: Task::ready(()), installed: None, entries: Vec::new() }
+            Self {
+                desktop,
+                dock: dock.clone(),
+                file,
+                saves: Task::ready(()),
+                changes: 0,
+                installed: None,
+                entries: Vec::new(),
+            }
         });
         let variable = |name: &str| std::env::var(name).ok();
         let (folders, session) = (apps::folders(variable), Session::new(variable));
         let apps = this.downgrade();
         cx.spawn(async move |cx| {
             loop {
-                // Watched first, so that no change between the two is missed.
-                let watch = Watch::new(&folders);
                 let (from, session) = (folders.clone(), session.clone());
-                let installed = cx.background_spawn(async move { AllApps::read(&from, &session) }).await;
+                // Watched first, so that no change between the two is missed.
+                let read = async move { (Watch::new(&from), AllApps::read(&from, &session)) };
+                let (watch, installed) = cx.background_spawn(read).await;
                 let told = apps.update(cx, |apps, cx| {
                     apps.installed = Some(installed);
                     apps.refresh(cx);
@@ -148,10 +157,7 @@ impl Apps {
                 }
             }
             Offer::Pin => self.pin(id, None, cx),
-            Offer::Unpin => {
-                self.dock.pinned.retain(|pin| of_pin(pin) != id);
-                self.repin(cx);
-            }
+            Offer::Unpin => self.change_pins(PinChange::Take(id.to_owned()), cx),
             Offer::Quit => {
                 let windows = self.entries.iter().find(|entry| entry.id == id).map(|entry| entry.windows.clone());
                 let desktop = self.desktop.read(cx);
@@ -162,11 +168,7 @@ impl Apps {
 
     /// Pins an app before another one, or after all of them. One that is pinned moves there.
     pub fn pin(&mut self, id: &str, before: Option<&str>, cx: &mut Context<Self>) {
-        let pins = with_pin(&self.dock.pinned, id, before);
-        if pins != self.dock.pinned {
-            self.dock.pinned = pins;
-            self.repin(cx);
-        }
+        self.change_pins(PinChange::Put { id: id.to_owned(), before: before.map(Into::into) }, cx);
     }
 
     /// Takes an app one place onwards or back among the pinned ones. One that only runs is after them.
@@ -184,17 +186,30 @@ impl Apps {
         }
     }
 
-    /// Shows the pins that there are now, and saves them after what is being saved.
-    fn repin(&mut self, cx: &mut Context<Self>) {
+    /// Shows the pins with a change, and makes it in the user's file after those that are on their way there.
+    fn change_pins(&mut self, change: PinChange, cx: &mut Context<Self>) {
+        let unsaid = std::mem::take(&mut self.dock.pinned);
+        self.dock.pinned = change.of(&unsaid);
+        if self.dock.pinned == unsaid {
+            return;
+        }
         self.refresh(cx);
         let Some(file) = self.file.clone() else { return };
-        let (pinned, before) = (self.dock.pinned.clone(), std::mem::replace(&mut self.saves, Task::ready(())));
-        self.saves = cx.background_spawn(async move {
+        self.changes += 1;
+        let (number, before) = (self.changes, std::mem::replace(&mut self.saves, Task::ready(())));
+        self.saves = cx.spawn(async move |apps, cx| {
             before.await;
-            if let Err(error) = write_pinned(&file, &pinned) {
+            let shown = file.display().to_string();
+            match cx.background_spawn(async move { write_pin(&file, &change, &unsaid) }).await {
+                // The user may have changed others in the file.
+                Ok(pinned) => drop(apps.update(cx, |apps, cx| {
+                    if apps.changes == number {
+                        apps.dock.pinned = pinned;
+                        apps.refresh(cx);
+                    }
+                })),
                 // Some have a file that a program makes for them. The pins are then as they are until the session ends.
-                static TOLD: Once = Once::new();
-                TOLD.call_once(|| tracing::error!("pinned apps are not saved in {}: {error}", file.display()));
+                Err(error) => tracing::error!("the change of a pinned app is not saved in {shown}: {error}"),
             }
         });
     }
@@ -211,20 +226,6 @@ impl Apps {
             .detach();
         });
     }
-}
-
-/// The app's id in a pin, which some write with the ending of its file.
-fn of_pin(pin: &str) -> &str {
-    pin.strip_suffix(".desktop").unwrap_or(pin)
-}
-
-/// The pins with an app before another one, or after all of them. One that no app is installed for keeps its place.
-fn with_pin(pins: &[String], id: &str, before: Option<&str>) -> Vec<String> {
-    let (own, mut pins): (Vec<_>, Vec<_>) = pins.iter().cloned().partition(|pin| of_pin(pin) == id);
-    let at = before.and_then(|before| pins.iter().position(|pin| of_pin(pin) == before));
-    let own = own.into_iter().next().unwrap_or_else(|| id.to_owned());
-    pins.insert(at.unwrap_or(pins.len()), own);
-    pins
 }
 
 fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<(SharedString, Offer)>> {
@@ -333,21 +334,6 @@ mod tests {
         assert_eq!(shown(&pins, true, &windows), [std::slice::from_ref(&files), &others].concat());
         assert_eq!(shown(&pins, false, &windows), [files]);
         assert_eq!(shown(&[], true, &[]), []);
-    }
-
-    #[test]
-    fn a_pin_goes_before_another_or_to_the_end() {
-        let pins = ["a", "gone", "b.desktop", "c"].map(String::from);
-        for (id, before, after) in [
-            ("c", Some("b"), ["a", "gone", "c", "b.desktop"].as_slice()),
-            ("b", Some("a"), &["b.desktop", "a", "gone", "c"]),
-            ("a", None, &["gone", "b.desktop", "c", "a"]),
-            ("new", Some("a"), &["new", "a", "gone", "b.desktop", "c"]),
-            ("new", None, &["a", "gone", "b.desktop", "c", "new"]),
-            ("c", None, &["a", "gone", "b.desktop", "c"]),
-        ] {
-            assert_eq!(with_pin(&pins, id, before), after, "{id} before {before:?}");
-        }
     }
 
     #[test]

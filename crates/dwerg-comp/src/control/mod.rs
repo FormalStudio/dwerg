@@ -436,7 +436,13 @@ impl State {
                 let place = place.map(|(x, y)| Point::new(x, y));
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
-            Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
+            Command::Settings { toml } => {
+                let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
+                if let Some(mistake) = mistakes.into_iter().next() {
+                    return Err(mistake.into());
+                }
+                self.set_settings(settings);
+            }
             Command::Connect { output } => {
                 let output = output.parse()?;
                 self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
