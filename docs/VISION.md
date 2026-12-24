@@ -17,7 +17,11 @@ then on any Linux machine.
    The emoji picker is new and has to be better than Smile opened by a key, which he has today. So is a panel for AirPods and for Nothing and CMF headphones: battery, noise control, and
    the settings their own apps have.
 5. It has a plugin system, and a plugin cannot freeze or crash the desktop.
-6. Its apps are NativeDesktop apps. Trove is the file manager.
+6. Its apps are NativeDesktop apps. Trove is the file manager. The shell and these apps draw GNOME's
+   look with one shared package, which draws outlines, rings and corners better than GTK does.
+   Colours can follow the wallpaper, as in Material You: shell, NativeDesktop apps, GTK, Qt and the
+   terminal change together and at once, without starting an app again. A fixed theme or GNOME's own
+   colours stay possible.
 
 7. It is designed better than FormalShell, the owner's earlier shell. FormalShell's features and
    service code may be reused, its look and layout may not. GNOME's finish is the lowest bar.
