@@ -243,7 +243,7 @@ has to name members, not only services.
 | [A whole part](#replacing-a-part) | the tree of the dock, calendar, quick settings, switcher or OSD | drawn by the shell; the core one takes over |
 | [Gesture action](#gesture-actions) | an id and a label | the user gives it a gesture; no finger positions |
 | [Curves](#curves-and-speeds) | numbers | checked, then the same formulas as the core's |
-| [Window layout](#window-layouts) | a table, or a split tree when asked | the core layout is there first |
+| [Window manager](#window-layouts) | arrangements as trees, focus by direction, its own commands and keys; or a table as data | the compositor carries it out and never waits; the core's layout takes over |
 | Background work | `every`, `at`, `when` online, unlocked or resumed | the shell owns the timers |
 
 **Data instead of callbacks** is the rule wherever the answer is needed within a frame. A plugin that has to be asked
@@ -356,41 +356,36 @@ No curve as a function: it would be called for each part in each frame.
 
 ### Window layouts
 
-**As a table,** which covers most tiling extensions. For one, two, three and more windows it lists the places, in parts of the free area:
+A plugin can be a window manager: where windows go, how the focus moves between them, and the commands and keys for it. That is [requirement 11](../VISION.md), so the spike decides how a plugin answers and not whether it may.
+[tiling.md](../design/tiling.md#a-plugin-as-window-manager) has the design. In short:
+
+* **It answers in the core's own language.** Free, dwindle and scrolling are functions that return an *arrangement*, a small tree of splits with shares, stacks and columns, and so is the plugin's. No rectangles: the compositor keeps the smallest sizes, lets the
+  user pull a border and moves a strip under the finger, all without asking.
+* **Nobody waits for it.** The compositor goes on with what it has, best with what the plugin has said beforehand for one more window, and moves the windows when the answer comes. That can be a second movement, never a missed frame.
+* **When it stops, nothing moves.** The core's layout goes on from the arrangement that is there.
+
+**As a table,** for a plugin without code. Trees for one, two, three and more windows, filled in the workspace's order:
 
 ```toml
 [[layout]]
 id = "main-and-stack"
-windows.1 = [[0, 0, 1, 1]]
-windows.2 = [[0, 0, 0.6, 1], [0.6, 0, 0.4, 1]]
-windows.more = { first = [0, 0, 0.6, 1], rest = "rows" }   # rows, columns or grid in what is left
+windows.2 = { row = [0.6, 0.4] }
+windows.more = { row = [0.6, { share = 0.4, column = "rest" }] }
 ```
 
-`dwerg-layout` computes it like its own. No question is asked, so the cost is that of a core layout.
+`dwerg-layout` computes it like its own, so the cost is that of a core layout.
 
-**As a question, answered later.** It can work, if nobody waits for the answer:
+**As a question,** with an event, the workspace's windows as numbers with app id, limits and order, the free area, the last arrangement and a serial. It has no titles without `windows = "read"`, and needs `windows = "control"`, since it moves windows.
 
-1. A window opens. The compositor places it by the core layout at once and sends its first size.
-2. In the same moment the shell asks the plugin: the workspace's windows as numbers with app id, minimum size and order, the free area, and a serial.
-   It sends no titles without `windows = "read"`.
-3. The plugin answers with a **split tree**: rows and columns with shares, and windows as leaves. Not rectangles, for two reasons. The compositor can enforce
-   minimum sizes, and the user can drag a border between two windows later without asking the plugin.
-4. The compositor moves the windows there, as any other change of layout. An answer with an old serial is dropped.
-
-The answer usually comes before the app has drawn anything: a round trip took 29 µs in the spike, and an app needs several milliseconds for its first frame. Then the app
-gets one corrected size and nobody sees a second movement. When it comes late, the windows glide from the core's places to the plugin's. That
-is the price, and it is a movement, not a dropped frame.
-
-* **One question at a time.** Changes meanwhile are asked as one, with the newest state.
+* **One question at a time.** Changes meanwhile are asked as one, with the newest state. An answer with an old serial, and one that nobody asked for, is dropped. So a plugin cannot move windows by itself, by a timer or in a loop.
 * **Never during a drag, a resize or a gesture.** The question waits for the release.
 * **An answer raises no question,** so a layout cannot chase itself.
-* **Checked:** each window exactly once, none added, at most 64 leaves and 8 levels, shares between 0.05 and 0.95. A wrong answer is dropped and counted.
-* **Three answers in a row later than 100 ms, or wrong,** and the workspace returns to the core layout until the plugin is started again.
-* It needs `windows = "control"`, since it moves windows.
+* **Checked by the shell and again by the compositor:** each window at most once, none added, at most 64 windows and 32 levels, shares from 0.05 to 0.95, numbers that are finite. Windows it leaves out float. A wrong answer is dropped and counted.
+* **The focus** changes only in the answer to a command of its own, which means that the user pressed its key.
+* **Three answers in a row later than 100 ms, or wrong,** and the core's layout takes over until the plugin is started again.
+* **The way out is the core's.** `Super+T` changes the layout and `Super+Shift+T` lets a window float, whatever the plugin does.
 
-**Do the table first.** The question adds a message to the protocol between shell and compositor and a second movement that people will see on a busy
-machine. None of it has run. The spike for it is: open 20 windows in a row with a plugin that answers after 0, 20 and 200 ms, and count frames,
-sizes sent to each app and the movements that can be seen.
+None of it has run. [What the spike has to settle](../design/tiling.md#what-the-spike-has-to-settle) lists the measurements before 4A fixes the message.
 
 ### Holding up against a hostile plugin
 
@@ -405,6 +400,8 @@ What the new powers could be used for, beyond [what the spike leaves open](#what
 | A switcher that hides a window or swaps two | Order and titles come from the shell. Windows without an entry are added at the end |
 | Reading window titles or notifications through a part | Elements are filled by the shell. The plugin gets numbers, unless it has the permission |
 | Settings that lock the user out: huge text, black on black, zero opacity | Ranges in each record. A theme whose text has less contrast than 3 to 1 is refused. After three crashes in a minute the shell starts without plugins, which clears their settings too. `dwerg plugin off` works from a terminal |
+| A window manager that hides windows, makes slivers of them or shuffles them | Windows it leaves out float over the others. No tile is smaller than its smallest size or 200 by 120 px. It moves nothing without a question, and Super+T ends it |
+| A window manager that takes the focus, to catch what is typed | Only as the answer to its own key, and only to a window of the same workspace |
 | A flood of settings, trees or answers | Counted with the requests in flight, as for every other message |
 | Changing after it was reviewed | Automatic updates stop at a new permission, and `[[replace]]` and each setting count as one |
 
@@ -576,7 +573,7 @@ What each one touches was read from its source on 2026-12-24.
 | GSConnect | **A service plus a plugin** for its face |
 | now-playing | Core. As a plugin: most of it, without the parts that make it special |
 | clipboard-indicator | **Core.** Not possible as a plugin, on purpose |
-| tiling-assistant | **Core.** Zones and layouts can come from a plugin |
+| tiling-assistant | **Core.** Zones and whole window managers can come from a plugin |
 | dash-to-dock | **Core**, and a plugin can replace the dock |
 | blur-my-shell | **Core** |
 
@@ -609,7 +606,7 @@ that hands over one entry at a time.
 
 **Tiling Assistant.** Grabs, snap previews, resizing neighbours together and the popup that fills the other half all
 happen during a drag, on every frame, inside the compositor. A plugin would be asked where the window goes 120 times a
-second. The core tiles. A plugin can supply zones, rules and [layouts](#window-layouts), and with `windows = "control"` arrange windows on a key
+second. The core does that part for every layout, a plugin's included. A plugin can supply zones, rules and [layouts](#window-layouts), and with `windows = "control"` arrange windows on a key
 press.
 
 **Dash to Dock.** It takes the overview's dash, reserves screen edge, hides from windows, reacts to drags and shows
@@ -636,4 +633,4 @@ the compositor's, with a strength setting, and a theme can choose it.
 5. **People will ask for monkeypatching.** The answer is a setting, a replaced part, a new extension point or a core feature. If the
    answer is too often "no", plugins will not replace extensions.
 6. **None of the parts, layouts and gestures above has run.** The numbers come from a panel item with a popup. A dock with 200 elements,
-   the change back to the core part and the late layout each need a spike before 4A fixes the API.
+   the change back to the core part and the way a window manager answers each need a spike before 4A fixes the API.

@@ -73,7 +73,8 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `[[input.device]]` | a name, and any key above | none | s, under each device | I O | never |
 | `apps."<id>".scroll-speed` | 0.05 to 5 | 1 | a | O | |
 | `gestures.three-vertical`, `gestures.four-vertical` | action | `"overview"` | s | I | read |
-| `gestures.three-horizontal`, `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
+| `gestures.three-horizontal` | action | `"sideways"`: the strip of a scrolling workspace, and past its end or in another layout the workspaces | s | I | read |
+| `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
 | `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | |
@@ -98,7 +99,7 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `keys.super` | action for a tap of Super | `"overview"` | s | G T | never |
 
 **Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
-are shown on both rows, and the second stays unbound.
+are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles.
 
 ### Bar
 
@@ -175,8 +176,12 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".round-corners` | switch | as `windows.round-corners` | a, also in the window menu | O | |
 | `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
 | `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
-| `tiling.gap`, `tiling.outer-gap` | 0 to 64 px | 0, 0 | s | X | |
-| `tiling.layout` | `"free"`, or the name of a layout | `"free"` | s | X I | |
+| `tiling.gap`, `tiling.outer-gap` | 0 to 64 px, in every layout | 0, 0 | s | X | |
+| `tiling.layout` | `"free"`, `"dwindle"`, `"scrolling"`, or the name of a plugin's | `"free"` **new** | s, first on the page, as pictures | X I O | read |
+| `[[workspaces.layout]]` | workspace number, layout | none: `layout` of the display, else `tiling.layout` | s, on the desktop's menu, Super+T, quick settings | O | read |
+| `tiling.widths` | list of shares from 0.1 to 1, for the next size | 1/3, 1/2, 2/3, 1 | a | O | |
+| `tiling.column-width` | 0.1 to 1, for a new column | 1/2 | s, with scrolling | O | |
+| `tiling.follow` | `"least"`, `"centre"`: where a strip shows the focused column | `"least"` | a | O | |
 | `tiling.zones` | list of named rectangles | none | s, drawn | X | |
 | `switcher.alt-tab`, `switcher.super-tab` | `"apps"`, `"windows"` | `"apps"` | s | G X | |
 | `switcher.workspace` | `"all"`, `"current"` | `"all"` for apps, `"current"` for windows | s | S G | |
@@ -185,11 +190,12 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".tearing` | switch: when the app asks for it | true | a | O | |
 | `apps."<id>".x11-scale` | `"desktop"`, `"enlarged"` | `"desktop"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | match; workspace, output, size, state, on top, no shadow | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | match; workspace, output, size, state, floating or a tile, on top, no shadow | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
+* A layout is chosen for a display with `layout` in its [`[[display]]`](#displays), and for a workspace over that. A choice made on a workspace without a fixed number lives as long as the workspace. [tiling.md](tiling.md) has the rest.
 * The corners are for windows that drew square ones. What an app has rounded itself stays, so a radius of another size does not change GTK's windows.
 
 ### Appearance and motion
@@ -245,7 +251,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 ### Displays
 
 `vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
-`white-point`, `hdr-gain`, `safe-area`, `oled` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
+`white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
 With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that never leaves is what such a panel wears out around.
@@ -305,7 +311,7 @@ An `nd` app (3G). It writes your file, and asks the shell for everything that is
 | | Keyboard and shortcuts | layouts, xkb options, every shortcut in one list with search |
 | Desktop | Appearance | style, accent, theme, wallpaper, fonts, icons, cursor, motion |
 | | Bar and dock | the real bar, drawn large, whose items can be dragged |
-| | Windows and tiling | buttons first, then focus, tiling, switcher, rules |
+| | Windows and tiling | the layout first, as three pictures and for each display, then buttons, focus, tiling, switcher, rules |
 | | Workspaces and overview | |
 | | Notifications | |
 | Apps | Apps | per app: notifications, permissions, scroll speed, rules, default for file types, start at login, space used |
@@ -429,18 +435,19 @@ motion. Parts of three more are not: running scripts (Argos), style sheets (User
 ## Changes to other files
 
 As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and `COVERAGE.md` now, except: the layout answer and the gesture action are not in
-0 but in 4A, after its spike; `dock.click` is in 3H alone; the Plugins page is 4A's, since 3G ends a milestone earlier.
+0 but in 4A, after its spike; layouts are 2C's model and 2S; `dock.click` is in 3H alone; the Plugins page is 4A's, since 3G ends a milestone earlier.
 
 | Where | Change |
 | --- | --- |
 | `ARCHITECTURE.md`, "Settings" | Values have three layers: default, plugin, user. Both processes read `settings.toml` and `~/.local/state/dwerg/plugin-settings.toml` on a worker and swap the merged value. One record per setting is the source of checks, controls, search and permissions |
 | `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
-| 0 core, `protocol/` | An optional layout answer: workspace, serial, a split tree. A gesture action with two declared states |
+| 0 core, `protocol/` | A layout's answer: workspace, serial, an arrangement ([tiling.md](tiling.md#a-plugin-as-window-manager)). A gesture action with two declared states |
 | 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |
 | 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
 | 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
 | 2B | `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
-| 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; split trees and layout tables in `dwerg-layout`, `tiling.layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
+| 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
+| 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |

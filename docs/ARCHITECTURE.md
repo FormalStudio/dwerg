@@ -216,7 +216,7 @@ What blocks the thread, and where it goes:
 ```
 crates/
   dwerg-anim       curves, springs, finger trackers, clocks               no dependencies
-  dwerg-layout     outputs, workspaces, windows, focus, tiling, placement anim
+  dwerg-layout     outputs, workspaces, windows, focus, layouts           anim
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
@@ -282,8 +282,22 @@ next frame will be seen.
   finger, a key and a click on the hot corner drive the same thing and can take it from each other.
 * **Moving pictures are not snapped to pixels.** Smithay's rescale element rounds its rectangle, which makes slow zooms
   tremble; `dwerg-render` draws quads with float corners. At rest every rectangle is on whole pixels.
+* **Tiles are the exception, twice.** Windows that a layout arranges always follow the spring `move`, also from rest, because two neighbours stay together only when both follow the same linear law. And their edges are on
+  whole pixels while they move, rounded alike on both sides, since a line of wallpaper would shimmer between them otherwise.
 * **Small previews use mipmaps**, made when the overview opens and again when the window commits. Without them text in a
   preview at a quarter of its size flickers while it moves.
+
+## Layouts
+
+[`design/tiling.md`](design/tiling.md) has how they behave. What the rest of the design needs to know:
+
+* **An arrangement is a small tree:** windows, splits with shares, stacks, and at the top either free windows, one tree that fills the work area, or a strip of columns. A layout is a function from the last arrangement and what happened to the next.
+  Free, dwindle and scrolling are three of them and a plugin's is a fourth. What turns a tree into rectangles, with smallest sizes, gaps, borders and resting places, exists once, in `dwerg-layout`.
+* **Each workspace has a layout,** its own or its display's.
+* **A window's rectangle may lie outside its output.** Its output is that of its workspace, and nobody finds it from the rectangle. A tile is drawn on that output only.
+* **A strip is one node with one offset.** Moving it under the finger computes no layout, sends no app a size and needs no commit of the shell.
+* **Sizes are sent, never waited for,** with one exception: the windows at a border under the hand show the last size that all of them have answered, for 100 ms at most.
+* **A plugin's layout is asked with a serial and never waited for.** When it stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
 
 ## Window frames
 
@@ -313,12 +327,12 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
 | What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
 | Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
+| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling (with a gap between tiles there is none), popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a tiled or maximised edge, or for a fullscreen window. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
@@ -686,6 +700,8 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
 | A change of colours | 1 full-screen quad a frame more until the fade ends, then none, and the held pictures are freed | not in the spike |
+| Sizes sent to apps, calls of a layout and commits by the shell while a strip moves under the finger | 0 | not in the spike |
+| Sizes sent to a window for one command or one change of the layout | 1 at most | not in the spike |
 | Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
 
 **Memory in CI.** Anonymous memory only, on x86-64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
@@ -769,7 +785,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 
 | The window says | Dwerg does |
 | --- | --- |
-| A place, in its hints or by a configure request, while not tiled, maximised or fullscreen | puts it there to the pixel, moves without animation, and answers with the real place. The title bar of a normal window stays reachable |
+| A place, in its hints or by a configure request, while it is not a tile, maximised or fullscreen | puts it there to the pixel, moves without animation, and answers with the real place. The title bar of a normal window stays reachable |
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
@@ -852,7 +868,7 @@ again. Nothing the user's other programs send can end the lock.
 
 | Layer | How | Where |
 | --- | --- | --- |
-| Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands never lose a window | `dwerg-anim`, `dwerg-layout` |
+| Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands and layouts never lose a window, overlap no tile and make none smaller than it can be | `dwerg-anim`, `dwerg-layout` |
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
@@ -987,6 +1003,8 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook.
 * **What GPU, scanout and scale an X11 game gets** on two GPUs. The runs on the g815 answer it, and [X11 games](#x11-games) is provisional until then.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2R.
+* **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
+* **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
 * **What Discord's overlay listens to** is known from the strings in its client only. 1H runs it in the nested compositor before the short list is built.
