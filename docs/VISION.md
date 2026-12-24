@@ -14,9 +14,18 @@ then on any Linux machine.
 4. What people install extensions for is built in, starting with the owner's own set.
    Now Playing and an emoji picker are part of the desktop, on from the first login, and both have
    to be better than what he runs in GNOME today (his Now Playing extension, and Smile opened by a
-   key).
+   key). So is a panel for AirPods and for Nothing and CMF headphones: battery, noise control, and
+   the settings their own apps have.
 5. It has a plugin system.
 6. Its apps are NativeDesktop apps. Trove is the file manager.
+
+7. It is designed better than FormalShell, the owner's earlier shell. FormalShell's features and
+   service code may be reused, its look and layout may not. GNOME's finish is the lowest bar.
+
+## How we know
+
+GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.
+Their pictures, latency and memory are compared after every milestone.
 
 ## The baseline to beat
 
