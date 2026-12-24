@@ -5,9 +5,13 @@ use smithay::{
     backend::input::TouchSlot,
     input::{
         pointer::{GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, PointerHandle},
-        touch::{DownEvent, MotionEvent, TouchHandle, UpEvent},
+        touch::{
+            DownEvent, GrabStartData, MotionEvent, OrientationEvent, ShapeEvent, TouchGrab, TouchHandle,
+            TouchInnerHandle, UpEvent,
+        },
     },
-    utils::SERIAL_COUNTER,
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
 use crate::{State, shell::Holder};
@@ -16,20 +20,18 @@ impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
     /// menu it closes that, as a press of the pointer does.
     pub fn touch_down(&mut self, finger: u32, at: Point) {
+        self.look_below_pointer();
         let Some(touch) = self.touch() else { return };
-        // What the first finger was put on has the others as well.
-        if !touch.is_grabbed() && !self.press(at) {
+        if !self.press(at) {
             self.seats.swallowed_fingers.insert(finger);
             return;
         }
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
-        let event = DownEvent {
-            slot: slot(finger),
-            location: (at.x, at.y).into(),
-            serial: SERIAL_COUNTER.next_serial(),
-            time: self.input_time(),
-        };
+        let serial = SERIAL_COUNTER.next_serial();
+        self.seats.fingers.insert(finger, (serial, at));
+        let location = (at.x, at.y).into();
+        let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
         touch.down(self, focus, &event);
         touch.frame(self);
     }
@@ -47,7 +49,9 @@ impl State {
 
     /// A finger was lifted from a screen.
     pub fn touch_up(&mut self, finger: u32) {
+        self.look_below_pointer();
         let Some(touch) = self.touch() else { return };
+        self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
             return;
         }
@@ -63,9 +67,21 @@ impl State {
     pub fn touch_cancelled(&mut self) {
         self.cancel_drag();
         self.seats.swallowed_fingers.clear();
+        self.lose_fingers();
+    }
+
+    /// No surface hears of the fingers that are down any more.
+    pub(crate) fn lose_fingers(&mut self) {
+        self.seats.fingers.clear();
         if let Some(touch) = self.touch() {
             touch.cancel(self);
         }
+    }
+
+    /// The finger that was put down with a serial, and where.
+    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point)> {
+        let mut fingers = self.seats.fingers.iter();
+        fingers.find(|(_, (of, _))| *of == serial).map(|(finger, (_, at))| (slot(*finger), *at))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
@@ -96,6 +112,69 @@ impl State {
     fn hand(&self) -> Option<PointerHandle<Self>> {
         self.seats.pointer_handle()
     }
+}
+
+/// The fingers that are down, each with the surface it was put on. Smithay's own grab gives all of them to the surface
+/// of the first, and a palm that rests on the empty desktop would keep the others from every window.
+pub(super) struct EachItsOwn {
+    start: GrabStartData<State>,
+    down: usize,
+}
+
+impl EachItsOwn {
+    pub fn new(start: GrabStartData<State>) -> Self {
+        Self { start, down: 1 }
+    }
+}
+
+type Focus = Option<(WlSurface, smithay::utils::Point<f64, Logical>)>;
+
+impl TouchGrab<State> for EachItsOwn {
+    fn down(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>, focus: Focus, event: &DownEvent) {
+        touch.down(state, focus, event);
+        self.down += 1;
+    }
+
+    fn up(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>, event: &UpEvent) {
+        touch.up(state, event);
+        self.down -= 1;
+        if self.down == 0 {
+            touch.unset_grab(self, state);
+        }
+    }
+
+    fn motion(
+        &mut self,
+        state: &mut State,
+        touch: &mut TouchInnerHandle<'_, State>,
+        focus: Focus,
+        event: &MotionEvent,
+    ) {
+        touch.motion(state, focus, event);
+    }
+
+    fn frame(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>) {
+        touch.frame(state);
+    }
+
+    fn cancel(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>) {
+        touch.cancel(state);
+        touch.unset_grab(self, state);
+    }
+
+    fn shape(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>, event: &ShapeEvent) {
+        touch.shape(state, event);
+    }
+
+    fn orientation(&mut self, state: &mut State, touch: &mut TouchInnerHandle<'_, State>, event: &OrientationEvent) {
+        touch.orientation(state, event);
+    }
+
+    fn start_data(&self) -> &GrabStartData<State> {
+        &self.start
+    }
+
+    fn unset(&mut self, _: &mut State) {}
 }
 
 fn slot(finger: u32) -> TouchSlot {

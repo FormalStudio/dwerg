@@ -1,11 +1,11 @@
-//! What the pointer tells windows, however often the picture changes meanwhile.
+//! What the pointer and the fingers tell windows, however often the picture changes meanwhile.
 
 use std::{
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
 };
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Touch};
 use dwerg_test::Desk;
 use rustix::process::{Pid, Signal, kill_process};
 use wayland_client::Proxy;
@@ -46,6 +46,36 @@ fn a_still_pointer_moves_for_nobody_with_or_without_a_button() {
     point(&desk, 401., 60.);
     app.sync();
     assert_eq!(motions(&app), 1);
+}
+
+#[test]
+fn each_finger_belongs_to_what_it_was_put_on() {
+    let desk = Desk::start(&["640x480"]);
+    let mut first = app(&desk);
+    let left = window_at(&desk, &mut first, "first", (100., 100.), (100, 100), GREEN);
+    let mut second = app(&desk);
+    let right = window_at(&desk, &mut second, "second", (400., 100.), (100, 100), BLUE);
+    // A palm rests on the empty desktop.
+    desk.touch(Touch::Down { finger: 0, x: 300., y: 400. });
+    desk.touch(Touch::Down { finger: 1, x: 110., y: 120. });
+    desk.touch(Touch::Down { finger: 2, x: 420., y: 130. });
+    desk.touch(Touch::Move { finger: 1, x: 420., y: 120. });
+    desk.touch(Touch::Up { finger: 0 });
+    desk.touch(Touch::Move { finger: 2, x: 430., y: 130. });
+    desk.touch(Touch::Up { finger: 1 });
+    desk.touch(Touch::Up { finger: 2 });
+    let heard = |app: &mut App| {
+        app.sync();
+        let events = app.told(&app.touch).into_iter().filter(|event| *event != "Frame");
+        events.map(|event| event.split_once(", time").map_or(event, |(name, _)| name).to_owned()).collect::<Vec<_>>()
+    };
+    let (of_first, of_second) = (heard(&mut first), heard(&mut second));
+    let of = |app: &App, name: &str| app.last(&app.touch, name).unwrap().to_owned();
+    assert_eq!((of_first.len(), of_second.len()), (3, 3));
+    assert!(of(&first, "Down").contains(&format!("{:?}", left.surface.id())));
+    assert!(of(&first, "Motion").contains("id: 1, x: 320.0, y: 20.0"), "{}", of(&first, "Motion"));
+    assert!(of(&second, "Down").contains(&format!("{:?}", right.surface.id())));
+    assert!(of(&second, "Motion").contains("id: 2, x: 30.0, y: 30.0"), "{}", of(&second, "Motion"));
 }
 
 /// Has the compositor find all of this in one turn of its event loop: what the client sends, then these commands.

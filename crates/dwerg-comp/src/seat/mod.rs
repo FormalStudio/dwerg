@@ -7,7 +7,7 @@
 mod fingers;
 mod text_input;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_layout::{OutputId, Point, View, WindowId};
 use smithay::{
@@ -16,10 +16,10 @@ use smithay::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, KeyboardHandle},
         pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
-        touch::TouchHandle,
+        touch::{GrabStartData, TouchGrab, TouchHandle},
     },
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
-    utils::SERIAL_COUNTER,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{pointer_constraints::PointerConstraintsHandler, pointer_gestures::PointerGesturesState},
 };
 
@@ -44,6 +44,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
+    /// The fingers that are down, with the serial of that and the place on the desktop.
+    fingers: BTreeMap<u32, (Serial, Point)>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -73,6 +75,7 @@ impl Seats {
             pressed_buttons: BTreeSet::new(),
             swallowed_buttons: BTreeSet::new(),
             swallowed_fingers: BTreeSet::new(),
+            fingers: BTreeMap::new(),
             taken_keys: BTreeSet::new(),
             used: None,
             below_menus: None,
@@ -357,5 +360,9 @@ impl SeatHandler for State {
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seats.state
+    }
+
+    fn touch_down_grab(&mut self, start: GrabStartData<Self>) -> impl TouchGrab<Self> {
+        fingers::EachItsOwn::new(start)
     }
 }

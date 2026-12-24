@@ -76,19 +76,12 @@ pub(super) struct Drag {
 
 impl State {
     pub(super) fn start_drag(&mut self, object: DwergDragV1, icon: WlSurface, hotspot: Point, serial: Serial) {
-        let (Some(pointer), Some(touch)) = (self.seats.pointer_handle(), self.seats.touch_handle()) else {
-            return object.cancelled();
-        };
+        let Some(pointer) = self.seats.pointer_handle() else { return object.cancelled() };
         let held = if pointer.has_grab(serial) {
             let start = pointer.grab_start_data();
             start.map(|start| (Holder::Button(start.button), start.location, self.pointer()))
-        } else if touch.has_grab(serial) {
-            let start = touch.grab_start_data();
-            start.map(|start| {
-                (Holder::Finger(start.slot), start.location, Point::new(start.location.x, start.location.y))
-            })
         } else {
-            None
+            self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), (at.x, at.y).into(), at))
         };
         let Some((holder, pressed, at)) = held else { return object.cancelled() };
         self.end_drag();
@@ -112,7 +105,7 @@ impl State {
         });
         match holder {
             Holder::Button(_) => pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time()),
-            Holder::Finger(_) => touch.cancel(self),
+            Holder::Finger(_) => self.lose_fingers(),
         }
         self.refresh_pointer();
         self.look_below_pointer();
