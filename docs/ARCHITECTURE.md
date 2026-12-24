@@ -16,6 +16,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 | 7 | A shell crash costs nothing but a moment of a still panel. A compositor crash ends the session at the login screen | Restarting the compositor under running apps |
 | 8 | Now Playing and the emoji picker are part of the shell, on from the first login (owner, 2026-12-24). The compositor is an input method for the shell from the first version | Both as plugins |
 | 9 | FormalShell's service crates as a pinned dependency, inside the shell process | A daemon per service |
+| 10 | With two GPUs each output is composited by the one it hangs on; apps are offered the integrated one, games the discrete one | One GPU that composites everything and copies to the other's screens |
 
 ## A. What the compositor stands on
 
@@ -24,7 +25,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 | | Frame path | What fights a GNOME-shaped scene | Upkeep |
 | --- | --- | --- | --- |
 | **`shojiwm_lib`** | Mature: scanout, VRR, colour, NVIDIA. But `render_surface_frame` is one function of 2,442 lines | Windows are decorated by a tree a config runtime produces; that runtime is named 188 times in the 19,746-line `backend/tty.rs` and 227 times in `input.rs`, and the state type cannot be built without it. An overview would be written against that tree | 128,800 lines we do not control, or a hard fork of them |
-| **Smithay fork, own compositor** | Ours, about 1,000 lines for the first version | Nothing | The fork: about 14 patches of its own on 169 commits behind upstream on 2026-12-24; it has to be rebased first, then kept as a small queue |
+| **Smithay fork, own compositor** | Ours, about 1,000 lines for the first version | Nothing | The fork's branch `dwerg`: upstream of 2026-12-24 and 12 patches, kept as a small queue ([smithay.md](research/smithay.md)) |
 | **cosmic-comp** | Good | Tiling and COSMIC's own shell protocols | **GPL-3.0.** Dwerg is MIT, so it is out before the technical question |
 | **anvil** | Smithay's demo | A demo's structure: every feature in one state type | The same dependency as our own compositor, plus code we would replace |
 
@@ -166,7 +167,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (real-time priority). **upload**: shm buffers from 1 MB on, with a GL context that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
@@ -180,6 +181,12 @@ both frames then have to fit before the earlier one. A thread for each output do
 [two-output spike](#two-outputs) compared them. With latches planned together, one thread and two threads both miss nothing, and two threads that plan alone
 miss up to 13 frames in 10,000 and have to start drawing 0.5 to 1.1 ms earlier. So the plan matters and the second thread does not, and one thread needs no locks and no
 copies of the scene.
+The same holds with an output on each of two GPUs, measured on the g815: 1 of 600 frames missed at 240 Hz and 0 to 3 of 150 at 60 Hz, and going from one driver to the other costs 0.03 ms at most.
+
+**Its priority.** With 54 busy threads beside it, an ordinary compositor process was late 71 times in 600 frames, one at `nice -10` 321 times, and one at `SCHED_RR` 1 never
+([gaming-x11.md](research/gaming-x11.md#processor-time)). So the main thread runs at `SCHED_RR` 1: below PipeWire and below the kernel thread that stamps NVIDIA's flips, and reset on fork, so that nothing it starts inherits it.
+A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine: at the soft limit the kernel sends `SIGXCPU`, and the handler puts the thread back to ordinary. The other threads and the
+shell are ordinary from the start. Without the right to `SCHED_RR` the compositor runs as an ordinary process, and the report says so.
 
 What blocks the thread, and where it goes:
 
@@ -467,7 +474,7 @@ A user's own input method (ibus, fcitx5) keeps working: it holds `input-method-v
 front of it. In a password field the picker does not remember what was used.
 
 GPUI needs `key` delivered as its ordinary key events, which joins the role patch. The same path serves the clipboard
-history, and later the on-screen keyboard.
+history, and later the on-screen keyboard. One case differs: an entry of the history chosen for an X11 app is not typed, since it can be a page long. It becomes the clipboard, which choosing it asks for anyway, and is pasted.
 
 ## From a finger to the screen
 
@@ -488,18 +495,25 @@ input event -> main thread, stamped with its kernel time
   deadlines of each output, first over the GPU and then over the thread, with the slowest of the last 32 frames as the cost (`spikes/foundation/comp/src/latch.rs`). Outputs on
   two GPUs share the thread and not the GPU, so there each GPU has a queue of its own in the plan. A window
   that spans both gets callbacks from the faster one that is awake, and the scale of the one that shows most of it.
+* **An output with a frame pending is not in the plan** until the fence of that frame signals. The fence is a source of the event loop, so nothing waits for it. Without this rule an output whose GPU
+  was held up stayed first in the queue, and the other GPU's screen missed 236 frames of 1.3 ms each. With it, 3.
+* **The cost is learned for each GPU,** and the first frame after a rest has a record of its own. The Intel chip took 9 to 11 ms for a frame of 1.4 ms when it had to wake up, so a screen that
+  was still gets the larger margin for that frame, and the learned cost of the others is not spoiled by it.
+* **A GPU that a game keeps busy is planned as one frame at a time,** drawn as soon as the last one is done. There the slowest of 32 frames says 9 ms, more than two periods of a 240 Hz screen, and starting that early would show old
+  input. A GPU counts as busy while a game's window on it is visible and draws. There are never two of our frames in its queue.
+* **A copy between GPUs** puts the frame in both queues, the second half after the first.
 * **Direct scanout.** A fullscreen opaque window whose buffer the plane takes goes to the primary plane, and the compositor draws nothing.
-  Entering and leaving happens on whole frames, tried with an atomic test commit first. A surface above it with nothing in it (no buffer, or a transparent single-pixel
-  one) does not end it, so an overlay that hides itself gives scanout back.
-* **An overlay over a game** can take the overlay plane while the game hides the pointer, since the plane is the cursor's otherwise. A small layer surface with a
-  dmabuf is offered to it, by the same test. When the test fails the compositor draws both.
+  Entering and leaving happens on whole frames, tried with an atomic test commit first. **For a fullscreen game this is a requirement and not a saving.** On the g815 a frame we draw on the game's GPU waits for a frame of
+  the game: 7.4 ms for a redraw that takes 0.12 ms on an idle GPU, and a context of high priority changes nothing. What may end it is a [closed list](#what-ends-scanout-of-a-game).
+* **An overlay over a game** is offered the overlay plane, by the same test. On the MacBook that works only while the game hides the pointer, since the plane is the cursor's otherwise. When the test fails the compositor draws both.
 * **Tearing** only for a fullscreen window that asks for it and is scanned out, with a switch per app. A flip the driver refuses is repeated as a normal one.
 * **The cursor on the overlay plane.** The owner's MacBook has one primary and one overlay plane per display and **no cursor
   plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane, with a test
-  commit. Smithay's overlay path takes only buffers of clients (`drm/exporter/mod.rs`), so this needs a patch in the fork's queue: a
-  dmabuf as an element's `UnderlyingStorage`, with a key for the framebuffer cache. 2A starts after it. Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
+  commit. The fork has the patch for it, a
+  dmabuf as an element's `UnderlyingStorage` ([smithay.md](research/smithay.md#a-cursor-on-an-overlay-plane)). Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
   of our own buffers. Until hardware shows that it works, moving the pointer is budgeted as a composited frame with two
-  cursor-sized rectangles of damage, and a visible pointer over a fullscreen window as the end of scanout.
+  cursor-sized rectangles of damage, and a visible pointer over a fullscreen window as the end of scanout. Intel, AMD and NVIDIA have a cursor plane. There the
+  pointer moves without a render, also on a GPU a game keeps busy. Over a game with VRR on, it moves with the game's next flip, because a commit of its own would refresh the panel.
 * **VRR is on for the built-in panel all the time,** as Aurora runs it today, and off for the external monitor, which stays at its highest
   rate. A still screen lets the panel fall to its lowest rate, because nothing is committed.
 * **The latch under VRR.** There is no next vblank to aim at. The panel takes a frame at any moment from its shortest frame time after the last flip
@@ -515,7 +529,68 @@ input event -> main thread, stamped with its kernel time
   faded in and the radius is not animated: animating the radius is a full blur each frame for a difference nobody sees.
   Measured in `formalwm`: 0.243 ms of GPU per frame for a toast, 0.575 ms for a window dragged under quick settings, at
   240 Hz on an Intel chip. It is off in the power-saver profile, as the owner has it now.
-* **Rendering is GLES** through Smithay, GL 3.2 features at most, since that is what every target driver has in common.
+* **Rendering is GLES** through Smithay, GL 3.2 features at most, since that is what every target driver has in common. Vulkan is loaded for one thing: copying from an NVIDIA GPU to a screen of another one.
+
+## Two GPUs
+
+The owner's g815 has one screen on its NVIDIA GPU and one on the Intel, so a window on the wrong GPU is the everyday case there and not the exception. The numbers in this
+section were measured on it, offscreen and with stand-ins for compositor and game ([gaming-x11.md](research/gaming-x11.md#two-gpus)).
+
+1. **An output is composited by the GPU it hangs on.** One that cannot (no GLES, no drawing offscreen) gets a copy from the other.
+2. **Apps and the shell are offered one device, the integrated one,** Xwayland included, so they share buffers and leave the video memory alone. The feedback of a window's surface names the modifiers of
+   the GPU of the output it is on. For a window on the other GPU's screen that leaves `LINEAR`, the only modifier both drivers list.
+3. **A game is offered the discrete one.** What a game is: [Games](#games).
+4. **A texture belongs to a device,** and one renderer draws to it. A window on both screens has a texture on each, and so have the wallpaper, blur and previews.
+5. **A GPU is opened for an output or a game** and for nothing else. When the last output leaves it, its textures and its context go within a few seconds.
+6. The guess can be corrected per GPU, by PCI path, because card numbers and connector names change with the switch that moves the built-in panel (`[[gpu]]` in `settings.md`).
+
+**A buffer from the other GPU is copied once,** into a texture of the GPU that shows it: the damage only, and the copy waits on the fence of the GPU that drew it. Both drivers take each other's
+fences. Without the wait, 60 of 60 frames showed old content.
+
+| From, to | First way | Cost at 2560x1440 | When it fails |
+| --- | --- | --- | --- |
+| Intel to NVIDIA, `LINEAR` with a pitch NVIDIA reads right | imported through EGL as an external texture, and copied from there | not measured alone | the next row |
+| Intel to NVIDIA, any other buffer | the Intel copies the damage into a `LINEAR` buffer of ours with a good pitch, then as above | 6.8 ms in all, 0.1 to 0.3 of it on the thread | read back |
+| NVIDIA to Intel, a game above all | Vulkan, into a `LINEAR` buffer of the Intel. GLES cannot do it. On the copy queue, which a game was seen to leave free in the other direction | 1.5 ms, 0.06 on the thread | read back |
+| Either, read back | on the upload thread, for that surface alone | 4.4 to 5.9 ms, most of it on that thread | the surface keeps its last picture |
+
+* **Which pitches are right is tried, not assumed.** NVIDIA read Intel buffers of 300, 37 and 1201 pixels wide wrongly and reported no error. When a second GPU opens, a test pattern goes through each way, and the result decides per pitch.
+* **A fullscreen game on the Intel's screen** is copied into a buffer the Intel's plane takes, and that is scanned out. So nothing is composited there either. This path has not been run.
+* **Another GPU's buffer goes on a plane** only where a run on the real screens has shown that it works.
+
+**Open risk, owner 2A: old pixels.** A Vulkan copy of an Intel buffer on the NVIDIA sometimes returned lines of 64 bytes from an earlier frame: in 1 to 37 frames of runs of 250 to 350, and 1 of 1,250 with the best kind of memory.
+The likely cause is stale lines in the processor's cache, which is inferred. EGL showed 0 of 700, and the other direction 0. So Intel to NVIDIA is never copied with Vulkan until 30,000 frames in a row
+are right, which bounds the error at 1 in 10,000. What waits for it is the copy queue in that direction: 0.7 ms beside a game instead of 7 to 8. With it, a desktop on the game's GPU could be drawn on the Intel and sent over.
+
+**Until then, a desktop on the game's GPU follows the game.** A game in a window there, or one on the other screen, holds up each frame we draw on that GPU for about one of its own. That output then runs at the game's
+rate, about 130 of 240 Hz with the stand-in, and the other one keeps its own.
+
+### What ends scanout of a game
+
+Only what is in this list. Every frame of an output is logged as scanned out or drawn, with the row that caused it, and the tests read that log.
+
+| Over a fullscreen game | Rule | Ends scanout |
+| --- | --- | --- |
+| Nothing, or a surface with nothing in it (no buffer, or one transparent pixel) | an overlay that hides itself gives scanout back | no |
+| The cursor | its own plane. Where there is none, the overlay plane | only without either |
+| An overlay (Discord, MangoHud), a toast of Steam's, the volume OSD, a call, a critical banner | drawn into a small buffer of the screen's GPU and offered to the overlay plane. That drawing may wait for the game, the game's flips do not wait for it. No blur, since that reads the game's picture | only if the plane is refused or taken. Then until the frame after it has gone |
+| Other banners | held back by [Games](#games) | no |
+| Bar, dash, dock, plugins' desktop layer | under a fullscreen window, and not drawn | no |
+| Round corners, shadow, hairline | a fullscreen window has none, whatever it has in a window, and nothing is drawn over it for a corner | no |
+| Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |
+| A screenshot or a screen cast | copies the game's buffer | no |
+| A game that draws smaller than the screen | scaled by the plane | only if the plane cannot |
+| Overview, switcher, authentication dialog, lock | the user asked for them, or they must be seen | yes |
+
+### Video memory, and sleep
+
+**The budget** is 120 MiB for Dwerg on the discrete GPU with one 2560x1440 screen, and 60 MiB while a game is scanned out there. When an allocation fails, things go in this order: blur caches, then previews and
+copies of windows that cannot be seen, then the buffers of screens that are off or scanned out. After that the frame is dropped and tried again after 250 ms. A client's buffer is never taken. NVIDIA's pool of freed
+buffers is turned off for Dwerg's processes by an application profile, as the owner's spec does for `formalwm`.
+
+**Sleep.** With a screen on the NVIDIA it does not sleep, and there is nothing to win. With none, the ways to wake it by accident are closed: the feedback for games comes from a table made once and kept, the shell
+starts with a Vulkan driver list that names the integrated GPU only, since listing devices opens them all, and a client's sync timeline is imported on the GPU that client was offered. Whether it then does sleep is measured with the laptop's switch in the
+hybrid position.
 
 ## Budgets
 
@@ -577,6 +652,18 @@ renderer's ([Measurements](#measurements)).
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
 
+**On a machine with two GPUs,** from the same report on the g815 (`formalwm` holds 19 MiB there at rest, and 109 after the screens had been off):
+
+| | Budget |
+| --- | --- |
+| Dwerg on the discrete GPU, with one 2560x1440 screen on it | 120 MiB |
+| the same, while a game is scanned out there | 60 MiB |
+| Shell and portal on the discrete GPU | 0 |
+| Frames of a fullscreen game that are scanned out, while nothing from the [list](#what-ends-scanout-of-a-game) is over it | all |
+| Missed frames of the Intel's screen while a game fills the NVIDIA | 1 in 1,000 |
+
+Three buffers of that screen are 42 MiB, the wallpaper and its blurred copy about 15, and the rest is for copies of windows.
+
 ## X11
 
 **Smithay's `X11Wm`, in the compositor.** This was decided the other way first, for xwayland-satellite as a process of its own. A test with a client that does what
@@ -590,7 +677,7 @@ the keyboard, a window manager in the compositor had them all. The satellite mak
 * The hostile X11 client of 2O runs in CI, and every panic it finds is fixed upstream.
 
 **What stays as planned.** The compositor holds the X11 socket and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Smithay's `spawn` starts it at once; taking
-over a socket that exists is a patch in the fork's queue. And the scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
+over a socket that exists is a patch the fork's queue still needs. And the scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
 interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
 
 **The rules hold for every X11 window, and none has a program's name in it:**
@@ -626,7 +713,7 @@ What follows from it:
 * **It goes fullscreen on the output it asked for,** or else on the one it is on, also when its own size limits say no.
 * **It does not stall when hidden.** Every hidden window gets a frame callback once a second. A game gets them at the output's rate for 30 s and then ten a second, and the barrier of `fifo-v1` on
   a hidden surface is cleared.
-* **It is offered the strong GPU** through its dmabuf feedback, on a machine with two.
+* **It is offered the strong GPU** through its dmabuf feedback, on a machine [with two](#two-gpus), and reaches scanout there.
 * The rest of the desktop takes little from it: at rest it wakes nothing, a covered shell surface is not drawn, and memory that runs out costs a frame and not the session.
 
 ## When something crashes
@@ -672,8 +759,10 @@ again. Nothing the user's other programs send can end the lock.
 | Buffers that are not ready | In the container, a blocker the test holds and lets go: the logic, without a device. The real `linux-drm-syncobj` protocol needs a DRM device, so it runs in the VM. A missing device is a failure there, and `just ci` prints the test as not run | `dwerg-comp/tests`, `dev/vm` |
 | Whole desktop | `Desk`: compositor, real shell and clients in one container, driven by keys and finger traces | `tests/desk` |
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |
+| Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
+| Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
 | Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
-| Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions |
+| Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 
 The virtual clock is the point of the headless backend: a test asks for the frame at 83 ms and gets the same one each
@@ -776,8 +865,8 @@ the [budget](#budgets) is met.
 
 **What drawing in software lets this say.** Processor time of the compositor and of Mesa's front, the order of the work, and that the plan holds.
 **What it does not:** the GPU times are assumed, not measured. The driver's own share is missing: building its command buffers, copying a buffer into the GPU's
-layout, waiting between two contexts. Both outputs are on one GPU. The missed frames of 2A's first hardware report
-are the check on all three.
+layout, waiting between two contexts. The missed frames of 2A's first hardware report
+are the check on both. Both outputs are on one GPU here. With one on each of two, the plan was measured on real drivers, offscreen ([gaming-x11.md](research/gaming-x11.md#one-thread-two-devices)).
 
 **Idle.** No wakeups in 20 s in either process, before and after the 200 animations. The first runs had 2 a second for each
 worker thread of the shell. The cause was `blocking` 1.7.0, whose idle threads no longer end but wake every 500 ms. The
@@ -791,8 +880,8 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 
 * **Frame cost on the Apple GPU** is not measured, because nothing may start on the owner's session. The first hardware
   session in M2 answers it. Until then the design leans on counts and on `formalwm`'s Intel figures.
-* **How far Smithay's upstream has moved** in the 169 commits the fork is behind. WP 0 finds out first, before the
-  interfaces are fixed.
+* **The old pixels in a Vulkan copy of the Intel's buffers,** and with them the copy queue in that direction. Owner: 2A. The rule until then is under [Two GPUs](#two-gpus).
+* **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2A.
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
 * **What Discord's overlay listens to** is known from the strings in its client only. 1C runs it in the nested compositor before the short list is built.

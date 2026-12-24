@@ -245,6 +245,11 @@ One record per output, as `ARCHITECTURE.md` has it, matched by make, model and s
 `white-point`, `hdr-gain`, `safe-area`, `oled` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
+With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that never leaves is what such a panel wears out around.
+
+`[[gpu]]` is for a machine where the guess about its GPUs is wrong, and is shown nowhere but in the file. It holds `pci` (`0000:02:00.0`, since card numbers change), `for`
+(`"apps"`, `"games"` or `"nothing"`: whom it is offered to) and `composites` (switch: draws its own screens, or gets them as a copy). Plugins may do neither.
+
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
 | `night-light.when` | `"off"`, `"sun"`, or two times | `"off"` | s | S | |

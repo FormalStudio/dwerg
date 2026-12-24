@@ -230,10 +230,14 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 | Push to talk while another app has the focus | 2B, for old X11 programs 2O, through the portal 3B |
 | Steam's notifications in their corner | 2O |
 | Old X11 apps: places, menus, drag and drop | 2O |
-| Scanout, tearing, VRR for games | 2A |
+| Scanout, tearing, VRR for games | 2A, with the list of what may end scanout |
 | Focus, size and fullscreen of a game | 2C |
 | Notifications while playing | 2F |
-| Two GPUs | 1B draws for a device, 2A chooses it |
+| Two GPUs: each screen drawn by its own | 1B draws for a device, 2A chooses it and copies between them |
+| Two GPUs: apps on the integrated one, games on the discrete one | 2D, and 2C tells what is a game |
+| Two GPUs: little video memory, and the unused one asleep | 1B counts and frees, 2A opens and closes, 2E keeps the shell off it |
+| On time while a game uses every core | 2A, 2E for the right to it |
+| Emoji into X11 apps | 2I |
 | Screensaver and screen off for an OLED | 2K |
 
 ## GNOME's apps for settings
