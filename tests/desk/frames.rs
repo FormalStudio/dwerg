@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Client, Desk, Role};
+use dwerg_test::{Client, Desk, Role, ScriptedClient};
 
 const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
 
@@ -89,28 +89,41 @@ fn drawing_that_fails_for_a_while_is_two_lines_in_the_log() {
     assert_eq!((lines("a frame was not drawn"), lines("frames are drawn again")), (1, 1));
 }
 
-#[test]
-fn a_callback_outlives_both_outputs() {
+/// A window on the first of two outputs that wants a callback, of which the first is unplugged before it could give one.
+fn unplugged_with_a_callback_owed() -> (Desk, ScriptedClient) {
     let desk = Desk::start(&["640x480", "640x480"]);
     desk.control(&Command::Pointer { x: 320., y: 240. });
     let mut app = desk.connect();
     let window = app.window("org.example.App", (100, 100), 0xff35_84e4);
     desk.advance(ms(100));
     app.sync();
-    let before = app.heard.frames;
+    assert_eq!(app.heard.frames, 1);
     window.surface.frame(&app.handle, ());
     window.surface.commit();
     app.sync();
     desk.control(&Command::Disconnect { output: 1 });
-    desk.advance(ms(100));
+    (desk, app)
+}
+
+#[test]
+fn a_callback_outlives_the_output_of_its_window() {
+    let (desk, mut app) = unplugged_with_a_callback_owed();
+    desk.advance(ms(2000));
     app.sync();
-    let waits = app.heard.frames == before;
+    assert_eq!(app.heard.frames, 2);
+}
+
+/// The time an unseen surface waits is over while there is no output.
+#[test]
+fn a_callback_outlives_all_outputs() {
+    let (desk, mut app) = unplugged_with_a_callback_owed();
+    desk.advance(ms(100));
     desk.control(&Command::Disconnect { output: 2 });
     desk.advance(ms(2000));
     app.sync();
-    println!("it waited for the timer: {waits}");
+    assert_eq!(app.heard.frames, 1, "it was to wait");
     desk.control(&Command::Connect { output: "640x480".into() });
     desk.advance(ms(2000));
     app.sync();
-    assert_eq!(app.heard.frames, before + 1);
+    assert_eq!(app.heard.frames, 2);
 }
