@@ -1,0 +1,682 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dwerg_shell_v1">
+  <copyright>
+    SPDX-License-Identifier: MIT
+    Copyright (c) 2026 the Dwerg authors
+  </copyright>
+
+  <description summary="what the shell and the compositor say to each other">
+    The shell supplies pictures, the compositor owns where they are, how large, how opaque, what is behind them
+    and every motion between those. The shell therefore never sends a position on an output.
+
+    Access. The global exists only on the socket $XDG_RUNTIME_DIR/dwerg/shell. Whoever can open that socket is
+    the shell; there is no other check. A process may open more than one connection to it. Windows, workspaces and
+    outputs are named by numbers and not by objects, so one connection can draw while another holds the model.
+
+    Units. Lengths are logical pixels in the coordinates of the surface they are sent for.
+
+    Versions. All interfaces share the version of the global. A version only adds: requests, events and enum
+    entries go at the end of their list and carry "since". Nothing is removed, reordered or given another meaning;
+    that takes a new protocol, dwerg_shell_v2. A shell can be newer than the compositor it talks to, from an
+    update until the next login, so it binds the lower of the two versions and works without what is missing. The
+    compositor sends no event or enum entry the bound version does not have. Version 1 covers milestones M1 and
+    M2. The lock screen's role and its unlock request come with version 2.
+
+    Races. The model changes on its own, so a request that names a window, workspace, output or surface name that
+    is gone or not known is ignored. A request that is wrong in itself is a protocol error.
+  </description>
+
+  <interface name="dwerg_shell_v1" version="1">
+    <description summary="the entry point">
+      Gives wl_surfaces a role in the desktop, and hands out the model of the desktop.
+    </description>
+
+    <enum name="error">
+      <entry name="already_has_role" value="0" summary="the wl_surface has a role or a buffer already"/>
+      <entry name="invalid_role" value="1" summary="the role is not in the bound version"/>
+      <entry name="name_taken" value="2" summary="this connection has a surface of that role, name and output"/>
+    </enum>
+
+    <enum name="role">
+      <description summary="what a surface is for">
+        The role settles the layer, the material behind the surface, the keyboard's behaviour and the motion that
+        opens and closes it. The shell paints none of these.
+      </description>
+      <entry name="panel" value="0"
+             summary="the top bar, one per output, always open. Windows are kept clear of its height"/>
+      <entry name="dash" value="1" summary="the row of apps, shown by the overview, one per output"/>
+      <entry name="popup" value="2"
+             summary="one panel under the bar or at the caret. Has the keyboard while open; a click outside closes it"/>
+      <entry name="banner" value="3" summary="a notification under the bar. Never takes the keyboard"/>
+      <entry name="osd" value="4" summary="volume, brightness and the like. Takes no input"/>
+      <entry name="switcher" value="5" summary="the window and app switcher. The compositor keeps the keyboard"/>
+      <entry name="grid_page" value="6" summary="one page of the app grid, named by its number from 0"/>
+      <entry name="search" value="7" summary="the overview's search entry and results. Gets what is typed there"/>
+      <entry name="labels" value="8" summary="names, icons and close buttons of the window previews, cut into parts"/>
+      <entry name="dialog" value="9" summary="a modal question over a dimmed desktop. Has the keyboard while open"/>
+      <entry name="bar_item" value="10"
+             summary="an item in the panel that redraws by itself and is placed around the notch, cut into parts"/>
+      <entry name="child" value="11" summary="a picture inside another surface. Needs dwerg_surface_v1.get_child"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the global">
+        Objects made from it stay.
+      </description>
+    </request>
+
+    <request name="get_surface">
+      <description summary="give a wl_surface a role">
+        The surface must have no role and no buffer. The shell sets it up, commits it once without a buffer and
+        waits for the first configure.
+
+        The name tells surfaces of one role apart: "quick-settings", "calendar", "now-playing", "emoji". Key
+        bindings in the settings and dwerg_desktop_v1.toggle_surface use it. It is empty for a role that has one
+        surface per output.
+
+        Without an output the compositor picks one each time the surface opens: the one of its anchor or caret,
+        else the one in use. panel, dash, labels, bar_item, grid_page and search need an output.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="role" type="uint" enum="role"/>
+      <arg name="name" type="string" summary="lower case words joined by hyphens, or empty"/>
+      <arg name="output" type="object" interface="wl_output" allow-null="true"/>
+    </request>
+
+    <request name="get_desktop">
+      <description summary="get the model of the desktop and send it commands">
+        The whole model follows at once, ending in done.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_desktop_v1"/>
+    </request>
+  </interface>
+
+  <interface name="dwerg_surface_v1" version="1">
+    <description summary="a picture the compositor places, scales, fades and clips">
+      A surface stays mapped while it is closed, so that it opens on the frame after the key. What it shows when it
+      opens is its last commit. The shell draws the first view again after settled(closed), not before.
+
+      Requests that say "with the next commit" take effect with the next wl_surface.commit.
+    </description>
+
+    <enum name="error">
+      <entry name="wrong_role" value="0" summary="the request does not go with this surface's role"/>
+      <entry name="invalid_size" value="1" summary="a length is negative or not finite"/>
+      <entry name="invalid_serial" value="2" summary="no configure had this serial"/>
+      <entry name="unconfigured" value="3" summary="a buffer was committed before the first configure was acknowledged"/>
+      <entry name="invalid_part" value="4" summary="the kind of part does not go with this role, or was given twice"/>
+      <entry name="already_constructed" value="5" summary="the surface has its child or input method object already"/>
+      <entry name="invalid_parent" value="6" summary="the parent is a child itself, or the surface's own"/>
+    </enum>
+
+    <enum name="placement">
+      <description summary="where a popup opens"/>
+      <entry name="anchor" value="0"
+             summary="centred under the rectangle of set_anchor, then pushed inside the output"/>
+      <entry name="caret" value="1"
+             summary="under the text caret, above it without room below; centred in the focused window without a caret"/>
+      <entry name="pointer" value="2" summary="at the pointer, for menus of windows"/>
+      <entry name="center" value="3" summary="in the middle of the output"/>
+    </enum>
+
+    <enum name="part">
+      <description summary="what a part of a surface is attached to"/>
+      <entry name="leading" value="0" summary="bar_item: ends at the notch's left edge. Target 0"/>
+      <entry name="trailing" value="1" summary="bar_item: starts at the notch's right edge. Target 0"/>
+      <entry name="window_label" value="2" summary="labels: under a window's preview. Target: the window"/>
+      <entry name="window_icon" value="3" summary="labels: over the lower edge of a preview. Target: the window"/>
+      <entry name="window_close" value="4" summary="labels: at the upper corner of a preview. Target: the window"/>
+    </enum>
+
+    <enum name="reason">
+      <description summary="why a surface opened or closed"/>
+      <entry name="request" value="0" summary="the shell asked"/>
+      <entry name="key" value="1" summary="a key binding. The shell shows where the focus is"/>
+      <entry name="pointer" value="2" summary="a click outside, a hot corner or a drag"/>
+      <entry name="gesture" value="3" summary="fingers on the touchpad or the screen"/>
+      <entry name="replaced" value="4" summary="another popup opened"/>
+      <entry name="desktop" value="5" summary="the overview, a lock, a window or an output changed"/>
+    </enum>
+
+    <enum name="state">
+      <description summary="where a motion came to rest"/>
+      <entry name="closed" value="0"/>
+      <entry name="open" value="1"/>
+    </enum>
+
+    <enum name="visibility">
+      <description summary="whether anyone can see the surface"/>
+      <entry name="hidden" value="0" summary="closed, covered, locked, or its output is off"/>
+      <entry name="shown" value="1"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="take the surface away">
+        It disappears without a motion. Its child and input method objects become inert, and its children vanish.
+      </description>
+    </request>
+
+    <request name="set_size">
+      <description summary="ask for a size">
+        What the content takes, or 0 for as much as the bounds allow in that direction (the panel's width). Takes
+        effect with the next commit and is answered with a configure. While the surface is open, the compositor
+        moves from the old size to the new one by clipping, so the shell draws the new content once.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="ack_configure">
+      <description summary="say which configure the next commit answers">
+        A picture of another size than the acknowledged one is clipped, and is not an error.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="set_radius">
+      <description summary="round the surface's corners">
+        For its material, its shadow and its input as well. The role's own radius is the default. With the next
+        commit.
+      </description>
+      <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="set_placement">
+      <description summary="choose where a popup opens">
+        popup only; the default is anchor. Used the next time it opens: an open popup stays where it is.
+      </description>
+      <arg name="placement" type="uint" enum="placement"/>
+    </request>
+
+    <request name="set_anchor">
+      <description summary="say what in the panel the surface belongs to">
+        For popup and bar_item. The rectangle is in the coordinates of a panel or bar_item. A popup opens from it. A
+        bar_item is laid in it, unless the output has a notch, where its parts go to both sides of the notch.
+        Without an anchor the popup opens under the middle of the panel.
+      </description>
+      <arg name="parent" type="object" interface="dwerg_surface_v1"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="clear_parts">
+      <description summary="forget all parts and previews">
+        With the next commit, together with what add_part and add_preview put in their place.
+      </description>
+    </request>
+
+    <request name="add_part">
+      <description summary="cut out a rectangle the compositor places by itself">
+        For bar_item and labels. What no part covers is not shown. Pointer positions arrive in the surface's
+        coordinates, wherever the part is. With the next commit.
+      </description>
+      <arg name="part" type="uint" enum="part"/>
+      <arg name="target" type="uint" summary="the window of dwerg_desktop_v1 it belongs to, or 0"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="add_preview">
+      <description summary="have a window's live picture drawn over a rectangle">
+        For switcher and popup. The picture keeps its shape and is centred. With the next commit.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="open">
+      <description summary="ask for the surface to open">
+        For popup, banner, osd and dialog. Answered with opened, unless it is open already. One popup is open at a
+        time, so another one closes.
+      </description>
+    </request>
+
+    <request name="close">
+      <description summary="ask for the surface to close">
+        For popup, banner, osd and dialog. Answered with closed, unless it is closed already.
+      </description>
+    </request>
+
+    <request name="get_child">
+      <description summary="put a surface with the child role inside another one">
+        Before the child's first commit, once.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_child_v1"/>
+      <arg name="parent" type="object" interface="dwerg_surface_v1"/>
+    </request>
+
+    <request name="get_input_method">
+      <description summary="let a popup type into the focused app">
+        popup only, once. From then on the popup borrows the keyboard when it opens and does not take the focus.
+      </description>
+      <arg name="id" type="new_id" interface="dwerg_input_method_v1"/>
+    </request>
+
+    <event name="bounds">
+      <description summary="the largest size the surface can have">
+        Sent before the first configure and when it changes, each time followed by a configure.
+      </description>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="notch">
+      <description summary="the part of a panel the display does not show">
+        panel only, in its coordinates. Sent before a configure when it changes; all zero when there is none, which
+        is also what holds until the first one.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </event>
+
+    <event name="configure">
+      <description summary="the size to draw">
+        Answers the first commit and every set_size, and follows new bounds. The shell acknowledges it and commits
+        a picture of this size. Of several it may answer the last one only.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="opened">
+      <description summary="the surface has begun to open">
+        The motion runs already and waits for nothing. Also sent when a closing surface turns round.
+      </description>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+
+    <event name="closed">
+      <description summary="the surface has begun to close">
+        It takes no more input. It can still be seen, so its picture stays as it is until settled.
+      </description>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+
+    <event name="settled">
+      <description summary="the opening or closing motion is over">
+        There is no event during a motion. A motion that is turned round settles once, at its end.
+      </description>
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <event name="visibility">
+      <description summary="the surface can be seen, or can no longer be seen">
+        Hidden means more than no frame callbacks: work behind the picture stops too, such as listening to audio.
+        A surface starts out hidden.
+      </description>
+      <arg name="visibility" type="uint" enum="visibility"/>
+    </event>
+
+    <event name="finished">
+      <description summary="the compositor has no more use for the surface">
+        Its output is gone. Nothing else will be sent. The shell destroys it.
+      </description>
+    </event>
+  </interface>
+
+  <interface name="dwerg_child_v1" version="1">
+    <description summary="where a child is inside its parent">
+      For a picture that redraws by itself (a spectrum) or moves a long way (a cover that shrinks when the lyrics
+      open). It is clipped by its parent, moves with it, and with the part of it that it lies in. It gets the
+      pointer only where its input region says so.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_rectangle" value="0" summary="a size or radius is negative or not finite"/>
+    </enum>
+
+    <enum name="layer">
+      <description summary="above or below the parent's own picture"/>
+      <entry name="below" value="0" summary="between the parent's material and its picture"/>
+      <entry name="above" value="1"/>
+    </enum>
+
+    <enum name="motion">
+      <description summary="how a new rectangle is reached"/>
+      <entry name="jump" value="0" summary="with the frame that shows the commit"/>
+      <entry name="move" value="1" summary="by a spring from where it is and as fast as it goes"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="take the child out of its parent">
+        It disappears at once.
+      </description>
+    </request>
+
+    <request name="set_layer">
+      <description summary="put the child above or below the parent's picture">
+        The default is below. With the child's next commit.
+      </description>
+      <arg name="layer" type="uint" enum="layer"/>
+    </request>
+
+    <request name="set_rectangle">
+      <description summary="say where the child has to be">
+        A target in the parent's coordinates. The picture is scaled to it, so the child need not draw again. A new
+        target takes the place of one that is not reached yet. The first one is reached at once. With the parent's
+        next commit, so that the parent's picture and the child's way there begin on the same frame.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="radius" type="fixed" summary="of the corners, at that size"/>
+      <arg name="motion" type="uint" enum="motion"/>
+    </request>
+
+    <request name="cross_fade">
+      <description summary="fade from the last picture to the next one">
+        For the child's next commit only.
+      </description>
+    </request>
+  </interface>
+
+  <interface name="dwerg_input_method_v1" version="1">
+    <description summary="typing without taking the focus">
+      The keyboard is borrowed on the same step that opens the popup, so nothing typed after the shortcut reaches
+      the app. The app sees no change of focus: its caret and its selection stay. It is given back when the popup
+      closes.
+    </description>
+
+    <enum name="purpose">
+      <description summary="what the focused field is for, as in text-input-unstable-v3"/>
+      <entry name="normal" value="0"/>
+      <entry name="alpha" value="1"/>
+      <entry name="digits" value="2"/>
+      <entry name="number" value="3"/>
+      <entry name="phone" value="4"/>
+      <entry name="url" value="5"/>
+      <entry name="email" value="6"/>
+      <entry name="name" value="7"/>
+      <entry name="password" value="8"/>
+      <entry name="pin" value="9"/>
+      <entry name="date" value="10"/>
+      <entry name="time" value="11"/>
+      <entry name="datetime" value="12"/>
+      <entry name="terminal" value="13"/>
+    </enum>
+
+    <enum name="key_state">
+      <entry name="released" value="0"/>
+      <entry name="pressed" value="1"/>
+      <entry name="repeated" value="2" summary="the compositor repeats, the shell runs no timer"/>
+    </enum>
+
+    <enum name="modifiers" bitfield="true">
+      <entry name="shift" value="1"/>
+      <entry name="ctrl" value="2"/>
+      <entry name="alt" value="4"/>
+      <entry name="super" value="8"/>
+      <entry name="caps_lock" value="16"/>
+      <entry name="num_lock" value="32"/>
+    </enum>
+
+    <enum name="way">
+      <description summary="how committed text reached the app"/>
+      <entry name="typed" value="0" summary="through the field's text input"/>
+      <entry name="pasted" value="1" summary="through the clipboard, which holds its old content again"/>
+      <entry name="copied" value="2" summary="nothing had the focus, so it is on the clipboard now"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop typing into apps">
+        Gives the keyboard back. The popup then takes the focus when it opens.
+      </description>
+    </request>
+
+    <request name="borrow">
+      <description summary="take the keyboard again after give_back">
+        Ignored while the popup is closed.
+      </description>
+    </request>
+
+    <request name="give_back">
+      <description summary="let keys go to the app while the popup stays open"/>
+    </request>
+
+    <request name="commit">
+      <description summary="put text into the app">
+        At the caret, in place of a selection. Answered with committed. Kept until the popup closes, for take_back.
+      </description>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="take_back">
+      <description summary="remove the last committed text again">
+        Each one removes one commit, back to when the popup opened. Ignored when there is none left, when the caret
+        has moved since, or when the text did not go through a text input.
+      </description>
+    </request>
+
+    <event name="field">
+      <description summary="what the focused text field is">
+        Sent before opened and when it changes while the popup is open, never while it is closed.
+      </description>
+      <arg name="active" type="uint" summary="1 when a text field listens, 0 when text will be pasted or copied"/>
+      <arg name="purpose" type="uint" enum="purpose"/>
+    </event>
+
+    <event name="key">
+      <description summary="a key while the keyboard is borrowed"/>
+      <arg name="time" type="uint" summary="milliseconds, on the clock of wl_keyboard"/>
+      <arg name="keysym" type="uint" summary="an XKB keysym"/>
+      <arg name="text" type="string" summary="what the key types, dead keys and compose applied, or empty"/>
+      <arg name="modifiers" type="uint" enum="modifiers"/>
+      <arg name="state" type="uint" enum="key_state"/>
+    </event>
+
+    <event name="committed">
+      <description summary="the text of the oldest unanswered commit is with the app"/>
+      <arg name="way" type="uint" enum="way"/>
+    </event>
+  </interface>
+
+  <interface name="dwerg_desktop_v1" version="1">
+    <description summary="the model of windows, workspaces and outputs, and commands to it">
+      The compositor's model is the only one. Each event carries the whole record, so a repeated one replaces the
+      earlier. Numbers are never 0 and are not used twice in a session. A group of events ends in done, and the
+      shell looks at the model only then.
+    </description>
+
+    <enum name="window_state" bitfield="true">
+      <entry name="minimized" value="1"/>
+      <entry name="maximized" value="2"/>
+      <entry name="fullscreen" value="4"/>
+      <entry name="above" value="8" summary="kept over other windows"/>
+      <entry name="sticky" value="16" summary="on every workspace of its output"/>
+      <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
+    </enum>
+
+    <enum name="overview_state">
+      <entry name="closed" value="0"/>
+      <entry name="windows" value="1" summary="window previews, dash and search entry"/>
+      <entry name="apps" value="2" summary="the app grid"/>
+    </enum>
+
+    <enum name="error">
+      <entry name="invalid_state" value="0" summary="not one of the entries, or one the shell cannot set"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="stop following the model"/>
+    </request>
+
+    <request name="activate_window">
+      <description summary="focus a window">
+        Raises it, takes it out of minimized, goes to its workspace and closes the overview.
+      </description>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="close_window">
+      <description summary="ask a window to close"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="set_window_state">
+      <description summary="turn one state of a window on or off"/>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint" enum="window_state" summary="exactly one entry"/>
+      <arg name="on" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="move_window">
+      <description summary="move a window to a workspace"/>
+      <arg name="window" type="uint"/>
+      <arg name="workspace" type="uint"/>
+    </request>
+
+    <request name="activate_workspace">
+      <description summary="go to a workspace"/>
+      <arg name="workspace" type="uint"/>
+    </request>
+
+    <request name="show_overview">
+      <description summary="open, change or close the overview"/>
+      <arg name="state" type="uint" enum="overview_state"/>
+    </request>
+
+    <request name="toggle_surface">
+      <description summary="open or close the popup or dialog of that name">
+        The same as its key binding does.
+      </description>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="set_layout">
+      <description summary="switch the keyboard layout"/>
+      <arg name="index" type="uint"/>
+    </request>
+
+    <event name="output">
+      <description summary="an output, new or changed">
+        The name is that of wl_output, which is how the two are matched. Position and size are logical.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="name" type="string" summary="the connector, eDP-1"/>
+      <arg name="description" type="string" summary="for people"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="scale" type="fixed"/>
+    </event>
+
+    <event name="output_removed">
+      <description summary="an output is gone">
+        Its workspaces have been moved or removed before this.
+      </description>
+      <arg name="output" type="uint"/>
+    </event>
+
+    <event name="workspace">
+      <description summary="a workspace, new or changed"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="output" type="uint"/>
+      <arg name="index" type="uint" summary="its place on the output, from 0"/>
+      <arg name="active" type="uint" summary="1 when it is the one its output shows"/>
+    </event>
+
+    <event name="workspace_removed">
+      <description summary="a workspace is gone"/>
+      <arg name="workspace" type="uint"/>
+    </event>
+
+    <event name="window">
+      <description summary="a window, new or changed">
+        When the model is sent for the first time, the window focused longest ago comes first.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="parent" type="uint" summary="the window this is a dialog of, or 0"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="state" type="uint" enum="window_state"/>
+    </event>
+
+    <event name="window_removed">
+      <description summary="a window is gone"/>
+      <arg name="window" type="uint"/>
+    </event>
+
+    <event name="focus">
+      <description summary="which window has the focus">
+        The order of these events is the order the switcher shows.
+      </description>
+      <arg name="window" type="uint" summary="0 for none"/>
+    </event>
+
+    <event name="preview">
+      <description summary="how large a window's preview will be in the overview">
+        Sent when the overview begins to open and when its arrangement changes, for the width of labels.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="overview">
+      <description summary="where the overview is going">
+        Sent when a motion begins and when a finger turns it round. overview_settled ends it.
+      </description>
+      <arg name="state" type="uint" enum="overview_state"/>
+    </event>
+
+    <event name="overview_settled">
+      <description summary="the overview has come to rest"/>
+      <arg name="state" type="uint" enum="overview_state"/>
+    </event>
+
+    <event name="switcher">
+      <description summary="what the switcher has selected">
+        Sent before the switcher opens and with each further key. The compositor changes the window by itself when
+        the key is let go.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="apps" type="uint" summary="1 when it goes through apps, 0 through windows"/>
+    </event>
+
+    <event name="window_menu">
+      <description summary="the window menu is about to open for this window">
+        Sent before the popup named window-menu opens at the pointer.
+      </description>
+      <arg name="window" type="uint"/>
+    </event>
+
+    <event name="action">
+      <description summary="a key the shell answers was pressed">
+        For bindings that open no surface: "volume-up", "media-play". Sent again while the key repeats.
+      </description>
+      <arg name="name" type="string" summary="as in the settings' key bindings"/>
+    </event>
+
+    <event name="layout">
+      <description summary="one keyboard layout">
+        All of them are sent when the list changes, index 0 first, which replaces the list.
+      </description>
+      <arg name="index" type="uint"/>
+      <arg name="short_name" type="string" summary="two or three letters for the bar"/>
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="active_layout">
+      <description summary="the keyboard layout in use"/>
+      <arg name="index" type="uint"/>
+    </event>
+
+    <event name="done">
+      <description summary="the model is whole again"/>
+    </event>
+  </interface>
+</protocol>
