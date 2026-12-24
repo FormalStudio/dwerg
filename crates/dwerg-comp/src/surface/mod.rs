@@ -547,6 +547,12 @@ impl CompositorHandler for State {
         self.redraw_all();
     }
 
+    fn subsurface_destroyed(&mut self, _: &WlSurface, parent: &WlSurface) {
+        self.update_tree(&root_of(parent));
+        self.refresh_pointer();
+        self.redraw_all();
+    }
+
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_unseen(surface);
         self.shell_surface_lost(surface);

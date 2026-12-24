@@ -27,6 +27,7 @@ use wayland_protocols::{
 
 const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
+const RED: u32 = 0xffe0_1b24;
 /// From `linux/input-event-codes.h`.
 const LEFT: u32 = 0x110;
 
@@ -466,6 +467,42 @@ fn a_subsurface_is_drawn_and_pointed_at_where_it_is() {
     app.sync();
     desk.frame();
     assert_ne!(desk.capture(1).at(210, 120), rgba(BLUE));
+    place.destroy();
+    window.surface.commit();
+    app.sync();
+}
+
+#[test]
+fn a_surface_that_stops_being_a_subsurface_is_gone_at_once() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
+    let (video, controls) = (app.surface(), app.surface());
+    let in_window = app.subcompositor.get_subsurface(&video, &window.surface, &app.handle, ());
+    let in_video = app.subcompositor.get_subsurface(&controls, &video, &app.handle, ());
+    in_window.set_position(10, 10);
+    in_window.set_desync();
+    in_video.set_position(20, 0);
+    app.paint(&controls, (20, 40), RED);
+    controls.commit();
+    app.paint(&video, (40, 40), BLUE);
+    video.commit();
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    let picture = desk.capture(1);
+    assert_eq!((picture.at(115, 120), picture.at(140, 120)), (rgba(BLUE), rgba(RED)));
+    desk.control(&Command::Pointer { x: 140., y: 120. });
+    app.sync();
+    assert!(app.last(&app.pointer, "Enter").unwrap().contains(&format!("{controls:?}")));
+
+    in_window.destroy();
+    app.sync();
+    desk.frame();
+    let picture = desk.capture(1);
+    assert_eq!((picture.at(115, 120), picture.at(140, 120)), (rgba(GREEN), rgba(GREEN)), "with what is in it");
+    app.sync();
+    assert!(app.last(&app.pointer, "Enter").unwrap().contains(&format!("{:?}", window.surface)));
 }
 
 #[test]
