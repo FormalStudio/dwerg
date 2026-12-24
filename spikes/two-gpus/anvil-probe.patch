@@ -1,0 +1,214 @@
+diff --git a/anvil/src/udev.rs b/anvil/src/udev.rs
+index abe438e2..5c0e7696 100644
+--- a/anvil/src/udev.rs
++++ b/anvil/src/udev.rs
+@@ -531,6 +531,44 @@ pub fn run_udev() {
+      * And run our loop
+      */
+ 
++    if std::env::var_os("PROBE_CURSOR").is_some() {
++        let start = std::time::Instant::now();
++        let hz = std::env::var("PROBE_CURSOR").ok().and_then(|v| v.parse().ok()).unwrap_or(1000u64);
++        event_loop
++            .handle()
++            .insert_source(Timer::from_duration(Duration::from_secs(3)), move |_, _, data| {
++                let a = start.elapsed().as_secs_f64() * 3.0;
++                let bounds = data.space.outputs().map(|o| data.space.output_geometry(o).unwrap()).collect::<Vec<_>>();
++                let Some(area) = bounds.get((start.elapsed().as_secs() / 5) as usize % bounds.len().max(1)) else {
++                    return TimeoutAction::Drop;
++                };
++                let at = Point::<f64, Logical>::from((
++                    area.loc.x as f64 + area.size.w as f64 / 2.0 + 300.0 * a.cos(),
++                    area.loc.y as f64 + area.size.h as f64 / 2.0 + 300.0 * a.sin(),
++                ));
++                data.pointer.set_location(at);
++                for backend in data.backend_data.backends.values_mut() {
++                    for surface in backend.surfaces.values_mut() {
++                        let geometry = data.space.output_geometry(&surface.output).unwrap();
++                        if !geometry.to_f64().contains(at) {
++                            continue;
++                        }
++                        let scale = Scale::from(surface.output.current_scale().fractional_scale());
++                        let local = (at - geometry.loc.to_f64()).to_physical(scale).to_i32_round();
++                        let before = std::time::Instant::now();
++                        let outcome = surface.drm_output.update_cursor_position(local, None);
++                        let name = match outcome {
++                            Ok(outcome) => format!("{outcome:?}"),
++                            Err(err) => format!("error {err}"),
++                        };
++                        surface.probe.moved(name, before.elapsed());
++                    }
++                }
++                TimeoutAction::ToDuration(Duration::from_micros(1_000_000 / hz))
++            })
++            .unwrap();
++    }
++
+     while state.running.load(Ordering::SeqCst) {
+         let result = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state);
+         if result.is_err() {
+@@ -641,6 +679,7 @@ struct SurfaceData {
+     fps_element: Option<FpsElement<MultiTexture>>,
+     dmabuf_feedback: Option<SurfaceDmabufFeedback>,
+     last_presentation_time: Option<Time<Monotonic>>,
++    probe: DisplayProbe,
+     vblank_throttle_timer: Option<RegistrationToken>,
+ }
+ 
+@@ -1036,6 +1075,16 @@ impl AnvilState<UdevData> {
+ 
+             let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
+ 
++            drm_output.with_compositor(|c| {
++                let supported = c.vrr_supported(connector.handle());
++                let async_flip = c.supports_async_page_flip();
++                eprintln!("PROBE {node} {crtc:?} vrr {supported:?} async flip {async_flip}");
++                if std::env::var_os("PROBE_VRR").is_some() {
++                    let set = c.use_vrr(true);
++                    eprintln!("PROBE {node} {crtc:?} use_vrr: {set:?}, enabled {}", c.vrr_enabled());
++                }
++            });
++
+             let dmabuf_feedback = drm_output.with_compositor(|compositor| {
+                 compositor.set_debug_flags(self.backend_data.debug_flags);
+ 
+@@ -1063,6 +1112,7 @@ impl AnvilState<UdevData> {
+                 dmabuf_feedback,
+                 last_presentation_time: None,
+                 vblank_throttle_timer: None,
++                probe: DisplayProbe::new(format!("{node} {crtc:?}")),
+             };
+ 
+             device.surfaces.insert(crtc, surface);
+@@ -1279,6 +1329,7 @@ impl AnvilState<UdevData> {
+             return;
+         }
+         surface.last_presentation_time = Some(clock);
++        surface.probe.flip(Duration::from(clock));
+ 
+         let submit_result = surface
+             .drm_output
+@@ -1645,7 +1696,8 @@ fn render_surface<'a>(
+     } else {
+         FrameFlags::DEFAULT
+     };
+-    let (rendered, states) = surface
++    let render_start = std::time::Instant::now();
++    let (rendered, states, scanout) = surface
+         .drm_output
+         .render_frame(renderer, &elements, clear_color, frame_mode)
+         .map(|render_frame_result| {
+@@ -1653,7 +1705,11 @@ fn render_surface<'a>(
+             if let PrimaryPlaneElement::Swapchain(element) = render_frame_result.primary_element {
+                 element.sync.wait();
+             }
+-            (!render_frame_result.is_empty, render_frame_result.states)
++            let scanout = matches!(
++                render_frame_result.primary_element,
++                smithay::backend::drm::compositor::PrimaryPlaneElement::Element(_)
++            );
++            (!render_frame_result.is_empty, render_frame_result.states, scanout)
+         })
+         .map_err(|err| match err {
+             smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
+@@ -1671,9 +1727,99 @@ fn render_surface<'a>(
+         let output_presentation_feedback = take_presentation_feedback(output, space, &states);
+         surface
+             .drm_output
+-            .queue_frame(Some(output_presentation_feedback))
++            .queue_frame_tearing(Some(output_presentation_feedback), scanout && surface.probe.tear)
+             .map_err(Into::<SwapBuffersError>::into)?;
++        let rejected = surface.drm_output.with_compositor(|c| (c.take_async_rejection(), c.take_vrr_rejection()));
++        surface.probe.frame(scanout, render_start.elapsed(), rejected);
+     }
+ 
+     Ok((rendered, states))
+ }
++
++/// What the display did, printed once a second when `PROBE` is set: flips and their spacing,
++/// frames on the primary plane, the time to draw and queue, refusals and cursor moves.
++#[derive(Debug)]
++struct DisplayProbe {
++    name: String,
++    on: bool,
++    tear: bool,
++    since: std::time::Instant,
++    last: Option<Duration>,
++    gaps: Vec<f64>,
++    draw: Vec<f64>,
++    scanout: u32,
++    composed: u32,
++    refused: u32,
++    moves: std::collections::BTreeMap<String, (u32, f64)>,
++}
++
++impl DisplayProbe {
++    fn new(name: String) -> Self {
++        Self {
++            name,
++            on: std::env::var_os("PROBE").is_some(),
++            tear: std::env::var_os("PROBE_TEAR").is_some(),
++            since: std::time::Instant::now(),
++            last: None,
++            gaps: Vec::new(),
++            draw: Vec::new(),
++            scanout: 0,
++            composed: 0,
++            refused: 0,
++            moves: Default::default(),
++        }
++    }
++
++    fn flip(&mut self, at: Duration) {
++        if let Some(last) = self.last.replace(at) {
++            self.gaps.push(at.saturating_sub(last).as_secs_f64() * 1e3);
++        }
++        if self.on && self.since.elapsed() > Duration::from_secs(1) {
++            let line = |v: &mut Vec<f64>| {
++                v.sort_by(f64::total_cmp);
++                let at = |p: f64| v.get(((v.len().max(1) - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
++                let text = format!("{:.2}/{:.2}/{:.2}", at(0.5), at(0.99), at(1.0));
++                v.clear();
++                text
++            };
++            eprintln!(
++                "PROBE {} flips {} gap {} ms, scanout {} composed {}, draw and queue {} ms, async refused {}, cursor {:?}",
++                self.name,
++                self.gaps.len(),
++                line(&mut self.gaps),
++                self.scanout,
++                self.composed,
++                line(&mut self.draw),
++                self.refused,
++                self.moves,
++            );
++            (self.scanout, self.composed, self.refused) = (0, 0, 0);
++            self.moves.clear();
++            self.since = std::time::Instant::now();
++        }
++    }
++
++    fn frame(&mut self, scanout: bool, took: Duration, rejected: (Option<DrmError>, Option<DrmError>)) {
++        if scanout {
++            self.scanout += 1;
++        } else {
++            self.composed += 1;
++        }
++        self.draw.push(took.as_secs_f64() * 1e3);
++        if let Some(err) = rejected.0 {
++            if self.refused == 0 {
++                eprintln!("PROBE {} async flip refused: {err}", self.name);
++            }
++            self.refused += 1;
++        }
++        if let Some(err) = rejected.1 {
++            eprintln!("PROBE {} VRR refused, frame sent without it: {err}", self.name);
++        }
++    }
++
++    fn moved(&mut self, outcome: String, took: Duration) {
++        let entry = self.moves.entry(outcome).or_default();
++        entry.0 += 1;
++        entry.1 = entry.1.max(took.as_secs_f64() * 1e3);
++    }
++}
