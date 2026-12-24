@@ -3,6 +3,8 @@
 
 mod place;
 
+#[cfg(feature = "test-control")]
+use dwerg_layout::Point;
 use dwerg_layout::{OutputId, Rect, Size, View};
 use dwerg_scene::{Content, Node, NodeId, Snap};
 use smithay::{
@@ -37,6 +39,9 @@ struct Entry {
     wish: Option<Wish>,
     /// The size of its picture and what holds it, while it has one.
     shown: Option<(Size, NodeId)>,
+    /// Where a test wants its corner, whatever it is anchored to.
+    #[cfg(feature = "test-control")]
+    put: Option<Point>,
 }
 
 /// The surfaces there are.
@@ -164,6 +169,13 @@ impl State {
             .unzip();
         let (placed, kept) = arrange(output.size(), self.outputs.reserved(on, Reserver::Panel), &items);
         let mut moved = Vec::new();
+        #[cfg(feature = "test-control")]
+        let placed = those.iter().zip(placed).map(|(entry, mut placed)| {
+            if let Some(at) = entry.put {
+                (placed.rect.x, placed.rect.y) = (at.x - output.x, at.y - output.y);
+            }
+            placed
+        });
         for (entry, placed) in those.iter().zip(placed) {
             let size = (placed.size.width.round() as i32, placed.size.height.round() as i32);
             entry.layer.with_pending_state(|state| state.size = Some(size.into()));
@@ -211,6 +223,17 @@ impl State {
             }
         }
         self.refresh_focus();
+    }
+
+    /// Moves the upper left corner of the layer surface that is the one looked for.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn put_layer(&mut self, at: Point, is_it: impl Fn(&WlSurface) -> bool) {
+        let Some(entry) = self.layers.all.iter_mut().find(|entry| is_it(entry.layer.wl_surface())) else { return };
+        entry.put = Some(at);
+        if let Some(on) = entry.on {
+            self.arrange_layers(on);
+            self.refresh_pointer();
+        }
     }
 
     /// Where a layer surface is on the desktop.
@@ -287,7 +310,14 @@ impl WlrLayerShellHandler for State {
         if on.is_none() {
             layer.send_close();
         }
-        self.layers.all.push(Entry { layer, on, wish: None, shown: None });
+        self.layers.all.push(Entry {
+            layer,
+            on,
+            wish: None,
+            shown: None,
+            #[cfg(feature = "test-control")]
+            put: None,
+        });
     }
 
     fn new_popup(&mut self, parent: LayerSurface, popup: PopupSurface) {
