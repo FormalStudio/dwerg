@@ -312,6 +312,7 @@ impl State {
         if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
             self.cancel(timer);
         }
+        self.frames.scanouts.retain(|(other, _), _| *other != output);
         self.sync.drop_buffers(output);
         self.fifo.drop_output(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();

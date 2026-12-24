@@ -129,7 +129,8 @@ impl Lock {
         self.0.load(Ordering::SeqCst)
     }
 
-    /// Hands over what was drawn under this number. Nothing may come between the look and the call.
+    /// Hands over what was drawn under this number. A lock that comes during the call is too late for this frame, and the
+    /// call is slow just when another display is given a mode.
     fn pass<T>(&self, number: u64, hand_over: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
         if self.number() == number { hand_over() } else { Err(Refusal::Old) }
     }
@@ -228,7 +229,7 @@ impl Black {
 
 impl Drop for Black {
     fn drop(&mut self) {
-        let _ = self.card.destroy_framebuffer(self.picture);
+        let _ = self.card.close_framebuffer(self.picture);
         let _ = self.card.destroy_dumb_buffer(self.buffer);
     }
 }

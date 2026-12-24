@@ -183,7 +183,9 @@ pub trait Backend: std::any::Any {
         None
     }
 
-    /// The session is locked. No frame that was drawn before this is handed to a display after it.
+    /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
+    /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
+    /// was drawn after this.
     fn lock(&mut self) {}
 
     /// What an output shows, read back. For tests and screenshots.
