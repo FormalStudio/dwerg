@@ -21,6 +21,9 @@ use crate::{
 /// How wide the end of a text that goes on fades out.
 const FADE: Pixels = px(16.);
 
+/// How long a text can be, in bytes. The whole line is laid out for each frame, and nobody writes one like that by hand.
+const MOST: usize = 1024;
+
 /// How far a key goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum By {
@@ -44,9 +47,13 @@ impl Edit {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
 
-    /// Puts a text in the place of a range, with the caret after it. A field has one line.
+    /// Puts a text in the place of a range, as many whole letters of it as there is room for, with the caret after it. A
+    /// field has one line.
     fn replace(&mut self, range: Range<usize>, text: &str) -> Range<usize> {
-        let text = text.replace(['\n', '\r', '\t'], " ");
+        let room = MOST.saturating_sub(self.text.len() - range.len());
+        let ends = text.grapheme_indices(true).map(|(at, letter)| at + letter.len());
+        let fits = ends.take_while(|end| *end <= room).last().unwrap_or(0);
+        let text = text[..fits].replace(['\n', '\r', '\t'], " ");
         self.text.replace_range(range.clone(), &text);
         self.caret = range.start + text.len();
         self.anchor = self.caret;
@@ -375,7 +382,8 @@ impl EntityInputHandler for Field {
         if let Some(selected) = selected {
             let start = self.edit.to_utf16(written.start);
             let selected = self.edit.range_at(&(start + selected.start..start + selected.end));
-            (self.edit.anchor, self.edit.caret) = (selected.start, selected.end);
+            // Of a text that was cut the end may be missing.
+            (self.edit.anchor, self.edit.caret) = (selected.start.min(written.end), selected.end.min(written.end));
         }
         self.edit.marked = (!written.is_empty()).then_some(written);
         self.changed(cx);
@@ -521,6 +529,21 @@ mod tests {
         assert_eq!(edit.selected(), 0..3);
         edit.select_word(6);
         assert_eq!(edit.selected(), 6..7);
+    }
+
+    #[test]
+    fn a_text_that_is_too_long_is_cut_after_a_whole_letter() {
+        // Three bytes each, of which no number fills it to the last byte.
+        let long = "e\u{301}".repeat(50_000);
+        let mut edit = at("ab", 1);
+        assert_eq!(edit.replace(1..1, &long), 1..1 + 340 * 3);
+        assert_eq!((edit.text.len(), edit.caret, edit.text.ends_with("\u{301}b")), (1022, 1021, true));
+        edit.replace(1..1, "cde");
+        assert_eq!((edit.text.len(), &edit.text[..4]), (MOST, "acde"));
+        edit.replace(2..2, "f");
+        assert_eq!((edit.text.len(), edit.caret), (MOST, 2), "it is full");
+        edit.replace(0..MOST, &long);
+        assert_eq!(edit.text.len(), 341 * 3, "what is replaced makes room");
     }
 
     #[test]
