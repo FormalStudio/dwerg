@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `262409f19e9758586095bf5371f9f91122ba960f`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `2814f87be765fe2c8672959ad2d7796283a8c9f9`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -47,6 +47,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `95549006` | The names of the mime types a source can have are bounded, and its client is told | One client could fill the memory of the compositor and of all others | No |
 | `747711f0` | The same for what an X11 client offers. Only with the feature `xwayland`, and no test drives the X11 path yet | | No |
 | `262409f1` | A buffer with a release point that a later commit replaces before it was applied is released, also when that commit has no buffer or no points | A synchronized subsurface that did so before its parent committed never got that buffer back | No |
+| `2814f87b` | A client that lost the keyboard still sets the selection, when its serial is that of a key, button or touch it was sent and nothing was selected since | Electron answers Ctrl+C some 50 ms later, and the copy was lost when another window had the keyboard by then | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium
