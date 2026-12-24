@@ -179,6 +179,9 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `switcher.alt-tab`, `switcher.super-tab` | `"apps"`, `"windows"` | `"apps"` | s | G X | |
 | `switcher.workspace` | `"all"`, `"current"` | `"all"` for apps, `"current"` for windows | s | S G | |
 | `switcher.display` | `"primary"`, `"pointer"` | `"primary"` | a | I | |
+| `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
+| `apps."<id>".tearing` | switch: when the app asks for it | true | a | O | |
+| `apps."<id>".x11-scale` | `"desktop"`, `"enlarged"` | `"desktop"` | a, for X11 apps | O | |
 | `[[windows.rule]]` | match; workspace, output, size, state, on top, no shadow | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
@@ -239,7 +242,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 ### Displays
 
 One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
-`white-point`, `hdr-gain`, `safe-area` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
+`white-point`, `hdr-gain`, `safe-area`, `oled` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
 | Key | Type | Default | Level | From | Plugin |
@@ -251,6 +254,7 @@ goes black for a moment, which is a dropped frame.
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
+| `power.screensaver` | seconds, 0 is never | 0, or 180 with a display marked as OLED | s | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
 | `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
 | `power.dim` | switch | true | s | S | never |

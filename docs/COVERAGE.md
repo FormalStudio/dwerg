@@ -140,7 +140,7 @@ which that list does not have.
 | Looking Glass | skip | **no** |
 | Welcome tour | skip | **no** |
 | Parental controls | skip | **no** |
-| Legacy tray icons |  | **no**. The tray speaks StatusNotifier only; X11 apps with only the old kind show a window |
+| Legacy tray icons |  | 3I, as StatusNotifier items |
 
 ## The owner's extensions
 
@@ -181,7 +181,7 @@ which that list does not have.
 | no-overview | 2E |
 | privacy | 3B |
 | power-menu-avatar | 2F |
-| xwayland-indicator | 2C |
+| xwayland-indicator | 2C, told by 2O |
 | capture-tools | 3F for drawing, 4B for text. Image search: **no**, it sends the screen to a stranger |
 | weather-clock | 4B |
 | calendar-reminders | 4B |
@@ -220,6 +220,22 @@ which that list does not have.
 | Touch ID in lock and greeter | 2K, 3A |
 | Touch ID for polkit | 2L |
 
+## Games, overlays and X11
+
+From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](research/gaming-x11.md), whose list of problems names a package for each.
+
+| Part | Package |
+| --- | --- |
+| Discord's overlay | 1C for layer-shell, fifo and the short list of windows |
+| Push to talk while another app has the focus | 2B, for old X11 programs 2O, through the portal 3B |
+| Steam's notifications in their corner | 2O |
+| Old X11 apps: places, menus, drag and drop | 2O |
+| Scanout, tearing, VRR for games | 2A |
+| Focus, size and fullscreen of a game | 2C |
+| Notifications while playing | 2F |
+| Two GPUs | 1B draws for a device, 2A chooses it |
+| Screensaver and screen off for an OLED | 2K |
+
 ## GNOME's apps for settings
 
 | App | Package |
@@ -242,7 +258,7 @@ which that list does not have.
 | `org.gtk.MountOperationHandler` | 3D |
 | `org.gnome.Mutter.*` | **no**. `ext-idle-notify-v1` is 2K, output management 2C, casts 3B |
 | `org.gnome.Shell` and its other names, `org.gnome.Shell.Extensions` | **no** |
-| `Xwayland` | 2D |
+| `Xwayland` | 2O |
 | `mutter-x11-frames` | **no**, 2N draws them |
 | `gnome-shell-calendar-server`, `glycin-image-rs` | **no** |
 | `gnome-session-*` | 2E; the shell's process is started by the compositor, 1F |
@@ -252,7 +268,7 @@ which that list does not have.
 | `gsd-datetime` | 3E |
 | `gsd-power` | 2K for idle and sleep, 3E for the rest |
 | `gsd-media-keys` | 2B, 2F |
-| `gsd-xsettings` | 2D |
+| `gsd-xsettings` | 2O |
 | `gsd-housekeeping` | 4F |
 | `gsd-color` | 3E |
 | `gsd-keyboard` | 2B |

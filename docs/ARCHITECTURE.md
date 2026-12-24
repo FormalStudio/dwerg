@@ -12,7 +12,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 | 3 | The shell is raw GPUI from NativeDesktop's pinned fork, with `nd-theme` for colours. Apps, Settings included, use `nd` | The shell on `nd`; a toolkit of our own |
 | 4 | Shell popups stay mapped while closed, one surface each, so the compositor opens them on the frame after the key | Making a window when it is asked for |
 | 5 | One compositor thread for protocol, layout and drawing; one redraw loop per output, latched together. Large uploads of shm buffers go to a worker with a GL context of its own | A render thread per output |
-| 6 | X11 through xwayland-satellite, a process of its own, started by the first X11 client | An X11 window manager inside the compositor |
+| 6 | X11 through Smithay's `X11Wm` inside the compositor. Xwayland is a process of its own, started by the first X11 client | xwayland-satellite, which cannot carry a window's place, type and stacking |
 | 7 | A shell crash costs nothing but a moment of a still panel. A compositor crash ends the session at the login screen | Restarting the compositor under running apps |
 | 8 | Now Playing and the emoji picker are part of the shell, on from the first login (owner, 2026-12-24). The compositor is an input method for the shell from the first version | Both as plugins |
 | 9 | FormalShell's service crates as a pinned dependency, inside the shell process | A daemon per service |
@@ -31,7 +31,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 niri is GPL as well: its behaviour may be studied, its code may not be used.
 
 **Lifted from ShojiWM** (MIT, notice kept in each file), chosen because they name its state type rarely or never:
-screencopy (821 lines), colour management (1,038), presentation (1,697), the xwayland-satellite launcher (1,126),
+screencopy (821 lines), colour management (1,038), presentation (1,697),
 VRR (363, which wraps Smithay's `DrmCompositor`), foreign buffers (1,151), scanout feedback (331), DRM colour metadata (1,115) and ICC (403), tearing (262),
 output power (243), GPU memory accounting (618), thread priority (262), and the flip clock from `tty.rs`.
 Not lifted: its gamma module, which needs a `GAMMA_LUT` the owner's display driver does not have, its renderer, input, window decoration, effects, config and portal (which brings a second toolkit, iced).
@@ -120,7 +120,11 @@ list, borrow keys and type. So:
 * **What the compositor starts gets an inherited socket:** the shell, the lock and the greeter. The role protocol exists on those
   connections only, and unlocking on the lock's only.
 * **Five globals are privileged:** screen capture, `input-method-v2`, virtual keyboard, data control and foreign toplevels. Each has a filter by
-  client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist.
+  client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist, with one exception.
+* **The exception: a short list of windows.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is
+  offered that global with its own windows and those taken for [a game](#games) in it: title, app id, output and state. Its requests on them do nothing.
+* **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
+  needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
   things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. The portal is the installed file in
@@ -166,7 +170,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
-| `xwayland-satellite`, `Xwayland` | theirs | from the first X11 client to a while after the last |
+| `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
 
 **Why one compositor thread.** The spike's frame takes 0.27 ms of processor time on that thread, and `formalwm`'s
@@ -281,8 +285,8 @@ Chromium with its own title bar (Helium) is plain square and looks out of place 
 | A square corner | clipped to the radius of GNOME's own windows |
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
 | What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
-| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: xwayland-satellite never declares one, so the shadow of an X11 app looks like part of its window. There the middle of the edge is transparent |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, windows with content type `game` |
+| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
+| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, windows with content type `game`, and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
@@ -300,9 +304,8 @@ ShojiWM does it (`clipped_surface.rs`, commits ba4a2695, 5a5f33fd, b799a876; MIT
 
 ### The title bar Dwerg draws
 
-For windows that ask for one: over `xdg-decoration`, over KDE's `org_kde_kwin_server_decoration`, and X11 windows that want a frame. Those
-arrive over `xdg-decoration` as well: xwayland-satellite asks for server side unless the Motif hints refuse it (`src/server/mod.rs`), and draws a bar of its own only
-where a compositor does not grant it.
+For windows that ask for one: over `xdg-decoration`, over KDE's `org_kde_kwin_server_decoration`, and X11 windows, which get one unless their type or
+their Motif hints refuse it.
 
 * **The app decides.** Server side asked: Dwerg draws it. Client side asked, or no preference: it does not. The KDE protocol announces client side as
   its default. A window that asks for no bar gets none, and its corners are finished as above. With a bar, the bar has the top corners and the app's
@@ -484,7 +487,11 @@ input event -> main thread, stamped with its kernel time
   two GPUs share the thread and not the GPU, so there each GPU has a queue of its own in the plan. A window
   that spans both gets callbacks from the faster one that is awake, and the scale of the one that shows most of it.
 * **Direct scanout.** A fullscreen opaque window whose buffer the plane takes goes to the primary plane, and the compositor draws nothing.
-  Entering and leaving happens on whole frames, tried with an atomic test commit first.
+  Entering and leaving happens on whole frames, tried with an atomic test commit first. A surface above it with nothing in it (no buffer, or a transparent single-pixel
+  one) does not end it, so an overlay that hides itself gives scanout back.
+* **An overlay over a game** can take the overlay plane while the game hides the pointer, since the plane is the cursor's otherwise. A small layer surface with a
+  dmabuf is offered to it, by the same test. When the test fails the compositor draws both.
+* **Tearing** only for a fullscreen window that asks for it and is scanned out, with a switch per app. A flip the driver refuses is repeated as a normal one.
 * **The cursor on the overlay plane.** The owner's MacBook has one primary and one overlay plane per display and **no cursor
   plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane, with a test
   commit. Smithay's overlay path takes only buffers of clients (`drm/exporter/mod.rs`), so this needs a patch in the fork's queue: a
@@ -570,14 +577,55 @@ about ten large windows (80 MB), and 100 MB for the shell's surfaces.
 
 ## X11
 
-**xwayland-satellite, as a process of its own** (MPL-2.0, run and not linked). It turns X11 windows into ordinary Wayland
-toplevels, so the scene, the overview and tiling know one kind of window. The compositor holds the X11 socket itself and
-starts it on the first connection. An idle Xwayland is 49 MB on the owner's machine, which a day without Steam then does
-not pay. Smithay's own `X11Wm` loses because it puts an X11 window manager, with its own stacking and focus rules, into
-the process that must not fail. What is given up: X11 clients that place their windows themselves, since Wayland has no
-absolute positions, and sharpness on mixed displays. The satellite uses the smallest monitor's scale for all of them (its
-README), so with the owner's scale 2 panel beside a scale 1 monitor an X11 app is enlarged and soft on the panel. Steam is
-the one to check first; the fix would go into the satellite, upstream.
+**Smithay's `X11Wm`, in the compositor.** This was decided the other way first, for xwayland-satellite as a process of its own. A test with a client that does what
+Steam's notifications do turned it round ([gaming-x11.md](research/gaming-x11.md)): map a small window, then move it into a corner frame by frame. The satellite had 0 of 8 right and gave each
+the keyboard, a window manager in the compositor had them all. The satellite makes every window an `xdg_toplevel`, which has no place.
+
+**The price** is an X11 window manager in the process that must not fail: about 8,300 lines, 187 of them with an `unwrap`, `expect` or `panic`. So:
+
+* Xwayland remains a process, and its end takes the X11 windows along and nothing else.
+* A panic in the X11 module is caught where its events come in. The module is then dropped with Xwayland, and the next X11 client starts both anew. X11 apps are lost, the session is not.
+* The hostile X11 client of 2O runs in CI, and every panic it finds is fixed upstream.
+
+**What stays as planned.** The compositor holds the X11 socket and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Smithay's `spawn` starts it at once; taking
+over a socket that exists is a patch in the fork's queue. And the scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
+interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
+
+**The rules hold for every X11 window, and none has a program's name in it:**
+
+| The window says | Dwerg does |
+| --- | --- |
+| A place, in its hints or by a configure request, while not tiled, maximised or fullscreen | puts it there to the pixel, moves without animation, and answers with the real place. The title bar of a normal window stays reachable |
+| Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
+| Override-redirect | exactly where it is, no focus from us, in no list |
+| Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
+| Skip taskbar or pager | not in the dash, Alt+Tab or the overview |
+| Input off, or user time 0 | no keyboard when it opens |
+| Anything | below the authentication dialog and the lock |
+
+* **Work area and primary output.** `_NET_WORKAREA` is one rectangle for all outputs, and it is chosen so that its part on the primary output is that output's free area. The primary is the
+  one in the settings and never follows the focus, because games choose their monitor by it.
+* **One scale for X11,** the largest of the outputs. Apps learn it through XSETTINGS and `Xft.dpi`. So Steam is sharp on the scale 2 panel and slightly soft on a scale 1 monitor.
+  An app that cannot scale itself has a switch: drawn at scale 1 and enlarged by us.
+* **Global keys of old programs.** When no X11 window has the focus, key combinations are forwarded to Xwayland, and nothing in the lock or in a password field.
+* **A smaller display mode** a game asks for is emulated for that client, and its picture is scaled. That rests on the owner's ShojiWM commits, since the test of it gave no result.
+
+## Games
+
+The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the process
+carries `SteamAppId` or `WINEPREFIX` or has Steam's `reaper` as a parent. A switch per app corrects a wrong guess either way.
+
+What follows from it:
+
+* **Nothing takes the focus from it.** A window that opens meanwhile opens behind it and asks for attention. Banners are held back while it is fullscreen and focused, and counted afterwards; calls
+  and critical ones come through. A click on one of those gives its app the keyboard, showing it does not.
+* **It keeps what it has.** Losing the focus changes neither its size nor its fullscreen state. An overlay that comes or goes changes neither those nor its pointer lock. When a layer surface gives the
+  keyboard back, the game has it in the same step.
+* **It goes fullscreen on the output it asked for,** or else on the one it is on, also when its own size limits say no.
+* **It does not stall when hidden.** Every hidden window gets a frame callback once a second. A game gets them at the output's rate for 30 s and then ten a second, and the barrier of `fifo-v1` on
+  a hidden surface is cleared.
+* **It is offered the strong GPU** through its dmabuf feedback, on a machine with two.
+* The rest of the desktop takes little from it: at rest it wakes nothing, a covered shell surface is not drawn, and memory that runs out costs a frame and not the session.
 
 ## When something crashes
 
@@ -618,6 +666,7 @@ again. Nothing the user's other programs send can end the lock.
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
 | Colours | Every pair of text and surface at 4.5:1 in dark and light, for each scheme, over a set of difficult wallpapers: one grey, black, white, one pure red, yellow and blue, a photo of snow, one of a night, and a picture of 1x1. Then a GTK 3, a GTK 4, a Qt 6 and a NativeDesktop window open while the wallpaper changes | `dwerg-theme`, `tests/desk` |
+| Games and X11 | Synthetic clients for each rule: a toast as Steam makes it, managed and override-redirect, in four corners of both outputs, stacked and sliding, also over a fullscreen game; an overlay; a game as Wine makes it; a hostile X11 client. The list is in `gaming-x11.md`, "Test plan" | `dwerg-comp/tests` |
 | Buffers that are not ready | In the container, a blocker the test holds and lets go: the logic, without a device. The real `linux-drm-syncobj` protocol needs a DRM device, so it runs in the VM. A missing device is a failure there, and `just ci` prints the test as not run | `dwerg-comp/tests`, `dev/vm` |
 | Whole desktop | `Desk`: compositor, real shell and clients in one container, driven by keys and finger traces | `tests/desk` |
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |
@@ -743,4 +792,5 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How far Smithay's upstream has moved** in the 169 commits the fork is behind. WP 0 finds out first, before the
   interfaces are fixed.
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
-* **X11 apps on mixed scales**, see [X11](#x11).
+* **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
+* **What Discord's overlay listens to** is known from the strings in its client only. 1C runs it in the nested compositor before the short list is built.
