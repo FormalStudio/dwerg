@@ -254,9 +254,9 @@ impl Dash {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.know(cx);
         cx.notify();
-        // The compositor takes the keyboard from it when the overview closes, and closes what hangs from it.
+        // The compositor takes the keyboard from it when the overview closes.
         if self.desktop.read(cx).overview == Overview::Closed {
-            self.names = Names::default();
+            self.forget_names(cx);
             if self.keyboard {
                 self.set_keyboard(false, cx);
             }
@@ -439,7 +439,7 @@ impl Dash {
         let shown = |popup: &WindowHandle<Labels>, cx: &mut Context<Self>| {
             popup.update(cx, |labels, _, cx| labels.say(said.clone(), cx)).is_ok()
         };
-        // It closes with the overview.
+        // It is made again when the compositor closed it.
         self.names.popup.take_if(|popup| !shown(popup, cx));
         if !now || self.names.popup.is_some() {
             return;
