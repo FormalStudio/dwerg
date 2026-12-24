@@ -116,7 +116,15 @@ fn a_see_through_margin_of_a_scaled_buffer_hides_nothing() {
         let texture = renderer.gles().import_memory(&pixels, Fourcc::Argb8888, (675, 675).into(), false).unwrap();
         let opaque = [Rectangle::new((25, 25).into(), (400, 400).into())];
         let opaque = Picture::regions(&opaque, Rectangle::from_size((675., 675.).into()), (450, 450).into());
-        Picture { texture, size: (675, 675).into(), transform: Transform::Normal, opaque, buffer: None }
+        Picture {
+            texture,
+            size: (675, 675).into(),
+            transform: Transform::Normal,
+            opaque,
+            buffer: None,
+            memory: None,
+            blank: false,
+        }
     };
     stage.show(id, picture, None);
     stage.insert(stage.root, Node::new(at(0., 0., 450., 450.), whole(id, (675, 675))));

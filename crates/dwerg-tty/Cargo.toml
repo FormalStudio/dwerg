@@ -18,6 +18,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 dwerg-comp = { workspace = true, features = ["test-control"] }
+dwerg-protocol.workspace = true
 dwerg-test.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true

@@ -22,7 +22,8 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, xdg::Wish,
+    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, scanout::Scanout,
+    xdg::Wish,
 };
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
@@ -314,6 +315,8 @@ pub struct Frame {
     pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// Whether it is a window's own buffer that is shown, and what kept it from that.
+    pub scanout: Scanout,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -331,6 +334,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            scanout: record.scanout,
             stale: record.stale,
             commits: record.commits.clone(),
         }

@@ -13,7 +13,10 @@ use dwerg_layout::{OutputId, Point, Rect, Size};
 use dwerg_render::Picture;
 use dwerg_scene::{Content, ContentId, Node, NodeId, Snap};
 use smithay::{
-    backend::{allocator::Fourcc, renderer::ImportMem},
+    backend::{
+        allocator::Fourcc,
+        renderer::{ImportMem, element::memory::MemoryBuffer},
+    },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Transform,
@@ -272,7 +275,9 @@ impl State {
             match renderer.gles().import_memory(&image.pixels_rgba, Fourcc::Argb8888, size.into(), false) {
                 Ok(texture) => {
                     let transform = Transform::Normal;
-                    let picture = Picture { texture, size: size.into(), transform, opaque: Vec::new(), buffer: None };
+                    let memory = Some(MemoryBuffer::from_slice(&image.pixels_rgba, Fourcc::Argb8888, size));
+                    let (size, opaque) = (size.into(), Vec::new());
+                    let picture = Picture { texture, size, transform, opaque, buffer: None, memory, blank: false };
                     renderer.set_picture(*id, picture);
                 }
                 Err(error) => tracing::warn!(%error, ?device, "the pointer has no picture"),

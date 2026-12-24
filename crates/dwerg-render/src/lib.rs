@@ -21,7 +21,7 @@ mod shape;
 mod small;
 mod tools;
 
-pub use dwerg_scene::{ContentId, Frame, OutputId, Rect, Time};
+pub use dwerg_scene::{ContentId, Frame, NodeId, OutputId, Paint, Rect, Time};
 pub use element::Element;
 pub use offscreen::{Image, Offscreen};
 pub use picture::Picture;

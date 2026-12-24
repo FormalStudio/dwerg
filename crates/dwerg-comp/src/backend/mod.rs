@@ -6,7 +6,7 @@ pub mod nested;
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
-use dwerg_scene::Frame;
+use dwerg_scene::{Frame, NodeId};
 use smithay::{backend::drm::DrmDeviceFd, wayland::presentation::Refresh};
 
 use crate::output::Identity;
@@ -73,6 +73,39 @@ pub enum Submission {
     Queued,
 }
 
+/// How a frame came to the screen. All but the first two are of an output with a fullscreen window, and say why it is not
+/// that window's own buffer that is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// It was drawn, and there is no such window.
+    Drawn,
+    /// A buffer of a client is what the display shows, and nothing was drawn for it.
+    Scanout,
+    /// This node is in front, and found no plane.
+    Over(NodeId),
+    /// The window does not have the place and size of the output.
+    Place,
+    /// The window is more than one picture.
+    Several,
+    /// The display cannot scale its buffer.
+    Size,
+    /// The display does not take its buffer: it is ordinary memory, can be seen through, or has the wrong format.
+    Buffer,
+    /// No plane could be tried, because another display was given a mode.
+    Busy,
+}
+
+/// What came of a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Submitted {
+    /// What happened to it.
+    pub submission: Submission,
+    /// What it cost.
+    pub counters: Counters,
+    /// How it came to the screen.
+    pub way: Way,
+}
+
 /// Draws and shows frames. Made before the [`State`](crate::State) and given a handle of the event loop, in which it
 /// puts its own sources; those reach it through [`State::backend`](crate::State::backend) and tell the compositor
 /// with [`State::set_outputs`](crate::State::set_outputs) and [`State::presented`](crate::State::presented).
@@ -99,7 +132,7 @@ pub trait Backend: std::any::Any {
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule>;
 
     /// Draws a frame and hands it to the display.
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError>;
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError>;
 
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;

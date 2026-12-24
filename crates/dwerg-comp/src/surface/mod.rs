@@ -20,6 +20,7 @@ use smithay::{
         Client, DisplayHandle, Resource,
         protocol::{
             wl_buffer::WlBuffer,
+            wl_shm::Format,
             wl_subcompositor::{self, WlSubcompositor},
             wl_surface::{self, WlSurface},
         },
@@ -35,7 +36,7 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         presentation::PresentationState,
         shell::xdg::SurfaceCachedState,
-        shm::{ShmHandler, ShmState},
+        shm::{ShmHandler, ShmState, with_buffer_contents},
         viewporter::ViewporterState,
     },
 };
@@ -255,6 +256,17 @@ pub fn picture_size(surface: &WlSurface) -> Option<(u32, u32)> {
         Some(((size.w * scale) as u32, (size.h * scale) as u32))
     })
     .flatten()
+}
+
+/// Whether a buffer is one pixel that is transparent, as an overlay leaves it that hides itself.
+fn is_blank(buffer: &WlBuffer) -> bool {
+    let pixel = with_buffer_contents(buffer, |memory, length, data| {
+        let one = (data.width, data.height, data.format) == (1, 1, Format::Argb8888);
+        let from = usize::try_from(data.offset).ok().filter(|from| one && from + 4 <= length)?;
+        // SAFETY: the four bytes are in the pool, whose length Smithay says, and are read one by one without a reference.
+        Some([0, 1, 2, 3].map(|i| unsafe { memory.add(from + i).read_volatile() }))
+    });
+    pixel.is_ok_and(|pixel| pixel == Some([0; 4]))
 }
 
 /// The size of a surface's picture on the screen, or none while it has none.
@@ -509,6 +521,8 @@ impl State {
                     transform: state.buffer_transform(),
                     opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
                     buffer: state.buffer().cloned(),
+                    memory: None,
+                    blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
                 })
             });
             pictures.extend(picture.flatten().map(|picture| (device, picture)));

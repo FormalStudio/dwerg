@@ -138,7 +138,15 @@ impl Stage {
             } else {
                 Vec::new()
             };
-            Picture { texture, size: size.into(), transform: Transform::Normal, opaque, buffer: None }
+            Picture {
+                texture,
+                size: size.into(),
+                transform: Transform::Normal,
+                opaque,
+                buffer: None,
+                memory: None,
+                blank: false,
+            }
         };
         self.show(id, show, damage.map(|(x, y, w, h)| [x, y, w, h]));
     }

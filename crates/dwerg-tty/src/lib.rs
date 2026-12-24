@@ -11,6 +11,7 @@
 mod clock;
 mod fence;
 mod monitor;
+mod planes;
 mod priority;
 mod screen;
 mod signals;
@@ -24,16 +25,16 @@ use std::{
 
 use dwerg_comp::{
     Presented, State,
-    backend::{Backend, BackendError, OutputInfo, Schedule, Submission},
+    backend::{Backend, BackendError, OutputInfo, Schedule, Submission, Submitted},
     latch::{self, Busy},
     output::{Identity, recognise},
 };
-use dwerg_render::{Counters, DeviceId, Frame, Image, OutputId, Renderer, Time};
+use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use rustix::fs::OFlags;
 use smithay::{
     backend::{
         allocator::{Format, gbm::GbmDevice},
-        drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime, compositor::FrameFlags},
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
         egl::{EGLContext, EGLDisplay, context::ContextPriority},
         renderer::gles::GlesRenderer,
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -54,6 +55,7 @@ use smithay::{
 
 use crate::{
     monitor::{Monitor, Wish},
+    planes::Planes,
     screen::{Drawn, Screen},
     work::{Done, Preparation, Work, now},
 };
@@ -345,7 +347,10 @@ impl Tty {
                         Ok(ready) => {
                             let (compositor, mode) = *ready;
                             let info = self.describe(&monitor, id, &mode);
-                            Place::Screen(Box::new(Screen::new(info, connector, crtc, mode, compositor)), monitor)
+                            let planes = compositor.surface().planes();
+                            let planes = Planes::new(&self.card.gbm, planes, &self.card.formats);
+                            let screen = Screen::new(info, connector, crtc, mode, compositor, planes);
+                            Place::Screen(Box::new(screen), monitor)
                         }
                         Err(error) => {
                             tracing::error!(name = monitor.name, error, "a display stays dark");
@@ -579,6 +584,10 @@ impl Backend for Tty {
         (device == GPU).then_some(&mut self.card.renderer)
     }
 
+    fn sync_device(&self) -> Option<DrmDeviceFd> {
+        Some(self.card.fd.clone())
+    }
+
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
         if self.paused {
             return Vec::new();
@@ -590,7 +599,7 @@ impl Backend for Tty {
         latch::plan(now, &busy, &jobs)
     }
 
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let began = now();
         let away = self.sets_modes();
         let tell = self.tell.clone();
@@ -600,16 +609,24 @@ impl Backend for Tty {
             _ => None,
         });
         let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
-        let Drawn { different, counters, fence } = screen.draw(renderer, frame, FrameFlags::empty())?;
+        let Drawn { different, counters, fence, later, way } = screen.draw(renderer, frame, away)?;
         screen.last = Some(frame.clone());
+        let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
+        let output = frame.output;
+        for fence in later {
+            let reached = move |_: Readiness, _: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                state.redraw(output);
+                Ok(PostAction::Remove)
+            };
+            let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+            self.handle.insert_source(source, reached).map_err(|error| failed(&error))?;
+        }
         if !different {
             screen.shown_at = frame.time;
-            return Ok((Submission::Unchanged, counters));
+            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
-        let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let number = screen.takes_off(began, frame.time, fence.is_some(), true);
         if let Some(fence) = fence {
-            let output = frame.output;
             let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
                 let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
                 with(state, |tty, news| tty.drawn(output, number, at, news));
@@ -628,7 +645,7 @@ impl Backend for Tty {
             screen.flight = None;
             return Err(failed(&error));
         }
-        Ok((Submission::Queued, counters))
+        Ok(Submitted { submission: Submission::Queued, counters, way })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

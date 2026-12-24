@@ -4,11 +4,11 @@ use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, str::FromStr, time::
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
-use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
+use dwerg_render::{DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, OutputInfo, Schedule, Submission};
+use super::{Backend, BackendError, OutputInfo, Schedule, Submission, Submitted, Way};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
@@ -240,7 +240,7 @@ impl Backend for Headless {
         plans
     }
 
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let (renderer, screen) = self.screen(frame.output)?;
         screen.given += 1;
         if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
@@ -262,7 +262,7 @@ impl Backend for Headless {
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
         let submission = if drawn.damage.is_empty() { Submission::Unchanged } else { Submission::Timed };
-        Ok((submission, counters))
+        Ok(Submitted { submission, counters, way: Way::Drawn })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

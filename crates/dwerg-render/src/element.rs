@@ -377,11 +377,40 @@ impl RenderElement<GlesRenderer> for Element {
         let shape = &self.look.shape;
         let whole =
             shape.is_plain() && shape.is_whole() && *light == 1. && !matches!(second, Some(Second::Blurred { .. }));
-        picture.buffer.as_ref().filter(|_| whole).map(UnderlyingStorage::Wayland)
+        let client = || picture.buffer.as_ref().map(UnderlyingStorage::Wayland);
+        picture.memory.as_ref().map(UnderlyingStorage::Memory).or_else(client).filter(|_| whole)
     }
 }
 
 impl Element {
+    /// The node it comes from.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Whether it is a client's surface with nothing to see in it, which an overlay that hides itself leaves behind.
+    pub fn is_blank(&self) -> bool {
+        matches!(&self.look.what, What::Picture { picture, .. } if picture.blank)
+    }
+
+    /// Draws it at another place, as far as it is inside of these rectangles.
+    pub fn draw_within(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        to: Rectangle<i32, Physical>,
+        inside: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let own = |r: &Rectangle<i32, Physical>| {
+            let seen = r.intersection(to)?;
+            Some(Rectangle::new(seen.loc - to.loc, seen.size))
+        };
+        let damage: Vec<_> = inside.iter().filter_map(own).collect();
+        if damage.is_empty() {
+            return Ok(());
+        }
+        self.draw(frame, smithay::backend::renderer::element::Element::src(self), to, &damage, &[], None)
+    }
+
     pub(crate) fn key(&self) -> Key {
         (self.id.clone(), self.damage.current_commit(), self.look.shape.geometry)
     }
@@ -450,10 +479,7 @@ impl Element {
                     for child in children.iter().rev() {
                         let mut to = child.look.shape.geometry;
                         to.loc -= geometry.loc;
-                        let Some(mut seen) = to.intersection(whole) else { continue };
-                        seen.loc -= to.loc;
-                        let source = smithay::backend::renderer::element::Element::src(child);
-                        child.draw(inner, source, to, &[seen], &[], None)?;
+                        child.draw_within(inner, to, &[whole])?;
                     }
                     Ok(())
                 })?;

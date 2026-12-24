@@ -3,10 +3,10 @@
 use std::{os::fd::OwnedFd, time::Duration};
 
 use dwerg_comp::{
-    backend::{BackendError, OutputInfo},
+    backend::{BackendError, OutputInfo, Way},
     latch::{Costs, Job, Pace, Pending},
 };
-use dwerg_render::{Counters, Element, Frame, Renderer, Time};
+use dwerg_render::{Counters, Frame, Renderer, Time};
 use smithay::{
     backend::{
         drm::compositor::{FrameFlags, PrimaryPlaneElement},
@@ -18,6 +18,7 @@ use smithay::{
 use crate::{
     clock::FlipClock,
     monitor,
+    planes::Planes,
     work::{Black, Compositor, now},
 };
 
@@ -44,6 +45,9 @@ pub struct Drawn {
     pub counters: Counters,
     /// Reached when the GPU is done with it, or `None` when it is.
     pub fence: Option<OwnedFd>,
+    /// After each of these there is a newer picture for an overlay plane.
+    pub later: Vec<OwnedFd>,
+    pub way: Way,
 }
 
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
@@ -73,6 +77,7 @@ pub struct Screen {
     pub number: u64,
     /// The last picture that was drawn into the display's own buffers.
     drawn: Option<CommitCounter>,
+    planes: Planes,
     /// The last frame, for [`Backend::capture`](dwerg_comp::backend::Backend::capture).
     pub last: Option<Frame>,
 }
@@ -84,6 +89,7 @@ impl Screen {
         crtc: crtc::Handle,
         mode: Mode,
         compositor: Compositor,
+        planes: Planes,
     ) -> Self {
         let period = Duration::from_nanos(1_000_000_000_000 / monitor::rate(&mode).max(1));
         Self {
@@ -101,6 +107,7 @@ impl Screen {
             black: None,
             number: 0,
             drawn: None,
+            planes,
             last: None,
         }
     }
@@ -141,35 +148,51 @@ impl Screen {
         Some(last.began + last.thread + self.costs.expected(last.rested).1)
     }
 
-    /// Draws a frame and leaves it with the compositor of its planes.
-    pub fn draw(&mut self, renderer: &mut Renderer, frame: &Frame, flags: FrameFlags) -> Result<Drawn, BackendError> {
+    /// Draws a frame, or finds planes for it, and leaves it with the display's compositor. While another display is given a
+    /// mode, the kernel would only answer afterwards if something can be on a plane, so nothing new is tried then.
+    pub fn draw(&mut self, renderer: &mut Renderer, frame: &Frame, busy: bool) -> Result<Drawn, BackendError> {
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let Some(compositor) = &mut self.compositor else {
             return Err(failed(&"the last frame is still being handed over"));
         };
         let before = renderer.counters();
-        let elements: Vec<Element> = renderer.elements(frame)?;
+        let arranged = self.planes.arrange(renderer, frame)?;
+        let all = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
+            | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT
+            | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+        let tries = !busy || arranged.steady;
+        let flags = if tries { all } else { FrameFlags::empty() };
         #[expect(clippy::disallowed_methods, reason = "counted below")]
         let result = compositor
-            .render_frame(renderer.gles(), &elements, Renderer::clear_color(frame), flags)
+            .render_frame(renderer.gles(), &arranged.pieces, Renderer::clear_color(frame), flags)
             .map_err(|error| failed(&error))?;
-        let mut counters = renderer.counters() - before;
+        let (mut passes, mut damaged) = (0, 0);
         let mut fence = None;
-        if let PrimaryPlaneElement::Swapchain(own) = &result.primary_element {
-            // The bag of damage says whether anything was drawn into the buffer, which is also there when nothing was.
-            let commit = own.damage.current_commit();
-            if self.drawn.replace(commit) != Some(commit) {
-                counters.passes += 1;
-                let damage = own.damage.raw().next().map(|last| last.map(|r| (r.size.w * r.size.h) as u64).sum());
-                counters.damaged += damage.unwrap_or(0);
-                if result.needs_sync() {
-                    own.sync.wait().map_err(|_| failed(&"the wait for the GPU was interrupted"))?;
-                } else {
-                    fence = own.sync.export();
+        let scanned_out = match &result.primary_element {
+            PrimaryPlaneElement::Element(piece) => piece.node(),
+            PrimaryPlaneElement::Swapchain(own) => {
+                // The bag of damage says whether anything was drawn into the buffer, which is also there when nothing was.
+                let commit = own.damage.current_commit();
+                if self.drawn.replace(commit) != Some(commit) {
+                    passes = 1;
+                    let damage = own.damage.raw().next().map(|last| last.map(|r| (r.size.w * r.size.h) as u64).sum());
+                    damaged = damage.unwrap_or(0);
+                    if result.needs_sync() {
+                        own.sync.wait().map_err(|_| failed(&"the wait for the GPU was interrupted"))?;
+                    } else {
+                        fence = own.sync.export();
+                    }
                 }
+                None
             }
-        }
-        Ok(Drawn { different: !result.is_empty, counters, fence })
+        };
+        let (different, states) = (!result.is_empty, result.states);
+        let way =
+            if tries { self.planes.judge(renderer, frame.size, &arranged, scanned_out, &states) } else { Way::Busy };
+        let mut counters = renderer.counters() - before;
+        counters.passes += passes;
+        counters.damaged += damaged;
+        Ok(Drawn { different, counters, fence, later: arranged.fences, way })
     }
 
     /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of.

@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 
@@ -23,6 +25,9 @@ pub struct Frame {
     /// The node that is the pointer, whose quad nothing is in front of but those of its children: an app can draw the pointer
     /// with more than one surface. [`Scene::sample`](crate::Scene::sample) does not know it.
     pub cursor: Option<NodeId>,
+    /// Which of the quads are the fullscreen window's, if there is one. [`Scene::sample`](crate::Scene::sample) does not know
+    /// it.
+    pub fullscreen: Option<Range<usize>>,
     /// Whether a later frame looks different by itself. When not, no further frame is needed.
     pub moving: bool,
 }

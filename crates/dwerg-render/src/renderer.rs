@@ -10,17 +10,18 @@ use dwerg_scene::{Color, ContentId, Frame, Group, NodeId, OutputId, Paint, Quad,
 use smithay::{
     backend::{
         SwapBuffersError,
-        allocator::Fourcc,
+        allocator::{Fourcc, dmabuf::Dmabuf},
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind as _, Color32F, ExportMem as _, Offscreen as _, Renderer as _,
+            Bind as _, Color32F, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesError, GlesRenderer},
+            sync::SyncPoint,
             utils::{CommitCounter, DamageBag},
         },
     },
-    utils::{Buffer as Pixels, Physical, Rectangle, Transform},
+    utils::{Buffer as Pixels, Physical, Point, Rectangle, Transform},
 };
 
 use crate::{
@@ -207,6 +208,11 @@ impl Renderer {
     /// The pixels of a content.
     pub fn picture(&self, id: ContentId) -> Option<&Picture> {
         self.pictures.get(&id).map(|kept| &kept.picture)
+    }
+
+    /// Which version of its pixels a content has, to tell when they are different.
+    pub fn version(&self, id: ContentId) -> Option<CommitCounter> {
+        self.pictures.get(&id).map(Kept::commit)
     }
 
     /// The elements of a frame, the one in front first. What cannot be seen has none, and neither has a content
@@ -448,6 +454,29 @@ impl Renderer {
             c.damaged += area(&damage);
         });
         Ok(Drawn { damage, counters: self.counters() - before })
+    }
+
+    /// Draws elements into a buffer of the backend's, over nothing and with `origin` at its upper left corner. It can be
+    /// shown once the point is reached. A blur would read what is not in the buffer, so there is to be none.
+    pub fn paint(
+        &mut self,
+        target: &mut Dmabuf,
+        elements: &[Element],
+        origin: Point<i32, Physical>,
+    ) -> Result<SyncPoint, Error> {
+        let size = smithay::backend::allocator::Buffer::size(target);
+        let whole = Rectangle::from_size((size.w, size.h).into());
+        let mut framebuffer = self.gles.bind(target)?;
+        #[expect(clippy::disallowed_methods, reason = "counted on the next line")]
+        let mut frame = self.gles.render(&mut framebuffer, whole.size, Transform::Normal)?;
+        self.tools.counts.add(|c| c.passes += 1);
+        frame.clear(Color32F::TRANSPARENT, &[whole])?;
+        for element in elements.iter().rev() {
+            let mut to = element.look.shape.geometry;
+            to.loc -= origin;
+            element.draw_within(&mut frame, to, &[whole])?;
+        }
+        Ok(frame.finish()?)
     }
 
     /// Reads a target back.

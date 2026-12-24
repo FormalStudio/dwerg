@@ -4,7 +4,7 @@ use std::{
     cell::RefCell,
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
+    os::{fd::AsFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{
@@ -130,6 +130,11 @@ impl Seat {
         run("journalctl", &["--no-pager", "-o", "cat", "-n", "60", "-b", &unit, "+", "_COMM=dwerg-tty-desk"])
     }
 
+    /// A path the compositor may write to.
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
     /// Asks the control socket for something.
     pub fn control(&self, command: &control::Command) -> Reply {
         let mut stream = self.control.borrow_mut();
@@ -145,6 +150,12 @@ impl Seat {
             Reply::Report(report) => report,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Does something to the compositor that it cannot fail at.
+    pub fn act(&self, command: &control::Command) {
+        let reply = self.control(command);
+        assert!(matches!(reply, Reply::Done | Reply::Captured { .. }), "{command:?}: {reply:?}");
     }
 
     /// Waits until this many displays are lit.
@@ -188,6 +199,64 @@ impl Drop for Seat {
         drop(Said);
         run("systemctl", &["stop", UNIT]);
         run("chvt", &["1"]);
+    }
+}
+
+/// A game: a fullscreen window that shows one buffer of the card after the other, as fast as it is told to.
+pub struct Game(Arc<AtomicBool>, JoinHandle<()>);
+
+/// What kind of buffers a [`Game`] has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Buffers {
+    /// A plane can show them as they are.
+    Whole,
+    /// They are smaller than the screen, and the compositor is to scale them.
+    Small,
+    /// They are in ordinary memory.
+    Memory,
+}
+
+impl Game {
+    pub fn start(seat: &Seat, card: &Card, size: (i32, i32), buffers: Buffers) -> Self {
+        let mut client = seat.connect_as(Client::Sandboxed);
+        let window = client.window("game", (320, 200), 0xff00_8000);
+        window.toplevel.set_fullscreen(None);
+        client.acknowledge(&window);
+        let device = card.open();
+        let own = if buffers == Buffers::Small { (size.0 / 2, size.1 / 2) } else { size };
+        let pictures: Vec<_> = [0xff20_4080, 0xff80_4020, 0xff40_8020]
+            .into_iter()
+            .map(|color| match buffers {
+                Buffers::Memory => client.buffer(own, color),
+                _ => {
+                    let (memory, stride) = device.picture(own, color);
+                    client.gpu_buffer(memory.as_fd(), own, stride)
+                }
+            })
+            .collect();
+        if buffers == Buffers::Small {
+            client.scale(&window.surface, size);
+        }
+        let ends = Arc::new(AtomicBool::new(false));
+        let end = ends.clone();
+        let play = move || {
+            for picture in pictures.iter().cycle().take_while(|_| !ends.load(Ordering::Relaxed)) {
+                let before = client.heard.frames;
+                window.surface.attach(Some(picture), 0, 0);
+                window.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+                window.surface.frame(&client.handle, ());
+                window.surface.commit();
+                while client.heard.frames == before {
+                    client.wait();
+                }
+            }
+        };
+        Self(end, std::thread::spawn(play))
+    }
+
+    pub fn end(self) {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.join().unwrap();
     }
 }
 

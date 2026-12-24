@@ -1,10 +1,18 @@
 //! Displays that are not there, made through configfs.
 
 use std::{
-    fs,
-    os::unix::fs::symlink,
+    fs::{self, File},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::fs::symlink,
+    },
     path::{Path, PathBuf},
     time::{Duration, Instant},
+};
+
+use smithay::{
+    backend::allocator::Fourcc,
+    reexports::drm::{self, buffer::Buffer as _, control::Device as _},
 };
 
 /// What a plane is for, by its number in the kernel.
@@ -64,6 +72,11 @@ impl Card {
         format!("/dev/dri/card{}", self.number)
     }
 
+    /// For pictures in its memory.
+    pub fn open(&self) -> Device {
+        Device(File::options().read(true).write(true).open(self.path()).unwrap())
+    }
+
     /// The names of its connectors, in their order.
     pub fn connectors(&self) -> Vec<String> {
         let prefix = format!("card{}-", self.number);
@@ -86,10 +99,39 @@ impl Card {
         fs::read_to_string(format!("/sys/kernel/debug/dri/{}/state", self.number)).unwrap()
     }
 
+    /// How many of its planes show something.
+    pub fn planes(&self) -> usize {
+        let state = self.state();
+        state.lines().filter_map(|line| line.trim().strip_prefix("fb=")).filter(|fb| *fb != "0").count()
+    }
+
     /// How many framebuffers there are.
     pub fn framebuffers(&self) -> usize {
         let list = fs::read_to_string(format!("/sys/kernel/debug/dri/{}/framebuffer", self.number)).unwrap();
         list.lines().filter(|line| line.starts_with("framebuffer[")).count()
+    }
+}
+
+/// The card as an app has it that draws.
+pub struct Device(File);
+
+impl AsFd for Device {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl drm::Device for Device {}
+impl drm::control::Device for Device {}
+
+impl Device {
+    /// A picture of one colour, and the bytes in a row of it.
+    pub fn picture(&self, (width, height): (i32, i32), color: u32) -> (OwnedFd, u32) {
+        let mut buffer = self.create_dumb_buffer((width as u32, height as u32), Fourcc::Xrgb8888, 32).unwrap();
+        for pixel in self.map_dumb_buffer(&mut buffer).unwrap().as_chunks_mut().0 {
+            *pixel = color.to_le_bytes();
+        }
+        (self.buffer_to_prime_fd(buffer.handle(), drm::CLOEXEC | drm::RDWR).unwrap(), buffer.pitch())
     }
 }
 

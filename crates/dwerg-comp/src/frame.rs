@@ -21,7 +21,8 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Schedule, Submission},
+    backend::{Schedule, Submission, Submitted},
+    scanout::Scanout,
     surface::{root_of, wants_frame},
 };
 
@@ -49,6 +50,8 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// Whether it is a window's own buffer that is shown, and what kept it from that.
+    pub scanout: Scanout,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -189,8 +192,9 @@ impl State {
         let carried = self.pose_drag(shown_at);
         let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
         frame.cursor = self.cursor_node(output);
+        frame.fullscreen = self.fullscreen_in(output, &frame);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
-        let (submission, counters) = match self.backend.submit(&frame) {
+        let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
                 if !std::mem::replace(&mut progress.failing, true) {
@@ -214,7 +218,8 @@ impl State {
         let changed = submission != Submission::Unchanged;
         if self.frames.log.is_some() {
             let (stale, commits) = (self.stale(output), self.new_in(output));
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale, commits };
+            let scanout = self.scanout(output, &frame, way);
+            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, scanout, stale, commits };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }

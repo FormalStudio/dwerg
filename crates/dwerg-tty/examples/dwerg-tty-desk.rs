@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut next = || arguments.next().ok_or("too few arguments");
     let control = next()?.into();
     let socket = next()?.to_string_lossy().into_owned();
-    let options = Options { socket: Some(socket), control: Some(control), ..Default::default() };
+    let options = Options { socket: Some(socket), control: Some(control), pointer: true, ..Default::default() };
     Compositor::new(options, dwerg_tty::open)?.run()?;
     Ok(())
 }

@@ -4,6 +4,7 @@
 #![allow(clippy::disallowed_methods, reason = "this process is not the compositor")]
 
 mod hotplug;
+mod scanout;
 mod seat;
 mod session;
 mod vkms;
