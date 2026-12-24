@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["spikes"]
+exclude = ["spikes", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -113,8 +113,11 @@ dwerg-test = [
   "tracing-subscriber", "wayland-client", "wayland-protocols",
 ]
 
-# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
 [patch.crates-io]
+# drm-ffi 0.9.1 overruns a list that grows while it is read, as that of the framebuffers does when two threads use a card. It
+# goes when a release has the fix: https://github.com/Smithay/drm-rs/issues/256
+drm-ffi = { path = "vendor/drm-ffi" }
+# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
 wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
 wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.

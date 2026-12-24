@@ -4,3 +4,8 @@
 limit = 2
 unit = "% of the refreshes of one of two displays, 60 and 144 Hz, that show no new frame while both change all the time"
 waits-for = "dev/vm/run"
+
+[missed-beside-a-hotplug]
+limit = 2
+unit = "% of the refreshes of a display that show no new frame while another one comes and goes"
+waits-for = "dev/vm/run"
