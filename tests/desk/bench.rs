@@ -67,6 +67,8 @@ fn a_finger_belongs_to_the_surface_it_was_put_on() {
     desk.touch(Touch::Up { finger: 3 });
     desk.touch(Touch::Down { finger: 0, x: 740., y: 200. });
     desk.touch(Touch::Up { finger: 0 });
+    desk.touch(Touch::Down { finger: 1, x: 700., y: 10. });
+    desk.touch(Touch::Cancel);
     shell.sync();
     let [
         Event::Down { surface, id: 3, x, y, .. },
@@ -75,6 +77,9 @@ fn a_finger_belongs_to_the_surface_it_was_put_on() {
         Event::Frame,
         Event::Up { id: 3, .. },
         Event::Frame,
+        Event::Down { id: 1, .. },
+        Event::Frame,
+        Event::Cancel,
     ] = &shell.heard.touch[..]
     else {
         panic!("{:#?}", shell.heard.touch)
