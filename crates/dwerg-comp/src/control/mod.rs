@@ -164,9 +164,9 @@ pub struct Frame {
     /// Whether it was different from the one before.
     pub changed: bool,
     /// Times a framebuffer was bound.
-    pub passes: u32,
+    pub passes: u64,
     /// Quads drawn.
-    pub draws: u32,
+    pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
 }

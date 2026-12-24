@@ -1428,6 +1428,7 @@ dependencies = [
  "dwerg-test",
  "smithay",
  "thiserror 2.0.24",
+ "tracing",
 ]
 
 [[package]]

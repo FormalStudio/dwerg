@@ -6,14 +6,14 @@ use std::{
     time::Duration,
 };
 
-use dwerg_scene::{ContentId, Frame, Group, NodeId, OutputId, Paint, Quad, Rect, Time};
+use dwerg_scene::{Color, ContentId, Frame, Group, NodeId, OutputId, Paint, Quad, Rect, Time};
 use smithay::{
     backend::{
         SwapBuffersError,
         allocator::Fourcc,
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind as _, Color32F, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
+            Bind as _, Color32F, ExportMem as _, Offscreen as _, Renderer as _,
             damage::OutputDamageTracker,
             element::Id,
             gles::{GlesError, GlesRenderer},
@@ -26,7 +26,7 @@ use smithay::{
 use crate::{
     Element, Image, Offscreen, Picture,
     blur::{Blurred, Plan, half},
-    element::{Key, Look, Made, Second, What, blended},
+    element::{Behind, Key, Look, Made, Second, What, blended},
     offscreen::Shows,
     picture::{Kept, buffer_rect},
     pool::{Format, KEEP},
@@ -56,23 +56,23 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u32);
 
-/// What drawing cost, in counts that are the same on every machine.
+/// What drawing cost since the renderer was made, in counts that are the same on every machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
     /// Times a framebuffer was drawn into: the output's, and those of blurs, groups and small copies.
-    pub passes: u32,
+    pub passes: u64,
     /// Draws, without clearing.
-    pub draws: u32,
+    pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
     /// Pixels those draws covered, in all passes. Over `damaged` it says how often a pixel was drawn.
     pub shaded: u64,
     /// Blurs, of a wallpaper or of what is behind a material.
-    pub blurs: u32,
+    pub blurs: u64,
     /// Textures and framebuffers made. A frame that needs one can be late, so a motion has them at its start only.
-    pub objects: u32,
+    pub objects: u64,
     /// Shader programs compiled.
-    pub shaders: u32,
+    pub shaders: u64,
 }
 
 impl Sub for Counters {
@@ -140,13 +140,16 @@ pub struct Renderer {
     copies: Vec<Copy>,
     seen: BTreeMap<(OutputId, NodeId, u8), Seen>,
     frames: u64,
+    /// Whether a copy could not be made, so that the log has it once.
+    failed: bool,
 }
 
 impl Renderer {
     /// Draws with a renderer that a backend made. Compiles all shaders there are.
     pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
         let tools = Rc::new(Tools::new(&mut gles)?);
-        Ok(Self { gles, tools, pictures: BTreeMap::new(), copies: Vec::new(), seen: BTreeMap::new(), frames: 0 })
+        let (pictures, seen) = (BTreeMap::new(), BTreeMap::new());
+        Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, frames: 0, failed: false })
     }
 
     /// Draws with Mesa's software renderer, which needs no display and no GPU.
@@ -238,8 +241,14 @@ impl Renderer {
         }
         let now = self.frames;
         self.seen.retain(|(output, ..), seen| *output != frame.output || seen.frame == now);
-        look_behind(&mut elements);
+        look_behind(&mut elements, frame.background);
+        uncover(&mut elements, Rectangle::from_size(frame.size.into()));
         Ok(elements)
+    }
+
+    /// Lets go of what was drawn for an output that is gone.
+    pub fn forget_output(&mut self, id: OutputId) {
+        self.seen.retain(|(output, ..), _| *output != id);
     }
 
     /// Frees what was not used for so long. Each frame does that with ten seconds, and nothing does while there is none.
@@ -296,15 +305,18 @@ impl Renderer {
             *second = match quad.paint {
                 Paint::Wallpaper { source, blur, blurred, .. } => {
                     let plan = Plan::new(blur.radius);
-                    let copy = self.copy(content, source, frame, plan)?;
+                    let copy = self.copy(content, source, frame, plan);
+                    let copy = self.or_without(copy);
                     copy.map(|copy| Second::Blurred { copy, light: blur.brightness, share: blurred })
                 }
-                // As large as the picture or larger there is nothing to leave out.
-                _ if map.texels() < 1.001 => None,
-                _ => self.small(content, map.texels(), frame.time)?,
+                _ if map.texels() > 1.001 => {
+                    let small = self.small(content, map.texels(), quad.zoom < 1., frame.time);
+                    self.or_without(small)
+                }
+                _ => None,
             };
         }
-        Ok(Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Vec::new() }))
+        Ok(Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Behind::default() }))
     }
 
     fn group(&mut self, frame: &Frame, group: &Group, children: Vec<Element>) -> Option<Element> {
@@ -324,17 +336,43 @@ impl Renderer {
         };
         seen.frame = self.frames;
         let (id, damage, made) = (seen.id.clone(), seen.damage.snapshot(), seen.made.clone());
-        Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Vec::new() })
+        Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Behind::default() })
+    }
+
+    /// A copy that only makes a picture nicer, or none of it: the frame is drawn all the same.
+    fn or_without<T>(&mut self, copy: Result<Option<T>, Error>) -> Option<T> {
+        copy.unwrap_or_else(|error| {
+            if !std::mem::replace(&mut self.failed, true) {
+                tracing::warn!(%error, "no copy of a picture could be made, so it is drawn as it is");
+            }
+            None
+        })
     }
 
     /// The mipmaps of a picture of which `texels` fall on a pixel of the screen.
-    fn small(&mut self, id: ContentId, texels: f64, now: Time) -> Result<Option<Second>, Error> {
+    ///
+    /// Up to two of them the filter takes from each one, and a copy would only be softer. But what gets smaller by a
+    /// motion of the scene has its copy from the start, or it would be made in the middle of that motion.
+    fn small(&mut self, id: ContentId, texels: f64, shrinks: bool, now: Time) -> Result<Option<Second>, Error> {
         let Some(kept) = self.pictures.get_mut(&id) else { return Ok(None) };
+        let wanted = texels > 2.001;
+        if !wanted {
+            if let Some(small) = kept.small.as_mut().filter(|_| shrinks) {
+                small.used = now;
+            }
+            if !shrinks || kept.small.is_some() {
+                return Ok(None);
+            }
+        }
         let commit = kept.commit();
-        Small::update(&mut kept.small, &mut self.gles, &self.tools, &kept.picture, commit, now)?;
-        // Between full and half size both show, so that nothing changes at once on the way.
-        let share = texels.log2().clamp(0., 1.) as f32;
-        Ok(kept.small.as_ref().map(|small| Second::Small { texture: small.texture.clone(), share }))
+        if let Err(error) = Small::update(&mut kept.small, &mut self.gles, &self.tools, &kept.picture, commit, now) {
+            kept.small = None;
+            return Err(error.into());
+        }
+        // Both show for a short while, so that nothing changes at once on the way. Longer, and thin lines are uneven.
+        let share = (4. * (texels - 2.)).clamp(0., 1.) as f32;
+        let small = kept.small.as_ref().filter(|_| wanted);
+        Ok(small.map(|small| Second::Small { texture: small.texture.clone(), share }))
     }
 
     /// The blurred copy of a wallpaper, made for the size of the output and not for that of the quad, which can move.
@@ -348,18 +386,13 @@ impl Renderer {
         // An older version of the picture is of no use to anybody.
         self.copies.retain(|copy| copy.of != id || copy.from.0 == from.0);
         let size = (half(frame.size.0), half(frame.size.1));
-        let whole = Rectangle::from_size(size.into());
         let lease = self.tools.pool.take(&mut self.gles, Format::Fine, size)?;
-        let mut texture = lease.texture().clone();
-        let mut target = self.gles.bind(&mut texture)?;
-        let mut open = self.gles.render(&mut target, whole.size, Transform::Normal)?;
         let piece = buffer_rect(source, &kept.picture);
         let (texture, transform) = (&kept.picture.texture, kept.picture.transform);
-        open.render_texture_from_to(texture, piece, whole, &[whole], &[], transform, 1., None, &[])?;
-        // What draws with it does so in the same context, and so after it.
-        let _ = open.finish()?;
-        drop(target);
-        self.tools.counts.pass(size);
+        self.tools.paint(&mut self.gles, lease.texture(), size, |frame, whole| {
+            self.tools.counts.drew(&[whole]);
+            frame.render_texture_from_to(texture, piece, whole, &[whole], &[], transform, 1., None, &[])
+        })?;
         let blurred = Rc::new(self.tools.blur.finish(&mut self.gles, lease, size, plan)?);
         self.copies.push(Copy { of: id, from, blurred: blurred.clone(), used: frame.time });
         Ok(Some(blurred))
@@ -387,6 +420,7 @@ impl Renderer {
             .render_output(&mut self.gles, &mut framebuffer, age, &elements, clear)
             .map_err(|e| Error::Damage(e.to_string()))?;
         target.shows = Some(shows);
+        // Smithay binds the target only when there is damage.
         let Some(damage) = result.damage.cloned() else { return Ok(Drawn::default()) };
         self.gles.wait(&result.sync)?;
         self.tools.counts.add(|c| {
@@ -413,13 +447,14 @@ impl Seen {
 }
 
 /// Tells each blur what it sees, from the back, since one can see another.
-fn look_behind(elements: &mut [Element]) {
+fn look_behind(elements: &mut [Element], clear: Color) {
     for i in (0..elements.len()).rev() {
         let (front, behind) = elements.split_at_mut(i + 1);
         let Some(element) = front.last_mut() else { continue };
-        let see = |reads: Rectangle<i32, Physical>| -> Vec<Key> {
+        let see = |reads: Rectangle<i32, Physical>| {
             let seen = behind.iter().filter(|other| other.look.shape.geometry.overlaps(reads));
-            seen.flat_map(|other| std::iter::once(other.key()).chain(other.behind.iter().cloned())).collect()
+            let seen = seen.flat_map(|other| std::iter::once(other.key()).chain(other.behind.seen.iter().cloned()));
+            Behind { clear, seen: seen.collect() }
         };
         if let Some(reads) = element.look.reads() {
             element.behind = see(reads);
@@ -430,6 +465,24 @@ fn look_behind(elements: &mut [Element]) {
                     child.behind = see(reads);
                 }
             }
+        }
+    }
+}
+
+/// Lets nothing in front of a blur hide what the blur reads: that is not drawn otherwise, and the blur without it stays
+/// when what was in front moves away. A blur that is hidden itself reads nothing.
+fn uncover(elements: &mut [Element], output: Rectangle<i32, Physical>) {
+    let mut hidden: Vec<(usize, Rectangle<i32, Physical>)> =
+        elements.iter().enumerate().filter_map(|(i, element)| Some((i, element.look.reads()?))).collect();
+    // One that is found can uncover another.
+    while let Some(found) = hidden.iter().position(|(i, _)| {
+        let own = elements[*i].look.shape.geometry.intersection(output);
+        let front = elements[..*i].iter().flat_map(|element| element.look.hides());
+        !Rectangle::subtract_rects_many(own, front).is_empty()
+    }) {
+        let (i, reads) = hidden.swap_remove(found);
+        for element in &mut elements[..i] {
+            element.look.uncover(reads);
         }
     }
 }

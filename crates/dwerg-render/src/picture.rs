@@ -19,10 +19,27 @@ pub struct Picture {
     pub size: Size<i32, Logical>,
     /// How the pixels are turned.
     pub transform: Transform,
-    /// Where it hides what is behind it, in logical pixels.
-    pub opaque: Vec<Rectangle<i32, Logical>>,
+    /// Where it hides what is behind it, in the same pixels as `size`. A client says that in those of its surface, which
+    /// [`Picture::regions`] turns into these.
+    pub opaque: Vec<Rectangle<f64, Logical>>,
     /// The client's buffer, which is what a display's plane can show without drawing.
     pub buffer: Option<Buffer>,
+}
+
+impl Picture {
+    /// Regions of a surface of the size `shown`, which shows the piece `source` of its picture, as regions of the picture.
+    pub fn regions(
+        regions: &[Rectangle<i32, Logical>],
+        source: Rectangle<f64, Logical>,
+        shown: Size<i32, Logical>,
+    ) -> Vec<Rectangle<f64, Logical>> {
+        let scale = (source.size.w / f64::from(shown.w.max(1)), source.size.h / f64::from(shown.h.max(1)));
+        let regions = regions.iter().map(|region| {
+            let region = region.to_f64().upscale(scale);
+            Rectangle::new(source.loc + region.loc, region.size)
+        });
+        regions.collect()
+    }
 }
 
 /// A picture the renderer keeps.
@@ -201,7 +218,6 @@ pub(crate) fn opaque(
     let less = if exact { 0. } else { 1. };
     let regions: Vec<Rectangle<i32, Physical>> = (picture.opaque.iter())
         .map(|r| {
-            let r = r.to_f64();
             let from = (left + (r.loc.x - source.x) * x + less, top + (r.loc.y - source.y) * y + less);
             let to = (from.0 + r.size.w * x - 2. * less, from.1 + r.size.h * y - 2. * less);
             let start = ((from.0 - 1e-3).ceil() as i32, (from.1 - 1e-3).ceil() as i32);

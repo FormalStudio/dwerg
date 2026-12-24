@@ -241,8 +241,8 @@ impl Shape {
             Uniform::new("shift", (x, y)),
             Uniform::new("clips", self.clips.len() as f32),
         ];
-        // Past the edge at once, for a side that does not fade.
-        let per_pixel = |length: f64| if length > 0. { (1. / length) as f32 } else { 1e6 };
+        // 0 for a side that does not fade.
+        let per_pixel = |length: f64| if length > 0. { (1. / length) as f32 } else { 0. };
         uniforms.push(Uniform::new("fade", (per_pixel(self.fade.0), per_pixel(self.fade.1))));
         let mut round = |name: &'static str, radius: &'static str, round: &Round| {
             let [sides, radii] = round.uniforms();

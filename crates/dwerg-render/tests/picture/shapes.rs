@@ -1,6 +1,6 @@
 //! Corners, lines and shadows.
 
-use dwerg_scene::{Color, Content, Corners, Motion, Node, NodeId, Rect, RectValue, Shadow, Value};
+use dwerg_scene::{Color, Content, Corners, Motion, Node, NodeId, Rect, RectValue, Shadow, Snap, Value};
 use dwerg_test::{Image, golden};
 
 use crate::stage::{Stage, at, color, document, fill, name, whole, window_shadows};
@@ -182,4 +182,20 @@ fn a_line_outside_a_corner_touches_it() {
             }
         }
     }
+}
+
+/// Between two pixels an edge covers a part of one, on each of the four sides.
+#[test]
+fn an_edge_between_pixels_is_a_part_of_one() {
+    let mut stage = Stage::new((60, 60), 1., 0xff00_0000);
+    let rect = at(10.7, 10.7, 30.6, 30.6);
+    stage.insert(stage.root, Node { snap: Snap::Off, ..Node::new(rect, fill(0xffff_ffff)) });
+    let image = stage.image();
+    let light = |x, y| f64::from(image.at(x, y)[0]) / 255.;
+    for (side, part) in
+        [("left", light(10, 25)), ("top", light(25, 10)), ("right", light(41, 25)), ("bottom", light(25, 41))]
+    {
+        assert!((part - 0.3).abs() < 0.01, "{side}: {part:.2}");
+    }
+    assert_eq!((light(9, 25), light(11, 25), light(42, 25)), (0., 1., 0.));
 }

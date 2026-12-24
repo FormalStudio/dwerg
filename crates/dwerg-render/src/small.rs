@@ -2,11 +2,11 @@
 
 use smithay::{
     backend::renderer::{
-        Bind as _, Frame as _, Renderer as _, Texture as _,
+        Texture as _,
         gles::{GlesError, GlesRenderer, GlesTexture, ffi},
         utils::CommitCounter,
     },
-    utils::{Physical, Rectangle, Size, Transform},
+    utils::Size,
 };
 
 use dwerg_scene::Time;
@@ -46,16 +46,7 @@ impl Small {
         if small.commit == Some(commit) {
             return Ok(());
         }
-        let whole: Rectangle<i32, Physical> = Rectangle::from_size(size.into());
-        let mut target = small.texture.clone();
-        let mut target = gles.bind(&mut target)?;
-        let mut frame = gles.render(&mut target, whole.size, Transform::Normal)?;
-        frame.clear([0.; 4].into(), &[whole])?;
-        copy(&mut frame, tools, &picture.texture, whole)?;
-        // What draws with it does so in the same context, and so after it.
-        let _ = frame.finish()?;
-        drop(target);
-        tools.counts.add(|c| c.passes += 1);
+        tools.paint(gles, &small.texture, size, |frame, whole| copy(frame, tools, &picture.texture, whole))?;
         gles.with_context(|gl| {
             // SAFETY: the context is current and the texture belongs to it.
             unsafe {
@@ -64,13 +55,23 @@ impl Small {
                 gl.BindTexture(ffi::TEXTURE_2D, 0);
             }
         })?;
+        // The driver draws each of them from the one before.
+        let mut level = size;
+        for _ in 1..levels(size) {
+            level = ((level.0 / 2).max(1), (level.1 / 2).max(1));
+            tools.counts.pass(level);
+        }
         small.commit = Some(commit);
         Ok(())
     }
 }
 
+fn levels(size: (i32, i32)) -> u32 {
+    (size.0.max(size.1).max(1).ilog2() + 1).min(LEVELS)
+}
+
 fn empty(gles: &mut GlesRenderer, size: (i32, i32)) -> Result<GlesTexture, GlesError> {
-    let levels = (size.0.max(size.1).max(1).ilog2() + 1).min(LEVELS);
+    let levels = levels(size);
     let texture = gles.with_context(|gl| {
         let mut texture = 0;
         // SAFETY: the context is current.

@@ -8,6 +8,8 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
+use crate::screen::Truth;
+
 /// A scene with one output and a renderer for it.
 pub struct Stage {
     pub renderer: Renderer,
@@ -16,7 +18,7 @@ pub struct Stage {
     pub root: NodeId,
     pub target: Offscreen,
     pub now: Time,
-    size: (i32, i32),
+    truth: Truth,
     last: u64,
     painted: BTreeMap<ContentId, Vec<u32>>,
 }
@@ -49,7 +51,8 @@ impl Stage {
         let output = OutputId::new(1).unwrap();
         let root = scene.set_output(output, size, scale, color(background));
         let target = renderer.offscreen(size).unwrap();
-        Self { renderer, scene, output, root, target, now: Time::ZERO, size, last: 0, painted: BTreeMap::new() }
+        let (truth, now) = (Truth::new(), Time::ZERO);
+        Self { renderer, scene, output, root, target, now, truth, last: 0, painted: BTreeMap::new() }
     }
 
     pub fn frame(&self) -> Frame {
@@ -72,11 +75,29 @@ impl Stage {
         self.shown()
     }
 
-    /// The same frame drawn into an empty target.
+    /// The same frame drawn by a renderer that has seen no other.
     pub fn afresh(&mut self) -> Image {
-        let mut target = self.renderer.offscreen(self.size).unwrap();
-        self.renderer.draw(&self.frame(), &mut target).unwrap();
-        self.renderer.read(&mut target).unwrap().into()
+        let frame = self.frame();
+        let (width, height) = (frame.size.0 as u32, frame.size.1 as u32);
+        Image { width, height, pixels: self.truth(&frame, Transform::Normal) }
+    }
+
+    /// The bytes a framebuffer with this frame has to have.
+    pub fn truth(&mut self, frame: &Frame, transform: Transform) -> Vec<u8> {
+        self.truth.draw(frame, transform)
+    }
+
+    /// Gives a content its picture, in each of the renderers.
+    pub fn show(&mut self, id: ContentId, picture: impl Fn(&mut Renderer) -> Picture, damage: Option<[i32; 4]>) {
+        let truth = picture(&mut self.truth.renderer);
+        self.truth.renderer.set_picture(id, truth);
+        let picture = picture(&mut self.renderer);
+        match damage {
+            Some([x, y, w, h]) => {
+                self.renderer.update_picture(id, picture, &[Rectangle::new((x, y).into(), (w, h).into())]);
+            }
+            None => self.renderer.set_picture(id, picture),
+        }
     }
 
     pub fn insert(&mut self, parent: NodeId, node: Node) -> NodeId {
@@ -110,15 +131,16 @@ impl Stage {
         let pixels: Vec<u8> = painted.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
         let solid = painted.iter().all(|pixel| pixel >> 24 == 255);
         self.painted.insert(id, painted);
-        let texture = self.renderer.gles().import_memory(&pixels, Fourcc::Argb8888, (w, h).into(), false).unwrap();
-        let opaque = if solid { vec![Rectangle::from_size(size.into())] } else { Vec::new() };
-        let picture = Picture { texture, size: size.into(), transform: Transform::Normal, opaque, buffer: None };
-        match damage {
-            Some((x, y, w, h)) => {
-                self.renderer.update_picture(id, picture, &[Rectangle::new((x, y).into(), (w, h).into())]);
-            }
-            None => self.renderer.set_picture(id, picture),
-        }
+        let show = |renderer: &mut Renderer| {
+            let texture = renderer.gles().import_memory(&pixels, Fourcc::Argb8888, (w, h).into(), false).unwrap();
+            let opaque = if solid {
+                vec![Rectangle::from_size((f64::from(size.0), f64::from(size.1)).into())]
+            } else {
+                Vec::new()
+            };
+            Picture { texture, size: size.into(), transform: Transform::Normal, opaque, buffer: None }
+        };
+        self.show(id, show, damage.map(|(x, y, w, h)| [x, y, w, h]));
     }
 }
 

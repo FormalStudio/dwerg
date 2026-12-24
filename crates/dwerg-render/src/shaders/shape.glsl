@@ -51,6 +51,8 @@ float coverage(vec2 p) {
     if (clips > 0.5) c = min(c, covered(p, clip_0, clip_0_radius));
     if (clips > 1.5) c = min(c, covered(p, clip_1, clip_1_radius));
     if (clips > 2.5) c = min(c, covered(p, clip_2, clip_2_radius));
-    vec2 faded = clamp(vec2(p.x - box.x, box.z - p.x) * fade, 0.0, 1.0);
-    return max(c, 0.0) * faded.x * faded.y;
+    c = max(c, 0.0);
+    if (fade.x > 0.0) c *= clamp((p.x - box.x) * fade.x, 0.0, 1.0);
+    if (fade.y > 0.0) c *= clamp((box.z - p.x) * fade.y, 0.0, 1.0);
+    return c;
 }

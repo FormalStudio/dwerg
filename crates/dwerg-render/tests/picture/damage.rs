@@ -3,92 +3,15 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Spring, Style};
-use dwerg_scene::{Content, Level, Motion, Node, Rect, Time, Value};
+use dwerg_scene::{Blur, Color, Content, Material, Motion, Node, Time, Value};
+
+use dwerg_render::{ContentId, Picture, Renderer};
+use smithay::{
+    backend::{allocator::Fourcc, renderer::ImportMem},
+    utils::{Rectangle, Transform},
+};
 
 use crate::stage::{Stage, at, color, document, fill, whole, window_shadows};
-
-/// Numbers that look random and are the same on every run.
-struct Numbers(u64);
-
-impl Numbers {
-    fn below(&mut self, limit: u64) -> u64 {
-        self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-        (self.0 >> 33) % limit
-    }
-
-    fn between(&mut self, from: f64, to: f64) -> f64 {
-        from + (to - from) * self.below(1 << 20) as f64 / f64::from(1 << 20)
-    }
-}
-
-#[test]
-fn a_partial_redraw_is_a_full_one() {
-    for scale in [1., 1.5, 2.] {
-        let mut numbers = Numbers(7);
-        let mut stage = Stage::new((240, 160), scale, 0xff3d_3846);
-        let size = (90, 70);
-        let mut windows = Vec::new();
-        for i in 0..4 {
-            let content = stage.picture(size, 2, document((180, 140), i % 2 == 0));
-            let frame = Node {
-                radius: 15.0.into(),
-                clip: true,
-                shadows: window_shadows().map(Into::into).to_vec(),
-                hairline: Some((color(0x40ff_ffff), 1.)),
-                ..Node::new(at(20. + 30. * f64::from(i), 10. + 20. * f64::from(i), 90., 70.), Content::None)
-            };
-            let frame = stage.insert(stage.root, frame);
-            let picture = stage.insert(frame, Node::new(at(0., 0., 90., 70.), whole(content, size)));
-            let part = Node { fade: (6.0.into(), 6.0.into()), ..Node::new(at(50., 40., 50., 40.), fill(0x80ff_0000)) };
-            stage.insert(frame, part);
-            windows.push((frame, picture, content));
-        }
-        stage.draw();
-        let mut partial = 0;
-        for step in 0..60 {
-            let (frame, picture, content) = windows[numbers.below(4) as usize];
-            match numbers.below(8) {
-                0 => {
-                    let rect = Rect::new(numbers.between(-130., 290.), numbers.between(-100., 200.), 90., 70.);
-                    stage.scene.node_mut(frame).unwrap().rect = rect.into();
-                }
-                1 => stage.scene.node_mut(frame).unwrap().transform.scale = numbers.between(0.3, 1.2).into(),
-                2 => stage.scene.node_mut(frame).unwrap().opacity = numbers.between(0., 1.).into(),
-                3 => stage.scene.node_mut(picture).unwrap().shade = numbers.between(0., 1.).into(),
-                4 => stage.scene.restack(frame, None),
-                5 => {
-                    let node = stage.scene.node_mut(frame).unwrap();
-                    node.level = if node.level == Level::Normal { Level::Above } else { Level::Normal };
-                    stage.scene.restack(frame, None);
-                }
-                6 => stage.scene.node_mut(frame).unwrap().radius = numbers.between(0., 30.).into(),
-                _ => {
-                    let (x, y) = (numbers.below(120) as i32, numbers.below(100) as i32);
-                    let (w, h) = (1 + numbers.below(40) as i32, 1 + numbers.below(30) as i32);
-                    let dark = numbers.below(2) == 0;
-                    let page = document((180, 140), dark);
-                    // Only what is in the damage is different, as a client promises.
-                    let old = stage.picture_of(content);
-                    let new = move |px: i32, py: i32| {
-                        let inside = px >= x && py >= y && px < x + w && py < y + h;
-                        if inside { page(px, py) ^ 0x0030_3030 } else { old[(py * 180 + px) as usize] }
-                    };
-                    stage.repaint(content, size, 2, Some((x, y, w, h)), new);
-                }
-            }
-            let drawn = stage.draw();
-            let all = (240. * scale * 160. * scale) as u64;
-            partial += u32::from(drawn.counters.damaged < all);
-            let (shown, whole) = (stage.shown(), stage.afresh());
-            if shown != whole {
-                dwerg_test::golden::write(&dwerg_test::root().join("artifacts/partial.png"), &shown).unwrap();
-                dwerg_test::golden::write(&dwerg_test::root().join("artifacts/full.png"), &whole).unwrap();
-            }
-            assert!(shown == whole, "scale {scale}, step {step}: see artifacts/partial.png and artifacts/full.png");
-        }
-        assert!(partial > 40, "only {partial} of 60 frames were partial");
-    }
-}
 
 /// A window that opens, goes off the output and comes back, by real motions at 60 frames a second.
 #[test]
@@ -179,4 +102,102 @@ fn what_a_round_window_hides_is_not_drawn() {
     assert_eq!((counters.draws, counters.shaded), (2, 200 * 150 + 4 * 15 * 15));
     stage.scene.node_mut(hidden).unwrap().shade = 0.5.into();
     assert!(stage.draw().damage.is_empty());
+}
+
+/// A client at 1.5 that draws its own shadow: 25 pixels of the surface around the window, in a buffer of 675 for 450.
+#[test]
+fn a_see_through_margin_of_a_scaled_buffer_hides_nothing() {
+    let mut stage = Stage::new((450, 450), 1.5, 0xffff_ffff);
+    let margin = |v: i32| !(37..638).contains(&v);
+    let shadow = |x: i32, y: i32| -> u32 { if margin(x) || margin(y) { 0x4000_0000 } else { 0xff35_84e4 } };
+    let id = ContentId(1);
+    let pixels: Vec<u8> = (0..675 * 675).flat_map(|i| shadow(i % 675, i / 675).to_le_bytes()).collect();
+    let picture = |renderer: &mut Renderer| {
+        let texture = renderer.gles().import_memory(&pixels, Fourcc::Argb8888, (675, 675).into(), false).unwrap();
+        let opaque = [Rectangle::new((25, 25).into(), (400, 400).into())];
+        let opaque = Picture::regions(&opaque, Rectangle::from_size((675., 675.).into()), (450, 450).into());
+        Picture { texture, size: (675, 675).into(), transform: Transform::Normal, opaque, buffer: None }
+    };
+    stage.show(id, picture, None);
+    stage.insert(stage.root, Node::new(at(0., 0., 450., 450.), whole(id, (675, 675))));
+    let image = stage.image();
+    // A quarter of black on white.
+    for x in [2, 20, 30, 36, 645, 670] {
+        let is = image.at(x, 300);
+        assert!(is[0].abs_diff(191) <= 1, "at {x}: {is:?}");
+    }
+    assert!(image == stage.afresh());
+}
+
+fn clear(radius: f64) -> Node {
+    let material = Material { color: Color::default(), blur: Some(Blur { radius, brightness: 1. }), border: None };
+    Node { material: Some(material), ..Node::new(at(0., 0., 1., 1.), Content::None) }
+}
+
+/// Something in front of a blur hides what the blur sees, and goes away.
+#[test]
+fn a_blur_has_what_something_in_front_of_it_hides() {
+    let mut stage = Stage::new((300, 200), 1., 0xff00_0000);
+    stage.insert(stage.root, Node::new(at(105., 60., 40., 60.), fill(0xffff_ffff)));
+    stage.insert(stage.root, Node { rect: at(20., 40., 80., 100.), ..clear(30.) });
+    let front = stage.insert(stage.root, Node::new(at(102., 50., 60., 80.), fill(0xffff_0000)));
+    stage.draw();
+    assert!(stage.shown() == stage.afresh(), "hidden");
+    stage.scene.node_mut(front).unwrap().rect = at(220., 50., 60., 80.);
+    stage.draw();
+    assert!(stage.shown() == stage.afresh(), "gone");
+}
+
+/// A game over the whole output has no blur of the panel below it to pay for.
+#[test]
+fn a_blur_that_is_hidden_altogether_costs_nothing() {
+    let mut stage = Stage::new((300, 200), 1., 0xff00_0000);
+    stage.insert(stage.root, Node::new(at(0., 0., 300., 200.), fill(0xff40_4040)));
+    stage.insert(stage.root, Node { rect: at(0., 0., 300., 32.), ..clear(30.) });
+    let game = stage.insert(stage.root, Node::new(at(0., 0., 300., 200.), fill(0xffff_0000)));
+    let counters = stage.draw().counters;
+    assert_eq!((counters.blurs, counters.draws, counters.passes), (0, 1, 1));
+    stage.scene.node_mut(game).unwrap().visible = false;
+    assert_eq!(stage.draw().counters.blurs, 1);
+    assert!(stage.shown() == stage.afresh());
+}
+
+#[test]
+fn a_blur_has_the_colour_behind_everything() {
+    let mut stage = Stage::new((200, 150), 1., 0xff00_0000);
+    stage.insert(stage.root, Node { rect: at(40., 30., 100., 80.), ..clear(30.) });
+    stage.draw();
+    stage.scene.set_output(stage.output, (200, 150), 1., color(0xffff_ffff));
+    assert_eq!(stage.image().at(90, 70), [255; 4]);
+}
+
+/// A client that draws at 2 for an output at 1.5 or 1.25 stays as sharp as one filter leaves it.
+#[test]
+fn a_window_at_rest_on_a_fractional_output_has_no_small_copy() {
+    for scale in [1.5, 1.25, 1.] {
+        let mut stage = Stage::new((200, 150), scale, 0xff00_0000);
+        let content = stage.picture((160, 120), 2, document((320, 240), true));
+        stage.insert(stage.root, Node::new(at(20., 10., 160., 120.), whole(content, (160, 120))));
+        let before = stage.renderer.counters().objects;
+        let counters = stage.draw().counters;
+        assert_eq!((counters.passes, stage.renderer.counters().objects - before), (1, 0), "scale {scale}");
+    }
+}
+
+/// The blurred copy of a wallpaper is drawn into a texture that something else was in.
+#[test]
+fn a_see_through_wallpaper_shows_nothing_of_what_was_in_its_texture() {
+    let mut stage = Stage::new((256, 256), 1., 0xff00_0000);
+    let source = dwerg_scene::Rect::new(0., 0., 256., 256.);
+    let paper = |id| Content::Wallpaper { id, source, blur: Blur { radius: 60., brightness: 1. }, blurred: 1.0.into() };
+    let white = stage.picture((256, 256), 1, |_, _| !0);
+    let node = stage.insert(stage.root, Node::new(source, paper(white)));
+    stage.draw();
+    stage.scene.node_mut(node).unwrap().visible = false;
+    stage.renderer.remove_picture(white);
+    stage.draw();
+    let clear = stage.picture((256, 256), 1, |_, _| 0x8000_0000);
+    let shown = stage.scene.node_mut(node).unwrap();
+    (shown.visible, shown.content) = (true, paper(clear));
+    assert_eq!(stage.image().at(128, 128), [0, 0, 0, 255]);
 }

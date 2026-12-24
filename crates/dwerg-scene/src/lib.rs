@@ -22,6 +22,6 @@ pub use dwerg_layout::{Level, OutputId, Point, Rect, Size};
 pub use frame::{Clip, Frame, Group, Paint, Quad};
 pub use node::{
     Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, ShadowValue,
-    Transform, Value,
+    Snap, Transform, Value,
 };
 pub use scene::{NodeId, Scene};

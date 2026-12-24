@@ -1,7 +1,7 @@
 use dwerg_anim::{Carry, Sheet, Time};
 use dwerg_layout::{Rect, Size};
 
-use crate::{Color, Content, Node, NodeId, Scene, Shadow};
+use crate::{Color, Content, Node, NodeId, Scene, Shadow, Snap};
 
 /// Of the circle with the count.
 const COUNT: f64 = 23.;
@@ -31,7 +31,7 @@ impl Carried {
         count: Option<(Color, Content)>,
         shadow: f32,
     ) -> Option<Self> {
-        let all = Node { group: true, snap: false, ..Node::new(Rect::default(), Content::None) };
+        let all = Node { group: true, snap: Snap::Off, ..Node::new(Rect::default(), Content::None) };
         let node = scene.insert(parent, all)?;
         let sizes = sheets.iter().map(|(size, radius, _)| (*size, *radius)).collect();
         let mut nodes = Vec::with_capacity(sheets.len());

@@ -184,26 +184,24 @@ impl Blur {
 
     /// Copies from the framebuffer that is bound for reading. At half the size each pixel is the average of four.
     fn blit(&self, gl: &Gles2, piece: Rectangle<i32, Physical>, (target, size): (&Lease, (i32, i32))) {
-        self.counts.pass(size);
+        self.counts.target(gl, ffi::DRAW_FRAMEBUFFER, target, size);
         let (x, y) = (piece.loc.x, piece.loc.y);
         let (right, bottom) = (x + piece.size.w, y + piece.size.h);
-        // SAFETY: the context is current and the framebuffer is alive.
+        // SAFETY: the context is current.
         unsafe {
             gl.Disable(ffi::SCISSOR_TEST);
-            gl.BindFramebuffer(ffi::DRAW_FRAMEBUFFER, target.framebuffer());
             gl.BlitFramebuffer(x, y, right, bottom, 0, 0, size.0, size.1, ffi::COLOR_BUFFER_BIT, ffi::LINEAR);
         }
     }
 
     fn pass(&self, gl: &Gles2, program: &Program, from: &(Lease, (i32, i32)), to: &(Lease, (i32, i32)), offset: f64) {
         let ((source, used), (target, size)) = (from, to);
-        self.counts.pass(*size);
+        self.counts.target(gl, ffi::FRAMEBUFFER, target, *size);
         let whole = source.size();
         // SAFETY: the context is current, and everything named here is alive.
         unsafe {
             gl.Disable(ffi::BLEND);
             gl.Disable(ffi::SCISSOR_TEST);
-            gl.BindFramebuffer(ffi::FRAMEBUFFER, target.framebuffer());
             gl.Viewport(0, 0, size.0, size.1);
             gl.UseProgram(program.program);
             gl.ActiveTexture(ffi::TEXTURE0);

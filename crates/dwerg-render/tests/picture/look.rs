@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dwerg_anim::{Carry, Hand, Over, Pace, Way};
 use dwerg_scene::{
-    Blur, Carried, Color, Content, Material, Motion, Node, NodeId, Paint, Point, Rect, Size, Time, Value,
+    Blur, Carried, Color, Content, Material, Motion, Node, NodeId, Paint, Point, Rect, Size, Snap, Time, Value,
 };
 use dwerg_test::{budget, golden};
 
@@ -93,7 +93,7 @@ fn a_blur_comes_in_by_its_strength() {
 fn a_blur_stays_still_under_a_surface_that_moves() {
     let mut stage = Stage::new((300, 140), 1., 0xff00_0000);
     wallpaper(&mut stage, (300, 140), 1);
-    let popup = stage.insert(stage.root, Node { snap: false, ..popup(true) });
+    let popup = stage.insert(stage.root, Node { snap: Snap::Off, ..popup(true) });
     let mut before = None;
     for step in 0..40 {
         stage.scene.node_mut(popup).unwrap().rect = at(60. + f64::from(step) * 0.7, 20., 160., 100.);
@@ -187,10 +187,10 @@ fn a_wallpaper_is_blurred_once_for_the_overview() {
         shaded = shaded.max(if step > 2 { drawn.shaded } else { 0 });
     }
     let after = stage.renderer.counters() - warm;
-    budget!("picture", "wallpaper-blurs", (stage.renderer.counters() - start).blurs);
-    budget!("picture", "shader-compilations", after.shaders);
-    budget!("picture", "objects-in-a-motion", after.objects);
-    budget!("picture", "overview-passes", most);
+    budget!("picture", "wallpaper-blurs", (stage.renderer.counters() - start).blurs as f64);
+    budget!("picture", "shader-compilations", after.shaders as f64);
+    budget!("picture", "objects-in-a-motion", after.objects as f64);
+    budget!("picture", "overview-passes", most as f64);
     budget!("picture", "overview-shaded", shaded as f64 / f64::from(size.0 * size.1));
     golden!("picture", "overview-open", &{
         stage.scene.progress_mut(progress).unwrap().jump(1.);
@@ -202,38 +202,55 @@ fn a_wallpaper_is_blurred_once_for_the_overview() {
     });
 }
 
-/// A window under the pointer, below an open popup with a blur.
+/// A window under the pointer, below an open popup with a blur. At 2 the blur's radius is twice as many pixels, which
+/// takes one more halving.
 #[test]
 fn a_window_dragged_under_a_popup_stays_in_budget() {
-    let size = (640, 400);
-    let mut stage = Stage::new(size, 1., 0xff00_0000);
-    wallpaper(&mut stage, size, 1);
-    let content = stage.picture((300, 200), 1, document((300, 200), true));
-    let window = Node {
-        radius: 15.0.into(),
-        clip: true,
-        shadows: window_shadows().map(Into::into).to_vec(),
-        ..Node::new(Rect::default(), Content::None)
-    };
-    let window = stage.insert(stage.root, window);
-    stage.insert(window, Node::new(at(0., 0., 300., 200.), whole(content, (300, 200))));
-    stage.insert(stage.root, Node { rect: at(400., 10., 220., 260.), ..popup(true) });
-    let mut warm = stage.renderer.counters();
     let (mut passes, mut shaded) = (0, 0.);
-    for step in 0..60 {
-        stage.scene.node_mut(window).unwrap().rect = at(20. + 5. * f64::from(step), 60., 300., 200.);
-        let drawn = stage.draw().counters;
-        if step == 1 {
-            warm = stage.renderer.counters();
-        } else if step > 1 {
-            passes = passes.max(drawn.passes);
-            shaded = f64::max(shaded, drawn.shaded as f64 / drawn.damaged as f64);
+    for scale in [1, 2] {
+        let size = (640, 400);
+        let mut stage = Stage::new(size, f64::from(scale), 0xff00_0000);
+        wallpaper(&mut stage, size, scale);
+        let content = stage.picture((300, 200), scale, document((300 * scale, 200 * scale), true));
+        let window = Node {
+            radius: 15.0.into(),
+            clip: true,
+            shadows: window_shadows().map(Into::into).to_vec(),
+            ..Node::new(Rect::default(), Content::None)
+        };
+        let window = stage.insert(stage.root, window);
+        stage.insert(window, Node::new(at(0., 0., 300., 200.), whole(content, (300, 200))));
+        stage.insert(stage.root, Node { rect: at(400., 10., 220., 260.), ..popup(true) });
+        let mut warm = stage.renderer.counters();
+        for step in 0..60 {
+            stage.scene.node_mut(window).unwrap().rect = at(20. + 5. * f64::from(step), 60., 300., 200.);
+            let drawn = stage.draw().counters;
+            if step == 1 {
+                warm = stage.renderer.counters();
+            } else if step > 1 {
+                passes = passes.max(drawn.passes);
+                shaded = f64::max(shaded, drawn.shaded as f64 / drawn.damaged as f64);
+            }
         }
+        let after = stage.renderer.counters() - warm;
+        assert_eq!((after.objects, after.shaders), (0, 0));
     }
-    let after = stage.renderer.counters() - warm;
-    assert_eq!((after.objects, after.shaders), (0, 0));
-    budget!("picture", "drag-under-popup-passes", passes);
+    budget!("picture", "drag-under-popup-passes", passes as f64);
     budget!("picture", "drag-under-popup-shaded", shaded);
+}
+
+/// A copy that only makes a picture nicer, of a size no texture can have.
+#[test]
+fn a_copy_that_cannot_be_made_does_not_cost_the_frame() {
+    let mut stage = Stage::new((100, 100), 1., 0xff00_0000);
+    let picture = stage.picture((100, 100), 1, stripes);
+    let source = Rect::new(0., 0., 100., 100.);
+    let paper =
+        Content::Wallpaper { id: picture, source, blur: Blur { radius: 60., brightness: 1. }, blurred: 1.0.into() };
+    stage.insert(stage.root, Node::new(source, paper));
+    let frame = dwerg_render::Frame { size: (200_000, 100), ..stage.frame() };
+    assert_eq!(stage.renderer.elements(&frame).unwrap().len(), 1);
+    assert!(stage.image() == stage.afresh(), "the next frame has it again");
 }
 
 /// A picture of thin lines at every size: it gets no lighter, and nothing in it flickers from one size to the next.
@@ -242,7 +259,7 @@ fn a_preview_keeps_its_light_at_every_size() {
     let mut stage = Stage::new((420, 320), 1., 0xff00_0000);
     let lines = stage.picture((400, 300), 1, |x, y| if x % 4 == 0 || y % 4 == 0 { !0 } else { 0xff00_0000 });
     let preview =
-        stage.insert(stage.root, Node { snap: false, ..Node::new(Rect::default(), whole(lines, (400, 300))) });
+        stage.insert(stage.root, Node { snap: Snap::Off, ..Node::new(Rect::default(), whole(lines, (400, 300))) });
     let expected = 7. / 16. * 255.;
     let mut before: Option<f64> = None;
     for step in 0..60 {

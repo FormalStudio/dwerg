@@ -291,8 +291,8 @@ pub struct Node {
     /// Whether an opacity below 1 is that of all of it as one picture, so that what is behind something in it does not
     /// show through. Costs a pass while it is not 1. One inside another is part of the outer one.
     pub group: bool,
-    /// Whether it rests on whole pixels, with its children. What a hand carries does not.
-    pub snap: bool,
+    /// How it rests on whole pixels.
+    pub snap: Snap,
     /// What it is in front of among its parent's children. After a change, [`Scene::restack`](crate::Scene::restack)
     /// puts it there.
     pub level: Level,
@@ -300,6 +300,18 @@ pub struct Node {
     pub input: bool,
     /// Whether it and its children are drawn.
     pub visible: bool,
+}
+
+/// What of a node is on whole pixels while it rests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Snap {
+    /// Nothing, and nothing of its children. What a hand carries.
+    Off,
+    /// Its upper left corner and its size, so it is as large in one place as in another. A window that floats.
+    Size,
+    /// Each edge, so that two that touch still do. A window beside another, and the parts of one.
+    #[default]
+    Edges,
 }
 
 impl Node {
@@ -319,7 +331,7 @@ impl Node {
             content,
             hairline: None,
             group: false,
-            snap: true,
+            snap: Snap::Edges,
             level: Level::Normal,
             input: false,
             visible: true,

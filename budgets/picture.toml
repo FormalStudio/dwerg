@@ -20,9 +20,11 @@ unit = "in a frame of the overview's motion"
 limit = 2
 unit = "times each pixel of the output, in a frame of the overview's motion"
 
+# The output's own, two that make the blur's picture small, and one down and one up for each halving. The radius of 30
+# is 60 pixels at scale 2, which takes three.
 [drag-under-popup-passes]
-limit = 7
-unit = "in a frame of a window dragged under a popup with a blur"
+limit = 9
+unit = "in a frame of a window dragged under a popup with a blur, at scale 1 and 2"
 
 [drag-under-popup-shaded]
 limit = 2.5

@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use dwerg_scene::{Color, Paint, Quad, Shadow};
 use smithay::{
     backend::renderer::{
-        Bind as _, Color32F, Frame as _, FrameContext as _, Renderer as _, Texture as _,
+        Color32F, Frame as _, FrameContext as _, Texture as _,
         element::{Id, Kind, RenderElement, UnderlyingStorage},
         gles::{GlesError, GlesFrame, GlesPixelProgram, GlesRenderer, GlesTexture, Uniform, ffi},
         utils::{CommitCounter, DamageSet, DamageSnapshot, OpaqueRegions},
@@ -30,8 +30,16 @@ pub struct Element {
     pub(crate) tools: Rc<Tools>,
     /// What it drew for itself and keeps from frame to frame.
     pub(crate) made: Rc<RefCell<Made>>,
-    /// What a blur sees: everything it reads from, and what that reads from.
-    pub(crate) behind: Vec<Key>,
+    pub(crate) behind: Behind,
+}
+
+/// What a blur sees.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Behind {
+    /// The colour where nothing is.
+    pub(crate) clear: Color,
+    /// Everything it reads from, and what that reads from.
+    pub(crate) seen: Vec<Key>,
 }
 
 /// Tells whether an element is different from the one of another frame.
@@ -51,7 +59,7 @@ struct Backdrop {
     matrix: [f64; 4],
     shift: [f64; 2],
     /// Everything it was made from.
-    from: (Vec<Key>, Rectangle<i32, Physical>, Plan, [f64; 4]),
+    from: (Behind, Rectangle<i32, Physical>, Plan, [f64; 4]),
 }
 
 /// A group drawn as one picture.
@@ -150,6 +158,17 @@ impl Look {
         let all = children.iter().map(|child| child.look.shape.geometry).reduce(Rectangle::merge)?;
         let shape = Shape::pixels(all.intersection(Rectangle::from_size(output.into()))?);
         Some(Self { shape, opacity, what: What::Group(children), opaque: Vec::new() })
+    }
+
+    /// What it hides, in pixels of the output.
+    pub(crate) fn hides(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> {
+        self.opaque.iter().map(|r| Rectangle::new(r.loc + self.shape.geometry.loc, r.size))
+    }
+
+    /// Has what is behind this rectangle drawn, though it hides it.
+    pub(crate) fn uncover(&mut self, rect: Rectangle<i32, Physical>) {
+        let rect = Rectangle::new(rect.loc - self.shape.geometry.loc, rect.size);
+        self.opaque = Rectangle::subtract_rects_many(self.opaque.drain(..), [rect]);
     }
 
     /// What a blur in it reads, in pixels of the output.
@@ -426,22 +445,17 @@ impl Element {
                 let mut guard = frame.renderer();
                 let gles = guard.as_mut();
                 let lease = self.tools.pool.take(gles, Format::Alpha, (geometry.size.w, geometry.size.h))?;
-                let whole = Rectangle::from_size(geometry.size);
-                let mut texture = lease.texture().clone();
-                let mut target = gles.bind(&mut texture)?;
-                let mut inner = gles.render(&mut target, geometry.size, Transform::Normal)?;
-                inner.clear(Color32F::TRANSPARENT, &[whole])?;
-                for child in children.iter().rev() {
-                    let mut to = child.look.shape.geometry;
-                    to.loc -= geometry.loc;
-                    let Some(mut seen) = to.intersection(whole) else { continue };
-                    seen.loc -= to.loc;
-                    let source = smithay::backend::renderer::element::Element::src(child);
-                    child.draw(&mut inner, source, to, &[seen], &[], None)?;
-                }
-                // What draws with it does so in the same context, and so after it.
-                let _ = inner.finish()?;
-                self.tools.counts.add(|c| c.passes += 1);
+                self.tools.paint(gles, lease.texture(), (geometry.size.w, geometry.size.h), |inner, whole| {
+                    for child in children.iter().rev() {
+                        let mut to = child.look.shape.geometry;
+                        to.loc -= geometry.loc;
+                        let Some(mut seen) = to.intersection(whole) else { continue };
+                        seen.loc -= to.loc;
+                        let source = smithay::backend::renderer::element::Element::src(child);
+                        child.draw(inner, source, to, &[seen], &[], None)?;
+                    }
+                    Ok(())
+                })?;
                 layer.insert(Layer { lease, children: keys })
             }
         };

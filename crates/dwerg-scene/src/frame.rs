@@ -44,6 +44,8 @@ pub struct Quad {
     pub group: Option<usize>,
     /// Where, in device pixels. On whole pixels at rest, anywhere during a motion.
     pub rect: Rect,
+    /// How large it is drawn against its own size, with that of all its parents. Below 1 in an overview.
+    pub zoom: f64,
     /// Of its corners, in device pixels.
     pub radius: Corners<f64>,
     /// How far in from the left and the right edge it goes from nothing to all, in device pixels.

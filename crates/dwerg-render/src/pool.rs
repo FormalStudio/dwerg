@@ -98,7 +98,12 @@ impl Pool {
                 gl.FramebufferTexture2D(ffi::FRAMEBUFFER, at, to, texture.tex_id(), 0);
                 gl.CheckFramebufferStatus(ffi::FRAMEBUFFER)
             };
-            (status == ffi::FRAMEBUFFER_COMPLETE).then_some(framebuffer)
+            if status == ffi::FRAMEBUFFER_COMPLETE {
+                return Some(framebuffer);
+            }
+            // SAFETY: as above, and nothing names it.
+            unsafe { gl.DeleteFramebuffers(1, &framebuffer) };
+            None
         })?;
         let framebuffer = framebuffer.ok_or(GlesError::FramebufferBindingError)?;
         self.counts.add(|c| c.objects += 2);

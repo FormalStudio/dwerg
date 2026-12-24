@@ -5,7 +5,7 @@ use dwerg_layout::{OutputId, Point, Rect};
 
 use crate::{
     Blur, Clip, Color, ColorValue, Content, Corners, Frame, Group, Node, Paint, ProgressId, Quad, RectValue, Shadow,
-    ShadowValue, Value,
+    ShadowValue, Snap, Value,
 };
 
 /// A node of the scene. Not used twice.
@@ -317,7 +317,7 @@ impl Sampler<'_> {
     /// One axis of a node: where it starts in its parent and how long it is, in device pixels.
     ///
     /// The edge a motion ends at is moved to a whole pixel, and the way there with it, so nothing jumps at its end.
-    fn axis(&mut self, axis: &Axis<'_>, scale: At<f64>, zoom: At<f64>, snap: f64) -> At<(f64, f64)> {
+    fn axis(&mut self, axis: &Axis<'_>, scale: At<f64>, zoom: At<f64>, snap: (Snap, f64)) -> At<(f64, f64)> {
         let length = self.at(axis.length);
         let length = At { now: length.now.max(0.), end: length.end.max(0.) };
         let (start, move_by) = (self.at(axis.start), self.at(axis.move_by));
@@ -326,13 +326,13 @@ impl Sampler<'_> {
         };
         let now = place(start.now, move_by.now, length.now, zoom.now, scale.now);
         let end = place(start.end, move_by.end, length.end, zoom.end, scale.end);
+        let (kind, snap) = snap;
         let snap = [axis.start, axis.length, axis.move_by].iter().fold(snap, |snap, value| snap.min(self.near(value)));
         if snap == 0. {
             return At { now, end };
         }
-        // Both edges and not the length, so that two that touch still do.
         let whole = end.0.round();
-        let rest = (whole, (end.0 + end.1).round() - whole);
+        let rest = (whole, if kind == Snap::Size { end.1.round() } else { (end.0 + end.1).round() - whole });
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
         let now = if now == end && snap == 1. {
             rest
@@ -357,9 +357,9 @@ impl Sampler<'_> {
         }
         let light = parent.light * (1. - self.value(&node.shade).clamp(0., 1.));
         let zoom = self.at(&transform.scale);
-        let snap = if node.snap { parent.snap.min(self.near(&transform.scale)) } else { 0. };
+        let snap = if node.snap == Snap::Off { 0. } else { parent.snap.min(self.near(&transform.scale)) };
         let mut axis = |start, length, origin, move_by| {
-            self.axis(&Axis { start, length, origin, move_by }, parent.scale, zoom, snap)
+            self.axis(&Axis { start, length, origin, move_by }, parent.scale, zoom, (node.snap, snap))
         };
         let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x);
         let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y);
@@ -371,11 +371,13 @@ impl Sampler<'_> {
         let rect = Rect::new(origin.now.x, origin.now.y, x.now.1, y.now.1);
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);
         let fade = (self.value(&node.fade.0) * scale.now, self.value(&node.fade.1) * scale.now);
+        let size = scale.now / self.output;
         let quad = |part, paint| Quad {
             node: id,
             part,
             group,
             rect,
+            zoom: size,
             radius,
             fade,
             opacity: opacity as f32,
@@ -579,8 +581,22 @@ mod tests {
                 (rect_of(&scene, output, window, Time::ZERO), rect_of(&scene, output, child, Time::ZERO));
             assert_eq!((child.x, child.size()), (window.x, size));
         }
-        scene.node_mut(window).unwrap().snap = false;
+        scene.node_mut(window).unwrap().snap = Snap::Off;
         assert!(rect_of(&scene, output, child, Time::ZERO).y.fract() > 0.01);
+    }
+
+    /// A picture in a window that is a pixel wider or narrower than it is drawn with a filter, and shimmers in a drag.
+    #[test]
+    fn a_window_that_touches_nothing_has_one_size_wherever_it_is() {
+        let (mut scene, output, window, child) = at_rest();
+        scene.node_mut(window).unwrap().snap = Snap::Size;
+        let size = rect_of(&scene, output, window, Time::ZERO).size();
+        for by in 0..30 {
+            let node = scene.node_mut(window).unwrap();
+            (node.rect.x, node.rect.y) = ((10. + f64::from(by) / 10.).into(), (20. + f64::from(by) / 7.).into());
+            assert_eq!(rect_of(&scene, output, window, Time::ZERO).size(), size, "{by}");
+            assert_eq!(rect_of(&scene, output, child, Time::ZERO), rect_of(&scene, output, window, Time::ZERO));
+        }
     }
 
     #[test]

@@ -223,11 +223,12 @@ impl State {
             let context = gles.context_id();
             let picture = with_renderer_surface_state(surface, |state| {
                 let texture = state.texture(context).cloned()?;
+                let view = state.view()?;
                 Some(Picture {
                     texture,
-                    size: state.buffer_size().or(state.view().map(|view| view.dst))?,
+                    size: state.buffer_size().unwrap_or(view.dst),
                     transform: state.buffer_transform(),
-                    opaque: state.opaque_regions().map(<[_]>::to_vec).unwrap_or_default(),
+                    opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
                     buffer: state.buffer().cloned(),
                 })
             });

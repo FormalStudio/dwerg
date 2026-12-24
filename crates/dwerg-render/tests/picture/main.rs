@@ -3,6 +3,8 @@
 
 mod damage;
 mod look;
+mod outputs;
+mod screen;
 mod shapes;
 mod stage;
 mod turned;
