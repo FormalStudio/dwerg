@@ -12,7 +12,7 @@ cmd=$(printf '%q ' env "${env[@]}" "$dir/screens.sh" "$1" "${@:2}")
 exec 9>>/tmp/formalshell-g815-1.lock
 flock 9
 ssh g815 "bash -s" <<S
-sudo -n rm -f $dir/results.txt
-{ for _ in \$(seq 600); do sleep 1; sudo -n grep -q ' ends ' $dir/results.txt 2>/dev/null && break; done; sleep 3; } | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- $cmd
-sudo -n cat $dir/results.txt
+sudo -n -u fstest1 rm -f $dir/results.txt
+{ for _ in \$(seq 600); do sleep 1; sudo -n -u fstest1 grep -q ' ends ' $dir/results.txt 2>/dev/null && break; done; sleep 3; } | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- $cmd
+sudo -n -u fstest1 cat $dir/results.txt
 S

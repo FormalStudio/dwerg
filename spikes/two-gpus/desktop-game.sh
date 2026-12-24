@@ -19,6 +19,9 @@ export STEAM_COMPAT_DATA_PATH=$here/compat STEAM_COMPAT_CLIENT_INSTALL_PATH=$her
 export PROTON_ENABLE_NVAPI=1 VKD3D_CONFIG=descriptor_heap DXVK_CONFIG_FILE=/etc/dxvk.conf __GL_GSYNC_ALLOWED=1
 export __GL_SHADER_DISK_CACHE_SIZE=10737418240 __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
 export DXVK_FILTER_DEVICE_NAME=NVIDIA VKD3D_FILTER_DEVICE_NAME=NVIDIA HOME=$HOME XDG_CACHE_HOME=$here/cache
+# runinprefix leaves out the overrides that Proton sets when Steam starts a game, and without them
+# the game gets Wine's own Direct3D at a third of the speed.
+export WINEDLLOVERRIDES="d3d12,d3d12core,d3d11,d3d10core,d3d9,dxgi,nvapi64,nvofapi64,nvapi=n;nvcuda=b"
 [ "${EXPLICIT:-no}" = no ] && export __NV_DISABLE_EXPLICIT_SYNC=1
 export MANGOHUD=1 MANGOHUD_CONFIG="no_display,output_folder=$run,autostart_log=1,log_interval=0"
 ${GAME_ENV:+export $GAME_ENV}
