@@ -46,9 +46,10 @@ struct Told {
     bytes: usize,
 }
 
-/// How many bytes of the names of types all clients together can have others told in a second. It is less than what is kept for one that
-/// does not read, so a busy program that follows the clipboard is not ended for what another one does.
-const MOST: usize = MOST_UNREAD / 2;
+/// How many bytes of the names of types a client can have others told in a second. Only the app with the keyboard and the
+/// programs that may see the clipboard can copy, so a few of these together are less than what is kept for one that does not
+/// read: a busy program that follows the clipboard is not ended for what others do.
+const MOST: usize = MOST_UNREAD / 8;
 
 impl Selections {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
@@ -83,17 +84,16 @@ impl SelectionHandler for State {
         let bytes: usize = source.mime_types().iter().map(|name| name.len() + 16).sum();
         let told = &mut self.protocols.selections.told;
         told.retain(|told| now < told.since + Duration::from_secs(1));
-        match told.iter_mut().find(|told| told.client == client.id()) {
-            Some(told) => told.bytes += bytes,
-            None => told.push(Told { client: client.id(), since: now, bytes }),
-        }
-        // Several can take turns, so it is the one that had the most of it.
-        if told.iter().map(|told| told.bytes).sum::<usize>() > MOST
-            && let Some(most) = (0..told.len()).max_by_key(|i| told[*i].bytes)
-        {
+        let own = told.iter().position(|told| told.client == client.id()).unwrap_or_else(|| {
+            told.push(Told { client: client.id(), since: now, bytes: 0 });
+            told.len() - 1
+        });
+        let before = told[own].bytes;
+        told[own].bytes += bytes;
+        if before <= MOST && before + bytes > MOST {
             tracing::warn!("a client that copies without an end is ended");
             // Not at once: libwayland is in the middle of one of its requests and would go on with a client it has freed.
-            let id = told.swap_remove(most).client;
+            let id = client.id();
             self.handle.insert_idle(move |state| {
                 state.display.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
             });
