@@ -187,6 +187,8 @@ The same holds with an output on each of two GPUs, measured on the g815: 1 of 60
 ([gaming-x11.md](research/gaming-x11.md#processor-time)). So the main thread runs at `SCHED_RR` 1: below PipeWire and below the kernel thread that stamps NVIDIA's flips, and reset on fork, so that nothing it starts inherits it.
 A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine: at the soft limit the kernel sends `SIGXCPU`, and the handler puts the thread back to ordinary. The other threads and the
 shell are ordinary from the start. Without the right to `SCHED_RR` the compositor runs as an ordinary process, and the report says so.
+**It has a price that is not settled.** The game's slowest 1% of frames went from 14.6 to 23.0 ms in that test, and [`VISION.md`](VISION.md) judges games by exactly that. The test is harsher than a game (54 spinning threads, and a
+compositor that redraws everything at each frame), and over a scanned-out game this thread does next to nothing. 2A measures it with a game on the real screens before it stays.
 
 What blocks the thread, and where it goes:
 
@@ -661,6 +663,7 @@ about ten large windows (80 MB), and 100 MB for the shell's surfaces.
 | Shell and portal on the discrete GPU | 0 |
 | Frames of a fullscreen game that are scanned out, while nothing from the [list](#what-ends-scanout-of-a-game) is over it | all |
 | Missed frames of the Intel's screen while a game fills the NVIDIA | 1 in 1,000 |
+| A fullscreen game: time between its frames on the screen (median, 99%, worst) and delay from input to picture | none worse than under GNOME in the same run, beyond the spread between two runs of GNOME |
 
 Three buffers of that screen are 42 MiB, the wallpaper and its blurred copy about 15, and the rest is for copies of windows.
 
@@ -881,6 +884,7 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **Frame cost on the Apple GPU** is not measured, because nothing may start on the owner's session. The first hardware
   session in M2 answers it. Until then the design leans on counts and on `formalwm`'s Intel figures.
 * **The old pixels in a Vulkan copy of the Intel's buffers,** and with them the copy queue in that direction. Owner: 2A. The rule until then is under [Two GPUs](#two-gpus).
+* **What `SCHED_RR` costs a game** in its slowest frames, with a real frame of ours beside it. Owner: 2A.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2A.
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
