@@ -152,12 +152,13 @@ impl State {
         let Some(client) = surface.client() else { return };
         let held = client.get_data::<ClientState>().map_or(0, |data| data.compositor.held_commits());
         let waits = self.sync.waits.iter().filter(|wait| wait.client == client).count();
-        if held >= MOST_HELD || waits >= MOST_WAITS {
+        let due = self.fifo.waits_of(&client);
+        if held.max(due) >= MOST_HELD || waits >= MOST_WAITS {
             let error = ProtocolError {
                 code: NO_MEMORY,
                 object_id: 1,
                 object_interface: "wl_display".into(),
-                message: format!("{held} commits wait, {waits} of them for their buffer"),
+                message: format!("{} commits wait, {waits} of them for their buffer", held.max(due)),
             };
             // Not now: libwayland is in the middle of a request of this client, and `kill` frees it on the spot.
             self.handle.insert_idle(move |state| client.kill(&state.display, error));

@@ -239,3 +239,27 @@ fn the_tearing_hint_is_kept_and_goes_with_its_object() {
     manager.get_tearing_control(&window.surface, &app.handle, ());
     assert_eq!(app.error(), ("wp_tearing_control_manager_v1".into(), 0));
 }
+
+/// They are part of no commit that waits before their parent has one.
+#[test]
+fn a_subsurface_that_never_stops_asking_for_a_time_ends_its_client() {
+    let mut desk = Desk::start(&["640x480"]);
+    let (mut bad, mut good) = (app(&desk), app(&desk));
+    let window = window_at(&desk, &mut bad, (100., 100.), SIZE, BLUE);
+    let child = bad.surface();
+    bad.subcompositor.get_subsurface(&child, &window.surface, &bad.handle, ());
+    let timer = timer(&bad, &child);
+    let later = now(&desk) + Duration::from_secs(1000);
+    let ask = |times: u32| {
+        for _ in 0..times {
+            set_time(&timer, later);
+            child.commit();
+        }
+    };
+    ask(900);
+    bad.sync();
+    ask(200);
+    assert!(bad.is_dead());
+    good.sync();
+    assert!(desk.is_alive());
+}

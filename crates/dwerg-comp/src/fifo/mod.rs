@@ -55,7 +55,7 @@ pub struct Fifo {
     _tearing: TearingControl,
     due: Vec<Due>,
     /// When the next of them has to be looked at.
-    timer: Option<TimerId>,
+    timer: Option<(Time, TimerId)>,
     /// When the last frame of an output was seen, from which its next refreshes are known.
     seen: BTreeMap<OutputId, Time>,
     /// Since when trees of surfaces are in no frame.
@@ -74,6 +74,12 @@ impl Fifo {
             seen: BTreeMap::new(),
             hidden: HashMap::new(),
         }
+    }
+
+    /// How many commits of a client wait for a time. Those of a synchronized subsurface are no part of a held commit before
+    /// its parent has one.
+    pub(crate) fn waits_of(&self, client: &Client) -> usize {
+        self.due.iter().filter(|due| due.client == *client).count()
     }
 
     /// A frame of an output was seen.
@@ -119,8 +125,12 @@ impl State {
         }
         let barrier = Barrier::new(false);
         add_blocker(surface, barrier.clone());
-        self.fifo.due.push(Due { at, surface: surface.clone(), client: client.clone(), barrier });
-        self.look_when_due();
+        let due = Due { at, surface: surface.clone(), client: client.clone(), barrier };
+        let next = self.look_at(&due).0;
+        self.fifo.due.push(due);
+        if self.fifo.timer.as_ref().is_none_or(|(at, _)| next < *at) {
+            self.look_at_due_from(next);
+        }
     }
 
     /// Lets go of the commits that a frame seen at a time is to show. Those of surfaces that no output shows have to be
@@ -153,12 +163,19 @@ impl State {
 
     /// Sets the timer for the next commit that is due.
     pub(crate) fn look_when_due(&mut self) {
-        if let Some(timer) = self.fifo.timer.take() {
+        if let Some((_, timer)) = self.fifo.timer.take() {
             self.cancel(timer);
         }
         let next = self.fifo.due.iter().map(|due| self.look_at(due).0).min();
         if let Some(next) = next {
-            self.fifo.timer = Some(self.at(next, Self::look_at_due));
+            self.look_at_due_from(next);
+        }
+    }
+
+    fn look_at_due_from(&mut self, at: Time) {
+        let timer = self.at(at, Self::look_at_due);
+        if let Some((_, before)) = self.fifo.timer.replace((at, timer)) {
+            self.cancel(before);
         }
     }
 

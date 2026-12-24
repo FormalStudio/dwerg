@@ -10,6 +10,11 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     },
     path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
 };
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -22,12 +27,20 @@ const MOST: u64 = 1 << 20;
 /// How many parents are looked at for Steam's.
 const PARENTS: usize = 16;
 
-/// What is known of the program that made a connection. Nothing when it is gone, or not all of it can be read.
-pub(crate) fn recognise(stream: &UnixStream, home: Option<&Path>) -> Program {
+/// How many programs are asked at once whether they are a game. More of them do not answer, and the next ones count as none.
+const ASKED: usize = 16;
+
+/// What is known of the program that made a connection. Nothing when it is gone, or not all of it can be read. Its file is
+/// looked at only when the path is `known`: it can be on a file system that a program of the user answers for, or does not.
+pub(crate) fn recognise(stream: &UnixStream, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Program {
     let Some(peer) = Peer::of(stream) else { return Program::default() };
-    let program = Program { executable: peer.executable(home), unit: peer.unit(), game: peer.is_game() };
+    let program = Program { executable: peer.executable(home, known), unit: peer.unit(), game: Arc::default() };
     // It ran until now, so its number was not anybody else's meanwhile.
-    if peer.runs() { program } else { Program::default() }
+    if !peer.runs() {
+        return Program::default();
+    }
+    peer.ask_for_game(program.game.clone());
+    program
 }
 
 /// A process, held on to so that its number stays its own.
@@ -57,7 +70,7 @@ impl Peer {
 
     /// The path of its file, when that says who it is: the file is there under this name for us as well, and nobody but
     /// root can put another one there, unless it is in the user's home.
-    fn executable(&self, home: Option<&Path>) -> Option<PathBuf> {
+    fn executable(&self, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         // In a user namespace of its own a process may set what this link says.
         let namespace = |dir: &Path| fs::read_link(dir.join("ns/user")).ok();
         let ours = namespace(Path::new("/proc/self"))?;
@@ -65,7 +78,7 @@ impl Peer {
             return None;
         }
         let link = self.dir.join("exe");
-        let path = fs::read_link(&link).ok()?;
+        let path = fs::read_link(&link).ok().filter(|path| known(path))?;
         // The path is what the process sees. In a mount namespace of its own that can be any file under any name.
         let (its, ours) = (fs::metadata(&link).ok()?, fs::symlink_metadata(&path).ok()?);
         let same = (its.dev(), its.ino()) == (ours.dev(), ours.ino());
@@ -78,6 +91,26 @@ impl Peer {
         let path = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
         let is_unit = |name: &&str| name.ends_with(".service") || name.ends_with(".scope");
         path.rsplit('/').find(is_unit).map(Into::into)
+    }
+
+    /// Finds out whether it is a game, on a thread: its environment is in its own memory, so it can keep a reader waiting.
+    fn ask_for_game(self, answer: Arc<OnceLock<bool>>) {
+        static BUSY: AtomicUsize = AtomicUsize::new(0);
+        if BUSY.fetch_add(1, Ordering::Relaxed) >= ASKED {
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            return;
+        }
+        let ask = move || {
+            let game = self.is_game();
+            if self.runs() {
+                answer.get_or_init(|| game);
+            }
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+        };
+        if let Err(error) = thread::Builder::new().name("peer".into()).spawn(ask) {
+            BUSY.fetch_sub(1, Ordering::Relaxed);
+            tracing::warn!(%error, "it is not known whether a program is a game");
+        }
     }
 
     /// Whether Steam or Wine started it. Any program can say so of itself, and gains nothing that is not offered to all.

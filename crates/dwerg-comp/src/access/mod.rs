@@ -7,7 +7,7 @@ mod peer;
 use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
-    sync::{Arc, PoisonError, RwLock},
+    sync::{Arc, OnceLock, PoisonError, RwLock},
 };
 
 #[cfg(feature = "test-control")]
@@ -46,14 +46,14 @@ pub enum Kind {
 /// then the program is not a known one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
-    /// The file behind `/proc/<pid>/exe`, when only root can write to it and to the folders above, or it is in the user's
-    /// home.
+    /// The file behind `/proc/<pid>/exe`, when it is the portal's or one the user had allowed by then, and only root can write
+    /// to it and to the folders above, or it is in the user's home.
     pub executable: Option<PathBuf>,
     /// The systemd unit from its cgroup. Any program of the user can start one under a name that is free, so it tells
     /// something only together with the file.
     pub unit: Option<String>,
-    /// Steam or Wine started it, by its own account.
-    pub game: bool,
+    /// Whether Steam or Wine started it, by its own account. Empty until that is known.
+    pub game: Arc<OnceLock<bool>>,
 }
 
 /// A global that not every client sees.
@@ -147,7 +147,10 @@ impl Access {
 
     /// Who is at the other end of a connection to the public socket.
     pub(crate) fn recognise(&self, stream: &UnixStream) -> Program {
-        peer::recognise(stream, self.home.as_deref())
+        let grants = self.grants.read().unwrap_or_else(PoisonError::into_inner);
+        peer::recognise(stream, self.home.as_deref(), |path| {
+            path == Path::new(PORTAL.0) || grants.programs.iter().any(|program| program == path)
+        })
     }
 
     /// Takes what the settings say. For globals a client has seen already it changes nothing.
@@ -256,7 +259,7 @@ mod tests {
     #[test]
     fn the_portal_is_its_file_in_its_unit() {
         let sees = |path: &str, unit: &str| {
-            let program = Program { executable: Some(path.into()), unit: Some(unit.into()), game: false };
+            let program = Program { executable: Some(path.into()), unit: Some(unit.into()), ..Program::default() };
             PRIVILEGED.map(|global| allows(&Kind::App(program.clone()), global, &Grants::default()))
         };
         assert_eq!(sees(PORTAL.0, PORTAL.1), [true; 5]);
