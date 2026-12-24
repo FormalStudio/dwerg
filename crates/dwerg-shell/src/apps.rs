@@ -55,6 +55,7 @@ pub struct Apps {
     changes: usize,
     /// Until they are read there is no telling which pins are apps.
     installed: Option<AllApps>,
+    /// Those that are pinned and all that run, also when the dash leaves the latter out.
     entries: Vec<Entry>,
 }
 
@@ -102,9 +103,9 @@ impl Apps {
         this
     }
 
-    /// The pinned ones and then the others, in the order they were opened in.
+    /// Those in the dash: the pinned ones and then the others, in the order they were opened in.
     pub fn entries(&self) -> &[Entry] {
-        &self.entries
+        in_dash(&self.entries, &self.dock)
     }
 
     /// The app that a window belongs to.
@@ -114,13 +115,14 @@ impl Apps {
 
     /// How many are pinned, and how many are not.
     pub fn counts(&self) -> [usize; 2] {
-        let pinned = self.entries.iter().filter(|entry| entry.pinned).count();
-        [pinned, self.entries.len() - pinned]
+        let entries = self.entries();
+        let pinned = pinned(entries);
+        [pinned, entries.len() - pinned]
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(installed) = &self.installed else { return };
-        let entries = entries(installed, &self.dock, self.desktop.read(cx));
+        let entries = entries(installed, &self.dock.pinned, self.desktop.read(cx));
         if entries != self.entries {
             self.entries = entries;
             cx.notify();
@@ -262,7 +264,16 @@ pub fn one_line(text: &str) -> SharedString {
     text.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
-fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
+/// How many are pinned, which come first.
+fn pinned(entries: &[Entry]) -> usize {
+    entries.iter().take_while(|entry| entry.pinned).count()
+}
+
+fn in_dash<'a>(entries: &'a [Entry], dock: &Dock) -> &'a [Entry] {
+    if dock.running { entries } else { &entries[..pinned(entries)] }
+}
+
+fn entries(installed: &AllApps, pins: &[String], desktop: &Desktop) -> Vec<Entry> {
     let entry = |app: &Installed, pinned| Entry {
         id: app.id.clone().into(),
         name: one_line(&app.name),
@@ -272,7 +283,7 @@ fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
         windows: Vec::new(),
     };
     let mut entries: Vec<Entry> = Vec::new();
-    for id in &dock.pinned {
+    for id in pins {
         let app = installed.get(of_pin(id));
         if let Some(app) = app.filter(|app| entries.iter().all(|entry| entry.id != app.id)) {
             entries.push(entry(app, true));
@@ -287,8 +298,7 @@ fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
         };
         match entries.iter_mut().find(|entry| entry.id == found.id) {
             Some(entry) => entry.windows.push(number),
-            None if dock.running => entries.push(Entry { windows: vec![number], ..found }),
-            None => {}
+            None => entries.push(Entry { windows: vec![number], ..found }),
         }
     }
     // The compositor counts its windows up, so this is the order in which the apps came, whatever is used now.
@@ -326,8 +336,9 @@ mod tests {
 
     fn shown(pinned: &[&str], running: bool, windows: &[&str]) -> Vec<(String, bool, Vec<u32>)> {
         let dock = Dock { pinned: pinned.iter().map(ToString::to_string).collect(), running, ..Dock::default() };
-        let entries = entries(&installed(), &dock, &with_windows(windows));
-        entries.into_iter().map(|entry| (entry.name.to_string(), entry.pinned, entry.windows)).collect()
+        let entries = entries(&installed(), &dock.pinned, &with_windows(windows));
+        let shown = in_dash(&entries, &dock).iter();
+        shown.map(|entry| (entry.name.to_string(), entry.pinned, entry.windows.clone())).collect()
     }
 
     #[test]
@@ -356,9 +367,8 @@ mod tests {
             sections.iter().map(|section| section.iter().map(|(label, _)| label.to_string()).collect()).collect()
         };
         let desktop = with_windows(&["org.example.Notes", "org.other.Paint", "org.example.Notes"]);
-        let dock = Dock { pinned: vec!["org.example.Files".into()], ..Dock::default() };
-        let all = installed();
-        let [files, notes, paint] = <[Entry; 3]>::try_from(entries(&all, &dock, &desktop)).unwrap();
+        let (pins, all) = (["org.example.Files".to_owned()], installed());
+        let [files, notes, paint] = <[Entry; 3]>::try_from(entries(&all, &pins, &desktop)).unwrap();
         let none = Vec::<String>::new();
         assert_eq!(
             labels(&files, all.get("org.example.Files"), &desktop),
