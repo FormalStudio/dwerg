@@ -1,9 +1,9 @@
 //! Keyboard, pointer, touch and who has them.
 //!
 //! The pointer goes to what is under it and stays with what it was pressed on. The keyboard goes to a shell surface that
-//! takes it, else to the layout's focused window, and from either to a menu that hangs from it. A popup that types into the
-//! focused window gets keys without that, and so do its menus. A press beside an open menu or popup closes it and goes no
-//! further.
+//! takes it, else to a layer surface that does, else to the layout's focused window, and from each to a menu that hangs from
+//! it. A popup that types into the focused window gets keys without that, and so do its menus. A press beside an open menu or
+//! popup closes it and goes no further.
 
 mod cursor;
 mod fingers;
@@ -262,6 +262,7 @@ impl State {
             return false;
         }
         self.pressed_on(root.as_ref());
+        self.layer_pressed(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
             self.forget_commits();
@@ -386,7 +387,8 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
-        let below = self.shell_focus().or_else(|| self.xdg.surface(self.desktop.layout().focus()?).cloned());
+        let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
+        let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;

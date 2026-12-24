@@ -1,12 +1,12 @@
 //! A backend without a display. It draws into memory with Mesa's software renderer, at the rate its outputs say.
 
-use std::{collections::BTreeMap, str::FromStr, time::Duration};
+use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, str::FromStr, time::Duration};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
-use smithay::wayland::presentation::Refresh;
+use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
 use super::{Backend, BackendError, OutputInfo, Schedule, Submission};
 use crate::{
@@ -38,6 +38,13 @@ pub struct HeadlessOutput {
     pub fails: Option<(i32, i32)>,
     /// How often a frame is drawn.
     pub passes: u32,
+}
+
+impl HeadlessOutput {
+    /// Where the notch is, in device pixels.
+    pub(super) fn notch_rect(&self) -> Option<Rect> {
+        self.notch.map(|(w, h)| Rect::new(f64::from((self.size.0 - w) / 2), 0., f64::from(w), f64::from(h)))
+    }
 }
 
 impl FromStr for HeadlessOutput {
@@ -155,8 +162,6 @@ impl Headless {
         self.last += 1;
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
-        let notch =
-            output.notch.map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
         let name = format!("HEADLESS-{number}");
         let info = OutputInfo {
             id,
@@ -167,8 +172,8 @@ impl Headless {
             millimetres: (0, 0),
             scale: output.scale,
             refresh: output.refresh * 1000,
-            builtin: notch.is_some(),
-            notch,
+            builtin: output.notch.is_some(),
+            notch: output.notch_rect(),
         };
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
@@ -200,6 +205,14 @@ impl Backend for Headless {
 
     fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer> {
         (device == Self::DEVICE).then_some(&mut self.renderer)
+    }
+
+    /// Nothing is drawn on it, but only the kernel's driver of a GPU has sync points.
+    fn sync_device(&self) -> Option<DrmDeviceFd> {
+        // The kernel numbers render nodes from 128 on, and has 64 of them at most.
+        let open = |number| File::options().read(true).write(true).open(format!("/dev/dri/renderD{number}"));
+        let node = (128..192).find_map(|number| open(number).ok())?;
+        Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(node))))
     }
 
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {

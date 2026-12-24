@@ -10,6 +10,16 @@ which ShojiWM keeps using and which nothing here touches.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
 
+Dwerg itself pins `68f3e9e1`, the head of the branch `dwerg-held`: the head above and these four. They go into the queue of
+`dwerg` when it is next moved forward.
+
+| Commit | What | Without it | Upstream has it |
+| --- | --- | --- | --- |
+| `7a151ba7` | A surface that goes gives back the buffers of its held commits | A client that destroyed a surface while a commit waited never got that buffer back, nor its release point | No |
+| `c1f87de0` | An error of fifo and commit-timing names its object, and a time with a second or more in its nanoseconds is refused | The error reached the client on another object; the time was taken as it came | No |
+| `7c4dec0c` | Tests for both | | No |
+| `68f3e9e1` | A layer surface's size over `i32::MAX` | The compositor panicked | No |
+
 ## The patches
 
 | Commit | What | Why Dwerg needs it | Upstream |

@@ -19,7 +19,7 @@ struct Arguments {
     /// What shows the frames.
     #[arg(long, value_enum, default_value = "tty")]
     backend: Backend,
-    /// An output of the headless backend, like 1920x1080@120*2+notch=200x32. Can be given more than once.
+    /// An output of the headless and the nested backend, like 1920x1080@120*2+notch=200x32. Can be given more than once.
     #[arg(long, default_value = "1920x1080@60")]
     output: Vec<HeadlessOutput>,
     /// The name of the Wayland socket. The next free one without it.
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options { socket, pointer, shell, ..Default::default() };
     let compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
-        Backend::Nested => nested::open(),
+        Backend::Nested => nested::open(handle, &output),
         Backend::Headless => Headless::open(&output, ClockKind::Real),
     })?;
     compositor.run()?;

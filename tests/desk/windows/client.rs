@@ -39,9 +39,16 @@ use wayland_protocols::{
         },
     },
     wp::{
+        commit_timing::v1::client::{
+            wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+        },
+        content_type::v1::client::{
+            wp_content_type_manager_v1::WpContentTypeManagerV1, wp_content_type_v1::WpContentTypeV1,
+        },
         cursor_shape::v1::client::{
             wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
         },
+        fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
         },
@@ -53,6 +60,9 @@ use wayland_protocols::{
             zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
             zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
             zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+        tearing_control::v1::client::{
+            wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
         },
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
@@ -73,6 +83,16 @@ use wayland_protocols::{
         },
     },
 };
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::{
+        zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+    },
+    layer_shell::v1::client::{
+        zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    },
+};
 
 /// What the compositor said, in order.
 #[derive(Default)]
@@ -86,6 +106,8 @@ pub struct Heard {
     made: Vec<(ObjectId, Made)>,
     /// What this client has on offer, which whoever asks is sent at once.
     pub copied: Vec<(ObjectId, Vec<u8>)>,
+    /// The windows in the lists that were asked for.
+    pub listed: Vec<ZwlrForeignToplevelHandleV1>,
 }
 
 /// An object that came with an event.
@@ -484,6 +506,26 @@ gives! {
     ExtDataControlSourceV1, ext_data_control_source_v1::Event::Send;
 }
 
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        manager: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => heard.listed.push(toplevel),
+            _ => heard.events.push((manager.id(), format!("{event:?}"))),
+        }
+    }
+
+    wayland_client::event_created_child!(Heard, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
 /// Keeps the events of these interfaces, and the serial of those that have one.
 macro_rules! keep {
     ($($interface:ty $([$($event:path),+])?,)+) => {$(
@@ -532,12 +574,20 @@ keep! {
     WlSubsurface,
     WlSurface,
     WlTouch [wl_touch::Event::Down],
+    WpCommitTimerV1,
+    WpCommitTimingManagerV1,
+    WpContentTypeManagerV1,
+    WpContentTypeV1,
     WpCursorShapeDeviceV1,
     WpCursorShapeManagerV1,
+    WpFifoManagerV1,
+    WpFifoV1,
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
     WpPresentation,
     WpPresentationFeedback,
+    WpTearingControlManagerV1,
+    WpTearingControlV1,
     WpViewport,
     WpViewporter,
     XdgActivationTokenV1,
@@ -545,6 +595,9 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    ZwlrForeignToplevelHandleV1,
+    ZwlrLayerShellV1,
+    ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,

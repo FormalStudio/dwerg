@@ -209,6 +209,9 @@ impl State {
             }
         }
         self.tell_shell(&changes);
+        if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
+            self.layers.window_used();
+        }
         self.refresh_focus();
         self.redraw_all();
     }

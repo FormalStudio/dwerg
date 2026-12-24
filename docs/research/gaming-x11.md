@@ -107,7 +107,7 @@ Discord's tracker finds nothing. Opening the whole window list to every program 
 * A sandboxed app gets that short list with the same one question that gives it layer-shell.
 * An allowed program, the shell and the portal see all windows, as now.
 
-This rests on the client's strings. Before it is built, run Discord in the nested compositor with `WAYLAND_DEBUG=1` and see which events its tracker uses.
+This rests on the client's strings. Discord's overlay starts after a login, so what was run in the nested compositor (`dwerg --backend nested`) is a scripted overlay that does the same. With an account, `WAYLAND_DEBUG=1` there shows which events its tracker uses.
 
 ## Steam's notifications
 
