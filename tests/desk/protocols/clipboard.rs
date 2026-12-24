@@ -7,7 +7,7 @@ use std::{
     thread,
 };
 
-use dwerg_test::Desk;
+use dwerg_test::{Client, Desk};
 use wayland_client::{
     Proxy,
     protocol::{
@@ -100,6 +100,17 @@ fn what_is_copied_in_one_app_is_pasted_in_the_next_one_with_the_keyboard() {
     desk.settle();
     first.sync();
     assert_eq!(offered(&first, &device), None, "its owner has gone");
+}
+
+/// Whoever stands before a locked screen has a field to type into, and what was copied before must not come out of it.
+#[test]
+fn the_lock_neither_sees_the_clipboard_nor_changes_it() {
+    let desk = Desk::start(&["640x480"]);
+    let globals = ["wl_data_device_manager", "zwp_primary_selection_device_manager_v1", "ext_data_control_manager_v1"];
+    let lock = desk.connect_as(Client::Lock);
+    assert!(!globals.into_iter().any(|global| lock.sees(global)));
+    let app = desk.connect();
+    assert_eq!(globals.map(|global| app.sees(global)), [true, true, false]);
 }
 
 #[test]

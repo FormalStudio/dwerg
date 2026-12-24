@@ -169,7 +169,7 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Piece {
     fn request(
         &self,
         state: &mut State,
-        _: &Client,
+        client: &Client,
         frame: &ZwlrScreencopyFrameV1,
         request: zwlr_screencopy_frame_v1::Request,
         _: &DisplayHandle,
@@ -196,8 +196,8 @@ impl Dispatch2<ZwlrScreencopyFrameV1, State> for Piece {
             let Some(size) = state.captured_size(of).filter(|_| state.has_room()) else { return frame.failed() };
             state.add_stream(of, self.shows, size, Owner::Manager(self.manager.clone()));
         }
-        let answer = Answer::Wlr(Asked(frame.clone(), waits));
-        state.want(is, Wanted { answer, buffer, part: Some(self.part), old: None, waits });
+        let (client, answer) = (client.id(), Answer::Wlr(Asked(frame.clone(), waits)));
+        state.want(is, Wanted { client, answer, buffer, part: Some(self.part), old: None, waits });
     }
 
     fn destroyed(&self, state: &mut State, _: ClientId, frame: &ZwlrScreencopyFrameV1) {

@@ -169,7 +169,7 @@ pub enum Command {
     Gpus {
         /// What each is.
         gpus: Vec<Gpu>,
-        /// The number of the display's node, and the layouts it shows without drawing.
+        /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
         plane: Option<(u64, Vec<u64>)>,
     },
     /// Read large pictures in a thread, as with a real display.
@@ -204,14 +204,16 @@ impl From<Level> for dwerg_layout::Level {
     }
 }
 
-/// A GPU for [`Command::Gpus`]. It reads one kind of pixel, `ARGB8888`.
+/// A GPU for [`Command::Gpus`].
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Gpu {
     /// The number of its node.
     pub node: u64,
     /// Whether it is part of the processor.
     pub integrated: bool,
-    /// The modifiers it reads.
+    /// The kinds of pixels it reads, by their fourcc.
+    pub codes: Vec<u32>,
+    /// The modifiers it reads each of them in.
     pub modifiers: Vec<u64>,
 }
 
@@ -319,6 +321,8 @@ pub struct Output {
     pub scale: f64,
     /// From one frame to the next at its highest rate, in nanoseconds.
     pub period: u64,
+    /// How many buffers of clients its last frame was drawn from.
+    pub pictures: usize,
 }
 
 /// One of the shell's surfaces.
@@ -525,18 +529,20 @@ impl State {
                 self.set_outputs(self.backend.outputs());
             }
             Command::Gpus { gpus, plane } => {
-                let formats = |modifiers: Vec<u64>| -> FormatSet {
-                    let format = |modifier: u64| Format { code: Fourcc::Argb8888, modifier: modifier.into() };
-                    modifiers.into_iter().map(format).collect()
+                let formats = |codes: &[u32], modifiers: &[u64]| -> FormatSet {
+                    let codes = codes.iter().filter_map(|code| Fourcc::try_from(*code).ok());
+                    let of = |code| modifiers.iter().map(move |modifier| Format { code, modifier: (*modifier).into() });
+                    codes.flat_map(of).collect()
                 };
-                let gpu = |(number, Gpu { node, integrated, modifiers }): (u32, Gpu)| backend::Gpu {
+                let gpu = |(number, Gpu { node, integrated, codes, modifiers }): (u32, Gpu)| backend::Gpu {
                     device: DeviceId(number),
                     node,
                     integrated,
-                    formats: formats(modifiers),
+                    formats: formats(&codes, &modifiers),
                 };
                 let gpus = (0..).zip(gpus).map(gpu).collect();
-                let plane = plane.map(|(node, modifiers)| backend::Plane { node, formats: formats(modifiers) });
+                let argb = [Fourcc::Argb8888 as u32];
+                let plane = plane.map(|(node, modifiers)| backend::Plane { node, formats: formats(&argb, &modifiers) });
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
@@ -562,7 +568,7 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period })
+            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
         };
         let window = |id| {
             let info = self.xdg.info(id);

@@ -6,7 +6,7 @@
 use std::{sync::Arc, time::Duration};
 
 use dwerg_layout::Rect;
-use dwerg_scene::{Blur, Color, Material};
+use dwerg_scene::{Blur, Color, Material, NodeId};
 use dwerg_settings::Appearance;
 use smithay::{
     reexports::{
@@ -33,6 +33,9 @@ const RADIUS: f64 = 30.;
 
 /// How many rectangles a region can have. Each frame goes through them, and one with more is taken for the box around it.
 const MOST: usize = 128;
+
+/// Further from its corner than any surface goes.
+const FAR: i32 = 1 << 20;
 
 pub(super) struct Effects {
     managers: Vec<Weak<ExtBackgroundEffectManagerV1>>,
@@ -102,7 +105,7 @@ impl State {
             }
         } else if was && !on {
             let seen = self.surfaces.trees().map(|(root, _)| root.clone());
-            let seen = seen.filter(|root| !self.shown_on(root).is_empty() && self.blurs(root)).collect();
+            let seen = seen.filter(|root| !self.shown_on(root).is_empty() && self.asked_in(root).is_some()).collect();
             let timer = self.after(PATIENCE, Self::end_blur);
             self.protocols.effects.stage = Stage::Ending(timer, seen);
         } else {
@@ -137,9 +140,13 @@ impl State {
         }
     }
 
-    /// Whether a surface of a tree asks for blur.
-    fn blurs(&self, root: &WlSurface) -> bool {
-        self.surfaces.seen_in(root).any(|(surface, ..)| surface.is_alive() && region(surface).is_some())
+    /// The lowest surface of a tree that asks for blur, and where it does. One without anything in its region asks for
+    /// none, so it does not stand in the way of the next.
+    fn asked_in(&self, root: &WlSurface) -> Option<(NodeId, Arc<[Rect]>)> {
+        let mut seen = self.surfaces.seen_in(root).filter(|(surface, ..)| surface.is_alive());
+        seen.find_map(|(surface, node, rect)| {
+            Some((node, parts(&region(surface)?, rect))).filter(|(_, parts)| !parts.is_empty())
+        })
     }
 
     fn lay_blur(&mut self) {
@@ -153,14 +160,8 @@ impl State {
     pub(crate) fn lay_blur_of(&mut self, root: &WlSurface) {
         let Effects { look: Look { blur, strength }, stage, .. } = &self.protocols.effects;
         let (blur, strength, on) = (*blur, *strength, !matches!(stage, Stage::Off));
-        let mut asked = None;
-        let seen = self.surfaces.seen_in(root).map(|(surface, node, rect)| {
-            if on && asked.is_none() && surface.is_alive() {
-                asked = region(surface).map(|region| (node, parts(&region, rect)));
-            }
-            node
-        });
-        let nodes: Vec<_> = seen.collect();
+        let asked = on.then(|| self.asked_in(root)).flatten();
+        let nodes: Vec<_> = self.surfaces.seen_in(root).map(|(_, node, _)| node).collect();
         for id in nodes {
             let region = asked.as_ref().filter(|(node, _)| *node == id).map(|(_, parts)| parts.clone());
             if let Some(node) = self.scene.node_mut(id) {
@@ -181,14 +182,21 @@ fn region(surface: &WlSurface) -> Option<RegionAttributes> {
     })
 }
 
-/// The rectangles of a region that are in a surface of this size.
+/// The parts of a region that are in a surface of this size.
 fn parts(region: &RegionAttributes, Rect { width, height, .. }: Rect) -> Arc<[Rect]> {
-    let (width, height) = (width.ceil() as i32, height.ceil() as i32);
-    // The numbers are the app's, so nothing is added to them before they are cut off at the edge.
+    let whole = Rectangle::from_size((width.ceil() as i32, height.ceil() as i32).into());
+    let inside = region.rects.iter().filter_map(|(_, part)| part.intersection(whole)).filter(|part| !part.is_empty());
+    inside.map(|part| Rect::new(part.loc.x.into(), part.loc.y.into(), part.size.w.into(), part.size.h.into())).collect()
+}
+
+/// The same region of rectangles that do not overlap, or the box around it when those would be too many. Done once for what an
+/// app says, however often it is used.
+fn reduce(region: &mut RegionAttributes) {
+    // The numbers are the app's, so nothing is added to them before they are cut off where no surface goes.
     let inside = |rect: &Rectangle<i32, Logical>| {
-        let (left, top) = (rect.loc.x.clamp(0, width), rect.loc.y.clamp(0, height));
+        let (left, top) = (rect.loc.x.clamp(0, FAR), rect.loc.y.clamp(0, FAR));
         let (right, bottom) = (rect.loc.x.saturating_add(rect.size.w), rect.loc.y.saturating_add(rect.size.h));
-        Rectangle::from_extremities((left, top), (right.clamp(left, width), bottom.clamp(top, height)))
+        Rectangle::from_extremities((left, top), (right.clamp(left, FAR), bottom.clamp(top, FAR)))
     };
     let mut parts: Vec<Rectangle<i32, Logical>> = Vec::new();
     if region.rects.len() <= MOST {
@@ -203,11 +211,17 @@ fn parts(region: &RegionAttributes, Rect { width, height, .. }: Rect) -> Arc<[Re
         let added = region.rects.iter().filter(|(kind, _)| matches!(kind, RectangleKind::Add));
         parts = added.map(|(_, rect)| inside(rect)).reduce(Rectangle::merge).into_iter().collect();
     }
-    let parts = parts.into_iter().filter(|part| !part.is_empty());
-    parts.map(|part| Rect::new(part.loc.x.into(), part.loc.y.into(), part.size.w.into(), part.size.h.into())).collect()
+    region.rects = parts.into_iter().map(|part| (RectangleKind::Add, part)).collect();
 }
 
-impl ExtBackgroundEffectHandler for State {}
+impl ExtBackgroundEffectHandler for State {
+    fn set_blur_region(&mut self, surface: WlSurface, _: RegionAttributes) {
+        with_states(&surface, |states| {
+            let mut state = states.cached_state.get::<BackgroundEffectSurfaceCachedState>();
+            state.pending().blur_region.iter_mut().for_each(reduce);
+        });
+    }
+}
 
 impl GlobalDispatch2<ExtBackgroundEffectManagerV1, State> for Global {
     fn bind(

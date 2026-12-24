@@ -8,6 +8,7 @@ use std::{
 
 use dwerg_comp::control;
 use dwerg_test::{Desk, program};
+use rustix::process::{Pid, Resource, Rlimit, getrlimit, prlimit};
 use wayland_client::Connection;
 use wayland_protocols_wlr::{
     foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
@@ -34,6 +35,15 @@ impl Nested {
         let nested = Self(child);
         desk.until("it has a window", |report| !report.windows.is_empty());
         nested
+    }
+
+    fn connect(&self, desk: &Desk) -> App {
+        let socket = UnixStream::connect(desk.dir().join("wayland-inner")).unwrap();
+        App::new(Connection::from_socket(socket).unwrap())
+    }
+
+    fn allow_files(&self, limit: Rlimit) {
+        prlimit(Some(Pid::from_child(&self.0)), Resource::Nofile, limit).unwrap();
     }
 }
 
@@ -66,11 +76,7 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     let desk = Desk::start(&["640x480"]);
     let mut nested = Nested::start(&desk);
     assert_eq!(desk.report().windows[0].1, "dwerg");
-    let connect = || {
-        let socket = UnixStream::connect(desk.dir().join("wayland-inner")).unwrap();
-        App::new(Connection::from_socket(socket).unwrap())
-    };
-    let mut app = connect();
+    let mut app = nested.connect(&desk);
     app.window((100, 80), BLUE);
     let [left, top, width, height] = seen(&desk, BLUE);
     assert_eq!((width, height), (100., 80.));
@@ -97,7 +103,7 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     let game = short_list::window(&mut app, "steam_app_620", "Portal 2");
     game.toplevel.set_fullscreen(None);
     app.sync();
-    let mut discord = connect();
+    let mut discord = nested.connect(&desk);
     discord.bind::<ZwlrForeignToplevelManagerV1>();
     assert_eq!(short_list::ids(&mut discord), ["steam_app_620"]);
     overlay(&mut discord, Layer::Overlay, (320, 240), GREEN);
@@ -112,4 +118,28 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
         assert!(begin.elapsed() < PATIENCE, "it goes on without the compositor around it");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[test]
+fn a_picture_it_could_not_hand_over_is_handed_over_later() {
+    let desk = Desk::start(&["640x480"]);
+    let nested = Nested::start(&desk);
+    let mut app = nested.connect(&desk);
+    let window = app.bare_window();
+    app.paint(&window.surface, (100, 80), BLUE);
+    app.sync();
+    let sees_blue = || desk.capture(1).bounds(rgba(BLUE)).is_some();
+
+    // Its second picture needs a file, and the numbers below 8 are taken.
+    let most = getrlimit(Resource::Nofile).maximum;
+    nested.allow_files(Rlimit { current: Some(8), maximum: most });
+    window.surface.commit();
+    app.sync();
+    for _ in 0..50 {
+        desk.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!sees_blue(), "it had a file for its second picture already");
+    nested.allow_files(Rlimit { current: most, maximum: most });
+    seen(&desk, BLUE);
 }

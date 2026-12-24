@@ -20,6 +20,17 @@ unit = "in a frame of the overview's motion"
 limit = 2
 unit = "times each pixel of the output, in a frame of the overview's motion"
 
+# With three windows that ask for blur behind a part of them. Each has a blur of its own in every frame. To keep the
+# blurred pictures while the overview moves would make it none.
+[overview-window-blurs]
+limit = 3
+unit = "in a frame of the overview's motion with three windows that have blur"
+
+# The output's own, and eight for each blur.
+[overview-window-blur-passes]
+limit = 25
+unit = "in the same frame"
+
 # The output's own, two that make the blur's picture small, and one down and one up for each halving. The radius of 30
 # is 60 pixels at scale 2, which takes three.
 [drag-under-popup-passes]

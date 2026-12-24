@@ -28,7 +28,7 @@ impl State {
         content == Some(Type::Game) || is_games_id(&app_id) || {
             let client = root.client();
             let data = client.as_ref().and_then(|client| client.get_data::<ClientState>());
-            data.is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game.get() == Some(&true)))
+            data.is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game))
         }
     }
 }

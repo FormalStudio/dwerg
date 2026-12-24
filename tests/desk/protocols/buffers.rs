@@ -1,12 +1,16 @@
 //! Which buffers apps are told to share, with GPUs that are only spoken of.
 
+use std::{fs::File, os::fd::AsFd};
+
 use dwerg_comp::control::{Command, Gpu};
 use dwerg_test::Desk;
+use rustix::fs::MemfdFlags;
 use wayland_client::Proxy;
 use wayland_protocols::wp::{
     content_type::v1::client::{wp_content_type_manager_v1::WpContentTypeManagerV1, wp_content_type_v1::Type},
     linux_dmabuf::zv1::client::{
-        zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
+        zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     },
 };
 
@@ -27,13 +31,16 @@ const MESAS: u32 = 5;
 const X: u64 = 1 << 56 | 1;
 const Y: u64 = 1 << 56 | 2;
 const BLOCKS: u64 = 3 << 56 | 0x60_6010;
+/// `ARGB8888`, and `ABGR16161616F` for brighter colours.
+const PLAIN: u32 = u32::from_le_bytes(*b"AR24");
+const BRIGHT: u32 = u32::from_le_bytes(*b"AB4H");
 
 fn apps() -> Gpu {
-    Gpu { node: APPS, integrated: true, modifiers: vec![X, Y, LINEAR] }
+    Gpu { node: APPS, integrated: true, codes: vec![PLAIN], modifiers: vec![X, Y, LINEAR] }
 }
 
 fn strong() -> Gpu {
-    Gpu { node: STRONG, integrated: false, modifiers: vec![BLOCKS, LINEAR] }
+    Gpu { node: STRONG, integrated: false, codes: vec![PLAIN], modifiers: vec![BLOCKS, LINEAR] }
 }
 
 /// All that an object was told.
@@ -43,7 +50,7 @@ fn told(app: &App, feedback: &ZwpLinuxDmabufFeedbackV1) -> Vec<Offer> {
 }
 
 fn plain(node: u64, modifiers: &[u64]) -> Offer {
-    Offer { main: node, tranches: vec![(node, false, modifiers.to_vec())] }
+    Offer { main: node, tranches: vec![(node, false, modifiers.to_vec())], codes: [PLAIN].into() }
 }
 
 #[test]
@@ -65,7 +72,8 @@ fn a_fullscreen_window_is_told_what_its_display_takes() {
     app.paint(&window.surface, (640, 480), BLUE);
     window.surface.commit();
     app.sync();
-    let full = Offer { main: APPS, tranches: vec![(CARD, true, vec![X]), (APPS, false, vec![X, Y, LINEAR])] };
+    let tranches = vec![(CARD, true, vec![X]), (APPS, false, vec![X, Y, LINEAR])];
+    let full = Offer { tranches, ..anywhere.clone() };
     assert_eq!(told(&app, &own), [anywhere.clone(), full.clone()], "once, whatever else changes");
     window.toplevel.set_title("Something else".into());
     window.surface.commit();
@@ -117,7 +125,55 @@ fn a_window_that_becomes_a_game_is_told_so() {
     app.paint(&window.surface, (640, 480), BLUE);
     window.surface.commit();
     app.sync();
-    let full =
-        Offer { main: STRONG, tranches: vec![(CARD, true, vec![BLOCKS]), (STRONG, false, vec![BLOCKS, LINEAR])] };
+    let tranches = vec![(CARD, true, vec![BLOCKS]), (STRONG, false, vec![BLOCKS, LINEAR])];
+    let full = Offer { tranches, ..plain(STRONG, &[]) };
     assert_eq!(told(&app, &own).last(), Some(&full));
+}
+
+/// Hands in a buffer, and says whether the app is still there afterwards.
+fn is_taken(app: &mut App, buffers: &ZwpLinuxDmabufV1, code: u32) -> bool {
+    let params = buffers.create_params(&app.handle, ());
+    let file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
+    file.set_len(64 * 64 * 8).unwrap();
+    params.add(file.as_fd(), 0, 0, 64 * 8, 0, 0);
+    params.create_immed(64, 64, code, Flags::empty(), &app.handle, ());
+    !app.is_dead()
+}
+
+/// It draws with what it was told last, so that has to be something its global takes.
+#[test]
+fn an_app_that_turns_out_to_be_a_game_can_use_what_only_the_strong_gpu_reads() {
+    let desk = Desk::start(&["640x480"]);
+    let strong = Gpu { codes: vec![PLAIN, BRIGHT], ..strong() };
+    desk.control(&Command::Gpus { gpus: vec![strong, apps()], plane: None });
+    let mut app = app(&desk);
+    let buffers: ZwpLinuxDmabufV1 = app.bind_as(MESAS);
+    let window = window_at(&desk, &mut app, "app", (0., 0.), (100, 100), BLUE);
+    let own = buffers.get_surface_feedback(&window.surface, &app.handle, ());
+    let all = buffers.get_default_feedback(&app.handle, ());
+    app.sync();
+    assert_eq!(told(&app, &own), [plain(APPS, &[LINEAR])]);
+    let content = app.bind::<WpContentTypeManagerV1>().get_surface_content_type(&window.surface, &app.handle, ());
+    content.set_content_type(Type::Game);
+    window.surface.commit();
+    app.sync();
+    let game = Offer { codes: [PLAIN, BRIGHT].into(), ..plain(STRONG, &[BLOCKS, LINEAR]) };
+    assert_eq!(told(&app, &own).last(), Some(&game));
+    assert_eq!(told(&app, &all), [plain(APPS, &[X, Y, LINEAR])], "its other windows are still an app's");
+    assert!(is_taken(&mut app, &buffers, BRIGHT));
+}
+
+#[test]
+fn a_gpu_that_comes_later_brings_no_kind_of_pixels_that_an_app_would_be_ended_for() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::Gpus { gpus: vec![apps()], plane: None });
+    let mut app = app(&desk);
+    let buffers: ZwpLinuxDmabufV1 = app.bind_as(MESAS);
+    let window = window_at(&desk, &mut app, "steam_app_620", (0., 0.), (100, 100), BLUE);
+    let own = buffers.get_surface_feedback(&window.surface, &app.handle, ());
+    let strong = Gpu { codes: vec![PLAIN, BRIGHT], ..strong() };
+    desk.control(&Command::Gpus { gpus: vec![apps(), strong], plane: None });
+    app.sync();
+    assert_eq!(told(&app, &own).last(), Some(&plain(STRONG, &[LINEAR])));
+    assert!(is_taken(&mut app, &buffers, PLAIN));
 }

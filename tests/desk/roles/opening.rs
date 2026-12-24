@@ -267,6 +267,28 @@ fn a_press_beside_a_menu_of_the_shell_closes_the_menu_and_not_what_it_hangs_from
 }
 
 #[test]
+fn the_picture_of_a_menu_that_fades_is_kept_until_it_is_gone() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let popup = popup(&mut shell, "quick-settings", BLUE);
+    open(&mut shell, &popup);
+    let menu = shell.bare_popup(None, &shell.below((60, 40), (10, 10, 20, 20)));
+    popup.role.get_popup(&menu.popup);
+    shell.show_popup(&menu, (60, 40), GREEN);
+    rest(&desk);
+    let kept = || desk.report().outputs[0].pictures;
+    let with_menu = kept();
+    menu.popup.destroy();
+    menu.xdg.destroy();
+    menu.surface.destroy();
+    shell.sync();
+    desk.frame();
+    assert_eq!(kept(), with_menu, "it can still be seen, though its surface is gone");
+    rest(&desk);
+    assert_eq!(kept(), with_menu - 1);
+}
+
+#[test]
 fn a_popup_on_an_output_that_just_came_into_use_is_there_scaled_and_then_sharp() {
     let desk = Desk::start(&["640x480", "1280x960*2"]);
     let mut shell = shell(&desk);

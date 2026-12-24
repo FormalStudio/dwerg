@@ -146,7 +146,8 @@ list, borrow keys and type. So:
   `overlay` layers. They are always below the lock and the authentication dialogs, and cannot take the keyboard from either. A
   sandboxed app may do so after the user has allowed it once.
   A surface that names no output is on that of the focused window, and closes when that output goes. One that asks for the keyboard always has it
-  before any window does, one that takes it on demand from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
+  before any window does, one that takes it on demand when it appears on `top` or `overlay`, unless the lock, the
+  shell or a menu has it, and from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
   free begins below the panel and is at most half of the output each way, or one program could leave no room for windows.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 
@@ -858,8 +859,9 @@ How Xwayland takes this, and whether it has to be offered the discrete GPU as a 
 
 ## Games
 
-The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the process
-carries `SteamAppId` or `WINEPREFIX` or has Steam's `reaper` as a parent. `apps."<id>".game` corrects a wrong guess either way.
+The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the
+file its process runs is Wine's own (Proton's too) or in a Steam library (`steamapps`). `apps."<id>".game` corrects a wrong guess either way. `WINEPREFIX`, `SteamAppId` and Steam's `reaper` as a parent say nothing: a profile
+can set the first for the whole session, and a browser that a game opens inherits the others. A program from elsewhere that was added to Steam by hand needs the setting, unless it runs in Wine.
 
 What follows from it:
 
@@ -907,7 +909,8 @@ What makes that rare matters more:
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock.
+again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
 ## Tests

@@ -1,7 +1,7 @@
 //! What is behind a see-through part of a window.
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Desk, Image};
+use dwerg_test::{Desk, Image, budget};
 use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
@@ -10,6 +10,7 @@ use wayland_protocols::ext::background_effect::v1::client::{
 use crate::windows::{
     GREEN, app,
     client::{App, Window},
+    cost::used,
     ms, rgba, window_at,
 };
 
@@ -70,6 +71,27 @@ fn what_an_app_asks_for_is_blurred_and_nothing_beside_it() {
     assert!(!is_blurred(&desk.capture(1), 45));
 }
 
+/// Whichever of its surfaces asks, the lowest that does so for anything has it.
+#[test]
+fn a_region_with_nothing_in_it_does_not_stand_in_the_way_of_another() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let (window, effect) = sidebar(&desk, &mut app, &[]);
+    let part = app.compositor.create_surface(&app.handle, ());
+    let _role = app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ());
+    let of_part = app.bind::<ExtBackgroundEffectManagerV1>().get_background_effect(&part, &app.handle, ());
+    set_region(&app, &of_part, &[(0, 0, 200, 100)]);
+    app.paint(&part, (200, 100), SEE_THROUGH);
+    part.commit();
+    for nothing in [&[][..], &[(300, 0, 50, 50)]] {
+        set_region(&app, &effect, nothing);
+        window.surface.commit();
+        app.sync();
+        desk.frame();
+        assert!(is_blurred(&desk.capture(1), 50), "{nothing:?}");
+    }
+}
+
 #[test]
 fn a_window_costs_one_blur_however_many_parts_it_has() {
     let desk = Desk::start(&["640x480"]);
@@ -84,6 +106,34 @@ fn a_window_costs_one_blur_however_many_parts_it_has() {
     let one = cost(&[(0, 0, 200, 99)]);
     let rows: Vec<_> = (0..50).map(|y| (y % 7, y * 2, 190, 1)).collect();
     assert_eq!(cost(&rows), one);
+}
+
+/// In processor time, the least of many runs, as `windows::cost` has it.
+#[test]
+fn a_region_of_a_hundred_thousand_rectangles_is_gone_through_once() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let (window, effect) = sidebar(&desk, &mut app, &[(0, 0, 200, 100)]);
+    let commit = |app: &mut App| {
+        let once = |app: &mut App| {
+            let before = used(&desk);
+            window.surface.commit();
+            app.sync();
+            used(&desk) - before
+        };
+        (0..40).map(|_| once(app)).min().unwrap()
+    };
+    let few = commit(&mut app);
+    let region = app.compositor.create_region(&app.handle, ());
+    for i in 0..100_000 {
+        region.add(i % 200, i % 100, 1, 1);
+        app.push();
+    }
+    effect.set_blur_region(Some(&region));
+    window.surface.commit();
+    app.sync();
+    let many = commit(&mut app);
+    budget!("protocols", "commit-with-a-region-of-many-parts", (many as f64 / few as f64).round() as u32);
 }
 
 #[test]

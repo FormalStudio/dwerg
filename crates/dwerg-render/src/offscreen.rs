@@ -11,6 +11,13 @@ pub struct Offscreen {
     pub(crate) shows: Option<Shows>,
 }
 
+impl Offscreen {
+    /// Has the next frame drawn whole, whatever it shows. For a picture that did not get to where it is seen.
+    pub fn forget(&mut self) {
+        self.shows = None;
+    }
+}
+
 /// The elements of a frame, by what tells whether one is different.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Shows {

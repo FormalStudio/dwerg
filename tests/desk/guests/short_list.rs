@@ -38,7 +38,7 @@ pub fn window(app: &mut App, id: &str, title: &str) -> Window {
     window
 }
 
-/// Lists are told of changes ten times a second at most.
+/// Lists that were told much already hear the rest ten times a second.
 fn hear(desk: &Desk, app: &mut App) {
     desk.advance(Duration::from_millis(100));
     app.sync();
@@ -118,18 +118,18 @@ fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
     game.toplevel.set_title("Portal 2: paused".into());
     game.toplevel.set_minimized();
     playing.sync();
-    hear(&desk, &mut discord);
+    discord.sync();
     assert_eq!(text(&discord, &handle, "Title"), "Portal 2: paused");
     assert!(states(&discord, &handle).contains(&MINIMIZED));
     desk.control(&Command::Settings { toml: "[apps.\"org.example.Notes\"]\ngame = true".into() });
-    hear(&desk, &mut discord);
+    discord.sync();
     assert_eq!(ids(&mut discord).len(), 3);
     desk.control(&Command::Settings { toml: String::new() });
-    hear(&desk, &mut discord);
+    discord.sync();
     assert_eq!(ids(&mut discord).len(), 2);
     game.toplevel.destroy();
     playing.sync();
-    hear(&desk, &mut discord);
+    discord.sync();
     assert_eq!(discord.last(&handle, "Closed"), Some("Closed"));
 
     manager.stop();
@@ -148,7 +148,6 @@ fn a_handle_that_was_destroyed_does_not_come_back() {
     listed(&discord, "app").destroy();
     own.toplevel.set_title("two".into());
     discord.sync();
-    hear(&desk, &mut discord);
     assert_eq!(discord.heard.listed.len(), 1);
 }
 
@@ -167,16 +166,18 @@ fn who_has_the_privilege_sees_all_windows_and_is_obeyed() {
     assert!(states(&shell, &child).contains(&ACTIVATED));
     parent.set_fullscreen(None);
     shell.sync();
-    hear(&desk, &mut shell);
     assert!(states(&shell, &parent).contains(&FULLSCREEN));
     parent.set_minimized();
     shell.sync();
-    hear(&desk, &mut shell);
     assert!(states(&shell, &parent).contains(&MINIMIZED));
+    parent.set_maximized();
+    shell.sync();
+    let now = states(&shell, &parent);
+    assert!(now.contains(&ACTIVATED) && !now.contains(&MINIMIZED), "it comes back to be large, and in use");
+    parent.set_minimized();
     parent.activate(&shell.seat);
     parent.close();
     shell.sync();
-    hear(&desk, &mut shell);
     notes.sync();
     assert!(!states(&shell, &parent).contains(&MINIMIZED));
     assert_eq!(notes.last(&note.toplevel, "Close"), Some("Close"));
@@ -211,7 +212,7 @@ fn an_overlay_finds_the_game_and_follows_it_to_another_output() {
     assert_eq!(desk.capture(1).at(320, 240), rgba(GREEN));
 
     place(&mut playing, 1, (800, 600));
-    hear(&desk, &mut discord);
+    discord.sync();
     assert!(discord.last(&handle, "OutputLeave").is_some());
     assert_eq!(on(&discord), 1);
     first.layer.destroy();
@@ -228,21 +229,29 @@ fn an_overlay_finds_the_game_and_follows_it_to_another_output() {
 }
 
 #[test]
-fn an_app_that_always_changes_its_title_does_not_flood_the_lists() {
+fn an_app_that_never_stops_changing_its_windows_does_not_flood_the_lists() {
     let desk = Desk::start(&["640x480"]);
     let (mut playing, mut discord) = (app(&desk), app(&desk));
     let game = window(&mut playing, "steam_app_620", "0");
     discord.bind::<ZwlrForeignToplevelManagerV1>();
     discord.sync();
     let handle = listed(&discord, "steam_app_620");
-    hear(&desk, &mut discord);
-    for number in 1..=200 {
+    game.toplevel.set_minimized();
+    playing.sync();
+    discord.sync();
+    assert!(states(&discord, &handle).contains(&MINIMIZED), "the first news do not wait");
+    let rounds = |app: &App| app.told(&handle).iter().filter(|event| **event == "Done").count();
+    for number in 1..=100 {
         game.toplevel.set_title(number.to_string());
+        playing.sync();
+        game.toplevel.set_fullscreen(None);
+        playing.sync();
+        game.toplevel.unset_fullscreen();
         playing.sync();
     }
     discord.sync();
-    let titles = |app: &App| app.told(&handle).iter().filter(|event| event.starts_with("Title")).count();
-    assert_eq!((titles(&discord), text(&discord, &handle, "Title").as_str()), (2, "1"));
+    let told = rounds(&discord);
+    assert!(told < 25, "{told}");
     hear(&desk, &mut discord);
-    assert_eq!((titles(&discord), text(&discord, &handle, "Title").as_str()), (3, "200"));
+    assert_eq!((rounds(&discord), text(&discord, &handle, "Title").as_str()), (told + 1, "100"));
 }

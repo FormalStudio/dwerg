@@ -161,13 +161,34 @@ fn a_client_that_never_stops_committing_is_ended() {
     assert!(desk.is_alive());
 }
 
+fn late(desk: &Desk) -> Process {
+    let mut late = Process::new(program("dwerg-late"));
+    late.env("XDG_RUNTIME_DIR", desk.dir()).env("WAYLAND_DISPLAY", desk.socket().file_name().unwrap());
+    late
+}
+
+fn needs_a_device(said: &str) {
+    assert!(std::env::var_os("DWERG_DEVICE").is_none(), "{said}");
+    eprintln!("not tested: {said}");
+}
+
+#[test]
+fn a_buffer_of_a_subsurface_that_is_replaced_before_the_parent_commits_comes_back() {
+    let desk = Desk::start(&["640x480"]);
+    let done = late(&desk).arg("parts").stderr(Stdio::inherit()).output().unwrap();
+    let said = String::from_utf8(done.stdout).unwrap();
+    if said.starts_with("no ") {
+        return needs_a_device(&said);
+    }
+    assert!(done.status.success());
+    assert_eq!(said, "released\n");
+}
+
 /// With the kernel's own sync points, the real protocol and a program of its own.
 #[test]
 fn a_picture_is_shown_when_its_point_is_reached_and_the_one_before_goes_back() {
     let desk = Desk::start(&["640x480"]);
-    let mut late = Process::new(program("dwerg-late"));
-    late.env("XDG_RUNTIME_DIR", desk.dir()).env("WAYLAND_DISPLAY", desk.socket().file_name().unwrap());
-    let mut late = late.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut late = late(&desk).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let (says, said) = mpsc::channel();
     let output = BufReader::new(late.stdout.take().unwrap());
     std::thread::spawn(move || output.lines().try_for_each(|line| says.send(line.unwrap())));
@@ -181,8 +202,7 @@ fn a_picture_is_shown_when_its_point_is_reached_and_the_one_before_goes_back() {
     let first = next();
     if first.starts_with("no ") {
         late.wait().unwrap();
-        assert!(std::env::var_os("DWERG_DEVICE").is_none(), "{first}");
-        return eprintln!("not tested: {first}");
+        return needs_a_device(&first);
     }
     // The first window opens there.
     let middle = || desk.capture(1).at(320, 240);

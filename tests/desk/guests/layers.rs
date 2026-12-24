@@ -1,7 +1,7 @@
 //! Layer-shell for every app: where its surfaces are, who has the keyboard and who the pointer.
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Desk, Role};
+use dwerg_test::{Client, Desk, Role};
 use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -182,6 +182,80 @@ fn a_surface_that_takes_keys_on_demand_has_them_from_a_press_on_it_to_one_beside
     assert!(tap(&desk, &mut writing), "a window that opens is the one in use");
 }
 
+/// A surface that takes keys on demand, as a launcher is.
+fn launcher(app: &mut App, layer: Layer) -> Overlay {
+    let launcher = bare(app, None, layer);
+    launcher.layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    show(app, &launcher, (100, 100), GREEN);
+    launcher
+}
+
+#[test]
+fn a_launcher_has_the_keyboard_when_it_appears_and_gives_it_back() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut writing, mut runs) = (app(&desk), app(&desk));
+    window_at(&desk, &mut writing, (300., 100.), (200, 200), BLUE);
+    for (layer, has) in [(Layer::Background, false), (Layer::Bottom, false), (Layer::Top, true), (Layer::Overlay, true)]
+    {
+        let launcher = launcher(&mut runs, layer);
+        assert_eq!((tap(&desk, &mut runs), tap(&desk, &mut writing)), (has, !has), "{layer:?}");
+        press(&desk, 400., 200.);
+        runs.paint(&launcher.surface, (100, 100), RED);
+        launcher.surface.commit();
+        runs.sync();
+        assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs), "another picture is no new surface");
+        press(&desk, 280., 240.);
+        assert!(tap(&desk, &mut runs));
+        launcher.layer.destroy();
+        runs.sync();
+        assert!(tap(&desk, &mut writing), "{layer:?}");
+    }
+    let launcher = launcher(&mut runs, Layer::Top);
+    assert!(tap(&desk, &mut runs));
+    launcher.surface.attach(None, 0, 0);
+    launcher.surface.commit();
+    runs.sync();
+    assert!(tap(&desk, &mut writing), "it was taken down");
+}
+
+#[test]
+fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_game() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut writing, mut runs) = (app(&desk), app(&desk));
+    let window = window_at(&desk, &mut writing, (300., 100.), (200, 200), BLUE);
+    for role in [Role::Dialog, Role::Lock] {
+        let client = if role == Role::Lock { Client::Lock } else { Client::Shell };
+        let mut other = App::new(desk.connect_as(client).connection.clone());
+        let part = other.part(role, "", (role == Role::Lock).then_some(0), (640, 480));
+        other.fill(&part, (640, 480), GREEN);
+        if role == Role::Dialog {
+            part.role.open();
+            part.surface.commit();
+            other.sync();
+        }
+        launcher(&mut runs, Layer::Overlay);
+        assert!(tap(&desk, &mut other) && !tap(&desk, &mut runs), "{role:?}");
+        part.role.destroy();
+        part.surface.destroy();
+        other.sync();
+        assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs), "{role:?}: nor afterwards");
+    }
+
+    press(&desk, 400., 200.);
+    writing.sync();
+    let menu = writing.bare_popup(Some(&window.xdg), &writing.below((50, 50), (0, 0, 100, 100)));
+    menu.popup.grab(&writing.seat, writing.serial(&writing.pointer));
+    writing.show_popup(&menu, (50, 50), RED);
+    launcher(&mut runs, Layer::Overlay);
+    assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs));
+    assert!(writing.last(&menu.popup, "PopupDone").is_none(), "the menu stays open");
+
+    let mut playing = app(&desk);
+    game(&desk, &mut playing, (640, 480));
+    launcher(&mut runs, Layer::Top);
+    assert!(tap(&desk, &mut playing) && !tap(&desk, &mut runs), "nobody sees it");
+}
+
 #[test]
 fn a_press_outside_the_input_region_is_the_games() {
     let desk = Desk::start(&["640x480"]);
@@ -193,15 +267,16 @@ fn a_press_outside_the_input_region_is_the_games() {
     over.surface.set_input_region(Some(&region));
     over.layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
     desk.control(&Command::Pointer { x: 200., y: 200. });
-    discord.forget();
     show(&mut discord, &over, (640, 480), GREEN);
+    assert!(tap(&desk, &mut discord), "it appeared");
+    discord.forget();
     press(&desk, 320., 240.);
     desk.frame();
     playing.sync();
     discord.sync();
     assert!(playing.last(&playing.pointer, "Button").is_some());
-    assert!(discord.told(&discord.pointer).is_empty() && discord.told(&discord.keyboard).is_empty());
-    assert!(playing.told(&playing.keyboard).is_empty(), "the focus stays where it was");
+    assert!(discord.told(&discord.pointer).is_empty());
+    assert!(tap(&desk, &mut playing) && !tap(&desk, &mut discord));
     press(&desk, 50., 240.);
     discord.sync();
     assert!(discord.last(&discord.pointer, "Button").is_some());

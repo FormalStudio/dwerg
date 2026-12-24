@@ -192,19 +192,17 @@ impl State {
         self.xdg.wishes.insert(app_id, wish);
     }
 
-    /// Moves the upper left corner of a window, which is known by its client and by the number of its surface there.
+    /// Moves the upper left corner of a window or a layer surface, known by its client and by the number of its surface there.
     #[cfg(feature = "test-control")]
     pub fn put_window(&mut self, client: &crate::access::Kind, surface: u32, at: Point) {
-        let of_client = |surface: &WlSurface| {
-            let client_of = surface.client();
-            client_of
-                .is_some_and(|c| c.get_data::<crate::state::ClientState>().is_some_and(|data| data.kind == *client))
+        let is_it = |root: &WlSurface| {
+            root.id().protocol_id() == surface
+                && root.client().is_some_and(|of| {
+                    of.get_data::<crate::state::ClientState>().is_some_and(|data| data.kind == *client)
+                })
         };
-        let found = self.xdg.windows.iter().find(|(_, entry)| {
-            let root = entry.toplevel.wl_surface();
-            root.id().protocol_id() == surface && of_client(root)
-        });
-        let Some(window) = found.map(|(id, _)| *id) else { return };
+        let found = self.xdg.windows.iter().find(|(_, entry)| is_it(entry.toplevel.wl_surface()));
+        let Some(window) = found.map(|(id, _)| *id) else { return self.put_layer(at, is_it) };
         if let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) {
             self.apply(Command::SetRect { window, rect: Rect::new(at.x, at.y, rect.width, rect.height) });
         }

@@ -2,6 +2,7 @@
 //! does not speak.
 
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{ErrorKind, Write},
     os::{fd::AsFd, unix::fs::FileExt},
@@ -132,8 +133,8 @@ pub struct Heard {
     pub listed: Vec<ZwlrForeignToplevelHandleV1>,
     /// What each object said of buffers, all of it that came before a `done`.
     pub offers: Vec<(ObjectId, Offer)>,
-    /// What came since then, with the modifiers of the table.
-    offer: (Offer, Vec<u64>),
+    /// What came since then, with the table: kinds of pixels and modifiers.
+    offer: (Offer, Vec<(u32, u64)>),
 }
 
 /// Which buffers suit a client or one of its surfaces.
@@ -143,6 +144,8 @@ pub struct Offer {
     pub main: u64,
     /// The best one first: for which device, whether for its display, and the modifiers.
     pub tranches: Vec<(u64, bool, Vec<u64>)>,
+    /// The kinds of pixels in all of them.
+    pub codes: BTreeSet<u32>,
 }
 
 /// An object that came with an event.
@@ -501,7 +504,8 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
             Event::FormatTable { fd, size } => {
                 let mut entries = vec![0; size as usize];
                 File::from(fd).read_exact_at(&mut entries, 0).unwrap();
-                *table = entries.chunks(16).map(|entry| number(entry[8..].into())).collect();
+                let code = |entry: &[u8]| u32::from_ne_bytes(entry[..4].try_into().unwrap());
+                *table = entries.chunks(16).map(|entry| (code(entry), number(entry[8..].into()))).collect();
             }
             Event::TrancheTargetDevice { device } => offer.tranches.push((number(device), false, Vec::new())),
             Event::TrancheFlags { flags } => {
@@ -509,8 +513,14 @@ impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
                 offer.tranches.last_mut().unwrap().1 = scanout;
             }
             Event::TrancheFormats { indices } => {
-                let modifiers = indices.chunks(2).map(|i| table[usize::from(u16::from_ne_bytes([i[0], i[1]]))]);
-                offer.tranches.last_mut().unwrap().2 = modifiers.collect();
+                let modifiers = &mut offer.tranches.last_mut().unwrap().2;
+                for i in indices.chunks(2) {
+                    let (code, modifier) = table[usize::from(u16::from_ne_bytes([i[0], i[1]]))];
+                    offer.codes.insert(code);
+                    if !modifiers.contains(&modifier) {
+                        modifiers.push(modifier);
+                    }
+                }
             }
             Event::Done => heard.offers.push((object.id(), std::mem::take(offer))),
             _ => {}

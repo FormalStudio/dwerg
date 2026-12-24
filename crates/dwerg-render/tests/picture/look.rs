@@ -131,8 +131,8 @@ fn a_blur_is_made_again_only_for_a_change_behind_it() {
 }
 
 /// The overview as it opens: the blurred wallpaper comes in behind, the workspace with its windows gets smaller, and
-/// everything follows one progress.
-fn overview(stage: &mut Stage, size: (i32, i32), windows: i32) -> dwerg_scene::ProgressId {
+/// everything follows one progress. With a material, the windows are see-through and have it behind their left half.
+fn overview(stage: &mut Stage, size: (i32, i32), windows: i32, sidebar: Option<Material>) -> dwerg_scene::ProgressId {
     let progress = stage.scene.add_progress(Motion::at(0.));
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let shared =
@@ -162,7 +162,9 @@ fn overview(stage: &mut Stage, size: (i32, i32), windows: i32) -> dwerg_scene::P
         window.transform.scale = shared(1., 0.6);
         window.transform.x = shared(0., 60. * x - 60.);
         let window = stage.insert(workspace, window);
-        stage.insert(window, Node::new(at(0., 0., 300., 200.), whole(content, (300, 200))));
+        let content = if sidebar.is_some() { Content::None } else { whole(content, (300, 200)) };
+        let region = sidebar.map(|_| [Rect::new(0., 0., 150., 200.)].into());
+        stage.insert(window, Node { material: sidebar, region, ..Node::new(at(0., 0., 300., 200.), content) });
     }
     progress
 }
@@ -171,7 +173,7 @@ fn overview(stage: &mut Stage, size: (i32, i32), windows: i32) -> dwerg_scene::P
 fn a_wallpaper_is_blurred_once_for_the_overview() {
     let size = (640, 400);
     let mut stage = Stage::new(size, 1., 0xff00_0000);
-    let progress = overview(&mut stage, size, 6);
+    let progress = overview(&mut stage, size, 6, None);
     let start = stage.renderer.counters();
     // The way there and back, and the second frame of it is the last that may make something.
     let mut warm = start;
@@ -415,6 +417,21 @@ fn what_is_not_used_is_freed() {
     assert_eq!(objects(&mut stage, 6, false), 0);
     assert_eq!(objects(&mut stage, 20, false), 0);
     assert!(objects(&mut stage, 21, true) > 0, "opened again much later");
+}
+
+/// Each window lies over the wallpaper that gets smaller, so its blur is made again in every frame.
+#[test]
+fn windows_with_blur_have_a_price_in_the_overview() {
+    let mut stage = Stage::new((640, 400), 1., 0xff00_0000);
+    let progress = overview(&mut stage, (640, 400), 3, Some(material(true)));
+    stage.draw();
+    let mut frame = |step: i32| {
+        stage.scene.progress_mut(progress).unwrap().jump(f64::from(step) / 20.);
+        stage.draw().counters
+    };
+    let frames: Vec<_> = (1..20).map(&mut frame).collect();
+    budget!("picture", "overview-window-blurs", frames.iter().map(|frame| frame.blurs).max().unwrap() as f64);
+    budget!("picture", "overview-window-blur-passes", frames.iter().map(|frame| frame.passes).max().unwrap() as f64);
 }
 
 /// The quads a frame has for a material, to be sure one without strength costs no pass.

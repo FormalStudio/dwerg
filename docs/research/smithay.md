@@ -5,20 +5,10 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `777bc4153e9acdc16a6f8cb6d3ac0325005ed372`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `262409f19e9758586095bf5371f9f91122ba960f`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
-
-Dwerg itself pins `68f3e9e1`, the head of the branch `dwerg-held`: the head above and these four. They go into the queue of
-`dwerg` when it is next moved forward.
-
-| Commit | What | Without it | Upstream has it |
-| --- | --- | --- | --- |
-| `7a151ba7` | A surface that goes gives back the buffers of its held commits | A client that destroyed a surface while a commit waited never got that buffer back, nor its release point | No |
-| `c1f87de0` | An error of fifo and commit-timing names its object, and a time with a second or more in its nanoseconds is refused | The error reached the client on another object; the time was taken as it came | No |
-| `7c4dec0c` | Tests for both | | No |
-| `68f3e9e1` | A layer surface's size over `i32::MAX` | The compositor panicked | No |
 
 ## The patches
 
@@ -50,6 +40,13 @@ Dwerg itself pins `68f3e9e1`, the head of the branch `dwerg-held`: the head abov
 | `3eae2724` | A viewport or a crop on a turned buffer draws the right part, and the damage and opaque parts of memory and texture elements follow the transform | Whatever is drawn with an element of Smithay; `picture.rs` inverts itself and does not change | No |
 | `2e20cd69` | A drag by touch that is cancelled ends the touch for the client | It went on getting motion and up | No |
 | `777bc415` | `CompositorHandler::subsurface_destroyed` | A video stayed on the page after its subsurface was destroyed, until the window committed | No |
+| `7a151ba7` | A surface that goes gives back the buffers of its held commits | A client that destroyed a surface while a commit waited never got that buffer back, nor its release point | No |
+| `c1f87de0` | An error of fifo and commit-timing names its object, and a time with a second or more in its nanoseconds is refused | The error reached the client on another object | No |
+| `7c4dec0c` | Tests for both | | No |
+| `68f3e9e1` | A layer surface may ask for a size over `i32::MAX` | The compositor panicked | No |
+| `95549006` | The names of the mime types a source can have are bounded, and its client is told | One client could fill the memory of the compositor and of all others | No |
+| `747711f0` | The same for what an X11 client offers. Only with the feature `xwayland`, and no test drives the X11 path yet | | No |
+| `262409f1` | A buffer with a release point that a later commit replaces before it was applied is released, also when that commit has no buffer or no points | A synchronized subsurface that did so before its parent committed never got that buffer back | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium
