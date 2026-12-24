@@ -234,6 +234,7 @@ crates/
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
+  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, wlcs
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and

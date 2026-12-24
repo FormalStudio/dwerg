@@ -1,5 +1,6 @@
 # Every recipe runs in the build container, from inside it or from outside.
 box := if env("DWERG_DEV", "") == "1" { "" } else { "dev/box " }
+wlcs_box := if box == "" { "" } else { "DWERG_STAGE=wlcs dev/box " }
 
 [private]
 default:
@@ -32,6 +33,10 @@ test *arguments: build
 
 # The tests of the whole desktop in one module of tests/desk, like `just desk roles`.
 desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
+
+# Mir's conformance suite, all of it or like `just wlcs 'XdgPopup*'`. Not in `ci`: it needs an image of its own.
+wlcs tests="*":
+    {{ wlcs_box }}crates/dwerg-wlcs/run.sh '{{ tests }}'
 
 # Takes what the tests drew just now as the golden images of this architecture. Look at them first, in artifacts/golden.
 bless *arguments: build
