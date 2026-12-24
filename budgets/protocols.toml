@@ -3,19 +3,15 @@
 [key-to-frame]
 limit = 1
 unit = "frames from a key to the picture that shows its popup"
-waits-for = "1C"
 
 [serial-to-frame]
 limit = 1
 unit = "frames from the commit that answers an update to the picture that shows it"
-waits-for = "1C"
 
 [stale-frames]
 limit = 0
 unit = "frames that show a switcher or an OSD with the content of another serial, before the time limit"
-waits-for = "1C"
 
 [pointer-frames]
 limit = 1
 unit = "composited frames for each movement of the pointer over a still desktop"
-waits-for = "1C"

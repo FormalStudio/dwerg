@@ -1,5 +1,11 @@
 //! The stub compositor with a scripted shell: every role is placed and drawn.
 
+mod drags;
+mod opening;
+mod parts;
+mod typing;
+mod updates;
+
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
@@ -9,11 +15,34 @@ use wayland_client::WEnum;
 
 use crate::windows::{
     client::{App, Part},
-    shell,
+    ms, shell,
 };
 
+/// `BTN_LEFT` of `linux/input-event-codes.h`.
+const LEFT: u32 = 0x110;
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
+
+/// Lets every motion that runs now come to rest.
+fn rest(desk: &Desk) {
+    desk.advance(ms(1000));
+}
+
+fn toggle(desk: &Desk, name: &str) {
+    desk.control(&Command::Toggle { name: name.into() });
+}
+
+fn key(desk: &Desk, code: u32, pressed: bool) {
+    desk.control(&Command::Key { code, pressed });
+}
+
+fn button(desk: &Desk, pressed: bool) {
+    desk.control(&Command::Button { code: LEFT, pressed });
+}
+
+fn point(desk: &Desk, x: f64, y: f64) {
+    desk.control(&Command::Pointer { x, y });
+}
 
 #[test]
 fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
@@ -33,7 +62,7 @@ fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
     popup.role.open();
     popup.surface.commit();
     shell.sync();
-    desk.frame();
+    rest(&desk);
     let opened = |event: &Event| matches!(event, Event::Opened { reason: WEnum::Value(Reason::Request) });
     assert!(shell.events(&popup).any(opened));
     assert_eq!(desk.capture(1).at(320, 100), BLUE);
@@ -48,8 +77,8 @@ fn a_popup_without_an_output_goes_with_the_one_in_use() {
     let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
     shell.fill(&popup, 0xff35_84e4);
     desk.control(&Command::Pointer { x: 900., y: 300. });
-    desk.control(&Command::Toggle { name: "calendar".into() });
-    desk.frame();
+    toggle(&desk, "calendar");
+    rest(&desk);
     assert_ne!(desk.capture(1).at(320, 100), BLUE);
     assert_eq!(desk.capture(2).at(640, 200), BLUE, "scaled from the picture that was there");
     assert_eq!(desk.report().surfaces[0].output, 2);
@@ -62,22 +91,21 @@ fn a_popup_closed_on_the_other_output_opens_where_the_pointer_is() {
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     let popup = shell.part(Role::Popup, "calendar", None, (300, 200));
     shell.fill(&popup, (300, 200), 0xff35_84e4);
-    let toggle = || drop(desk.control(&Command::Toggle { name: "calendar".into() }));
     let is_open = || desk.report().surfaces[0].open;
     desk.control(&Command::Pointer { x: 10., y: 300. });
-    toggle();
+    toggle(&desk, "calendar");
     assert!(is_open());
     desk.control(&Command::Pointer { x: 900., y: 470. });
-    toggle();
+    toggle(&desk, "calendar");
     assert!(!is_open(), "its key closes it from the other output");
 
     desk.control(&Command::Pointer { x: 10., y: 300. });
-    toggle();
+    toggle(&desk, "calendar");
     desk.control(&Command::Pointer { x: 900., y: 470. });
     desk.control(&Command::Button { code: 0x110, pressed: true });
     desk.control(&Command::Button { code: 0x110, pressed: false });
     assert!(!is_open());
-    toggle();
+    toggle(&desk, "calendar");
     shell.sync();
     assert!(shell.last(&model, "Wanted").is_none(), "it is there already");
     assert!(is_open());

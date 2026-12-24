@@ -90,12 +90,16 @@ pub(crate) struct Frames {
 const RETRY: Duration = Duration::from_millis(250);
 
 impl Frames {
-    fn shows(&self, node: NodeId) -> bool {
-        self.outputs.values().any(|progress| progress.shown.contains(&node))
+    fn shows(&self, nodes: &[NodeId]) -> bool {
+        self.outputs.values().any(|progress| progress.shows(nodes))
     }
 }
 
 impl Progress {
+    fn shows(&self, nodes: &[NodeId]) -> bool {
+        nodes.iter().any(|node| self.shown.contains(node))
+    }
+
     fn wants(&self) -> bool {
         self.dirty || self.moving
     }
@@ -154,7 +158,9 @@ impl State {
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
+        let carried = self.pose_drag(shown_at);
         let Some(frame) = self.scene.sample(output, shown_at) else { return };
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
@@ -166,7 +172,7 @@ impl State {
             }
         };
         progress.stage = Stage::Drawn;
-        progress.moving = frame.moving;
+        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let changed = submission != Submission::Unchanged;
         if let Some(log) = &mut self.frames.log {
@@ -175,13 +181,16 @@ impl State {
         if changed {
             self.take_feedback(output);
         }
-        let trees: Vec<_> = self.surfaces.trees().map(|(root, node)| (root.clone(), node)).collect();
-        for (root, node) in trees {
-            self.frame_unseen(&root, node, self.unseen_wait(&root));
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
+        for (root, nodes) in trees {
+            self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
+        }
+        if moves {
+            self.refresh_pointer();
         }
     }
 
@@ -205,7 +214,7 @@ impl State {
             return;
         };
         let mut feedback = OutputPresentationFeedback::new(on);
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
@@ -228,7 +237,7 @@ impl State {
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
         // Another output may have waited for this one, when the GPU had no room for both.
@@ -238,8 +247,8 @@ impl State {
     /// Lets a tree of surfaces that asked for a frame callback draw after this wait when no output shows it. Without that
     /// the client would wait until it is seen again, and show an old picture then. A later call can only shorten the wait,
     /// so a client that commits all the time still draws no more often.
-    pub(crate) fn frame_unseen(&mut self, root: &WlSurface, node: NodeId, wait: Duration) {
-        if self.frames.shows(node) || !wants_frame(root) {
+    pub(crate) fn frame_unseen(&mut self, root: &WlSurface, nodes: &[NodeId], wait: Duration) {
+        if self.frames.shows(nodes) || !wants_frame(root) {
             return self.forget_unseen(root);
         }
         let due = self.now() + wait;

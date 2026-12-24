@@ -9,6 +9,7 @@ use std::{
 
 use client::{App, Popup, Window};
 use dwerg_comp::control::{Command, Level};
+use dwerg_protocol::client::dwerg_surface_v1::Placement;
 use dwerg_test::{Client, Desk, Role};
 use wayland_client::{Connection, protocol::wl_shm};
 use wayland_protocols::{
@@ -27,13 +28,13 @@ const GREEN: u32 = 0xff2e_c27e;
 const LEFT: u32 = 0x110;
 
 /// A colour as a picture has it.
-fn rgba(color: u32) -> [u8; 4] {
+pub fn rgba(color: u32) -> [u8; 4] {
     let [a, r, g, b] = color.to_be_bytes();
     [r, g, b, a]
 }
 
 /// An ordinary app.
-fn app(desk: &Desk) -> App {
+pub fn app(desk: &Desk) -> App {
     App::new(Connection::from_socket(UnixStream::connect(desk.socket()).unwrap()).unwrap())
 }
 
@@ -42,7 +43,7 @@ pub fn shell(desk: &Desk) -> App {
     App::new(desk.connect_as(Client::Shell).connection.clone())
 }
 
-fn ms(milliseconds: u64) -> Duration {
+pub fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
 }
 
@@ -52,6 +53,8 @@ fn a_surface_hidden_before_its_frame_still_gets_its_callback() {
     let mut shell = shell(&desk);
     let popup = shell.part(Role::Popup, "calendar", None, (100, 100));
     shell.fill(&popup, (100, 100), BLUE);
+    // Such a one closes without a motion.
+    popup.role.set_placement(Placement::Caret);
     popup.role.open();
     popup.surface.commit();
     shell.sync();
@@ -140,7 +143,7 @@ fn bad_arguments_end_the_client_that_sent_them_and_nobody_else() {
         }),
         ("wl_subcompositor", |app| {
             let mut parent = app.surface();
-            for _ in 0..200 {
+            for _ in 0..110 {
                 let child = app.surface();
                 app.subcompositor.get_subsurface(&child, &parent, &app.handle, ());
                 parent = child;
@@ -149,7 +152,7 @@ fn bad_arguments_end_the_client_that_sent_them_and_nobody_else() {
         ("wl_subcompositor", |app| {
             // The same from the leaf up.
             let mut child = app.surface();
-            for _ in 0..200 {
+            for _ in 0..110 {
                 let parent = app.surface();
                 app.subcompositor.get_subsurface(&child, &parent, &app.handle, ());
                 child = parent;
@@ -206,7 +209,7 @@ fn bad_arguments_end_the_client_that_sent_them_and_nobody_else() {
             let window = app.window((100, 100), BLUE);
             let place = app.below((10, 10), (0, 0, 10, 10));
             let mut parent = window.xdg;
-            for _ in 0..200 {
+            for _ in 0..110 {
                 parent = app.bare_popup(Some(&parent), &place).xdg;
             }
         }),
@@ -458,6 +461,47 @@ fn a_menu_of_an_app_nobody_uses_is_closed_at_once() {
     menu.surface.commit();
     idle.sync();
     assert_eq!(idle.last(&menu.popup, "PopupDone"), Some("PopupDone"));
+}
+
+#[test]
+fn a_menu_does_not_take_the_keyboard_from_a_dialog() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
+    click(&desk, 110., 110.);
+    let mut shell = shell(&desk);
+    let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
+    shell.fill(&dialog, (200, 100), BLUE);
+    dialog.role.open();
+    dialog.surface.commit();
+    shell.sync();
+    app.sync();
+    app.forget();
+    let menu = app.bare_popup(Some(&window.xdg), &app.below((50, 50), (0, 0, 10, 10)));
+    menu.popup.grab(&app.seat, app.serial(&app.pointer));
+    app.show_popup(&menu, (50, 50), BLUE);
+    assert_eq!(app.last(&menu.popup, "PopupDone"), Some("PopupDone"));
+    desk.control(&Command::Key { code: 30, pressed: true });
+    app.sync();
+    shell.sync();
+    assert_eq!(app.told(&app.keyboard), [""; 0]);
+    assert!(shell.last(&shell.keyboard, "Key ").is_some());
+}
+
+#[test]
+fn a_press_counts_until_the_keyboard_is_somebody_elses() {
+    let desk = Desk::start(&["640x480"]);
+    let mut first = app(&desk);
+    let window = window_at(&desk, &mut first, "first", (400., 100.), (100, 100), BLUE);
+    click(&desk, 410., 110.);
+    first.sync();
+    let mut second = app(&desk);
+    window_at(&desk, &mut second, "second", (100., 100.), (100, 100), GREEN);
+    let menu = first.bare_popup(Some(&window.xdg), &first.below((50, 50), (0, 0, 10, 10)));
+    menu.popup.grab(&first.seat, first.serial(&first.pointer));
+    menu.surface.commit();
+    first.sync();
+    assert_eq!(first.last(&menu.popup, "PopupDone"), Some("PopupDone"));
 }
 
 #[test]

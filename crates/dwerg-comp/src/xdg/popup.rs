@@ -23,7 +23,7 @@ use smithay::{
 use super::Xdg;
 use crate::{
     State,
-    surface::{DEEPEST, geometry},
+    surface::{DEEPEST, geometry, root_of},
 };
 
 pub struct Popup {
@@ -61,6 +61,17 @@ impl Xdg {
 }
 
 impl State {
+    /// Whether a press on a surface, or on none, is beside the open menus. For a menu of an app only one on another app is,
+    /// since the app closes its own menus. The shell's close on their own surface as well.
+    pub(crate) fn is_beside_menus(&self, pressed: Option<&WlSurface>) -> bool {
+        let Some(menu) = self.xdg.grab() else { return false };
+        let Some(pressed) = pressed else { return true };
+        if self.shell_output(&self.xdg.base(menu)).is_none() {
+            return !pressed.id().same_client_as(&menu.id());
+        }
+        self.xdg.popup(&root_of(pressed)).is_none_or(|i| !self.xdg.popups[i].grabs)
+    }
+
     pub(super) fn add_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
         let parent = popup.get_parent_surface();
         let mut dismissed = false;
@@ -122,7 +133,9 @@ impl State {
                 Some(window) => self.room(output, window.state.fullscreen)?,
                 None => self.outputs.rect(output)?,
             };
-            let corner = self.geometry_corner(parent)?;
+            let anchor = positioner.anchor_rect;
+            let (corner, by) = (self.geometry_corner(parent)?, self.shell_shift(parent, of(anchor)));
+            let corner = Point::new(corner.x + by.x, corner.y + by.y);
             Some(Rect::new(room.x - corner.x, room.y - corner.y, room.width, room.height))
         });
         let Some(room) = room else { return positioner.get_geometry() };
@@ -193,8 +206,9 @@ impl State {
         }
         let place = popup.with_committed_state(|state| state.map(|state| state.geometry.loc)).unwrap_or_default();
         let rect = Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height);
+        let hangs = of(popup.with_pending_state(|state| state.positioner.anchor_rect));
         if self.xdg.popups[i].node.is_none() {
-            let Some((above, at)) = self.popup_layer(&parent) else {
+            let Some((above, at)) = self.popup_layer(&parent, hangs) else {
                 self.dismiss(i);
                 return true;
             };
@@ -203,7 +217,7 @@ impl State {
             self.xdg.popups[i].node = Some(node);
             self.show_tree(root, node);
             self.refresh_focus();
-        } else if let Some((_, at)) = self.popup_layer(&parent)
+        } else if let Some((_, at)) = self.popup_layer(&parent, hangs)
             && let Some(node) = self.xdg.popups[i].node.and_then(|node| self.scene.node_mut(node))
         {
             node.rect = Rect::new(at.x + rect.x, at.y + rect.y, rect.width, rect.height).into();
@@ -212,18 +226,20 @@ impl State {
         true
     }
 
-    /// The node that holds the popups of a surface, and where in it the corner of that surface's geometry is.
-    fn popup_layer(&self, parent: &WlSurface) -> Option<(NodeId, Point)> {
+    /// The node that holds the popups of a surface, and where in it the corner is that their places count from, for one
+    /// that hangs from `rect`.
+    fn popup_layer(&self, parent: &WlSurface, rect: Rect) -> Option<(NodeId, Point)> {
         if let Some(i) = self.xdg.popup(parent) {
             return Some((self.xdg.popups[i].node?, Default::default()));
         }
         match self.xdg.window(parent) {
             Some(id) => Some((self.window_node(id)?, Default::default())),
-            None => self.shell_popup_layer(parent),
+            None => self.shell_popup_layer(parent, rect),
         }
     }
 
-    /// A popup asks for the keyboard and for presses beside it. Only a client that the user is at gets that.
+    /// A popup asks for the keyboard and for presses beside it. Only a client that the user is at gets that,
+    /// and none beside the lock or a dialog.
     pub(super) fn grab_popup(&mut self, popup: &PopupSurface) {
         let Some(i) = self.xdg.popup(popup.wl_surface()).filter(|i| !self.xdg.popups[*i].dismissed) else { return };
         let above = self.xdg.popups[i].parent.as_ref().and_then(|parent| self.xdg.popup(parent));
@@ -231,7 +247,9 @@ impl State {
             let error = xdg_popup::Error::InvalidGrab;
             return popup.xdg_popup().post_error(error, "the parent is a popup without a grab");
         }
-        if !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
+        let base = self.xdg.base(popup.wl_surface());
+        let kept_out = self.shell_modal().is_some_and(|modal| *modal != base);
+        if kept_out || !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
             return self.dismiss(i);
         }
         // Another menu of the same or of another client closes for this one, but not what this one hangs from.
@@ -313,6 +331,10 @@ impl State {
         self.last_used().is_some_and(|last| *last == client.id())
             || self.keyboard_focus().and_then(|focus| focus.client()).is_some_and(|focused| focused.id() == client.id())
     }
+}
+
+fn of(rect: Rectangle<i32, Logical>) -> Rect {
+    Rect::new(rect.loc.x.into(), rect.loc.y.into(), rect.size.w.into(), rect.size.h.into())
 }
 
 fn set_parent(popup: &WlSurface, parent: &WlSurface) {

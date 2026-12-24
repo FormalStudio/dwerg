@@ -10,7 +10,7 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
-use crate::State;
+use crate::{State, shell::Holder};
 
 impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
@@ -36,6 +36,9 @@ impl State {
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub fn touch_moved(&mut self, finger: u32, to: Point) {
+        if self.holds(Holder::Finger(slot(finger))) {
+            return self.drag_moved(to);
+        }
         let Some(touch) = self.touch() else { return };
         let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
         touch.motion(self, None, &event);
@@ -48,6 +51,9 @@ impl State {
         if self.seats.swallowed_fingers.remove(&finger) {
             return;
         }
+        if self.holds(Holder::Finger(slot(finger))) {
+            self.drop_drag();
+        }
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);
@@ -55,6 +61,7 @@ impl State {
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub fn touch_cancelled(&mut self) {
+        self.cancel_drag();
         self.seats.swallowed_fingers.clear();
         if let Some(touch) = self.touch() {
             touch.cancel(self);
@@ -83,11 +90,11 @@ impl State {
     }
 
     fn touch(&self) -> Option<TouchHandle<Self>> {
-        self.seats.seat.get_touch()
+        self.seats.touch_handle()
     }
 
     fn hand(&self) -> Option<PointerHandle<Self>> {
-        self.seats.seat.get_pointer()
+        self.seats.pointer_handle()
     }
 }
 

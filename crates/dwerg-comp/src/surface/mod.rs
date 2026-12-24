@@ -49,6 +49,10 @@ struct Tree {
     on: Option<OutputId>,
     /// The ones that have a picture, the root among them, the lowest first.
     surfaces: Vec<Shown>,
+    /// Nodes that show pieces of the root's picture in place of the whole.
+    pieces: Option<Vec<NodeId>>,
+    /// Nodes that show the root's picture a second time, and take no input.
+    previews: Vec<NodeId>,
 }
 
 /// A surface of a tree that has a picture.
@@ -58,7 +62,32 @@ struct Shown {
     content: ContentId,
     /// The piece of the picture that is the whole surface, and the surface's size.
     source: Rect,
-    size: Size,
+    /// From the corner of the root.
+    rect: Rect,
+}
+
+impl Tree {
+    fn own(&self) -> Option<&Shown> {
+        self.surfaces.iter().find(|shown| shown.surface == self.root)
+    }
+
+    /// The nodes that show the root's picture.
+    fn nodes(&self) -> Vec<NodeId> {
+        let whole = self.own().map(|own| vec![own.node]).unwrap_or_default();
+        self.pieces.clone().unwrap_or(whole).into_iter().chain(self.previews.iter().copied()).collect()
+    }
+}
+
+/// One picture of a tree, to lay it into other nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Laid {
+    /// The node of the tree itself, which moves with the surface.
+    pub node: NodeId,
+    pub content: ContentId,
+    /// The piece of the picture that the surface shows.
+    pub source: Rect,
+    /// From the corner of the root.
+    pub rect: Rect,
 }
 
 /// How many surfaces can hang from one another, popups and subsurfaces alike. Every walk over a tree recurses, and the
@@ -96,12 +125,30 @@ impl Surfaces {
         }
     }
 
-    /// The root of every tree in the scene, with its own node.
-    pub(crate) fn trees(&self) -> impl Iterator<Item = (&WlSurface, NodeId)> {
-        self.trees.iter().filter_map(|tree| {
-            let own = tree.surfaces.iter().find(|shown| shown.surface == tree.root)?;
-            Some((&tree.root, own.node))
-        })
+    /// The root of every tree in the scene, with the nodes that show its picture.
+    pub(crate) fn trees(&self) -> impl Iterator<Item = (&WlSurface, Vec<NodeId>)> {
+        self.trees.iter().map(|tree| (&tree.root, tree.nodes()))
+    }
+
+    /// The pictures of a tree, the lowest first, and which one is the root's.
+    pub(crate) fn laid(&self, root: &WlSurface) -> (Vec<Laid>, Option<usize>) {
+        let Some(tree) = self.trees.iter().find(|tree| tree.root == *root) else { return Default::default() };
+        let laid =
+            |shown: &Shown| Laid { node: shown.node, content: shown.content, source: shown.source, rect: shown.rect };
+        let own = tree.surfaces.iter().position(|shown| shown.surface == tree.root);
+        (tree.surfaces.iter().map(laid).collect(), own)
+    }
+
+    /// The node that holds the pictures of a tree, with its corner at the root's.
+    pub(crate) fn tree_node(&self, root: &WlSurface) -> Option<NodeId> {
+        self.trees.iter().find(|tree| tree.root == *root).map(|tree| tree.node)
+    }
+
+    /// Says which nodes show the root's picture a second time.
+    pub(crate) fn set_previews(&mut self, root: &WlSurface, nodes: Vec<NodeId>) {
+        if let Some(tree) = self.tree(root) {
+            tree.previews = nodes;
+        }
     }
 
     fn tree(&mut self, root: &WlSurface) -> Option<&mut Tree> {
@@ -109,15 +156,27 @@ impl Surfaces {
     }
 
     fn shown(&self, node: NodeId) -> Option<(&Tree, &Shown)> {
-        self.trees.iter().find_map(|tree| Some((tree, tree.surfaces.iter().find(|shown| shown.node == node)?)))
+        self.trees.iter().find_map(|tree| {
+            let piece = tree.pieces.as_ref().is_some_and(|pieces| pieces.contains(&node));
+            let shown = if piece { tree.own() } else { tree.surfaces.iter().find(|shown| shown.node == node) };
+            Some((tree, shown?))
+        })
     }
 
     /// The surface a node shows, with a point of the node's picture as a point of that surface.
     pub fn at_node(&self, node: NodeId, point: Point) -> Option<(&WlSurface, Point)> {
-        let (_, Shown { surface, source, size, .. }) = self.shown(node)?;
-        let x = (point.x - source.x) * size.width / source.width;
-        let y = (point.y - source.y) * size.height / source.height;
+        let (_, Shown { surface, source, rect, .. }) = self.shown(node)?;
+        let x = (point.x - source.x) * rect.width / source.width;
+        let y = (point.y - source.y) * rect.height / source.height;
         Some((surface, Point::new(x, y)))
+    }
+
+    /// The root of the tree a surface is in, with a point of the surface as a point of the root.
+    pub(crate) fn in_root(&self, surface: &WlSurface, point: Point) -> Option<(WlSurface, Point)> {
+        self.trees.iter().find_map(|tree| {
+            let rect = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
+            Some((tree.root.clone(), Point::new(point.x + rect.x, point.y + rect.y)))
+        })
     }
 
     /// The root surface of a tree one of whose nodes this is.
@@ -204,7 +263,14 @@ impl State {
     /// commit updates pictures and places.
     pub(crate) fn show_tree(&mut self, root: &WlSurface, parent: NodeId) {
         let Some(node) = self.scene.insert(parent, Node::new(Rect::default(), Content::None)) else { return };
-        self.surfaces.trees.push(Tree { root: root.clone(), node, on: None, surfaces: Vec::new() });
+        self.surfaces.trees.push(Tree {
+            root: root.clone(),
+            node,
+            on: None,
+            surfaces: Vec::new(),
+            pieces: None,
+            previews: Vec::new(),
+        });
         self.update_tree(root);
     }
 
@@ -231,8 +297,16 @@ impl State {
         tree.surfaces.into_iter().for_each(|shown| self.remove_picture(shown.content));
     }
 
-    fn update_tree(&mut self, root: &WlSurface) {
+    /// Has nodes show pieces of a root's picture in place of the whole, or the whole again.
+    pub(crate) fn show_pieces(&mut self, root: &WlSurface, pieces: Option<Vec<NodeId>>) {
         let Some(tree) = self.surfaces.tree(root) else { return };
+        tree.pieces = pieces;
+        self.update_tree(root);
+    }
+
+    pub(crate) fn update_tree(&mut self, root: &WlSurface) {
+        let Some(tree) = self.surfaces.tree(root) else { return };
+        let whole = tree.pieces.is_none();
         let (parent, old) = (tree.node, std::mem::take(&mut tree.surfaces));
         let mut found: Vec<(WlSurface, smithay::utils::Point<i32, Logical>)> = Vec::new();
         with_surface_tree_upward(
@@ -277,7 +351,10 @@ impl State {
             };
             let Some(node) = node else { continue };
             self.scene.restack(node, None);
-            surfaces.push(Shown { surface, node, content, source, size });
+            if let Some(node) = self.scene.node_mut(node) {
+                node.visible = whole || surface != *root;
+            }
+            surfaces.push(Shown { surface, node, content, source, rect });
         }
         let is_new = |shown: &Shown| !old.iter().any(|before| before.surface == shown.surface);
         let grown = surfaces.iter().any(is_new);
@@ -291,6 +368,7 @@ impl State {
         if grown {
             self.tree_on_output(root);
         }
+        self.lay_children(root);
     }
 
     /// Tells the surfaces of a tree the output they are on and its scale, which is also what a root that has no picture
@@ -314,10 +392,9 @@ impl State {
     pub(crate) fn surface_corner(&self, surface: &WlSurface) -> Option<Point> {
         let root = root_of(surface);
         let tree = self.surfaces.trees.iter().find(|tree| tree.root == root)?;
-        let own = tree.surfaces.iter().find(|shown| shown.surface == *surface)?;
+        let own = tree.surfaces.iter().find(|shown| shown.surface == *surface)?.rect;
         let corner = self.geometry_corner(&root)?;
-        let of = |node| self.scene.node(node).map(|node| node.rect.at_rest());
-        let (tree, own) = (of(tree.node)?, of(own.node)?);
+        let tree = self.scene.node(tree.node)?.rect.at_rest();
         Some(Point::new(corner.x + tree.x + own.x, corner.y + tree.y + own.y))
     }
 
@@ -365,6 +442,14 @@ impl State {
         let view = with_renderer_surface_state(surface, |state| state.view()).flatten()?;
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
         Some(Imported { pictures, source, size: Size::new(f64::from(view.dst.w), f64::from(view.dst.h)) })
+    }
+
+    /// Sees to the callback of a tree that no output shows.
+    pub(crate) fn frame_soon(&mut self, root: &WlSurface) {
+        let nodes = self.surfaces.trees().find(|(surface, _)| *surface == root).map(|(_, nodes)| nodes);
+        if let Some(nodes) = nodes {
+            self.frame_unseen(root, &nodes, self.unseen_wait(root));
+        }
     }
 
     /// How long a tree of surfaces that is in no frame waits for its callback.
@@ -422,15 +507,14 @@ impl CompositorHandler for State {
             return;
         }
         let root = root_of(surface);
-        let own = root == *surface;
-        if !(own && self.commit_shell(&root)) && !self.commit_popup(&root) {
-            self.commit_window(&root);
+        if root != *surface || !self.commit_shell(&root) {
+            if !self.commit_popup(&root) {
+                self.commit_window(&root);
+            }
+            self.update_tree(&root);
+            self.lay_previews(&root);
         }
-        self.update_tree(&root);
-        let node = self.surfaces.trees().find(|(surface, _)| **surface == root).map(|(_, node)| node);
-        if let Some(node) = node {
-            self.frame_unseen(&root, node, self.unseen_wait(&root));
-        }
+        self.frame_soon(&root);
         self.refresh_pointer();
         self.redraw_all();
     }

@@ -63,6 +63,11 @@ impl State {
             }
             to.done();
         }
+        self.take_numbers();
+        let moved = changes.iter().any(|change| matches!(change, Change::Window(_)));
+        if moved && self.desktop.view() != View::Desktop {
+            self.lay_labels();
+        }
     }
 
     /// The number of a window the shell knows, or 0 for one that is in no list.

@@ -181,10 +181,11 @@ impl App {
         self.compositor.create_surface(&self.handle, ())
     }
 
-    /// A buffer of one colour, 0xAARRGGBB, not multiplied by alpha.
-    pub fn buffer(&self, (width, height): (i32, i32), color: u32) -> WlBuffer {
+    /// A buffer with a colour for each pixel, 0xAARRGGBB, multiplied by alpha.
+    pub fn buffer(&self, (width, height): (i32, i32), color: impl Fn(i32, i32) -> u32) -> WlBuffer {
         let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
-        file.write_all(&color.to_le_bytes().repeat((width * height) as usize)).unwrap();
+        let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        file.write_all(&pixels.flat_map(|(x, y)| color(x, y).to_le_bytes()).collect::<Vec<_>>()).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
         pool.destroy();
@@ -193,6 +194,11 @@ impl App {
 
     /// Attaches a picture of one colour, which the next commit shows.
     pub fn paint(&self, surface: &WlSurface, size: (i32, i32), color: u32) {
+        self.paint_with(surface, size, |_, _| color);
+    }
+
+    /// Attaches a picture with a colour for each pixel.
+    pub fn paint_with(&self, surface: &WlSurface, size: (i32, i32), color: impl Fn(i32, i32) -> u32) {
         surface.attach(Some(&self.buffer(size, color)), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
     }

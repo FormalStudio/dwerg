@@ -4,7 +4,10 @@
 use dwerg_layout::Rect;
 use smithay::{
     input::Seat,
-    reexports::wayland_server::DisplayHandle,
+    reexports::{
+        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose},
+        wayland_server::DisplayHandle,
+    },
     wayland::text_input::{TextInputActivation, TextInputManagerState, TextInputSeat},
 };
 
@@ -56,4 +59,21 @@ impl State {
     }
 }
 
-impl TextInputActivation for State {}
+impl State {
+    /// Removes this many bytes before the caret of that field.
+    pub(crate) fn delete_before_caret(&mut self, bytes: u32) {
+        let input = self.seats.seat.text_input();
+        input.with_active_text_input(|field, _| field.delete_surrounding_text(bytes, 0));
+        input.done(false);
+    }
+}
+
+impl TextInputActivation for State {
+    fn activated(&mut self, _: Option<(ContentHint, ContentPurpose)>) {
+        self.field_changed();
+    }
+
+    fn deactivated(&mut self) {
+        self.field_changed();
+    }
+}
