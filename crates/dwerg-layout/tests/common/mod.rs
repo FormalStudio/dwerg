@@ -1,0 +1,64 @@
+#![allow(dead_code, reason = "not every test file needs all of it")]
+#![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+
+use dwerg_layout::{
+    Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId, WindowState,
+    WorkspaceId,
+};
+
+pub fn w(raw: u32) -> WindowId {
+    WindowId::new(raw).unwrap()
+}
+
+pub fn o(raw: u32) -> OutputId {
+    OutputId::new(raw).unwrap()
+}
+
+/// 1920 x 1080 with a panel of 32, the first at the left and each next one beside it.
+pub fn output(raw: u32) -> Output {
+    let x = f64::from(raw - 1) * 1920.;
+    let reserved = Insets { top: 32., ..Insets::default() };
+    Output { id: o(raw), rect: Rect::new(x, 0., 1920., 1080.), reserved, notch: None }
+}
+
+pub fn window(raw: u32) -> NewWindow {
+    NewWindow {
+        id: w(raw),
+        output: None,
+        place: None,
+        parent: None,
+        size: Size::new(800., 600.),
+        min_size: Size::default(),
+        max_size: None,
+        state: WindowState::default(),
+        focus: true,
+        listed: true,
+    }
+}
+
+pub fn rules(count: Count, displays: Displays) -> Rules {
+    Rules { count, displays, ..Rules::default() }
+}
+
+/// Outputs 1 to `outputs`.
+pub fn desktop(outputs: u32, rules: Rules) -> Desktop {
+    let mut desktop = Desktop::new();
+    desktop.apply(Command::SetRules(rules));
+    (1..=outputs).for_each(|raw| drop(desktop.apply(Command::SetOutput(output(raw)))));
+    desktop
+}
+
+pub fn row(desktop: &Desktop, raw: u32) -> Vec<WorkspaceId> {
+    desktop.workspaces(o(raw)).map(|w| w.id).collect()
+}
+
+/// The windows of each workspace of an output, the active one in brackets: `"1 2 | [3] |"`.
+pub fn shape(desktop: &Desktop, raw: u32) -> String {
+    let active = desktop.active_workspace(o(raw));
+    let one = |workspace: &dwerg_layout::Workspace| {
+        let windows: Vec<_> = workspace.windows.iter().map(|id| id.raw().to_string()).collect();
+        let windows = windows.join(" ");
+        if Some(workspace.id) == active { format!("[{windows}]") } else { windows }
+    };
+    desktop.workspaces(o(raw)).map(one).collect::<Vec<_>>().join("|")
+}

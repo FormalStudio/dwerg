@@ -102,19 +102,20 @@ impl Tracker {
 
     /// The fingers were lifted. The speed is that of the last 150 ms.
     ///
-    /// A slow release goes to the nearest stop. A fast one goes to the stop nearest to where its speed would carry it,
-    /// and at least to the next one in its direction. The target is always a stop, and what changes with it, like the
+    /// A slow release goes to the nearest stop. A fast one goes to the next stop in its direction, and a
+    /// [`long`](TrackerConfig::long) one on to the stop nearest to where its speed would carry it. The target is always a stop, and what changes with it, like the
     /// active workspace, changes now and not when the motion ends.
     pub fn release(self, now: Time) -> Release {
         let speed = self.speed(now);
         let at = self.way.clamp(self.first, self.last);
         let steps = speed / self.config.distance;
+        let carried = if self.config.long { (at + steps * GLIDE).round() } else { at };
         let target = if speed.abs() < self.config.fling {
             at.round()
         } else if steps > 0. {
-            (at + steps * GLIDE).round().max(at.floor() + 1.)
+            carried.max(at.floor() + 1.)
         } else {
-            (at + steps * GLIDE).round().min(at.ceil() - 1.)
+            carried.min(at.ceil() - 1.)
         };
         self.go(target.clamp(self.first, self.last), steps)
     }

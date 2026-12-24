@@ -83,6 +83,22 @@ impl Rect {
         point.x >= self.x && point.y >= self.y && point.x < self.x + self.width && point.y < self.y + self.height
     }
 
+    /// Where the rectangle lies when `from` is scaled and moved until it is `to`.
+    pub fn mapped(self, from: Self, to: Self) -> Self {
+        let (x, y) = (to.width / from.width.max(1.), to.height / from.height.max(1.));
+        Self::new(to.x + (self.x - from.x) * x, to.y + (self.y - from.y) * y, self.width * x, self.height * y)
+    }
+
+    /// The rectangle, moved as little as possible to be inside `area`. When it is larger, its upper left corner is inside.
+    pub fn moved_into(self, area: Self) -> Self {
+        let into = |at: f64, long: f64, from: f64, room: f64| at.min(from + room - long).max(from);
+        Self {
+            x: into(self.x, self.width, area.x, area.width),
+            y: into(self.y, self.height, area.y, area.height),
+            ..self
+        }
+    }
+
     /// Smaller by the insets, down to nothing.
     pub fn inset(self, by: Insets) -> Self {
         Self::new(

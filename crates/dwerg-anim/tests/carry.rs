@@ -7,6 +7,7 @@ use std::time::Duration;
 use dwerg_anim::{Carry, Hand, Over, Pace, Time, Way};
 
 #[allow(dead_code, clippy::all, clippy::unwrap_used, reason = "the prototype is a document, kept as it was filmed")]
+#[rustfmt::skip]
 #[path = "../../../docs/design/drag-and-drop/prototype/src/motion.rs"]
 mod prototype;
 

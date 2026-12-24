@@ -7,15 +7,26 @@
 //! [`Desktop::placement`] says where things are in each [`View`] at rest. What is between two views, and every motion,
 //! is the scene's: it goes from one placement to the next by one progress value.
 //!
-//! Until WP 1A lands there is one workspace per output, windows open in the middle, and the overview places them as
-//! on the desktop.
+//! Guaranteed after every command, whatever it was:
+//!
+//! * Every window that was added and not removed is on exactly one workspace, and that workspace on one output. While no
+//!   output is connected, windows wait on one that nobody sees and come back with the next.
+//! * Each output shows one of its workspaces, and has them as [`Rules`] say.
+//! * The focus is on a window that can be seen and is in the lists, or on none. A dialog is over its parent.
+//! * The [`Change`]s name everything that is different, once, and nothing that is not.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
 mod desktop;
 mod geometry;
 mod model;
+mod overview;
+mod rules;
+mod stacking;
+mod workspaces;
 
-pub use desktop::{Change, Command, Desktop, Placement, View};
+pub use desktop::{Change, Command, Desktop};
 pub use geometry::{Insets, Point, Rect, Size};
 pub use model::{Level, NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId};
+pub use overview::{Placement, Strip, View};
+pub use rules::{Count, Displays, Pin, Rules};

@@ -1,0 +1,356 @@
+//! Where everything is in the overview. The sizes are GNOME's, measured (`docs/research/gnome/overview.md`), and the
+//! tests hold them against `geometry.json`.
+
+use crate::{Desktop, Output, OutputId, Rect, Size, WindowId, WorkspaceId};
+
+/// What an output shows at rest. The numbers are the stops of the overview's progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// The desktop.
+    Desktop = 0,
+    /// The overview with window previews.
+    Windows = 1,
+    /// The overview with the app grid.
+    Apps = 2,
+}
+
+/// Where things are on an output in one [`View`], in the output's own coordinates and not snapped to pixels.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placement {
+    /// The background of each workspace, with the first one first. Those beside the active one are outside of the
+    /// output or reach into it, except over the app grid, where all are in the picture.
+    pub workspaces: Vec<(WorkspaceId, Rect)>,
+    /// Every window on those that is not minimized, the lowest of each workspace first. One in no list is there on the
+    /// desktop only.
+    pub windows: Vec<(WindowId, Rect)>,
+    /// The room for the dash, which is centred in it. Empty on the desktop and on an output that is not the primary one,
+    /// and so are `search` and `grid`.
+    pub dash: Rect,
+    /// The search entry.
+    pub search: Rect,
+    /// The room for the app grid. It is there in [`View::Apps`]; in the other views it is below the output.
+    pub grid: Rect,
+    /// The workspaces in small under the search entry, when there are more than two.
+    pub strip: Option<Strip>,
+}
+
+/// The workspaces in small. A window is in its thumbnail as the desktop is in the work area: see [`Rect::mapped`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Strip {
+    /// All of it.
+    pub rect: Rect,
+    /// A thumbnail for each workspace.
+    pub thumbnails: Vec<(WorkspaceId, Rect)>,
+    /// The frame around the active one.
+    pub frame: Rect,
+}
+
+/// Between workspaces that slide on the desktop.
+const DESKTOP_GAP: f64 = 100.;
+/// Between workspaces in the overview.
+const GAP: f64 = 24.;
+/// A workspace beside the active one.
+const INACTIVE: f64 = 0.94;
+/// What a workspace has on an output without dash and search.
+const SECONDARY: f64 = 0.8;
+/// The workspace over the app grid, of the work area's height.
+const SMALL: f64 = 0.15;
+/// From the work area to the search entry, and its size.
+const SEARCH_TOP: f64 = 12.;
+const SEARCH: Size = Size::new(370., 37.);
+/// The entry's row without the space below it.
+const SEARCH_ROW: f64 = 47.;
+/// The dash with its distance from the edge.
+const DASH: f64 = 112.;
+const DASH_EDGE: f64 = 12.;
+/// Between a workspace's background and the room for its previews, above and below. The sides follow from the shape.
+const PADDING: f64 = 12.;
+/// Between two thumbnails, and around all of them.
+const THUMBNAIL_GAP: f64 = 6.;
+const STRIP_BELOW: f64 = 8.;
+/// Between two previews.
+const PREVIEW_GAP: f64 = 32.;
+const PREVIEW_MOST: f64 = 0.95;
+
+impl Desktop {
+    /// Where everything on an output is in a view, with the workspace that is active now. Answers for an output that is
+    /// gone with nothing.
+    pub fn placement(&self, output: OutputId, view: View) -> Placement {
+        let active = self.active_workspace(output);
+        active.map_or_else(Placement::default, |active| self.placement_at(output, view, active))
+    }
+
+    /// The same as if `active` was the active workspace. A swipe between two workspaces is the way from one of these
+    /// answers to the other, in which sticky windows stay where they are.
+    ///
+    /// The order of the previews does not depend on which window is in front, so using one does not mix them up.
+    pub fn placement_at(&self, output: OutputId, view: View, active: WorkspaceId) -> Placement {
+        let Some(on) = self.output(output) else { return Placement::default() };
+        let row: Vec<_> = self.workspaces(output).collect();
+        let Some(index) = row.iter().position(|w| w.id == active) else { return Placement::default() };
+        let primary = self.primary() == output;
+        let screen = Rect { x: 0., y: 0., ..on.rect };
+        let local = |r: Rect| Rect { x: r.x - on.rect.x, y: r.y - on.rect.y, ..r };
+        let area = local(on.work_area());
+        let mut placement =
+            if primary && view != View::Desktop { controls(screen, area, view) } else { Placement::default() };
+        if primary && view != View::Desktop && row.len() > 2 {
+            let ids: Vec<_> = row.iter().map(|w| w.id).collect();
+            placement.strip = Some(strip(screen, area, view, &ids, index));
+        }
+        let grid = view == View::Apps && primary;
+        let room = match room(on, area, view, primary, placement.strip.is_some()) {
+            room if grid => {
+                let gaps = (row.len() - 1) as f64 * GAP;
+                let scale = ((area.width - 4. * GAP - gaps) / row.len() as f64 / room.width.max(1.)).clamp(0., 1.);
+                room.centered(Size::new(room.width * scale, room.height * scale))
+            }
+            room => room,
+        };
+
+        for (i, workspace) in row.iter().enumerate() {
+            let beside = i as f64 - index as f64;
+            // A sticky window is on the workspace that is active now, and here on the one asked for.
+            let windows = row
+                .iter()
+                .flat_map(|w| &w.windows)
+                .filter(|id| self.is_shown(**id))
+                .filter(|id| match self.is_sticky(**id) {
+                    true => i == index,
+                    false => self.windows[*id].workspace == workspace.id,
+                })
+                .map(|id| (*id, local(self.windows[id].rect)));
+            if view == View::Desktop {
+                let by = beside * (screen.width + DESKTOP_GAP);
+                placement.workspaces.push((workspace.id, Rect { x: by, ..screen }));
+                placement.windows.extend(windows.map(|(id, rect)| (id, Rect { x: rect.x + by, ..rect })));
+                continue;
+            }
+            // Over the app grid all workspaces are in the picture, whichever is active.
+            let from_middle = if grid { i as f64 - (row.len() - 1) as f64 / 2. } else { beside };
+            let slot = Rect { x: room.x + from_middle * (room.width + GAP), ..room };
+            let scale = if i == index { 1. } else { INACTIVE };
+            let small = slot.centered(Size::new(slot.width * scale, slot.height * scale));
+            let windows = windows.filter(|(id, _)| self.windows[id].listed);
+            if grid {
+                placement.workspaces.push((workspace.id, small));
+                placement.windows.extend(windows.map(|(id, rect)| (id, rect.mapped(area, small))));
+                continue;
+            }
+            let side = PADDING * area.width / area.height.max(1.);
+            let background = Rect::new(
+                slot.x + side,
+                slot.y + PADDING,
+                (slot.width - 2. * side).max(0.),
+                (slot.height - 2. * PADDING).max(0.),
+            );
+            placement.workspaces.push((workspace.id, background.mapped(slot, small)));
+            let windows: Vec<_> = windows.collect();
+            let previews = previews(&windows, slot, screen.height);
+            placement.windows.extend(previews.into_iter().map(|(id, rect)| (id, rect.mapped(slot, small))));
+        }
+        placement
+    }
+}
+
+/// The space between the rows of the overview.
+fn spacing(screen: Rect) -> f64 {
+    (screen.height * 0.02).floor()
+}
+
+fn dash(screen: Rect) -> f64 {
+    DASH.min((screen.height * 0.16).floor())
+}
+
+fn small_height(area: Rect) -> f64 {
+    (area.height * SMALL).floor()
+}
+
+fn below_search(screen: Rect, area: Rect) -> f64 {
+    area.y + SEARCH_ROW + spacing(screen)
+}
+
+/// What only the primary output has.
+fn controls(screen: Rect, area: Rect, view: View) -> Placement {
+    let bottom = area.y + area.height;
+    let dash = dash(screen);
+    let search = Rect::new(area.x, area.y + SEARCH_TOP, area.width, SEARCH.height);
+    let top = below_search(screen, area) + STRIP_BELOW + small_height(area) + spacing(screen);
+    let grid = Rect::new(area.x, top, area.width, (bottom - dash - spacing(screen) - top).max(0.));
+    Placement {
+        dash: Rect::new(area.x, bottom - dash, area.width, dash - DASH_EDGE),
+        search: search.centered(Size { width: SEARCH.width.min(area.width), ..SEARCH }),
+        grid: if view == View::Apps { grid } else { Rect { y: screen.height, ..grid } },
+        ..Placement::default()
+    }
+}
+
+/// The room of the active workspace, which has the shape of the work area.
+fn room(output: &Output, area: Rect, view: View, primary: bool, strip: bool) -> Rect {
+    let screen = Rect { x: 0., y: 0., ..output.rect };
+    let shape = area.width / area.height.max(1.);
+    let within = |room: Rect| {
+        let height = room.height.min(room.width / shape.max(f64::EPSILON));
+        room.centered(Size::new(height * shape, height))
+    };
+    if !primary {
+        return within(area.centered(Size::new(area.width * SECONDARY, area.height * SECONDARY)));
+    }
+    let wide = |y: f64, height: f64| Rect::new(area.x + 2. * GAP, y, (area.width - 4. * GAP).max(0.), height.max(0.));
+    let top = below_search(screen, area);
+    if view == View::Apps {
+        return within(wide(top + STRIP_BELOW, small_height(area)));
+    }
+    let top = if strip { top + strip_height(area) + STRIP_BELOW } else { top };
+    within(wide(top, area.y + area.height - dash(screen) - spacing(screen) - top))
+}
+
+fn strip_height(area: Rect) -> f64 {
+    area.height * 0.05
+}
+
+/// The strip under the search entry. Over the app grid it is half as large, and on its way out.
+fn strip(screen: Rect, area: Rect, view: View, workspaces: &[WorkspaceId], active: usize) -> Strip {
+    let count = workspaces.len() as f64;
+    let gaps = (count - 1.) * THUMBNAIL_GAP;
+    let most = (area.width - 4. * GAP - 2. * THUMBNAIL_GAP - gaps) / count;
+    let height = (strip_height(area) - 2. * THUMBNAIL_GAP).floor().max(0.);
+    let width = (height * area.width / area.height.max(1.)).floor().min(most.floor()).max(0.);
+    let height = height.min(width * area.height / area.width.max(1.) + 1.);
+    let middle = Rect { y: below_search(screen, area), height: strip_height(area), ..area };
+    let all = (count * area.width * 0.05 + gaps + 2. * THUMBNAIL_GAP).min(area.width - 4. * GAP);
+    let rect = middle.centered(Size::new(all, middle.height));
+    let row = middle.centered(Size::new(count * width + gaps, height));
+    let to = match view {
+        View::Apps => rect.centered(Size::new(rect.width / 2., rect.height / 2.)),
+        _ => rect,
+    };
+    let thumbnail = |i: usize| Rect::new(row.x + i as f64 * (width + THUMBNAIL_GAP), row.y, width, height);
+    let around = thumbnail(active).centered(Size::new(width + THUMBNAIL_GAP, height + THUMBNAIL_GAP));
+    Strip {
+        rect: to,
+        thumbnails: workspaces.iter().enumerate().map(|(i, id)| (*id, thumbnail(i).mapped(rect, to))).collect(),
+        frame: around.mapped(rect, to),
+    }
+}
+
+/// A window in the picker, at the size it has when all are shown at their own.
+struct Preview {
+    id: WindowId,
+    rect: Rect,
+    /// Small windows are drawn larger than the others.
+    share: f64,
+}
+
+impl Preview {
+    fn width(&self) -> f64 {
+        self.rect.width * self.share
+    }
+
+    fn height(&self) -> f64 {
+        self.rect.height * self.share
+    }
+}
+
+#[derive(Default)]
+struct Row {
+    windows: std::ops::Range<usize>,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
+impl Row {
+    fn gaps(&self) -> f64 {
+        self.windows.len().saturating_sub(1) as f64 * PREVIEW_GAP
+    }
+}
+
+/// The windows of a workspace in rows, near to where they are on the desktop.
+fn previews(windows: &[(WindowId, Rect)], room: Rect, screen_height: f64) -> Vec<(WindowId, Rect)> {
+    let mut all: Vec<_> = windows
+        .iter()
+        .map(|(id, rect)| Preview {
+            id: *id,
+            rect: *rect,
+            share: 1.5 - 0.5 * (rect.height / screen_height.max(1.)).min(1.),
+        })
+        .collect();
+    let middle = |preview: &Preview| preview.rect.center();
+    all.sort_by(|a, b| middle(a).y.total_cmp(&middle(b).y).then(a.id.cmp(&b.id)));
+
+    let mut best: (f64, Vec<Row>) = (f64::MIN, Vec::new());
+    for count in 1..=all.len() {
+        let rows = rows(&all, room, count);
+        let score = score(&rows, room);
+        if score <= best.0 {
+            break;
+        }
+        best = (score, rows);
+    }
+    let rows = best.1;
+
+    let mut places: Vec<(WindowId, Rect)> = Vec::with_capacity(all.len());
+    let mut y = room.y + (room.height - total_height(&rows)) / 2.;
+    let alone = rows.len() == 1;
+    for row in &rows {
+        let windows = &mut all[row.windows.clone()];
+        windows.sort_by(|a, b| middle(a).x.total_cmp(&middle(b).x).then(a.id.cmp(&b.id)));
+        let scale = |window: &Preview| (row.scale * window.share).min(PREVIEW_MOST);
+        let width: f64 = windows.iter().map(|w| w.rect.width * scale(w)).sum::<f64>() + row.gaps();
+        let height = row.height * row.scale;
+        let mut x = room.x + (room.width - width) / 2.;
+        for window in windows {
+            let size = Size::new(window.rect.width * scale(window), window.rect.height * scale(window));
+            let above = height - size.height;
+            let top = y + if alone { above / 2. } else { above };
+            places.push((window.id, Rect::new(x, top, size.width, size.height)));
+            x += size.width + PREVIEW_GAP;
+        }
+        y += height + PREVIEW_GAP;
+    }
+    // The lowest first again.
+    windows.iter().filter_map(|(id, _)| places.iter().find(|(other, _)| other == id).copied()).collect()
+}
+
+fn total_height(rows: &[Row]) -> f64 {
+    rows.iter().map(|row| row.height * row.scale).sum::<f64>() + rows.len().saturating_sub(1) as f64 * PREVIEW_GAP
+}
+
+/// Fills rows until each has about the same width, and scales them into the room.
+fn rows(windows: &[Preview], room: Rect, count: usize) -> Vec<Row> {
+    let ideal = windows.iter().map(Preview::width).sum::<f64>() / count as f64;
+    let mut rows = Vec::with_capacity(count);
+    let mut next = 0;
+    for i in 0..count {
+        let mut row = Row { windows: next..next, ..Row::default() };
+        while let Some(window) = windows.get(next) {
+            // A row is as high as the window that did not fit into it any more, if that is higher. This is what GNOME
+            // measures, and the scale of all previews follows from it.
+            row.height = row.height.max(window.height());
+            let fits = (ideal - row.width - window.width()).abs() < (ideal - row.width).abs();
+            if i + 1 < count && !row.windows.is_empty() && !fits {
+                break;
+            }
+            row.width += window.width();
+            next += 1;
+            row.windows.end = next;
+        }
+        rows.push(row);
+    }
+    let height: f64 = rows.iter().map(|row| row.height).sum();
+    let tall = (room.height - (count - 1) as f64 * PREVIEW_GAP).max(0.) / height.max(1.);
+    for row in &mut rows {
+        let wide = (room.width - row.gaps()).max(0.) / row.width.max(1.);
+        row.scale = tall.min(wide).min(PREVIEW_MOST);
+    }
+    rows
+}
+
+/// Large previews count, and a tenth of that the space they use.
+fn score(rows: &[Row], room: Rect) -> f64 {
+    let scale = rows.iter().map(|row| row.scale).fold(PREVIEW_MOST, f64::min);
+    let width = rows.iter().map(|row| row.width * scale + row.gaps()).fold(0., f64::max);
+    let height = rows.iter().map(|row| row.height * scale).sum::<f64>() + (rows.len() - 1) as f64 * PREVIEW_GAP;
+    scale + 0.1 * width * height / (room.width * room.height).max(1.)
+}
