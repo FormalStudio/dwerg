@@ -32,6 +32,15 @@ impl Stage {
         crop(&whole, whole.height - height, height)
     }
 
+    /// Lets go of the left button just after a refresh. A picture shows the last one before its moment, so that the
+    /// moments of a film count from there.
+    fn release(&self) {
+        let report = self.desk.report();
+        let next = report.now.next_multiple_of(report.outputs[0].period);
+        self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
+        self.desk.control(&Command::Button { code: LEFT, pressed: false });
+    }
+
     /// Whether this app has the focus after a click on it.
     fn in_front(&self, name: &str) -> bool {
         self.desk.report().windows.last().is_some_and(|(_, app_id, _)| *app_id == format!("org.example.{name}"))
@@ -337,11 +346,7 @@ fn pins(stage: &Stage) -> Vec<String> {
 /// Lets go of what is carried, and takes pictures of it these many milliseconds after that and when all is at rest.
 fn let_go(stage: &Stage, moments: &[u64]) -> Vec<Image> {
     let mut now = 34;
-    // A picture shows the last refresh before its moment, so the moments count from one.
-    let report = stage.desk.report();
-    let next = report.now.next_multiple_of(report.outputs[0].period);
-    stage.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
-    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    stage.release();
     stage.desk.advance(Duration::from_millis(now));
     // The dash closes its gap in the shell's time, and is done with that in the next picture.
     std::thread::sleep(Duration::from_millis(500));
@@ -602,10 +607,10 @@ fn later(stage: &Stage) -> Image {
 fn apps_that_do_not_fit_scroll_under_a_carried_one() {
     let stage = narrow(40);
     // Two points over the same place, of which the second is near enough to the end.
-    stage.carry((46., 554.), (678., 554.));
+    stage.carry((46., 554.), (640., 554.));
     let rest = first(&stage);
     assert!(later(&stage) == rest, "they wait");
-    stage.point(700., 554.);
+    stage.point(704., 554.);
     assert!(later(&stage) != rest, "they scroll");
     stage.point(720., 554.);
     stage.settle();
@@ -628,7 +633,7 @@ fn an_app_that_scrolled_out_of_sight_flies_to_the_end_it_is_behind() {
         }
     }
     stage.point(400., 300.);
-    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    stage.release();
     let part = |stage: &Stage| stage.desk.capture(1).part((0, 260, 460, 340));
     let mut film = Vec::new();
     for _ in 0..4 {
@@ -658,4 +663,37 @@ fn an_app_flies_back_to_where_its_place_is_by_then() {
     let [there, after] = [&pictures[4], &pictures[5]];
     let [_, _, width, _] = changed(&crop(there, 120, 90), &crop(after, 120, 90));
     assert!(width < 60, "it lies over its own place, or something else than that would differ: {width}");
+}
+
+#[test]
+fn an_app_is_carried_to_another_output_and_back() {
+    let settings = pinned(3, "");
+    let outputs = &["960x640", "960x640"];
+    let stage = Scene { outputs, settings: &settings, apps: &APPS, ..Scene::default() }.open();
+    stage.overview(1);
+    stage.point(20., 500.);
+    let both = || [1, 2].map(|output| stage.foot(output, 100));
+    let rest = both();
+    // The three, a line, the one that runs and the button. The dash is on the primary output only.
+    let [first, third] = [343.5, 471.5];
+    stage.carry((first, ACROSS), (980., ACROSS));
+    let mut film = vec![Image::row(&both())];
+    stage.release();
+    for _ in 0..3 {
+        stage.desk.advance(Duration::from_millis(60));
+        film.push(Image::row(&both()));
+    }
+    stage.settle();
+    assert!(both() == rest, "it flies back over the edge between them");
+    assert_eq!(pins(&stage), ["Browser", "Videos", "Music"]);
+
+    stage.carry((first, ACROSS), (1400., ACROSS));
+    stage.point(third + 40., ACROSS);
+    stage.settle();
+    film.push(Image::row(&both()));
+    let Image { width, height, .. } = film[0];
+    let pixels = film.iter().flat_map(|picture| picture.pixels.clone()).collect();
+    golden!("shell", "dash-two-outputs", Image { width, height: height * film.len() as u32, pixels });
+    let_go(&stage, &[]);
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser"]);
 }
