@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
+use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, Event, WindowState};
 use dwerg_test::{Client, Desk, Role, ScriptedClient};
 
 const BLUE: [u8; 4] = [0x35, 0x84, 0xe4, 255];
@@ -117,6 +118,11 @@ fn a_callback_outlives_the_output_of_its_window() {
 #[test]
 fn a_callback_outlives_all_outputs() {
     let (desk, mut app) = unplugged_with_a_callback_owed();
+    let mut shell = desk.connect_as(Client::Shell);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    model.set_window_state(1, WindowState::Minimized, 1);
+    shell.sync();
+    desk.advance(ms(100));
     desk.control(&Command::Disconnect { output: 2 });
     desk.advance(ms(2000));
     app.sync();
@@ -125,4 +131,110 @@ fn a_callback_outlives_all_outputs() {
     desk.advance(ms(2000));
     app.sync();
     assert_eq!(app.heard.frames, 2);
+}
+
+#[test]
+fn a_window_is_drawn_again_when_the_last_output_comes_back() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = desk.connect();
+    app.window("org.example.App", (100, 100), 0xff35_84e4);
+    desk.frame();
+    assert_eq!(desk.capture(1).at(320, 240), BLUE);
+    desk.control(&Command::Disconnect { output: 1 });
+    desk.advance(ms(100));
+    desk.control(&Command::Connect { output: "640x480".into() });
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(2).at(320, 240), BLUE);
+}
+
+#[test]
+fn a_window_that_draws_or_opens_while_there_is_no_output_is_seen_on_the_next() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (400, 400), 0xff35_84e4);
+    desk.control(&Command::Disconnect { output: 1 });
+    app.commit(&window.surface, (400, 400), 0xff00_ff00);
+    app.window("org.example.New", (100, 100), 0xff35_84e4);
+    desk.control(&Command::Connect { output: "640x480".into() });
+    desk.advance(ms(100));
+    let image = desk.capture(2);
+    assert_eq!((image.at(150, 240), image.at(320, 240)), (GREEN, BLUE));
+}
+
+/// The workspaces of the first output, in their order.
+fn workspaces(shell: &ScriptedClient) -> Vec<u32> {
+    let mut row = std::collections::BTreeMap::new();
+    for event in &shell.heard.desktop {
+        match event {
+            Event::Workspace { workspace, output: 1, index, .. } => drop(row.insert(*workspace, *index)),
+            Event::WorkspaceRemoved { workspace } => drop(row.remove(workspace)),
+            _ => {}
+        }
+    }
+    let mut row: Vec<_> = row.into_iter().collect();
+    row.sort_by_key(|(_, index)| *index);
+    row.into_iter().map(|(workspace, _)| workspace).collect()
+}
+
+fn click(desk: &Desk, x: f64, y: f64) {
+    const LEFT: u32 = 0x110;
+    desk.control(&Command::Pointer { x, y });
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    desk.control(&Command::Button { code: LEFT, pressed: false });
+    desk.advance(ms(100));
+}
+
+/// A desk with a green panel, one blue window that is as large as the output, and the model.
+fn with_a_large_window() -> (Desk, ScriptedClient, ScriptedClient, DwergDesktopV1) {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = desk.connect_as(Client::Shell);
+    let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, 0xff00_ff00);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let mut app = desk.connect();
+    app.window("org.example.App", (640, 480), 0xff35_84e4);
+    shell.sync();
+    (desk, shell, app, model)
+}
+
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+
+#[test]
+fn a_game_on_another_workspace_is_neither_seen_nor_clicked() {
+    let (desk, mut shell, _app, model) = with_a_large_window();
+    model.set_window_state(1, WindowState::Fullscreen, 1);
+    shell.sync();
+    desk.advance(ms(100));
+    let game = desk.capture(1);
+    assert_eq!((game.at(320, 10), game.at(320, 240)), (BLUE, BLUE));
+
+    let row = workspaces(&shell);
+    model.activate_workspace(row[1]);
+    shell.sync();
+    desk.advance(ms(100));
+    let empty = desk.capture(1);
+    assert_eq!(empty.at(320, 10), GREEN, "the panel is back");
+    assert_ne!(empty.at(320, 240), BLUE);
+    click(&desk, 320., 240.);
+    assert_ne!(desk.capture(1).at(320, 240), BLUE, "the click went to a window nobody sees");
+
+    model.activate_workspace(row[0]);
+    shell.sync();
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).at(320, 10), BLUE);
+}
+
+#[test]
+fn a_minimized_window_is_neither_seen_nor_clicked() {
+    let (desk, mut shell, _app, model) = with_a_large_window();
+    model.set_window_state(1, WindowState::Minimized, 1);
+    shell.sync();
+    desk.advance(ms(100));
+    assert_ne!(desk.capture(1).at(320, 240), BLUE);
+    click(&desk, 320., 240.);
+    assert_ne!(desk.capture(1).at(320, 240), BLUE, "the click brought it back");
+    model.activate_window(1);
+    shell.sync();
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).at(320, 240), BLUE);
 }

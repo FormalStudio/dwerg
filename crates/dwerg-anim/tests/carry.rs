@@ -111,10 +111,11 @@ fn play(rate: f64, moments: &[f64]) -> f64 {
             let scale = (sheet.scale - f64::from(theirs.scale)).abs() * 96.;
             // The shadow is 18 px down at full height.
             let height = (sheet.height - f64::from(theirs.height)).abs() * 18.;
-            worst = worst.max(off).max(scale).max(height);
+            let apart = (sheet.apart - f64::from(theirs.apart)).abs();
+            worst = worst.max(off).max(scale).max(height).max(apart);
             assert!(
-                off < 0.1 && scale < 0.1 && height < 0.1,
-                "sheet {i} at {time} and {rate} Hz: {off} {scale} {height}"
+                off < 0.1 && scale < 0.1 && height < 0.1 && apart < 0.1,
+                "sheet {i} at {time} and {rate} Hz: {off} {scale} {height} {apart}"
             );
         }
         // The circle is 23 px. It starts when the second sheet arrives, which the prototype sees up to a step off.
@@ -183,8 +184,12 @@ fn neither_a_release_nor_a_catch_makes_a_sheet_jump() {
             assert!((a.x - b.x).hypot(a.y - b.y) < 1e-9 && (a.scale - b.scale).abs() < 1e-9, "{a:?} {b:?}");
             assert!((a.height - b.height).abs() < 1e-9);
         }
+        for ms in [0, 1] {
+            let (a, b) = (a.badge(now), b.badge(now + Duration::from_millis(ms)));
+            assert!((a - b).abs() < 0.03, "the count goes from {a} to {b} at {now:?} in {ms} ms");
+        }
     };
-    let places = [(100., 100.), (200., 100.), (300., 100.)];
+    let places = [(100., 100.), (400., 100.), (700., 100.)];
     for way in [Way::SetDown, Way::Home] {
         for ms in [0, 40, 120, 250, 400] {
             let mut carry = held();
@@ -204,6 +209,27 @@ fn neither_a_release_nor_a_catch_makes_a_sheet_jump() {
             let (sheet, x) = (carry.sheet(0, later), hand.position().0);
             assert!((x - sheet.x - 9. * sheet.scale / top.scale).abs() < 0.05, "{} {}", x - sheet.x, sheet.scale);
         }
+    }
+}
+
+#[test]
+fn the_count_waits_for_the_second_sheet_at_any_pace() {
+    let far = [(500., 500.), (4500., 500.)];
+    let gathers = |carry: &Carry, start: f64, pace: f64| {
+        for ms in 0..5000 {
+            let now = at(start + f64::from(ms) / 1000.);
+            let (badge, apart) = (carry.badge(now), carry.sheet(1, now).apart);
+            assert!(apart < 27. || badge == 0., "{badge} after {ms} ms at pace {pace}, {apart} px away");
+        }
+        assert!(carry.badge(at(start + 5.)) == 1. && carry.is_settled(at(start + 5.)), "pace {pace}");
+    };
+    for pace in [0.25, 1., 4.] {
+        let mut carry = Carry::lift(at(0.), Hand::at(at(0.), 500., 500.), (500., 500.), &far, Pace::new(pace));
+        assert!(!carry.is_settled(at(0.)));
+        gathers(&carry, 0., pace);
+        carry.release(at(6.), Way::Home, &far);
+        carry.catch(at(12.), Hand::at(at(12.), 500., 500.));
+        gathers(&carry, 12., pace);
     }
 }
 

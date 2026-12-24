@@ -50,6 +50,8 @@ const STEP: f64 = 7.;
 const TRAIL: [(f64, f64); 3] = [(1., 0.), (13., 0.013), (20., 0.022)];
 /// The count appears when the second sheet is this near to its place.
 const GATHERED: f64 = 26.;
+/// Milliseconds after which the second sheet has arrived from anywhere, at the slowest pace.
+const SEARCH: u64 = 2100;
 /// Counts as far apart: a sheet in flight is in no stack.
 const APART: f64 = 200.;
 
@@ -98,6 +100,8 @@ pub struct Carry {
     spread: Motion,
     opacity: Motion,
     badge: Motion,
+    /// When the second sheet is near enough for the count, and how that appears from then on.
+    gathered: Option<(Time, Motion)>,
     flight: Option<[Flight; 3]>,
     over: Over,
     pace: Pace,
@@ -117,6 +121,7 @@ impl Carry {
             spread: Motion::at(1.),
             opacity: Motion::at(1.),
             badge: Motion::at(0.),
+            gathered: None,
             flight: None,
             over: Over::Nothing,
             pace,
@@ -168,6 +173,8 @@ impl Carry {
         }
         self.flight = Some(flight);
         self.opacity.pull(now, 1., Spring::MOVE.at(self.pace));
+        self.badge = *self.count_at(now);
+        self.gathered = None;
         self.badge.pull(now, 0., Spring::QUICK.at(self.pace));
     }
 
@@ -228,7 +235,11 @@ impl Carry {
 
     /// How much of the circle with the count is there, from 0 to 1. One thing alone has none.
     pub fn badge(&self, time: Time) -> f64 {
-        self.badge.sample(time).value
+        self.count_at(time).sample(time).value
+    }
+
+    fn count_at(&self, time: Time) -> &Motion {
+        self.gathered.as_ref().filter(|(from, _)| time >= *from).map_or(&self.badge, |(_, appears)| appears)
     }
 
     /// Whether a released sheet lies in its place, so the target can draw the real thing there.
@@ -245,7 +256,8 @@ impl Carry {
         let hand = self.flight.is_some() || speed.0.hypot(speed.1) < 1.;
         hand && still(&self.spread)
             && still(&self.opacity)
-            && still(&self.badge)
+            && self.gathered.is_none_or(|(from, _)| time >= from)
+            && still(self.count_at(time))
             && self.sheets.iter().all(|s| s.place.is_settled(time) && still(&s.scale) && still(&s.height))
     }
 
@@ -287,8 +299,11 @@ impl Carry {
             let (x, y) = self.sheets[1].place.sample(time);
             x.value.hypot(y.value) < GATHERED
         };
-        let arrives = (0..1000).map(|ms| now + Duration::from_millis(ms)).find(|time| near(*time));
-        self.badge.pull(arrives.unwrap_or(now), 1., Spring::OPEN.at(self.pace));
+        let after = |ms| now + Duration::from_millis(ms);
+        let arrives = (0..SEARCH).map(after).find(|time| near(*time)).unwrap_or(after(SEARCH));
+        let mut appears = self.badge;
+        appears.pull(arrives, 1., Spring::OPEN.at(self.pace));
+        self.gathered = Some((arrives, appears));
     }
 
     fn dress(&mut self, now: Time) {

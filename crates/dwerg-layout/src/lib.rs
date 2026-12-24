@@ -27,6 +27,8 @@ mod workspaces;
 
 pub use desktop::{Change, Command, Desktop};
 pub use geometry::{Insets, Point, Rect, Size};
-pub use model::{Level, NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId};
+pub use model::{
+    Edges, Level, NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+};
 pub use overview::{Placement, Strip, View};
 pub use rules::{Count, Displays, Pin, Rules};

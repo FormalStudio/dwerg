@@ -6,6 +6,9 @@ use std::time::Duration;
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Client, Desk, DeskOptions, Report, Role, ScriptedClient, budget, golden, probe, program};
 
+/// Longer than a popup takes to open.
+const OPENING: Duration = Duration::from_millis(500);
+
 fn start(clock: ClockKind) -> Desk {
     Desk::with(DeskOptions {
         outputs: vec!["640x480@60".into(), "1280x960@60*2+notch=200x64".into()],
@@ -32,14 +35,14 @@ fn a_gpui_shell_is_drawn_on_two_outputs_of_different_scale() {
     desk.control(&Command::Pointer { x: 320., y: 300. });
     desk.until("everything is drawn", |r| drawn(r) && popup(r) == Some((1, (300, 200))));
     toggle();
-    desk.frame();
+    desk.advance(OPENING);
     golden!("core", "shell-1x", desk.capture(1));
 
     toggle();
     desk.control(&Command::Pointer { x: 900., y: 300. });
     toggle();
     desk.until("the popup is sharp on the other output", |r| popup(r) == Some((2, (600, 400))));
-    desk.frame();
+    desk.advance(OPENING);
     golden!("core", "shell-2x", desk.capture(2));
 }
 

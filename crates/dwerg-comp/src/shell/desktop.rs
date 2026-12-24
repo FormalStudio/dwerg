@@ -48,7 +48,9 @@ impl State {
                 _ => {}
             }
         }
-        for to in &self.shell.desktops {
+        // It is told nothing of places, which change with every step of a drag.
+        let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
+        for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
             for change in changes {
                 match change {
                     Change::Output(id) => self.send_output(to, *id),
@@ -58,13 +60,13 @@ impl State {
                     Change::Window(id) => self.send_window(to, *id),
                     Change::WindowRemoved(id) if gone.contains(id) => to.window_removed(id.raw()),
                     Change::Focus(id) => to.focus(self.listed(*id)),
-                    Change::WindowRemoved(_) | Change::Stacking(_) => {}
+                    Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
             to.done();
         }
         self.take_numbers();
-        let moved = changes.iter().any(|change| matches!(change, Change::Window(_)));
+        let moved = changes.iter().any(|change| matches!(change, Change::Window(_) | Change::Place(_)));
         if moved && self.desktop.view() != View::Desktop {
             self.lay_labels();
         }
@@ -96,7 +98,7 @@ impl State {
         let (Some(info), Some(rect)) = (self.outputs.info(id), self.outputs.rect(id)) else { return };
         let mut flags = OutputFlags::empty();
         flags.set(OutputFlags::Builtin, info.builtin);
-        flags.set(OutputFlags::Primary, self.outputs.ids().first() == Some(&id));
+        flags.set(OutputFlags::Primary, self.desktop.layout().primary_output() == Some(id));
         let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
         to.output(id.raw(), info.name.clone(), info.description.clone(), x, y, width, height, info.scale, flags);
     }

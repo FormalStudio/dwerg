@@ -84,11 +84,19 @@ pub struct DesktopState {
     layers: BTreeMap<OutputId, [NodeId; Layer::ALL.len()]>,
     /// Each window's node, and the layer it is in.
     windows: BTreeMap<WindowId, (NodeId, NodeId)>,
+    /// Those whose node is a new one, without their surfaces.
+    bare: Vec<WindowId>,
 }
 
 impl Default for DesktopState {
     fn default() -> Self {
-        Self { layout: Desktop::new(), view: View::Desktop, layers: BTreeMap::new(), windows: BTreeMap::new() }
+        Self {
+            layout: Desktop::new(),
+            view: View::Desktop,
+            layers: BTreeMap::new(),
+            windows: BTreeMap::new(),
+            bare: Vec::new(),
+        }
     }
 }
 
@@ -109,7 +117,8 @@ impl DesktopState {
     }
 
     fn add_layers(&mut self, scene: &mut Scene, output: OutputId, root: NodeId) {
-        if self.layers.contains_key(&output) {
+        // They go with their output, which may come back under the same number.
+        if self.layers.get(&output).is_some_and(|layers| scene.node(layers[0]).is_some()) {
             return;
         }
         let layers = Layer::ALL.map(|_| scene.insert(root, Node::new(Rect::default(), Content::None)));
@@ -122,7 +131,7 @@ impl DesktopState {
     fn follow(&mut self, scene: &mut Scene, changes: &[Change]) {
         for change in changes {
             match change {
-                Change::Window(id) => self.place_window(scene, *id),
+                Change::Window(id) | Change::Place(id) => self.place_window(scene, *id),
                 Change::WindowRemoved(id) => {
                     if let Some((node, _)) = self.windows.remove(id) {
                         scene.remove(node);
@@ -146,7 +155,7 @@ impl DesktopState {
         }
     }
 
-    /// Puts a window where the layout has it.
+    /// Puts a window where the layout has it. Its node is a new one when the last went away with the last output.
     fn place_window(&mut self, scene: &mut Scene, id: WindowId) {
         let layout = &self.layout;
         let Some(window) = layout.window(id) else { return };
@@ -156,14 +165,18 @@ impl DesktopState {
             Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height);
         let layer = Layer::of_window(layout.level(id), layout.is_over_panel(id), self.view);
         let Some(layer) = self.layer(on.id, layer) else { return };
-        let Some((node, before)) = self.windows.get(&id).copied() else {
-            if let Some(node) = scene.insert(layer, Node::new(rect, Content::None)) {
+        let visible = layout.is_visible(id);
+        let known = self.windows.get(&id).copied().filter(|(node, _)| scene.node(*node).is_some());
+        let Some((node, before)) = known else {
+            if let Some(node) = scene.insert(layer, Node { visible, ..Node::new(rect, Content::None) }) {
                 self.windows.insert(id, (node, layer));
+                self.bare.push(id);
             }
             return;
         };
         if let Some(node) = scene.node_mut(node) {
             node.rect = rect.into();
+            node.visible = visible;
         }
         if before != layer {
             scene.reparent(node, layer);
@@ -181,9 +194,10 @@ impl State {
             return;
         }
         self.desktop.follow(&mut self.scene, &changes);
+        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         for change in &changes {
             match change {
-                Change::Window(id) => self.window_placed(*id),
+                Change::Window(id) | Change::Place(id) => self.window_placed(*id),
                 Change::Focus(_) => self.windows_placed(),
                 _ => {}
             }
@@ -205,8 +219,7 @@ impl State {
 
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
-        let Some(rect) = self.desktop.layout.window(id).map(|window| window.rect) else { return };
-        self.apply(Command::SetRect { window: id, rect: Rect::new(rect.x, rect.y, size.width, size.height) });
+        self.apply(Command::SetSize { window: id, size });
     }
 
     /// Opens, changes or closes the overview.
@@ -297,7 +310,7 @@ mod tests {
             let mut shown = Self { desktop, scene, panel };
             let rect = Rect::new(0., 0., 1920., 1080.);
             let reserved = Insets { top: 32., ..Insets::default() };
-            shown.apply(Command::SetOutput(Output { id: output(), rect, reserved, notch: None }));
+            shown.apply(Command::SetOutputs(vec![Output { id: output(), rect, reserved, notch: None }]));
             shown
         }
 
@@ -362,5 +375,19 @@ mod tests {
         // Its parent is set on the way, as xdg-shell allows.
         shown.apply(Command::SetParent { window: id(3), parent: Some(id(1)) });
         assert_eq!(shown.in_front(), (3, 1));
+    }
+
+    #[test]
+    fn a_dialog_goes_with_its_minimized_parent() {
+        let mut shown = Shown::new();
+        shown.open(1, None, false);
+        shown.open(2, None, false);
+        shown.open(3, Some(2), false);
+        assert_eq!(shown.in_front(), (3, 0));
+        let state = |minimized| WindowState { minimized, ..WindowState::default() };
+        shown.apply(Command::SetState { window: id(2), state: state(true) });
+        assert_eq!(shown.in_front(), (1, 0));
+        shown.apply(Command::SetState { window: id(2), state: state(false) });
+        assert_eq!(shown.in_front(), (3, 0));
     }
 }

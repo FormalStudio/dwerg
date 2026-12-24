@@ -136,9 +136,10 @@ impl State {
         self.offer_buffers();
         self.add_output_nodes(id, info.size, info.scale);
         self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
-        self.apply(Command::SetOutput(LayoutOutput { id, rect, reserved: Insets::default(), notch }));
+        let new = LayoutOutput { id, rect, reserved: Insets::default(), notch };
+        let all = self.desktop.layout().outputs().filter(|output| output.id != id).cloned().chain([new]);
+        self.apply(Command::SetOutputs(all.collect()));
         if let Some((last, _)) = self.outputs.last.clone() {
-            self.windows_placed();
             self.after(LAST_STAYS, move |state| {
                 if let Some((output, global)) = state.outputs.last.take_if(|(output, _)| *output == last) {
                     state.retire(output, global);
@@ -162,7 +163,8 @@ impl State {
     /// A display is gone. For the backend.
     pub fn remove_output(&mut self, id: OutputId) {
         let Some(entry) = self.outputs.entries.remove(&id) else { return };
-        self.apply(Command::RemoveOutput(id));
+        let left = self.desktop.layout().outputs().filter(|output| output.id != id).cloned();
+        self.apply(Command::SetOutputs(left.collect()));
         self.finish_surfaces(id);
         self.scene.remove_output(id);
         self.remove_frames(id);

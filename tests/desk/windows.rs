@@ -345,6 +345,43 @@ fn a_shadow_is_not_part_of_the_window() {
 }
 
 #[test]
+fn a_window_lies_as_before_when_the_last_output_comes_back() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "shadow", (100., 100.), (100, 100), BLUE);
+    window.xdg.set_window_geometry(20, 20, 60, 60);
+    window.surface.commit();
+    let popup = app.bare_popup(Some(&window.xdg), &app.below((50, 50), (0, 0, 10, 10)));
+    app.show_popup(&popup, (50, 50), GREEN);
+    let edges = |output| {
+        desk.frame();
+        let picture = desk.capture(output);
+        [(79, 80), (80, 80), (179, 179), (180, 179)].map(|(x, y)| picture.at(x, y) == rgba(BLUE))
+    };
+    assert_eq!(edges(1), [false, true, true, false]);
+    desk.control(&Command::Disconnect { output: 1 });
+    desk.advance(ms(100));
+    desk.control(&Command::Connect { output: "640x480".into() });
+    assert_eq!(edges(2), [false, true, true, false]);
+    app.sync();
+    assert!(app.last(&popup.popup, "PopupDone").is_some(), "what hung from it is gone");
+}
+
+#[test]
+fn a_window_that_draws_itself_wider_stays_on_its_output() {
+    let desk = Desk::start(&["1920x1080", "1920x1080"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "wide", (1450., 100.), (800, 100), BLUE);
+    app.paint(&window.surface, (1000, 100), GREEN);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    assert_eq!(app.order(&[window.surface.id()]), ["Enter"]);
+    assert_eq!(app.last(&window.surface, "Enter"), Some(format!("Enter {{ output: {:?} }}", app.outputs[0]).as_str()));
+    assert_eq!(desk.capture(1).at(1500, 150), rgba(GREEN));
+}
+
+#[test]
 fn input_goes_through_what_is_not_in_the_input_region() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);

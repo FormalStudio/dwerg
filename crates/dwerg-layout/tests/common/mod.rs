@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
 use dwerg_layout::{
-    Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId, WindowState,
-    WorkspaceId,
+    Change, Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId,
+    WindowState, WorkspaceId,
 };
 
 pub fn w(raw: u32) -> WindowId {
@@ -44,8 +44,13 @@ pub fn rules(count: Count, displays: Displays) -> Rules {
 pub fn desktop(outputs: u32, rules: Rules) -> Desktop {
     let mut desktop = Desktop::new();
     desktop.apply(Command::SetRules(rules));
-    (1..=outputs).for_each(|raw| drop(desktop.apply(Command::SetOutput(output(raw)))));
+    connect(&mut desktop, &(1..=outputs).collect::<Vec<_>>());
     desktop
+}
+
+/// These are all outputs there are.
+pub fn connect(desktop: &mut Desktop, outputs: &[u32]) -> Vec<Change> {
+    desktop.apply(Command::SetOutputs(outputs.iter().copied().map(output).collect()))
 }
 
 pub fn row(desktop: &Desktop, raw: u32) -> Vec<WorkspaceId> {

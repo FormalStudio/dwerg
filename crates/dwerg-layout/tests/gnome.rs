@@ -61,6 +61,10 @@ fn compare(name: &str, desktop: &Desktop, count: usize) {
         compared += 1;
     }
     assert_eq!(compared, count);
+    let screen = desktop.output(o(1)).unwrap().rect;
+    let seen = |r: &Rect| r.x < screen.width && r.x + r.width > 0. && r.y < screen.height && r.y + r.height > 0.;
+    let ours = placement.windows.iter().filter(|(_, rect)| seen(rect)).count();
+    assert_eq!(ours, count, "{name}: a preview that GNOME does not have");
 
     // GNOME reports the active workspace after those beside it.
     let mut backgrounds = all_of(&theirs, ".workspace-background");

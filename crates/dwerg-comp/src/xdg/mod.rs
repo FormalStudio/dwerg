@@ -8,7 +8,7 @@ mod popup;
 
 use std::collections::BTreeMap;
 
-use dwerg_layout::{Command, NewWindow, OutputId, Point, Rect, Size, Tile, WindowId, WindowState};
+use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
 use smithay::{
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -122,26 +122,21 @@ impl Xdg {
     }
 }
 
-/// Whether a window with this state has the size it was given and no other.
-fn has_fixed_size(state: &WindowState) -> bool {
-    state.fullscreen || state.maximized || state.tile.is_some()
-}
-
 fn whole(size: Size) -> (i32, i32) {
     (size.width.round() as i32, size.height.round() as i32)
 }
 
 impl Entry {
-    /// Tells a window its state, its size and the room there is, when something of that is news.
-    fn configure(&mut self, state: &WindowState, active: bool, size: Size, room: Rect) {
+    /// Tells a window its state, its size and what there is room for, when something of that is news.
+    fn configure(&mut self, state: &WindowState, tiled: Edges, active: bool, size: Size, bounds: Size) {
         let flags = [
             (xdg_toplevel::State::Activated, active),
             (xdg_toplevel::State::Maximized, state.maximized),
             (xdg_toplevel::State::Fullscreen, state.fullscreen),
-            (xdg_toplevel::State::TiledLeft, state.tile == Some(Tile::Left)),
-            (xdg_toplevel::State::TiledRight, state.tile == Some(Tile::Right)),
-            (xdg_toplevel::State::TiledTop, state.tile.is_some()),
-            (xdg_toplevel::State::TiledBottom, state.tile.is_some()),
+            (xdg_toplevel::State::TiledLeft, tiled.left),
+            (xdg_toplevel::State::TiledRight, tiled.right),
+            (xdg_toplevel::State::TiledTop, tiled.top),
+            (xdg_toplevel::State::TiledBottom, tiled.bottom),
         ];
         self.toplevel.with_pending_state(|pending| {
             for (flag, on) in flags {
@@ -151,7 +146,7 @@ impl Entry {
                     pending.states.unset(flag)
                 };
             }
-            pending.bounds = Some(whole(room.size()).into());
+            pending.bounds = Some(whole(bounds).into());
         });
         let resized = whole(size) != whole(self.size);
         if resized || self.toplevel.has_pending_changes() {
@@ -231,26 +226,38 @@ impl State {
         };
         if !entry.mapped {
             entry.mapped = true;
-            self.map_window(id, root, geometry.size());
+            self.map_window(id, geometry.size());
         } else {
             let answered = entry.has_answered();
             if answered {
                 (entry.size, entry.resize) = (geometry.size(), None);
             }
-            self.apply(Command::SetLimits { window: id, min_size, max_size });
-            if answered && self.desktop.layout().window(id).is_some_and(|window| !has_fixed_size(&window.state)) {
+            let limits = self.desktop.layout().window(id).map(|window| (window.min_size, window.max_size));
+            if limits != Some((min_size, max_size)) {
+                self.apply(Command::SetLimits { window: id, min_size, max_size });
+            }
+            if answered {
                 self.resized(id, geometry.size());
             }
         }
         self.move_tree(root, Point::new(-geometry.x, -geometry.y));
     }
 
-    fn map_window(&mut self, id: WindowId, root: &WlSurface, size: Size) {
+    fn map_window(&mut self, id: WindowId, size: Size) {
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize) = (size, None);
+        let Some(new) = self.new_window(id, size) else { return };
+        #[cfg(feature = "test-control")]
+        self.xdg.wishes.remove(&self.xdg.info(id).app_id);
+        self.apply(Command::AddWindow(new));
+    }
+
+    /// What the layout is told of a window that opens.
+    fn new_window(&self, id: WindowId, size: Size) -> Option<NewWindow> {
+        let entry = self.xdg.windows.get(&id)?;
         let (state, output) = entry.wanted;
         let parent = entry.toplevel.parent().and_then(|parent| self.xdg.window(&parent));
-        let (min_size, max_size) = limits(root);
+        let (min_size, max_size) = limits(entry.toplevel.wl_surface());
         #[allow(unused_mut, reason = "only a test wishes for something else")]
         let mut new = NewWindow {
             id,
@@ -265,13 +272,21 @@ impl State {
             listed: true,
         };
         #[cfg(feature = "test-control")]
-        if let Some(wish) = self.xdg.wishes.remove(&self.xdg.info(id).app_id) {
+        if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
             (new.place, new.listed, new.focus) = (wish.place, wish.listed, wish.focus);
             new.state.level = wish.level;
         }
-        self.apply(Command::AddWindow(new));
-        if let Some(node) = self.window_node(id) {
-            self.show_tree(root, node);
+        Some(new)
+    }
+
+    /// Lays the surfaces of a window into its node, which is a new one. What hung from the old one went with it.
+    pub(crate) fn show_window(&mut self, id: WindowId) {
+        let (Some(root), Some(node)) = (self.xdg.surface(id).cloned(), self.window_node(id)) else { return };
+        self.dismiss_popups_of(&root);
+        self.drop_tree(&root);
+        self.show_tree(&root, node);
+        if let Some(geometry) = geometry(&root) {
+            self.move_tree(&root, Point::new(-geometry.x, -geometry.y));
         }
     }
 
@@ -283,19 +298,23 @@ impl State {
 
     /// The first configure of a window, or another one for what it asked for before its first picture.
     fn configure_unmapped(&mut self, id: WindowId) {
-        let Some((state, output)) = self.xdg.windows.get(&id).map(|entry| entry.wanted) else { return };
-        let output = output.or_else(|| self.output_in_use());
-        let Some(room) = output.and_then(|output| self.room(output, state.fullscreen)) else { return };
+        let Some(new) = self.new_window(id, Size::default()) else { return };
+        let size = self.desktop.layout().first_size(&new).unwrap_or_default();
+        let bounds = self.bounds(new.output, new.state.fullscreen);
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
-        let size = if has_fixed_size(&state) { room.size() } else { Size::default() };
         let root = entry.toplevel.wl_surface().clone();
-        entry.configure(&state, false, size, room);
+        entry.configure(&new.state, Edges::default(), false, size, bounds);
         self.scale_for(&root);
     }
 
     /// What a window can cover on an output, on the desktop.
     fn room(&self, output: OutputId, fullscreen: bool) -> Option<Rect> {
         if fullscreen { self.outputs.rect(output) } else { self.desktop.layout().work_area(output) }
+    }
+
+    /// The size of that, or 0 by 0 when it is not known, as the protocol has it.
+    fn bounds(&self, output: Option<OutputId>, fullscreen: bool) -> Size {
+        output.and_then(|output| self.room(output, fullscreen)).map(Rect::size).unwrap_or_default()
     }
 
     /// The output a window belongs to.
@@ -312,13 +331,13 @@ impl State {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id).cloned() else { return };
         let active = layout.focus() == Some(id);
-        let room = output.and_then(|output| self.room(output, window.state.fullscreen)).unwrap_or(window.rect);
+        let (bounds, tiled) = (self.bounds(output, window.state.fullscreen), layout.tiled(id));
         let Some(entry) = self.xdg.windows.get(&id).filter(|entry| entry.mapped) else { return };
         let root = entry.toplevel.wl_surface().clone();
         let moved = self.is_tree_elsewhere(&root);
         let left = if moved { self.tree_enters(&root) } else { None };
         if let Some(entry) = self.xdg.windows.get_mut(&id) {
-            entry.configure(&window.state, active, window.rect.size(), room);
+            entry.configure(&window.state, tiled, active, window.rect.size(), bounds);
         }
         if moved {
             self.tree_leaves(&root, left.as_ref());

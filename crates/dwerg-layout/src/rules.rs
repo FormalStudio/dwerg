@@ -7,13 +7,12 @@ pub struct Rules {
     pub count: Count,
     /// `workspaces.displays`.
     pub displays: Displays,
-    /// The output with the dash and the search. Without one, or while it is not connected, it is the output with the
-    /// lowest number.
+    /// The output with the dash and the search. Without one, or while it is not connected, it is the first of
+    /// [`Command::SetOutputs`](crate::Command::SetOutputs).
     pub primary: Option<OutputId>,
     /// `workspaces.pin`. They count with [`Displays::Separate`] and a fixed count, since only then a workspace has a
-    /// number that stays. A pin is soft: while its output is not connected, the workspace is on the primary one.
-    ///
-    /// An output that comes back has a new number, so the pins are sent again after it.
+    /// number that stays. A pin is soft: while its output is not connected, the workspace is on the primary one, and it
+    /// goes back when the output does.
     pub pins: Vec<Pin>,
 }
 

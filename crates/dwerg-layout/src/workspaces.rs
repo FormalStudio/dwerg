@@ -1,11 +1,13 @@
 //! Which workspaces there are, on which output, and what moves when that changes.
 
-use crate::{Desktop, Displays, Output, OutputId, WindowId, Workspace, WorkspaceId, desktop::Screen, rules::trim};
+use crate::{
+    Desktop, Displays, Output, OutputId, Rect, WindowId, Workspace, WorkspaceId, desktop::Screen, rules::trim,
+};
 
 impl Desktop {
     pub(crate) fn primary(&self) -> OutputId {
         let wanted = self.rules.primary.filter(|id| self.screens.contains_key(id));
-        wanted.or_else(|| self.screens.keys().next().copied()).unwrap_or(OutputId::UNSEEN)
+        wanted.or_else(|| self.order.first().copied()).unwrap_or(OutputId::UNSEEN)
     }
 
     /// The output of a workspace. Every window's workspace has one.
@@ -68,27 +70,32 @@ impl Desktop {
         }
     }
 
-    /// Puts windows on a workspace. On another output they have the same place in it, as far as it has room.
     pub(crate) fn move_windows(&mut self, windows: &[WindowId], workspace: WorkspaceId) {
-        let to = self.output_of(workspace);
         for id in windows {
-            let Some(from) = self.windows.get(id).map(|w| self.output_of(w.workspace)) else { continue };
             self.windows.entry(*id).and_modify(|w| w.workspace = workspace);
-            if from != to {
-                let from = self.screens[&from].output.clone();
-                self.shift(&[*id], &from, to);
-            }
         }
     }
 
-    fn shift(&mut self, windows: &[WindowId], from: &Output, to: OutputId) {
-        let to = &self.screens[&to].output;
-        for id in windows {
-            if let Some(window) = self.windows.get_mut(id) {
+    /// Gives each window that is on another output now, or whose output is elsewhere or has another size, the same place
+    /// in it, as far as it has room. That is one step from where it was, whatever the outputs and workspaces went through.
+    pub(crate) fn follow_outputs(&mut self, before: &Self) {
+        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+            let Some(was) = before.windows.get(&id) else { continue };
+            let Some(on) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) else { continue };
+            let (from, to) = (&before.screens[&before.output_of(was.workspace)].output, &self.screens[&on].output);
+            if from.rect == to.rect {
+                continue;
+            }
+            // An output that is only elsewhere takes its windows along, also those that are partly outside.
+            let same = from.id == to.id || [from.id, to.id].contains(&OutputId::UNSEEN);
+            let same = same && from.rect.size() == to.rect.size();
+            let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
+            if let Some(window) = self.windows.get_mut(&id) {
                 let rect = window.restore.as_mut().unwrap_or(&mut window.rect);
-                rect.x += to.rect.x - from.rect.x;
-                rect.y += to.rect.y - from.rect.y;
-                *rect = rect.moved_into(to.work_area());
+                *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
+                if !same {
+                    *rect = rect.moved_into(area);
+                }
             }
         }
     }
@@ -109,16 +116,9 @@ impl Desktop {
 
     /// Moves a workspace with its windows to another output.
     fn send(&mut self, workspace: WorkspaceId, to: OutputId) {
-        let from = self.output_of(workspace);
-        if from == to {
-            return;
-        }
-        let windows = self.on(workspace);
-        let from = self.screens[&from].output.clone();
         for workspace in self.workspaces.iter_mut().filter(|w| w.id == workspace) {
             workspace.output = to;
         }
-        self.shift(&windows, &from, to);
     }
 
     /// Moves the windows of a workspace to another one and takes it away.
@@ -134,49 +134,49 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn set_output(&mut self, output: Output) {
-        let id = output.id;
-        if let Some(screen) = self.screens.get_mut(&id) {
-            let old = std::mem::replace(&mut screen.output, output);
-            if old.rect != self.screens[&id].output.rect {
-                let windows: Vec<_> = self.row(id).into_iter().flat_map(|w| self.on(w)).collect();
-                self.shift(&windows, &old, id);
+    pub(crate) fn set_outputs(&mut self, outputs: Vec<Output>) {
+        let mut set: Vec<Output> = Vec::new();
+        for output in outputs {
+            if output.id != OutputId::UNSEEN && set.iter().all(|other| other.id != output.id) {
+                set.push(output);
             }
-            return;
         }
-        let unseen = self.screens.get(&OutputId::UNSEEN).map(|screen| screen.active);
-        if let Some(active) = unseen {
-            self.screens.insert(id, Screen { output, active });
-            for workspace in self.row(OutputId::UNSEEN) {
-                self.send(workspace, id);
+        if set.is_empty() {
+            set.push(Output { id: OutputId::UNSEEN, ..self.screens[&self.led].output.clone() });
+        }
+        self.order = set.iter().map(|output| output.id).collect();
+        let gone: Vec<_> = self.screens.keys().copied().filter(|id| !self.order.contains(id)).collect();
+        let to = self.rules.primary.filter(|id| self.order.contains(id)).unwrap_or(self.order[0]);
+        for output in set {
+            let id = output.id;
+            if let Some(screen) = self.screens.get_mut(&id) {
+                screen.output = output;
+            } else if id == to && gone.contains(&self.led) {
+                self.replace(self.led, output);
+            } else {
+                let active = self.append(id);
+                self.screens.insert(id, Screen { output, active });
             }
-            self.screens.remove(&OutputId::UNSEEN);
-            (self.current, self.led) = (id, id);
-        } else {
-            let active = self.append(id);
-            self.screens.insert(id, Screen { output, active });
+        }
+        gone.into_iter().for_each(|id| self.remove_output(id, to));
+    }
+
+    /// Another output in place of the primary one, with all that was there.
+    fn replace(&mut self, old: OutputId, output: Output) {
+        let id = output.id;
+        let Some(Screen { active, .. }) = self.screens.remove(&old) else { return };
+        self.screens.insert(id, Screen { output, active });
+        self.row(old).into_iter().for_each(|workspace| self.send(workspace, id));
+        self.led = id;
+        if self.current == old {
+            self.current = id;
         }
     }
 
-    pub(crate) fn remove_output(&mut self, id: OutputId) {
-        if id == OutputId::UNSEEN || !self.screens.contains_key(&id) {
-            return;
-        }
-        let row = self.row(id);
-        let active = self.screens[&id].active;
-        let in_use = self.current == id;
-        if self.screens.len() == 1 {
-            let output = Output { id: OutputId::UNSEEN, ..self.screens[&id].output.clone() };
-            self.screens.insert(OutputId::UNSEEN, Screen { output, active });
-            row.into_iter().for_each(|workspace| self.send(workspace, OutputId::UNSEEN));
-            self.screens.remove(&id);
-            (self.current, self.led) = (OutputId::UNSEEN, OutputId::UNSEEN);
-            return;
-        }
-        let was_primary = self.led == id;
-        let wanted = self.rules.primary.filter(|primary| *primary != id && self.screens.contains_key(primary));
-        let Some(to) = wanted.or_else(|| self.screens.keys().copied().find(|other| *other != id)) else { return };
-        let shown = self.screens[&to].active;
+    fn remove_output(&mut self, id: OutputId, to: OutputId) {
+        let Some(active) = self.screens.get(&id).map(|screen| screen.active) else { return };
+        let (row, shown) = (self.row(id), self.screens[&to].active);
+        let (in_use, was_primary) = (self.current == id, self.led == id);
         match self.rules.displays {
             Displays::Together => {
                 let others = self.row(to);
@@ -187,12 +187,20 @@ impl Desktop {
             Displays::Primary if !was_primary => {
                 row.into_iter().for_each(|workspace| self.merge(workspace, shown));
             }
-            displays => {
+            Displays::Primary => {
                 row.into_iter().for_each(|workspace| self.send(workspace, to));
-                if displays == Displays::Primary {
-                    self.merge(shown, active);
+                self.merge(shown, active);
+                self.screens.entry(to).and_modify(|screen| screen.active = active);
+            }
+            Displays::Separate => {
+                row.iter().for_each(|workspace| self.send(*workspace, to));
+                // With a fixed count the order is that of the numbers.
+                if self.rules.count.fixed().is_none() {
+                    let (stay, go): (Vec<_>, Vec<_>) =
+                        std::mem::take(&mut self.workspaces).into_iter().partition(|w| !row.contains(&w.id));
+                    self.workspaces = stay.into_iter().chain(go).collect();
                 }
-                if in_use || displays == Displays::Primary {
+                if in_use {
                     self.screens.entry(to).and_modify(|screen| screen.active = active);
                 }
             }
