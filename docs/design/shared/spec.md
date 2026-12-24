@@ -205,6 +205,8 @@ none overshoots. Each starts from the value and speed of the moment, so each can
 
 * **Panel from a click:** opacity 0 to 1 and scale 0.96 to 1 from the middle of its top edge, `open`. Closing is the
   same way back with `close`.
+* **Menu or tooltip of the shell in a popup of its own:** the same, from the middle of what it hangs from. A tooltip that
+  replaces another is there at once.
 * **Popup from a key at the caret:** no motion, in or out.
 * **Reduced motion:** opacity stays, scale and travel go. `move` becomes a jump with a 100 ms fade.
 
