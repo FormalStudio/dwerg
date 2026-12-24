@@ -1,8 +1,114 @@
+diff --git a/anvil/Cargo.toml b/anvil/Cargo.toml
+index 05be75c9..4e36d614 100644
+--- a/anvil/Cargo.toml
++++ b/anvil/Cargo.toml
+@@ -11,7 +11,7 @@ bitflags = "2.2.1"
+ fps_ticker = {version = "1.0.0", optional = true}
+ image = {version = "0.25.1", default-features = false, optional = true, features = ["png"]}
+ rand = "0.10"
+-tracing = { version = "0.1.37", features = ["max_level_trace", "release_max_level_debug"] }
++tracing = { version = "0.1.37", features = ["max_level_trace", "release_max_level_trace"] }
+ tracing-subscriber = { version = "0.3.16", features = ["env-filter"] }
+ thiserror = "2"
+ xcursor = {version = "0.3.3", optional = true}
+diff --git a/anvil/src/shell/x11.rs b/anvil/src/shell/x11.rs
+index 0dd04ddc..482fa176 100644
+--- a/anvil/src/shell/x11.rs
++++ b/anvil/src/shell/x11.rs
+@@ -97,14 +97,21 @@ impl<BackendData: Backend> XwmHandler for AnvilState<BackendData> {
+         &mut self,
+         _xwm: XwmId,
+         window: X11Surface,
+-        _x: Option<i32>,
+-        _y: Option<i32>,
++        x: Option<i32>,
++        y: Option<i32>,
+         w: Option<u32>,
+         h: Option<u32>,
+         _reorder: Option<Reorder>,
+     ) {
+-        // we just set the new size, but don't let windows move themselves around freely
+         let mut geo = window.last_configure();
++        geo.loc.x = x.unwrap_or(geo.loc.x);
++        geo.loc.y = y.unwrap_or(geo.loc.y);
++        if x.is_some() || y.is_some() {
++            let elem = self.space.elements().find(|e| matches!(e.0.x11_surface(), Some(w) if w == &window)).cloned();
++            if let Some(elem) = elem {
++                self.space.map_element(elem, geo.loc, false);
++            }
++        }
+         if let Some(w) = w {
+             geo.size.w = w as i32;
+         }
+diff --git a/anvil/src/shell/xdg.rs b/anvil/src/shell/xdg.rs
+index 4056d6d0..c2e632ba 100644
+--- a/anvil/src/shell/xdg.rs
++++ b/anvil/src/shell/xdg.rs
+@@ -256,7 +256,11 @@ impl<BackendData: Backend> XdgShellHandler for AnvilState<BackendData> {
+                     .decoration_mode
+                     .map(|mode| mode == Mode::ServerSide)
+                     .unwrap_or(false);
+-                window.set_ssd(is_ssd);
++                // No title bar over a fullscreen game, or it is never scanned out.
++                let fullscreen = window.0.toplevel().is_some_and(|t| {
++                    t.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Fullscreen))
++                });
++                window.set_ssd(is_ssd && !fullscreen);
+             }
+         }
+     }
+diff --git a/anvil/src/state.rs b/anvil/src/state.rs
+index 0b11c1bb..147efe5b 100644
+--- a/anvil/src/state.rs
++++ b/anvil/src/state.rs
+@@ -133,6 +133,7 @@ impl ClientData for ClientState {
+ #[derive(Debug)]
+ pub struct AnvilState<BackendData: Backend + 'static> {
+     pub backend_data: BackendData,
++    pub probe_from_commit: bool,
+     pub socket_name: Option<String>,
+     pub display_handle: DisplayHandle,
+     pub running: Arc<AtomicBool>,
+@@ -774,6 +775,7 @@ impl<BackendData: Backend + 'static> AnvilState<BackendData> {
+ 
+         AnvilState {
+             backend_data,
++            probe_from_commit: false,
+             display_handle: dh,
+             socket_name,
+             running: Arc::new(AtomicBool::new(true)),
 diff --git a/anvil/src/udev.rs b/anvil/src/udev.rs
-index abe438e2..5c0e7696 100644
+index abe438e2..ba6ce509 100644
 --- a/anvil/src/udev.rs
 +++ b/anvil/src/udev.rs
-@@ -531,6 +531,44 @@ pub fn run_udev() {
+@@ -142,6 +142,9 @@ pub struct UdevData {
+     pointer_image: crate::cursor::Cursor,
+     debug_flags: DebugFlags,
+     keyboards: Vec<smithay::reexports::input::Device>,
++    /// `PROBE_NOW`: draw a scanned out game when it commits, not on the repaint timer.
++    now: bool,
++    dirty: bool,
+ }
+ 
+ impl UdevData {
+@@ -203,6 +206,7 @@ impl Backend for UdevData {
+     }
+ 
+     fn early_import(&mut self, surface: &wl_surface::WlSurface) {
++        self.dirty = true;
+         if let Err(err) = self.gpus.early_import(self.primary_gpu, surface) {
+             warn!("Early buffer import failed: {}", err);
+         }
+@@ -275,6 +279,8 @@ pub fn run_udev() {
+         fps_texture: None,
+         debug_flags: DebugFlags::empty(),
+         keyboards: Vec::new(),
++        now: std::env::var_os("PROBE_NOW").is_some(),
++        dirty: false,
+     };
+     let mut state = AnvilState::init(display, event_loop.handle(), data, true);
+ 
+@@ -531,11 +537,52 @@ pub fn run_udev() {
       * And run our loop
       */
  
@@ -47,7 +153,15 @@ index abe438e2..5c0e7696 100644
      while state.running.load(Ordering::SeqCst) {
          let result = event_loop.dispatch(Some(Duration::from_millis(16)), &mut state);
          if result.is_err() {
-@@ -641,6 +679,7 @@ struct SurfaceData {
+             state.running.store(false, Ordering::SeqCst);
+         } else {
++            if state.backend_data.now && std::mem::take(&mut state.backend_data.dirty) {
++                state.probe_draw_now();
++            }
+             state.space.refresh();
+             state.popups.cleanup();
+             display_handle.flush_clients().unwrap();
+@@ -641,6 +688,7 @@ struct SurfaceData {
      fps_element: Option<FpsElement<MultiTexture>>,
      dmabuf_feedback: Option<SurfaceDmabufFeedback>,
      last_presentation_time: Option<Time<Monotonic>>,
@@ -55,7 +169,47 @@ index abe438e2..5c0e7696 100644
      vblank_throttle_timer: Option<RegistrationToken>,
  }
  
-@@ -1036,6 +1075,16 @@ impl AnvilState<UdevData> {
+@@ -954,7 +1002,20 @@ impl AnvilState<UdevData> {
+                 .position(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+                 .unwrap_or(0);
+ 
+-            let drm_mode = connector.modes()[mode_id];
++            let preferred = connector.modes()[mode_id];
++            let name = format!("{}-{}", connector.interface().as_str(), connector.interface_id());
++            let sized = || connector.modes().iter().filter(|m| m.size() == preferred.size());
++            // PROBE_HZ="eDP-2=60"
++            let hz = std::env::var("PROBE_HZ")
++                .ok()
++                .and_then(|v| v.split(' ').find_map(|p| p.strip_prefix(&format!("{name}="))?.parse::<u32>().ok()));
++            let drm_mode = if let Some(hz) = hz {
++                *sized().min_by_key(|m| m.vrefresh().abs_diff(hz)).unwrap()
++            } else if std::env::var_os("PROBE_FAST").is_some() {
++                *sized().max_by_key(|m| m.vrefresh()).unwrap()
++            } else {
++                preferred
++            };
+             let wl_mode = WlMode::from(drm_mode);
+ 
+             let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
+@@ -977,7 +1038,16 @@ impl AnvilState<UdevData> {
+             let position = (x, 0).into();
+ 
+             output.set_preferred(wl_mode);
+-            output.change_current_state(Some(wl_mode), None, None, Some(position));
++            // PROBE_SCALE="DP-2=1.25"
++            let scale = std::env::var("PROBE_SCALE").ok().and_then(|v| {
++                v.split(' ').find_map(|p| p.strip_prefix(&format!("{}=", output.name()))?.parse().ok())
++            });
++            output.change_current_state(
++                Some(wl_mode),
++                None,
++                scale.map(smithay::output::Scale::Fractional),
++                Some(position),
++            );
+             self.space.map_output(&output, position);
+ 
+             output.user_data().insert_if_missing(|| UdevOutputId {
+@@ -1036,6 +1106,16 @@ impl AnvilState<UdevData> {
  
              let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
  
@@ -72,7 +226,7 @@ index abe438e2..5c0e7696 100644
              let dmabuf_feedback = drm_output.with_compositor(|compositor| {
                  compositor.set_debug_flags(self.backend_data.debug_flags);
  
-@@ -1063,6 +1112,7 @@ impl AnvilState<UdevData> {
+@@ -1063,6 +1143,7 @@ impl AnvilState<UdevData> {
                  dmabuf_feedback,
                  last_presentation_time: None,
                  vblank_throttle_timer: None,
@@ -80,17 +234,88 @@ index abe438e2..5c0e7696 100644
              };
  
              device.surfaces.insert(crtc, surface);
-@@ -1279,6 +1329,7 @@ impl AnvilState<UdevData> {
+@@ -1256,6 +1337,7 @@ impl AnvilState<UdevData> {
+ 
+         if let Some(vblank_remaining_time) = vblank_remaining_time
+             && vblank_remaining_time > frame_duration / 2
++            && !self.backend_data.now
+         {
+             static WARN_ONCE: Once = Once::new();
+             WARN_ONCE.call_once(|| {
+@@ -1279,6 +1361,10 @@ impl AnvilState<UdevData> {
              return;
          }
          surface.last_presentation_time = Some(clock);
 +        surface.probe.flip(Duration::from(clock));
++        surface.probe.flying = false;
++        let flips = surface.probe.flips;
++        let (direct, late) = (surface.probe.direct && self.backend_data.now, std::mem::take(&mut surface.probe.late));
  
          let submit_result = surface
              .drm_output
-@@ -1645,7 +1696,8 @@ fn render_surface<'a>(
+@@ -1316,7 +1402,19 @@ impl AnvilState<UdevData> {
+             }
+         };
+ 
+-        if schedule_render {
++        if schedule_render && direct {
++            // The next commit draws. The long timer takes over when the game stops.
++            let wait = if late { Timer::immediate() } else { Timer::from_duration(Duration::from_millis(50)) };
++            self.handle
++                .insert_source(wait, move |_, _, data| {
++                    let idle = data.backend_data.backends.get(&dev_id).and_then(|b| b.surfaces.get(&crtc));
++                    if idle.is_some_and(|s| !s.probe.flying && s.probe.flips == flips) {
++                        data.render(dev_id, Some(crtc), clock + frame_duration);
++                    }
++                    TimeoutAction::Drop
++                })
++                .expect("failed to schedule frame timer");
++        } else if schedule_render {
+             let next_frame_target = clock + frame_duration;
+ 
+             // What are we trying to solve by introducing a delay here:
+@@ -1376,6 +1474,25 @@ impl AnvilState<UdevData> {
+         }
+     }
+ 
++    fn probe_draw_now(&mut self) {
++        let mut idle = Vec::new();
++        for (node, backend) in self.backend_data.backends.iter_mut() {
++            for (crtc, surface) in backend.surfaces.iter_mut() {
++                if surface.probe.direct && surface.probe.flying {
++                    surface.probe.late = true;
++                } else if surface.probe.direct {
++                    idle.push((*node, *crtc));
++                }
++            }
++        }
++        for (node, crtc) in idle {
++            let now = self.clock.now();
++            self.probe_from_commit = true;
++            self.render_surface(node, crtc, now);
++            self.probe_from_commit = false;
++        }
++    }
++
+     // If crtc is `Some()`, render it, else render all crtcs
+     fn render(&mut self, node: DrmNode, crtc: Option<crtc::Handle>, frame_target: Time<Monotonic>) {
+         let device_backend = match self.backend_data.backends.get_mut(&node) {
+@@ -1516,7 +1633,7 @@ impl AnvilState<UdevData> {
+             }
+         };
+ 
+-        if reschedule {
++        if reschedule && !self.probe_from_commit {
+             let output_refresh = match output.current_mode() {
+                 Some(mode) => mode.refresh,
+                 None => return,
+@@ -1643,9 +1760,11 @@ fn render_surface<'a>(
+     let frame_mode = if surface.disable_direct_scanout {
+         FrameFlags::empty()
      } else {
-         FrameFlags::DEFAULT
+-        FrameFlags::DEFAULT
++        // An 8 bit game under a 10 bit desktop is only scanned out with ANY.
++        FrameFlags::DEFAULT | FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY
      };
 -    let (rendered, states) = surface
 +    let render_start = std::time::Instant::now();
@@ -98,7 +323,7 @@ index abe438e2..5c0e7696 100644
          .drm_output
          .render_frame(renderer, &elements, clear_color, frame_mode)
          .map(|render_frame_result| {
-@@ -1653,7 +1705,11 @@ fn render_surface<'a>(
+@@ -1653,7 +1772,11 @@ fn render_surface<'a>(
              if let PrimaryPlaneElement::Swapchain(element) = render_frame_result.primary_element {
                  element.sync.wait();
              }
@@ -111,7 +336,7 @@ index abe438e2..5c0e7696 100644
          })
          .map_err(|err| match err {
              smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
-@@ -1671,9 +1727,99 @@ fn render_surface<'a>(
+@@ -1671,9 +1794,109 @@ fn render_surface<'a>(
          let output_presentation_feedback = take_presentation_feedback(output, space, &states);
          surface
              .drm_output
@@ -120,6 +345,7 @@ index abe438e2..5c0e7696 100644
              .map_err(Into::<SwapBuffersError>::into)?;
 +        let rejected = surface.drm_output.with_compositor(|c| (c.take_async_rejection(), c.take_vrr_rejection()));
 +        surface.probe.frame(scanout, render_start.elapsed(), rejected);
++        (surface.probe.flying, surface.probe.direct) = (true, scanout);
      }
  
      Ok((rendered, states))
@@ -133,6 +359,10 @@ index abe438e2..5c0e7696 100644
 +    on: bool,
 +    tear: bool,
 +    since: std::time::Instant,
++    flying: bool,
++    direct: bool,
++    late: bool,
++    flips: u64,
 +    last: Option<Duration>,
 +    gaps: Vec<f64>,
 +    draw: Vec<f64>,
@@ -149,6 +379,10 @@ index abe438e2..5c0e7696 100644
 +            on: std::env::var_os("PROBE").is_some(),
 +            tear: std::env::var_os("PROBE_TEAR").is_some(),
 +            since: std::time::Instant::now(),
++            flying: false,
++            direct: false,
++            late: false,
++            flips: 0,
 +            last: None,
 +            gaps: Vec::new(),
 +            draw: Vec::new(),
@@ -160,6 +394,7 @@ index abe438e2..5c0e7696 100644
 +    }
 +
 +    fn flip(&mut self, at: Duration) {
++        self.flips += 1;
 +        if let Some(last) = self.last.replace(at) {
 +            self.gaps.push(at.saturating_sub(last).as_secs_f64() * 1e3);
 +        }

@@ -195,7 +195,7 @@ Same clients on each stack, Xwayland 26.1.0, two outputs: 1920x1080 at scale 1 a
 | `xdotool` pointer position, key, active window (run) | works among X11 windows | same | same. A click arrived on no nested stack, whose seat had no pointer |
 | Clipboard X11 to Wayland and back (run) | works | works | works |
 | XEmbed tray icon in a tray of its own, `stalonetray` (run) | works | works | works |
-| Sharp at scale 2 beside scale 1 (run, read) | sharp, but an app that does not scale itself is half the size | same | Sway: right size, soft. With Smithay's client scale: sharp, see below |
+| Sharp at scale 2 beside scale 1 (run, read) | sharp, but an app that does not scale itself is half the size | same | Sway: right size, soft. The way for Dwerg is [below](#sharpness-on-mixed-scales) |
 | Drag and drop with Wayland apps (read) | [not working](https://github.com/Supreeeme/xwayland-satellite/issues/133) | not working | Smithay has the bridge (`xwm/dnd.rs`) |
 | Tearing, explicit sync (read) | explicit sync passed on, tearing hint not | same | Xwayland is our client and [uses both](https://gitlab.freedesktop.org/xorg/xserver/-/blob/main/hw/xwayland/xwayland-present.c) |
 | Input methods, XIM (read) | [open](https://github.com/Supreeeme/xwayland-satellite/issues/92) | open | ibus's own XIM server talks to X11 directly on both |
@@ -221,14 +221,23 @@ The owner's old compositor did not leave `X11Wm` over a fault: its upstream made
 
 ### Sharpness on mixed scales
 
-Xwayland has one coordinate space, so one scale for all X11 windows. COSMIC solves it on the same `X11Wm`
-([source](https://github.com/pop-os/cosmic-comp/blob/master/src/xwayland.rs)), and Dwerg does the same:
+X11 programs share one coordinate space. This report first proposed one X11 scale, the largest of the outputs, as COSMIC does
+([source](https://github.com/pop-os/cosmic-comp/blob/master/src/xwayland.rs)). **A game pays for that, so it is withdrawn.** The same Godot scene, HDMI 2560x1440 at scale 1 and the panel 2560x1600 at 1.25, all run on the g815:
 
-* The X11 scale is the largest scale of the outputs, set with Smithay's `client_scale`. Outputs appear in X11 in that many pixels. This was read and not run: the nested example compositor has one output.
-* `Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size follow through XSETTINGS and the resource database, so Steam, Chromium, Java and GTK draw at that size.
-* On the panel (scale 2) this is sharp. On a scale 1 monitor the compositor halves the picture, which is slightly soft.
-* An app that cannot scale at all (Motif, Xaw, Tk) would be tiny. For those there is a switch per app: draw at scale 1, enlarged by the compositor, positions multiplied.
-  A game that asks for a fullscreen mode is not affected.
+| Way | HDMI in X11 | A fullscreen game on HDMI draws | GPU time a picture |
+| --- | --- | --- | --- |
+| **Every output in its own pixels** (FormalWM through the satellite) | 2560x1440 | 2560x1440 | 6.5 ms |
+| X11 in logical pixels (anvil, X11 scale 1) | 2560x1440, but the panel is 2048x1280 | right on HDMI, a third too few pixels on the panel | 6.5 ms |
+| One scale, the largest (anvil, X11 scale 1.25) | 3200x1800 | 3200x1800, then shrunk | 8.6 ms |
+| GNOME, HDMI itself at 1.25, X11 scaling "native" | 4096x2304 | 4096x2304, then shrunk | 11.9 ms, and 23 instead of 11 with D3D12 through Proton |
+
+So Dwerg shows **each output in X11 at its real pixel size** and keeps the mapping per output:
+
+* RandR and `xdg_output` tell Xwayland the size in pixels, and places without overlap. A window belongs to the output its centre is on, and its points map through that output's origin.
+* A fullscreen window maps one to one. That is also what lets it reach scanout.
+* `Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size exist once, so they follow the smallest scale, as in the satellite. With one screen, or equal scales, everything is sharp.
+  On a screen with a larger scale an ordinary window is enlarged by the ratio, which is soft but the right size, and an app can be set to stay at one to one. The enlarging was not run.
+* Smithay's `client_scale` is one number for a whole client (`src/wayland/output/xdg.rs`), so the fork needs a size and place per output for Xwayland's client. The windows are Dwerg's own to map.
 
 ### Global keys of X11 programs
 
@@ -363,6 +372,20 @@ The share is of a fast run's rate at the same place in the benchmark:
   setting by itself; this one is in the owner's spec for the g815 since 2026-12-24.
 * `dev/lab/feel/knobs.py` switches one setting within a run, `guard.sh` holds one for a whole run and puts it back.
 
+### How a game run is measured
+
+2A and 2O use these scripts, so that their numbers can be laid beside the ones here.
+
+1. **Same state.** `guard.sh` holds the power limits, governor and scheduler, stops the run above 95 °C, and puts everything back. The run's folder keeps the environment the game really had.
+2. **Turns.** At least three runs of each arrangement, alternating (A B B A A B), with the spread stated. One run decides nothing: BeamNG moved by 15% between equal runs.
+3. **Flips, not the game's counter.** `feel.py record` takes each flip from the kernel. The game's own frame times stand beside it (`game.csv`).
+4. **`feel.py report`** draws the frames over time and their distribution. Read the picture and the worst moments first, then the 99%, then how much neighbouring frames differ (what the hand feels as rough), then the hitches with what the desktop did at that moment, and the average last.
+5. **Is the GPU busy?** Under 95% in a scene without a cap something else holds the game back. That one number would have found the idle governor at once.
+6. **Click to screen.** `click.py` with `window.c`, 80 clicks a run, for the path alone: composited, scanned out, VRR, tearing.
+7. **What was on the screen.** `planes.sh` reads the planes from the kernel, so scanout is seen and not assumed. It takes the display's locks, so never during a run whose times count.
+
+`spikes/two-gpus/game-on-screens.sh <name>-<n> <bare|sway|formalwm|gnome|anvil>` does 1, 3 and 4 for a real game; `on-screens.sh` does 6.
+
 ## The MacBook
 
 Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-aurora` 27.0, Steam's native ARM64 client through
@@ -379,13 +402,13 @@ Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-a
 
 ## Two GPUs
 
-The owner's g815 is the reference for games (`VISION.md`). Measured on it on 2026-12-24, offscreen and as a test user, with the programs in
-[`spikes/two-gpus`](../../spikes/two-gpus). His session was locked and idle; no window and no real game was opened. Most rows come from one run
-of 4 to 9 seconds, so differences of a few percent mean nothing.
+The owner's g815 is the reference for games (`VISION.md`). Measured on it on 2026-12-24 as a test user, with the programs in
+[`spikes/two-gpus`](../../spikes/two-gpus), while his session was locked and idle. Unless a section names a real game or the real screens, the runs were offscreen, one run of 4 to 9 seconds a row, so
+differences of a few percent mean nothing.
 
 **In short:** each screen is composited by the GPU it hangs on, apps and shell draw on the Intel, and games draw on the NVIDIA. One thread for both outputs still
 holds. Explicit sync has to work from the first login, for Wayland and for Xwayland: without it NVIDIA's driver loses about 4 ms at every present, which is
-a third of the frame rate ([measured](#explicit-sync)). A program that hands the GPU one long pass makes the compositor's own frame wait for that whole pass, whatever the priority of the context. So a fullscreen game should reach scanout, and copies between the GPUs belong on NVIDIA's copy queue, which a game does not block.
+a third of the frame rate ([measured](#explicit-sync)). Beside a real game a small redraw on its GPU is ready in 0.9 ms. A program that hands the GPU one long pass makes the compositor's own frame wait for that whole pass, whatever the priority of the context, so a fullscreen game should reach scanout.
 
 ### The machine
 
@@ -508,10 +531,76 @@ The question was whether latches planned together on one thread hold when the ou
 * The slowest of the last 32 frames is a useless cost once a load of long passes shares the GPU: it says 9 ms, more than two periods. A GPU in that state has to be planned as "one frame at a time, as soon as the last is done".
 * A copy between the GPUs puts one frame in both queues, with the second half after the first.
 
+### On the real screens
+
+Run on the AOC on HDMI (2560x1440 at 240 Hz) and the panel (2560x1600 at 240 Hz), both on the NVIDIA, through the lab's session. DP-2 went dark in the afternoon and stayed so, so **no
+compositor was seen driving a real screen on the Intel**. anvil is the example compositor of our Smithay branch (`777bc415`) with
+[changes for measuring](../../spikes/two-gpus/anvil-probe.patch).
+
+**Which GPU an X11 game gets, and whether it is scanned out:**
+
+| Compositor | OpenGL picks | Vulkan and D3D pick | Native game, fullscreen | The same scene through Proton |
+| --- | --- | --- | --- | --- |
+| FormalWM | NVIDIA | NVIDIA | scanned out | not fullscreen: tiled at 1192x1422 |
+| anvil, main device NVIDIA | NVIDIA | NVIDIA | **scanned out** | right size, composited |
+| anvil, main device Intel | **Intel**, 27 ms a picture instead of 5 | NVIDIA | composited; the picture is copied through a linear buffer, 7.3 ms instead of 6.5 | composited |
+| GNOME | NVIDIA | NVIDIA | composited | composited |
+
+What follows for Dwerg:
+
+* **Xwayland is offered the NVIDIA while an output on it is lit.** An X11 program cannot be told apart before it opens the GPU, and OpenGL takes what Xwayland offers. On the Intel that is five times slower. In the hybrid position with
+  nothing on HDMI Xwayland gets the Intel, and games get `__NV_PRIME_RENDER_OFFLOAD` at launch.
+* **A window that covers its output is fullscreen, whatever it says.** Godot's Windows build under Proton makes its window one row too high (2560x1441) and does not ask for the fullscreen state, so FormalWM tiles it. This hits every Godot game under Proton,
+  the owner's No Claims among them. The rule: an undecorated X11 window at the origin of an output that covers it, up to one row or column over, counts as fullscreen, and scanout crops it. FormalWM has this defect today.
+* An 8 bit game on a 10 bit desktop needs `ALLOW_PRIMARY_PLANE_SCANOUT_ANY` beside Smithay's default flags. With it anvil put the game's `XR24` on the plane in place of its own `AB30`.
+* **The buffer carries the GPU it came from.** Smithay only scans out a buffer labelled with the display's own GPU, and anvil labels all of them with its main one. Dwerg has to label by the GPU that made the buffer (read in the code, not run).
+* Nothing may lie on top. anvil drew its title bar over a fullscreen Wayland window, and that alone ended scanout.
+
+**From a click to the frame that answers it.** A mouse made through uinput clicks 80 times at uneven moments; the window answers with a white frame and notes when that was shown, by the display's own clock. The
+window costs the GPU almost nothing, so this is the delay of the path and not of a game. HDMI, three rounds in mixed order, the median of the three:
+
+| | Click to screen, median / 99% | Time between frames, median / 99% |
+| --- | --- | --- |
+| VSync in the game (FIFO), composited | 16.5 / 19.5 ms | 4.17 / 7.4 ms |
+| VSync in the game (FIFO), scanned out | 14.2 / 16.4 ms | 4.17 / 8.6 ms |
+| Uncapped, composited | 4.1 / 6.2 ms | 4.17 / 6.3 ms |
+| Uncapped, scanned out | 4.0 / 6.2 ms | 4.17 / 5.9 ms |
+| Capped at 200, fixed refresh | 4.3 / 8.0 ms | 4.7 / 7.7 ms |
+| **Capped at 200, VRR** | **3.5 / 5.8 ms** | **5.00 / 5.4 ms** |
+| Capped at 100, fixed refresh | 6.4 / 11.6 ms | 9.6 / 12.5 ms |
+| Capped at 100, VRR | 5.4 / 10.6 ms | 10.00 / 10.4 ms |
+| Uncapped, tearing | **0.8 / 1.2 ms** | 0.21 / 0.38 ms |
+
+What a person feels in it: VSync inside the game costs 10 ms, which is easily noticed in a shooter. VRR takes away the unevenness: at 200 fps every step is 5.0 ms, where the fixed screen alternates between 4.2 and 8.3. Scanout itself saves no delay here; what it saves is the
+GPU's work and the [wait behind the game](#beside-a-game-on-the-nvidia).
+
+Three rules for the frame loop:
+
+1. **At a fixed refresh draw late,** about 0.6 of the period after the flip, as anvil does. Drawing as soon as the game commits put a queue of two frames in front of the screen: 14.4 ms from the click instead of 4.0.
+2. **With VRR or tearing draw when the game commits,** if no frame is in flight. anvil's repaint timer turned VRR into steps of 8.3 and 12.5 ms at 100 fps, and its guard against a screen that is "too fast" held tearing back altogether. Drawing on commit gave the numbers above.
+3. **Tearing is the compositor's choice, not the present mode's.** NVIDIA's driver runs `VK_PRESENT_MODE_IMMEDIATE` on Wayland as a queue: 14.1 / 23.2 ms even with tearing flips. `MAILBOX` with the same flips gives 0.8 ms. Dwerg cannot repair that from outside; the hint in the settings is "VSync off, and a cap".
+
+**The Smithay branch.** No defect was found. Tearing flips were taken every time on HDMI (82,000 in 18 s, none refused). VRR switched on without a failed commit, and the cursor plane was moved a thousand times a second beside a game with VRR on:
+`update_cursor_position` answered `Busy`, `MergedIntoQueued` or `Committed` in under 0.6 ms, mostly in 0.005. A second commit on the framebuffer of the same buffer worked throughout. **Not provoked:** a flip or a VRR frame that the driver refuses, so the two fallbacks and the retry are unproven
+on hardware. The cursor on the Intel was not run either.
+X11 windows under anvil with a 60 Hz and a 240 Hz screen each got their own screen's rate (59.9 and 240.0 fps, both ways round), so the dropped patch `3e794be0`, a refresh rate per client, is not needed.
+
 ### Beside a game on the NVIDIA
 
-This is the bad case: a synthetic load that hands the GPU its whole frame in one pass. Beside Cyberpunk 2077 a redraw was ready much sooner, but the game ran
-without explicit sync then and left the GPU idle a third of the time, so those numbers are withdrawn until they are taken again.
+**A real game leaves room.** Beside Cyberpunk 2077 at 108 fps, with the GPU 96% busy and explicit sync on, two rounds in one run:
+
+| What asks for the GPU meanwhile | Ready after (median / 99%) |
+| --- | --- |
+| Small redraw of 900x700 on the NVIDIA | 0.9 / 1.6 ms |
+| The same on the Intel | 2.0 / 2.5 ms |
+| Copy of 2560x1440, Intel to NVIDIA, NVIDIA's half, graphics queue | 1.2 / 1.9 ms |
+| The same on the copy queue | 0.6 / 1.4 ms |
+| Copy of 2560x1440, NVIDIA to Intel, both halves | 3.5 / 4.1 ms |
+| Copy of 2560x2880, NVIDIA to Intel, both halves | 5.1 / 6.9 ms |
+
+No redraw was late, so a desktop on the game's GPU keeps its rate. All of this together, far more than a desktop asks for, took the game from 113 to 108 fps.
+
+**One load does not:** a synthetic one that hands the GPU its whole frame in a single pass. That is the bad case:
 
 | What asks for the NVIDIA while that load runs | Ready after (median / 99%) |
 | --- | --- |
@@ -524,8 +613,7 @@ The load's own frame took 7.5 ms, so the first three wait for one frame of it, a
 
 * **A fullscreen game goes to scanout,** and then nothing of ours needs the GPU. An overlay or toast ends that, and each composited frame then waits for at most a frame of the game. Rule 5 of the overlays and the overlay plane keep that worst case short.
 * A game in a window on HDMI: never two composited frames in the queue. If the fence of the last one is late, wait for it instead of adding another.
-* A desktop on HDMI beside a game on the other screen: if it loses its rate beside real games, that one output can be drawn on the Intel and sent over the copy queue. By the
-  parts that is 1.1 ms plus 0.7 ms for a small redraw. It has not been run end to end, and it needs the wrong pixels above solved.
+* A desktop on HDMI beside a game on the other screen is drawn on the NVIDIA like any other. Drawing it on the Intel and copying it over stays unneeded.
 * A realtime context ([`EGL_NV_context_priority_realtime`](https://registry.khronos.org/EGL/extensions/NV/EGL_NV_context_priority_realtime.txt)) is not offered by this driver on this machine.
 
 ### Explicit sync
@@ -590,7 +678,19 @@ A game with 54 busy threads on 18 cores, capped at 100 fps, beside the stand-in 
 | `nice -10` | 98 / 223 | 94 fps, 99% at 23.0 ms |
 | **`SCHED_RR` 1** | **0 / 0** | 88 fps, 99% at 23.0 ms |
 
-`SCHED_RR` 1 is what keeps it on time, and it is what `2c744745` does. `nice` does not help under this scheduler. The price for the game is an upper bound: 54 spinning threads are worse than a game, and the stand-in redraws everything at each frame. Rules: only the
+`SCHED_RR` 1 is what keeps it on time, and it is what `2c744745` does. `nice` does not help under this scheduler.
+
+**With a real game it costs nothing and takes hitches away.** Cyberpunk's benchmark, five runs of each in mixed order, `teo`, 65 seconds:
+
+| Cyberpunk under | fps | 99% | 99.9% | Worst frame | Hitches |
+| --- | --- | --- | --- | --- | --- |
+| gamescope alone on the screen | 105.8 to 108.5 | 11.4 to 12.0 ms | 15.6 to 20.7 ms | 21.6 to 24.0 ms | 1 to 7 |
+| FormalWM, ordinary process | 112.3 to 112.7 | 11.2 to 11.3 ms | 15.5 to 18.8 ms | 21.1 to 24.0 ms | 2 to 4 |
+| **FormalWM, `SCHED_RR` 1** | **113.4 to 114.2** | **10.7 to 11.0 ms** | **11.6 to 13.1 ms** | **15.1 to 17.6 ms** | **0 or 1** |
+
+The groups do not overlap at 99.9% and at the worst frame. A person notices the average in neither; the two or three single jerks a minute are what goes away. The loss in the table with 54 threads comes from a load that leaves no core free.
+
+Rules: only the
 compositor's main thread, reset on fork so that no child inherits it, below the NVIDIA flip thread and PipeWire, and a limit on realtime processor time so that a loop cannot freeze the machine. The shell stays an ordinary process.
 
 ### OLED
@@ -646,7 +746,7 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | Process table | Remove `xwayland-satellite`; `Xwayland` stays |
 | "Window frames" | An X11 window says what it is through its type and Motif hints; no frame, shadow or animation for notification, tooltip, menu, DND, splash, dock and override-redirect |
 | "Direct scanout" | Rule 5 on empty surfaces; the overlay plane goes to a layer surface while the pointer is hidden; tearing for a fullscreen window that asks |
-| "X11" | Replace with: the table [What Dwerg supports](#what-dwerg-supports-for-every-x11-window), the one X11 scale, work area and primary, forwarded keys |
+| "X11" | Replace with: the table [What Dwerg supports](#what-dwerg-supports-for-every-x11-window), outputs in X11 at their pixel size with a mapping per output, work area and primary, forwarded keys |
 | "From a finger to the screen" | An output with a frame still on its GPU leaves the plan until its fence signals. A GPU busy with a game is planned one frame at a time. Costs are learned per GPU |
 | New: "Two GPUs" | The seven rules under [Which GPU composites](#which-gpu-composites), the memory budget of 120 and 60 MiB, what may open the discrete GPU |
 | New: "Games" | How a window is taken for a game (content type, app id, environment, parents) and what follows: focus, notifications, callbacks, GPU |
@@ -663,7 +763,7 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | 2B | `xx-hotkey-v1`, pointer warp, lock and confinement that survive overlays, toasts and output changes, confinement by rule for games | Hotkey and overlay clients |
 | 2C | Game class; fullscreen on the output asked for and without size limits; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
 | 2D, 2O | `linux-drm-syncobj-v1` for Wayland and Xwayland from the first login; a log line for a client without it | `sync.sh` on the g815: a frame takes at most 1.15 times its GPU time |
-| 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, X11 scale and DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
+| 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, outputs at their pixel size with a mapping per output, DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
 | 2F | A focused fullscreen game holds banners back; activating one gives the keyboard only on a click | Mocked bus with a game on top |
 | 2M | Nothing for M2; the XEmbed bridge goes to M3 | |
 | 3B | GlobalShortcuts on top of 2B's hotkeys; screen cast at 60 per second by default | |
