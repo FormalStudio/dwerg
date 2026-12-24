@@ -231,6 +231,7 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 | Push to talk while another app has the focus | 2B, before the first login; for old X11 programs 2O, through the portal 3B |
 | Steam's notifications in their corner | 2O, its exit check |
 | Old X11 apps: places, menus, drag and drop | 2O, drags with 2Q |
+| X11 apps sharp and of one size on screens with different scales | 2O, its first step |
 | X11 games on the screen's own GPU, at its own pixels | 2O, scanned out by 2R |
 | Global keys of old X11 programs | 2O, off until switched on for an app |
 | An Xwayland that crashes or hangs | 2O: costs the X11 apps |

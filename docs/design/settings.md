@@ -189,7 +189,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
-| `apps."<id>".x11-scale` | `"same-size"`: enlarged where the screen's scale is larger than that of X11, `"own-pixels"`: one to one, for an app that scales itself | `"same-size"` | a, for X11 apps | O | |
+| `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
 | `[[windows.rule]]` | match; workspace, output, size, state, floating or a tile, on top, no shadow | none | s, "always open here" in the window menu | X O | |
 

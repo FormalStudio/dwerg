@@ -32,7 +32,7 @@ Three more things follow from this report:
 And from the g815's real screens:
 
 * The stutter came from the [kernel's idle governor](#why-games-stuttered-on-linux-and-not-in-windows), not from a compositor. With that fixed FormalWM costs Cyberpunk no frame against gamescope alone.
-* Each screen appears in X11 [at its own pixel size](#sharpness-on-mixed-scales). One X11 scale for all makes a game on the 1440p screen draw 1.6 times the pixels it needs.
+* Each screen appears in X11 [at its own pixel size](#sharpness-on-mixed-scales) for games. One X11 scale for all makes a game on the 1440p screen draw 1.6 times the pixels it needs.
 * The compositor's thread keeps [realtime priority](#processor-time): the game loses nothing and its worst frames go from 21 to 24 ms down to 15 to 18.
 * A scanned out game is drawn late at a fixed refresh and [at once with VRR or tearing](#on-the-real-screens).
 * A window drawn on the Intel can show [a dash of old pixels](#what-the-two-can-share) on a screen of the NVIDIA. No cure is proven yet.
@@ -248,6 +248,8 @@ So Dwerg shows **each output in X11 at its real pixel size** and keeps the mappi
 * `Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size exist once, so they follow the smallest scale, as in the satellite. With one screen, or equal scales, everything is sharp.
   On a screen with a larger scale an ordinary window is enlarged by the ratio, which is soft but the right size, and an app can be set to stay at one to one. The enlarging was not run.
 * Smithay's `client_scale` is one number for a whole client (`src/wayland/output/xdg.rs`), so the fork needs a size and place per output for Xwayland's client. The windows are Dwerg's own to map.
+
+**The plan decided otherwise for ordinary windows:** the largest scale, shrunk on the others, because this way Steam is soft on a scale 2 panel beside a scale 1 monitor. A game keeps the real pixels, through a second output for the same screen ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)). That needs nothing from the fork.
 
 ### Global keys of X11 programs
 

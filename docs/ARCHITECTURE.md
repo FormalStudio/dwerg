@@ -847,13 +847,49 @@ interface xdg windows use, with three things more: a place the client asked for,
 
 * **Work area and primary output.** `_NET_WORKAREA` is one rectangle for all outputs, and it is chosen so that its part on the primary output is that output's free area. The primary is the
   one in the settings and never follows the focus, because games choose their monitor by it.
-* **Each output is in X11 at its real pixels.** X11 has one space for all screens, and one scale for all would make a game on the 1440p screen draw 1.6 times the pixels it needs. So RandR gives each output its mode's size, at a place where none overlaps another, and a window is mapped by the output its centre is on: a point in it counts from that
-  output's corner, times that output's scale. A fullscreen window comes out one to one. **This is a change in our Smithay fork:** its `client_scale` is one number for a whole client, and Xwayland needs a size and a place for each output in `xdg_output` ([smithay.md](research/smithay.md#still-to-write)).
-* **One size of text for X11,** since `Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size exist once: that of the smallest scale among the outputs. It is chosen when the first X11 window opens and kept until the last has closed, because most programs read it once. With one screen, or equal scales, everything is sharp.
-  On a screen with a larger scale an ordinary window is enlarged by the ratio: the right size and a little soft. So Steam is sharp on the scale 2 panel alone, and soft there beside a scale 1 monitor. `apps."<id>".x11-scale` leaves an app at one to one, for one that scales itself. The enlarging has not been run.
+* **Text by the largest scale, games at the screen's own pixels.** The two need different sizes for one screen, so X11 is told two: [below](#sizes-in-x11).
 * **Global keys of old programs: none, until the user says so.** Forwarding key combinations to Xwayland would give them to every X11 program at once, while Wayland programs are granted them one by one. `apps."<id>".x11-global-keys` turns them on for one app: while it runs and no X11 window has the
   focus, combinations go to Xwayland, never plain letters, and nothing in the lock or in a password field. X11 cannot keep them from the other X11 programs, and Settings says that beside the switch. It offers the switch when an app known to use such keys runs, Discord or OBS for example.
 * **A smaller display mode** a game asks for is emulated for that client, and its picture is scaled. That rests on the owner's ShojiWM commits, since the test of it gave no result.
+
+### Sizes in X11
+
+`Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size exist once for all screens. They follow **the largest scale among the outputs, S.** An ordinary window is drawn one to one on a screen with that scale, and shrunk by S / s on one with a smaller scale s: the right size and sharp on both.
+
+**One size for each screen in RandR is not enough.** RandR gives every client the same answer. GTK 2 and Qt 5 keep a menu inside the size it says, and SDL and Wine, so most games, take their resolution from the same number. Beside a screen at scale 2, a maximised window on a 2560x1440 screen at scale 1 is
+5120x2880 in X11. Told 2560x1440, its menus would jump to the middle of the screen. Told 5120x2880, a game draws four times the pixels. So **a screen whose scale is not S is in RandR twice:**
+
+| | The output for windows | The output for games |
+| --- | --- | --- |
+| Which screens | every one | those with a scale other than S |
+| Size | the screen's place on the desktop times S: 5120x2880 | the mode: 2560x1440 |
+| Place | the desktop's own arrangement times S, so neighbours touch | a row of their own above the others, or below when the primary screen has none |
+| Name | the connector's with `-windows`, or the connector's alone when it is the only one | the connector's |
+| Holds | ordinary windows, and their menus | fullscreen windows, apps set to `"own-pixels"`, and what places itself there |
+
+**It needs no change in Smithay.** `create_global_with_filter` shows an output to chosen clients, so Xwayland gets outputs made for it, at scale 1 and with the sizes above, and does not see the others. Its `client_scale` stays 1, since Smithay rounds the place of an X11 window to whole logical points and would lose the odd pixels.
+
+* **Menus** are kept inside the output their point is on, which is as large as the screen in the window's own units. So they are right at all four edges, within the pixel that shrinking rounds.
+* **The pointer** is at S times its place on the desktop, in one piece over all screens, so a drag and a grab go on across a border. On a smaller scale it moves in steps of S / s: at 2, a program sees every second point. In the output for games one pixel is one point.
+* **A window across two screens** has one place in X11. Each screen draws its part, one to one or shrunk, and the size is the same on both.
+* **Fullscreen moves a window to the output for games.** It is told that place and the size of the mode, and is back in the output for windows when it leaves. This holds for a window that covers either of the two without asking. Wine follows a fullscreen window that is moved to another monitor (`winex11.drv/window.c`).
+  One that goes on drawing the larger size is shrunk into the screen: the right picture, for more pixels.
+* **The primary is the output for games** when the primary screen has one, because games choose by it. A program that puts an ordinary window there, one that is in the dash and Alt+Tab, gets it at the same spot of the output for windows, and is told so.
+* **What is in no list stays in X11 where it put itself:** a toast, a pet, conky. In the output for games it is drawn shrunk, and its distance to the nearest edges shrinks with it, up to two fifths of the screen. Between them the way is stretched, so nothing jumps. So a toast has the size and the corner it has on a desktop with one scale.
+  A window of the same X11 connection as the fullscreen or `"own-pixels"` one there is its menu, and is drawn as that one is.
+* **The work area.** `_NET_WORKAREA` starts below the bar in the primary's output, the one for games when it has one, and goes to the end of the root window, so the outputs for windows below are in it whole. If the primary reserves its lower edge too, the rectangle ends there. Qt 5 does not use it with more than one output. `_GTK_WORKAREAS_D0` has the exact list, both kinds included. A program that reads only the first may open a menu below the bar's edge, never away from its window.
+* **S stays while an X11 window is open,** since most programs read it once, and is chosen anew after the last has closed. It is lowered when the root window would pass 32,767 points, the end of X11's coordinates. A display with a larger scale that comes meanwhile enlarges windows until then, and has an output for games.
+
+**What it costs.** An ordinary window has (S / s)² times the pixels on the smaller scale. Maximised on that 1440p screen: 14.7 million in place of 3.7, 56 MiB a buffer in place of 14, for the app to draw and for us to shrink where it changed. At 1.25 beside 1 it is 1.56 times. A shrunk window is never scanned out. With equal scales nothing of this exists.
+Above a ratio of 2 the shrinking takes a mean of all the points under a pixel, not of four.
+
+**What it breaks:**
+
+* A program that ignores `Xft.dpi` (Motif, Tk, xterm with bitmap fonts, many a game in a window) is small on every screen, as it is on one screen at S. `apps."<id>".x11-scale = "own-pixels"` puts its windows in the output for games: one to one, so right on the smaller scale.
+* An app that is no game has its text S / s times too large when it is fullscreen on the smaller scale. `apps."<id>".x11-scale = "same-size"` keeps it in the output for windows then, too.
+* A list of monitors in a program shows one more than there are.
+
+None of it has been run. 2O starts with it, before the rest of the window manager is written on top.
 
 ### X11 games
 
@@ -862,7 +898,7 @@ On x86 a game is an X11 window unless told otherwise, since Valve's Proton never
 * **Xwayland is offered the discrete GPU while an output on it is lit,** and the integrated one otherwise. All X11 windows are one Wayland client, and none can be told apart before it opens a GPU. Vulkan and D3D find the NVIDIA by themselves, OpenGL takes what Xwayland offers: on the Intel the same game needed 27 ms a picture instead of 5.
   The price is that an ordinary X11 app draws there too. With nothing on the NVIDIA's outputs a game gets it at its start, by `__NV_PRIME_RENDER_OFFLOAD`.
 * **A fullscreen X11 window reaches scanout on the screen's own GPU, at the screen's own pixels.** A native game did so in the example compositor of our Smithay branch, with the NVIDIA as its main device. Under Proton the picture had the right size and was still composited, which the next two rules are for.
-* **An undecorated X11 window at the corner of an output that covers it counts as fullscreen,** also when it is one row or column larger, and scanout crops it. Godot's games under Proton are 2560x1441 and never ask for the state.
+* **An undecorated X11 window at the corner of an output that covers it counts as fullscreen,** on either of [the two outputs of a screen](#sizes-in-x11), also when it is one row or column larger, and scanout crops it. Godot's games under Proton are 2560x1441 and never ask for the state.
 * **A game with 8 bits on a desktop with 10** goes on the plane in its own format (`ALLOW_PRIMARY_PLANE_SCANOUT_ANY`).
 
 The check is in 2O and 2R: a game under Proton is scanned out on the NVIDIA's screen at 2560x1440, beside a screen at 1.25.
@@ -1068,6 +1104,6 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
-* **`X11Wm` with two outputs, each at its own pixels,** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it.
+* **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.
 * **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The list that is built gives a game's title and the program's own windows as well, until 2B narrows it to the view of the game. It was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

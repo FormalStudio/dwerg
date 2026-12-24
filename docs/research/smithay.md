@@ -70,11 +70,11 @@ These came out different from `formal`:
 
 ## Still to write
 
-Both are for X11, wanted by 2O, and go into the queue with a test each:
+For X11, wanted by 2O, with a test:
 
-* **`xdg_output` with a size and a place for each output, for one client.** Today an output's size and place for a client are its logical ones times `client_scale`, one number for the whole client (`src/wayland/output/xdg.rs`). Xwayland has to be told each output's real pixels, and places at which none overlaps another. With that its
-  `client_scale` stays 1, a point of an X11 window is a pixel of its buffer everywhere in Smithay, and Dwerg does the mapping to the desktop by the output the window is on.
 * **An X11 socket that exists already, taken over by `XWayland::spawn`,** which starts the server at once today. The compositor holds the socket and starts Xwayland on the first connection.
+
+Not needed: an `xdg_output` with a size of its own for one client. Dwerg makes outputs for Xwayland alone (`Output::create_global_with_filter`) and leaves its `client_scale` at 1 ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)).
 
 ## A cursor on an overlay plane
 
