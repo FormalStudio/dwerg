@@ -8,6 +8,10 @@ unit = "wakeups of any thread at rest"
 limit = 0
 unit = "wakeups of any thread at rest, a panel for each output and a popup"
 
+[shell-commits-for-a-motion]
+limit = 1
+unit = "commits of a GPUI shell while its popup opens, or closes"
+
 [compositor-memory]
 limit = 45
 unit = "MB, anonymous, without clients"

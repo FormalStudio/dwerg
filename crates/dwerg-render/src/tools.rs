@@ -42,6 +42,7 @@ impl Counts {
     }
 
     /// Binds a framebuffer to draw all of `size` in it, or to blit there. What it held is not loaded again.
+    #[expect(clippy::disallowed_methods, reason = "counted here")]
     pub(crate) fn target(&self, gl: &Gles2, kind: u32, target: &Lease, size: (i32, i32)) {
         self.pass(size);
         // SAFETY: the context is current and the framebuffer is alive.
@@ -127,6 +128,7 @@ impl Tools {
         let whole = Rectangle::from_size(size.into());
         let mut texture = texture.clone();
         let mut target = gles.bind(&mut texture)?;
+        #[expect(clippy::disallowed_methods, reason = "counted on the next line")]
         let mut frame = gles.render(&mut target, whole.size, Transform::Normal)?;
         self.counts.add(|c| c.passes += 1);
         frame.with_context(|gl| invalidate(gl, ffi::FRAMEBUFFER))?;
