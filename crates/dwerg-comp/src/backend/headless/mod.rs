@@ -112,6 +112,8 @@ impl Screen {
 pub struct Headless {
     renderer: Renderer,
     screens: BTreeMap<OutputId, Screen>,
+    /// The number of the last output.
+    last: u32,
     clock: ClockKind,
     busy: Busy,
 }
@@ -122,31 +124,43 @@ impl Headless {
 
     /// Outputs named `HEADLESS-1` and so on.
     pub fn open(outputs: &[HeadlessOutput], clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
-        let mut renderer = Renderer::software()?;
-        let mut screens = BTreeMap::new();
-        for (output, number) in outputs.iter().zip(1..) {
-            let Some(id) = OutputId::new(number) else { continue };
-            let notch = output
-                .notch
-                .map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
-            let info = OutputInfo {
-                id,
-                device: Self::DEVICE,
-                name: format!("HEADLESS-{number}"),
-                description: format!("Headless {number}"),
-                size: output.size,
-                millimetres: (0, 0),
-                scale: output.scale,
-                refresh: output.refresh * 1000,
-                builtin: notch.is_some(),
-                notch,
-            };
-            let target = renderer.offscreen(output.size)?;
-            let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
-            let (vrr, takes) = (output.vrr, output.takes);
-            screens.insert(id, Screen { info, target, vrr, takes, draw_at, shown_at });
+        let mut headless =
+            Self { renderer: Renderer::software()?, screens: BTreeMap::new(), last: 0, clock, busy: Busy::default() };
+        for output in outputs {
+            headless.connect(output)?;
         }
-        Ok(Box::new(Self { renderer, screens, clock, busy: Busy::default() }))
+        Ok(Box::new(headless))
+    }
+
+    /// Adds an output, for [`State::add_output`](crate::State::add_output).
+    pub fn connect(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
+        self.last += 1;
+        let number = self.last;
+        let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
+        let notch =
+            output.notch.map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
+        let info = OutputInfo {
+            id,
+            device: Self::DEVICE,
+            name: format!("HEADLESS-{number}"),
+            description: format!("Headless {number}"),
+            size: output.size,
+            millimetres: (0, 0),
+            scale: output.scale,
+            refresh: output.refresh * 1000,
+            builtin: notch.is_some(),
+            notch,
+        };
+        let target = self.renderer.offscreen(output.size)?;
+        let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
+        let (vrr, takes) = (output.vrr, output.takes);
+        self.screens.insert(id, Screen { info: info.clone(), target, vrr, takes, draw_at, shown_at });
+        Ok(info)
+    }
+
+    /// Takes an output away, after [`State::remove_output`](crate::State::remove_output).
+    pub fn disconnect(&mut self, output: OutputId) {
+        self.screens.remove(&output);
     }
 
     fn screen(&mut self, output: OutputId) -> Result<(&mut Renderer, &mut Screen), BackendError> {

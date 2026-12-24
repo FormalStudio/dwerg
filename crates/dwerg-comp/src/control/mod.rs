@@ -13,7 +13,7 @@ use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use serde::{Deserialize, Serialize};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{Error, FrameRecord, State, access::Kind};
+use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless};
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -68,6 +68,16 @@ pub enum Command {
     Overview {
         /// 0 closed, 1 windows, 2 apps.
         view: u32,
+    },
+    /// Connect another display.
+    Connect {
+        /// Like those the compositor starts with, `1920x1080@120*2`.
+        output: String,
+    },
+    /// Take a display away.
+    Disconnect {
+        /// Its number.
+        output: u32,
     },
     /// Say what there is and what it has cost.
     Report,
@@ -244,6 +254,16 @@ impl State {
                 1 => View::Windows,
                 _ => View::Apps,
             }),
+            Command::Connect { output } => {
+                let output = output.parse()?;
+                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
+                self.add_output(info);
+            }
+            Command::Disconnect { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                self.remove_output(output);
+                self.backend::<Headless>().ok_or("not a headless compositor")?.disconnect(output);
+            }
             Command::Report => return Ok(Reply::Report(self.report())),
             Command::Reset => self.frames.log = Some(Vec::new()),
             Command::Quit => self.stop(),
