@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use crate::{Insets, NewWindow, Output, OutputId, Rect, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId};
+use crate::{
+    Insets, NewWindow, Output, OutputId, Rect, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+};
 
 /// Everything that can happen to the desktop.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,26 @@ pub enum Command {
         window: WindowId,
         /// Which one, or none to give it its own size back.
         tile: Option<Tile>,
+    },
+    /// A window has other limits. Its size stays: they are kept for whoever resizes it next.
+    SetLimits {
+        /// The window.
+        window: WindowId,
+        /// The smallest size it takes.
+        min_size: Size,
+        /// The largest size it takes, when it has one.
+        max_size: Option<Size>,
+    },
+    /// A window is a dialog of another one from now on, or of none. A parent that is gone counts as none, and one that
+    /// is the window itself or a dialog of it is not taken.
+    ///
+    /// The window goes to its parent's workspace and in front of it, as a new dialog does. It keeps its place on the
+    /// output, and the focus stays where it is. Without a parent it stays where it is.
+    SetParent {
+        /// The window.
+        window: WindowId,
+        /// The window it is a dialog of.
+        parent: Option<WindowId>,
     },
 }
 
@@ -143,6 +165,14 @@ impl Desktop {
                     changes.push(Change::Window(window));
                 }
             }
+            Command::SetLimits { window, min_size, max_size } => {
+                let limits = (min_size, max_size);
+                if let Some(w) = self.windows.get_mut(&window).filter(|w| (w.min_size, w.max_size) != limits) {
+                    (w.min_size, w.max_size) = limits;
+                    changes.push(Change::Window(window));
+                }
+            }
+            Command::SetParent { window, parent } => self.set_parent(window, parent, &mut changes),
             Command::RemoveOutput(_)
             | Command::ActivateWorkspace(_)
             | Command::MoveToWorkspace { .. }
@@ -178,7 +208,7 @@ impl Desktop {
             Window {
                 id: new.id,
                 workspace,
-                parent: new.parent,
+                parent: new.parent.filter(|parent| self.windows.contains_key(parent)),
                 state: new.state,
                 rect: new.place.map_or_else(
                     || area.centered(new.size),
@@ -198,6 +228,34 @@ impl Desktop {
             self.activate(new.id, changes);
         } else {
             self.history.insert(0, new.id);
+        }
+    }
+
+    fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>, changes: &mut Vec<Change>) {
+        let parent = parent.filter(|parent| self.windows.contains_key(parent));
+        let above = |id: &WindowId| self.windows.get(id).and_then(|w| w.parent);
+        if std::iter::successors(parent, above).any(|ancestor| ancestor == id) {
+            return;
+        }
+        let to = parent.and_then(|parent| self.windows.get(&parent)).map(|parent| parent.workspace);
+        let Some(window) = self.windows.get_mut(&id).filter(|w| w.parent != parent) else { return };
+        window.parent = parent;
+        changes.push(Change::Window(id));
+        let (Some(parent), Some(to)) = (parent, to) else { return };
+        let from = std::mem::replace(&mut window.workspace, to);
+        let place = |list: &Workspace, id| list.windows.iter().position(|w| *w == id);
+        let Some(list) = self.workspaces.iter().find(|w| w.id == to) else { return };
+        if place(list, id) > place(list, parent) {
+            return;
+        }
+        for list in &mut self.workspaces {
+            if list.id == from || list.id == to {
+                list.windows.retain(|w| *w != id);
+                changes.push(Change::Stacking(list.id));
+            }
+            if let Some(at) = place(list, parent) {
+                list.windows.insert(at + 1, id);
+            }
         }
     }
 
@@ -320,5 +378,60 @@ mod tests {
         desktop.apply(Command::AddWindow(NewWindow { place, listed: false, ..window(id) }));
         let window = desktop.window(id).unwrap();
         assert_eq!((window.rect, window.listed), (Rect::new(1600., 1000., 800., 600.), false));
+    }
+
+    #[test]
+    fn new_limits_change_the_limits_and_no_size() {
+        let (mut desktop, id) = screen();
+        desktop.apply(Command::AddWindow(window(id)));
+        let rect = desktop.window(id).unwrap().rect;
+        let limits = |window| Command::SetLimits {
+            window,
+            min_size: Size::new(900., 700.),
+            max_size: Some(Size::new(1000., 800.)),
+        };
+        assert_eq!(desktop.apply(limits(id)), [Change::Window(id)]);
+        let window = desktop.window(id).unwrap();
+        assert_eq!((window.min_size, window.max_size), (Size::new(900., 700.), Some(Size::new(1000., 800.))));
+        assert_eq!(window.rect, rect);
+        assert!(desktop.apply(limits(id)).is_empty());
+        assert!(desktop.apply(limits(WindowId::new(7).unwrap())).is_empty());
+    }
+
+    #[test]
+    fn a_window_that_becomes_a_dialog_later_is_in_front_of_its_parent_without_the_focus() {
+        let (mut desktop, dialog) = screen();
+        let parent = WindowId::new(2).unwrap();
+        desktop.apply(Command::AddWindow(window(dialog)));
+        desktop.apply(Command::AddWindow(window(parent)));
+        let rect = desktop.window(dialog).unwrap().rect;
+        let set = Command::SetParent { window: dialog, parent: Some(parent) };
+        let workspace = desktop.window(parent).unwrap().workspace;
+        assert_eq!(desktop.apply(set.clone()), [Change::Window(dialog), Change::Stacking(workspace)]);
+        assert_eq!(desktop.workspaces(OutputId::new(1).unwrap()).next().unwrap().windows, [parent, dialog]);
+        assert_eq!((desktop.window(dialog).unwrap().rect, desktop.focus()), (rect, Some(parent)));
+        assert!(desktop.apply(set).is_empty());
+        let free = Command::SetParent { window: dialog, parent: None };
+        assert_eq!(desktop.apply(free), [Change::Window(dialog)]);
+        assert_eq!(desktop.window(dialog).unwrap().parent, None);
+    }
+
+    #[test]
+    fn a_circle_of_parents_is_not_taken_and_an_unknown_parent_is_none() {
+        let (mut desktop, a) = screen();
+        let (b, c, gone) = (WindowId::new(2).unwrap(), WindowId::new(3).unwrap(), WindowId::new(9).unwrap());
+        desktop.apply(Command::AddWindow(window(a)));
+        desktop.apply(Command::AddWindow(NewWindow { parent: Some(a), ..window(b) }));
+        desktop.apply(Command::AddWindow(NewWindow { parent: Some(b), ..window(c) }));
+        for parent in [a, b, c] {
+            assert!(desktop.apply(Command::SetParent { window: a, parent: Some(parent) }).is_empty());
+        }
+        assert_eq!(desktop.window(a).unwrap().parent, None);
+        assert!(desktop.apply(Command::SetParent { window: gone, parent: Some(a) }).is_empty());
+        assert_eq!(desktop.apply(Command::SetParent { window: c, parent: Some(gone) }), [Change::Window(c)]);
+        assert_eq!(desktop.window(c).unwrap().parent, None);
+        let d = WindowId::new(4).unwrap();
+        desktop.apply(Command::AddWindow(NewWindow { parent: Some(gone), ..window(d) }));
+        assert_eq!(desktop.window(d).unwrap().parent, None);
     }
 }
