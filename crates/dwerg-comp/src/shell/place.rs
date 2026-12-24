@@ -55,7 +55,9 @@ pub fn radius(role: Role) -> f64 {
 pub fn bounds(role: Role, output: Size) -> (i32, i32) {
     let (w, h) = (output.width as i32, output.height as i32);
     match role {
-        Role::Panel | Role::BarItem => (w, 64.min(h)),
+        // With its picture there twice, for its two inks.
+        Role::Panel => (w, 192.min(h)),
+        Role::BarItem => (w, 64.min(h)),
         Role::Labels | Role::Lock => (w, h),
         Role::GridPage | Role::Search => (w, h - 200),
         _ => ((w - 24).max(1), (h - 80).max(1)),

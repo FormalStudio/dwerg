@@ -10,7 +10,7 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 
 | Role | Output | Shown | Layer, behind it | Keyboard | A press outside |
 | --- | --- | --- | --- | --- | --- |
-| `panel` | one each | always | panel; black | with `set_keyboard` | nothing |
+| `panel` | one each | always | panel; nothing | with `set_keyboard` | nothing |
 | `bar_item` | one each | always | panel; nothing | none | nothing |
 | `dash` | one each | with the overview | overview; dash material | with `set_keyboard` | on empty background it closes the overview |
 | `search` | one each | with the overview | overview; nothing | while it is shown | the same |
@@ -74,6 +74,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | What moves | Driver | Stops |
 | --- | --- | --- |
 | Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
+| The panel's background, and its text where that has another colour in the overview | `overview` | 0 and 1. The second text lies under the first in the picture, and a `frame` part says how high the panel is |
 | A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
 | The bar of an OSD | `track` | empty at 0, full at 1; `set_track` to the volume |
 | The title under a window's preview | `hover` | 0 and 1 |

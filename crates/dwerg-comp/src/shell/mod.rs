@@ -217,8 +217,8 @@ fn visible(role: Role, view: View) -> bool {
 
 fn material(role: Role) -> Option<Material> {
     let color = match role {
-        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem => return None,
-        Role::Panel | Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel => return None,
+        Role::Lock => Color { a: 1., ..Color::default() },
         Role::Dash => Color::from_argb(0xff38_383b),
         _ => Color::from_argb(0xff36_363a),
     };
@@ -361,7 +361,8 @@ impl State {
             self.place_hanging(i);
         }
         if role == Role::Panel {
-            self.reserve(on, Reserver::Panel, Insets { top: size.height, ..Insets::default() });
+            let height = self.frame_part(i).map_or(size.height, |frame| frame.first().height);
+            self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
         }
         if first && role == Role::Lock {
             self.close_popups(None, Reason::Desktop);

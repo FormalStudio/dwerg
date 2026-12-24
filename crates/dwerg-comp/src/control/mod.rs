@@ -88,6 +88,13 @@ pub enum Command {
         /// 0 closed, 1 windows, 2 apps.
         view: u32,
     },
+    /// Hold what the shell's parts follow between two places of rest, until the desktop changes again. Nothing else moves.
+    Hold {
+        /// Between closed at 0, windows at 1 and apps at 2.
+        overview: Option<f64>,
+        /// An output, and between which of its workspaces.
+        workspace: Option<(u32, f64)>,
+    },
     /// Say what the next window of an app asks for, as a window of X11 does by itself.
     Wish {
         /// Its app id.
@@ -402,6 +409,15 @@ impl State {
                 1 => View::Windows,
                 _ => View::Apps,
             }),
+            Command::Hold { overview, workspace } => {
+                if let Some(at) = overview {
+                    self.hold_number(crate::shell::Number::Overview, at);
+                }
+                if let Some((output, at)) = workspace {
+                    let output = OutputId::new(output).ok_or("0 is no output")?;
+                    self.hold_number(crate::shell::Number::Workspace(output), at);
+                }
+            }
             Command::Wish { app, place, level, listed, focus } => {
                 let place = place.map(|(x, y)| Point::new(x, y));
                 self.wish(app, Wish { place, level: level.into(), listed, focus });

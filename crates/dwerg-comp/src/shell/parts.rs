@@ -185,6 +185,22 @@ impl State {
         }
     }
 
+    /// Holds a number between two places of rest, as a finger does.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn hold_number(&mut self, number: Number, at: f64) {
+        use dwerg_protocol::server::dwerg_desktop_v1::OverviewState;
+
+        let progress = self.number(number);
+        if let Some(progress) = self.scene.progress_mut(progress) {
+            progress.jump(at);
+        }
+        if number == Number::Overview {
+            let going = if at > 1. { OverviewState::Apps } else { OverviewState::Windows };
+            self.shell.desktops.iter().for_each(|desktop| desktop.overview(going));
+        }
+        self.redraw_all();
+    }
+
     /// Another window's preview is pointed at, or none.
     pub(crate) fn hover(&mut self, window: Option<WindowId>) {
         let before = std::mem::replace(&mut self.shell.hovered, window);

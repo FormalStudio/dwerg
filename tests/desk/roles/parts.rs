@@ -383,3 +383,51 @@ fn a_label_goes_with_its_window() {
     app.sync();
     assert_eq!(label(), None);
 }
+
+#[test]
+fn a_panel_with_a_frame_takes_only_its_room_and_nothing_is_behind_it() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    desk.frame();
+    let empty = desk.capture(1).at(300, 10);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 192));
+    shell.paint_with(&panel.surface, (640, 192), |_, y| if y < 32 { RED } else { BLUE });
+    // One piece goes on below the frame.
+    let lay = |height: f64| {
+        panel.role.add_part(Kind::Frame, Attach::Surface, 0, Driver::Overview, 0, 0., 0.);
+        stop(&panel.role, 0, (0., 0.), (0., 0., 640., height));
+        panel.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Overview, 0, 100., 160.);
+        stop(&panel.role, 0, (0., 32.), (0., 0., 100., 160.));
+        panel.surface.commit();
+    };
+    lay(32.);
+    shell.sync();
+    let mut app = app(&desk);
+    let window = app.window((200, 100), GREEN);
+    window.toplevel.set_maximized();
+    app.sync();
+    let room = |app: &App| app.last(&window.toplevel, "Configure ").unwrap().to_owned();
+    assert!(room(&app).starts_with("Configure { width: 640, height: 448"), "{}", room(&app));
+    app.ack(&window.xdg);
+    app.paint(&window.surface, (640, 448), GREEN);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    let picture = desk.capture(1);
+    assert_eq!([picture.at(50, 10), picture.at(300, 10)], [rgba(BLUE), empty]);
+
+    assert_eq!(picture.at(50, 100), rgba(GREEN));
+    point(&desk, 50., 100.);
+    button(&desk, true);
+    button(&desk, false);
+    app.sync();
+    shell.sync();
+    assert!(app.last(&app.pointer, "Button").is_some(), "the panel ends where its frame does");
+    assert!(shell.last(&shell.pointer, "Button").is_none());
+
+    panel.role.clear_parts();
+    lay(48.);
+    shell.sync();
+    app.sync();
+    assert!(room(&app).starts_with("Configure { width: 640, height: 432"), "{}", room(&app));
+}
