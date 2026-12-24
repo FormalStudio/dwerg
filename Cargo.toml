@@ -50,6 +50,7 @@ serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 toml = "0.9"
+toml_edit = { version = "0.25", default-features = false, features = ["display", "parse"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
 uuid = { version = "1", features = ["v5"] }
@@ -105,7 +106,7 @@ dwerg-services = [
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
-dwerg-settings = ["serde", "toml", "notify", "thiserror", "tracing"]
+dwerg-settings = ["serde", "toml", "toml_edit", "notify", "thiserror", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]

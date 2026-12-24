@@ -9,9 +9,13 @@
 //! its own section to [`Settings`] as a struct with `#[serde(default)]`.
 #![warn(missing_docs)]
 
+mod write;
+
 use std::{collections::BTreeMap, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub use write::{NotWritten, write_pinned};
 
 /// Where a value comes from. A later one wins over an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
