@@ -6,14 +6,16 @@ use dwerg_ui::{
     gpui::{
         AnyWindowHandle, App, AppContext, Bounds, Context, Div, FocusHandle, InteractiveElement, IntoElement,
         KeyDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Role as Name, ScrollHandle, SharedString,
-        Size, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance, WindowBounds, WindowHandle,
-        WindowKind, WindowOptions, div, linear_color_stop, linear_gradient, point,
+        Size, StatefulInteractiveElement, Styled, Window, WindowHandle, WindowKind, WindowOptions, div,
+        linear_color_stop, linear_gradient, point,
         popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
         px, size,
     },
     style::{Style, Type},
 };
 use nd_adwaita::{Pointer, scroll::PAGE_FADE, selection::track_at, shell::MENU_RADIUS};
+
+use crate::surface;
 
 /// One thing that a menu offers.
 #[derive(Clone)]
@@ -87,25 +89,16 @@ pub fn open(
     let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
     let height = height(&heights(&lines, &style), place.room - around(&style)) + around(&style);
     let menu_size = size(width.ceil(), height.ceil());
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds {
-            origin: point(px(0.), px(0.)),
-            size: menu_size + size(SHADOW * 2., SHADOW * 2.),
-        })),
-        titlebar: None,
-        focus: true,
-        window_background: WindowBackgroundAppearance::Transparent,
-        kind: WindowKind::AnchoredPopup(PopupOptions {
-            parent: place.parent,
-            anchor_rect: place.over,
-            anchor: PopupAnchor::Top,
-            gravity: PopupGravity::Top,
-            constraint_adjustment: PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y,
-            offset: point(px(0.), SHADOW - GAP),
-            grab: true,
-        }),
-        ..Default::default()
-    };
+    let kind = WindowKind::AnchoredPopup(PopupOptions {
+        parent: place.parent,
+        anchor_rect: place.over,
+        anchor: PopupAnchor::Top,
+        gravity: PopupGravity::Top,
+        constraint_adjustment: PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::SLIDE_Y,
+        offset: point(px(0.), SHADOW - GAP),
+        grab: true,
+    });
+    let options = WindowOptions { focus: true, ..surface::window(kind, menu_size + size(SHADOW * 2., SHADOW * 2.)) };
     cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             let focus = lines.iter().map(|_| cx.focus_handle()).collect();

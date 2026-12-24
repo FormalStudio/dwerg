@@ -17,7 +17,7 @@ use dwerg_protocol::client::{
 };
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, Size, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, WindowVisibility, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility, point, px, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::{
@@ -178,6 +178,20 @@ impl Drop for Drag {
     }
 }
 
+/// What GPUI is told of every surface and popup of the shell.
+pub fn window(kind: WindowKind, size: Size<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size })),
+        titlebar: None,
+        focus: false,
+        kind,
+        window_background: WindowBackgroundAppearance::Transparent,
+        // To GPUI hardly any of them is ever in use, and it would draw them 30 times a second.
+        inactive_frame_interval: None,
+        ..Default::default()
+    }
+}
+
 /// Opens a window with a role. It is shown when its role says so: a panel at once, a popup when it is opened.
 ///
 /// The listener hears the surface's events in order, each outside of any window's update.
@@ -201,15 +215,7 @@ pub fn open_surface<V: Render>(
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
     let first = options.size.map(|length| length.max(px(1.)));
-    let asked = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: first })),
-        titlebar: None,
-        focus: false,
-        kind,
-        display_id: options.display,
-        window_background: WindowBackgroundAppearance::Transparent,
-        ..Default::default()
-    };
+    let asked = WindowOptions { display_id: options.display, ..window(kind, first) };
     // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
     let closes = !matches!(options.role, Role::Panel | Role::BarItem | Role::Lock);
     let window = cx.open_window(asked, |window, cx| {

@@ -143,6 +143,20 @@ fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
     }
 }
 
+/// GPUI would draw a window that is not in use 30 times a second, and no surface of the shell is ever in use to it.
+#[test]
+fn the_bar_answers_in_the_next_frame_also_right_after_another_answer() {
+    let stage = Scene { outputs: &["640x480"], ..Scene::default() }.open();
+    for view in [1, 0].repeat(5) {
+        let cost = stage.desk.cost(|| {
+            stage.desk.control(&Command::Overview { view });
+            stage.desk.frame();
+        });
+        let bar = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(Role::Panel));
+        assert_eq!(bar.map(|(_, commits)| commits).sum::<u64>(), 1, "to {view}");
+    }
+}
+
 #[test]
 fn the_bar_stays_as_it_was_when_the_shell_is_killed() {
     let stage = Scene { outputs: &["1280x720"], settings: "appearance.dark = false", ..Scene::default() }.open();

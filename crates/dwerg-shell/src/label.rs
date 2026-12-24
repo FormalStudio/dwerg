@@ -3,14 +3,16 @@
 use dwerg_ui::{
     gpui::{
         AnyWindowHandle, App, AppContext, Bounds, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
-        Pixels, Render, Role as Name, SharedString, Size, StatefulInteractiveElement, Styled, Window,
-        WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, div, point,
+        Pixels, Render, Role as Name, SharedString, Size, StatefulInteractiveElement, Styled, Window, WindowHandle,
+        WindowKind, div, point,
         popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
         px, size,
     },
     style::{Style, Type},
 };
 use nd_adwaita::{Fades, ease::OUT_QUAD};
+
+use crate::surface;
 
 /// Between a label and what it is for.
 const GAP: Pixels = px(8.);
@@ -42,23 +44,16 @@ pub fn open(
     // As much at both sides, so that the middles of the two are on the same pixel.
     let beside = (style.widest_label() / 2.).min((output - over.width) / 2. - GAP).max(px(0.)).floor();
     let whole = size(over.width + beside * 2., style.label_height() + GAP);
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(0.), px(0.)), size: whole })),
-        titlebar: None,
-        focus: false,
-        window_background: WindowBackgroundAppearance::Transparent,
-        kind: WindowKind::AnchoredPopup(PopupOptions {
-            parent,
-            anchor_rect: Bounds { origin: point(px(0.), px(0.)), size: over },
-            anchor: PopupAnchor::Top,
-            gravity: PopupGravity::Top,
-            constraint_adjustment: PopupConstraintAdjustment::empty(),
-            offset: point(px(0.), px(0.)),
-            grab: false,
-        }),
-        ..Default::default()
-    };
-    cx.open_window(options, |window, cx| {
+    let kind = WindowKind::AnchoredPopup(PopupOptions {
+        parent,
+        anchor_rect: Bounds { origin: point(px(0.), px(0.)), size: over },
+        anchor: PopupAnchor::Top,
+        gravity: PopupGravity::Top,
+        constraint_adjustment: PopupConstraintAdjustment::empty(),
+        offset: point(px(0.), px(0.)),
+        grab: false,
+    });
+    cx.open_window(surface::window(kind, whole), |window, cx| {
         window.set_input_region(Some(&[]));
         let share = Fades::default();
         // The first one comes from nothing.
