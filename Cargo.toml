@@ -32,11 +32,15 @@ smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "8e5fa26a4
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
 nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
+nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
 
 anyhow = "1"
+async-io = "2"
 bitflags = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "unstable-locales"] }
 clap = { version = "4", features = ["derive"] }
 material-colors = "0.5"
 png = "0.18"
@@ -48,6 +52,7 @@ thiserror = "2"
 toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
+uuid = { version = "1", features = ["v5"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
@@ -88,13 +93,14 @@ dwerg-comp = [
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
-dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita"]
+dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
-  "nd-gpui", "nd-theme", "nd-adwaita", "anyhow", "clap", "tracing", "tracing-subscriber", "wayland-client", "wayland-protocols",
+  "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "clap", "tracing", "tracing-subscriber", "uuid", "wayland-client",
+  "wayland-protocols",
 ]
 dwerg-services = [
-  "async-io", "zbus", "tracing", "thiserror", "serde",
+  "async-io", "chrono", "rustix", "zbus", "tracing", "thiserror", "serde",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]

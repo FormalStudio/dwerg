@@ -10,10 +10,15 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 dwerg-protocol = { workspace = true, features = ["client"] }
+dwerg-services.workspace = true
+dwerg-settings.workspace = true
 dwerg-ui.workspace = true
+nd-adwaita.workspace = true
 nd-gpui = { workspace = true, features = ["platform"] }
+nd-icons.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
 

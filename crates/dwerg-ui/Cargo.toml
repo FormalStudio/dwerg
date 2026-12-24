@@ -8,7 +8,12 @@ publish.workspace = true
 
 [dependencies]
 nd-adwaita.workspace = true
+nd-gesture.workspace = true
 nd-gpui.workspace = true
+nd-theme.workspace = true
+
+[dev-dependencies]
+dwerg-anim.workspace = true
 
 [lints]
 workspace = true
