@@ -61,8 +61,9 @@ then on any Linux machine.
     commands for it. Requirement 5 holds for it too. If it hangs or dies, the windows stay usable and the built-in
     layout takes over.
 
-12. Connecting and disconnecting a monitor is smooth, where GNOME's feels broken. The screens that stay never go
-    black, freeze or jump, and an animation or a game on them goes on. A new monitor lights up with its wallpaper, panel and
+12. Connecting and disconnecting a monitor is smooth, where GNOME's feels broken. Dwerg itself never blanks,
+    freezes or moves the screens that stay, and an animation or a game on them goes on. Where a graphics driver switches
+    one off by itself, Dwerg keeps that as rare and as short as it can, and says so in its report. A new monitor lights up with its wallpaper, panel and
     windows already in place, at the right scale. When one goes, its workspaces move to a screen that is left, and
     when it returns they are back where they were, each window with its size and place. The same holds for a dock with
     two monitors, a closed lid, and a monitor that drops out for a second or announces itself twice.
