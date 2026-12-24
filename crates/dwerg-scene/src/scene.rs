@@ -47,7 +47,7 @@ struct Inherited {
     light: f64,
     clips: Vec<Clip>,
     group: Option<usize>,
-    snap: bool,
+    snap: f64,
 }
 
 /// Something now, and where its motions end.
@@ -203,10 +203,11 @@ impl Scene {
             light: 1.,
             clips: Vec::new(),
             group: None,
-            snap: true,
+            snap: 1.,
         };
         sampler.visit(root.node, &from);
         let Sampler { moving, mut quads, groups, .. } = sampler;
+        quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
         let Root { size, scale, background, .. } = *root;
         Some(Frame { output, time, size, scale, background, quads, groups, moving })
@@ -253,9 +254,6 @@ struct Sampler<'a> {
     groups: Vec<Group>,
 }
 
-/// How far a value is allowed to be from a stop of its progress and still be at rest there.
-const AT_A_STOP: f64 = 1e-9;
-
 impl Sampler<'_> {
     fn motion(&mut self, motion: &Motion) -> At<f64> {
         self.moving |= !motion.is_settled(self.time);
@@ -267,22 +265,21 @@ impl Sampler<'_> {
             Value::Own(motion) => return self.motion(motion),
             Value::Shared { progress, stops } => (progress, stops),
         };
-        let at = self.scene.progress(*progress).map_or(At::default(), |motion| self.motion(motion));
-        At { now: self.between(stops, at.now).now, end: self.between(stops, at.end).end }
+        let at = self.scene.progress(*progress).map_or(0., |motion| self.motion(motion).now);
+        let end = match gap(stops, at) {
+            Some((from, to, share)) => if share < 0.5 { from } else { to }.1.target(),
+            None => outer(stops, at).map_or(0., Motion::target),
+        };
+        At { now: self.between(stops, at), end }
     }
 
-    fn between(&mut self, stops: &[(f64, Motion)], at: f64) -> At<f64> {
-        let next = stops.iter().position(|(position, _)| *position > at);
-        match (next, stops) {
-            (_, []) => At::default(),
-            (Some(0), [(_, first), ..]) => self.motion(first),
-            (None, [.., (_, last)]) => self.motion(last),
-            (Some(next), stops) => {
-                let ((from, a), (to, b)) = (&stops[next - 1], &stops[next]);
-                let (a, b) = (self.motion(a), self.motion(b));
-                let share = (at - from) / (to - from);
-                At { now: a.now + (b.now - a.now) * share, end: a.end + (b.end - a.end) * share }
+    fn between(&mut self, stops: &[(f64, Motion)], at: f64) -> f64 {
+        match gap(stops, at) {
+            Some(((_, a), (_, b), share)) => {
+                let (a, b) = (self.motion(a).now, self.motion(b).now);
+                a + (b - a) * share
             }
+            None => outer(stops, at).map_or(0., |motion| self.motion(motion).now),
         }
     }
 
@@ -290,14 +287,12 @@ impl Sampler<'_> {
         self.at(value).now
     }
 
-    /// Whether a progress stands still between two stops, as under a finger. What follows it has no whole pixel to be on.
-    fn is_between(&self, value: &Value) -> bool {
-        let Value::Shared { progress, stops } = value else { return false };
-        let Some(at) = self.scene.progress(*progress).map(Motion::target) else { return false };
-        let outside = |stop: Option<&(f64, Motion)>, side: fn(f64, f64) -> bool| stop.is_none_or(|s| side(at, s.0));
-        !(outside(stops.first(), |at, first| at <= first)
-            || outside(stops.last(), |at, last| at >= last)
-            || stops.iter().any(|(stop, _)| (at - stop).abs() < AT_A_STOP))
+    /// How near a value is to its end, from 0 to 1. Halfway between two stops of a progress, where a finger can hold it,
+    /// there is none. It changes with the progress, so nothing jumps when the finger lets go.
+    fn near(&self, value: &Value) -> f64 {
+        let Value::Shared { progress, stops } = value else { return 1. };
+        let at = self.scene.progress(*progress).map_or(0., |motion| motion.sample(self.time).value);
+        gap(stops, at).map_or(1., |(_, _, share)| (2. * share - 1.).abs())
     }
 
     fn rect(&mut self, rect: &RectValue) -> Rect {
@@ -322,7 +317,7 @@ impl Sampler<'_> {
     /// One axis of a node: where it starts in its parent and how long it is, in device pixels.
     ///
     /// The edge a motion ends at is moved to a whole pixel, and the way there with it, so nothing jumps at its end.
-    fn axis(&mut self, axis: &Axis<'_>, scale: At<f64>, zoom: At<f64>, snap: bool) -> At<(f64, f64)> {
+    fn axis(&mut self, axis: &Axis<'_>, scale: At<f64>, zoom: At<f64>, snap: f64) -> At<(f64, f64)> {
         let length = self.at(axis.length);
         let length = At { now: length.now.max(0.), end: length.end.max(0.) };
         let (start, move_by) = (self.at(axis.start), self.at(axis.move_by));
@@ -331,14 +326,19 @@ impl Sampler<'_> {
         };
         let now = place(start.now, move_by.now, length.now, zoom.now, scale.now);
         let end = place(start.end, move_by.end, length.end, zoom.end, scale.end);
-        if !snap || [axis.start, axis.length, axis.move_by].iter().any(|value| self.is_between(value)) {
+        let snap = [axis.start, axis.length, axis.move_by].iter().fold(snap, |snap, value| snap.min(self.near(value)));
+        if snap == 0. {
             return At { now, end };
         }
         // Both edges and not the length, so that two that touch still do.
         let whole = end.0.round();
         let rest = (whole, (end.0 + end.1).round() - whole);
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
-        let now = if now == end { rest } else { (now.0 + rest.0 - end.0, (now.1 + rest.1 - end.1).max(0.)) };
+        let now = if now == end && snap == 1. {
+            rest
+        } else {
+            (now.0 + (rest.0 - end.0) * snap, (now.1 + (rest.1 - end.1) * snap).max(0.))
+        };
         At { now, end: rest }
     }
 
@@ -357,7 +357,7 @@ impl Sampler<'_> {
         }
         let light = parent.light * (1. - self.value(&node.shade).clamp(0., 1.));
         let zoom = self.at(&transform.scale);
-        let snap = parent.snap && node.snap && !self.is_between(&transform.scale);
+        let snap = if node.snap { parent.snap.min(self.near(&transform.scale)) } else { 0. };
         let mut axis = |start, length, origin, move_by| {
             self.axis(&Axis { start, length, origin, move_by }, parent.scale, zoom, snap)
         };
@@ -419,7 +419,7 @@ impl Sampler<'_> {
         if node.clip {
             clips.push(Clip { rect, radius });
         }
-        let inherited = Inherited { origin, scale, opacity, light, clips, group, snap: parent.snap && node.snap };
+        let inherited = Inherited { origin, scale, opacity, light, clips, group, snap };
         for child in &entry.children {
             self.visit(*child, &inherited);
         }
@@ -437,13 +437,27 @@ struct Axis<'a> {
     move_by: &'a Value,
 }
 
+/// The two stops a progress is between, and how much of the way it has gone from the first.
+fn gap(stops: &[(f64, Motion)], at: f64) -> Option<(&(f64, Motion), &(f64, Motion), f64)> {
+    let next = stops.iter().position(|(position, _)| *position > at)?;
+    let (from, to) = (stops.get(next.checked_sub(1)?)?, &stops[next]);
+    Some((from, to, (at - from.0) / (to.0 - from.0)))
+}
+
+/// What holds below the first stop or from the last one on.
+fn outer(stops: &[(f64, Motion)], at: f64) -> Option<&Motion> {
+    let stop = if stops.first().is_some_and(|(first, _)| at < *first) { stops.first() } else { stops.last() };
+    stop.map(|(_, motion)| motion)
+}
+
 fn scaled(blur: Blur, scale: f64) -> Blur {
     Blur { radius: blur.radius * scale, ..blur }
 }
 
 /// The width of a line in device pixels, as GTK draws a border: whole pixels, rounded down, but never none.
 fn line(width: f64) -> f64 {
-    if width >= 1. { (width + AT_A_STOP).floor() } else { width }
+    // 3 times a third is a little less than 1.
+    if width >= 1. - 1e-9 { (width + 1e-9).floor() } else { width }
 }
 
 /// Radii that fit into the rectangle, all made smaller by the same factor, as CSS has it.
@@ -463,6 +477,8 @@ fn fitting(radius: Corners<f64>, rect: Rect) -> Corners<f64> {
 mod tests {
     use super::*;
     use crate::{ContentId, Level};
+    use dwerg_anim::{Curve, Spring, Style};
+    use std::time::Duration;
 
     fn scene() -> (Scene, OutputId, NodeId) {
         let mut scene = Scene::new();
@@ -575,6 +591,85 @@ mod tests {
         assert!((rect_of(&scene, output, node, Time::ZERO).x - 4.34).abs() < 1e-9);
         scene.progress_mut(progress).unwrap().jump(1.);
         assert_eq!(rect_of(&scene, output, node, Time::ZERO).x, 14.);
+    }
+
+    #[test]
+    fn nothing_jumps_when_a_motion_or_a_finger_ends() {
+        let (mut scene, output, window, _) = at_rest();
+        let Value::Own(x) = &mut scene.node_mut(window).unwrap().rect.x else { unreachable!() };
+        x.to(Time::ZERO, 33.37, Style::new(200, Curve::default()));
+        let ms = |ms| Time::ZERO + Duration::from_millis(ms);
+        let mut before = rect_of(&scene, output, window, ms(1)).x;
+        for at in 2..=220 {
+            let now = rect_of(&scene, output, window, ms(at)).x;
+            assert!((now - before).abs() < 0.8, "at {at} ms from {before} to {now}");
+            before = now;
+        }
+        assert_eq!(before, 50.);
+        assert!(scene.sample(output, ms(199)).unwrap().moving && !scene.sample(output, ms(200)).unwrap().moving);
+
+        // Held still between two stops and let go there.
+        let progress = scene.add_progress(Motion::at(0.));
+        let stops = [(0., Rect::new(10.3, 20.7, 101., 51.)), (1., Rect::new(57.4, 20.7, 90.2, 51.))];
+        scene.node_mut(window).unwrap().rect = RectValue::shared(progress, &stops);
+        for held in 0..=20 {
+            scene.progress_mut(progress).unwrap().jump(f64::from(held) / 20.);
+            let mut before = rect_of(&scene, output, window, ms(0));
+            scene.progress_mut(progress).unwrap().pull(ms(0), 1.5, Spring::MOVE);
+            for at in 1..=500 {
+                let now = rect_of(&scene, output, window, ms(at));
+                let (left, right) = (now.x - before.x, now.x + now.width - before.x - before.width);
+                assert!(left > -0.1 && right > -0.1, "held at {held}, {at} ms: from {before:?} to {now:?}");
+                assert!(left < 2. && right < 2., "held at {held}, {at} ms: from {before:?} to {now:?}");
+                before = now;
+            }
+            assert_eq!((before.x, before.x + before.width), (86., 221.));
+        }
+    }
+
+    #[test]
+    fn what_is_nowhere_on_the_output_is_not_in_its_frame() {
+        let (mut scene, output, root) = scene();
+        let content = || Content::Color(Color::from_argb(0xffff_0000).into());
+        // The output is 100 by 50 logical pixels.
+        let window = scene.insert(root, Node::new(Rect::new(2500., 10., 40., 20.), content())).unwrap();
+        let frame = |scene: &Scene, ms| scene.sample(output, Time::ZERO + Duration::from_millis(ms)).unwrap();
+        assert!(frame(&scene, 0).quads.is_empty() && !frame(&scene, 0).moving);
+
+        // A motion of 24 pixels in 100 ms brings it in: 14 of them go by before its edge is on the output.
+        let node = scene.node_mut(window).unwrap();
+        node.rect.x = 114.0.into();
+        let Value::Own(x) = &mut node.rect.x else { unreachable!() };
+        x.to(Time::ZERO, 90., Style::new(96, Curve::Linear));
+        for ms in 0..=96 {
+            let frame = frame(&scene, ms);
+            assert_eq!(frame.quads.len(), usize::from(ms > 56), "at {ms} ms");
+            assert_eq!(frame.moving, ms < 96, "at {ms} ms");
+        }
+
+        // Its shadow reaches 5 + 1.5 times 10 pixels, and 4 more down.
+        let shadow = Shadow { offset: 4., blur: 10., spread: 5., color: Color::from_argb(0xff00_0000) };
+        scene.node_mut(window).unwrap().shadows = vec![shadow.into()];
+        for (x, y, quads) in [
+            (119., 10., 1),
+            (121., 10., 0),
+            (10., 65., 1),
+            (10., 67., 0),
+            (10., -43., 1),
+            (10., -45., 0),
+            (-59., 10., 1),
+        ] {
+            scene.node_mut(window).unwrap().rect = Rect::new(x, y, 40., 20.).into();
+            assert_eq!(frame(&scene, 1000).quads.len(), quads, "at {x},{y}");
+        }
+
+        // On the output, but not inside what clips it.
+        let list = Node { clip: true, ..Node::new(Rect::new(0., 0., 30., 30.), Content::None) };
+        let list = scene.insert(root, list).unwrap();
+        let row = scene.insert(list, Node::new(Rect::new(0., 40., 30., 10.), content())).unwrap();
+        assert!(frame(&scene, 1000).quads.iter().all(|quad| quad.node != row));
+        scene.node_mut(row).unwrap().rect.y = 29.5.into();
+        assert!(frame(&scene, 1000).quads.iter().any(|quad| quad.node == row));
     }
 
     #[test]

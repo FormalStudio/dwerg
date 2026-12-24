@@ -16,7 +16,7 @@ pub struct Frame {
     pub scale: f64,
     /// What shows where no quad is.
     pub background: Color,
-    /// The one in front comes first.
+    /// The one in front comes first. What has no pixel on the output, or none inside its clips, is not here.
     pub quads: Vec<Quad>,
     /// The ones that are drawn as one picture, which [`Quad::group`] counts in.
     pub groups: Vec<Group>,
@@ -103,4 +103,22 @@ pub enum Paint {
         /// How much of the copy shows.
         blurred: f32,
     },
+}
+
+impl Quad {
+    /// Whether any of it is inside its clips and an output of this size.
+    pub(crate) fn is_on(&self, size: (i32, i32)) -> bool {
+        let sides = |r: Rect| (r.x, r.y, r.x + r.width, r.y + r.height);
+        let mut all = sides(self.rect);
+        if let Paint::Shadow(shadow) = &self.paint {
+            let more = shadow.spread + shadow.reach();
+            all = (all.0 - more, all.1 - more + shadow.offset, all.2 + more, all.3 + more + shadow.offset);
+        }
+        let output = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
+        for within in self.clips.iter().map(|clip| clip.rect).chain([output]) {
+            let (left, top, right, bottom) = sides(within);
+            all = (all.0.max(left), all.1.max(top), all.2.min(right), all.3.min(bottom));
+        }
+        all.0 < all.2 && all.1 < all.3
+    }
 }

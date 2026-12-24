@@ -162,15 +162,15 @@ impl Look {
     }
 }
 
-fn around(quad: &Quad, Shadow { offset, blur, spread, color }: Shadow) -> Option<(Shape, What)> {
-    // As CSS has it, a blur is twice the standard deviation.
+fn around(quad: &Quad, shadow: Shadow) -> Option<(Shape, What)> {
+    let Shadow { offset, blur, spread, color } = shadow;
     let sigma = blur / 2.;
     let caster = Round::new(quad.rect, quad.radius).grown(spread).moved(0., offset);
     if caster.sides[2] <= caster.sides[0] || caster.sides[3] <= caster.sides[1] {
         return None;
     }
     let [left, top, right, bottom] = caster.sides;
-    let reach = 3. * sigma;
+    let reach = shadow.reach();
     let outer = Round { sides: [left - reach, top - reach, right + reach, bottom + reach], radius: [0.; 4] };
     let shape = Shape::around(quad, &outer)?;
     let (x, y) = (f64::from(shape.geometry.loc.x), f64::from(shape.geometry.loc.y));

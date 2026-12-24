@@ -1423,6 +1423,7 @@ dependencies = [
 name = "dwerg-render"
 version = "0.1.0"
 dependencies = [
+ "dwerg-anim",
  "dwerg-scene",
  "dwerg-test",
  "smithay",

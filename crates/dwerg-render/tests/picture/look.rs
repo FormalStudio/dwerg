@@ -1,6 +1,11 @@
 //! Blurs, groups and small copies: everything that takes a pass of its own.
 
-use dwerg_scene::{Blur, Carried, Color, Content, Material, Motion, Node, NodeId, Paint, Point, Rect, Size, Value};
+use std::time::Duration;
+
+use dwerg_anim::{Carry, Hand, Over, Pace, Way};
+use dwerg_scene::{
+    Blur, Carried, Color, Content, Material, Motion, Node, NodeId, Paint, Point, Rect, Size, Time, Value,
+};
 use dwerg_test::{budget, golden};
 
 use crate::stage::{Stage, at, color, document, fill, name, whole, window_shadows};
@@ -276,30 +281,20 @@ fn a_preview_of_a_window() {
     }
 }
 
-/// Middle, scale, height, distance from the stack.
-type Sheets = [((f64, f64), f64, f64, f64); 3];
-
-fn stack(middle: (f64, f64), step: f64, scale: f64, height: f64) -> Sheets {
-    std::array::from_fn(|i| ((middle.0 + step * i as f64, middle.1 + step * i as f64), scale, height, 0.))
+fn milliseconds(ms: u64) -> Time {
+    Time::ZERO + Duration::from_millis(ms)
 }
 
-fn carry(
-    stage: &mut Stage,
-    contents: [Content; 3],
-    number: Content,
-    sheets: Sheets,
-    opacity: f64,
-    count: f64,
-    dark: bool,
-) {
-    let sheets_of = contents.into_iter().map(|content| (Size::new(64., 48.), 6., content)).collect();
-    let count_of = Some((color(0xff35_84e4), number));
-    let strength = if dark { 0.55 } else { 0.36 };
-    let carried = Carried::new(&mut stage.scene, stage.root, sheets_of, count_of, strength).unwrap();
-    for (i, ((x, y), scale, height, apart)) in sheets.into_iter().enumerate() {
-        carried.place(&mut stage.scene, i, Point::new(x, y), scale, height, apart);
-    }
-    carried.show(&mut stage.scene, opacity, count);
+fn carried(stage: &mut Stage, contents: [Content; 3], number: Content, dark: bool) -> Carried {
+    let sheets = contents.into_iter().map(|content| (Size::new(64., 48.), 6., content)).collect();
+    let count = Some((color(0xff35_84e4), number));
+    Carried::new(&mut stage.scene, stage.root, sheets, count, if dark { 0.55 } else { 0.36 }).unwrap()
+}
+
+/// Three things picked up by the middle of the first.
+fn lifted(at: (f64, f64)) -> Carry {
+    let middles = [at, (at.0 + 80., at.1), (at.0 + 160., at.1)];
+    Carry::lift(Time::ZERO, Hand::at(Time::ZERO, at.0, at.1), at, &middles, Pace::default())
 }
 
 /// Lifted, over a folder, refused and on the way home, by `docs/design/drag-and-drop.md`.
@@ -323,12 +318,17 @@ fn what_a_hand_carries() {
                 if bar { !0 } else { 0 }
             });
             let number = || whole(number, (23, 23));
-            carry(&mut stage, photos(), number(), stack((60.3, 50.6), 7., 1.06, 1.), 1., 1., dark);
-            carry(&mut stage, photos(), number(), stack((170.3, 50.6), 5.6, 0.6, 0.55), 1., 1., dark);
-            carry(&mut stage, photos(), number(), stack((270.3, 50.6), 3.15, 0.86, 0.3), 0.72, 1., dark);
-            let home =
-                [((350.4, 40.2), 1.03, 0.5, 90.), ((395.7, 62.9), 1.04, 0.7, 40.), ((430.1, 80.3), 1.05, 0.9, 20.)];
-            carry(&mut stage, photos(), number(), home, 1., 0.4, dark);
+            let mut over_a_folder = lifted((170.3, 50.6));
+            over_a_folder.over(milliseconds(1000), Over::Thing);
+            let mut refused = lifted((270.3, 50.6));
+            refused.over(milliseconds(1000), Over::Refused);
+            let mut home = lifted((350.4, 40.2));
+            home.release(milliseconds(1000), Way::Home, &[(350.4, 70.2), (400.4, 100.2), (440.4, 50.2)]);
+            let still = [(lifted((60.3, 50.6)), 2000), (over_a_folder, 2000), (refused, 2000), (home, 1090)];
+            for (carry, at) in still {
+                let node = carried(&mut stage, photos(), number(), dark);
+                node.follow(&mut stage.scene, &carry, milliseconds(at));
+            }
             golden!("picture", &name("carried", dark, f64::from(scale)), &stage.image());
         }
     }
@@ -338,7 +338,10 @@ fn what_a_hand_carries() {
 fn a_refused_stack_does_not_show_its_lower_sheets_through_the_upper_one() {
     let mut stage = Stage::new((120, 100), 1., 0xffff_ffff);
     let contents = [0xff00_00ff, 0xffff_0000, 0xffff_0000].map(fill);
-    carry(&mut stage, contents, Content::None, stack((50., 45.), 3.15, 0.86, 0.3), 0.72, 0., true);
+    let node = carried(&mut stage, contents, Content::None, true);
+    let mut carry = lifted((50., 45.));
+    carry.over(milliseconds(1000), Over::Refused);
+    node.follow(&mut stage.scene, &carry, milliseconds(2000));
     let frame = stage.frame();
     assert_eq!(frame.groups.len(), 1);
     assert!(frame.quads.iter().all(|quad| quad.group == Some(0) && quad.opacity == 1.));
@@ -385,7 +388,7 @@ fn what_is_not_used_is_freed() {
     wallpaper(&mut stage, (240, 160), 1);
     let popup = stage.insert(stage.root, Node { rect: at(40., 30., 160., 100.), ..popup(true) });
     let objects = |stage: &mut Stage, seconds: u64, open: bool| {
-        stage.now = dwerg_scene::Time::ZERO + std::time::Duration::from_secs(seconds);
+        stage.now = Time::ZERO + Duration::from_secs(seconds);
         stage.scene.node_mut(popup).unwrap().visible = open;
         stage.draw().counters.objects
     };

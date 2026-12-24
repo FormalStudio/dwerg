@@ -1,4 +1,5 @@
-use dwerg_layout::{Point, Rect, Size};
+use dwerg_anim::{Carry, Sheet, Time};
+use dwerg_layout::{Rect, Size};
 
 use crate::{Color, Content, Node, NodeId, Scene, Shadow};
 
@@ -7,7 +8,7 @@ const COUNT: f64 = 23.;
 
 /// What a hand carries: up to three sheets, their shadows and a count, drawn as one picture that is on no whole pixels.
 ///
-/// It has no motion of its own. Whoever moves it puts it where it is for each frame, and lengths are those of the parent.
+/// It is where a [`Carry`] says, whose points are the parent's. [`follow`](Self::follow) it before each frame.
 #[derive(Debug)]
 pub struct Carried {
     node: NodeId,
@@ -51,44 +52,43 @@ impl Carried {
         self.node
     }
 
-    /// Puts a sheet somewhere: its middle, its size as a share of its own, its height over the surface from 0 to 1, and
-    /// how far it is from its place in the stack. Only the first one has a wide shadow, until the others are apart.
-    pub fn place(&self, scene: &mut Scene, sheet: usize, middle: Point, scale: f64, height: f64, apart: f64) {
-        let (Some(id), Some((size, radius))) = (self.sheets.get(sheet), self.sizes.get(sheet)) else { return };
-        let Some(node) = scene.node_mut(*id) else { return };
-        let size = Size::new(size.width * scale, size.height * scale);
-        node.rect = Rect::new(middle.x, middle.y, 0., 0.).centered(size).into();
-        node.radius = (radius * scale).into();
+    /// Puts all of it where the carry has it at a moment. A sheet that has landed is gone, since the real thing is there.
+    pub fn follow(&self, scene: &mut Scene, carry: &Carry, time: Time) {
+        if let Some(node) = scene.node_mut(self.node) {
+            node.opacity = carry.opacity(time).into();
+        }
+        for (i, (id, (size, radius))) in self.sheets.iter().zip(&self.sizes).enumerate() {
+            let Some(node) = scene.node_mut(*id) else { continue };
+            let sheet = carry.sheet(i, time);
+            node.visible = !carry.has_landed(i, time);
+            node.rect = around(sheet.x, sheet.y, size.width * sheet.scale, size.height * sheet.scale).into();
+            node.radius = (radius * sheet.scale).into();
+            node.shadows = self.shadows(i, sheet).into_iter().filter(|s| s.color.a > 0.002).map(Into::into).collect();
+        }
+        self.show_count(scene, carry.badge(time));
+    }
+
+    /// The close shadow and the wide one, which only the first sheet has until the others are away from it.
+    fn shadows(&self, i: usize, Sheet { height, apart, .. }: Sheet) -> [Shadow; 2] {
         let h = height.max(0.);
         let near = h.min(0.25) * 4.;
-        let own = if sheet == 0 { 1. } else { ((apart - 12.) / 60.).clamp(0., 1.) };
+        let own = if i == 0 { 1. } else { ((apart - 12.) / 60.).clamp(0., 1.) };
         let dark = |share: f64| Color { a: self.shadow * share as f32, ..Color::default() };
-        let wide = Shadow { offset: 3. + 15. * h, blur: 6. + 24. * h, spread: -3. * h, color: dark(near * own) };
-        let close = Shadow { offset: 0.8 + h, blur: 2.4 + 3.2 * h, spread: 0., color: dark(0.62 * near) };
-        node.shadows = [close, wide].into_iter().filter(|s| s.color.a > 0.002).map(Into::into).collect();
+        [
+            Shadow { offset: 0.8 + h, blur: 2.4 + 3.2 * h, spread: 0., color: dark(0.62 * near) },
+            Shadow { offset: 3. + 15. * h, blur: 6. + 24. * h, spread: -3. * h, color: dark(near * own) },
+        ]
     }
 
-    /// Takes away a sheet whose place has the real thing now.
-    pub fn land(&self, scene: &mut Scene, sheet: usize) {
-        if let Some(node) = self.sheets.get(sheet).and_then(|id| scene.node_mut(*id)) {
-            node.visible = false;
-        }
-    }
-
-    /// The opacity of all of it as one picture, and how much of the count is there, both from 0 to 1. After
-    /// [`place`](Self::place), since the count is on the first sheet's corner.
-    pub fn show(&self, scene: &mut Scene, opacity: f64, count: f64) {
-        if let Some(node) = scene.node_mut(self.node) {
-            node.opacity = opacity.into();
-        }
+    /// `count` is how much of the circle is there, from 0 to 1. It sits on the first sheet's corner.
+    fn show_count(&self, scene: &mut Scene, count: f64) {
         let first = self.sheets.first().and_then(|id| scene.node(*id));
         let Some((sheet, on)) = first.map(|node| (node.rect.at_rest(), node.visible)) else { return };
         let Some(id) = self.count else { return };
         let side = COUNT * (0.4 + 0.6 * count) * count.min(1.);
-        let corner = Rect::new(sheet.x + sheet.width - 3., sheet.y + 3., 0., 0.);
         if let Some(node) = scene.node_mut(id) {
             node.visible = on && count > 0.02;
-            node.rect = corner.centered(Size::new(side, side)).into();
+            node.rect = around(sheet.x + sheet.width - 3., sheet.y + 3., side, side).into();
             node.radius = (side / 2.).into();
             let color = Color { a: 0.4 * count.min(1.) as f32, ..Color::default() };
             node.shadows = vec![Shadow { offset: 1.5, blur: 4.8, spread: -0.18 * side / 2., color }.into()];
@@ -103,4 +103,8 @@ impl Carried {
     pub fn remove(self, scene: &mut Scene) {
         scene.remove(self.node);
     }
+}
+
+fn around(x: f64, y: f64, width: f64, height: f64) -> Rect {
+    Rect::new(x, y, 0., 0.).centered(Size::new(width, height))
 }

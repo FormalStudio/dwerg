@@ -1,6 +1,9 @@
 //! What is drawn again, and that it is right.
 
-use dwerg_scene::{Content, Level, Node, Rect};
+use std::time::Duration;
+
+use dwerg_anim::{Curve, Spring, Style};
+use dwerg_scene::{Content, Level, Motion, Node, Rect, Time, Value};
 
 use crate::stage::{Stage, at, color, document, fill, whole, window_shadows};
 
@@ -46,7 +49,7 @@ fn a_partial_redraw_is_a_full_one() {
             let (frame, picture, content) = windows[numbers.below(4) as usize];
             match numbers.below(8) {
                 0 => {
-                    let rect = Rect::new(numbers.between(-40., 200.), numbers.between(-40., 130.), 90., 70.);
+                    let rect = Rect::new(numbers.between(-130., 290.), numbers.between(-100., 200.), 90., 70.);
                     stage.scene.node_mut(frame).unwrap().rect = rect.into();
                 }
                 1 => stage.scene.node_mut(frame).unwrap().transform.scale = numbers.between(0.3, 1.2).into(),
@@ -85,6 +88,48 @@ fn a_partial_redraw_is_a_full_one() {
         }
         assert!(partial > 40, "only {partial} of 60 frames were partial");
     }
+}
+
+/// A window that opens, goes off the output and comes back, by real motions at 60 frames a second.
+#[test]
+fn a_partial_redraw_is_a_full_one_in_every_frame_of_a_motion() {
+    let mut stage = Stage::new((240, 160), 1.25, 0xff3d_3846);
+    let size = (90, 70);
+    let content = stage.picture(size, 2, document((180, 140), true));
+    let frame = Node {
+        radius: 15.0.into(),
+        clip: true,
+        shadows: window_shadows().map(Into::into).to_vec(),
+        ..Node::new(at(20.3, 30.7, 90., 70.), Content::None)
+    };
+    let frame = stage.insert(stage.root, frame);
+    stage.insert(frame, Node::new(at(0., 0., 90., 70.), whole(content, size)));
+    let own = |value: &mut Value, go: &dyn Fn(&mut Motion)| {
+        let Value::Own(motion) = value else { unreachable!() };
+        go(motion);
+    };
+    let now = |i: u32| Time::ZERO + Duration::from_secs(1) * i / 60;
+    let mut still = 0;
+    for i in 0..90 {
+        stage.now = now(i);
+        let node = stage.scene.node_mut(frame).unwrap();
+        match i {
+            0 => {
+                node.transform.scale = 0.5.into();
+                own(&mut node.transform.scale, &|m| m.to(now(0), 1., Style::new(200, Curve::EaseOutExpo)));
+            }
+            20 => own(&mut node.rect.x, &|m| m.pull(now(20), 400., Spring::MOVE)),
+            50 => own(&mut node.rect.x, &|m| m.pull(now(50), 100.6, Spring::MOVE)),
+            55 => own(&mut node.rect.x, &|m| m.pull(now(55), 60.2, Spring::QUICK)),
+            _ => {}
+        }
+        let sampled = stage.frame();
+        let damage = stage.draw().damage;
+        assert!(stage.shown() == stage.afresh(), "frame {i}");
+        still += u32::from(!sampled.moving && damage.is_empty());
+    }
+    assert!(!stage.frame().moving);
+    assert!(still > 20, "only {still} of 90 frames were still and cost nothing");
 }
 
 #[test]

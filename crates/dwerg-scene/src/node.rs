@@ -212,6 +212,14 @@ pub struct Shadow {
     pub color: Color,
 }
 
+impl Shadow {
+    /// How far it goes beyond its spread. As CSS has it, a blur is twice the standard deviation, and after three of
+    /// those nothing is left.
+    pub fn reach(&self) -> f64 {
+        1.5 * self.blur
+    }
+}
+
 /// A shadow whose numbers move, for something that is lifted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShadowValue {

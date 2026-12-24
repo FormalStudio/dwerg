@@ -12,6 +12,7 @@ smithay.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+dwerg-anim.workspace = true
 dwerg-test.workspace = true
 
 [lints]
