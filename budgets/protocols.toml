@@ -20,6 +20,10 @@ unit = "composited frames for each movement of the pointer over a still desktop"
 limit = 7
 unit = "times the processor time of the commit of a window with 1600 subsurfaces over one with 400"
 
+[commit-with-a-region-of-many-parts]
+limit = 1
+unit = "times the processor time of the commit of a window with a blur of 100000 rectangles over one with a single one"
+
 [captures-for-nobody]
 limit = 0
 unit = "pictures drawn for programs that capture, while there is none"

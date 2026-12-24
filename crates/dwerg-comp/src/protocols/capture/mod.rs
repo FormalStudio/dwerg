@@ -8,7 +8,7 @@
 mod ext;
 mod wlr;
 
-use std::os::fd::OwnedFd;
+use std::{cell::Cell, os::fd::OwnedFd, rc::Rc};
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
@@ -21,10 +21,11 @@ use smithay::{
         renderer::sync::SyncPoint,
     },
     reexports::{
-        calloop::{Interest, Mode, PostAction, generic::Generic},
+        calloop::{Interest, LoopHandle, Mode, PostAction, generic::Generic},
         wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
         wayland_server::{
             DisplayHandle, Resource,
+            backend::ClientId,
             protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
         },
     },
@@ -40,6 +41,9 @@ use crate::{State, access::Access, surface::geometry};
 /// How many streams there can be. Each has a picture of its own.
 const MOST: usize = 64;
 
+/// How many pictures a client can wait for at once. Each is a copy of its own, and all of them are begun in one turn.
+const MOST_WANTED: usize = 16;
+
 /// The orders of colours that a buffer in shared memory can have.
 const ORDERS: [Format; 2] = [Format::Xrgb8888, Format::Argb8888];
 
@@ -48,6 +52,8 @@ pub(super) struct Captures {
     streams: Vec<Stream>,
     /// Counts down, since the renderer keeps what it drew for a stream apart by the number of an output.
     next: u32,
+    /// The number of the last copy.
+    copies: u64,
     /// Nothing is handed out while the screen is locked.
     locked: bool,
 }
@@ -55,7 +61,7 @@ pub(super) struct Captures {
 impl Captures {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
         wlr::offer(display, access);
-        Self { ext: ext::Globals::new(display, access), streams: Vec::new(), next: u32::MAX, locked: false }
+        Self { ext: ext::Globals::new(display, access), streams: Vec::new(), next: u32::MAX, copies: 0, locked: false }
     }
 }
 
@@ -82,9 +88,36 @@ struct Stream {
     owner: Owner,
     size: Size<i32, Pixels>,
     picture: Option<(DeviceId, Offscreen)>,
-    /// What is different since the client was last given a picture.
-    changed: Option<Rectangle<i32, Pixels>>,
+    changes: Changes,
     wanted: Vec<Wanted>,
+    /// What the GPU is at.
+    copies: Vec<Copying>,
+}
+
+/// What is different since the client was last given a picture.
+#[derive(Default)]
+struct Changes {
+    new: Option<Rectangle<i32, Pixels>>,
+    /// What copies have that the client was not given yet, by their numbers.
+    sent: Vec<(u64, Rectangle<i32, Pixels>)>,
+}
+
+impl Changes {
+    fn add(&mut self, part: Rectangle<i32, Pixels>) {
+        self.new = Some(self.new.map_or(part, |new| new.merge(part)));
+    }
+
+    fn send(&mut self, copy: u64) {
+        self.sent.extend(self.new.take().map(|new| (copy, new)));
+    }
+
+    /// The client has the picture, or never gets it and what was different in it still is.
+    fn end(&mut self, copy: u64, given: bool) {
+        let ended = self.sent.extract_if(.., |(sent, _)| *sent == copy).collect::<Vec<_>>();
+        if !given {
+            ended.into_iter().for_each(|(_, part)| self.add(part));
+        }
+    }
 }
 
 /// Whose stream it is. It ends with that.
@@ -96,6 +129,7 @@ enum Owner {
 
 /// A picture that a client waits for.
 struct Wanted {
+    client: ClientId,
     answer: Answer,
     buffer: WlBuffer,
     /// The piece, for one that does not want the whole.
@@ -104,6 +138,24 @@ struct Wanted {
     old: Option<Rectangle<i32, Pixels>>,
     /// It wants none before something is different.
     waits: bool,
+}
+
+/// A picture on its way into a client's buffer.
+struct Copying {
+    number: u64,
+    client: ClientId,
+    answer: Answer,
+    /// What the client is told of it.
+    changed: Rectangle<i32, Pixels>,
+    at: Time,
+}
+
+/// What ends a copy: the GPU has come so far, and the pixels are written where they go.
+struct Begun {
+    stream: OutputId,
+    number: u64,
+    ready: SyncPoint,
+    reads: Option<Reads>,
 }
 
 enum Answer {
@@ -185,11 +237,14 @@ fn pixels(size: f64) -> i32 {
 }
 
 impl State {
-    /// Nothing of the screen or a window is given to anybody while it is locked, and what was asked for waits.
+    /// Nothing of the screen or a window is given to anybody while it is locked, and every request for it fails.
     pub fn lock_captures(&mut self, locked: bool) {
         self.protocols.captures.locked = locked;
         if locked {
-            self.protocols.captures.streams.iter().for_each(|stream| stream.owner.point(None));
+            for stream in &mut self.protocols.captures.streams {
+                stream.owner.point(None);
+                stream.fail_all();
+            }
         }
         self.redraw_all();
     }
@@ -236,8 +291,9 @@ impl State {
         let captures = &mut self.protocols.captures;
         let Some(number) = OutputId::new(captures.next) else { return };
         captures.next -= 1;
-        let changed = Some(Rectangle::from_size(size));
-        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changed, wanted: Vec::new() });
+        let changes = Changes { new: Some(Rectangle::from_size(size)), ..Changes::default() };
+        let (wanted, copies) = (Vec::new(), Vec::new());
+        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changes, wanted, copies });
         // A pointer has a place to tell before anybody asks for its picture.
         if let Some(output) = self.captured_with(of) {
             self.redraw(output);
@@ -246,7 +302,10 @@ impl State {
 
     /// Notes that a client wants a picture. Its display is drawn again: something may have changed since the last one.
     fn want(&mut self, is: impl Fn(&Stream) -> bool, wanted: Wanted) {
-        let Some(stream) = self.protocols.captures.streams.iter_mut().find(|stream| is(stream)) else {
+        let captures = &mut self.protocols.captures;
+        let waits = captures.streams.iter().map(|stream| stream.waits(&wanted.client)).sum::<usize>();
+        let refused = captures.locked || waits >= MOST_WANTED;
+        let Some(stream) = captures.streams.iter_mut().find(|stream| !refused && is(stream)) else {
             return wanted.answer.fail();
         };
         stream.wanted.push(wanted);
@@ -260,6 +319,9 @@ impl State {
     fn forget_wanted(&mut self, which: impl Fn(&Answer) -> bool) {
         for stream in &mut self.protocols.captures.streams {
             stream.wanted.retain(|wanted| !which(&wanted.answer));
+            for copy in stream.copies.extract_if(.., |copy| which(&copy.answer)) {
+                stream.changes.end(copy.number, false);
+            }
         }
     }
 
@@ -270,8 +332,8 @@ impl State {
 
     fn end_streams(&mut self, ends: impl Fn(&Stream) -> bool) {
         let ended: Vec<_> = self.protocols.captures.streams.extract_if(.., |stream| ends(stream)).collect();
-        for stream in ended {
-            stream.wanted.into_iter().for_each(|wanted| wanted.answer.fail());
+        for mut stream in ended {
+            stream.fail_all();
             for device in self.backend.devices() {
                 if let Some(renderer) = self.backend.renderer(device) {
                     renderer.forget_output(stream.number);
@@ -294,13 +356,17 @@ impl State {
             return Counters::default();
         }
         let before = self.drawn_for(output);
+        let mut begun = Vec::new();
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
         for stream in &mut streams {
             if self.captured_with(stream.of) == Some(output) {
-                self.draw_stream(stream, frame);
+                self.draw_stream(stream, frame, &mut begun);
             }
         }
         self.protocols.captures.streams = streams;
+        for Begun { stream, number, ready, reads } in begun {
+            when_reached(&self.handle.clone(), self, &ready, move |state| state.copied(stream, number, reads));
+        }
         self.end_streams(Stream::is_over);
         self.drawn_for(output) - before
     }
@@ -322,13 +388,13 @@ impl State {
         let buffers: Vec<_> = buffers.filter(|buffer| get_dmabuf(buffer).is_ok()).collect();
         if !buffers.is_empty() {
             match renderer.done() {
-                Ok(done) => self.when_reached(&done, move |_| drop(buffers)),
+                Ok(done) => keep(&self.handle.clone(), self, &done, buffers),
                 Err(error) => complain(&error),
             }
         }
     }
 
-    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame) {
+    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame, begun: &mut Vec<Begun>) {
         let Some(mut picture) = self.stream_frame(stream, frame) else { return };
         picture.output = stream.number;
         let size = picture.size.into();
@@ -347,7 +413,7 @@ impl State {
         };
         if stream.picture.as_ref().is_none_or(|(on, _)| *on != device) {
             stream.picture = renderer.offscreen(picture.size).map(|new| (device, new)).inspect_err(complain).ok();
-            stream.changed = Some(whole);
+            stream.changes.add(whole);
         }
         let drawn = stream.picture.as_mut().and_then(|(_, target)| {
             let drawn = renderer.draw(&picture, target).inspect_err(complain).ok()?;
@@ -355,40 +421,45 @@ impl State {
         });
         let Some((drawn, target)) = drawn else {
             stream.picture = None;
-            return stream.wanted.drain(..).for_each(|wanted| wanted.answer.fail());
+            return stream.fail_all();
         };
         let new = drawn
             .damage
             .iter()
             .map(|part| Rectangle::new((part.loc.x, part.loc.y).into(), (part.size.w, part.size.h).into()));
-        let changed = new.chain(stream.changed).reduce(Rectangle::merge);
-        stream.changed = changed;
+        new.for_each(|part| stream.changes.add(part));
+        let changed = stream.changes.new;
         let due = |wanted: &mut Wanted| {
             !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))
         };
         for wanted in stream.wanted.extract_if(.., due).collect::<Vec<_>>() {
             let waits = wanted.waits;
-            if self.copy(device, target, whole, changed, wanted, picture.time) && waits {
-                stream.changed = None;
+            let Some((copy, ready, reads)) = self.copy(device, target, whole, changed, wanted, picture.time) else {
+                continue;
+            };
+            if waits {
+                stream.changes.send(copy.number);
             }
+            begun.push(Begun { stream: stream.number, number: copy.number, ready, reads });
+            stream.copies.push(copy);
         }
         self.keep_read(device, &picture);
     }
 
-    /// Begins to copy what a client wants into its buffer, and says whether it is one for that.
+    /// Begins to copy what a client wants into its buffer, when it is one for that.
     fn copy(
         &mut self,
         device: DeviceId,
         from: &mut Offscreen,
         whole: Rectangle<i32, Pixels>,
         changed: Option<Rectangle<i32, Pixels>>,
-        Wanted { answer, buffer, part, old, waits }: Wanted,
+        Wanted { client, answer, buffer, part, old, waits }: Wanted,
         at: Time,
-    ) -> bool {
+    ) -> Option<(Copying, SyncPoint, Option<Reads>)> {
         let part = part.unwrap_or(whole);
         let Some(kind) = kind(&buffer, part.size).filter(|_| whole.contains_rect(part)) else {
             answer.refuse();
-            return false;
+            return None;
         };
         let changed = changed.filter(|_| waits).and_then(|changed| changed.intersection(part)).unwrap_or(part);
         let piece = old.and_then(|old| old.merge(changed).intersection(part)).unwrap_or(part);
@@ -396,7 +467,7 @@ impl State {
         let changed = Rectangle::new(changed.loc - part.loc, changed.size);
         let Some(renderer) = self.backend.renderer(device) else {
             answer.fail();
-            return false;
+            return None;
         };
         let begun = match kind {
             Place::Dmabuf(mut dmabuf) => {
@@ -408,45 +479,38 @@ impl State {
         };
         match begun {
             Ok((ready, reads)) => {
-                self.when_reached(&ready, move |state| {
-                    if reads.is_none_or(|reads| state.finish(&reads)) {
-                        answer.give(changed, at)
-                    } else {
-                        answer.fail()
-                    }
-                });
-                true
+                let captures = &mut self.protocols.captures;
+                captures.copies += 1;
+                Some((Copying { number: captures.copies, client, answer, changed, at }, ready, reads))
             }
             Err(error) => {
                 complain(&error);
                 answer.fail();
-                false
+                None
             }
         }
+    }
+
+    /// The GPU has done a copy. The client may have thrown its frame away meanwhile.
+    fn copied(&mut self, stream: OutputId, number: u64, reads: Option<Reads>) {
+        let Some(i) = self.protocols.captures.streams.iter().position(|other| other.number == stream) else { return };
+        let copies = &mut self.protocols.captures.streams[i].copies;
+        let Some(at) = copies.iter().position(|copy| copy.number == number) else { return };
+        let copy = copies.swap_remove(at);
+        let given = reads.is_none_or(|reads| self.finish(&reads));
+        self.protocols.captures.streams[i].changes.end(number, given);
+        if given {
+            copy.answer.give(copy.changed, copy.at);
+        } else {
+            copy.answer.fail();
+        }
+        self.end_streams(Stream::is_over);
     }
 
     /// Hands the pixels that were read back to the client.
     fn finish(&mut self, Reads { device, reading, to, buffer }: &Reads) -> bool {
         let Some(renderer) = self.backend.renderer(*device) else { return false };
         renderer.pixels(reading).inspect_err(complain).is_ok_and(|pixels| write(buffer, *to, pixels))
-    }
-
-    /// Goes on when the GPU has come so far, without waiting for it. At once on one that cannot tell.
-    fn when_reached(&mut self, point: &SyncPoint, action: impl FnOnce(&mut Self) + 'static) {
-        let fd = if point.is_reached() { None } else { point.export() };
-        let Some(fd) = fd else { return action(self) };
-        let mut action = Some(action);
-        let source = Generic::<OwnedFd>::new(fd, Interest::READ, Mode::Level);
-        let added = self.handle.insert_source(source, move |_, _, state| {
-            if let Some(action) = action.take() {
-                action(state);
-            }
-            Ok(PostAction::Remove)
-        });
-        if let Err(error) = added {
-            // What it was to do is gone with it, and a client whose picture is dropped hears that it failed.
-            tracing::warn!(%error, "a picture that a program wants is not finished");
-        }
     }
 
     /// What a stream shows at the time of a frame of its display, or none when that is nothing. Tells where the pointer is
@@ -570,6 +634,37 @@ impl State {
     }
 }
 
+/// Goes on when the GPU has come so far, without waiting for it. At once on one that cannot tell.
+fn when_reached<D>(
+    handle: &LoopHandle<'static, D>,
+    state: &mut D,
+    point: &SyncPoint,
+    action: impl FnOnce(&mut D) + 'static,
+) {
+    let fd = if point.is_reached() { None } else { point.export() };
+    let Some(fd) = fd else { return action(state) };
+    let action = Rc::new(Cell::new(Some(action)));
+    let later = action.clone();
+    let source = Generic::<OwnedFd>::new(fd, Interest::READ, Mode::Level);
+    let added = handle.insert_source(source, move |_, _, state| {
+        if let Some(action) = later.take() {
+            action(state);
+        }
+        Ok(PostAction::Remove)
+    });
+    if let Err(error) = added {
+        tracing::warn!(%error, "it is not known when the GPU is done, so it is taken to be");
+        if let Some(action) = action.take() {
+            action(state);
+        }
+    }
+}
+
+/// Holds on to something until the GPU has come so far.
+fn keep<D>(handle: &LoopHandle<'static, D>, state: &mut D, until: &SyncPoint, what: impl Sized + 'static) {
+    when_reached(handle, state, until, move |_| drop(what));
+}
+
 /// What the pointer looks like in a frame.
 struct Pointer {
     quads: Vec<Quad>,
@@ -589,7 +684,23 @@ fn complain(error: &dwerg_render::Error) {
 impl Stream {
     /// Nobody waits for more of it. Its frames can outlast the object that a client made them with.
     fn is_over(&self) -> bool {
-        matches!(&self.owner, Owner::Manager(manager) if !manager.is_alive()) && self.wanted.is_empty()
+        let gone = matches!(&self.owner, Owner::Manager(manager) if !manager.is_alive());
+        gone && self.wanted.is_empty() && self.copies.is_empty()
+    }
+
+    /// How many pictures a client waits for.
+    fn waits(&self, client: &ClientId) -> usize {
+        let wanted = self.wanted.iter().map(|wanted| &wanted.client);
+        wanted.chain(self.copies.iter().map(|copy| &copy.client)).filter(|of| *of == client).count()
+    }
+
+    /// Whoever waits for a picture gets none.
+    fn fail_all(&mut self) {
+        self.wanted.drain(..).for_each(|wanted| wanted.answer.fail());
+        for copy in self.copies.drain(..) {
+            self.changes.end(copy.number, false);
+            copy.answer.fail();
+        }
     }
 }
 
@@ -614,5 +725,75 @@ impl Owner {
             session.set_cursor_hotspot(pixel(hotspot));
         }
         session.set_cursor_pos(at.map(|(at, _)| pixel(at).into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{os::fd::AsFd, sync::Arc};
+
+    use rustix::event::{EventfdFlags, eventfd};
+    use smithay::{
+        backend::renderer::sync::{Fence, Interrupted},
+        reexports::calloop::EventLoop,
+    };
+
+    use super::*;
+
+    fn part(x: i32) -> Rectangle<i32, Pixels> {
+        Rectangle::new((x, 0).into(), (10, 10).into())
+    }
+
+    #[test]
+    fn what_changed_is_new_again_when_its_picture_was_not_given() {
+        let mut changes = Changes::default();
+        changes.add(part(0));
+        changes.send(1);
+        assert_eq!(changes.new, None);
+        changes.add(part(40));
+        changes.end(1, false);
+        assert_eq!(changes.new, Some(part(0).merge(part(40))));
+        changes.send(2);
+        changes.end(2, true);
+        changes.end(2, false);
+        assert_eq!(changes.new, None);
+    }
+
+    /// A GPU that is done when the test says so.
+    #[derive(Debug)]
+    struct Pretended(OwnedFd);
+
+    impl Fence for Pretended {
+        fn is_signaled(&self) -> bool {
+            false
+        }
+
+        fn wait(&self) -> Result<(), Interrupted> {
+            panic!("the compositor waits for a GPU")
+        }
+
+        fn is_exportable(&self) -> bool {
+            true
+        }
+
+        fn export(&self) -> Option<OwnedFd> {
+            self.0.try_clone().ok()
+        }
+    }
+
+    #[test]
+    fn a_buffer_is_held_until_the_gpu_has_read_it() {
+        let mut events = EventLoop::<()>::try_new().unwrap();
+        let done = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
+        let point = SyncPoint::from(Pretended(done.as_fd().try_clone_to_owned().unwrap()));
+        let buffer = Arc::new(());
+        keep(&events.handle(), &mut (), &point, buffer.clone());
+        let mut turn = || events.dispatch(Some(std::time::Duration::ZERO), &mut ()).unwrap();
+        turn();
+        assert_eq!(Arc::strong_count(&buffer), 2);
+        rustix::io::write(&done, &1u64.to_ne_bytes()).unwrap();
+        turn();
+        turn();
+        assert_eq!(Arc::strong_count(&buffer), 1);
     }
 }

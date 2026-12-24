@@ -7,7 +7,7 @@ use dwerg_layout::OutputId;
 use smithay::{
     backend::drm::DrmNode,
     output::Output,
-    reexports::wayland_server::{Client, DisplayHandle, protocol::wl_pointer::WlPointer},
+    reexports::wayland_server::{Client, DisplayHandle, Resource, protocol::wl_pointer::WlPointer},
     utils::{Buffer as Pixels, Rectangle, Size, Transform},
     wayland::{
         foreign_toplevel_list::ForeignToplevelHandle,
@@ -75,8 +75,8 @@ impl Asked {
     }
 }
 
-/// What a frame is to be.
-fn wanted(frame: Frame, size: Size<i32, Pixels>) -> Wanted {
+/// What a frame is to be, or none when its buffer is gone.
+fn wanted(frame: Frame, size: Size<i32, Pixels>) -> Option<Wanted> {
     // The numbers are the client's, so nothing is added to them before they are cut off at the edge.
     let inside = |part: Rectangle<i32, Pixels>| {
         let (left, top) = (part.loc.x.clamp(0, size.w), part.loc.y.clamp(0, size.h));
@@ -84,7 +84,9 @@ fn wanted(frame: Frame, size: Size<i32, Pixels>) -> Wanted {
         Rectangle::from_extremities((left, top), (right.clamp(left, size.w), bottom.clamp(top, size.h)))
     };
     let old = frame.damage().into_iter().map(inside).filter(|part| !part.is_empty()).reduce(Rectangle::merge);
-    Wanted { buffer: frame.buffer(), answer: Answer::Ext(Asked(frame)), part: None, old, waits: true }
+    let buffer = frame.buffer();
+    let client = buffer.client()?.id();
+    Some(Wanted { client, buffer, answer: Answer::Ext(Asked(frame)), part: None, old, waits: true })
 }
 
 impl State {
@@ -158,13 +160,17 @@ impl ImageCopyCaptureHandler for State {
     fn frame(&mut self, session: &SessionRef, frame: Frame) {
         let is = |stream: &Stream| matches!(&stream.owner, Owner::Session(own) if **own == *session);
         let size = session.current_constraints().map(|constraints| constraints.size).unwrap_or_default();
-        self.want(is, wanted(frame, size));
+        if let Some(wanted) = wanted(frame, size) {
+            self.want(is, wanted);
+        }
     }
 
     fn cursor_frame(&mut self, session: &CursorSessionRef, frame: Frame) {
         let is = |stream: &Stream| matches!(&stream.owner, Owner::Pointer(own) if **own == *session);
         let size = session.current_constraints().map(|constraints| constraints.size).unwrap_or_default();
-        self.want(is, wanted(frame, size));
+        if let Some(wanted) = wanted(frame, size) {
+            self.want(is, wanted);
+        }
     }
 
     fn frame_aborted(&mut self, frame: FrameRef) {

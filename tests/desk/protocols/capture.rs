@@ -255,6 +255,34 @@ fn the_pointer_is_a_stream_of_its_own() {
 }
 
 #[test]
+fn a_pointer_whose_picture_is_gone_leaves_its_stream() {
+    let desk = with_pointer(&["640x480"]);
+    let mut other = app(&desk);
+    window_at(&desk, &mut other, "app", (0., 0.), (300, 300), BLUE);
+    point(&desk, 100., 50.);
+    other.sync();
+    let picture = other.surface();
+    other.pointer.set_cursor(other.serial(&other.pointer), Some(&picture), 5, 5);
+    other.paint(&picture, (10, 10), GREEN);
+    picture.commit();
+    other.sync();
+    let mut app = shell(&desk);
+    let output = app.bind::<ExtOutputImageCaptureSourceManagerV1>().create_source(&app.output(0), &app.handle, ());
+    let copies: ExtImageCopyCaptureManagerV1 = app.bind();
+    let pointer = copies.create_pointer_cursor_session(&output, &app.pointer, &app.handle, ());
+    app.sync();
+    desk.frame();
+    app.sync();
+    assert_eq!(numbers(app.last(&pointer, "Position").unwrap()), [100, 50]);
+    assert_eq!(app.last(&pointer, "Leave"), None);
+    picture.destroy();
+    other.sync();
+    desk.frame();
+    app.sync();
+    assert!(app.last(&pointer, "Leave").is_some());
+}
+
+#[test]
 fn a_window_is_shown_by_itself_and_goes_on_where_nobody_sees_it() {
     let desk = with_pointer(&["640x480"]);
     let mut other = app(&desk);
@@ -341,20 +369,29 @@ fn a_locked_screen_gives_nothing_away() {
     window.surface.commit();
     other.sync();
     point(&desk, 40., 10.);
+    let refused = |stream: &Stream| stream.app.last(stream.frame.as_ref().unwrap(), "Failed").is_some();
     for stream in &mut streams {
         stream.ask(None);
-        assert!(!stream.comes(&desk));
+        assert!(refused(stream), "at once, and nothing waits for the end of the lock");
     }
     let [display, _] = &mut streams;
     let frame = old_frame(&display.app, 0);
     frame.copy(&display.buffer.buffer);
+    display.app.sync();
+    assert!(display.app.last(&frame, "Failed").is_some());
     desk.frame();
     display.app.sync();
-    assert_eq!(display.app.last(&frame, "Ready"), None);
     assert_eq!(display.app.told(&pointer), [""; 0]);
 
     desk.control(&Command::Lock(false));
-    assert!(streams.iter_mut().all(|stream| stream.comes(&desk)));
+    for stream in &mut streams {
+        stream.next(&desk);
+    }
+    // One that waits already.
+    streams[0].ask(Some((0, 0, 1, 1)));
+    desk.control(&Command::Lock(true));
+    streams[0].app.sync();
+    assert!(refused(&streams[0]));
 }
 
 #[test]
@@ -447,6 +484,52 @@ fn a_program_that_captures_without_an_end_is_refused() {
     assert!(Stream::output(&desk, Options::empty()).comes_first(&desk));
 }
 
+/// The older protocol has no stream that could be counted: one manager asks as often as it likes.
+#[test]
+fn a_program_that_asks_for_a_hundred_pictures_at_once_gets_some() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut greedy, mut other) = (shell(&desk), Stream::output(&desk, Options::empty()));
+    let manager: ZwlrScreencopyManagerV1 = greedy.bind();
+    let buffer = Buffer::new(&greedy, (640, 480), Format::Xrgb8888);
+    let frames: Vec<_> = (0..100)
+        .map(|_| {
+            let frame = manager.capture_output(0, &greedy.output(0), &greedy.handle, ());
+            frame.copy(&buffer.buffer);
+            frame
+        })
+        .collect();
+    greedy.sync();
+    let count = |app: &App, what: &str| frames.iter().filter(|frame| app.last(*frame, what).is_some()).count();
+    assert_eq!(count(&greedy, "Failed"), 84, "at once");
+    assert!(other.comes_first(&desk), "nobody else is refused");
+    for _ in 0..20 {
+        desk.frame();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    greedy.sync();
+    assert_eq!([count(&greedy, "Ready"), count(&greedy, "Failed")], [16, 84]);
+    // They are answered, so there is room again.
+    let next = manager.capture_output(0, &greedy.output(0), &greedy.handle, ());
+    next.copy(&buffer.buffer);
+    greedy.sync();
+    assert_eq!(greedy.last(&next, "Failed"), None);
+}
+
+#[test]
+fn a_stream_ends_with_its_display() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = shell(&desk);
+    let source = app.bind::<ExtOutputImageCaptureSourceManagerV1>().create_source(&app.output(1), &app.handle, ());
+    app.sync();
+    let mut stream = Stream::new(app, &source, Options::empty());
+    stream.next(&desk);
+    stream.ask(None);
+    desk.control(&Command::Disconnect { output: 2 });
+    stream.app.sync();
+    assert!(stream.app.last(&stream.session, "Stopped").is_some());
+    assert!(stream.app.last(stream.frame.as_ref().unwrap(), "Failed").is_some());
+}
+
 impl Stream {
     fn comes_first(&mut self, desk: &Desk) -> bool {
         self.ask(None);
@@ -476,7 +559,7 @@ fn a_recorder_gets_its_pictures_in_a_buffer_of_the_gpu() {
     };
     let node = rustix::fs::fstat(&card).unwrap().st_rdev;
     let desk = Desk::start(&["640x480"]);
-    let gpu = Gpu { node, integrated: true, modifiers: vec![0] };
+    let gpu = Gpu { node, integrated: true, codes: vec![DrmFourcc::Argb8888 as u32], modifiers: vec![0] };
     desk.control(&Command::Gpus { gpus: vec![gpu], plane: None });
     let mut other = app(&desk);
     let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);

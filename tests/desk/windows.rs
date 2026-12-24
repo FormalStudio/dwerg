@@ -1,7 +1,7 @@
 //! Windows, their popups and subsurfaces, and who gets the input.
 
 pub mod client;
-mod cost;
+pub mod cost;
 mod input;
 mod pace;
 mod popups;

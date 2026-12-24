@@ -3,14 +3,14 @@
 //! comes from [`Backend::gpus`](crate::backend::Backend::gpus), and what a display's plane takes from
 //! [`Backend::scanout`](crate::backend::Backend::scanout).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dwerg_layout::{Change, OutputId};
 use dwerg_render::DeviceId;
 use rustix::fs::Dev;
 use smithay::{
     backend::{
-        allocator::{dmabuf::Dmabuf, format::FormatSet},
+        allocator::{Format, Fourcc, dmabuf::Dmabuf, format::FormatSet},
         renderer::ImportDma,
     },
     reexports::{
@@ -41,13 +41,23 @@ pub(super) struct Buffers {
     /// What only a game sees.
     games: Option<DmabufGlobal>,
     gpus: Vec<Gpu>,
+    /// The kinds of pixels that the globals were made with. A client is ended for a buffer of any other, so nothing is told
+    /// of those, also when a GPU comes later that reads more.
+    codes: HashSet<Fourcc>,
     /// What was made for windows so far: for a GPU to draw with, one to show it, and the output that it fills.
     made: HashMap<(DeviceId, Option<DeviceId>, Option<OutputId>), DmabufFeedback>,
 }
 
 impl Buffers {
     pub fn new() -> Self {
-        Self { state: DmabufState::new(), everybody: None, games: None, gpus: Vec::new(), made: HashMap::new() }
+        Self {
+            state: DmabufState::new(),
+            everybody: None,
+            games: None,
+            gpus: Vec::new(),
+            codes: HashSet::new(),
+            made: HashMap::new(),
+        }
     }
 }
 
@@ -69,6 +79,14 @@ fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> (FormatSe
     (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
 }
 
+/// What a global is made with: all that the GPU reads, and what only another one does, since a client is ended for a kind
+/// of pixels that is not in there, and one that turns out to be a game is told of the other GPU later.
+fn everything(own: &Gpu, gpus: &[Gpu]) -> FormatSet {
+    let is_own = |format: &Format| own.formats.iter().any(|own| own.code == format.code);
+    let others = gpus.iter().flat_map(|gpu| gpu.formats.iter()).filter(|format| !is_own(format));
+    own.formats.iter().chain(others).copied().collect()
+}
+
 fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> std::io::Result<DmabufFeedback> {
     let (formats, direct) = layouts(own, shows, plane);
     let mut feedback = DmabufFeedbackBuilder::new(own.node, formats);
@@ -78,15 +96,25 @@ fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> std::io:
     feedback.build()
 }
 
+/// Who is asked whether it reads a buffer. A GPU that was offered and has no output is opened by asking for its renderer,
+/// so those come last.
+fn readers(with_outputs: Vec<DeviceId>, offered: &[Gpu]) -> Vec<DeviceId> {
+    let others = offered.iter().map(|gpu| gpu.device).filter(|device| !with_outputs.contains(device));
+    let others: Vec<_> = others.collect();
+    [with_outputs, others].concat()
+}
+
 fn is_games(client: &Client) -> bool {
-    let kind = client.get_data::<ClientState>().map(|data| &data.kind);
-    matches!(kind, Some(Kind::App(program)) if program.game.get() == Some(&true))
+    // Settled when it came: a global that a client has heard of and does not see any more ends it.
+    client
+        .get_data::<ClientState>()
+        .is_some_and(|data| matches!(&data.kind, Kind::App(program) if program.game.get() == Some(&true)))
 }
 
 impl State {
     /// Learns from the backend what buffers can be. Called when the outputs change, since a GPU can come or go with one.
     pub(crate) fn offer_buffers(&mut self) {
-        let gpus = self.backend.gpus();
+        let mut gpus = self.backend.gpus();
         let buffers = &mut self.protocols.buffers;
         buffers.made.clear();
         if gpus.is_empty() {
@@ -98,6 +126,12 @@ impl State {
                 self.protocols.buffers.everybody = Some(global);
             }
             return;
+        }
+        if buffers.codes.is_empty() {
+            buffers.codes = gpus.iter().flat_map(|gpu| gpu.formats.iter().map(|format| format.code)).collect();
+        }
+        for gpu in &mut gpus {
+            gpu.formats = gpu.formats.iter().filter(|format| buffers.codes.contains(&format.code)).copied().collect();
         }
         let differ = |old: &Gpu, new: &Gpu| {
             let formats = |gpu: &Gpu| gpu.formats.iter().copied().collect::<Vec<_>>();
@@ -115,26 +149,22 @@ impl State {
             buffers.state.disable_global::<Self>(&self.display, &plain);
         }
         for game in [false, true] {
-            let Some(made) = own(&buffers.gpus, game).map(|own| feedback(own, None, None)) else { continue };
-            let made = match made {
-                Ok(made) => made,
+            let Some(own) = own(&buffers.gpus, game) else { continue };
+            let all = DmabufFeedbackBuilder::new(own.node, everything(own, &buffers.gpus)).build();
+            let (all, made) = match all.and_then(|all| Ok((all, feedback(own, None, None)?))) {
+                Ok(both) => both,
                 Err(error) => {
                     tracing::error!(%error, "apps are not told which buffers they can share");
                     continue;
                 }
             };
             let global = if game { &mut buffers.games } else { &mut buffers.everybody };
-            match global {
-                Some(global) => buffers.state.set_default_feedback(global, &made),
-                None => {
-                    let sees = move |client: &Client| is_games(client) == game;
-                    *global = Some(buffers.state.create_global_with_filter_and_default_feedback::<Self, _>(
-                        &self.display,
-                        &made,
-                        sees,
-                    ));
-                }
-            }
+            let global = global.get_or_insert_with(|| {
+                let sees = move |client: &Client| is_games(client) == game;
+                let state = &mut buffers.state;
+                state.create_global_with_filter_and_default_feedback::<Self, _>(&self.display, &all, sees)
+            });
+            buffers.state.set_default_feedback(global, &made);
         }
         self.tell_feedback_to_all();
     }
@@ -206,15 +236,12 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        // One that was offered and has no output is opened by asking for its renderer, so those come last.
-        let offered = self.protocols.buffers.gpus.iter().map(|gpu| gpu.device);
-        let mut devices = self.backend.devices();
-        devices.extend(offered.filter(|device| !devices.contains(device)).collect::<Vec<_>>());
+        let readers = readers(self.backend.devices(), &self.protocols.buffers.gpus);
         let reads = |device| {
             let renderer = self.backend.renderer(device);
             renderer.is_some_and(|renderer| renderer.gles().import_dmabuf(&dmabuf, None).is_ok())
         };
-        if !devices.into_iter().any(reads) {
+        if !readers.into_iter().any(reads) {
             return notifier.failed();
         }
         if let Err(error) = notifier.successful::<Self>() {
@@ -229,7 +256,7 @@ impl DmabufHandler for State {
 
 #[cfg(test)]
 mod tests {
-    use smithay::backend::allocator::{Format, Fourcc, Modifier};
+    use smithay::backend::allocator::Modifier;
 
     use super::*;
 
@@ -262,6 +289,13 @@ mod tests {
             let only = [only];
             assert!([false, true].into_iter().all(|game| own(&only, game).is_some()));
         }
+    }
+
+    #[test]
+    fn a_gpu_without_an_output_is_asked_too_and_last() {
+        let both = [gpu(0, false, &[]), gpu(1, true, &[])];
+        assert_eq!(readers(vec![DeviceId(1)], &both), [DeviceId(1), DeviceId(0)]);
+        assert_eq!(readers(vec![DeviceId(0), DeviceId(1)], &both), [DeviceId(0), DeviceId(1)]);
     }
 
     #[test]
