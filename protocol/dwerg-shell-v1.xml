@@ -752,6 +752,17 @@
       <arg name="window" type="uint"/>
     </request>
 
+    <request name="recolour">
+      <description summary="say that the colours of everything change now">
+        The compositor keeps the last picture of each output on top, except on an output with a fullscreen window,
+        shows a wallpaper that waited for this beneath it, and fades the old picture out over 500 ms, once every
+        visible window has committed or after 250 ms. Input goes on. The shell has the new palette ready before it
+        asks, and writes the files of the other programs right after. A recolour during another one starts from what
+        is on the screen.
+      </description>
+      <arg name="serial" type="uint" summary="of the wallpaper this answers, or 0 for a change of theme"/>
+    </request>
+
     <event name="output">
       <description summary="an output, new or changed">
         The name is that of wl_output, which is how the two are matched. Position and size are logical.
@@ -875,6 +886,18 @@
     <event name="active_layout">
       <description summary="the keyboard layout in use"/>
       <arg name="index" type="uint"/>
+    </event>
+
+    <event name="wallpaper">
+      <description summary="a small copy of a wallpaper that is about to be shown">
+        Sent when the wallpaper changes and when the desktop object is made, not for every output's own size. The old
+        wallpaper stays until recolour brings the serial back, or for 500 ms. The file holds height rows of width
+        pixels, each a byte of red, green and blue, without padding, and is sealed. The shell closes it.
+      </description>
+      <arg name="serial" type="uint" summary="never 0"/>
+      <arg name="pixels" type="fd"/>
+      <arg name="width" type="uint" summary="128 at most, as is the height"/>
+      <arg name="height" type="uint"/>
     </event>
 
     <event name="done">
