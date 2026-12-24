@@ -169,7 +169,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
@@ -209,6 +209,8 @@ What blocks the thread, and where it goes:
   moment the upload is done, and until then the previous picture stays.
 * A client's buffer that is not ready: its commit is held back by a blocker (the fence of a dmabuf, or a point on a
   `linux-drm-syncobj` timeline) and the previous picture stays. Nothing on this thread waits for a GPU.
+* A monitor's answer to a probe, and the kernel while it sets a mode: the `display` thread ([Displays that come and go](#displays-that-come-and-go)).
+* The kernel's modeset locks, which a mode being set can hold for seconds and which the flip of another display may need: the `flip` thread. Its picture waits there, the main thread does not.
 * Xwayland: Smithay's window manager asks it and waits for the answer on this thread. That is the one exception, and [X11](#x11) says what ends such a wait.
 
 ## Crates
@@ -216,7 +218,7 @@ What blocks the thread, and where it goes:
 ```
 crates/
   dwerg-anim       curves, springs, finger trackers, clocks               no dependencies
-  dwerg-layout     outputs, workspaces, windows, focus, tiling, placement anim
+  dwerg-layout     outputs, workspaces, windows, focus, layouts           anim
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
@@ -282,8 +284,22 @@ next frame will be seen.
   finger, a key and a click on the hot corner drive the same thing and can take it from each other.
 * **Moving pictures are not snapped to pixels.** Smithay's rescale element rounds its rectangle, which makes slow zooms
   tremble; `dwerg-render` draws quads with float corners. At rest every rectangle is on whole pixels.
+* **Tiles are the exception, twice.** Windows that a layout arranges always follow the spring `move`, also from rest, because two neighbours stay together only when both follow the same linear law. And their edges are on
+  whole pixels while they move, rounded alike on both sides, since a line of wallpaper would shimmer between them otherwise.
 * **Small previews use mipmaps**, made when the overview opens and again when the window commits. Without them text in a
   preview at a quarter of its size flickers while it moves.
+
+## Layouts
+
+[`design/tiling.md`](design/tiling.md) has how they behave. What the rest of the design needs to know:
+
+* **An arrangement is a small tree:** windows and splits with shares, and at the top either free windows, one tree that fills the work area, or a strip of columns. A layout is a function from the last arrangement and what happened to the next.
+  Free, dwindle and scrolling are three of them and a plugin's is a fourth. What turns a tree into rectangles, with smallest sizes, gaps, borders and resting places, exists once, in `dwerg-layout`. A window that is minimised, dragged or without room keeps its leaf and is skipped.
+* **Each workspace has a layout,** its own or its display's.
+* **A window's rectangle may lie outside its output.** Its output is that of its workspace, and nobody finds it from the rectangle. A tile is drawn on that output only.
+* **A strip is one node with one offset.** Moving it under the finger computes no layout, sends no app a size and needs no commit of the shell.
+* **Sizes are sent, never waited for,** with one exception: the windows at a border under the hand show the last size that all of them have answered, for 100 ms at most.
+* **A plugin's layout is asked with a serial and never waited for.** After 100 ms the question is withdrawn. When the plugin stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
 
 ## Window frames
 
@@ -313,12 +329,12 @@ its region, as it must for a clean blur anywhere, is read as before. One that fo
 | A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
 | What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
 | Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: an X11 app with a shadow of its own says so only through `_GTK_FRAME_EXTENTS`, which few set. Without it the middle of the edge is transparent, and that settles it |
-| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
+| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling (with a gap between tiles there is none), popups and menus, windows under 100 px, a window taken for [a game](#games), and X11 windows that are override-redirect or of the type notification, tooltip, menu, DND, splash or dock |
 | Direct scanout | not touched: it is for fullscreen windows |
 | Sharing one window | sends the app's picture, unclipped |
 
 **The border to resize by** is 10 px around every window whose shadow Dwerg draws, not only around those with its title bar. An app that draws no margin has nothing outside its window to grab. It lies at the height of its window, so a window in front keeps
-its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a tiled or maximised edge, or for a fullscreen window. What the app grabs inside its edge goes on working.
+its own pixels, and it is only on the sides that can move: none for a window with one size (smallest and largest the same, or no resizing in its Motif hints), at a maximised edge or a tiled one that touches the edge of the work area, or for a fullscreen window. A border between two tiles moves both. What the app grabs inside its edge goes on working.
 
 **Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
 fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
@@ -607,6 +623,21 @@ input event -> main thread, stamped with its kernel time
   240 Hz on an Intel chip. It is off in the power-saver profile, as the owner has it now.
 * **Rendering is GLES** through Smithay, GL 3.2 features at most, since that is what every target driver has in common. Vulkan is loaded for one thing: copying from an NVIDIA GPU to a screen of another one.
 
+## Displays that come and go
+
+[`design/displays.md`](design/displays.md) has the whole of it, with what GNOME does and why it feels broken. What the rest of the design needs to know:
+
+* **A display that stays is not touched** when another comes or goes: no commit that sets a mode names it, nothing it draws with is made again, and the main thread waits for no probe and no modeset.
+  **Its picture may stand still** while the kernel sets another display's mode, on `amdgpu` nearly always, because a flip waits for the same locks. Clients, input and the time of motions go on, and the gap is measured and reported.
+* **A display is prepared in the dark,** 500 ms at most, and the commit that sets its mode carries its first picture: wallpaper and panel, never a window. The model hears of it when it is lit, and its windows are there on the next frame.
+* **The model gets the whole set of displays in one command,** so a window moves once and hears of one size. An `OutputId` is a monitor's for the session, whatever socket it is in.
+* **Each window has a home** on the display it was taken from and goes back to it. What the user did meanwhile counts more.
+* **A lost display is held for 1.5 s,** all waits together 3 s at most, and any input aimed at it ends the wait. While the screens are off or the machine sleeps a loss is only noted.
+* **Fixed workspaces keep their count and numbers** whichever display goes.
+* **Locking throws away every frame that waits,** and each frame carries a number that is compared with the lock's right before its commit ([The lock](design/displays.md#the-lock)).
+* **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
+* **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
+
 ## Two GPUs
 
 The owner's g815 has one screen on its NVIDIA GPU and one on the Intel, so a window on the wrong GPU is the everyday case there and not the exception. The numbers in this
@@ -686,6 +717,10 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
 | A change of colours | 1 full-screen quad a frame more until the fade ends, then none, and the held pictures are freed | not in the spike |
+| Frames a staying display misses because another comes or goes, headless and with `vkms`, and modeset commits that name it. On hardware the driver's gap is reported | 0, 0 | not in the spike |
+| Movements of a window, and sizes sent to it, for one change of the displays | 1, 1 at most | not in the spike |
+| Sizes sent to apps, calls of a layout and commits by the shell while a strip moves under the finger | 0 | not in the spike |
+| Sizes sent to a window for one command or one change of the layout | 1 at most | not in the spike |
 | Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
 
 **Memory in CI.** Anonymous memory only, on x86-64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
@@ -769,7 +804,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 
 | The window says | Dwerg does |
 | --- | --- |
-| A place, in its hints or by a configure request, while not tiled, maximised or fullscreen | puts it there to the pixel, moves without animation, and answers with the real place. The title bar of a normal window stays reachable |
+| A place, in its hints or by a configure request, while it is not a tile, maximised or fullscreen | puts it there to the pixel, moves without animation, and answers with the real place. The title bar of a normal window stays reachable |
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
@@ -779,7 +814,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 
 * **Work area and primary output.** `_NET_WORKAREA` is one rectangle for all outputs, and it is chosen so that its part on the primary output is that output's free area. The primary is the
   one in the settings and never follows the focus, because games choose their monitor by it.
-* **One scale for X11,** the largest of the outputs. Apps learn it through XSETTINGS and `Xft.dpi`. So Steam is sharp on the scale 2 panel and slightly soft on a scale 1 monitor.
+* **One scale for X11,** the largest of the outputs, chosen when the first X11 window opens and kept until the last has closed, since most programs read it once. Apps learn it through XSETTINGS and `Xft.dpi`. So Steam is sharp on the scale 2 panel and slightly soft on a scale 1 monitor.
   An app that cannot scale itself has a switch: drawn at scale 1 and enlarged by us.
 * **Global keys of old programs: none, until the user says so.** Forwarding key combinations to Xwayland would give them to every X11 program at once, while Wayland programs are granted them one by one. `apps."<id>".x11-global-keys` turns them on for one app: while it runs and no X11 window has the
   focus, combinations go to Xwayland, never plain letters, and nothing in the lock or in a password field. X11 cannot keep them from the other X11 programs, and Settings says that beside the switch. It offers the switch when an app known to use such keys runs, Discord or OBS for example.
@@ -847,12 +882,13 @@ What makes that rare matters more:
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
 again. Nothing the user's other programs send can end the lock.
+No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
 ## Tests
 
 | Layer | How | Where |
 | --- | --- | --- |
-| Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands never lose a window | `dwerg-anim`, `dwerg-layout` |
+| Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands and layouts never lose a window, overlap no tile and make none smaller than it can be | `dwerg-anim`, `dwerg-layout` |
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
@@ -863,6 +899,7 @@ again. Nothing the user's other programs send can end the lock.
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
+| Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
 | Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
@@ -987,6 +1024,9 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook.
 * **What GPU, scanout and scale an X11 game gets** on two GPUs. The runs on the g815 answer it, and [X11 games](#x11-games) is provisional until then.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2R.
+* **What each driver does to a staying display** when another is lit, above all Apple's and NVIDIA's, and how long links take and drop. Owner: 2A, first run on hardware. The waits of 1.5 and 5 s are guesses until then.
+* **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
+* **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
 * **What Discord's overlay listens to** is known from the strings in its client only. 1H runs it in the nested compositor before the short list is built.

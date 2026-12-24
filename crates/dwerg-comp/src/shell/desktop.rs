@@ -40,6 +40,10 @@ impl State {
 
     /// What is different, for a shell that follows.
     pub(crate) fn tell_shell(&self, changes: &[Change]) {
+        // It is told nothing of places, which change with every step of a drag.
+        if changes.iter().all(|change| matches!(change, Change::Place(_) | Change::Stacking(_))) {
+            return;
+        }
         for to in &self.shell.desktops {
             for change in changes {
                 match change {
@@ -50,7 +54,7 @@ impl State {
                     Change::Window(id) => self.send_window(to, *id),
                     Change::WindowRemoved(id) => to.window_removed(id.raw()),
                     Change::Focus(id) => to.focus(self.listed(*id)),
-                    Change::Stacking(_) => {}
+                    Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
             to.done();
@@ -83,7 +87,7 @@ impl State {
         let (Some(info), Some(rect)) = (self.outputs.info(id), self.outputs.rect(id)) else { return };
         let mut flags = OutputFlags::empty();
         flags.set(OutputFlags::Builtin, info.builtin);
-        flags.set(OutputFlags::Primary, self.outputs.ids().first() == Some(&id));
+        flags.set(OutputFlags::Primary, self.desktop.layout().primary_output() == Some(id));
         let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
         to.output(id.raw(), info.name.clone(), info.description.clone(), x, y, width, height, info.scale, flags);
     }

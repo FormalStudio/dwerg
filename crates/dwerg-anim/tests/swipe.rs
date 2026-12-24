@@ -9,7 +9,7 @@ fn at(ms: f64) -> Time {
 }
 
 fn workspaces() -> TrackerConfig {
-    TrackerConfig { stops: 0..=8, distance: 400., fling: 600., long: false }
+    TrackerConfig { stops: (0..=8).map(f64::from).collect(), distance: 400., fling: 600., long: false }
 }
 
 /// Fingers that go `steps` at `speed` px/ms, 125 events a second, and then rest before they are lifted.
@@ -139,4 +139,33 @@ fn a_gesture_that_is_taken_away_goes_back() {
         tracker.update(at(8. * f64::from(i)), 30.);
     }
     assert_eq!(tracker.cancel(at(80.)).target, 4.);
+}
+
+#[test]
+fn stops_need_not_be_equally_far_apart() {
+    let columns = |long| TrackerConfig { stops: vec![-0.5, 0., 0.7, 2.7, 3.], long, ..workspaces() };
+    // One stop, however far that is.
+    assert_eq!(swipe(columns(false), 0.7, 0.1, 3., 0.).target, 2.7);
+    assert_eq!(swipe(columns(false), 0.7, -0.1, 3., 0.).target, 0.);
+    assert_eq!(swipe(columns(false), 0.7, 2.6, 6., 0.).target, 2.7);
+    assert_eq!(swipe(columns(false), 0., -0.1, 3., 0.).target, -0.5);
+    // The nearest one, and the higher one of two.
+    assert_eq!(swipe(columns(false), 0.7, 0.9, 0.4, 0.).target, 0.7);
+    assert_eq!(swipe(columns(false), 0.7, 1.1, 0.4, 0.).target, 2.7);
+    assert_eq!(Tracker::new(columns(false), at(0.), 0.35).release(at(0.)).target, 0.7);
+    // From between two of them it reaches one beyond each.
+    assert_eq!(swipe(columns(false), 1., 5., 6., 0.).target, 3.);
+    assert_eq!(swipe(columns(false), 1., -5., 6., 0.).target, 0.);
+    assert_eq!(swipe(columns(true), 0., 2.6, 0.4, 0.).target, 2.7);
+    // One stop takes 400 ms at most, also a far one.
+    let far = TrackerConfig { stops: vec![0., 10.], ..workspaces() };
+    assert_eq!(swipe(far, 0., 6., 0.4, 0.).spring, dwerg_anim::Spring::lasting(0.4));
+}
+
+#[test]
+fn a_single_stop_is_where_every_swipe_ends() {
+    let one = || TrackerConfig { stops: vec![1.], ..workspaces() };
+    for steps in [0.4, -0.4, 3.] {
+        assert_eq!(swipe(one(), 1., steps, 3., 0.).target, 1.);
+    }
 }

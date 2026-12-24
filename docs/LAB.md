@@ -8,7 +8,7 @@ slots hold GNOME, and the difference between them is the lab's own noise.
 dev/lab/lab image            # once: QEMU, the guest tool and the VM image, from nothing
 dev/lab/lab run              # all scenarios, one fresh VM per slot
 dev/lab/lab run overview snap --times 2 --rounds 5
-dev/lab/lab run --times 4    # enough fresh VMs to compare memory and idle work too
+dev/lab/lab run --times 4    # enough fresh VMs for the report to name winners
 dev/lab/lab --host studio run
 dev/lab/lab run --gl         # g815 only: the guest draws with the host's GPU
 dev/lab/lab run two-gpus     # one screen on each of two graphics cards
@@ -67,6 +67,11 @@ The desktop is the one installed there. GNOME is CachyOS's build of the same rel
   owner's session stays on tty1, alive and locked. Nothing starts unless it is locked and on the screen.
 * The session is a systemd unit whose last step, however it ends, is to switch back to the owner's VT. It has a limit of 25 minutes, and
   it ends at once when the owner's session is unlocked or another VT is shown.
+* FormalShell's rig logs in to `fstest1` as well, so the end takes only what the session started: its unit, its login scope, and every
+  control group with a process that carries the session's `DWERG_LAB` variable, which its programs inherit and which the account's
+  systemd manager passes to the units it starts meanwhile. Logins of others and the scopes they make do not have it and go on. A service
+  that someone else has that manager start during a session does have it, and ends with the session.
+* A session that left something behind keeps its folder in `/tmp`, and `real.py` exits with 1. `real.py stop` and the next session finish it.
 * `labd` runs as root beside it, because the flip tracepoint, the buffers on screen and `/dev/uinput` ask for that. It is bound to the
   session's unit. Before every input report and every look at a buffer it checks that the lab's VT is the one shown.
 * It takes three locks: `/tmp/dwerg-g815.lock` for measuring, `/tmp/dwerg-g815-screens.lock` for the screens, both there, and
@@ -93,7 +98,7 @@ S
 
 Its output is in the journal of `dwerg-lab-session.service`. The command runs as `fstest1` with empty configuration folders in
 `$RUNTIME_DIRECTORY`, which is gone afterwards: write what you want to keep to a folder of `fstest1`. `real.py ~/build/dwerg-lab stop` ends
-the run that has the screens, whoever started it. `spikes/two-gpus/on-screens.sh` is a complete example.
+the run that has the screens, whoever started it, and spares those that wait in line. `spikes/two-gpus/on-screens.sh` is a complete example.
 
 **What `labd` can tell about frames.** It reads JSON commands on stdin, and two are there for judging a game. `flips` with `after` gives every
 completed flip since that moment as `t` (nanoseconds, `CLOCK_MONOTONIC`), `output` and `seq`, the screen's refresh count: the time between
@@ -202,6 +207,15 @@ cannot see a shell's panels. After each flip `labd` reads one row in eight of th
 with the one before: a frame that changed under 60 pixels in a million is a blinking caret or the clock and starts or ends
 nothing. A moving pointer is not counted if the desktop uses the cursor plane.
 
+The tracepoint does not say which graphics card a flip was on. A probe on the kernel's next step does, so two cards with a screen at the
+same slot are told apart.
+
+The kernel names the buffer that was committed last, and that is the next one if the desktop was quicker than `labd`. A probe on the
+kernel's commit function shows when that happened. The change then goes to the next flip and is not `sure`, because what the first flip
+brought was never seen. The same holds after a flip that went by without a look. When the first or last frame of a step is not sure, it
+gives no number for that round.
+`results.json` has how many there were as `unsure`.
+
 **What software rendering and QEMU do to it.** The guest has no graphics chip. Mesa draws on the processors, and the display
 is a virtio-gpu whose refresh is a 60 Hz timer in the guest's kernel. The gaps between frames come out as whole multiples
 of 16.67 ms, so a missed refresh is a real one. So:
@@ -236,13 +250,14 @@ the pixel, and no scenario failed.
 | Wakeups at rest, whole session | 16.4 to 17.1 a second |
 
 A single session therefore proves nothing about a difference below about a half, and memory differs by 100 MiB from one login to the
-next because Mesa's software renderer and GNOME's garbage collector do. The report names a winner only when the two ranges do not
-overlap, the medians are further apart than either range is wide, and each side has at least four samples. By chance that happens less
-than once in a hundred numbers; with two samples it is one in five. Memory and idle work give one sample per session, so they need
-`--times 4`.
+next because Mesa's software renderer and GNOME's garbage collector do. The report takes one value from each session, the median of its
+rounds for a time, because rounds in one session share its luck. It names a winner only when each side has at least four sessions, the
+two ranges do not overlap, and the medians are further apart than either range is wide. By chance that happens less than once in a
+hundred numbers; with two sessions it would be one in five. So a comparison needs `--times 4`, and one session shows pictures and rough
+sizes. The slots take turns at going first, A B B A, so a machine that warms up favours neither.
 
 On the g815's own screens, GNOME against itself with one session in each slot, three rounds, the same day: the medians of when a step
-settles are a few percent apart, the whole session after login takes 418 and 424 MiB, and the report names no winner. The first round
+settles are a few percent apart, the whole session after login takes 418 and 424 MiB, and the report names no winner, as it cannot with one session each. The first round
 is slower than the later two (the overview's first frame after 33 ms, then 16), so do not judge by one round. GPU memory after long
 use was 616 and 398 MiB, and power at rest 10.9 and 5.8 W for the processor and its GPU: both need several sessions before they say
 anything.

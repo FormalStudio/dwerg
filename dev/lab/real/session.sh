@@ -1,16 +1,13 @@
 #!/bin/bash
-# Runs one desktop as the slot user on a VT of its own, and leaves that account as it was.
-#   session.sh <folder> <command...>
+# Runs one desktop as the slot user on a VT of its own.   session.sh <folder> <command...>
 # What it writes goes to the unit's RuntimeDirectory, which only this account can open and which systemd
-# deletes with the session.
-# The account's systemd manager outlives this, so what the desktop started and set there is undone.
+# deletes with the session. after.sh cleans up, because this may not live long enough to do it.
 dir=$1 state=$RUNTIME_DIRECTORY
 shift
 cd ~ || exit 1
-units() { systemctl --user list-units --state=active,activating --plain --no-legend | awk '{print $1}' | sort; }
-units >"$state/units"
-mapfile -t before < <(systemctl --user show-environment)
 systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY
+# after.sh knows by this what the manager started for the desktop.
+systemctl --user set-environment "DWERG_LAB=$DWERG_LAB"
 
 for v in CONFIG DATA CACHE STATE; do
     export "XDG_${v}_HOME=$state/${v,,}"
@@ -22,18 +19,22 @@ cp -r "$dir/local.d" "$state"
 printf '[org/freedesktop/tracker/miner/files]\nindex-recursive-directories=@as []\n' >"$state/local.d/10-real"
 dconf compile "$XDG_CONFIG_HOME/dconf/user" "$state/local.d"
 
+desktop=
+ended() {
+    trap '' TERM HUP INT
+    kill "$desktop"
+    # after.sh has harder means than a second request.
+    for ((SECONDS = 0; SECONDS < 5; )); do
+        kill -0 "$desktop" || exit
+        sleep 0.1
+    done
+    exit
+} 2>/dev/null
+trap ended TERM HUP INT
+
 # A build that was dropped in is not installed here, so its command says {root} where it means its own tree.
 "${@//\{root\}/$dir/root}" &
 desktop=$!
-trap 'kill $desktop 2>/dev/null' TERM HUP INT
+# real.py holds this lock as long as it lives. A wait for it costs no wakeups, which are being counted.
+flock "$dir/alive" kill -TERM $$ &
 wait $desktop
-wait $desktop 2>/dev/null
-
-# The login session does not end while a process of it lives. They go first, because they would start the user units again.
-for p in $(<"/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/cgroup.procs"); do
-    [ "$p" = $$ ] || kill -9 "$p" 2>/dev/null
-done
-comm -13 "$state/units" <(units) | grep -v '\.slice$' | xargs -r timeout 8 systemctl --user stop 2>/dev/null
-mapfile -t names < <(systemctl --user show-environment | cut -d= -f1)
-systemctl --user unset-environment "${names[@]}"
-systemctl --user set-environment "${before[@]}"

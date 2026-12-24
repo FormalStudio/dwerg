@@ -23,7 +23,8 @@ macro_rules! id {
 }
 
 id!(
-    /// A display. Given out by the backend, and not used twice in a session.
+    /// A monitor, not its connection: one that comes back has the same number for as long as the session lasts, on
+    /// whichever connector. Given out by the compositor.
     OutputId
 );
 id!(
@@ -130,6 +131,19 @@ pub enum Tile {
     Right,
 }
 
+/// The sides of a window that touch an edge of the work area or a neighbour, where it needs no corners and no shadow.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Edges {
+    /// The left one.
+    pub left: bool,
+    /// The right one.
+    pub right: bool,
+    /// The upper one.
+    pub top: bool,
+    /// The lower one.
+    pub bottom: bool,
+}
+
 /// A window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
@@ -141,7 +155,8 @@ pub struct Window {
     pub parent: Option<WindowId>,
     /// What it is.
     pub state: WindowState,
-    /// Where it belongs on the desktop, without its shadow. Never where it is during a motion.
+    /// Where it belongs on the desktop, without its shadow. Never where it is during a motion. It may lie partly or
+    /// wholly outside of its output, which is always that of its workspace and never found from this.
     pub rect: Rect,
     /// The place and size it goes back to from maximized, fullscreen or a tile.
     pub restore: Option<Rect>,

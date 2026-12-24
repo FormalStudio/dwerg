@@ -111,15 +111,12 @@ impl Desktop {
         for (i, workspace) in row.iter().enumerate() {
             let beside = i as f64 - index as f64;
             // A sticky window is on the workspace that is active now, and here on the one asked for.
-            let windows = row
-                .iter()
-                .flat_map(|w| &w.windows)
-                .filter(|id| self.is_shown(**id))
-                .filter(|id| match self.is_sticky(**id) {
-                    true => i == index,
-                    false => self.windows[*id].workspace == workspace.id,
-                })
-                .map(|id| (*id, local(self.windows[id].rect)));
+            let stacked = self.stacked_among(|window| match self.is_sticky(window.id) {
+                true => i == index && row.iter().any(|w| w.id == window.workspace),
+                false => window.workspace == workspace.id,
+            });
+            let shown = stacked.into_iter().filter(|id| self.is_shown(*id));
+            let windows = shown.map(|id| (id, local(self.windows[&id].rect)));
             if view == View::Desktop {
                 let by = beside * (screen.width + DESKTOP_GAP);
                 placement.workspaces.push((workspace.id, Rect { x: by, ..screen }));

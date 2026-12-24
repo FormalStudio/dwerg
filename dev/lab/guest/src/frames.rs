@@ -5,9 +5,9 @@
 //! that changed nothing visible is told apart from one that did. Cursor movement does not count: the
 //! cursor is a plane of its own and leaves the primary buffer alone.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -15,11 +15,22 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_env = "gnu")]
 use crate::gpu::{Buffer, Gpu, Plane};
-use crate::{clock, ours};
+use crate::{clock, guarded, ours};
 #[cfg(target_env = "gnu")]
 use std::{cell::OnceCell, path::PathBuf};
 
+/// `lab` removes this and the probes when labd has ended, however it ended.
 const TRACE: &str = "/sys/kernel/tracing/instances/lab";
+/// Functions of the kernel that no tracepoint stands for.
+const PROBES: [&str; 3] = [
+    // Every commit to any screen, right before the new buffer becomes the one GETCRTC names.
+    "p:dwerg_lab/commit drm_atomic_helper_swap_state",
+    // Right after `drm_vblank_event_delivered`, on the same processor. It has the card, which the event leaves out.
+    // Its caller would do as well, but a kernel built with LTO has that one inlined.
+    "p:dwerg_lab/sent drm_send_event_helper dev=$arg1",
+    // GETCRTC, which tells by what address the kernel knows each card.
+    "p:dwerg_lab/asked drm_mode_getcrtc dev=$arg1",
+];
 /// Rows compared for changes: one in this many. Anything the desktops draw is taller than this.
 const ROW_STEP: usize = 8;
 /// A recording keeps one pixel in this many, each way.
@@ -84,15 +95,6 @@ struct GetFb2 {
     pitches: [u32; 4],
     offsets: [u32; 4],
     modifier: [u64; 4],
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct CrtcSequence {
-    crtc_id: u32,
-    active: u32,
-    sequence: u64,
-    sequence_ns: i64,
 }
 
 #[repr(C)]
@@ -170,12 +172,6 @@ impl Card {
         let mut c = GetCrtc { crtc_id: id, ..Default::default() };
         self.call(0xA1, &mut c)?;
         Ok(c)
-    }
-
-    /// The refresh counter of an output, from a driver that has one.
-    fn sequence(&self, crtc: u32) -> Option<u64> {
-        let mut answer = CrtcSequence { crtc_id: crtc, ..Default::default() };
-        self.call(0x3b, &mut answer).ok().map(|()| answer.sequence)
     }
 
     /// The buffer's pixels, or at least one in `step` of them each way.
@@ -363,6 +359,13 @@ pub struct Flip {
     pub output: usize,
     /// The refresh it landed on, counted by the hardware. Always 0 with a driver that does not count.
     pub seq: u32,
+    /// Whether its picture was looked at. A look that takes too long makes the next flips go by unseen.
+    pub looked: bool,
+    /// The buffer the output had at `seen`, right after the flip.
+    #[serde(skip)]
+    fb: u32,
+    #[serde(skip)]
+    seen: u64,
 }
 
 /// A part of an output, such as a window, whose changes are told apart.
@@ -387,17 +390,34 @@ pub struct Frame {
     pub rows: [u32; 2],
     /// The regions in which something changed.
     pub regions: Vec<String>,
-    /// What looking at this frame cost the guest, in microseconds.
+    /// What looking at this frame cost the guest, in microseconds. 0 when there was nothing new to read.
     pub cost: u32,
+    /// Whether the change is known to have come with this flip and not with one beside it.
+    pub sure: bool,
 }
 
 #[derive(Default)]
 struct Log {
     flips: Vec<Flip>,
+    /// What each look saw, with `sure` for the look alone. `resolve` has the last word.
     frames: Vec<Frame>,
+    /// When something was committed to some screen.
+    commits: Vec<u64>,
+    /// The outputs that a program has flipped since the start.
+    drawn: BTreeSet<usize>,
     regions: Vec<Region>,
     recording: Option<Vec<(u64, usize, Picture)>>,
     error: Option<String>,
+}
+
+impl Log {
+    fn since(&self, after: u64) -> (Vec<Flip>, Vec<Frame>) {
+        let flips: Vec<_> = self.flips.iter().filter(|f| f.t > after).copied().collect();
+        let frames: Vec<_> = self.frames.iter().filter(|f| f.t > after).cloned().collect();
+        let commits: Vec<_> = self.commits.iter().filter(|c| **c > after).copied().collect();
+        let (frames, flips) = resolve(&frames, &flips, &commits);
+        (flips, frames)
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -424,10 +444,45 @@ fn slots(cards: &[Card]) -> io::Result<Vec<(&Card, u32)>> {
     Ok(all)
 }
 
+/// Decides which flip each change belongs to.
+///
+/// A look asks for the buffer after its flip was reported, and by then the desktop can have committed the next
+/// one, which is not on the screen yet. A commit between the flip and the question shows that. An output takes
+/// one commit per flip, so the next flip tells: if it finds the same buffer, the look was early and the change
+/// goes to the next flip. It is not sure, because what the first flip brought was never seen. Which screen a
+/// commit was for is not known, so a commit to the other screen in that same moment, with a flip that repeats a
+/// buffer, is taken for an early look too.
+fn resolve(frames: &[Frame], flips: &[Flip], commits: &[u64]) -> (Vec<Frame>, Vec<Flip>) {
+    let raced = |f: &Flip| commits.iter().any(|c| (f.t + 1..=f.seen).contains(c));
+    let looked = |f: &Flip| frames.iter().any(|s| (s.output, s.t) == (f.output, f.t));
+    let mut flips: Vec<Flip> = flips.iter().map(|f| Flip { looked: looked(f), ..*f }).collect();
+    let mut out = frames.to_vec();
+    let mut early = Vec::new();
+    for frame in &mut out {
+        let mut own = flips.iter().filter(|f| f.output == frame.output);
+        let before = own.clone().take_while(|f| f.t < frame.t).last();
+        let Some(flip) = own.find(|f| f.t == frame.t) else { continue };
+        // What a flip that went by unseen changed is only noticed here.
+        frame.sure &= before.is_none_or(|f| f.looked);
+        if let (true, Some(next)) = (raced(flip), own.next()) {
+            if raced(next) {
+                frame.sure = false;
+            } else if next.fb == flip.fb {
+                early.push((flip.output, flip.t));
+                frame.sure = false;
+                frame.t = next.t;
+            }
+        }
+    }
+    for flip in &mut flips {
+        flip.looked &= !early.contains(&(flip.output, flip.t));
+    }
+    (out, flips)
+}
+
 /// What one output showed last.
+#[derive(Default)]
 struct Seen {
-    /// Its slot within the card.
-    place: usize,
     fb: u32,
     rows: Vec<u32>,
 }
@@ -440,6 +495,31 @@ impl Watcher {
         set("trace", "")?;
         set("trace_clock", "mono")?;
         set("events/drm/drm_vblank_event_delivered/enable", "1")?;
+        // Opened to append, because anything else takes away the probes of others.
+        let mut probes = OpenOptions::new().append(true).open("/sys/kernel/tracing/kprobe_events")?;
+        for probe in PROBES {
+            let name = probe[2..].split(' ').next().unwrap();
+            if !Path::new(TRACE).join("events").join(name).exists() {
+                writeln!(probes, "{probe}")?;
+            }
+        }
+        let cards = Card::all()?;
+        set("events/dwerg_lab/asked/enable", "1")?;
+        set("tracing_on", "1")?;
+        for card in &cards {
+            // There is no output 0. The kernel only has to be asked.
+            let _ = card.crtc(0);
+        }
+        set("tracing_on", "0")?;
+        set("events/dwerg_lab/asked/enable", "0")?;
+        // SAFETY: gettid takes nothing and cannot fail.
+        let devices = asked(&fs::read_to_string(format!("{TRACE}/trace"))?, unsafe { libc::gettid() });
+        if devices.len() != cards.len() {
+            return Err(io::Error::other(format!("{} of {} cards answer", devices.len(), cards.len())));
+        }
+        set("trace", "")?;
+        set("events/dwerg_lab/commit/enable", "1")?;
+        set("events/dwerg_lab/sent/enable", "1")?;
         set("tracing_on", "1")?;
         let pipe = BufReader::new(File::open(format!("{TRACE}/trace_pipe"))?);
 
@@ -454,37 +534,56 @@ impl Watcher {
             lookers.push((send, first..before));
             let log = shared.clone();
             std::thread::Builder::new().name("looker".into()).spawn(move || {
-                let mut seen: Vec<Seen> = (0..count).map(|place| Seen { place, fb: 0, rows: Vec::new() }).collect();
+                let mut seen: Vec<Seen> = (0..count).map(|_| Seen::default()).collect();
                 while let Ok(flip) = flips.recv() {
-                    // Of flips that waited, the last of each output is the one on screen now.
-                    let mut now = vec![None; count];
+                    // Of flips that waited, only the last of each output is still there to be read.
+                    let mut now = vec![(None, 0); count];
                     for f in std::iter::once(flip).chain(flips.try_iter()) {
-                        now[f.output - first] = Some(f);
+                        let (last, waited) = &mut now[f.output - first];
+                        *last = Some(f);
+                        *waited += 1;
                     }
-                    for f in now.into_iter().flatten() {
-                        if let Err(e) = look(&card, f, &mut seen[f.output - first], &log) {
+                    for (f, waited) in now {
+                        let Some(f) = f else { continue };
+                        if let Err(e) = look(&card, f, waited > 1, &mut seen[f.output - first], &log) {
                             log.0.lock().unwrap().error = Some(e.to_string());
                         }
                     }
                 }
             })?;
         }
-        let (log, cards) = (shared.clone(), Card::all()?);
+        let log = shared.clone();
         std::thread::Builder::new().name("flips".into()).spawn(move || {
-            let mut files = HashMap::new();
+            let mut waiting = HashMap::new();
             for line in pipe.lines().map_while(Result::ok) {
-                let Some(event) = Event::parse(&line) else { continue };
-                let output = match event.output(&cards, &mut files) {
-                    Ok(Some(output)) => output,
+                if let Some(t) = commit(&line) {
+                    log.0.lock().unwrap().commits.push(t);
+                    continue;
+                }
+                let Some(event) = delivered(&line, &mut waiting) else { continue };
+                // Another session's screen is not looked at.
+                if ours().is_err() {
+                    continue;
+                }
+                let flip = event.and_then(|(event, device)| {
+                    let card = devices.iter().position(|d| *d == device);
+                    Ok(event.flip(&cards, card)?.map(|flip| (flip, event.by_kernel())))
+                });
+                let (flip, by_kernel) = match flip {
+                    Ok(Some(flip)) => flip,
                     Ok(None) => continue,
                     Err(e) => {
                         log.0.lock().unwrap().error = Some(e.to_string());
                         continue;
                     }
                 };
-                let flip = Flip { t: event.t, output, seq: event.seq };
-                log.0.lock().unwrap().flips.push(flip);
-                if let Some((send, _)) = lookers.iter().find(|(_, range)| range.contains(&output)) {
+                let mut log = log.0.lock().unwrap();
+                log.flips.push(flip);
+                if !by_kernel {
+                    log.drawn.insert(flip.output);
+                }
+                drop(log);
+                if let Some((send, _)) = lookers.iter().find(|(_, range)| range.contains(&flip.output)) {
                     let _ = send.send(flip);
                 }
             }
@@ -499,11 +598,7 @@ impl Watcher {
 
     /// Every flip since `after`, and every frame that was looked at.
     pub fn since(&self, after: u64) -> (Vec<Flip>, Vec<Frame>) {
-        let log = self.shared.0.lock().unwrap();
-        (
-            log.flips.iter().filter(|f| f.t > after).copied().collect(),
-            log.frames.iter().filter(|f| f.t > after).cloned().collect(),
-        )
+        self.shared.0.lock().unwrap().since(after)
     }
 
     pub fn outputs(&self) -> io::Result<Vec<Output>> {
@@ -521,7 +616,7 @@ impl Watcher {
     }
 
     /// Waits until nothing visible has changed for `quiet`, counted from `after` or the last change,
-    /// then returns every frame since `after`. With `expect` set, waits for a first change as well.
+    /// then returns every flip and frame since `after`. With `expect` set, waits for a first change as well.
     /// The flag says whether that happened within `timeout`.
     pub fn settle(
         &self,
@@ -530,7 +625,7 @@ impl Watcher {
         floor: u32,
         expect: bool,
         timeout: Duration,
-    ) -> (bool, Vec<Frame>) {
+    ) -> (bool, Vec<Flip>, Vec<Frame>) {
         let deadline = Instant::now() + timeout;
         let mut log = self.shared.0.lock().unwrap();
         loop {
@@ -539,7 +634,8 @@ impl Watcher {
             let done = since >= quiet && (last.is_some() || !expect);
             let left = deadline.saturating_duration_since(Instant::now());
             if done || left.is_zero() {
-                return (done, log.frames.iter().filter(|f| f.t > after).cloned().collect());
+                let (flips, frames) = log.since(after);
+                return (done, flips, frames);
             }
             let nap = if since < quiet { quiet - since } else { left };
             log = self.shared.1.wait_timeout(log, nap.min(left)).unwrap().0;
@@ -563,10 +659,15 @@ impl Watcher {
         let mut log = self.shared.0.lock().unwrap();
         log.frames.clear();
         log.flips.clear();
+        log.commits.clear();
     }
 
     pub fn picture(&self, output: usize) -> io::Result<Picture> {
         ours()?;
+        // A screen this session never drew on can still have the owner's last picture.
+        if guarded() && !self.shared.0.lock().unwrap().drawn.contains(&output) {
+            return Err(io::Error::other("the output shows nothing of this session"));
+        }
         let (card, id) = *slots(&self.cards)?.get(output).ok_or_else(|| io::Error::other("no such output"))?;
         // The buffer can be flipped away and freed between the two calls.
         for _ in 0..5 {
@@ -574,7 +675,9 @@ impl Watcher {
             if fb != 0
                 && let Ok(m) = card.read(fb, (1, 1))
             {
-                return m.picture(1);
+                let picture = m.picture(1);
+                ours()?;
+                return picture;
             }
         }
         Err(io::Error::other("the output shows nothing"))
@@ -585,7 +688,7 @@ impl Watcher {
 #[derive(Debug, PartialEq)]
 struct Event {
     t: u64,
-    /// The descriptor it goes to, by a scrambled address. Each card has its own.
+    /// The descriptor it goes to, by a scrambled address.
     file: String,
     /// The output slot, counted within its card.
     pipe: usize,
@@ -596,61 +699,84 @@ impl Event {
     /// `  comm-pid  [cpu] flags  seconds.micros: drm_vblank_event_delivered: file=.., crtc=0, seq=1`
     fn parse(line: &str) -> Option<Self> {
         let (head, tail) = line.split_once(": drm_vblank_event_delivered: ")?;
-        let (s, us) = head.rsplit(' ').next()?.split_once('.')?;
         let field = |name: &str| tail.split(", ").find_map(|f| f.trim().strip_prefix(name));
         Some(Self {
-            t: s.parse::<u64>().ok()? * 1_000_000_000 + us.parse::<u64>().ok()? * 1000,
+            t: stamp(head)?,
             file: field("file=")?.into(),
             pipe: field("crtc=")?.parse().ok()?,
             seq: field("seq=")?.parse().ok()?,
         })
     }
 
-    /// The output it is about. The event does not name its card. With several that have a screen at this
-    /// slot, it is the one whose refresh counter stands where the event says.
-    fn output(&self, cards: &[Card], files: &mut HashMap<String, usize>) -> io::Result<Option<usize>> {
-        let (mut first, mut candidates) = (0, Vec::new());
-        for (n, card) in cards.iter().enumerate() {
-            let crtcs = card.crtcs()?;
-            if let Some(id) = crtcs.get(self.pipe) {
-                if files.get(&self.file) == Some(&n) {
-                    return Ok(Some(first + self.pipe));
-                }
-                if card.crtc(*id)?.mode_valid != 0 {
-                    candidates.push((n, first + self.pipe, card.sequence(*id)));
-                }
-            }
-            first += crtcs.len();
+    /// Whether nobody asked for it: the kernel's own console, or a commit that waited for its flip.
+    fn by_kernel(&self) -> bool {
+        self.file.bytes().all(|b| b == b'0')
+    }
+
+    /// The flip it reports, with the buffer that is on the output now.
+    fn flip(&self, cards: &[Card], card: Option<usize>) -> io::Result<Option<Flip>> {
+        let card = card.ok_or_else(|| io::Error::other("a flip of a card that was not there at the start"))?;
+        let mut first = 0;
+        for other in &cards[..card] {
+            first += other.crtcs()?.len();
         }
-        if let [(n, output, _)] = candidates[..] {
-            files.insert(self.file.clone(), n);
-            return Ok(Some(output));
-        }
-        let mut exact = candidates.iter().filter(|c| c.2.is_some_and(|s| s.abs_diff(self.seq as u64) <= 1));
-        Ok(match (exact.next(), exact.next()) {
-            (Some((n, output, _)), None) => {
-                files.insert(self.file.clone(), *n);
-                Some(*output)
-            }
-            _ => None,
-        })
+        let Some(id) = cards[card].crtcs()?.get(self.pipe).copied() else { return Ok(None) };
+        let crtc = cards[card].crtc(id)?;
+        let output = first + self.pipe;
+        let flip = Flip { t: self.t, output, seq: self.seq, looked: false, fb: crtc.fb_id, seen: clock() };
+        Ok((crtc.mode_valid != 0).then_some(flip))
     }
 }
 
-fn look(card: &Card, flip: Flip, last: &mut Seen, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
-    // Another session's screen is not looked at.
+/// An event with the address of its card, once the line after it on the same processor gives that.
+fn delivered(line: &str, waiting: &mut HashMap<String, Event>) -> Option<io::Result<(Event, String)>> {
+    // The kernel dropped lines, and one of them can be the other half.
+    if line.contains("LOST") {
+        waiting.clear();
+    }
+    let processor = line.split_once('[')?.1.split_once(']')?.0;
+    if let Some(event) = Event::parse(line) {
+        let before = waiting.insert(processor.into(), event);
+        return before.map(|_| Err(io::Error::other("this kernel does not say which card a flip was on")));
+    }
+    let device = line.split_once(": sent: (")?.1.split_once("dev=")?.1;
+    Some(Ok((waiting.remove(processor)?, device.into())))
+}
+
+/// The addresses of the cards that thread `tid` asked, in order.
+fn asked(trace: &str, tid: i32) -> Vec<String> {
+    let own = format!("-{tid}");
+    let lines = trace.lines().filter_map(|l| l.split_once(": asked: ("));
+    let lines = lines.filter(|(head, _)| head.split('[').next().unwrap().trim_end().ends_with(&own));
+    lines.filter_map(|(_, tail)| Some(tail.split_once("dev=")?.1.into())).collect()
+}
+
+/// The time of a commit, from the line the probe writes.
+fn commit(line: &str) -> Option<u64> {
+    stamp(line.split_once(": commit: (")?.0)
+}
+
+/// `  comm-pid  [cpu] flags  seconds.micros`
+fn stamp(head: &str) -> Option<u64> {
+    let (s, us) = head.rsplit(' ').next()?.split_once('.')?;
+    Some(s.parse::<u64>().ok()? * 1_000_000_000 + us.parse::<u64>().ok()? * 1000)
+}
+
+/// Compares the buffer a flip brought with the one before. `waited` says that flips in between went by unseen.
+fn look(card: &Card, flip: Flip, waited: bool, last: &mut Seen, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
     if ours().is_err() {
         return Ok(());
     }
-    let Some(&id) = card.crtcs()?.get(last.place) else { return Ok(()) };
-    let fb = card.crtc(id)?.fb_id;
-    if fb == last.fb {
+    let mut frame =
+        Frame { t: flip.t, output: flip.output, ppm: 0, rows: [u32::MAX, 0], regions: Vec::new(), cost: 0, sure: true };
+    // The same buffer twice in a row is the same picture. With another in between it can hold a new one.
+    let same = flip.fb == last.fb && !waited;
+    last.fb = flip.fb;
+    if same || flip.fb == 0 {
+        shared.0.lock().unwrap().frames.push(frame);
         return Ok(());
     }
-    last.fb = fb;
-    if fb == 0 {
-        return Ok(());
-    }
+    let fb = flip.fb;
     let begin = Instant::now();
     let m = match card.read(fb, (1, ROW_STEP)) {
         Ok(m) => m,
@@ -680,21 +806,22 @@ fn look(card: &Card, flip: Flip, last: &mut Seen, shared: &(Mutex<Log>, Condvar)
             old.copy_from_slice(new);
         }
     }
-    let ppm = if fresh { 1_000_000 } else { (changed * 1_000_000).div_ceil(last.rows.len()) as u32 };
-    let recording = ppm > 0 && shared.0.lock().unwrap().recording.is_some();
+    frame.ppm = if fresh { 1_000_000 } else { (changed * 1_000_000).div_ceil(last.rows.len()) as u32 };
+    let recording = frame.ppm > 0 && shared.0.lock().unwrap().recording.is_some();
     let picture = if recording { Some(card.read(fb, (RECORD_STEP, RECORD_STEP))?.picture(RECORD_STEP)?) } else { None };
+    frame.rows = rows;
+    frame.regions = regions.into_iter().zip(hit).filter(|(_, hit)| *hit).map(|(r, _)| r.name).collect();
+    frame.cost = (begin.elapsed().as_micros() as u32).max(1);
+    if ours().is_err() {
+        return Ok(());
+    }
     let mut log = shared.0.lock().unwrap();
+    // The desktop may draw in the buffer again once the next flip has taken it off the screen.
+    frame.sure = !log.flips.iter().rev().take_while(|f| f.t > flip.t).any(|f| f.output == flip.output);
     if let (Some(picture), Some(film)) = (picture, log.recording.as_mut()) {
         film.push((flip.t, flip.output, picture));
     }
-    log.frames.push(Frame {
-        t: flip.t,
-        output: flip.output,
-        ppm,
-        rows,
-        regions: regions.into_iter().zip(hit).filter(|(_, hit)| *hit).map(|(r, _)| r.name).collect(),
-        cost: begin.elapsed().as_micros() as u32,
-    });
+    log.frames.push(frame);
     shared.1.notify_all();
     Ok(())
 }
@@ -716,5 +843,83 @@ mod tests {
         let line = "  <idle>-0       [002] d.h1.   123.456789: drm_vblank_event_delivered: file=0, crtc=1, seq=9";
         assert_eq!(Event::parse(line), Some(Event { t: 123_456_789_000, file: "0".into(), pipe: 1, seq: 9 }));
         assert_eq!(Event::parse("CPU:2 [LOST 3 EVENTS]"), None);
+        let line =
+            "      KMS thread-5376    [002] d....    73.771367: commit: (drm_atomic_helper_swap_state+0x0/0x3e0)";
+        assert_eq!(commit(line), Some(73_771_367_000));
+        assert_eq!(Event::parse(line), None);
+    }
+
+    /// A flip at `t` on output 0 that found `fb` a tenth of a refresh later, and what the look at it saw.
+    fn seen(t: u64, fb: u32, ppm: u32) -> (Flip, Frame) {
+        let flip = Flip { t, output: 0, seq: 0, looked: false, fb, seen: t + 10 };
+        (flip, Frame { t, output: 0, ppm, rows: [0, 0], regions: Vec::new(), cost: 1, sure: true })
+    }
+
+    fn times(looks: &[(Flip, Frame)], commits: &[u64]) -> Vec<(u64, u32, bool)> {
+        let (flips, frames): (Vec<_>, Vec<_>) = looks.iter().cloned().unzip();
+        resolve(&frames, &flips, commits).0.iter().map(|f| (f.t, f.ppm, f.sure)).collect()
+    }
+
+    #[test]
+    fn a_look_that_raced_a_commit_gives_its_change_to_the_next_flip() {
+        // Buffer 2 is committed at 105, after the flip at 100 and before the look at 110 asks.
+        let looks = [seen(100, 2, 500), seen(200, 2, 0), seen(300, 3, 400)];
+        assert_eq!(times(&looks, &[90, 105, 280]), [(200, 500, false), (200, 0, true), (300, 400, true)]);
+        // What came at 100 was not seen, so that refresh is not a missed one.
+        let (flips, frames): (Vec<_>, Vec<_>) = looks.iter().cloned().unzip();
+        assert_eq!(
+            resolve(&frames, &flips, &[90, 105, 280]).1.iter().map(|f| f.looked).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        // The same without the race: a desktop that shows one buffer twice.
+        assert_eq!(times(&looks, &[90, 180, 280])[0], (100, 500, true));
+        // The commit was for the other screen, because this one went on to another buffer.
+        let looks = [seen(100, 1, 500), seen(200, 2, 300)];
+        assert_eq!(times(&looks, &[90, 105, 180])[0], (100, 500, true));
+        // Two races in a row leave it open.
+        assert!(!times(&looks, &[90, 105, 205])[0].2);
+    }
+
+    #[test]
+    fn a_change_after_an_unseen_flip_is_not_sure() {
+        let mut looks = [seen(100, 1, 500), seen(200, 2, 300), seen(300, 3, 300)].to_vec();
+        let (flips, mut frames): (Vec<_>, Vec<_>) = looks.drain(..).unzip();
+        frames.remove(1);
+        let (frames, flips) = resolve(&frames, &flips, &[]);
+        assert_eq!(frames.iter().map(|f| f.sure).collect::<Vec<_>>(), [true, false]);
+        assert_eq!(flips.iter().map(|f| f.looked).collect::<Vec<_>>(), [true, false, true]);
+    }
+
+    #[test]
+    fn a_flip_finds_its_card() {
+        // Two cards whose counters stand at the same refresh, with their events through each other.
+        let trace = "\
+          <idle>-0       [001] d.h2.     8.351778: drm_vblank_event_delivered: file=0, crtc=0, seq=4
+          <idle>-0       [000] d.h2.     8.351779: drm_vblank_event_delivered: file=0, crtc=0, seq=4
+          <idle>-0       [001] d.h2.     8.351789: sent: (drm_send_event_helper+0x4/0x160) dev=0xa1
+          <idle>-0       [000] d.h2.     8.351790: sent: (drm_send_event_helper+0x4/0x160) dev=0xb2
+          <idle>-0       [000] d.h2.     8.400000: drm_vblank_event_delivered: file=0, crtc=0, seq=7
+CPU:0 [LOST 3 EVENTS]
+          <idle>-0       [000] d.h2.     8.500000: sent: (drm_send_event_helper+0x4/0x160) dev=0xb2";
+        let mut waiting = HashMap::new();
+        let found: Vec<_> = trace
+            .lines()
+            .filter_map(|l| delivered(l, &mut waiting))
+            .map(|f| f.map(|(e, d)| (e.t, d)).unwrap())
+            .collect();
+        assert_eq!(found, [(8_351_778_000, "0xa1".into()), (8_351_779_000, "0xb2".into())]);
+        // A second event without a card for the first.
+        let event = trace.lines().next().unwrap();
+        assert!(delivered(event, &mut waiting).is_none());
+        assert!(delivered(event, &mut waiting).unwrap().is_err());
+    }
+
+    #[test]
+    fn the_cards_are_those_this_thread_asked() {
+        let trace = "# tracer: nop
+            labd-1009    [005] d....     8.148634: asked: (drm_mode_getcrtc+0x0/0x174) dev=0xa1
+      KMS thread-420     [000] d..1.     8.148640: asked: (drm_mode_getcrtc+0x0/0x174) dev=0xb2
+            labd-1009    [005] d....     8.148671: asked: (drm_mode_getcrtc+0x0/0x174) dev=0xb2";
+        assert_eq!(asked(trace, 1009), ["0xa1", "0xb2"]);
     }
 }
