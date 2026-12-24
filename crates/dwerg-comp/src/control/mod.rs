@@ -11,9 +11,16 @@ use std::{
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use serde::{Deserialize, Serialize};
-use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+use smithay::{
+    backend::input::{Axis, AxisSource},
+    input::pointer::AxisFrame,
+    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+};
 
 use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, xdg::Wish};
+
+/// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
+const CLICK: f64 = 10.;
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +59,17 @@ pub enum Command {
         /// Whether it goes down.
         pressed: bool,
     },
+    /// Turn the wheel.
+    Wheel {
+        /// To the right, in 120ths of a click.
+        x: i32,
+        /// Down, in 120ths of a click.
+        y: i32,
+    },
+    /// Do something with a finger on a screen.
+    Touch(Touch),
+    /// Do something with three or more fingers on the touchpad.
+    Swipe(Swipe),
     /// Press or let go of a key.
     Key {
         /// From `linux/input-event-codes.h`.
@@ -122,6 +140,34 @@ impl From<Level> for dwerg_layout::Level {
     }
 }
 
+/// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Touch {
+    /// It is put down.
+    Down { finger: u32, x: f64, y: f64 },
+    /// It moves to another place.
+    Move { finger: u32, x: f64, y: f64 },
+    /// It is lifted.
+    Up { finger: u32 },
+    /// What all fingers did so far was not meant for a surface.
+    Cancel,
+}
+
+/// What three or more fingers do together on the touchpad.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Swipe {
+    /// They begin to move, this many.
+    Begin { fingers: u32 },
+    /// They move on by this much, in logical pixels.
+    Move { x: f64, y: f64 },
+    /// They are lifted. A cancelled swipe is one that turned into something else.
+    End { cancelled: bool },
+}
+
 /// Who connects to a socket of [`Command::Listen`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -160,14 +206,25 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
-    /// The outputs' numbers and scales.
-    pub outputs: Vec<(u32, f64)>,
+    /// The outputs.
+    pub outputs: Vec<Output>,
     /// The shell's surfaces.
     pub surfaces: Vec<Surface>,
     /// The windows the layout knows, the one in use last at the end: number, app id, title.
     pub windows: Vec<(u32, String, String)>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+}
+
+/// One output.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Output {
+    /// Its number.
+    pub number: u32,
+    /// Its scale.
+    pub scale: f64,
+    /// From one frame to the next at its highest rate, in nanoseconds.
+    pub period: u64,
 }
 
 /// One of the shell's surfaces.
@@ -181,6 +238,8 @@ pub struct Surface {
     pub output: u32,
     /// The pixels of its picture, once it has one.
     pub picture: Option<(u32, u32)>,
+    /// Where it is on its output at rest, once it has a picture: left, top, width and height in logical pixels.
+    pub rect: Option<[f64; 4]>,
     /// Whether it is open.
     pub open: bool,
     /// Commits since it was made.
@@ -204,6 +263,8 @@ pub struct Frame {
     pub draws: u32,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// The shell's surfaces in it whose picture is older than an update they were sent.
+    pub stale: u32,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -216,6 +277,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            stale: record.stale,
         }
     }
 }
@@ -282,6 +344,26 @@ impl State {
             }
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
+            Command::Wheel { x, y } => {
+                let mut axis = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
+                for (axis_of, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
+                    if turned != 0 {
+                        axis = axis.v120(axis_of, turned).value(axis_of, f64::from(turned) / 120. * CLICK);
+                    }
+                }
+                self.pointer_axis(axis);
+            }
+            Command::Touch(touch) => match touch {
+                Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
+                Touch::Move { finger, x, y } => self.touch_moved(finger, Point::new(x, y)),
+                Touch::Up { finger } => self.touch_up(finger),
+                Touch::Cancel => self.touch_cancelled(),
+            },
+            Command::Swipe(swipe) => match swipe {
+                Swipe::Begin { fingers } => self.swipe_begun(fingers),
+                Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
+                Swipe::End { cancelled } => self.swipe_ended(cancelled),
+            },
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
@@ -316,10 +398,15 @@ impl State {
             name: s.name,
             output: s.output.raw(),
             picture: s.picture,
+            rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
         };
-        let scale = |id: OutputId| (id.raw(), self.outputs.info(id).map_or(1., |info| info.scale));
+        let output = |id: OutputId| {
+            let info = self.outputs.info(id)?;
+            let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
+            Some(Output { number: id.raw(), scale: info.scale, period })
+        };
         let window = |id| {
             let info = self.xdg.info(id);
             (id.raw(), info.app_id, info.title)
@@ -327,7 +414,7 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
-            outputs: self.outputs.ids().into_iter().map(scale).collect(),
+            outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             frames: self.frames.log.iter().flatten().map(Frame::from).collect(),

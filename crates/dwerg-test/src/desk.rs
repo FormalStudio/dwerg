@@ -1,5 +1,6 @@
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, Write},
@@ -11,7 +12,7 @@ use std::{
 
 use dwerg_comp::{
     ClockKind,
-    control::{self, Client, Reply, Report},
+    control::{self, Client, Frame, Reply, Report, Swipe, Touch},
 };
 use tempfile::TempDir;
 
@@ -39,6 +40,91 @@ impl Image {
     pub fn at(&self, x: u32, y: u32) -> [u8; 4] {
         let start = ((y * self.width + x) * 4) as usize;
         [0, 1, 2, 3].map(|i| self.pixels[start + i])
+    }
+
+    /// A part of it: left, top, width and height.
+    pub fn part(&self, (left, top, width, height): (u32, u32, u32, u32)) -> Self {
+        assert!(left + width <= self.width && top + height <= self.height, "the part is not inside the picture");
+        let row = |y: u32| &self.pixels[((y * self.width + left) * 4) as usize..][..width as usize * 4];
+        Self { width, height, pixels: (top..top + height).flat_map(row).copied().collect() }
+    }
+
+    /// Pictures of one height beside each other, with a gap that nothing on a desktop looks like.
+    pub fn row(pictures: &[Self]) -> Self {
+        const GAP: [u8; 4] = [255, 0, 255, 255];
+        let height = pictures.first().map_or(0, |first| first.height);
+        assert!(pictures.iter().all(|picture| picture.height == height), "the pictures are not of one height");
+        let mut pixels = Vec::new();
+        for y in 0..height {
+            for (i, picture) in pictures.iter().enumerate() {
+                if i > 0 {
+                    pixels.extend(GAP.repeat(8));
+                }
+                let row = picture.width as usize * 4;
+                pixels.extend(&picture.pixels[y as usize * row..][..row]);
+            }
+        }
+        Self { width: (pixels.len() / 4).checked_div(height as usize).unwrap_or(0) as u32, height, pixels }
+    }
+}
+
+/// What a run cost, from [`Desk::cost`].
+#[derive(Clone, Debug)]
+pub struct Cost {
+    /// Commits of each of the shell's surfaces that is there afterwards: role, name, output. Those without one are not in it.
+    pub commits: BTreeMap<(u32, String, u32), u64>,
+    /// The frames of all outputs.
+    pub frames: Vec<Frame>,
+    periods: BTreeMap<u32, u64>,
+}
+
+impl Cost {
+    fn between(before: &Report, after: Report) -> Self {
+        let commits = |report: &Report| {
+            let of = |s: &control::Surface| ((s.role, s.name.clone(), s.output), s.commits);
+            report.surfaces.iter().map(of).collect::<BTreeMap<_, _>>()
+        };
+        let had = commits(before);
+        let mut commits = commits(&after);
+        // One that was made again under its name begins at 0.
+        commits.iter_mut().for_each(|(of, n)| *n = had.get(of).and_then(|had| n.checked_sub(*had)).unwrap_or(*n));
+        commits.retain(|_, n| *n > 0);
+        let periods = after.outputs.iter().map(|output| (output.number, output.period)).collect();
+        Self { commits, frames: after.frames, periods }
+    }
+
+    /// Commits of all of the shell's surfaces.
+    pub fn commits(&self) -> u32 {
+        self.commits.values().sum::<u64>() as u32
+    }
+
+    /// Times a framebuffer was bound.
+    pub fn passes(&self) -> u32 {
+        self.frames.iter().map(|frame| frame.passes).sum()
+    }
+
+    /// Quads drawn.
+    pub fn draws(&self) -> u32 {
+        self.frames.iter().map(|frame| frame.draws).sum()
+    }
+
+    /// Pixels in the damage.
+    pub fn damaged(&self) -> u64 {
+        self.frames.iter().map(|frame| frame.damaged).sum()
+    }
+
+    /// Pictures of the shell that a frame showed although a newer one was asked for, once for every frame.
+    pub fn stale(&self) -> u32 {
+        self.frames.iter().map(|frame| frame.stale).sum()
+    }
+
+    /// Refreshes of an output between the first and the last changed frame of the run that got no new frame. In a run where
+    /// something moves all the time each of them is a late frame.
+    pub fn missed(&self, output: u32) -> u32 {
+        let period = self.periods[&output];
+        let seen: Vec<_> = self.frames.iter().filter(|f| f.output == output && f.changed).map(|f| f.shown_at).collect();
+        assert!(seen.len() > 1, "nothing moved on output {output}");
+        seen.windows(2).map(|two| ((two[1] - two[0] + period / 2) / period).saturating_sub(1) as u32).sum()
     }
 }
 
@@ -143,6 +229,76 @@ impl Desk {
         }
     }
 
+    /// What an output shows at some moments of one run, beside each other: a film strip. The moments are milliseconds from
+    /// now, in order, and the clock is at the last one afterwards. `part` is what to show of the output, as in
+    /// [`Image::part`], or all of it. A moment shows the last frame that was drawn by then.
+    pub fn strip(&self, output: u32, part: Option<(u32, u32, u32, u32)>, moments: &[u64]) -> Image {
+        let mut now = 0;
+        let mut pictures = Vec::new();
+        for moment in moments {
+            self.advance(Duration::from_millis(moment.checked_sub(now).expect("the moments are not in order")));
+            now = *moment;
+            let picture = self.capture(output);
+            pictures.push(part.map_or_else(|| picture.clone(), |part| picture.part(part)));
+        }
+        Image::row(&pictures)
+    }
+
+    /// Turns the wheel, in clicks: to the right and down.
+    pub fn wheel(&self, x: f64, y: f64) {
+        let parts = |clicks: f64| (clicks * 120.).round() as i32;
+        self.control(&control::Command::Wheel { x: parts(x), y: parts(y) });
+    }
+
+    /// Does something with a finger on a screen.
+    pub fn touch(&self, touch: Touch) {
+        self.control(&control::Command::Touch(touch));
+    }
+
+    /// Does something with three or more fingers on the touchpad.
+    pub fn swipe(&self, swipe: Swipe) {
+        self.control(&control::Command::Swipe(swipe));
+    }
+
+    /// Moves the fingers of a swipe that has begun, at one speed and with an event every 8 ms like a touchpad's, while the
+    /// clock runs. They stay down.
+    pub fn swipe_by(&self, (x, y): (f64, f64), during: Duration) {
+        let steps = (during.as_millis() / 8).max(1) as u32;
+        let part = f64::from(steps).recip();
+        for _ in 0..steps {
+            self.advance(during / steps);
+            self.swipe(Swipe::Move { x: x * part, y: y * part });
+        }
+    }
+
+    /// What the compositor and the shell did in a run. Only frames that began in it count.
+    pub fn cost(&self, run: impl FnOnce()) -> Cost {
+        let before = self.report();
+        self.control(&control::Command::Reset);
+        run();
+        Cost::between(&before, self.report())
+    }
+
+    /// How many refreshes of an output it takes from something that is done just after one until the output shows it: 1 is
+    /// the very next one.
+    pub fn latency(&self, output: u32, act: impl FnOnce(), so: impl Fn(&Image) -> bool) -> u32 {
+        let report = self.report();
+        let period = report.outputs.iter().find(|o| o.number == output).expect("no such output").period;
+        let begin = report.now.next_multiple_of(period);
+        self.advance(Duration::from_nanos(begin + 10_000 - report.now));
+        assert!(!so(&self.capture(output)), "it is so before anything was done");
+        act();
+        for _ in 0..60 {
+            self.advance(Duration::from_nanos(period));
+            if so(&self.capture(output)) {
+                // A picture can be captured from the moment it is drawn, which is before it is seen.
+                let frame = self.report().frames.into_iter().rfind(|frame| frame.output == output && frame.changed);
+                return ((frame.expect("no frame").shown_at - begin + period / 2) / period) as u32;
+            }
+        }
+        panic!("not shown after 60 refreshes")
+    }
+
     /// What there is and what it has cost.
     pub fn report(&self) -> Report {
         match self.control(&control::Command::Report) {
@@ -229,4 +385,18 @@ pub fn program(name: &str) -> PathBuf {
     // target/debug/deps/<test>, or target/debug/<name>.
     let found = test.ancestors().skip(1).take(2).map(|dir| dir.join(name)).find(|path| path.exists());
     found.unwrap_or_else(|| panic!("{name} is not built: run `just build`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_has_the_parts_beside_each_other() {
+        let picture = |first: u8| Image { width: 3, height: 2, pixels: (0..6).flat_map(|i| [first + i; 4]).collect() };
+        let row = Image::row(&[10, 20].map(|first| picture(first).part((1, 0, 2, 2))));
+        assert_eq!((row.width, row.height), (2 + 8 + 2, 2));
+        let at = |x, y| row.at(x, y)[0];
+        assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(9, 1), at(10, 0), at(11, 1)], [11, 15, 255, 255, 21, 25]);
+    }
 }

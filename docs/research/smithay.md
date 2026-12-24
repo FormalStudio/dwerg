@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `8e5fa26a4579bca729cbd49903c010b8bc5ee9af`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `1a0a899bac89e44dbdf0cb0381a8ece135c6f9b5`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -27,6 +27,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `4053a978` | `inject_text_keysyms` sends its keymaps to the focused client only | Typing into a Wayland app must not undo what is bound for X11 apps | No |
 | `f8c9ec85` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
 | `8e5fa26a` | `X11Wm::connection` | Emoji into X11 apps, see below | No |
+| `1a0a899b` | `TouchHandle::cancel` reaches fingers that are held still | A gesture or a drag that takes over a touch has to end it for the client | No |
 
 These came out different from `formal`:
 
