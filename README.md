@@ -18,9 +18,7 @@
   </picture>
 </p>
 
-Press <kbd>Super</kbd> and your windows, workspaces and apps are all in front of you. Swipe up slowly and they follow your
-fingers. Change your mind halfway and they turn around with you. If you've used GNOME, you'll know your way around from the
-first minute. The rest is Dwerg's own.
+Dwerg is inspired by GNOME, so you'll know your way around.
 
 ## Fast all the way down
 
@@ -30,13 +28,13 @@ Dwerg is written in Rust and drawn on the GPU, down to the clock in the top bar.
 - Animations run at your screen's full refresh rate, and you can catch one or turn it around at any moment.
 - When nothing on the screen changes, the desktop sleeps. Your battery and your memory are for your apps.
 
-Memory and wakeups have [hard limits](budgets) in this repo, and the tests fail when a change goes over them.
+## Everything works together
 
-## Everything moves together
+The desktop, its apps and its settings are designed as one. You can drag a photo from the file manager straight into a
+chat, and when you change your colours, your apps and terminal change along with the top bar. Older X11 apps are welcome
+too.
 
-Pick up three photos and they gather under your pointer. Hold them over a folder and it opens. Let go, and each one flies
-to its own spot. The desktop and its apps share the same motion, so things you move always come from somewhere and end up
-somewhere.
+And yes, we do have a use case.
 
 ## As much power as you want
 
@@ -50,8 +48,8 @@ Leave it alone and it stays out of your way. Dig in and there's a lot to find:
 
 ## Games get the machine
 
-A fullscreen game goes straight to the screen, with no desktop drawing in between. Steam, Proton and older X11 apps are
-part of the design from the start, and so are laptops with two graphics cards.
+A fullscreen game goes straight to the screen, with no desktop drawing in between. Dwerg is designed with
+Steam, Proton and gaming laptops in mind.
 
 ## The little things are already in it
 
@@ -77,9 +75,9 @@ part of the design from the start, and so are laptops with two graphics cards.
     </td>
   </tr>
   <tr>
-    <td>Your music, in the top bar.</td>
-    <td>Your headphones, with battery and noise control.</td>
-    <td>Emoji, right where you type.</td>
+    <td>See what's playing and control it from the top bar.</td>
+    <td>Check the battery of your AirPods, Nothing or CMF headphones and change their noise control.</td>
+    <td>Press <kbd>Super</kbd> <kbd>.</kbd> to search for an emoji and add it to what you're typing.</td>
   </tr>
 </table>
 
