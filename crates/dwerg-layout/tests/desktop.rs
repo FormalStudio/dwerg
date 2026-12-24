@@ -224,8 +224,26 @@ fn levels_order_the_windows_and_a_fullscreen_one_is_over_them_while_in_use() {
     assert_eq!(shape(&desktop, 1), "[4 2 3 1]|");
     desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(3)), ..window(5) }));
     assert_eq!(shape(&desktop, 1), "[4 2 3 5 1]|");
+    let over_panel = |desktop: &Desktop| (1..=5).filter(|raw| desktop.is_over_panel(w(*raw))).collect::<Vec<_>>();
+    assert_eq!(over_panel(&desktop), [1, 3, 5]);
     desktop.apply(Command::ActivateWindow(w(4)));
-    assert_eq!(shape(&desktop, 1), "[3 5 4 2 1]|");
+    assert_eq!((shape(&desktop, 1), over_panel(&desktop)), ("[3 5 4 2 1]|".into(), vec![1]));
+    assert!(desktop.window(w(3)).unwrap().state.fullscreen);
+    desktop.apply(Command::ActivateWindow(w(5)));
+    assert_eq!((shape(&desktop, 1), over_panel(&desktop)), ("[4 2 3 5 1]|".into(), vec![1, 3, 5]));
+}
+
+#[test]
+fn a_dialog_is_at_least_on_the_level_of_its_parent() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(2) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), ..window(3) }));
+    let levels = |desktop: &Desktop| [1, 2, 3, 9].map(|raw| desktop.level(w(raw)));
+    state(&mut desktop, 2, WindowState { level: Level::Above, ..Default::default() });
+    assert_eq!(levels(&desktop), [Level::Normal, Level::Above, Level::Above, Level::Normal]);
+    state(&mut desktop, 1, WindowState { level: Level::OverFullscreen, ..Default::default() });
+    assert_eq!(levels(&desktop), [Level::OverFullscreen, Level::OverFullscreen, Level::OverFullscreen, Level::Normal]);
 }
 
 #[test]
@@ -257,6 +275,20 @@ fn a_dialog_that_gets_its_parent_later_goes_to_it() {
     let changes = desktop.apply(Command::SetParent { window: w(3), parent: Some(w(1)) });
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("1 3|[2]|".into(), Some(w(2))));
     assert!(changes.contains(&Change::Window(w(3))) && changes.contains(&Change::Focus(Some(w(2)))));
+}
+
+#[test]
+fn a_window_that_gets_a_parent_brings_its_own_dialogs() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    open(&mut desktop, 2);
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 3);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(3)), ..window(4) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(4)), ..window(5) }));
+    let changes = desktop.apply(Command::SetParent { window: w(3), parent: Some(w(1)) });
+    assert_eq!(shape(&desktop, 1), "1 3 4 5 2|[]");
+    assert!([3, 4, 5].iter().all(|raw| changes.contains(&Change::Window(w(*raw)))));
 }
 
 #[test]

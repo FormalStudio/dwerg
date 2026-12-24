@@ -105,7 +105,8 @@ pub enum Change {
     WindowRemoved(WindowId),
     /// Another window has the focus, or none.
     Focus(Option<WindowId>),
-    /// The order of a workspace's windows is different.
+    /// Its windows are in another order, are not the same ones, or one has another [`Desktop::level`] or
+    /// [`Desktop::is_over_panel`].
     Stacking(WorkspaceId),
 }
 
@@ -288,7 +289,9 @@ impl Desktop {
         let gone = before.screens.keys().filter(|id| seen(id) && !self.screens.contains_key(id));
         changes.extend(gone.map(|id| Change::OutputRemoved(*id)));
         for workspace in &self.workspaces {
-            if old(workspace.id).map_or(&[][..], |old| &old.windows) != workspace.windows {
+            let was = old(workspace.id).map_or(&[][..], |old| &old.windows);
+            let place = |desktop: &Self, id: WindowId| (id, desktop.level(id), desktop.is_over_panel(id));
+            if !was.iter().map(|id| place(before, *id)).eq(workspace.windows.iter().map(|id| place(self, *id))) {
                 changes.push(Change::Stacking(workspace.id));
             }
         }

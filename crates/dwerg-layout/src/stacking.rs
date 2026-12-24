@@ -43,23 +43,41 @@ impl Desktop {
         self.raised.insert(at.unwrap_or(self.raised.len()), id);
     }
 
+    /// The level a window is stacked on: its own, or that of a window it is a dialog of when that is higher. A window
+    /// that is not there is on the normal one.
+    pub fn level(&self, id: WindowId) -> Level {
+        self.lineage(id).map(|window| window.state.level).max().unwrap_or_default()
+    }
+
+    /// Whether a window belongs over the panel while its workspace is shown: the fullscreen window in use with its
+    /// dialogs, and every window on [`Level::OverFullscreen`].
+    ///
+    /// A fullscreen window is in use until another listed window is used after it. Then it stays fullscreen, and is under
+    /// the panel and that window.
+    pub fn is_over_panel(&self, id: WindowId) -> bool {
+        let in_use = || self.fullscreen_in_use(self.windows.get(&id)?.workspace);
+        self.level(id) == Level::OverFullscreen || in_use().is_some_and(|fullscreen| self.descends(id, fullscreen))
+    }
+
+    /// The fullscreen window of a workspace that nothing else was used after, but its own dialogs.
+    fn fullscreen_in_use(&self, workspace: WorkspaceId) -> Option<WindowId> {
+        let counts = |window: &&Window| {
+            let on = window.workspace == workspace && window.listed && self.is_shown(window.id);
+            on && self.level(window.id) < Level::OverFullscreen
+        };
+        let last = self.raised.iter().rev().filter_map(|id| self.windows.get(id)).find(counts)?;
+        self.lineage(last.id).find(|window| window.state.fullscreen).map(|window| window.id)
+    }
+
     /// The windows of a workspace, the lowest first.
     ///
     /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. A fullscreen
     /// window is over those that stay on top as long as nothing else was used after it.
     pub(crate) fn stacked(&self, workspace: WorkspaceId) -> Vec<WindowId> {
-        let level = |id: WindowId| self.lineage(id).map(|w| w.state.level).max().unwrap_or_default();
-        let mut order: Vec<WindowId> = self
-            .raised
-            .iter()
-            .copied()
-            .filter(|id| self.windows.get(id).is_some_and(|w| w.workspace == workspace))
-            .collect();
-        let used =
-            |id: &&WindowId| level(**id) < Level::OverFullscreen && self.is_shown(**id) && self.windows[*id].listed;
-        let last = order.iter().rev().find(used);
-        let fullscreen = last.and_then(|id| self.lineage(*id).find(|w| w.state.fullscreen)).map(|w| w.id);
-        order.sort_by_key(|id| match level(*id) {
+        let on = |id: &WindowId| self.windows.get(id).is_some_and(|w| w.workspace == workspace);
+        let mut order: Vec<WindowId> = self.raised.iter().copied().filter(on).collect();
+        let fullscreen = self.fullscreen_in_use(workspace);
+        order.sort_by_key(|id| match self.level(*id) {
             Level::OverFullscreen => 3,
             _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 2,
             Level::Above => 1,
