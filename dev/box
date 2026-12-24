@@ -4,6 +4,8 @@
 # The image is named after the hash of its Dockerfile, so a change there is a new image, here and in the registry.
 #   DWERG_CPUS    processors to use at most, 4 without it
 #   DWERG_CACHE   where Cargo and the toolchain live, a volume or a directory
+#   RUSTC_WRAPPER    sccache without it, which keeps what was compiled in the cache for every other checkout, 5 GB at
+#                 most. Empty turns it off
 #   CARGO_TARGET_DIR   like target/shell, for a build beside another one in the same checkout: Cargo lets only one at a
 #                 time into a target directory
 set -eu
@@ -44,4 +46,5 @@ here=$(nproc)
 exec docker run --rm --init --cpus "$cpus" --cpu-shares 256 \
     -e CARGO_BUILD_JOBS="$cpus" -e NEXTEST_TEST_THREADS="$cpus" \
     -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_TERM_COLOR -e CARGO_TARGET_DIR -e DWERG_BLESS \
+    -e RUSTC_WRAPPER="${RUSTC_WRAPPER-sccache}" -e SCCACHE_DIR=/cache/sccache -e SCCACHE_CACHE_SIZE=5G \
     -v "$PWD:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" "$image" nice -n 19 "$@"

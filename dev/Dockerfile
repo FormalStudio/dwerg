@@ -32,7 +32,7 @@ RUN rm -f /etc/resolv.conf \
 
 FROM root-${TARGETARCH} AS ci
 RUN pacman -Syu --noconfirm --needed \
-      base-devel git rustup mold clang pkgconf just cargo-nextest jq python \
+      base-devel git rustup mold clang pkgconf just cargo-nextest sccache jq python \
       wayland wayland-protocols libinput seatd libxkbcommon libxkbcommon-x11 libxcb xkeyboard-config mesa libglvnd vulkan-swrast \
       vulkan-icd-loader libdisplay-info pixman fontconfig freetype2 pipewire pam dbus systemd-libs libxcursor \
       adwaita-fonts adwaita-icon-theme \
