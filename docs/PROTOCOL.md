@@ -95,7 +95,7 @@ nothing and in the middle of the bar, so left and right meet. What is attached t
 from under it.
 
 **Labels.** One `labels` surface holds the text of all previews of an output. Each part names its window with `target` and follows the
-preview through every motion.
+preview through every motion. The surface lies over the dash, the search and the grid, which a title may reach into.
 
 ## Children
 
