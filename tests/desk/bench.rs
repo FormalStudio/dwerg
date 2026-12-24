@@ -3,12 +3,13 @@
 use std::{
     process::Command as Process,
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{
-    Client, Desk, DeskOptions, Image, Role, RoleSurface, ScriptedClient, Swipe, Touch, budget, golden, probe,
+    Client, Desk, DeskOptions, Image, Motion, Role, RoleSurface, ScriptedClient, Swipe, Touch, budget, golden, probe,
 };
 use wayland_client::{
     WEnum,
@@ -17,6 +18,9 @@ use wayland_client::{
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_swipe_v1 as swipe;
 
 const BLUE: u32 = 0xff35_84e4;
+const PANEL: Motion<'_> = Motion::Commits(Role::Panel, "");
+/// Of an output with 60 a second.
+const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
@@ -42,8 +46,10 @@ fn the_wheel_scrolls_what_is_under_the_pointer() {
         Event::Frame,
         Event::AxisSource { axis_source: WEnum::Value(AxisSource::Wheel) },
         Event::AxisValue120 { axis: WEnum::Value(Axis::HorizontalScroll), value120: -60 },
-        Event::AxisValue120 { axis: WEnum::Value(Axis::VerticalScroll), value120: 240 },
         Event::Axis { axis: WEnum::Value(Axis::HorizontalScroll), value: x, .. },
+        Event::Frame,
+        Event::AxisSource { axis_source: WEnum::Value(AxisSource::Wheel) },
+        Event::AxisValue120 { axis: WEnum::Value(Axis::VerticalScroll), value120: 240 },
         Event::Axis { axis: WEnum::Value(Axis::VerticalScroll), value: y, .. },
         Event::Frame,
     ] = &app.heard.pointer[..]
@@ -166,11 +172,15 @@ fn one_wrong_pixel_is_caught() {
     let (wrong, right) = (picture(), picture());
     assert_eq!((wrong.at(200, 20), right.at(200, 20)), ([0, 0, 1, 255], [0, 0, 0, 255]));
     golden!("bench", "panel", right);
-    if std::env::var_os("DWERG_BLESS").is_none() {
-        let error = golden::check("bench", "panel", &wrong).unwrap_err();
-        assert!(error.contains("1 pixels are different, by 1 at most, the first at 200,20"), "{error}");
-        golden!("bench", "panel", right);
-    }
+    not_the_golden("panel", &right, &wrong, "1 pixels are different, by 1 at most, the first at 200,20");
+}
+
+/// Compares a planted picture with the golden one, without a file a person would take for a failure.
+fn not_the_golden(name: &str, golden: &Image, planted: &Image, what: &str) {
+    let error = golden::compare(golden, planted).expect_err("the planted mistake was not caught").what;
+    assert!(error.contains(what), "{error}");
+    let marked = format!("artifacts/golden/bench/{}/{name}.different.png", std::env::consts::ARCH);
+    assert!(!dwerg_test::root().join(&marked).exists(), "{marked}");
 }
 
 /// A window of 512x512 pixels is 1 MB.
@@ -220,44 +230,225 @@ fn one_wakeup_is_caught() {
 }
 
 #[test]
-fn one_commit_and_one_pass_too_many_are_caught() {
+fn one_commit_too_many_is_caught() {
     let (desk, mut shell, panel) = with_panel("640x480@60");
-    let mut change = |color, times| {
-        desk.cost(|| {
+    let mut commits = |color, times| {
+        let cost = desk.cost(|| {
             for _ in 0..times {
                 shell.fill(&panel, color);
                 desk.frame();
             }
             desk.advance(ms(100));
-        })
+        });
+        cost.commits()
     };
-    let planted = change(BLUE, 2);
-    let good = change(0xff00_ff00, 1);
-    let of = |cost: &dwerg_test::Cost| (cost.commits(), cost.passes());
-    println!("{:?} and {:?}", of(&planted), of(&good));
-    over_budget("commits-for-one-change", planted.commits());
-    budget!("bench", "commits-for-one-change", good.commits());
-    over_budget("passes-for-one-change", planted.passes());
-    budget!("bench", "passes-for-one-change", good.passes());
+    over_budget("commits-for-one-change", commits(BLUE, 2));
+    budget!("bench", "commits-for-one-change", commits(0xff00_ff00, 1));
 }
 
+/// Each has more commits behind it than it gets in the run.
 #[test]
-fn one_late_frame_is_caught() {
-    let missed = |late: Option<u32>| {
+fn commits_count_when_a_surface_moves_or_goes_or_is_made_again() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut shell = desk.connect_as(Client::Shell);
+    let make = |shell: &mut ScriptedClient, pictures: u32| {
+        let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
+        (0..pictures).for_each(|n| shell.fill(&popup, BLUE + n));
+        popup
+    };
+    let popup = make(&mut shell, 5);
+    desk.advance(ms(500));
+    let is_on = || desk.report().surfaces[0].output;
+    assert_eq!(is_on(), 1);
+    let cost = desk.cost(|| {
+        desk.control(&Command::Pointer { x: 900., y: 300. });
+        desk.advance(ms(500));
+    });
+    assert_eq!((is_on(), cost.commits()), (2, 0), "it only moved");
+
+    let cost = desk.cost(|| {
+        shell.fill(&popup, BLUE);
+        shell.fill(&popup, BLUE);
+        popup.role.destroy();
+        popup.surface.destroy();
+        shell.sync();
+    });
+    assert!(desk.report().surfaces.is_empty());
+    assert_eq!(cost.commits(), 2, "it is gone");
+
+    let popup = make(&mut shell, 1);
+    let cost = desk.cost(|| {
+        popup.role.destroy();
+        popup.surface.destroy();
+        make(&mut shell, 3);
+    });
+    assert_eq!(cost.commits(), 1 + 3, "it was made again, which is a commit without a picture first");
+    assert_eq!(cost.commits.len(), 1);
+}
+
+/// In the same frame, where a count of frames does not see it.
+#[test]
+fn one_more_pass_in_a_frame_is_caught() {
+    let cost = |output| {
+        let (desk, mut shell, panel) = with_panel(output);
+        let cost = desk.cost(|| {
+            shell.fill(&panel, BLUE);
+            desk.advance(ms(100));
+        });
+        assert_eq!(cost.frames.iter().filter(|frame| frame.changed).count(), 1);
+        cost.passes()
+    };
+    over_budget("passes-for-one-change", cost("640x480@60+passes=2"));
+    budget!("bench", "passes-for-one-change", cost("640x480@60"));
+}
+
+/// 16x32 pixels, and 19x27, which is one more.
+#[test]
+fn one_more_damaged_pixel_is_caught() {
+    let damaged = |size| {
+        let desk = Desk::start(&["640x480"]);
+        let mut app = desk.connect();
+        let window = app.window("org.example.App", size, BLUE);
+        desk.advance(ms(500));
+        let cost = desk.cost(|| {
+            app.commit(&window.surface, size, 0xff00_ff00);
+            desk.advance(ms(100));
+        });
+        cost.damaged() as u32
+    };
+    over_budget("damage-of-a-small-window", damaged((19, 27)));
+    budget!("bench", "damage-of-a-small-window", damaged((16, 32)));
+}
+
+/// A picture for each of 20 refreshes, but for the ones that are left out.
+#[test]
+fn late_frames_are_caught_at_the_start_in_the_middle_and_at_the_end() {
+    let missed = |late: &[u32]| {
         let (desk, mut shell, panel) = with_panel("640x480@60");
         let cost = desk.cost(|| {
             for step in 0..20 {
-                if Some(step) != late {
+                if !late.contains(&step) {
                     shell.fill(&panel, 0xff00_0000 | (step + 1));
                 }
-                desk.advance(Duration::from_nanos(1_000_000_000 / 60));
+                desk.advance(REFRESH);
             }
         });
-        cost.missed(1)
+        // A picture that is there 1 ms before a refresh is still in time for it.
+        cost.missed(1, PANEL, ms(2)..REFRESH * 20)
     };
-    assert_eq!(missed(Some(10)), 1);
-    over_budget("late-frames", missed(Some(10)));
-    budget!("bench", "late-frames", missed(None));
+    assert_eq!([&[0, 1, 2][..], &[10], &[17, 18, 19]].map(missed), [3, 1, 3]);
+    over_budget("late-frames", missed(&[0]));
+    over_budget("late-frames", missed(&[10]));
+    over_budget("late-frames", missed(&[19]));
+    budget!("bench", "late-frames", missed(&[]));
+}
+
+/// The popup leaves one refresh out, and an app draws in just that one.
+#[test]
+fn a_late_popup_is_not_hidden_by_an_app() {
+    let (desk, mut shell, _) = with_panel("640x480@60");
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (400, 300), BLUE);
+    let popup = shell.surface(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, BLUE);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    desk.advance(ms(500));
+    let cost = desk.cost(|| {
+        for step in 0..20 {
+            if step == 10 {
+                app.commit(&window.surface, (400, 300), 0xff00_ff00);
+            } else {
+                shell.fill(&popup, 0xff00_0000 | (step + 1));
+            }
+            desk.advance(REFRESH);
+        }
+    });
+    assert_eq!(cost.frames.iter().filter(|frame| frame.changed).count(), 20);
+    assert_eq!(cost.missed(1, Motion::Commits(Role::Popup, "calendar"), ms(2)..REFRESH * 20), 1);
+}
+
+#[test]
+fn a_motion_of_the_compositor_that_does_not_happen_is_late() {
+    let (desk, ..) = with_panel("640x480@60");
+    let cost = desk.cost(|| desk.advance(REFRESH * 10));
+    assert_eq!(cost.missed(1, Motion::Compositor, Duration::ZERO..REFRESH * 10), 10);
+}
+
+#[test]
+#[should_panic(expected = "\"org.example.App\")] committed on output 1, so its frames say nothing")]
+fn a_commit_during_a_motion_of_the_compositor_ends_the_test() {
+    let desk = Desk::start(&["640x480@60"]);
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (400, 300), BLUE);
+    desk.advance(ms(500));
+    let cost = desk.cost(|| {
+        app.commit(&window.surface, (400, 300), 0xff00_ff00);
+        desk.advance(REFRESH * 10);
+    });
+    cost.missed(1, Motion::Compositor, Duration::ZERO..REFRESH * 10);
+}
+
+#[test]
+#[should_panic(expected = "the shell was sent no update in this run")]
+fn a_run_without_an_update_has_no_answer_to_what_is_stale() {
+    let (desk, mut shell, panel) = with_panel("640x480");
+    let cost = desk.cost(|| {
+        shell.fill(&panel, BLUE);
+        desk.frame();
+    });
+    cost.stale();
+}
+
+/// The shell draws by itself: the next of some pictures at each callback, all of them different.
+fn animate(mut shell: ScriptedClient, panel: RoleSurface, pictures: u32) -> JoinHandle<()> {
+    shell.sync();
+    let before = shell.heard.frames;
+    std::thread::spawn(move || {
+        for n in 1..=pictures {
+            shell.draw(&panel.surface, (640, 32), 0xff00_0000 | n);
+            while shell.heard.frames < before + n {
+                shell.wait();
+            }
+        }
+    })
+}
+
+#[test]
+fn a_client_that_draws_at_its_callbacks_is_late_for_none() {
+    let (desk, shell, panel) = with_panel("640x480@60");
+    let mut drawing = None;
+    let cost = desk.cost(|| {
+        drawing = Some(animate(shell, panel, 6));
+        desk.advance(ms(120));
+    });
+    assert!(drawing.is_some_and(|drawing| drawing.is_finished()), "it still waits for a callback");
+    assert_eq!((cost.commits(), cost.passes(), cost.missed(1, PANEL, ms(2)..ms(90))), (6, 6, 0));
+
+    let (desk, shell, panel) = with_panel("640x480@60");
+    animate(shell, panel, 60);
+    let strip = desk.strip(1, Some((0, 0, 10, 10)), &[20, 70, 120]);
+    // Three refreshes from one to the next.
+    let first = strip.at(5, 5)[2];
+    assert_eq!([strip.at(23, 5)[2], strip.at(41, 5)[2]], [first + 3, first + 6]);
+}
+
+/// It computes for 300 ms and answers at once by the clock, which stands still meanwhile.
+#[test]
+fn a_slow_machine_makes_no_picture_late() {
+    let (desk, mut shell, panel) = with_panel("640x480@60");
+    desk.control(&Command::Pointer { x: 10., y: 10. });
+    std::thread::spawn(move || {
+        while !shell.heard.pointer.iter().any(|event| matches!(event, wl_pointer::Event::Axis { .. })) {
+            shell.wait();
+        }
+        let begin = Instant::now();
+        while begin.elapsed() < ms(300) {}
+        shell.fill(&panel, BLUE);
+    });
+    let latency = desk.latency(1, || desk.wheel(0., 1.), |picture| picture.at(10, 10) == [0x35, 0x84, 0xe4, 255]);
+    assert_eq!(latency, 1);
 }
 
 /// Drawing takes 17 ms, which is more than there is from one refresh to the next.
@@ -291,11 +482,7 @@ fn a_stale_picture_in_a_popup_is_caught() {
     };
     let (stale, right) = (open(0xff00_ff00), open(BLUE));
     golden!("bench", "popup", right);
-    if std::env::var_os("DWERG_BLESS").is_none() {
-        let error = golden::check("bench", "popup", &stale).unwrap_err();
-        assert!(error.contains("pixels are different"), "{error}");
-        golden!("bench", "popup", right);
-    }
+    not_the_golden("popup", &right, &stale, "pixels are different");
 }
 
 #[test]
@@ -317,8 +504,81 @@ fn a_release_build_with_the_control_socket_does_not_compile() {
     assert!(refused("no"));
     assert!(!refused("yes"));
     let workspace = std::fs::read_to_string(dwerg_test::root().join("Cargo.toml")).unwrap();
+    assert_eq!(asserting(&workspace), [""; 0]);
+}
+
+/// The profiles that are not for development and all the same compile something with debug assertions, by themselves,
+/// through a profile they inherit from, or for one package. A build script never becomes part of what is shipped.
+fn asserting(workspace: &str) -> Vec<String> {
     let workspace: toml::Table = workspace.parse().unwrap();
-    for (name, profile) in workspace["profile"].as_table().unwrap() {
-        assert!(name == "dev" || profile.get("debug-assertions").is_none(), "[profile.{name}] turns them on");
+    let none = toml::Table::new();
+    let profiles = workspace.get("profile").map_or(&none, |profiles| profiles.as_table().unwrap());
+    let mut wrong = Vec::new();
+    for name in profiles.keys().filter(|name| !matches!(name.as_str(), "dev" | "test")) {
+        let mut chain = vec![name.as_str()];
+        while let Some(from) = profiles.get(chain[chain.len() - 1]).and_then(|profile| profile.get("inherits")) {
+            chain.push(from.as_str().unwrap());
+        }
+        let on = |of: &toml::Value| of.get("debug-assertions").and_then(toml::Value::as_bool);
+        let set = chain.iter().filter_map(|profile| profiles.get(*profile)).collect::<Vec<_>>();
+        let last = matches!(chain[chain.len() - 1], "dev" | "test");
+        if set.iter().find_map(|profile| on(profile)).unwrap_or(last) {
+            wrong.push(name.clone());
+        }
+        let packages = set.iter().filter_map(|profile| profile.get("package")?.as_table()).flatten();
+        wrong.extend(packages.filter(|(_, of)| on(of) == Some(true)).map(|(package, _)| format!("{name}: {package}")));
     }
+    wrong
+}
+
+#[test]
+fn a_profile_with_debug_assertions_is_caught_however_it_gets_them() {
+    let good = "[profile.dev]\ndebug-assertions = true\n[profile.release]\nlto = \"thin\"\n";
+    let planted = |more: &str| asserting(&format!("{good}{more}"));
+    assert_eq!(planted("[profile.dist]\ninherits = \"release\""), [""; 0]);
+    assert_eq!(planted("[profile.dist]\ninherits = \"dev\"\ndebug-assertions = false"), [""; 0]);
+    assert_eq!(planted("[profile.dist]\ninherits = \"dev\""), ["dist"]);
+    assert_eq!(planted("[profile.a]\ninherits = \"b\"\n[profile.b]\ninherits = \"test\""), ["a", "b"]);
+    assert_eq!(planted("[profile.bench]\ndebug-assertions = true"), ["bench"]);
+    let package = "[profile.release.package.dwerg-comp]\ndebug-assertions = true\n";
+    assert_eq!(planted(package), ["release: dwerg-comp"]);
+    let inherited = format!("{package}[profile.dist]\ninherits = \"release\"");
+    assert_eq!(planted(&inherited), ["dist: dwerg-comp", "release: dwerg-comp"]);
+}
+
+#[test]
+fn bless_takes_tests_by_name_or_expression_and_nothing_else() {
+    let takes = |filters: &[&str]| {
+        let mut check = Process::new("just");
+        check.arg("_tests-by-name").args(filters).current_dir(dwerg_test::root());
+        check.output().unwrap().status.success()
+    };
+    assert!(takes(&["roles::"]));
+    assert!(takes(&["wheel", "-E", "test(/strip|panel/)"]));
+    for wrong in [&[][..], &[""], &[" "], &["--no-capture"], &["--"], &["wheel", "--run-ignored=all"], &["-E", ""]] {
+        assert!(!takes(wrong), "{wrong:?}");
+    }
+    let bless = Process::new("just").args(["--show", "bless"]).current_dir(dwerg_test::root()).output().unwrap();
+    assert!(String::from_utf8(bless.stdout).unwrap().contains("_tests-by-name \"$@\""));
+}
+
+/// The features `dwerg-comp` has when a package is built alone.
+fn features_for(package: &str) -> Vec<String> {
+    let output = Process::new(env!("CARGO"))
+        .args(["tree", "--locked", "--offline", "--edges=normal", "--prefix=none", "--format={p}|{f}", "--package"])
+        .arg(package)
+        .current_dir(dwerg_test::root())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let tree = String::from_utf8(output.stdout).unwrap();
+    let line = tree.lines().find(|line| line.starts_with("dwerg-comp ")).expect("it does not depend on dwerg-comp");
+    let features = line.trim_end_matches(" (*)").rsplit_once('|').unwrap().1;
+    features.split(',').filter(|feature| !feature.is_empty()).map(str::to_owned).collect()
+}
+
+#[test]
+fn the_shipped_compositor_is_built_without_the_control_socket() {
+    assert_eq!(features_for("dwerg"), [""; 0]);
+    assert_eq!(features_for("dwerg-test"), ["test-control"]);
 }

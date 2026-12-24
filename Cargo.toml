@@ -39,7 +39,7 @@ bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 material-colors = "0.5"
 png = "0.18"
-rustix = { version = "1", features = ["fs", "mm", "net", "process", "time"] }
+rustix = { version = "1", features = ["fs", "mm", "net", "process", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

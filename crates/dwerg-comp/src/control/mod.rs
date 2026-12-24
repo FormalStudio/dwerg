@@ -17,7 +17,7 @@ use smithay::{
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
 };
 
-use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, xdg::Wish};
+use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, frame::Log, xdg::Wish};
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
 const CLICK: f64 = 10.;
@@ -26,7 +26,7 @@ const CLICK: f64 = 10.;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
-    /// Move a virtual clock on, and make the frames that are due on the way.
+    /// Move a virtual clock on, but only to the next moment something is due at, and answer with what is left.
     Advance {
         /// By how much.
         nanoseconds: u64,
@@ -59,7 +59,7 @@ pub enum Command {
         /// Whether it goes down.
         pressed: bool,
     },
-    /// Turn the wheel.
+    /// Turn the wheel. Both ways at once are two events, as from libinput.
     Wheel {
         /// To the right, in 120ths of a click.
         x: i32,
@@ -186,6 +186,11 @@ pub enum Client {
 pub enum Reply {
     /// Done.
     Done,
+    /// The answer to [`Command::Advance`].
+    Advanced {
+        /// By how much the clock has yet to move, in nanoseconds.
+        left: u64,
+    },
     /// The size of the picture that was written.
     Captured {
         /// Pixels in a row.
@@ -214,6 +219,10 @@ pub struct Report {
     pub windows: Vec<(u32, String, String)>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
+    pub commits: Vec<(u32, String, u32)>,
+    /// How many updates the shell was sent since the last reset.
+    pub updates: u32,
 }
 
 /// One output.
@@ -247,7 +256,7 @@ pub struct Surface {
 }
 
 /// One frame.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
     /// Its output.
     pub output: u32,
@@ -257,14 +266,17 @@ pub struct Frame {
     pub shown_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
-    /// Times a framebuffer was bound.
-    pub passes: u32,
+    /// Times a framebuffer was drawn into.
+    pub passes: u64,
     /// Quads drawn.
-    pub draws: u32,
+    pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
+    /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// id of a window, neither of anything else.
+    pub commits: Vec<(Option<u32>, String)>,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -278,13 +290,14 @@ impl From<&FrameRecord> for Frame {
             draws: record.counters.draws,
             damaged: record.counters.damaged,
             stale: record.stale,
+            commits: record.commits.clone(),
         }
     }
 }
 
 impl State {
     pub(crate) fn open_control(&mut self, path: &Path) -> Result<(), Error> {
-        self.frames.log = Some(Vec::new());
+        self.frames.log = Some(Log::default());
         self.listen(path, |state, stream| {
             let mut reader = BufReader::new(stream.try_clone()?);
             let source = Generic::new(stream, Interest::READ, Mode::Level);
@@ -324,7 +337,10 @@ impl State {
 
     fn command(&mut self, command: Command) -> Result<Reply, Box<dyn std::error::Error>> {
         match command {
-            Command::Advance { nanoseconds } => self.advance(Duration::from_nanos(nanoseconds)),
+            Command::Advance { nanoseconds } => {
+                let left = self.advance(Duration::from_nanos(nanoseconds));
+                return Ok(Reply::Advanced { left: left.as_nanos() as u64 });
+            }
             Command::Capture { output, path } => {
                 let output = OutputId::new(output).ok_or("0 is no output")?;
                 let image = self.backend.capture(output)?;
@@ -345,13 +361,13 @@ impl State {
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
             Command::Wheel { x, y } => {
-                let mut axis = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
-                for (axis_of, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
+                for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
                     if turned != 0 {
-                        axis = axis.v120(axis_of, turned).value(axis_of, f64::from(turned) / 120. * CLICK);
+                        let event = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
+                        let value = f64::from(turned) / 120. * CLICK;
+                        self.pointer_axis(event.v120(axis, turned).value(axis, value));
                     }
                 }
-                self.pointer_axis(axis);
             }
             Command::Touch(touch) => match touch {
                 Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
@@ -386,13 +402,14 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.disconnect(output);
             }
             Command::Report => return Ok(Reply::Report(self.report())),
-            Command::Reset => self.frames.log = Some(Vec::new()),
+            Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),
         }
         Ok(Reply::Done)
     }
 
     fn report(&self) -> Report {
+        let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
             name: s.name,
@@ -417,7 +434,9 @@ impl State {
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
-            frames: self.frames.log.iter().flatten().map(Frame::from).collect(),
+            frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
+            commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
+            updates: log.map_or(0, |log| log.updates),
         }
     }
 }

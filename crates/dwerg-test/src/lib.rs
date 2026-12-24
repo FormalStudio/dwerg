@@ -32,7 +32,7 @@ pub mod probe;
 use std::path::Path;
 
 pub use client::{RoleSurface, ScriptedClient, Window};
-pub use desk::{Cost, Desk, DeskOptions, Image, program};
+pub use desk::{Cost, Desk, DeskOptions, Image, Motion, program};
 pub use dwerg_comp::control::{Client, Report, Swipe, Touch};
 pub use dwerg_protocol::client::dwerg_shell_v1::Role;
 
@@ -42,8 +42,8 @@ pub fn root() -> &'static Path {
 }
 
 /// Compares an [`Image`] with the golden one of this package and name, and ends the test when a single byte is
-/// different. `DWERG_BLESS=1` writes it instead. Either way `artifacts/golden/` gets the new picture and one that marks
-/// what is different.
+/// different. `artifacts/golden/` gets the new picture, and one that marks what is different. `just bless` with the name of
+/// the test takes the new one instead, once the whole test has passed.
 #[macro_export]
 macro_rules! golden {
     ($package:expr, $name:expr, $image:expr $(,)?) => {

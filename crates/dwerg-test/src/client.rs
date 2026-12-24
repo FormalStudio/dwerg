@@ -151,6 +151,11 @@ impl ScriptedClient {
         self.queue.roundtrip(&mut self.heard).unwrap();
     }
 
+    /// Sends everything and waits until the compositor says something, as an app does that draws by itself.
+    pub fn wait(&mut self) {
+        self.queue.blocking_dispatch(&mut self.heard).unwrap();
+    }
+
     /// Sends everything and returns the interface and code of the protocol error it has to lead to.
     pub fn error(&mut self) -> (String, u32) {
         match self.queue.roundtrip(&mut self.heard) {
@@ -209,14 +214,20 @@ impl ScriptedClient {
         Window { surface, toplevel }
     }
 
-    /// Commits a picture of one colour and asks for a frame callback.
+    /// Commits a picture of one colour, asks for a frame callback, and waits until the compositor has it.
     pub fn commit(&mut self, surface: &WlSurface, size: (i32, i32), color: u32) {
+        self.draw(surface, size, color);
+        self.sync();
+    }
+
+    /// Commits a picture of one colour, asks for a frame callback, and waits for nothing.
+    pub fn draw(&mut self, surface: &WlSurface, size: (i32, i32), color: u32) {
         let buffer = self.buffer(size, color);
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.frame(&self.handle, ());
         surface.commit();
-        self.sync();
+        self.connection.flush().unwrap();
     }
 
     /// A buffer of one colour, 0xAARRGGBB, not multiplied by alpha.

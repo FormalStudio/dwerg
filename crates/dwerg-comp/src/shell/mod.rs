@@ -235,6 +235,12 @@ impl State {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
     }
 
+    /// The role of a surface, by its number in the protocol, and its name.
+    pub(crate) fn shell_name(&self, root: &WlSurface) -> Option<(u32, String)> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        Some((s.role.into(), s.name.clone()))
+    }
+
     /// Whether the shell owes a picture of this surface, so that it may not wait for a callback. None for a surface that
     /// is not the shell's.
     pub(crate) fn shell_waits_for(&self, root: &WlSurface) -> Option<bool> {
@@ -247,6 +253,9 @@ impl State {
         let picture = surface_size(root);
         let s = &mut self.shell.surfaces[i];
         s.commits += 1;
+        if let Some(log) = &mut self.frames.log {
+            log.commits.push((s.role.into(), s.name.clone(), s.on));
+        }
         if !s.acknowledged && picture.is_some() {
             let message = "a buffer before the first configure was acknowledged";
             s.object.post_error(dwerg_surface_v1::Error::Unconfigured, message);

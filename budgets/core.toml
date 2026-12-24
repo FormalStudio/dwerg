@@ -13,6 +13,11 @@ limit = 45
 unit = "MB, anonymous, without clients"
 slack = 5
 
+[shipped-compositor-memory]
+limit = 45
+unit = "MB, anonymous, of `dwerg` itself, with one window"
+slack = 5
+
 # For the test of the macro itself.
 [example]
 limit = 100

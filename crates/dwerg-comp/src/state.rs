@@ -21,6 +21,7 @@ use crate::{
     frame::Frames,
     layers::Layers,
     output::Outputs,
+    process,
     seat::Seats,
     shell::Shell,
     shell_process::ShellProcess,
@@ -161,6 +162,7 @@ impl Compositor {
         options: Options,
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
+        process::use_small_pages()?;
         let failed = |error: &dyn std::fmt::Display| Error::Loop(error.to_string());
         let event_loop = EventLoop::<State>::try_new().map_err(|e| failed(&e))?;
         let handle = event_loop.handle();

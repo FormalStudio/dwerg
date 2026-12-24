@@ -99,6 +99,26 @@ fn neither_opens_with_a_picture_from_before_the_key() {
 }
 
 #[test]
+fn a_picture_without_the_answer_counts_as_stale_once_the_time_is_over() {
+    let stale = |answers| {
+        let desk = Desk::start(&["640x480"]);
+        let (mut shell, osd) = osd(&desk);
+        let cost = desk.cost(|| {
+            toggle(&desk, "volume");
+            shell.sync();
+            if answers {
+                answer(&mut shell, &osd);
+            }
+            desk.advance(ms(300));
+        });
+        cost.stale()
+    };
+    let error = budget::check("protocols", "stale-frames", stale(false).into()).unwrap_err();
+    assert!(error.starts_with("over budget"), "{error}");
+    budget!("protocols", "stale-frames", stale(true));
+}
+
+#[test]
 fn an_osd_without_an_answer_opens_after_a_while_and_takes_the_answer_later() {
     let desk = Desk::start(&["640x480"]);
     let (mut shell, osd) = osd(&desk);

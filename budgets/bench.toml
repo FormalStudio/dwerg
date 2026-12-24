@@ -14,7 +14,11 @@ unit = "commits of the shell"
 
 [passes-for-one-change]
 limit = 1
-unit = "times a framebuffer is bound"
+unit = "times a framebuffer is drawn into"
+
+[damage-of-a-small-window]
+limit = 512
+unit = "pixels, all of the window's"
 
 [late-frames]
 limit = 0

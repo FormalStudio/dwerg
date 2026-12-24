@@ -306,6 +306,7 @@ impl State {
         (s.updates, s.update) = (Some((first, serial)), Some(serial));
         s.object.update(serial.into());
         let root = s.surface.clone();
+        self.note_update();
         self.frame_soon(&root);
     }
 
