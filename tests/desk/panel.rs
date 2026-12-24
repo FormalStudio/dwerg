@@ -102,7 +102,7 @@ fn on_the_way(stage: &Stage, part: (u32, u32, u32, u32), hold: impl Fn(f64) -> C
             pictures.push(stage.desk.capture(1).part(part));
         }
     });
-    assert_eq!(cost.commits(), 0, "the shell draws nothing for it");
+    assert_eq!(cost.commits(), 0, "the shell draws nothing for it, not {:?}", cost.commits);
     Image::row(&pictures)
 }
 

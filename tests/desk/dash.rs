@@ -1,5 +1,8 @@
 //! The dash in the overview.
 
+use std::time::Duration;
+
+use dwerg_comp::control::Command;
 use dwerg_test::{Image, golden};
 use wayland_client::{Proxy, protocol::wl_keyboard};
 
@@ -306,4 +309,174 @@ fn the_name_of_an_app_that_is_long_and_of_the_one_with_the_keyboard() {
     golden!("shell", "dash-label-long", stage.foot(1, 170));
     stage.key(RIGHT);
     golden!("shell", "dash-label-keyboard", stage.foot(1, 170));
+}
+
+/// Four that are pinned and one that runs, each with a tile of 60 every 64, from 293 with the first of them.
+fn row() -> Stage {
+    let settings = pinned(4, "");
+    let stage = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() }.open();
+    stage.overview(1);
+    stage.point(20., 500.);
+    stage
+}
+
+/// The middles of the four, the running one and the button.
+const ROW: [f64; 6] = [311.5, 375.5, 439.5, 503.5, 580.5, 644.5];
+const ACROSS: f64 = 586.;
+/// The part of the output that the films show.
+const FILM: (u32, u32, u32, u32) = (200, 430, 560, 210);
+
+fn pins(stage: &Stage) -> Vec<String> {
+    let file: toml::Table = stage.settings().parse().unwrap();
+    let pins = file["dock"]["pinned"].as_array().unwrap().iter().map(|pin| pin.as_str().unwrap().to_owned());
+    pins.map(|pin| pin.trim_start_matches("org.example.").to_owned()).collect()
+}
+
+/// Lets go of what is carried, and takes pictures of it these many milliseconds after that and when all is at rest.
+fn let_go(stage: &Stage, moments: &[u64]) -> Vec<Image> {
+    let mut now = 34;
+    // A picture shows the last refresh before its moment, so the moments count from one.
+    let report = stage.desk.report();
+    let next = report.now.next_multiple_of(report.outputs[0].period);
+    stage.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
+    stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    stage.desk.advance(Duration::from_millis(now));
+    // The dash closes its gap in the shell's time, and is done with that in the next picture.
+    std::thread::sleep(Duration::from_millis(500));
+    let picture = |moment: &u64| {
+        stage.desk.advance(Duration::from_millis(moment - now));
+        now = *moment;
+        stage.desk.capture(1).part(FILM)
+    };
+    let mut pictures: Vec<_> = moments.iter().map(picture).collect();
+    stage.settle();
+    if !moments.is_empty() {
+        pictures.push(stage.desk.capture(1).part(FILM));
+    }
+    pictures
+}
+
+#[test]
+fn an_app_is_carried_to_another_place() {
+    let stage = row();
+    let rest = stage.desk.capture(1);
+    stage.point(ROW[0], ACROSS);
+    stage.desk.control(&Command::Button { code: LEFT, pressed: true });
+    stage.point(ROW[0] + 3., ACROSS - 7.);
+    let mut pictures = vec![rest.part(FILM), stage.desk.capture(1).part(FILM)];
+    stage.point(ROW[1] + 40., ACROSS - 20.);
+    stage.settle();
+    pictures.push(stage.desk.capture(1).part(FILM));
+    stage.point(ROW[2] + 40., ACROSS - 30.);
+    stage.settle();
+    pictures.push(stage.desk.capture(1).part(FILM));
+    let still = |stage: &Stage| stage.desk.advance(Duration::from_secs(2));
+    let cost = stage.desk.cost(|| {
+        stage.desk.control(&Command::Pointer { x: ROW[2] + 34., y: ACROSS - 20. });
+        stage.desk.control(&Command::Pointer { x: ROW[2] + 40., y: ACROSS - 30. });
+        still(&stage);
+    });
+    assert_eq!(cost.commits(), 0, "the shell draws nothing while the hand is over the same place");
+    pictures.extend(let_go(&stage, &[70, 110, 200]));
+    stage.point(20., 500.);
+    let after = stage.desk.capture(1);
+    golden!("shell", "dash-moved", Image::row(&pictures));
+    assert_eq!(stage.desk.cost(|| still(&stage)).commits(), 0, "and nothing after it is there");
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser", "Files"]);
+    let [x, _, width, _] = changed(&crop(&rest, 540, 100), &crop(&after, 540, 100));
+    assert!(x >= 281 && x + width <= 470, "only the three that have changed places are other ones: {x} and {width}");
+
+    // The pointer is as before: it shows what it is on, and a click opens that.
+    stage.point(ROW[0], ACROSS);
+    let [x, _, width, _] = changed(&crop(&after, 540, 100), &stage.foot(1, 100));
+    assert_eq!((x, width), (284, 60));
+    stage.click(LEFT);
+    assert!(stage.started("Videos") && !stage.started("Browser"));
+}
+
+#[test]
+fn an_app_that_is_let_go_elsewhere_flies_back() {
+    let stage = row();
+    let rest = stage.desk.capture(1);
+    stage.carry((ROW[1], ACROSS), (700., 480.));
+    let mut pictures = vec![stage.desk.capture(1).part(FILM)];
+    pictures.extend(let_go(&stage, &[70, 140, 250]));
+    stage.point(20., 500.);
+    let after = stage.desk.capture(1);
+    golden!("shell", "dash-home", Image::row(&pictures));
+    assert!(after == rest, "everything is as it was");
+    // The same with a place that would change nothing, and with Escape over one that would.
+    stage.carry((ROW[1], ACROSS), (ROW[2] - 40., ACROSS - 10.));
+    let_go(&stage, &[]);
+    stage.carry((ROW[1], ACROSS), (ROW[3] + 40., ACROSS - 10.));
+    stage.key(ESCAPE);
+    let_go(&stage, &[]);
+    stage.point(20., 500.);
+    assert!(stage.desk.capture(1) == rest, "everything is as it was");
+    assert_eq!(pins(&stage), ["Browser", "Videos", "Music", "Files"]);
+}
+
+#[test]
+fn the_button_takes_an_app_from_the_pinned_ones() {
+    let stage = row();
+    stage.carry((ROW[2], ACROSS), (ROW[5], ACROSS));
+    golden!("shell", "dash-unpin", stage.foot(1, 160));
+    let_go(&stage, &[]);
+    stage.point(20., 500.);
+    golden!("shell", "dash-unpinned", stage.foot(1, 160));
+    assert_eq!(pins(&stage), ["Browser", "Videos", "Files"]);
+}
+
+#[test]
+fn an_app_that_runs_is_pinned_where_it_is_let_go() {
+    let settings = pinned(3, "");
+    let scene = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() };
+    let stage = Scene { language: "ar_EG.UTF-8", ..scene }.open();
+    stage.overview(1);
+    // One less is pinned, so all are half a tile nearer to the middle, and it begins at the right.
+    stage.carry((960. - ROW[4] + 32., ACROSS), (960. - ROW[1], ACROSS - 10.));
+    golden!("shell", "dash-pins-rtl", stage.foot(1, 160));
+    let_go(&stage, &[]);
+    assert_eq!(pins(&stage), ["Browser", "Notes", "Videos", "Music"]);
+}
+
+#[test]
+fn the_keyboard_moves_an_app_too() {
+    let settings = pinned(3, "");
+    let scene = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() };
+    let stage = Scene { focus: Some("focus-dash"), ..scene }.open();
+    stage.overview(1);
+    let with_alt = |code| {
+        stage.desk.control(&Command::Key { code: ALT, pressed: true });
+        stage.key(code);
+        stage.desk.control(&Command::Key { code: ALT, pressed: false });
+    };
+    with_alt(LEFT_KEY);
+    assert_eq!(stage.settings(), settings, "the first can not go further back");
+    with_alt(RIGHT);
+    assert_eq!(pins(&stage), ["Videos", "Browser", "Music"]);
+    with_alt(RIGHT);
+    with_alt(RIGHT);
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser"]);
+    stage.key(RIGHT);
+    with_alt(LEFT_KEY);
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser", "Notes"]);
+    with_alt(LEFT_KEY);
+    assert_eq!(pins(&stage), ["Videos", "Music", "Notes", "Browser"]);
+}
+
+#[test]
+fn apps_that_do_not_fit_scroll_under_a_carried_one() {
+    let names: Vec<_> = (0..40).map(|i| format!("App{i}")).collect();
+    let apps: Vec<_> = names.iter().enumerate().map(|(i, name)| (name.as_str(), APPS[i % APPS.len()].1)).collect();
+    let ids: Vec<_> = names.iter().map(|name| format!("org.example.{name}")).collect();
+    let settings = format!("dock.pinned = {ids:?}");
+    let scene = Scene { outputs: &["800x600"], settings: &settings, apps: &apps, windows: &[], ..Scene::default() };
+    let stage = scene.open();
+    stage.overview(1);
+    stage.carry((46., 554.), (720., 554.));
+    golden!("shell", "dash-carried-far", stage.foot(1, 120));
+    let_go(&stage, &[]);
+    let pins = pins(&stage);
+    assert_eq!((pins.len(), pins[39].as_str()), (40, "App0"));
 }

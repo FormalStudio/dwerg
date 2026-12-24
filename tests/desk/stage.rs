@@ -13,6 +13,8 @@ pub const MIDDLE: u32 = 0x112;
 pub const ESCAPE: u32 = 1;
 pub const TAB: u32 = 15;
 pub const ENTER: u32 = 28;
+pub const ALT: u32 = 56;
+pub const LEFT_KEY: u32 = 105;
 pub const RIGHT: u32 = 106;
 pub const DOWN: u32 = 108;
 pub const UP: u32 = 103;
@@ -108,12 +110,13 @@ impl Stage {
             (commits, report.frames.iter().filter(|frame| frame.changed).count())
         };
         self.desk.control(&Command::Reset);
-        let (mut last, mut since) = ((0, 0), Instant::now());
+        let (mut last, mut since, mut frame) = ((0, 0), Instant::now(), 0);
         self.desk.until("the shell has drawn everything", |report| {
             if changes(report) != last || !so(report) {
-                (last, since) = (changes(report), Instant::now());
+                (last, since, frame) = (changes(report), Instant::now(), report.now);
             }
-            since.elapsed() > Duration::from_millis(400)
+            // What can not be seen yet is told of a frame ten times a second of the desk's time only.
+            since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
         });
         self.desk.frame();
     }
@@ -139,6 +142,23 @@ impl Stage {
     pub fn click(&self, code: u32) {
         for pressed in [true, false] {
             self.desk.control(&Command::Button { code, pressed });
+        }
+        self.rest(|_| true);
+    }
+
+    /// Takes along what is at one place to another, and waits until it hangs there and what is below has answered.
+    pub fn carry(&self, from: (f64, f64), to: (f64, f64)) {
+        self.point(from.0, from.1);
+        self.desk.control(&Command::Button { code: LEFT, pressed: true });
+        self.point(from.0 + 4., from.1 - 6.);
+        self.point(to.0, to.1);
+        self.settle();
+    }
+
+    /// Waits until what the compositor moves has come to rest too.
+    pub fn settle(&self) {
+        for _ in 0..12 {
+            self.desk.advance(Duration::from_millis(100));
         }
         self.rest(|_| true);
     }
