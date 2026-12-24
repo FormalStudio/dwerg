@@ -5,7 +5,8 @@ import os
 from gi.repository import Gio, GLib
 
 WANT = os.environ.get("VRR_MODE", "")
-SCALE = {"HDMI-A-1": 1.0, "HDMI-1": 1.0, "DP-2": 1.25}
+HDMI = float(os.environ.get("HDMI_SCALE") or 1)
+SCALE = {"HDMI-A-1": HDMI, "HDMI-1": HDMI, "DP-2": 1.25}
 
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 

@@ -42,8 +42,8 @@ default in code  <  plugin  <  your file
 
 > Set by **Night Colours** (a plugin) · Default: off · *Use my own value* · *Open plugin*
 
-**Both processes read both files**, on a worker, and swap the merged value whole. Every value is checked against its record. A mistake in your file keeps
-the last good version and says which line is wrong. A wrong value in a plugin's layer is dropped alone, and counts as that plugin's error. A swap costs the main
+**Both processes read both files**, on a worker, and swap the merged value whole. Every value is checked against its record. A file that is not TOML keeps
+the last good version and says which line is wrong. Otherwise each key stands on its own: a wrong value leaves that key as it was and names its line, and an unknown key is only logged. In a plugin's layer that counts as the plugin's error. Writing one key leaves the rest of the file as it is, with its comments and its line ends, also when two programs write at once. A swap costs the main
 thread a pointer; what follows from it (a new bar, other gaps) is a normal animated change.
 
 ## The settings
