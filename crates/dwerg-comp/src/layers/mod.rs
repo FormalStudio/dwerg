@@ -73,7 +73,7 @@ impl Layers {
         self.all[self.index(root)?].shown.map(|(_, node)| node)
     }
 
-    /// The window in use is another one, so it has the keyboard and not the surface that was pressed on.
+    /// A window was picked, so it has the keyboard and not the surface that was pressed on.
     pub(crate) fn window_used(&mut self) {
         self.pressed = None;
     }
@@ -140,6 +140,17 @@ impl State {
     /// Whether a layer is in front of the windows of an output, a fullscreen one included.
     fn is_over_windows(&self, on: OutputId, layer: Layer) -> bool {
         layer == Layer::Overlay || layer == Layer::Top && !self.is_covered(on)
+    }
+
+    /// Takes the keyboard on demand from a surface that a fullscreen window covers. It is not given back afterwards.
+    pub(crate) fn leave_covered_layer(&mut self) {
+        let entry = self.layers.pressed.as_ref().and_then(|root| self.layers.index(root)).map(|i| &self.layers.all[i]);
+        if let Some(Entry { on: Some(on), wish: Some(wish), .. }) = entry
+            && wish.layer != Layer::Overlay
+            && self.is_covered(*on)
+        {
+            self.layers.pressed = None;
+        }
     }
 
     /// Puts a surface in front of the others of a layer.

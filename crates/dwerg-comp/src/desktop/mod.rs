@@ -192,9 +192,16 @@ impl State {
     /// Does something to the layout, and brings the scene, the focus and the shell's model up to it. The one way to change
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
+        // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
+        let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
+        if picked {
+            self.layers.window_used();
+        }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
-            return;
+            return if picked {
+                self.refresh_focus()
+            };
         }
         self.desktop.follow(&mut self.scene, &changes);
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
