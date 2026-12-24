@@ -83,6 +83,13 @@ pub enum Command {
         /// Whether it goes down.
         pressed: bool,
     },
+    /// Write into the text field in use, as an input method does.
+    Compose {
+        /// What it is done with.
+        done: Option<String>,
+        /// What it is not done with. It takes the place of what that was before.
+        open: Option<String>,
+    },
     /// Open or close the shell's surface of this name, as its key does.
     Toggle {
         /// The name.
@@ -231,7 +238,7 @@ pub enum Reply {
         height: u32,
     },
     /// The answer to [`Command::Report`].
-    Report(Report),
+    Report(Box<Report>),
     /// It could not be done, and why.
     Failed(String),
 }
@@ -257,6 +264,8 @@ pub struct Report {
     pub games: Vec<u32>,
     /// The windows that asked for frames that may tear.
     pub tearing: Vec<u32>,
+    /// The caret of the text field in use, on the desktop: left, top, width and height.
+    pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
@@ -423,6 +432,11 @@ impl State {
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
             Command::Key { code, pressed } => self.key(code, pressed),
+            Command::Compose { done, open } => {
+                if !self.compose(done, open) {
+                    return Err("no text field is in use".into());
+                }
+            }
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
                 0 => View::Desktop,
@@ -443,7 +457,13 @@ impl State {
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
             Command::Ready { size, ready } => self.set_ready(size, ready),
-            Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
+            Command::Settings { toml } => {
+                let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
+                if let Some(mistake) = mistakes.into_iter().next() {
+                    return Err(mistake.into());
+                }
+                self.set_settings(settings);
+            }
             Command::Connect { output } => {
                 let output = output.parse()?;
                 self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
@@ -461,7 +481,7 @@ impl State {
                 backend.connect(&by)?;
                 self.set_outputs(self.backend.outputs());
             }
-            Command::Report => return Ok(Reply::Report(self.report())),
+            Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),
         }
@@ -507,6 +527,7 @@ impl State {
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
+            caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

@@ -114,6 +114,7 @@ fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
     assert!(steps < 30, "it took {steps} steps of 20 ms");
     // The rest of its way is less than a pixel and takes 150 ms.
     desk.advance(ms(180));
+    assert_eq!(scene.told(&drag).last().unwrap(), "Landed");
     assert!(arrived(), "it waits for the picture that has it");
     scene.popup.surface.commit();
     scene.shell.sync();
@@ -157,10 +158,90 @@ fn what_nothing_takes_flies_home() {
         end(&mut scene, &drag);
         desk.advance(ms(150));
         assert!(!is_red(&desk, 600., 400.) && !is_red(&desk, home.0 + 15., home.1 + 15.), "end {i}: on its way");
-        desk.advance(ms(1000));
-        assert!(!is_red(&desk, home.0, home.1), "end {i}: it is gone, and the original is there");
+        let landed = |scene: &mut Scene| scene.told(&drag).last().is_some_and(|last| last == "Landed");
+        assert!(!landed(&mut scene), "end {i}: on its way");
+        let steps = (0..50).take_while(|_| !landed(&mut scene)).inspect(|_| desk.advance(ms(20))).count();
+        assert!(steps < 50 && is_red(&desk, home.0, home.1), "end {i}: it lies there until the original is whole");
+        scene.popup.surface.commit();
         scene.shell.sync();
+        desk.frame();
+        assert!(!is_red(&desk, home.0, home.1), "end {i}: it is gone, and the original is there");
         scene.shell.forget();
+    }
+}
+
+#[test]
+fn what_is_refused_flies_to_where_its_place_is_now() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    for still in [false, true] {
+        if still {
+            reduce_motion(&desk);
+        }
+        for (rect, seen) in [((130., 80., 40., 40.), true), ((0., 100., 0., 0.), false)] {
+            let drag = scene.lift(&desk);
+            point(&desk, 600., 400.);
+            drag.set_home(rect.0, rect.1, rect.2, rect.3);
+            scene.shell.sync();
+            key(&desk, ESCAPE, true);
+            key(&desk, ESCAPE, false);
+            button(&desk, false);
+            let landed = |scene: &mut Scene| scene.told(&drag).last().is_some_and(|last| last == "Landed");
+            let steps = (0..60).take_while(|_| !landed(&mut scene)).inspect(|_| desk.advance(ms(20))).count();
+            desk.frame();
+            assert!(steps < 60, "{rect:?}, {still}");
+            assert!(!is_red(&desk, CORNER.0 + 50., CORNER.1 + 50.), "{rect:?}, {still}: not to where it was");
+            assert_eq!(is_red(&desk, CORNER.0 + 150., CORNER.1 + 100.), seen, "{rect:?}, {still}");
+            let red = desk.capture(1).bounds(rgba(RED));
+            assert_eq!(red.is_some(), seen, "{rect:?}, {still}: {red:?}");
+            scene.popup.surface.commit();
+            scene.shell.sync();
+            desk.frame();
+            scene.shell.forget();
+        }
+    }
+}
+
+#[test]
+fn what_was_carried_lands_once_whatever_happens_on_its_way() {
+    let escape = |desk: &Desk, scene: &mut Scene, drag: &DwergDragV1| {
+        let landed = |scene: &mut Scene| scene.told(drag).last().is_some_and(|last| last == "Landed");
+        let steps = (0..100).take_while(|_| !landed(scene)).inspect(|_| desk.advance(ms(10))).count();
+        assert!(steps < 100 && is_red(desk, CORNER.0 + 50., CORNER.1 + 50.), "it waits for the next picture");
+        key(desk, ESCAPE, true);
+        key(desk, ESCAPE, false);
+        scene.popup.surface.commit();
+    };
+    let gone = |_: &Desk, scene: &mut Scene, _: &DwergDragV1| {
+        scene.popup.role.destroy();
+        scene.popup.surface.destroy();
+    };
+    type Way<'a> = &'a dyn Fn(&Desk, &mut Scene, &DwergDragV1);
+    let ways: [(&str, Way<'_>); 2] = [("Escape", &escape), ("without the surface", &gone)];
+    for (name, way) in ways {
+        for accepted in [false, true] {
+            let desk = Desk::start(&["640x480"]);
+            let mut scene = scene(&desk);
+            let drag = scene.lift(&desk);
+            point(&desk, CORNER.0 + 250., CORNER.1 + 150.);
+            button(&desk, false);
+            // Accepted, it goes to the same place as home.
+            drag.finish(accepted.into(), 30., 30., 40., 40.);
+            scene.shell.sync();
+            desk.advance(ms(50));
+            way(&desk, &mut scene, &drag);
+            scene.shell.sync();
+            desk.advance(ms(1500));
+            let told = scene.told(&drag);
+            let count = |what: &str| told.iter().filter(|event| *event == what).count();
+            assert_eq!(
+                [count("Dropped"), count("Landed"), count("Cancelled")],
+                [1, 1, 0],
+                "{name}, {accepted}: {told:?}"
+            );
+            assert_eq!(told.last().unwrap(), "Landed");
+            assert!(!is_red(&desk, CORNER.0 + 50., CORNER.1 + 50.), "{name}, {accepted}: nothing is left");
+        }
     }
 }
 
@@ -174,7 +255,7 @@ fn a_drag_whose_press_is_over_is_cancelled() {
     let serial = scene.shell.serial(&scene.shell.pointer);
     button(&desk, false);
     let drag = scene.popup.role.start_drag(&scene.icon.role, 0., 0., serial, &scene.shell.handle, ());
-    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    assert_eq!(scene.told(&drag), ["Cancelled", "Landed"]);
     desk.frame();
     assert!(!is_red(&desk, CORNER.0 + 60., CORNER.1 + 60.));
 }
@@ -359,7 +440,7 @@ fn with_reduced_motion_what_was_let_go_fades_out_here_and_in_there() {
         assert!(half(red(to)) && red(hand) == 0., "and comes where it belongs: {} and {}", red(to), red(hand));
         assert_eq!(red(middle(to)), 0., "it is never on the way");
         desk.advance(ms(70));
-        assert_eq!(red(to), if accepted == 1 { 1. } else { 0. }, "until the picture there has it, or is seen again");
+        assert_eq!(red(to), 1., "until the picture there has it");
         rest(&desk);
         assert_eq!(red(to), 0.);
     }
