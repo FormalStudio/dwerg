@@ -53,6 +53,14 @@ then on any Linux machine.
     unused GPU sleep. On an OLED nothing stands still for hours: there is a screensaver, and the
     screen goes off after it.
 
+11. It tiles for those who want it. Three layouts are part of the desktop: free windows as in GNOME, which stays the
+    default, a dwindle layout as in Hyprland, where each new window halves the last one's space, and a scrolling strip of
+    columns as in niri, made for laptops. The layout is chosen per workspace, with a default per monitor, and changes
+    while windows are open, without an app losing its place in the order.
+    A plugin can bring a window manager of its own: where windows go, how the focus moves between them, and the keys and
+    commands for it. Requirement 5 holds for it too. If it hangs or dies, the windows stay usable and the built-in
+    layout takes over.
+
 ## How we know
 
 GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.

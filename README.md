@@ -40,10 +40,11 @@ And yes, we do have a use case.
 
 Leave it alone and it stays out of your way. Dig in and there's a lot to find:
 
-- Tile windows side by side or in layouts of your own, with separate workspaces for every screen.
+- Keep your windows floating, let them tile themselves, or put them on a strip you scroll through, which is great on a
+  laptop. You can pick a different layout for every workspace and monitor.
 - Every setting is in one Settings app and in one plain text file.
-- Plugins in JavaScript or TypeScript can add to the desktop or replace whole parts of it. Each runs in its own sandbox,
-  so a bad one can't take the desktop down.
+- Plugins in JavaScript or TypeScript can add to the desktop, replace parts of it, or bring their own window manager. Each
+  runs in its own sandbox, so a bad one can't take the desktop down.
 - If the top bar ever crashes, your windows stay open and it comes back.
 
 ## Games get the machine
