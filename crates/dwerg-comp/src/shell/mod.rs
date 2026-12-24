@@ -356,8 +356,10 @@ impl State {
             self.shell.surfaces[i].node = Some(node);
             self.show_tree(&root, node);
             self.remove_ghosts(i);
-            if role == Role::Panel {
-                self.raise_items(on);
+            match role {
+                Role::Panel => self.raise(Role::BarItem, on),
+                Role::Dash | Role::Search | Role::GridPage => self.raise(Role::Labels, on),
+                _ => {}
             }
         } else {
             self.update_tree(&root);
@@ -468,10 +470,11 @@ impl State {
         }
     }
 
-    /// Puts the items of the bar over a panel that came after them.
-    fn raise_items(&mut self, on: OutputId) {
-        let items = self.shell.surfaces.iter().filter(|s| s.role == Role::BarItem && s.on == on);
-        for node in items.filter_map(|s| s.node) {
+    /// Puts the surfaces of a role over what came after them: the bar's items over the panel, and the labels over the rest
+    /// of the overview.
+    fn raise(&mut self, role: Role, on: OutputId) {
+        let above = self.shell.surfaces.iter().filter(|s| s.role == role && s.on == on);
+        for node in above.filter_map(|s| s.node) {
             self.scene.restack(node, None);
         }
     }

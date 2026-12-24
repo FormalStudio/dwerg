@@ -4,3 +4,11 @@
 //! WP 2F and its neighbours fill it with FormalShell's `fs-*` crates (`docs/research/reuse.md`), one module for each
 //! service. Nothing here wakes up while nothing changes.
 #![warn(missing_docs)]
+
+pub mod apps;
+pub mod clock;
+
+/// Has the kernel give this process small pages only. An app that [`apps`] starts gets them as the system has them.
+pub fn use_small_pages() -> std::io::Result<()> {
+    Ok(rustix::thread::disable_transparent_huge_pages(true)?)
+}

@@ -359,7 +359,7 @@ impl Desk {
     /// What there is and what it has cost.
     pub fn report(&self) -> Report {
         match self.control(&control::Command::Report) {
-            Reply::Report(report) => report,
+            Reply::Report(report) => *report,
             other => panic!("{other:?}"),
         }
     }

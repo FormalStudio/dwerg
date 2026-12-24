@@ -3,16 +3,12 @@
 [wakeups]
 limit = 0
 unit = "of any thread in 20 s at rest"
-waits-for = "1D"
 
 [memory]
 limit = 70
 unit = "MB, anonymous, with bar, dash and one popup"
 slack = 5
-only = "x86_64"
-waits-for = "1D"
 
 [motion-commits]
 limit = 1
 unit = "commits by the shell for a motion between two declared states"
-waits-for = "1D"

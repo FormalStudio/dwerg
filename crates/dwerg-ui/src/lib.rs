@@ -2,7 +2,20 @@
 //! tokens are not here but in NativeDesktop's `nd-adwaita`, which apps use too. Must never know a surface role, a
 //! service or a setting; a value it needs is a parameter.
 //!
-//! WP 1D fills it. GPUI is reached through here, so that all of the shell has the one version and the one text system.
+//! GPUI is reached through here, so that all of the shell has the one version and the one text system.
 #![warn(missing_docs)]
+
+pub mod bar;
+pub mod caption;
+pub mod dash;
+pub mod dots;
+pub mod entry;
+pub mod field;
+pub mod glide;
+pub mod label;
+mod sight;
+pub mod soft;
+pub mod spring;
+pub mod style;
 
 pub use nd_gpui::gpui;
