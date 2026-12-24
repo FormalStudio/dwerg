@@ -13,10 +13,37 @@ use smithay::{
 
 use crate::{State, backend::OutputInfo};
 
+/// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reserver {
+    /// The shell's top bar.
+    Panel,
+    /// The exclusive zones of all layer-shell surfaces, which begin where the top bar ends.
+    Layers,
+}
+
+/// What each of them reserves on one output.
+#[derive(Default)]
+struct Reserved(BTreeMap<Reserver, Insets>);
+
+impl Reserved {
+    /// Puts one part in place of what it was, and gives the sum of all.
+    fn set(&mut self, by: Reserver, insets: Insets) -> Insets {
+        self.0.insert(by, insets);
+        self.0.values().fold(Insets::default(), |sum, more| Insets {
+            top: sum.top + more.top,
+            right: sum.right + more.right,
+            bottom: sum.bottom + more.bottom,
+            left: sum.left + more.left,
+        })
+    }
+}
+
 struct Entry {
     info: OutputInfo,
     /// Logical.
     rect: Rect,
+    reserved: Reserved,
     output: Output,
     global: GlobalId,
 }
@@ -87,9 +114,20 @@ impl State {
             .notch
             .map(|n| Rect::new(n.x / info.scale, n.y / info.scale, n.width / info.scale, n.height / info.scale));
         self.add_output_nodes(id, info.size, info.scale);
-        self.outputs.entries.insert(id, Entry { info, rect, output, global });
+        self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
         self.apply(Command::SetOutput(LayoutOutput { id, rect, reserved: Insets::default(), notch }));
         self.redraw(id);
+    }
+
+    /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.
+    pub(crate) fn reserve(&mut self, id: OutputId, by: Reserver, insets: Insets) {
+        let Some(entry) = self.outputs.entries.get_mut(&id) else { return };
+        let reserved = entry.reserved.set(by, insets);
+        let Some(mut output) = self.desktop.layout().output(id).cloned() else { return };
+        if output.reserved != reserved {
+            output.reserved = reserved;
+            self.apply(Command::SetOutput(output));
+        }
     }
 
     /// A display is gone. For the backend.
@@ -100,5 +138,20 @@ impl State {
         self.scene.remove_output(id);
         self.frames.remove(id);
         self.display.remove_global::<Self>(entry.global);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_height_of_the_panel_keeps_what_layer_shell_reserved() {
+        let top = |top| Insets { top, ..Insets::default() };
+        let mut reserved = Reserved::default();
+        reserved.set(Reserver::Panel, top(32.));
+        assert_eq!(reserved.set(Reserver::Layers, Insets { left: 60., ..top(40.) }), Insets { left: 60., ..top(72.) });
+        assert_eq!(reserved.set(Reserver::Panel, top(64.)).top, 104.);
+        assert_eq!(reserved.set(Reserver::Layers, Insets::default()), top(64.));
     }
 }
