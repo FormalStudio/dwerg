@@ -78,7 +78,7 @@ index 0b11c1bb..147efe5b 100644
              socket_name,
              running: Arc::new(AtomicBool::new(true)),
 diff --git a/anvil/src/udev.rs b/anvil/src/udev.rs
-index abe438e2..ba6ce509 100644
+index abe438e2..e00abf3e 100644
 --- a/anvil/src/udev.rs
 +++ b/anvil/src/udev.rs
 @@ -142,6 +142,9 @@ pub struct UdevData {
@@ -108,7 +108,7 @@ index abe438e2..ba6ce509 100644
      };
      let mut state = AnvilState::init(display, event_loop.handle(), data, true);
  
-@@ -531,11 +537,52 @@ pub fn run_udev() {
+@@ -531,11 +537,55 @@ pub fn run_udev() {
       * And run our loop
       */
  
@@ -128,6 +128,9 @@ index abe438e2..ba6ce509 100644
 +                    area.loc.y as f64 + area.size.h as f64 / 2.0 + 300.0 * a.sin(),
 +                ));
 +                data.pointer.set_location(at);
++                if std::env::var_os("PROBE_CURSOR_ONLY").is_some() {
++                    return TimeoutAction::ToDuration(Duration::from_micros(1_000_000 / hz));
++                }
 +                for backend in data.backend_data.backends.values_mut() {
 +                    for surface in backend.surfaces.values_mut() {
 +                        let geometry = data.space.output_geometry(&surface.output).unwrap();
@@ -161,7 +164,7 @@ index abe438e2..ba6ce509 100644
              state.space.refresh();
              state.popups.cleanup();
              display_handle.flush_clients().unwrap();
-@@ -641,6 +688,7 @@ struct SurfaceData {
+@@ -641,6 +691,7 @@ struct SurfaceData {
      fps_element: Option<FpsElement<MultiTexture>>,
      dmabuf_feedback: Option<SurfaceDmabufFeedback>,
      last_presentation_time: Option<Time<Monotonic>>,
@@ -169,7 +172,7 @@ index abe438e2..ba6ce509 100644
      vblank_throttle_timer: Option<RegistrationToken>,
  }
  
-@@ -954,7 +1002,20 @@ impl AnvilState<UdevData> {
+@@ -954,7 +1005,20 @@ impl AnvilState<UdevData> {
                  .position(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
                  .unwrap_or(0);
  
@@ -191,7 +194,7 @@ index abe438e2..ba6ce509 100644
              let wl_mode = WlMode::from(drm_mode);
  
              let (phys_w, phys_h) = connector.size().unwrap_or((0, 0));
-@@ -977,7 +1038,16 @@ impl AnvilState<UdevData> {
+@@ -977,7 +1041,16 @@ impl AnvilState<UdevData> {
              let position = (x, 0).into();
  
              output.set_preferred(wl_mode);
@@ -209,7 +212,7 @@ index abe438e2..ba6ce509 100644
              self.space.map_output(&output, position);
  
              output.user_data().insert_if_missing(|| UdevOutputId {
-@@ -1036,6 +1106,16 @@ impl AnvilState<UdevData> {
+@@ -1036,6 +1109,16 @@ impl AnvilState<UdevData> {
  
              let disable_direct_scanout = std::env::var("ANVIL_DISABLE_DIRECT_SCANOUT").is_ok();
  
@@ -226,7 +229,7 @@ index abe438e2..ba6ce509 100644
              let dmabuf_feedback = drm_output.with_compositor(|compositor| {
                  compositor.set_debug_flags(self.backend_data.debug_flags);
  
-@@ -1063,6 +1143,7 @@ impl AnvilState<UdevData> {
+@@ -1063,6 +1146,7 @@ impl AnvilState<UdevData> {
                  dmabuf_feedback,
                  last_presentation_time: None,
                  vblank_throttle_timer: None,
@@ -234,7 +237,7 @@ index abe438e2..ba6ce509 100644
              };
  
              device.surfaces.insert(crtc, surface);
-@@ -1256,6 +1337,7 @@ impl AnvilState<UdevData> {
+@@ -1256,6 +1340,7 @@ impl AnvilState<UdevData> {
  
          if let Some(vblank_remaining_time) = vblank_remaining_time
              && vblank_remaining_time > frame_duration / 2
@@ -242,7 +245,7 @@ index abe438e2..ba6ce509 100644
          {
              static WARN_ONCE: Once = Once::new();
              WARN_ONCE.call_once(|| {
-@@ -1279,6 +1361,10 @@ impl AnvilState<UdevData> {
+@@ -1279,6 +1364,10 @@ impl AnvilState<UdevData> {
              return;
          }
          surface.last_presentation_time = Some(clock);
@@ -253,7 +256,7 @@ index abe438e2..ba6ce509 100644
  
          let submit_result = surface
              .drm_output
-@@ -1316,7 +1402,19 @@ impl AnvilState<UdevData> {
+@@ -1316,7 +1405,19 @@ impl AnvilState<UdevData> {
              }
          };
  
@@ -274,7 +277,7 @@ index abe438e2..ba6ce509 100644
              let next_frame_target = clock + frame_duration;
  
              // What are we trying to solve by introducing a delay here:
-@@ -1376,6 +1474,25 @@ impl AnvilState<UdevData> {
+@@ -1376,6 +1477,25 @@ impl AnvilState<UdevData> {
          }
      }
  
@@ -300,7 +303,7 @@ index abe438e2..ba6ce509 100644
      // If crtc is `Some()`, render it, else render all crtcs
      fn render(&mut self, node: DrmNode, crtc: Option<crtc::Handle>, frame_target: Time<Monotonic>) {
          let device_backend = match self.backend_data.backends.get_mut(&node) {
-@@ -1516,7 +1633,7 @@ impl AnvilState<UdevData> {
+@@ -1516,7 +1636,7 @@ impl AnvilState<UdevData> {
              }
          };
  
@@ -309,7 +312,7 @@ index abe438e2..ba6ce509 100644
              let output_refresh = match output.current_mode() {
                  Some(mode) => mode.refresh,
                  None => return,
-@@ -1643,9 +1760,11 @@ fn render_surface<'a>(
+@@ -1643,9 +1763,11 @@ fn render_surface<'a>(
      let frame_mode = if surface.disable_direct_scanout {
          FrameFlags::empty()
      } else {
@@ -323,7 +326,7 @@ index abe438e2..ba6ce509 100644
          .drm_output
          .render_frame(renderer, &elements, clear_color, frame_mode)
          .map(|render_frame_result| {
-@@ -1653,7 +1772,11 @@ fn render_surface<'a>(
+@@ -1653,7 +1775,11 @@ fn render_surface<'a>(
              if let PrimaryPlaneElement::Swapchain(element) = render_frame_result.primary_element {
                  element.sync.wait();
              }
@@ -336,7 +339,7 @@ index abe438e2..ba6ce509 100644
          })
          .map_err(|err| match err {
              smithay::backend::drm::compositor::RenderFrameError::PrepareFrame(err) => {
-@@ -1671,9 +1794,109 @@ fn render_surface<'a>(
+@@ -1671,9 +1797,109 @@ fn render_surface<'a>(
          let output_presentation_feedback = take_presentation_feedback(output, space, &states);
          surface
              .drm_output

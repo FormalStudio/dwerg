@@ -117,7 +117,7 @@ static void gpu_open(struct gpu *g, const char *name, const char *pci, EGLint pr
 }
 
 static int buf_alloc(struct gpu *g, struct buf *b, int w, int h, uint32_t format, uint64_t mod) {
-  b->bo = gbm_bo_create_with_modifiers2(g->gbm, w, h, format, &mod, 1, GBM_BO_USE_RENDERING);
+  b->bo = gbm_bo_create_with_modifiers2(g->gbm, w, h, format, &mod, 1, GBM_BO_USE_RENDERING | (getenv("SCANOUT") ? GBM_BO_USE_SCANOUT : 0));
   if (!b->bo) return 0;
   b->w = w, b->h = h, b->format = format, b->mod = gbm_bo_get_modifier(b->bo);
   return 1;

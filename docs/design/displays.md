@@ -255,8 +255,8 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 
 * **One change, one `configure`** for a window, and none for one whose size and state are the same.
 * **An app that answers late or with the wrong size** is drawn as in [tiling.md](tiling.md#what-is-drawn-while-windows-change-size): stretched for 1 s, then cut off.
-* **X11.** Xwayland hears of the outputs like any client and tells RandR. Windows get their new place after that, so no program places a menu by an old screen. The primary output is the one in the settings and never a new one.
-* **The scale for X11 stays while an X11 window is open,** also when the display with the largest scale goes. It is chosen anew when the last one has closed. X11 programs read it once, and a change makes them half or twice as large.
+* **X11.** Xwayland hears of the outputs like any client and tells RandR. Windows get their new place after that, so no program places a menu by an old screen. A screen is there at the size its windows need, and [once more at its real pixels](../ARCHITECTURE.md#sizes-in-x11) when its scale is not the largest. Both come and go together, and no other window changes its size. The primary output is the one in the settings and never a new one.
+* **The size of text for X11 stays while an X11 window is open,** also when the display with the largest scale comes or goes. It is chosen anew when the last one has closed. X11 programs read it once, and a change makes them half or twice as large.
 * **A display lease** (a headset) is not a display: `non-desktop` connectors are left out from step 1.
 
 **Mirroring** is in scope, since Super+P has it. A mirror is a second picture of the primary display, scaled to fit with black at the sides. It is no output in the model and to no app, so switching it on or off moves nothing. It draws at its own rate from the same scene. A projector is remembered like any monitor, with `use` in its [`[[display]]`](settings.md#displays): `"extend"`, `"mirror"` or `"off"`. The only display there is is always on.
@@ -267,7 +267,7 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **A display on a card that sleeps** opens it in step 3, on the `display` thread: context, shaders, the test pattern for copies ([Two GPUs](../ARCHITECTURE.md#two-gpus)). Here the limit of 500 ms does not hold, since without a context there is no frame. The display is dark for longer and nothing else waits.
 * **The windows it will get are copied there before it is lit,** or the first frame with them would wait for all copies at once.
 * **When its last display goes** the card stays open for 10 s, which is longer than the wait, and is then closed.
-* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers.
+* **A card that goes itself** (an external one, a driver that fails): its displays go without a wait. Pictures that were only there come again from the clients' buffers. **When it is back it is opened again** like one nobody has seen, as often as that happens, and its displays are the same monitors with the same homes.
 
 ## The model
 
@@ -315,7 +315,7 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 * A film of both displays from one run: connect, disconnect, and a loss of 0.2, 1.4 and 1.6 s, with a client that animates on the staying one, whose pictures are the same as without the change.
 * A row for each line of the two tables [in progress](#what-is-in-progress) and [not steady](#when-displays-are-not-steady).
 * A shell that answers after 0, 400 and 600 ms and never.
-* A client that logs what it hears: the order above, one `configure`, never on no output. An X11 client, with the largest scale going away.
+* A client that logs what it hears: the order above, one `configure`, never on no output. An X11 client, with the largest scale coming and going.
 * The last display goes and comes, with ten clients.
 * **A lock in each state of a connector,** by the six rows of [the table](#the-lock), and for each a suspend right after it. In no picture after the lock is a pixel of the session, except the one refresh the table allows, which has no window in it. With a backend that lights a held display again by itself.
 * A backend that holds the commits of all displays for 0.1, 1 and 3 s while it sets a mode: a client on the staying display gets its callbacks and its keys in time, the pointer's place is right, and the second picture after the gap is where the motion should be.

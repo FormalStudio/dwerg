@@ -227,16 +227,21 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 
 | Part | Package |
 | --- | --- |
-| Discord's overlay | 1H for layer-shell, fifo and the short list of windows |
-| Push to talk while another app has the focus | 2B, for old X11 programs 2O, through the portal 3B |
-| Steam's notifications in their corner | 2O |
+| Discord's overlay | 1H for layer-shell, fifo and the list, 2B makes the list a narrow view of the game |
+| Push to talk while another app has the focus | 2B, before the first login; for old X11 programs 2O, through the portal 3B |
+| Steam's notifications in their corner | 2O, its exit check |
 | Old X11 apps: places, menus, drag and drop | 2O, drags with 2Q |
+| X11 apps sharp and of one size on screens with different scales | 2O, its first step |
 | X11 games on the screen's own GPU, at its own pixels | 2O, scanned out by 2R |
 | Global keys of old X11 programs | 2O, off until switched on for an app |
 | An Xwayland that crashes or hangs | 2O: costs the X11 apps |
 | Scanout and tearing for games | 2A, with the list of what may end scanout; on NVIDIA 2R |
 | VRR for games, on external monitors too | 2R, with a setting per output |
-| Focus, size and fullscreen of a game | 2C |
+| Focus, size and fullscreen of a game | 2C, for an X11 one 2O |
+| The pointer stays on a game's screen | 2B |
+| A smaller mode a game asks for | 2O |
+| Games of Steam and Heroic in the search, with their pictures | 3C |
+| A game while the screen is shared | 3B |
 | Notifications while playing | 2F |
 | Two GPUs: each screen drawn by its own | 2R, on types 0 has laid down |
 | Two GPUs: apps on the integrated one, games on the discrete one | 2D, and 2C tells what is a game |

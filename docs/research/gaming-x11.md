@@ -26,8 +26,16 @@ Three more things follow from this report:
 
 * Discord's overlay finds layer-shell in Dwerg, but asks for two things the plan does not give it: `wp_fifo_manager_v1`, and a
   view of the game's window through `zwlr_foreign_toplevel_manager_v1`, which the plan hides from ordinary programs.
-* Push to talk outside Discord's window needs a global key. That is planned for M3, and M2 is the first login, which has Discord in it.
-* Seventeen of the owner's fixes have no place in the plan yet. They are marked **no** in [the table](#games).
+* Push to talk outside Discord's window needs a global key. It is in M2, before the first login, which has Discord in it. The portal's shortcuts are in M3.
+* Seventeen of the owner's fixes had no place in the plan. [The table](#games) says where each is now.
+
+And from the g815's real screens:
+
+* The stutter came from the [kernel's idle governor](#why-games-stuttered-on-linux-and-not-in-windows), not from a compositor. With that fixed FormalWM costs Cyberpunk no frame against gamescope alone.
+* Each screen appears in X11 [at its own pixel size](#sharpness-on-mixed-scales) for games. One X11 scale for all makes a game on the 1440p screen draw 1.6 times the pixels it needs.
+* The compositor's thread keeps [realtime priority](#processor-time): the game loses nothing and its worst frames go from 21 to 24 ms down to 15 to 18.
+* A scanned out game is drawn late at a fixed refresh and [at once with VRR or tearing](#on-the-real-screens).
+* A window drawn on the Intel can show [a dash of old pixels](#what-the-two-can-share) on a screen of the NVIDIA. No cure is proven yet.
 
 ## Overlays
 
@@ -106,6 +114,8 @@ Discord's tracker finds nothing. Opening the whole window list to every program 
   for a game. Title, app id, output and state are sent. Requests on them (activate, close, minimise) are ignored.
 * A sandboxed app gets that short list with the same one question that gives it layer-shell.
 * An allowed program, the shell and the portal see all windows, as now.
+
+**The plan took less of it:** games only, and of them the app id, whether they are in use and fullscreen, and the output, without a title ([ARCHITECTURE.md](../ARCHITECTURE.md#who-may-use-it)).
 
 This rests on the client's strings. Discord's overlay starts after a login, so what was run in the nested compositor (`dwerg --backend nested`) is a scripted overlay that does the same. With an account, `WAYLAND_DEBUG=1` there shows which events its tracker uses.
 
@@ -239,6 +249,8 @@ So Dwerg shows **each output in X11 at its real pixel size** and keeps the mappi
   On a screen with a larger scale an ordinary window is enlarged by the ratio, which is soft but the right size, and an app can be set to stay at one to one. The enlarging was not run.
 * Smithay's `client_scale` is one number for a whole client (`src/wayland/output/xdg.rs`), so the fork needs a size and place per output for Xwayland's client. The windows are Dwerg's own to map.
 
+**The plan decided otherwise for ordinary windows:** the largest scale, shrunk on the others, because this way Steam is soft on a scale 2 panel beside a scale 1 monitor. A game keeps the real pixels, through a second output for the same screen ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)). That needs nothing from the fork.
+
 ### Global keys of X11 programs
 
 The old Discord client and TeamSpeak look for push to talk in X11, where a Wayland window's keys never arrive. COSMIC forwards chosen keys to
@@ -261,48 +273,48 @@ as the default and "none" in the lock and password fields.
 
 ## Games
 
-**Plan** says whether `ARCHITECTURE.md` and `ROADMAP.md` cover it today. Commits are ShojiWM's unless marked: F is FormalShell, S the satellite fork, Y the Smithay fork.
+**Plan** says how `ARCHITECTURE.md` and `ROADMAP.md` cover it. Seventeen of these had no place there when this was first written, and all have one since. "With a check" means one under "Done when" of the package named. Commits are ShojiWM's unless marked: F is FormalShell, S the satellite fork, Y the Smithay fork.
 
 ### From the owner's repos
 
 | Problem | Fix | Plan | Package |
 | --- | --- | --- | --- |
-| Wine sized a game to the neighbour monitor, because a window entered every output it touched for a moment | `9744415f`, `d78fd9eb` | no | 1C, 2C |
-| Game went fullscreen on the focused output and not on its own | `5612b0f7`, S `b3f73166`, F `dd4e1007` | no | 2C, 2D |
-| Game picked its monitor from a RandR primary that followed the focus | `18dfc785`, S `7d1bd290` | no | 2D |
-| Game that sets a smaller mode drew small in a corner | `0e61f3a0`, S `979fbec`: the mode emulated for that client, the picture scaled | no | 2D |
-| Game that minimises on focus loss stole the focus back | `b2c3e461`, S `aa1ddb1` | no | 2D |
+| Wine sized a game to the neighbour monitor, because a window entered every output it touched for a moment | `9744415f`, `d78fd9eb` | yes: a window enters only its own output, with a check | 2C |
+| Game went fullscreen on the focused output and not on its own | `5612b0f7`, S `b3f73166`, F `dd4e1007` | yes, with a check for Wayland and one for X11 | 2C, 2O |
+| Game picked its monitor from a RandR primary that followed the focus | `18dfc785`, S `7d1bd290` | yes: the primary is the one in the settings, with a check | 2O |
+| Game that sets a smaller mode drew small in a corner | `0e61f3a0`, S `979fbec`: the mode emulated for that client, the picture scaled | yes, with a check. The way is open, since the test here had no result | 2O |
+| Game that minimises on focus loss stole the focus back | `b2c3e461`, S `aa1ddb1` | yes: `IconicState`, with a check | 2O |
 | Wine sent no more state changes after one request without an answer | S `3c3f69b`; Smithay sends the same synthetic event | with `X11Wm` | 2D |
-| Game shrank or left fullscreen when it lost the focus | F `bd27f4a1`, `7d27128f` | no | 2C |
-| Fullscreen refused because of the client's own size limits | F `d07b3071` | no | 2C |
-| A window that opens during a game covered it | F `ae49378e`: it opens behind and asks for attention | no | 2C |
+| Game shrank or left fullscreen when it lost the focus | F `bd27f4a1`, `7d27128f` | yes, with a check | 2C |
+| Fullscreen refused because of the client's own size limits | F `d07b3071` | yes, with a check | 2C |
+| A window that opens during a game covered it | F `ae49378e`: it opens behind and asks for attention | yes, with a check | 2C |
 | A click on a notification took the keyboard from the game | F `181a4fe9`, `bc66aa1c` | partly | 2F |
 | Pointer lock stayed with a surface without the keyboard | `a978879f` | partly | 2B |
 | Deadlock between pointer constraint and popup grab | `1d6e099f` | partly | 2B |
-| Pointer left a game that does not lock it | `e270cb86`, F `96110fdd`, `0fa49d27` | no | 2B, 2C |
+| Pointer left a game that does not lock it | `e270cb86`, F `96110fdd`, `0fa49d27` | yes: held on the game's screen, with a setting and a check | 2B |
 | Shortcuts inhibitor for games, VMs and remote desktops | `e6cd69dc` | yes | 2B |
 | Tearing for a game that asks | `33434c99`, Y `tearing` | lifted, not named | 2A, 1C |
 | A refused async flip left the output stuck | `d7d23307`, Y `ace96d66` | partly | 2A |
 | VRR refused by the driver, or only possible with a mode set | `efcd1266`, Y `b535bcf6` | partly | 2A |
 | VRR on for video too; cursor moves broke the game's rate | F `e0ed6bfa`, Y `vrr-cursor-only-commits` | partly: always on for the panel, off outside | 2A |
 | Scanout feedback changed all the time, so the game rebuilt its swapchain | `f3789e4c` | partly | 2D |
-| A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | no | 2D |
+| A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | yes: by feedback, and for X11 the GPU Xwayland is offered, with a check in each | 2D, 2O |
 | Slow or wrong copies between two GPUs | `11777662`, `91b0a76f`, `b5c0ab05` plus five | partly: 1B names the device. See [Two GPUs](#two-gpus) | 1B, 2A |
 | Stalls on NVIDIA from reads and new GL objects in each frame | `69d60c27`, `29c7f377` plus two | partly | 1B, 2A |
-| Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | no | 1B, 2A |
-| Buffer larger than the GPU takes ended the session | `68ad16b8` | no | 1C |
-| Panic inside `wayland-backend` | `657d695d` | no | 1C |
+| Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | yes, in this order, with a check by an allocator that refuses | 2R |
+| Buffer larger than the GPU takes ended the session | `68ad16b8` | built: it ends its client only | 1C |
+| Panic inside `wayland-backend` | `657d695d` | in the owner's wayland-rs fork, which Dwerg pins: it ends the client | 1C |
 | HDR game tone mapped twice | `6b0f6905`, `e6eb7f3f` | yes | 3E |
 | Late frames in games; pacing by the slower monitor | F `e81ff6e0`, `82c3c49a` | yes: late latch, faster output leads | 2A |
-| Discord's screen share took every frame of the game | `47e7d0cd`: 60 per second by default | no | 3B |
+| Discord's screen share took every frame of the game | `47e7d0cd`: 60 per second by default | yes: 60 a second, with a check on the game's flips | 3B |
 | Banners and cards over a game | F `b75bea91`, `a66b6d7e` | partly: "full screen rules" | 2F |
 | Screen went off while playing with a gamepad | F `b75bea91` | yes: fullscreen windows hold the session awake | 2K |
-| Games started outside Steam not known as games | F `149a8545`, `96110fdd`: app id `.exe`, `steam_app_<id>`, `steam_proton` | no | 2C |
+| Games started outside Steam not known as games | F `149a8545`, `96110fdd`: app id `.exe`, `steam_app_<id>`, `steam_proton` | built in 1H, by app id and by the file that runs. The environment is not asked, since others inherit it | 1H |
 | Bar or toast column kept an X11 game off scanout | F `81e5aaeb` | yes, with rule 5 above | 2A |
-| Two servers claimed one X display; stale lock files | `11ef0052`, `f0116724`, `6cbca78f` | no; still [open in Smithay](https://github.com/Smithay/smithay/issues/2286) | 2D |
+| Two servers claimed one X display; stale lock files | `11ef0052`, `f0116724`, `6cbca78f` | yes, with a check; still [open in Smithay](https://github.com/Smithay/smithay/issues/2286) | 2O |
 | Dead X window at odd places after an output left | S `fbd456b` | with `X11Wm` | 2D |
 | Edge of a fullscreen picture not black, scanout refused | `21b9f515` | yes | 1B |
-| Steam and Heroic games in the launcher, right icons | F `d1036e6e`, `6256a595` | no | 1D or 3D |
+| Steam and Heroic games in the launcher, right icons | F `d1036e6e`, `6256a595` | yes, with a check | 3C |
 
 ### What others do that the owner did not need yet
 
@@ -437,20 +449,26 @@ XRGB8888, a position pattern drawn on one and compared on the other:
 | NVIDIA into Intel's `LINEAR`, copied by Vulkan | Right |
 | Fences | A native fence of either driver is taken by the other as a GPU wait: 0 stale frames, and the thread is busy for 0.1 to 0.2 ms. Without the wait 60 of 60 were stale |
 
-**Vulkan copies of Intel's buffers can read old pixels.** In long runs with 2560x2880, NVIDIA's copy sometimes returned lines of 16 pixels (64 bytes) that were still zero
-or from an earlier frame, in up to 37 of 350 frames. Once a whole frame was old. Copying again 20 ms later often gave the same. That looks like stale lines in the processor's
-cache: Intel writes past it and NVIDIA's copy looks into it. That cause is inferred. What was tried:
+**NVIDIA can read old pixels from Intel's buffers, through EGL as well as Vulkan.** They come as runs of 16 pixels, which is 64 bytes, one line of the processor's cache. An earlier version of this report called EGL safe after 700 frames. That was too short a
+test. Each row below is 2560x2880, 25 frames a buffer:
 
-| Way | Wrong frames |
-| --- | --- |
-| Intel's buffer, read through EGL | 0 of 700 |
-| Intel's buffer, copied by Vulkan | 37, 9 and 1, in runs of 350, 250 and 350 |
-| The same, flushed once through `DMA_BUF_IOCTL_SYNC` after allocation | 24 of 350 |
-| Buffer lent by NVIDIA from CPU-cached memory | 201 of 350 |
-| Buffer lent by NVIDIA from uncached memory (`HOST_VISIBLE`, `HOST_COHERENT`, not `HOST_CACHED`) | 1 of 1,250 |
-| NVIDIA writes, Intel reads, any of these | 0 |
+| Way | Wrong frames | Buffers with a wrong frame |
+| --- | --- | --- |
+| EGL, long run | **91 of 30,000** | not counted |
+| EGL, again | 35 of 10,000 | 9 of 400 |
+| EGL, buffer asked for with `GBM_BO_USE_SCANOUT` | 11 of 10,000 | 6 of 400 |
+| EGL, `DMA_BUF_IOCTL_SYNC` before each read | 22 of 10,000 | 4 of 400 |
+| Vulkan, Intel's buffer | 37, 9 and 1, in runs of 350, 250 and 350 | |
+| Vulkan, buffer lent by NVIDIA from CPU-cached memory | 201 of 350 | |
+| Vulkan, buffer lent by NVIDIA from uncached memory (`HOST_VISIBLE`, `HOST_COHERENT`, not `HOST_CACHED`) | 1 of 1,250 | |
+| NVIDIA writes, Intel reads, any of these | 0 | |
 
-So Intel to NVIDIA goes through EGL first. The Vulkan copy is not ready for use until a soak of it shows no wrong frame.
+In every EGL run whose buffers were listed the fault was there **at the first use of a new buffer**, then shrank and went away, after one frame or after twenty. So the likely cause is what the processor's cache still held of that memory from when the buffer was made: Intel draws past the cache and NVIDIA's read looks into it.
+The kernel's sync call took 0.00 ms and did not help, so `i915` probably takes the buffer for coherent and flushes nothing.
+
+What a person sees is a dash of 16 pixels for a frame or more, in about 2 of 100 new buffers, after a window opens or changes size on the HDMI screen. FormalWM reads Intel's buffers the same way.
+
+**The way out to test next:** map each new buffer once, after its first frame, and drop it from the cache with `clflushopt`, off the main thread. It is written (`FLUSH=1 ./probe ... soak`) and **was not run to the end**, so no cure is proven yet. Until then EGL stays the way to copy, since it is the best of these for a program that Dwerg does not control.
 
 ### What a copy costs
 
@@ -502,7 +520,7 @@ Rules that follow:
 2. Clients and the shell are offered one render device, the integrated one, so they share buffers. A window's surface feedback names the modifiers of the GPU of the output it is on, which leaves
    `LINEAR` for a window on the other GPU's screen.
 3. A game is offered the discrete GPU, as in `96c37e51`. Told apart as under [From the owner's repos](#from-the-owners-repos).
-4. A buffer from the other GPU is copied once into a texture of the GPU that shows it, damage only, on a GPU fence. If the import fails or the pitch is one NVIDIA reads wrongly, that surface alone falls back
+4. A buffer from the other GPU is copied once into a texture of the GPU that shows it, damage only, on a GPU fence. A new buffer is dropped from the processor's cache before its first copy, if the [test](#what-the-two-can-share) proves that right. If the import fails or the pitch is one NVIDIA reads wrongly, that surface alone falls back
    to reading back on the upload thread.
 5. A window on both screens has its texture on both GPUs. The same goes for wallpaper, blur and previews: a texture belongs to a device, as `1B` already says.
 6. An output that appears on a GPU not in use opens that GPU then. When its last output leaves, its textures and context go within a few seconds.
@@ -524,6 +542,7 @@ The question was whether latches planned together on one thread hold when the ou
 | **HDMI on NVIDIA, `DP-2` on Intel** | 900x700 | 1 of 600 | 3 of 151 | 0.05 / 0.27 ms |
 | **HDMI on NVIDIA, `DP-2` on Intel** | almost all, with blur | 1 of 600 | 0 of 149 | 0.09 / 0.28 ms |
 
+* **For ten minutes it holds as well,** as an ordinary process: 156 of 143,636 frames missed at 240 Hz (0.1%) and 188 of 35,909 at 60 Hz (0.5%), 900x700 redrawn, no game beside it. The slowest frame took 36 ms. The same with `SCHED_RR` was not run.
 * Switching between the two drivers costs 0.004 to 0.03 ms a frame.
 * The misses at 60 Hz are the Intel waking up: alone at 60 Hz a frame of 1.4 ms sometimes took 9 to 11. Its cost has to be learned per GPU, and the margin after a rest has to be larger.
 * **The plan needs one more rule.** In the first version an output whose last frame was still on its GPU stayed first in the queue, and the Intel's screen missed 236 frames although
@@ -580,8 +599,9 @@ Three rules for the frame loop:
 2. **With VRR or tearing draw when the game commits,** if no frame is in flight. anvil's repaint timer turned VRR into steps of 8.3 and 12.5 ms at 100 fps, and its guard against a screen that is "too fast" held tearing back altogether. Drawing on commit gave the numbers above.
 3. **Tearing is the compositor's choice, not the present mode's.** NVIDIA's driver runs `VK_PRESENT_MODE_IMMEDIATE` on Wayland as a queue: 14.1 / 23.2 ms even with tearing flips. `MAILBOX` with the same flips gives 0.8 ms. Dwerg cannot repair that from outside; the hint in the settings is "VSync off, and a cap".
 
-**The Smithay branch.** No defect was found. Tearing flips were taken every time on HDMI (82,000 in 18 s, none refused). VRR switched on without a failed commit, and the cursor plane was moved a thousand times a second beside a game with VRR on:
-`update_cursor_position` answered `Busy`, `MergedIntoQueued` or `Committed` in under 0.6 ms, mostly in 0.005. A second commit on the framebuffer of the same buffer worked throughout. **Not provoked:** a flip or a VRR frame that the driver refuses, so the two fallbacks and the retry are unproven
+**The Smithay branch.** No defect was found. Tearing flips were taken every time on HDMI (82,000 in 18 s, none refused), and on the panel in one run. VRR switched on without a failed commit, and the cursor plane was moved a thousand times a second beside a game with VRR on:
+`update_cursor_position` answered `Busy`, `MergedIntoQueued` or `Committed` in under 0.6 ms, mostly in 0.005. A client's framebuffer is reused on the NVIDIA: 3 made and 9,869 taken from the cache in one run. A game with VSync fell from 239 to between 60 and 216 fps while the pointer was moved that way, and lost its presentation feedback. It fell to 60 as well
+when the pointer moved without any call to `update_cursor_position`, so this comes from anvil or the test and not from that function; which of the two is open. **Not provoked:** a flip or a VRR frame that the driver refuses, so the two fallbacks and the retry are unproven
 on hardware. The cursor on the Intel was not run either.
 X11 windows under anvil with a 60 Hz and a 240 Hz screen each got their own screen's rate (59.9 and 240.0 fps, both ways round), so the dropped patch `3e794be0`, a refresh rate per client, is not needed.
 
@@ -705,9 +725,9 @@ compositor's main thread, reset on fork so that no child inherits it, below the 
 | Part | What | Where |
 | --- | --- | --- |
 | 1, done | Sharing, copies, fences, one thread over two devices, a load beside each arrangement, full memory, scheduling | `spikes/two-gpus/run-as-slot.sh`, on the render nodes, as a test user |
-| 1, on each driver update | `probe share`, `probe soak`, `vkshare <pci of the Intel> 1 20 nvidia`. A new modifier in common or a wrong pixel changes rule 4 | the same |
+| 1, on each driver update | `probe share`, `SOAK=1200 probe soak` (700 frames are too few), `vkshare <pci of the Intel> 1 20 nvidia`. A new modifier in common or a wrong pixel changes rule 4 | the same |
 | 2 | A VM with two virtual GPUs, one output on each: a window over both, moving across, output hotplug on the second GPU, a second GPU that goes away, a refused import that falls back. Rules and life cycle only; its times mean nothing | the lab, `dev/lab/scenarios/two-gpus.toml` |
-| 3 | On the real screens: a compositor on the Intel, on the NVIDIA and per screen, a game fullscreen on each monitor with ordinary apps open. Scanout or copy, VRR, tearing, frame times, memory, power. NVIDIA's plane with an Intel `LINEAR` buffer. The hybrid position with HDMI empty, for sleep | a session for a test user on the g815 |
+| 3, in part | [Done](#on-the-real-screens) for screens on the NVIDIA. Open: a screen on the Intel. On the real screens: a compositor on the Intel, on the NVIDIA and per screen, a game fullscreen on each monitor with ordinary apps open. Scanout or copy, VRR, tearing, frame times, memory, power. NVIDIA's plane with an Intel `LINEAR` buffer. The hybrid position with HDMI empty, for sleep | a session for a test user on the g815 |
 
 ## Test plan
 
@@ -737,6 +757,8 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 
 ## Proposed changes
 
+Taken into both documents on 2026-12-24. Where they differ from these tables, they count.
+
 ### `ARCHITECTURE.md`
 
 | Where | Change |
@@ -748,7 +770,8 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | "Direct scanout" | Rule 5 on empty surfaces; the overlay plane goes to a layer surface while the pointer is hidden; tearing for a fullscreen window that asks |
 | "X11" | Replace with: the table [What Dwerg supports](#what-dwerg-supports-for-every-x11-window), outputs in X11 at their pixel size with a mapping per output, work area and primary, forwarded keys |
 | "From a finger to the screen" | An output with a frame still on its GPU leaves the plan until its fence signals. A GPU busy with a game is planned one frame at a time. Costs are learned per GPU |
-| New: "Two GPUs" | The seven rules under [Which GPU composites](#which-gpu-composites), the memory budget of 120 and 60 MiB, what may open the discrete GPU |
+| "From a finger to the screen" | Two ways to draw a scanned out game: late at a fixed refresh, on its commit with VRR or tearing ([numbers](#on-the-real-screens)) |
+| New: "Two GPUs" | The seven rules under [Which GPU composites](#which-gpu-composites), the memory budget of 120 and 60 MiB, what may open the discrete GPU, and that Xwayland gets the discrete one while a screen on it is lit |
 | New: "Games" | How a window is taken for a game (content type, app id, environment, parents) and what follows: focus, notifications, callbacks, GPU |
 
 ### `ROADMAP.md`
@@ -757,11 +780,12 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | --- | --- | --- |
 | 1C | `fifo-v1`, `commit-timing-v1`, tearing hint, callbacks for hidden windows, the short toplevel list, oversize buffers, the `wayland-backend` panic guard. In the scene: a place asked by the client, a layer above fullscreen, "in no list" | Fifo, tracker and overlay clients |
 | 1B, 2A | Memory exhaustion drops a frame and not the session; empty overlays do not end scanout; a refused async flip or VRR request falls back | Memory client; overlay that empties itself |
-| 1B, 2A | Copies between GPUs: `LINEAR` through EGL on a fence, damage only, reading back per surface as the fallback. The latch plan with two devices | `spikes/two-gpus` on the g815, the VM with two GPUs |
+| 1B, 2A | Copies between GPUs: `LINEAR` through EGL on a fence, a new buffer flushed from the processor's cache first, damage only, reading back per surface as the fallback. The latch plan with two devices | `spikes/two-gpus` on the g815, the VM with two GPUs |
 | 2A | Opening and closing a GPU with its outputs; compositor thread at `SCHED_RR` 1 with reset on fork and a time limit | Hotplug on the second GPU; no missed frame with every core busy |
+| 2A | Label a client's buffer with the GPU that made it; `ALLOW_PRIMARY_PLANE_SCANOUT_ANY`; draw on commit with VRR and tearing | `on-screens.sh`: 200 fps with VRR in steps of 5.0 ms, 99% under 5.5 |
 | 2E | Dwerg's names in NVIDIA's list without a buffer pool; the shell's Vulkan drivers limited to the integrated GPU | Memory in the hardware report |
 | 2B | `xx-hotkey-v1`, pointer warp, lock and confinement that survive overlays, toasts and output changes, confinement by rule for games | Hotkey and overlay clients |
-| 2C | Game class; fullscreen on the output asked for and without size limits; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
+| 2C | Game class; fullscreen on the output asked for and without size limits; an undecorated X11 window that covers its output, one row over included, is fullscreen; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
 | 2D, 2O | `linux-drm-syncobj-v1` for Wayland and Xwayland from the first login; a log line for a client without it | `sync.sh` on the g815: a frame takes at most 1.15 times its GPU time |
 | 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, outputs at their pixel size with a mapping per output, DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
 | 2F | A focused fullscreen game holds banners back; activating one gives the keyboard only on a click | Mocked bus with a game on top |
@@ -782,6 +806,18 @@ configure request. COSMIC, on the same library, applies only the size after a wi
 possible and the compositor has to do it.
 
 A first round without a keyboard on the seat was thrown away: the satellite needs a focused window to attach an overlay to, and had none.
+
+On the real screens of the g815 ran: Cyberpunk 2077, BeamNG and a Godot scene, each under FormalWM, some also under GNOME, Sway, gamescope and anvil, and the click window.
+
+**Missing, because the g815 was switched off or a screen was dark:**
+
+* The flush of a new buffer from the processor's cache, and the latches for ten minutes with `SCHED_RR`.
+* Any compositor on a real screen of the Intel, a game on that screen, and the cursor plane there.
+* The hybrid position with nothing on HDMI, for sleep. Battery.
+* A refused flip or VRR frame, which the driver never gave.
+* Why a game loses its presentation feedback in anvil when the test moves the pointer.
+
+SuperTuxKart, set to a mode of its own through RandR, ended with `BadMatch` under FormalWM. That is one run and was not followed up.
 
 The part on [two GPUs](#two-gpus) ran on the g815 itself (NVIDIA driver 620.85.02, Mesa 26.3.2, kernel 7.3.8), offscreen, on 18 of 24 cores.
 
