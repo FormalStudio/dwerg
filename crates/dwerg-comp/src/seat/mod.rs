@@ -23,7 +23,11 @@ use smithay::{
     wayland::{pointer_constraints::PointerConstraintsHandler, pointer_gestures::PointerGesturesState},
 };
 
-use crate::{State, shell::Holder, surface::takes_input};
+use crate::{
+    State,
+    shell::Holder,
+    surface::{root_of, takes_input},
+};
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
@@ -171,6 +175,12 @@ impl State {
     /// loop, since that goes through all of the scene, and every commit of every client asks for it.
     pub(crate) fn refresh_pointer(&mut self) {
         self.seats.moved_below = true;
+        // What it was on is gone from the picture. By the end of the turn its surface can be gone as well, and then it is
+        // too late to tell it that the pointer left.
+        let on = self.seats.sent.as_ref().and_then(Option::as_ref);
+        if on.is_some_and(|(surface, _)| !self.surfaces.has_tree(&root_of(surface))) {
+            self.look_below_pointer();
+        }
     }
 
     /// Looks for what is under the pointer when that may have changed. At the end of a turn, and before anything that goes
@@ -213,7 +223,7 @@ impl State {
     fn press(&mut self, at: Point) -> bool {
         let under = self.under(at).map(|(surface, _)| surface);
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
-        let root = under.as_ref().map(|surface| self.xdg.base(&crate::surface::root_of(surface)));
+        let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
         let closed = self.is_beside_menus(under.as_ref()) && self.dismiss_grabs() || self.shell_pressed(root.as_ref());
         if closed {
             self.refresh_focus();

@@ -180,6 +180,11 @@ impl Surfaces {
         }
     }
 
+    /// Whether a surface is the root of a tree in the scene.
+    pub(crate) fn has_tree(&self, root: &WlSurface) -> bool {
+        self.trees.iter().any(|tree| tree.root == *root)
+    }
+
     fn tree(&mut self, root: &WlSurface) -> Option<&mut Tree> {
         self.trees.iter_mut().find(|tree| tree.root == *root)
     }

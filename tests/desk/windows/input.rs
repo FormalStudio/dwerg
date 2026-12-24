@@ -8,7 +8,7 @@ use std::{
 use dwerg_comp::control::{Command, Touch};
 use dwerg_test::Desk;
 use rustix::process::{Pid, Signal, kill_process};
-use wayland_client::Proxy;
+use wayland_client::{Proxy, protocol::wl_surface::WlSurface};
 
 use super::{BLUE, GREEN, LEFT, app, client::App, ms, window_at};
 
@@ -126,4 +126,46 @@ fn an_app_hears_of_every_motion_of_one_turn() {
     in_one_turn(&desk, &app, &[Command::Pointer { x: 160., y: 150. }, Command::Pointer { x: 170., y: 150. }]);
     app.sync();
     assert_eq!(motions(&app), 2);
+}
+
+/// What the pointer is on may be destroyed with its surface in one turn, after which nothing can be said of it.
+#[test]
+fn the_pointer_leaves_what_goes_while_its_surface_is_there() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
+    let left = |app: &mut App, surface: &WlSurface, what: &str| {
+        app.sync();
+        let events = app.told(&app.pointer);
+        let of = |name: &str| events.iter().rposition(|event| event.starts_with(name));
+        let leave = of("Leave").unwrap_or_else(|| panic!("the pointer never left the {what}"));
+        assert!(events[leave].contains(&format!("{:?}", surface.id())), "{what}: {}", events[leave]);
+        assert!(of("Enter").is_none_or(|enter| leave < enter));
+        app.forget();
+    };
+    point(&desk, 150., 150.);
+    let popup = app.bare_popup(Some(&window.xdg), &app.below((50, 50), (40, 30, 10, 10)));
+    app.show_popup(&popup, (50, 50), BLUE);
+    app.forget();
+    popup.popup.destroy();
+    popup.xdg.destroy();
+    popup.surface.destroy();
+    left(&mut app, &popup.surface, "popup");
+
+    let part = app.surface();
+    let role = app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ());
+    role.set_position(40, 40);
+    app.paint(&part, (50, 50), BLUE);
+    part.commit();
+    window.surface.commit();
+    app.sync();
+    app.forget();
+    role.destroy();
+    part.destroy();
+    left(&mut app, &part, "subsurface");
+
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    left(&mut app, &window.surface, "window");
 }
