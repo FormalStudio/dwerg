@@ -187,8 +187,9 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `switcher.workspace` | `"all"`, `"current"` | `"all"` for apps, `"current"` for windows | s | S G | |
 | `switcher.display` | `"primary"`, `"pointer"` | `"primary"` | a | I | |
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
-| `apps."<id>".tearing` | switch: when the app asks for it | true | a | O | |
-| `apps."<id>".x11-scale` | `"desktop"`, `"enlarged"` | `"desktop"` | a, for X11 apps | O | |
+| `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
+| `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
+| `apps."<id>".x11-scale` | `"same-size"`: enlarged where the screen's scale is larger than that of X11, `"own-pixels"`: one to one, for an app that scales itself | `"same-size"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
 | `[[windows.rule]]` | match; workspace, output, size, state, floating or a tile, on top, no shadow | none | s, "always open here" in the window menu | X O | |
 
@@ -445,7 +446,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |
 | 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
 | 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
-| 2B | `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
+| 2B | `apps."<id>".hold-pointer`; `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
 | 2T | `[[display]]`: matching by monitor, `connector`, `primary`, `use`, `place` closing up when one is missing |
@@ -454,7 +455,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2G | The record per setting, GNOME's names for import and search |
 | 2Q | `drag.spring-delay`, `drag.raise-delay` |
 | 2K | `power.game-idle`; `power.lid` and `power.lid-docked`; the lock starts with the first keyboard layout and shows it |
-| 2O | `apps."<id>".x11-global-keys` and when it is offered |
+| 2O | `apps."<id>".x11-global-keys` and when it is offered; `apps."<id>".x11-scale` |
 | 2M | `bar.*`; bar at the bottom and on every display; `drives` |
 | 3C | `overview.grid-order` and its reset; settings in the search from 2G's index |
 | 3F | `capture.*`, sound of the system in a recording |

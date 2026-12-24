@@ -26,8 +26,8 @@ Three more things follow from this report:
 
 * Discord's overlay finds layer-shell in Dwerg, but asks for two things the plan does not give it: `wp_fifo_manager_v1`, and a
   view of the game's window through `zwlr_foreign_toplevel_manager_v1`, which the plan hides from ordinary programs.
-* Push to talk outside Discord's window needs a global key. That is planned for M3, and M2 is the first login, which has Discord in it.
-* Seventeen of the owner's fixes have no place in the plan yet. They are marked **no** in [the table](#games).
+* Push to talk outside Discord's window needs a global key. It is in M2, before the first login, which has Discord in it. The portal's shortcuts are in M3.
+* Seventeen of the owner's fixes had no place in the plan. [The table](#games) says where each is now.
 
 And from the g815's real screens:
 
@@ -114,6 +114,8 @@ Discord's tracker finds nothing. Opening the whole window list to every program 
   for a game. Title, app id, output and state are sent. Requests on them (activate, close, minimise) are ignored.
 * A sandboxed app gets that short list with the same one question that gives it layer-shell.
 * An allowed program, the shell and the portal see all windows, as now.
+
+**The plan took less of it:** games only, and of them the app id, whether they are in use and fullscreen, and the output, without a title ([ARCHITECTURE.md](../ARCHITECTURE.md#who-may-use-it)).
 
 This rests on the client's strings. Discord's overlay starts after a login, so what was run in the nested compositor (`dwerg --backend nested`) is a scripted overlay that does the same. With an account, `WAYLAND_DEBUG=1` there shows which events its tracker uses.
 
@@ -269,48 +271,48 @@ as the default and "none" in the lock and password fields.
 
 ## Games
 
-**Plan** says whether `ARCHITECTURE.md` and `ROADMAP.md` cover it today. Commits are ShojiWM's unless marked: F is FormalShell, S the satellite fork, Y the Smithay fork.
+**Plan** says how `ARCHITECTURE.md` and `ROADMAP.md` cover it. Seventeen of these had no place there when this was first written, and all have one since. "With a check" means one under "Done when" of the package named. Commits are ShojiWM's unless marked: F is FormalShell, S the satellite fork, Y the Smithay fork.
 
 ### From the owner's repos
 
 | Problem | Fix | Plan | Package |
 | --- | --- | --- | --- |
-| Wine sized a game to the neighbour monitor, because a window entered every output it touched for a moment | `9744415f`, `d78fd9eb` | no | 1C, 2C |
-| Game went fullscreen on the focused output and not on its own | `5612b0f7`, S `b3f73166`, F `dd4e1007` | no | 2C, 2D |
-| Game picked its monitor from a RandR primary that followed the focus | `18dfc785`, S `7d1bd290` | no | 2D |
-| Game that sets a smaller mode drew small in a corner | `0e61f3a0`, S `979fbec`: the mode emulated for that client, the picture scaled | no | 2D |
-| Game that minimises on focus loss stole the focus back | `b2c3e461`, S `aa1ddb1` | no | 2D |
+| Wine sized a game to the neighbour monitor, because a window entered every output it touched for a moment | `9744415f`, `d78fd9eb` | yes: a window enters only its own output, with a check | 2C |
+| Game went fullscreen on the focused output and not on its own | `5612b0f7`, S `b3f73166`, F `dd4e1007` | yes, with a check for Wayland and one for X11 | 2C, 2O |
+| Game picked its monitor from a RandR primary that followed the focus | `18dfc785`, S `7d1bd290` | yes: the primary is the one in the settings, with a check | 2O |
+| Game that sets a smaller mode drew small in a corner | `0e61f3a0`, S `979fbec`: the mode emulated for that client, the picture scaled | yes, with a check. The way is open, since the test here had no result | 2O |
+| Game that minimises on focus loss stole the focus back | `b2c3e461`, S `aa1ddb1` | yes: `IconicState`, with a check | 2O |
 | Wine sent no more state changes after one request without an answer | S `3c3f69b`; Smithay sends the same synthetic event | with `X11Wm` | 2D |
-| Game shrank or left fullscreen when it lost the focus | F `bd27f4a1`, `7d27128f` | no | 2C |
-| Fullscreen refused because of the client's own size limits | F `d07b3071` | no | 2C |
-| A window that opens during a game covered it | F `ae49378e`: it opens behind and asks for attention | no | 2C |
+| Game shrank or left fullscreen when it lost the focus | F `bd27f4a1`, `7d27128f` | yes, with a check | 2C |
+| Fullscreen refused because of the client's own size limits | F `d07b3071` | yes, with a check | 2C |
+| A window that opens during a game covered it | F `ae49378e`: it opens behind and asks for attention | yes, with a check | 2C |
 | A click on a notification took the keyboard from the game | F `181a4fe9`, `bc66aa1c` | partly | 2F |
 | Pointer lock stayed with a surface without the keyboard | `a978879f` | partly | 2B |
 | Deadlock between pointer constraint and popup grab | `1d6e099f` | partly | 2B |
-| Pointer left a game that does not lock it | `e270cb86`, F `96110fdd`, `0fa49d27` | no | 2B, 2C |
+| Pointer left a game that does not lock it | `e270cb86`, F `96110fdd`, `0fa49d27` | yes: held on the game's screen, with a setting and a check | 2B |
 | Shortcuts inhibitor for games, VMs and remote desktops | `e6cd69dc` | yes | 2B |
 | Tearing for a game that asks | `33434c99`, Y `tearing` | lifted, not named | 2A, 1C |
 | A refused async flip left the output stuck | `d7d23307`, Y `ace96d66` | partly | 2A |
 | VRR refused by the driver, or only possible with a mode set | `efcd1266`, Y `b535bcf6` | partly | 2A |
 | VRR on for video too; cursor moves broke the game's rate | F `e0ed6bfa`, Y `vrr-cursor-only-commits` | partly: always on for the panel, off outside | 2A |
 | Scanout feedback changed all the time, so the game rebuilt its swapchain | `f3789e4c` | partly | 2D |
-| A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | no | 2D |
+| A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | yes: by feedback, and for X11 the GPU Xwayland is offered, with a check in each | 2D, 2O |
 | Slow or wrong copies between two GPUs | `11777662`, `91b0a76f`, `b5c0ab05` plus five | partly: 1B names the device. See [Two GPUs](#two-gpus) | 1B, 2A |
 | Stalls on NVIDIA from reads and new GL objects in each frame | `69d60c27`, `29c7f377` plus two | partly | 1B, 2A |
-| Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | no | 1B, 2A |
-| Buffer larger than the GPU takes ended the session | `68ad16b8` | no | 1C |
-| Panic inside `wayland-backend` | `657d695d` | no | 1C |
+| Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | yes, in this order, with a check by an allocator that refuses | 2R |
+| Buffer larger than the GPU takes ended the session | `68ad16b8` | built: it ends its client only | 1C |
+| Panic inside `wayland-backend` | `657d695d` | in the owner's wayland-rs fork, which Dwerg pins: it ends the client | 1C |
 | HDR game tone mapped twice | `6b0f6905`, `e6eb7f3f` | yes | 3E |
 | Late frames in games; pacing by the slower monitor | F `e81ff6e0`, `82c3c49a` | yes: late latch, faster output leads | 2A |
-| Discord's screen share took every frame of the game | `47e7d0cd`: 60 per second by default | no | 3B |
+| Discord's screen share took every frame of the game | `47e7d0cd`: 60 per second by default | yes: 60 a second, with a check on the game's flips | 3B |
 | Banners and cards over a game | F `b75bea91`, `a66b6d7e` | partly: "full screen rules" | 2F |
 | Screen went off while playing with a gamepad | F `b75bea91` | yes: fullscreen windows hold the session awake | 2K |
-| Games started outside Steam not known as games | F `149a8545`, `96110fdd`: app id `.exe`, `steam_app_<id>`, `steam_proton` | no | 2C |
+| Games started outside Steam not known as games | F `149a8545`, `96110fdd`: app id `.exe`, `steam_app_<id>`, `steam_proton` | built in 1H, by app id and by the file that runs. The environment is not asked, since others inherit it | 1H |
 | Bar or toast column kept an X11 game off scanout | F `81e5aaeb` | yes, with rule 5 above | 2A |
-| Two servers claimed one X display; stale lock files | `11ef0052`, `f0116724`, `6cbca78f` | no; still [open in Smithay](https://github.com/Smithay/smithay/issues/2286) | 2D |
+| Two servers claimed one X display; stale lock files | `11ef0052`, `f0116724`, `6cbca78f` | yes, with a check; still [open in Smithay](https://github.com/Smithay/smithay/issues/2286) | 2O |
 | Dead X window at odd places after an output left | S `fbd456b` | with `X11Wm` | 2D |
 | Edge of a fullscreen picture not black, scanout refused | `21b9f515` | yes | 1B |
-| Steam and Heroic games in the launcher, right icons | F `d1036e6e`, `6256a595` | no | 1D or 3D |
+| Steam and Heroic games in the launcher, right icons | F `d1036e6e`, `6256a595` | yes, with a check | 3C |
 
 ### What others do that the owner did not need yet
 
@@ -752,6 +754,8 @@ Steam's window with menus, chat and Big Picture, a real Steam toast in each corn
 IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 
 ## Proposed changes
+
+Taken into both documents on 2026-12-24. Where they differ from these tables, they count.
 
 ### `ARCHITECTURE.md`
 
