@@ -250,7 +250,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 
 ### Displays
 
-`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
+`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
 `white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
@@ -448,6 +448,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2B | `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
+| 2T | `[[display]]`: matching by monitor, `connector`, `primary`, `use`, `place` closing up when one is missing |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |

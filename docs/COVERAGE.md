@@ -93,8 +93,8 @@ which that list does not have.
 | Not responding dialog | must | 2C |
 | Round corners and shadow for square windows | must | 2N, clipped by 1B |
 | Title bar for windows that ask for one | must | 2N |
-| Several monitors, mixed scale, hotplug | must | 2A, windows returning 2C |
-| Monitor switcher | must | 2C |
+| Several monitors, mixed scale, hotplug | must | 2A lights them, 2T has the rest ([its design](design/displays.md)) |
+| Monitor switcher | must | 2C, mirroring by 2T |
 | Shortcut inhibition | must | 2B |
 
 ### Session

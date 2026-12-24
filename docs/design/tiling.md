@@ -218,7 +218,7 @@ them to a tile. `Super+T` and `Super+Shift+T` belong to the core and no plugin c
 
 * **A window that goes elsewhere** enters there as a new window would, after the focused one. Its free rectangle goes along, and so does its column's width from strip to strip.
 * **A workspace that goes to another display** keeps a layout the user chose for it, and else takes the display's. So on the owner's laptop alone the monitor's workspaces scroll, and at the desk they are free again, with every window where it was.
-  The free rectangles are kept as they were on that display, not as they would be cut down for the smaller one (requirement 12).
+  The free rectangles are kept as they were on that display, not as they would be cut down for the smaller one. [displays.md](displays.md#what-returns-and-what-the-user-changed-meanwhile) has the rule for all of it, and a display that is held for a moment counts as there, so its layouts stay.
 * **A dynamic workspace** that is made new has the display's layout.
 
 ### Gaps and corners

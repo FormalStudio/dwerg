@@ -169,7 +169,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **pipewire**: only while something is cast | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
@@ -209,6 +209,7 @@ What blocks the thread, and where it goes:
   moment the upload is done, and until then the previous picture stays.
 * A client's buffer that is not ready: its commit is held back by a blocker (the fence of a dmabuf, or a point on a
   `linux-drm-syncobj` timeline) and the previous picture stays. Nothing on this thread waits for a GPU.
+* A monitor's answer to a probe, and the kernel while it sets a mode: the `display` thread ([Displays that come and go](#displays-that-come-and-go)).
 * Xwayland: Smithay's window manager asks it and waits for the answer on this thread. That is the one exception, and [X11](#x11) says what ends such a wait.
 
 ## Crates
@@ -621,6 +622,18 @@ input event -> main thread, stamped with its kernel time
   240 Hz on an Intel chip. It is off in the power-saver profile, as the owner has it now.
 * **Rendering is GLES** through Smithay, GL 3.2 features at most, since that is what every target driver has in common. Vulkan is loaded for one thing: copying from an NVIDIA GPU to a screen of another one.
 
+## Displays that come and go
+
+[`design/displays.md`](design/displays.md) has the whole of it, with what GNOME does and why it feels broken. What the rest of the design needs to know:
+
+* **A display that stays is not touched** when another comes or goes: no commit that sets a mode names it, nothing it draws with is made again, and the main thread waits for no probe and no modeset.
+* **A display is prepared in the dark,** 500 ms at most, and the commit that sets its mode carries its first picture. The model hears of it when it is lit, and its windows are there on the next frame.
+* **The model gets the whole set of displays in one command,** so a window moves once and hears of one size. An `OutputId` is a monitor's for the session, whatever socket it is in.
+* **Each window has a home** on the display it was taken from and goes back to it. What the user did meanwhile counts more.
+* **A lost display is held for 1.5 s,** and while the screens are off or the machine sleeps nothing is compared.
+* **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
+* **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
+
 ## Two GPUs
 
 The owner's g815 has one screen on its NVIDIA GPU and one on the Intel, so a window on the wrong GPU is the everyday case there and not the exception. The numbers in this
@@ -700,6 +713,8 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
 | A change of colours | 1 full-screen quad a frame more until the fade ends, then none, and the held pictures are freed | not in the spike |
+| Frames a staying display misses because another comes or goes, and modeset commits that name it | 0, 0 | not in the spike |
+| Movements of a window, and sizes sent to it, for one change of the displays | 1, 1 at most | not in the spike |
 | Sizes sent to apps, calls of a layout and commits by the shell while a strip moves under the finger | 0 | not in the spike |
 | Sizes sent to a window for one command or one change of the layout | 1 at most | not in the spike |
 | Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
@@ -795,7 +810,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 
 * **Work area and primary output.** `_NET_WORKAREA` is one rectangle for all outputs, and it is chosen so that its part on the primary output is that output's free area. The primary is the
   one in the settings and never follows the focus, because games choose their monitor by it.
-* **One scale for X11,** the largest of the outputs. Apps learn it through XSETTINGS and `Xft.dpi`. So Steam is sharp on the scale 2 panel and slightly soft on a scale 1 monitor.
+* **One scale for X11,** the largest of the outputs, chosen when the first X11 window opens and kept until the last has closed, since most programs read it once. Apps learn it through XSETTINGS and `Xft.dpi`. So Steam is sharp on the scale 2 panel and slightly soft on a scale 1 monitor.
   An app that cannot scale itself has a switch: drawn at scale 1 and enlarged by us.
 * **Global keys of old programs: none, until the user says so.** Forwarding key combinations to Xwayland would give them to every X11 program at once, while Wayland programs are granted them one by one. `apps."<id>".x11-global-keys` turns them on for one app: while it runs and no X11 window has the
   focus, combinations go to Xwayland, never plain letters, and nothing in the lock or in a password field. X11 cannot keep them from the other X11 programs, and Settings says that beside the switch. It offers the switch when an app known to use such keys runs, Discord or OBS for example.
@@ -879,6 +894,7 @@ again. Nothing the user's other programs send can end the lock.
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |
 | Two GPUs | The rules and the life cycle in a VM with two virtual GPUs and a screen on each, `dev/lab/lab run two-gpus`. Its times mean nothing | `dev/lab` |
 | Two GPUs, for real | `dev/lab/lab run --real` on the g815, as a test account while the owner's session is locked ([LAB.md](LAB.md)): scanout or copy, missed frames, memory, power. `spikes/two-gpus/run-as-slot.sh` after each driver update | the g815 |
+| Displays that come and go | Random rows of events on a virtual clock; films of both displays from `Desk`; random changes of `vkms` connectors through configfs in the VM, which have no EDID and never disturb a staying display; a list by hand on the MacBook | `dwerg-layout`, `tests/desk`, `dev/vm`, `dev/lab` |
 | Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions, and `--real` on the g815 |
 | Speed and memory | The budgets above, in each of the runs above | `budgets/` |
@@ -1003,6 +1019,7 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook.
 * **What GPU, scanout and scale an X11 game gets** on two GPUs. The runs on the g815 answer it, and [X11 games](#x11-games) is provisional until then.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2R.
+* **What each driver does to a staying display** when another is lit, above all Apple's and NVIDIA's, and how long links take and drop. Owner: 2A, first run on hardware. The waits of 1.5 and 5 s are guesses until then.
 * **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
