@@ -3,9 +3,12 @@
 use dwerg_comp::control::Command;
 use dwerg_test::{Client, Desk, Role};
 use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
-use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
-    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
+    layer_shell::v1::client::{
+        zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
+        zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
+    },
 };
 
 use super::{BLUE, GREEN, RED, window_at};
@@ -254,6 +257,42 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
     game(&desk, &mut playing, (640, 480));
     launcher(&mut runs, Layer::Top);
     assert!(tap(&desk, &mut playing) && !tap(&desk, &mut runs), "nobody sees it");
+}
+
+#[test]
+fn a_launcher_that_a_fullscreen_window_covers_has_no_keys_any_more() {
+    let desk = Desk::start(&["640x480"]);
+    for keys in [KeyboardInteractivity::OnDemand, KeyboardInteractivity::Exclusive] {
+        let (mut writing, mut runs) = (app(&desk), app(&desk));
+        let window = window_at(&desk, &mut writing, (300., 100.), (200, 200), BLUE);
+        let launcher = launcher(&mut runs, Layer::Top);
+        launcher.layer.set_keyboard_interactivity(keys);
+        launcher.surface.commit();
+        runs.sync();
+        press(&desk, 280., 240.);
+        assert!(tap(&desk, &mut runs));
+        window.toplevel.set_fullscreen(None);
+        writing.sync();
+        assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs), "{keys:?}");
+        window.toplevel.unset_fullscreen();
+        writing.sync();
+        let asks_always = keys == KeyboardInteractivity::Exclusive;
+        assert_eq!((tap(&desk, &mut runs), tap(&desk, &mut writing)), (asks_always, !asks_always));
+    }
+}
+
+#[test]
+fn the_window_in_use_has_the_keys_again_when_it_is_picked_from_a_list() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut writing, mut runs, mut shell) = (app(&desk), app(&desk), shell(&desk));
+    window_at(&desk, &mut writing, (300., 100.), (200, 200), BLUE);
+    shell.bind::<ZwlrForeignToplevelManagerV1>();
+    shell.sync();
+    launcher(&mut runs, Layer::Top);
+    assert!(tap(&desk, &mut runs));
+    shell.heard.listed[0].activate(&shell.seat);
+    shell.sync();
+    assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs));
 }
 
 #[test]

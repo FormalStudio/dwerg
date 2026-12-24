@@ -348,6 +348,7 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
+        self.leave_covered_layer();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
         let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
         if self.seats.below_menus != below {
