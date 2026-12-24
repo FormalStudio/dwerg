@@ -97,6 +97,11 @@ impl Outputs {
         self.entries.get(&id).map(|entry| &entry.output)
     }
 
+    /// The one that went last, while clients still have it.
+    pub(crate) fn last(&self) -> Option<&Output> {
+        self.last.as_ref().map(|(last, _)| last)
+    }
+
     /// Whether it is the one that stays for clients while there is no other.
     pub(crate) fn is_last(&self, output: &Output) -> bool {
         self.last.as_ref().is_some_and(|(last, _)| last == output)

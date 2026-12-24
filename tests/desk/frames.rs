@@ -114,7 +114,7 @@ fn a_callback_outlives_the_output_of_its_window() {
     assert_eq!(app.heard.frames, 2);
 }
 
-/// The time an unseen surface waits is over while there is no output.
+/// The last output goes while the callback of a window that nobody sees is owed.
 #[test]
 fn a_callback_outlives_all_outputs() {
     let (desk, mut app) = unplugged_with_a_callback_owed();
@@ -124,10 +124,6 @@ fn a_callback_outlives_all_outputs() {
     shell.sync();
     desk.advance(ms(100));
     desk.control(&Command::Disconnect { output: 2 });
-    desk.advance(ms(2000));
-    app.sync();
-    assert_eq!(app.heard.frames, 1, "it was to wait");
-    desk.control(&Command::Connect { output: "640x480".into() });
     desk.advance(ms(2000));
     app.sync();
     assert_eq!(app.heard.frames, 2);

@@ -3,6 +3,7 @@
 pub mod client;
 mod cost;
 mod input;
+mod pace;
 
 use std::{
     os::{fd::AsFd, unix::net::UnixStream},
@@ -95,25 +96,6 @@ fn a_hidden_surface_that_commits_all_the_time_gets_one_callback_for_each_wait() 
     }
     answers.dedup();
     assert_eq!(answers, [0, 10, 20, 30], "all that wait are answered at once, every 100 ms");
-}
-
-#[test]
-fn a_callback_that_is_due_while_there_is_no_output_waits_for_the_next_one() {
-    let desk = Desk::start(&["640x480"]);
-    let mut app = app(&desk);
-    let window = app.window((100, 100), BLUE);
-    desk.frame();
-    let callback = window.surface.frame(&app.handle, ());
-    window.surface.commit();
-    app.sync();
-    desk.control(&Command::Disconnect { output: 1 });
-    desk.advance(ms(2000));
-    app.sync();
-    assert!(app.told(&callback).is_empty());
-    desk.control(&Command::Connect { output: "640x480".into() });
-    desk.advance(ms(2000));
-    app.sync();
-    assert_eq!(app.told(&callback).len(), 1);
 }
 
 /// Opens a window whose place on the desktop is known.

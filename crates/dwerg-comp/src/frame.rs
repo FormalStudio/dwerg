@@ -51,7 +51,7 @@ pub struct FrameRecord {
     pub counters: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
-    /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
     /// id of a window, neither of anything else.
     pub commits: Vec<(Option<u32>, String)>,
 }
@@ -92,7 +92,7 @@ struct Progress {
     /// The last frame could not be drawn, which the log has.
     failing: bool,
     feedback: Option<OutputPresentationFeedback>,
-    /// The nodes in the last frame.
+    /// The nodes that something is seen of in the last frame.
     shown: BTreeSet<NodeId>,
     /// The roots of the trees that committed since the last frame, wherever they are. Only with a log.
     committed: Vec<WlSurface>,
@@ -203,7 +203,9 @@ impl State {
         }
         progress.stage = Stage::Drawn;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
-        progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
+        let device = self.outputs.info(output).map(|info| info.device);
+        let renderer = device.and_then(|device| self.backend.renderer(device));
+        progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
         if self.frames.log.is_some() {
             let (stale, commits) = (self.stale(output), self.new_in(output));
@@ -278,13 +280,14 @@ impl State {
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
-    /// callback, which the next frame of another one sees to.
+    /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
         if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
             self.cancel(timer);
         }
-        for other in self.outputs.ids() {
-            self.mark(other);
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
+        for (root, nodes) in trees {
+            self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         self.replan();
     }
@@ -339,8 +342,8 @@ impl State {
         let surface = root.clone();
         let timer = self.at(due, move |state| {
             state.frames.unseen.remove(&surface);
-            // Without an output it stays owed: the first frame of the next one comes by here again.
-            let Some(on) = state.outputs.ids().first().and_then(|id| state.outputs.output(*id)) else { return };
+            let first = state.outputs.ids().first().and_then(|id| state.outputs.output(*id));
+            let Some(on) = first.or_else(|| state.outputs.last()) else { return };
             let now = state.now().since_start();
             send_frames_surface_tree(&surface, on, now, None, |_, _| Some(on.clone()));
         });

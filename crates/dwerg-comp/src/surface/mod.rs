@@ -90,10 +90,10 @@ impl Tree {
         self.surfaces.iter().find(|shown| shown.surface == self.root)
     }
 
-    /// The nodes that show the root's picture.
+    /// The nodes that show a picture of the tree.
     fn nodes(&self) -> Vec<NodeId> {
-        let whole = self.own().map(|own| vec![own.node]).unwrap_or_default();
-        self.pieces.clone().unwrap_or(whole).into_iter().chain(self.previews.iter().copied()).collect()
+        let pieces = self.pieces.iter().flatten();
+        self.surfaces.iter().map(|shown| &shown.node).chain(pieces).chain(&self.previews).copied().collect()
     }
 }
 
@@ -147,7 +147,7 @@ impl Surfaces {
         }
     }
 
-    /// The root of every tree in the scene, with the nodes that show its picture.
+    /// The root of every tree in the scene, with the nodes that show its pictures.
     pub(crate) fn trees(&self) -> impl Iterator<Item = (&WlSurface, Vec<NodeId>)> {
         self.trees.iter().map(|tree| (&tree.root, tree.nodes()))
     }

@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use dwerg_scene::{Color, Paint, Quad, Shadow};
+use dwerg_scene::{Color, NodeId, Paint, Quad, Shadow};
 use smithay::{
     backend::renderer::{
         Color32F, Frame as _, FrameContext as _, Texture as _,
@@ -25,6 +25,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Element {
     pub(crate) id: Id,
+    pub(crate) node: NodeId,
     pub(crate) damage: DamageSnapshot<i32, Physical>,
     pub(crate) look: Look,
     pub(crate) tools: Rc<Tools>,
