@@ -10,7 +10,7 @@ mod procs;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -21,6 +21,18 @@ pub fn clock() -> u64 {
     // SAFETY: writes the one structure it is given.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+/// Fails when the screens and the input belong to another session than the measured one. In a virtual
+/// machine there is no other, and LAB_VT is not set.
+pub fn ours() -> io::Result<()> {
+    static VT: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("LAB_VT").ok());
+    match &*VT {
+        Some(vt) if std::fs::read_to_string("/sys/class/tty/tty0/active")?.trim() != vt => {
+            Err(io::Error::other(format!("{vt} is not on the screen, someone else is")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What a program has reported and when, and the bell for whoever waits for it.
@@ -34,7 +46,11 @@ struct App {
 }
 
 struct Lab {
+    user: String,
+    home: String,
     uid: u32,
+    /// Processes of the user that were there before the session, and are not part of it.
+    skip: Vec<u32>,
     input: input::Input,
     watcher: frames::Watcher,
     app: Option<App>,
@@ -64,31 +80,42 @@ impl Lab {
         Ok(bytes.len())
     }
 
+    /// A command that runs as the test user with `env` and nothing else. The root process in front of it
+    /// never has a variable of that user: it starts empty, and `env -i` sets them after the switch.
+    fn switch_user(&self, env: &[(String, String)], args: &[&str]) -> Command {
+        let mut c = Command::new("/usr/bin/runuser");
+        c.env_clear().args(["-u", &self.user, "--", "/usr/bin/env", "-i"]);
+        c.args(env.iter().map(|(k, v)| format!("{k}={v}"))).args(args);
+        c
+    }
+
     /// A command as the test user, inside the session that is running.
     fn as_user(&self, args: &[&str]) -> Command {
         let run = format!("/run/user/{}", self.uid);
-        let bus = format!("unix:path={run}/bus");
-        let base = |c: &mut Command| {
-            c.env("XDG_RUNTIME_DIR", &run).env("DBUS_SESSION_BUS_ADDRESS", &bus);
-        };
-        let mut env = Command::new("runuser");
-        base(&mut env);
-        env.args(["-u", "lab", "--", "systemctl", "--user", "show-environment"]);
-        let env = env.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        let mut c = Command::new("runuser");
-        base(&mut c);
-        for (k, v) in env.lines().filter_map(|l| l.split_once('=')) {
-            if ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LANG"].contains(&k) {
-                c.env(k, v);
-            }
-        }
-        c.args(["-u", "lab", "--"]).args(args);
-        c
+        let mut env: Vec<(String, String)> = [
+            ("PATH", "/usr/local/bin:/usr/bin".to_string()),
+            ("HOME", self.home.clone()),
+            ("USER", self.user.clone()),
+            ("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={run}/bus")),
+            ("XDG_RUNTIME_DIR", run),
+        ]
+        .map(|(k, v)| (k.to_string(), v))
+        .into();
+        let shown = self.switch_user(&env, &["/usr/bin/systemctl", "--user", "show-environment"]).output();
+        let shown = shown.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        const WANTED: [&str; 5] = ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "LANG"];
+        let session = shown.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| WANTED.contains(k));
+        env.extend(session.map(|(k, v)| (k.to_string(), v.to_string())));
+        self.switch_user(&env, args)
     }
 
     fn session(&self) -> Option<(String, bool)> {
         let get = |args: &[&str]| {
-            Command::new("loginctl").args(args).output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            Command::new("/usr/bin/loginctl")
+                .args(args)
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         };
         let list = get(&["list-sessions", "--json=short"])?;
         let list: Value = serde_json::from_str(&list).ok()?;
@@ -139,7 +166,16 @@ impl Lab {
                     c["expect"].as_bool().unwrap_or(true),
                     timeout,
                 );
-                Ok(json!({"ok": ok, "frames": frames, "watcher": self.watcher.error()}))
+                let flips = self.watcher.since(c["after"].as_u64().unwrap_or(0)).0;
+                Ok(json!({"ok": ok, "frames": frames, "flips": flips, "watcher": self.watcher.error()}))
+            }
+            "watch" => {
+                self.watcher.watch(serde_json::from_value(c["regions"].clone())?);
+                at(clock())
+            }
+            "flips" => {
+                let (flips, frames) = self.watcher.since(c["after"].as_u64().unwrap_or(0));
+                Ok(json!({"flips": flips, "frames": frames, "watcher": self.watcher.error()}))
             }
             "forget" => {
                 self.watcher.forget();
@@ -222,8 +258,8 @@ impl Lab {
                     events = app.events.1.wait_timeout(events, left).unwrap().0;
                 }
             }
-            "memory" => procs::memory(self.uid),
-            "idle" => procs::idle(self.uid, Duration::from_secs_f64(number("seconds", 20.0))),
+            "memory" => procs::memory(self.uid, &self.skip),
+            "idle" => procs::idle(self.uid, &self.skip, Duration::from_secs_f64(number("seconds", 20.0))),
             other => Err(io::Error::other(format!("unknown command {other}"))),
         }
     }
@@ -254,12 +290,24 @@ impl Drop for App {
 }
 
 fn main() -> io::Result<()> {
+    // On real hardware these name another user, whose earlier processes are not the session's.
+    let var = |name: &str| std::env::var(name).ok();
+    let user = var("LAB_USER").unwrap_or_else(|| "lab".into());
+    let entry = Command::new("/usr/bin/getent").args(["passwd", &user]).output()?;
+    let entry = String::from_utf8_lossy(&entry.stdout).trim().to_string();
+    let entry: Vec<&str> = entry.split(':').collect();
+    let [_, _, uid, _, _, home, _] = entry[..] else { return Err(io::Error::other(format!("no user {user}"))) };
+    let pictures = var("LAB_PICTURES").unwrap_or_else(|| "/dev/virtio-ports/lab".into());
+    ours()?;
     let mut lab = Lab {
-        uid: 1000,
+        uid: uid.parse().map_err(io::Error::other)?,
+        home: home.into(),
+        user,
+        skip: var("LAB_SKIP").unwrap_or_default().split(',').filter_map(|p| p.parse().ok()).collect(),
         input: input::Input::new()?,
         watcher: frames::Watcher::start()?,
         app: None,
-        pictures: OpenOptions::new().write(true).open("/dev/virtio-ports/lab")?,
+        pictures: OpenOptions::new().write(true).open(pictures)?,
     };
     let mut out = io::stdout();
     for line in io::stdin().lines() {

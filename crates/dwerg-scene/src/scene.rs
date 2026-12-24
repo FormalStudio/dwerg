@@ -164,8 +164,15 @@ impl Scene {
     }
 
     /// The frontmost node with `input` at a point of an output, in logical pixels, and the point of its picture that
-    /// is drawn there. For a node without a picture, the point in its rectangle.
-    pub fn hit(&self, output: OutputId, time: Time, point: Point) -> Option<(NodeId, Point)> {
+    /// is drawn there. For a node without a picture, the point in its rectangle. `takes` is asked for each such node
+    /// with that point, and when it says no the search goes on behind it.
+    pub fn hit(
+        &self,
+        output: OutputId,
+        time: Time,
+        point: Point,
+        takes: impl Fn(NodeId, Point) -> bool,
+    ) -> Option<(NodeId, Point)> {
         let frame = self.sample(output, time)?;
         let at = Point::new(point.x * frame.scale, point.y * frame.scale);
         frame.quads.iter().find_map(|quad| {
@@ -175,11 +182,10 @@ impl Scene {
                 Paint::Picture { source, .. } => source,
                 _ => Rect::new(0., 0., quad.rect.width / frame.scale, quad.rect.height / frame.scale),
             };
-            inside.then(|| {
-                let x = source.x + (at.x - quad.rect.x) / quad.rect.width * source.width;
-                let y = source.y + (at.y - quad.rect.y) / quad.rect.height * source.height;
-                (quad.node, Point::new(x, y))
-            })
+            let x = source.x + (at.x - quad.rect.x) / quad.rect.width * source.width;
+            let y = source.y + (at.y - quad.rect.y) / quad.rect.height * source.height;
+            let own = Point::new(x, y);
+            (inside && takes(quad.node, own)).then_some((quad.node, own))
         })
     }
 }
@@ -315,8 +321,20 @@ mod tests {
         let content = Content::Picture { id: ContentId(1), source: source.into() };
         let part = Node { input: true, ..Node::new(Rect::new(30., 10., 40., 20.), content) };
         let id = scene.insert(root, part).unwrap();
-        assert_eq!(scene.hit(output, Time::ZERO, Point::new(50., 20.)), Some((id, Point::new(110., 55.))));
-        assert_eq!(scene.hit(output, Time::ZERO, Point::new(5., 5.)), None);
+        let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
+        assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
+        assert_eq!(hit(5., 5.), None);
+    }
+
+    #[test]
+    fn a_point_a_node_refuses_goes_to_the_one_behind() {
+        let (mut scene, output, root) = scene();
+        let input = |rect| Node { input: true, ..Node::new(rect, Content::Color(Color::default().into())) };
+        let behind = scene.insert(root, input(Rect::new(10., 10., 60., 30.))).unwrap();
+        let front = scene.insert(root, input(Rect::new(20., 15., 40., 20.))).unwrap();
+        let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |id, at| id != front || at.x >= 10.);
+        assert_eq!(hit(35., 20.), Some((front, Point::new(15., 5.))));
+        assert_eq!(hit(25., 20.), Some((behind, Point::new(15., 10.))));
     }
 
     #[test]

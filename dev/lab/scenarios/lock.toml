@@ -1,6 +1,8 @@
 title = "Lock and unlock"
 about = "Super+L until the screen stands still (GNOME switches it off), a key to wake it, then the password. Ends when the desktop is back."
 order = 60
+# GNOME locks only under GDM, which the machine behind `--real` does not have.
+vm_only = true
 
 [[step]]
 do = "key"

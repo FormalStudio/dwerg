@@ -100,7 +100,6 @@ fn a_still_desktop_draws_nothing_and_wakes_nobody() {
     let mut shell = desk.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, 0xff00_0000);
-    std::thread::sleep(Duration::from_millis(500));
     let woken = probe::wakeups(&[desk.pid()], Duration::from_secs(5));
     println!("{woken:?}");
     budget!("core", "compositor-wakeups", woken.values().sum::<u64>() as u32);

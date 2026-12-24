@@ -17,6 +17,7 @@ use crate::{
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
 /// of its upper edge, in device pixels. `+vrr` gives it a variable rate, up to the one it names. `+takes=0.5x2` says that a
 /// frame costs the thread half a millisecond and the GPU two; nothing costs that here, but frames are planned as if it did.
+/// `+fails=2` has drawing its second frame fail, as when memory runs out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadlessOutput {
     /// Width and height in device pixels.
@@ -31,6 +32,8 @@ pub struct HeadlessOutput {
     pub vrr: bool,
     /// What a frame is taken to cost the thread and the GPU.
     pub takes: (Duration, Duration),
+    /// The frame that cannot be drawn, counted from 1.
+    pub fails: Option<u32>,
 }
 
 impl FromStr for HeadlessOutput {
@@ -49,10 +52,11 @@ impl FromStr for HeadlessOutput {
         };
         let mut parts = text.split('+');
         let rest = parts.next().unwrap_or_default();
-        let (mut notch, mut vrr, mut takes) = (None, false, (Duration::ZERO, Duration::ZERO));
+        let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
+                Some(("fails", number)) => fails = Some(number.parse().map_err(|_| wrong())?),
                 Some(("takes", costs)) => takes = cost(costs).ok_or_else(wrong)?,
                 None if part == "vrr" => vrr = true,
                 _ => return Err(wrong()),
@@ -67,6 +71,7 @@ impl FromStr for HeadlessOutput {
             notch,
             vrr,
             takes,
+            fails,
         })
     }
 }
@@ -76,6 +81,8 @@ struct Screen {
     target: Offscreen,
     vrr: bool,
     takes: (Duration, Duration),
+    /// Frames until the one that cannot be drawn.
+    fails: Option<u32>,
     /// When its next frame begins, by the last plan.
     draw_at: Time,
     /// When its last frame is seen.
@@ -112,6 +119,8 @@ impl Screen {
 pub struct Headless {
     renderer: Renderer,
     screens: BTreeMap<OutputId, Screen>,
+    /// The number of the last output.
+    last: u32,
     clock: ClockKind,
     busy: Busy,
 }
@@ -122,31 +131,43 @@ impl Headless {
 
     /// Outputs named `HEADLESS-1` and so on.
     pub fn open(outputs: &[HeadlessOutput], clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
-        let mut renderer = Renderer::software()?;
-        let mut screens = BTreeMap::new();
-        for (output, number) in outputs.iter().zip(1..) {
-            let Some(id) = OutputId::new(number) else { continue };
-            let notch = output
-                .notch
-                .map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
-            let info = OutputInfo {
-                id,
-                device: Self::DEVICE,
-                name: format!("HEADLESS-{number}"),
-                description: format!("Headless {number}"),
-                size: output.size,
-                millimetres: (0, 0),
-                scale: output.scale,
-                refresh: output.refresh * 1000,
-                builtin: notch.is_some(),
-                notch,
-            };
-            let target = renderer.offscreen(output.size)?;
-            let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
-            let (vrr, takes) = (output.vrr, output.takes);
-            screens.insert(id, Screen { info, target, vrr, takes, draw_at, shown_at });
+        let mut headless =
+            Self { renderer: Renderer::software()?, screens: BTreeMap::new(), last: 0, clock, busy: Busy::default() };
+        for output in outputs {
+            headless.connect(output)?;
         }
-        Ok(Box::new(Self { renderer, screens, clock, busy: Busy::default() }))
+        Ok(Box::new(headless))
+    }
+
+    /// Adds an output, for [`State::add_output`](crate::State::add_output).
+    pub fn connect(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
+        self.last += 1;
+        let number = self.last;
+        let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
+        let notch =
+            output.notch.map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
+        let info = OutputInfo {
+            id,
+            device: Self::DEVICE,
+            name: format!("HEADLESS-{number}"),
+            description: format!("Headless {number}"),
+            size: output.size,
+            millimetres: (0, 0),
+            scale: output.scale,
+            refresh: output.refresh * 1000,
+            builtin: notch.is_some(),
+            notch,
+        };
+        let target = self.renderer.offscreen(output.size)?;
+        let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
+        let (vrr, takes, fails) = (output.vrr, output.takes, output.fails);
+        self.screens.insert(id, Screen { info: info.clone(), target, vrr, takes, fails, draw_at, shown_at });
+        Ok(info)
+    }
+
+    /// Takes an output away, after [`State::remove_output`](crate::State::remove_output).
+    pub fn disconnect(&mut self, output: OutputId) {
+        self.screens.remove(&output);
     }
 
     fn screen(&mut self, output: OutputId) -> Result<(&mut Renderer, &mut Screen), BackendError> {
@@ -194,6 +215,10 @@ impl Backend for Headless {
 
     fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
         let (renderer, screen) = self.screen(frame.output)?;
+        screen.fails = screen.fails.and_then(|left| left.checked_sub(1));
+        if screen.fails == Some(0) {
+            return Err(BackendError::Unavailable("this frame was to fail".into()));
+        }
         let drawn = renderer.draw(frame, &mut screen.target)?;
         screen.shown_at = frame.time;
         let thread = screen.draw_at + screen.takes.0;
@@ -225,11 +250,13 @@ mod tests {
         let output: HeadlessOutput = "3024x1964@120*2+notch=400x64".parse().unwrap();
         let takes = (Duration::ZERO, Duration::ZERO);
         let notch = Some((400, 64));
-        let expected = HeadlessOutput { size: (3024, 1964), refresh: 120, scale: 2., notch, vrr: false, takes };
+        let expected =
+            HeadlessOutput { size: (3024, 1964), refresh: 120, scale: 2., notch, vrr: false, takes, fails: None };
         assert_eq!(output, expected);
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
+        assert_eq!("640x480+fails=2".parse::<HeadlessOutput>().unwrap().fails, Some(2));
         for wrong in
             ["", "800", "0x600", "800x600@0", "800x600*0", "800x600+notch=1", "800x600+vr", "800x600+takes=-1x2"]
         {
