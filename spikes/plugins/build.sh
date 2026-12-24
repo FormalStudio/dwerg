@@ -32,7 +32,7 @@ componentize() {
     mkdir -p $tool.part
     curl -sSfL -o $tool.part/$release "https://github.com/andreiltd/componentize-qjs/releases/download/v0.7.0/$release"
     echo "45e4200bc1ee8f9a44b68c81c22f116742bfe8969a613671e314a7d143eecae1  $tool.part/$release" | sha256sum -c
-    tar xzf $tool.part/$release -C $tool.part
+    tar --no-same-owner -xzf $tool.part/$release -C $tool.part
     mv $tool.part $tool
   fi
   # componentize-qjs resolves "dwerg" the way npm does.
