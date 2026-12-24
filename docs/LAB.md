@@ -12,6 +12,7 @@ dev/lab/lab run --times 4    # enough fresh VMs to compare memory and idle work 
 dev/lab/lab --host studio run
 dev/lab/lab run --gl         # g815 only: the guest draws with the host's GPU
 dev/lab/lab run two-gpus     # one screen on each of two graphics cards
+dev/lab/lab run --real       # no VM: the g815's own screens and GPUs, while its owner is away
 dev/lab/lab stop             # end anything left on the VM host
 ```
 
@@ -39,7 +40,7 @@ numbers from the other. Both guests have the same GNOME, mutter and Mesa; the ke
 | QEMU | built from its release: Homebrew's only runs from `/opt/homebrew`, someone else's on that Mac | the system's |
 | Image from nothing | 305 s, QEMU included | 132 s |
 | A run starts from | a snapshot of the login screen, 9 s | a boot, 7 s |
-| All scenarios, one session | 340 s | |
+| All scenarios, one session | 340 s | 325 s |
 | Stays out of the way by | `taskpolicy -c utility` | the limits below |
 
 The g815 is the owner's laptop, and his session may be live. Every VM there runs in a systemd scope at nice 19, with half the memory at
@@ -55,6 +56,59 @@ primary, 3024x1964 at scale 2 below it, both at 60 Hz. The clock starts at 10:00
 
 A run uses a private copy of the image that is deleted afterwards. When the `lab` command ends, for whatever reason, its
 ssh connection closes, and the wrapper on the host kills QEMU. QEMU also exits by itself when the wrapper dies.
+
+## On real hardware
+
+`lab run --real` runs the same scenarios on the g815's own screens: 2560x1440 on the NVIDIA GPU and 2560x2880 on the Intel one. It is
+the only one of the three that can speak about real refresh rates, frame pacing on two GPUs, scanout, GPU memory and power.
+The desktop is the one installed there. GNOME is CachyOS's build of the same release, so its numbers do not belong beside a VM's.
+
+* The session belongs to a test account, `fstest1`, on VT 8, with configuration folders of its own that are deleted afterwards. The
+  owner's session stays on tty1, alive and locked. Nothing starts unless it is locked and on the screen.
+* The session is a systemd unit whose last step, however it ends, is to switch back to the owner's VT. It has a limit of 25 minutes, and
+  it ends at once when the owner's session is unlocked or another VT is shown.
+* `labd` runs as root beside it, because the flip tracepoint, the buffers on screen and `/dev/uinput` ask for that. It is bound to the
+  session's unit. Before every input report and every look at a buffer it checks that the lab's VT is the one shown.
+* It takes three locks: `/tmp/dwerg-g815.lock` for measuring, `/tmp/dwerg-g815-screens.lock` for the screens, both there, and
+  `/tmp/formalshell-g815-1.lock` on the skaibox for the account.
+* The lock scenario is left out, because GNOME locks only under GDM and the g815 has greetd. There is no login to time either.
+* A Dwerg build is not installed there. `artifacts/lab-payload/x86_64/root/` is copied beside the session, and `real` in
+  `dev/lab/slots/dwerg.toml` is the command that starts it, with `{root}` for that folder.
+* The wallpaper is a plain colour, because GNOME's backgrounds are not installed there. File indexing is off, because it would start
+  over in every session.
+
+Buffers there are tiled in GPU memory, so `labd` has the GPU that owns one pick out the rows it compares.
+
+**Your own compositor on those screens, without the scenarios.** `real.py` needs only a command, and does the rest: the locks, the check
+that the owner is away, the session on VT 8, the way back to his. `dev/lab/lab run --real` puts it on the g815 once, in
+`~/build/dwerg-lab/bin`. Install nothing: put the build in a folder of `fstest1`. The session lives until the command ends, until 25 minutes are over, or until the stdin of `real.py` closes, so keep that
+open for as long as you measure. Take the account's lock here first, and one run per turn, because others wait in the same line:
+
+```
+exec 9>>/tmp/formalshell-g815-1.lock; flock 9
+ssh g815 bash -s <<'S'
+sleep 60 | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- env WLR_DRM_DEVICES=/dev/dri/card1:/dev/dri/card2 sway --unsupported-gpu
+S
+```
+
+Its output is in the journal of `dwerg-lab-session.service`. The command runs as `fstest1` with empty configuration folders in
+`$RUNTIME_DIRECTORY`, which is gone afterwards: write what you want to keep to a folder of `fstest1`. `real.py ~/build/dwerg-lab stop` ends
+the run that has the screens, whoever started it. `spikes/two-gpus/on-screens.sh` is a complete example.
+
+**What `labd` can tell about frames.** It reads JSON commands on stdin, and two are there for judging a game. `flips` with `after` gives every
+completed flip since that moment as `t` (nanoseconds, `CLOCK_MONOTONIC`), `output` and `seq`, the screen's refresh count: the time between
+flips as a series, with nothing sampled. `watch` takes `regions` of an output, in its pixels, and from then on every frame in `settle` names
+the regions that changed, which tells for a window which flips brought a new frame of it. A frame that is identical to the one before
+does not count as new, so give the game something that always moves, such as MangoHud's counter.
+
+**How a game feels.** `dev/lab/feel/feel.py` stands on its own and works beside any compositor. `record <dir>` writes every flip and the
+NVIDIA GPU's readings until its stdin closes, `report <dir>` turns them into the times between frames, the hitches and a graph in
+`feel.svg`, and `compare <dir>...` sets runs beside each other. Put the game's own frame times (`game.csv`, from MangoHud) and the part of the run
+that counts (`window.json`) in the same folder and it uses them. It has a trace instance of its own, so it can run in the same
+session as `labd`. `click.py` beside it presses a mouse button and measures until the picture answers, and `windows.ps1` makes the same
+recording on Windows, for the same report. None of them takes a lock: start those for Linux inside a `real.py` session, as
+`spikes/two-gpus/game-on-screens.sh` does. A flip says that the screen got a frame, not that the game drew it, so read its numbers
+next to the game's.
 
 ## Drop in a Dwerg build
 
@@ -131,9 +185,11 @@ Arch's kernel are checked against `dev/lab/vm/alarm.asc` and `dev/lab/vm/arch.as
 | --- | --- |
 | First changed frame | From just before the input event is written to `/dev/uinput` until the kernel reports the first flip whose picture differs. For a chord that is its last key going down; for a lone modifier it is the key coming up, because a desktop cannot know before that; for a swipe, the first movement |
 | Settled | The same start, until the last frame that changed before the picture stood still. It includes the length of the animation, so shorter is not always better |
-| Refreshes missed | Between those two frames, refreshes of a moving screen that brought no new frame, as a share of all |
-| Longest gap | The longest time between two frames in there |
+| Refreshes missed | Between those two frames, refreshes of a moving screen that brought no new frame, as a share of all. More than 200 ms without one counts as a wait the desktop means, such as before a popup fades |
+| Longest gap | The longest time between two frames in there, waits included, so a stall that is too long to count above still shows |
 | Memory | `Pss + SwapPss` of every process in the test user's systemd slice, the same sum as `docs/research/session-services.md`. The test windows and `labd` run outside the slice |
+| GPU memory | What the kernel's DRM statistics (Intel) and `nvidia-smi` (NVIDIA) report for the session's processes. Only on real hardware |
+| Power | The processor package's energy counter (RAPL) over the same 20 s, Intel GPU included and NVIDIA's not. Only on real hardware |
 | Wakeups, processor time | `/proc/<pid>/task/*/schedstat` over 20 s: times any thread was put on a processor, and for how long |
 
 **Input.** Events go in through uinput, so they pass the kernel, libinput and the desktop exactly like a keyboard's. The
@@ -184,3 +240,9 @@ next because Mesa's software renderer and GNOME's garbage collector do. The repo
 overlap, the medians are further apart than either range is wide, and each side has at least four samples. By chance that happens less
 than once in a hundred numbers; with two samples it is one in five. Memory and idle work give one sample per session, so they need
 `--times 4`.
+
+On the g815's own screens, GNOME against itself with one session in each slot, three rounds, the same day: the medians of when a step
+settles are a few percent apart, the whole session after login takes 418 and 424 MiB, and the report names no winner. The first round
+is slower than the later two (the overview's first frame after 33 ms, then 16), so do not judge by one round. GPU memory after long
+use was 616 and 398 MiB, and power at rest 10.9 and 5.8 W for the processor and its GPU: both need several sessions before they say
+anything.

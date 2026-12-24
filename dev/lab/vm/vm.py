@@ -17,7 +17,7 @@ and the private copy deleted. QEMU itself exits when this process does.
 
 The lab copies hosts/<name>.toml here as bin/host.json.
 """
-import argparse, fcntl, json, os, platform, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import argparse, fcntl, json, os, platform, select, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 LAB = Path(sys.argv[1])
@@ -47,6 +47,24 @@ def quota():
     return f"CPUQuota={100 * HOST['cores_away' if away() else 'cores_present']}%"
 
 
+class WhileAsked:
+    """Around a wait: ends this script when the driver at the other end of stdin is gone."""
+
+    def __enter__(self):
+        self.over = threading.Event()
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        end = select.poll()
+        end.register(0, select.POLLHUP)
+        while not self.over.is_set():
+            if end.poll(500):
+                os._exit(1)
+
+    def __exit__(self, *_):
+        self.over.set()
+
+
 def behave(timed):
     """Starts this script again below everyone else's work, and on Linux in a scope with limits."""
     if os.environ.get("LAB_SCOPE"):
@@ -63,7 +81,8 @@ def behave(timed):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             print("someone else is measuring here, waiting for them", file=sys.stderr, flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            with WhileAsked():
+                fcntl.flock(lock, fcntl.LOCK_EX)
         os.set_inheritable(lock, True)
     game = out_of("pgrep", "-U", str(os.getuid()), "-af", "SteamLaunch|gamescope|wineserver").strip()
     if game:

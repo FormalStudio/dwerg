@@ -5,16 +5,17 @@
 //! that changed nothing visible is told apart from one that did. Cursor movement does not count: the
 //! cursor is a plane of its own and leaves the primary buffer alone.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use crate::clock;
 #[cfg(target_env = "gnu")]
 use crate::gpu::{Buffer, Gpu, Plane};
+use crate::{clock, ours};
 #[cfg(target_env = "gnu")]
 use std::{cell::OnceCell, path::PathBuf};
 
@@ -87,6 +88,15 @@ struct GetFb2 {
 
 #[repr(C)]
 #[derive(Default)]
+struct CrtcSequence {
+    crtc_id: u32,
+    active: u32,
+    sequence: u64,
+    sequence_ns: i64,
+}
+
+#[repr(C)]
+#[derive(Default)]
 struct MapDumb {
     handle: u32,
     pad: u32,
@@ -125,9 +135,17 @@ impl Card {
         // SAFETY: DROP_MASTER takes no argument.
         unsafe { libc::ioctl(file.as_raw_fd(), 0x641f) };
         let mut card = Self { file, reader: Reader::Map };
+        // The question below is numbered in the driver's own range, so only virtio may be asked.
+        let mut name = [0u8; 16];
+        // struct drm_version: the numbers, then a length and an address for each of three texts
+        let mut version = [0, 0, name.len() as u64, name.as_mut_ptr() as u64, 0, 0, 0, 0];
+        card.call(0x00, &mut version)?;
+        let virtio = name.starts_with(b"virtio_gpu\0");
         let mut answer = 0i32;
-        // VIRTGPU_GETPARAM of VIRTGPU_PARAM_3D_FEATURES, which only a virtio card knows.
-        let virtio = card.call(0x43, &mut [1u64, &raw mut answer as u64]).is_ok();
+        if virtio {
+            // VIRTGPU_GETPARAM of VIRTGPU_PARAM_3D_FEATURES
+            card.call(0x43, &mut [1u64, &raw mut answer as u64])?;
+        }
         if !virtio || answer != 0 {
             card.reader = Reader::gpu(path)?;
         }
@@ -152,6 +170,12 @@ impl Card {
         let mut c = GetCrtc { crtc_id: id, ..Default::default() };
         self.call(0xA1, &mut c)?;
         Ok(c)
+    }
+
+    /// The refresh counter of an output, from a driver that has one.
+    fn sequence(&self, crtc: u32) -> Option<u64> {
+        let mut answer = CrtcSequence { crtc_id: crtc, ..Default::default() };
+        self.call(0x3b, &mut answer).ok().map(|()| answer.sequence)
     }
 
     /// The buffer's pixels, or at least one in `step` of them each way.
@@ -331,7 +355,28 @@ impl Picture {
     }
 }
 
+/// One completed flip, seen or not. The kernel reports all of them, so nothing is missing here even when
+/// looking at the pictures falls behind.
 #[derive(Clone, Copy, serde::Serialize)]
+pub struct Flip {
+    pub t: u64,
+    pub output: usize,
+    /// The refresh it landed on, counted by the hardware. Always 0 with a driver that does not count.
+    pub seq: u32,
+}
+
+/// A part of an output, such as a window, whose changes are told apart.
+#[derive(Clone, serde::Deserialize)]
+pub struct Region {
+    name: String,
+    output: usize,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Clone, serde::Serialize)]
 pub struct Frame {
     /// When the display took it, nanoseconds of CLOCK_MONOTONIC.
     pub t: u64,
@@ -340,13 +385,17 @@ pub struct Frame {
     pub ppm: u32,
     /// The rows between which something changed.
     pub rows: [u32; 2],
+    /// The regions in which something changed.
+    pub regions: Vec<String>,
     /// What looking at this frame cost the guest, in microseconds.
     pub cost: u32,
 }
 
 #[derive(Default)]
 struct Log {
+    flips: Vec<Flip>,
     frames: Vec<Frame>,
+    regions: Vec<Region>,
     recording: Option<Vec<(u64, usize, Picture)>>,
     error: Option<String>,
 }
@@ -375,7 +424,10 @@ fn slots(cards: &[Card]) -> io::Result<Vec<(&Card, u32)>> {
     Ok(all)
 }
 
+/// What one output showed last.
 struct Seen {
+    /// Its slot within the card.
+    place: usize,
     fb: u32,
     rows: Vec<u32>,
 }
@@ -392,20 +444,66 @@ impl Watcher {
         let pipe = BufReader::new(File::open(format!("{TRACE}/trace_pipe"))?);
 
         let shared: Arc<(Mutex<Log>, Condvar)> = Arc::default();
+        // A thread for each card, because looking at one can take longer than the other's refresh.
+        let mut lookers = Vec::new();
+        let mut before = 0;
+        for card in Card::all()? {
+            let (send, flips) = mpsc::channel::<Flip>();
+            let (first, count) = (before, card.crtcs()?.len());
+            before += count;
+            lookers.push((send, first..before));
+            let log = shared.clone();
+            std::thread::Builder::new().name("looker".into()).spawn(move || {
+                let mut seen: Vec<Seen> = (0..count).map(|place| Seen { place, fb: 0, rows: Vec::new() }).collect();
+                while let Ok(flip) = flips.recv() {
+                    // Of flips that waited, the last of each output is the one on screen now.
+                    let mut now = vec![None; count];
+                    for f in std::iter::once(flip).chain(flips.try_iter()) {
+                        now[f.output - first] = Some(f);
+                    }
+                    for f in now.into_iter().flatten() {
+                        if let Err(e) = look(&card, f, &mut seen[f.output - first], &log) {
+                            log.0.lock().unwrap().error = Some(e.to_string());
+                        }
+                    }
+                }
+            })?;
+        }
         let (log, cards) = (shared.clone(), Card::all()?);
-        std::thread::Builder::new().name("frames".into()).spawn(move || {
-            let mut seen: Vec<Seen> = Vec::new();
-            for line in pipe.lines() {
-                let result = line.and_then(|line| match stamp(&line) {
-                    Some(t) => look(&cards, t, &mut seen, &log),
-                    None => Ok(()),
-                });
-                if let Err(e) = result {
-                    log.0.lock().unwrap().error = Some(e.to_string());
+        std::thread::Builder::new().name("flips".into()).spawn(move || {
+            let mut files = HashMap::new();
+            for line in pipe.lines().map_while(Result::ok) {
+                let Some(event) = Event::parse(&line) else { continue };
+                let output = match event.output(&cards, &mut files) {
+                    Ok(Some(output)) => output,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        log.0.lock().unwrap().error = Some(e.to_string());
+                        continue;
+                    }
+                };
+                let flip = Flip { t: event.t, output, seq: event.seq };
+                log.0.lock().unwrap().flips.push(flip);
+                if let Some((send, _)) = lookers.iter().find(|(_, range)| range.contains(&output)) {
+                    let _ = send.send(flip);
                 }
             }
         })?;
         Ok(Self { shared, cards: Card::all()? })
+    }
+
+    /// The parts of the outputs to tell apart from now on.
+    pub fn watch(&self, regions: Vec<Region>) {
+        self.shared.0.lock().unwrap().regions = regions;
+    }
+
+    /// Every flip since `after`, and every frame that was looked at.
+    pub fn since(&self, after: u64) -> (Vec<Flip>, Vec<Frame>) {
+        let log = self.shared.0.lock().unwrap();
+        (
+            log.flips.iter().filter(|f| f.t > after).copied().collect(),
+            log.frames.iter().filter(|f| f.t > after).cloned().collect(),
+        )
     }
 
     pub fn outputs(&self) -> io::Result<Vec<Output>> {
@@ -441,7 +539,7 @@ impl Watcher {
             let done = since >= quiet && (last.is_some() || !expect);
             let left = deadline.saturating_duration_since(Instant::now());
             if done || left.is_zero() {
-                return (done, log.frames.iter().filter(|f| f.t > after).copied().collect());
+                return (done, log.frames.iter().filter(|f| f.t > after).cloned().collect());
             }
             let nap = if since < quiet { quiet - since } else { left };
             log = self.shared.1.wait_timeout(log, nap.min(left)).unwrap().0;
@@ -462,10 +560,13 @@ impl Watcher {
     }
 
     pub fn forget(&self) {
-        self.shared.0.lock().unwrap().frames.clear();
+        let mut log = self.shared.0.lock().unwrap();
+        log.frames.clear();
+        log.flips.clear();
     }
 
     pub fn picture(&self, output: usize) -> io::Result<Picture> {
+        ours()?;
         let (card, id) = *slots(&self.cards)?.get(output).ok_or_else(|| io::Error::other("no such output"))?;
         // The buffer can be flipped away and freed between the two calls.
         for _ in 0..5 {
@@ -480,53 +581,121 @@ impl Watcher {
     }
 }
 
-/// `  comm-pid  [cpu] flags  seconds.micros: drm_vblank_event_delivered: ...` to nanoseconds.
-fn stamp(line: &str) -> Option<u64> {
-    let head = line.split(": drm_vblank_event_delivered").next().filter(|h| h.len() < line.len())?;
-    let (s, us) = head.rsplit(' ').next()?.split_once('.')?;
-    Some(s.parse::<u64>().ok()? * 1_000_000_000 + us.parse::<u64>().ok()? * 1000)
+/// What the kernel writes when it hands a completed flip to the program that asked for it.
+#[derive(Debug, PartialEq)]
+struct Event {
+    t: u64,
+    /// The descriptor it goes to, by a scrambled address. Each card has its own.
+    file: String,
+    /// The output slot, counted within its card.
+    pipe: usize,
+    seq: u32,
 }
 
-fn look(cards: &[Card], t: u64, seen: &mut Vec<Seen>, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
-    for (output, (card, id)) in slots(cards)?.into_iter().enumerate() {
-        if seen.len() <= output {
-            seen.push(Seen { fb: 0, rows: Vec::new() });
-        }
-        let last = &mut seen[output];
-        let fb = card.crtc(id)?.fb_id;
-        if fb == last.fb {
-            continue;
-        }
-        last.fb = fb;
-        if fb == 0 {
-            continue;
-        }
-        let begin = Instant::now();
-        let Ok(m) = card.read(fb, (1, ROW_STEP)) else { continue };
-        let (w, h) = (m.fb.width as usize, m.fb.height as usize);
-        let fresh = last.rows.len() != w * h.div_ceil(ROW_STEP);
-        if fresh {
-            last.rows = vec![0; w * h.div_ceil(ROW_STEP)];
-        }
-        let (mut changed, mut rows) = (0usize, [u32::MAX, 0]);
-        for (y, old) in (0..h).step_by(ROW_STEP).zip(last.rows.chunks_exact_mut(w)) {
-            let new = m.row(y);
-            let n = new.iter().zip(old.iter()).filter(|(a, b)| a != b).count();
-            if n > 0 {
-                changed += n;
-                rows = [rows[0].min(y as u32), y as u32];
-                old.copy_from_slice(new);
-            }
-        }
-        let ppm = if fresh { 1_000_000 } else { (changed * 1_000_000).div_ceil(last.rows.len()) as u32 };
-        let mut log = shared.0.lock().unwrap();
-        if ppm > 0 && log.recording.is_some() {
-            let picture = card.read(fb, (RECORD_STEP, RECORD_STEP))?.picture(RECORD_STEP)?;
-            log.recording.as_mut().unwrap().push((t, output, picture));
-        }
-        log.frames.push(Frame { t, output, ppm, rows, cost: begin.elapsed().as_micros() as u32 });
-        shared.1.notify_all();
+impl Event {
+    /// `  comm-pid  [cpu] flags  seconds.micros: drm_vblank_event_delivered: file=.., crtc=0, seq=1`
+    fn parse(line: &str) -> Option<Self> {
+        let (head, tail) = line.split_once(": drm_vblank_event_delivered: ")?;
+        let (s, us) = head.rsplit(' ').next()?.split_once('.')?;
+        let field = |name: &str| tail.split(", ").find_map(|f| f.trim().strip_prefix(name));
+        Some(Self {
+            t: s.parse::<u64>().ok()? * 1_000_000_000 + us.parse::<u64>().ok()? * 1000,
+            file: field("file=")?.into(),
+            pipe: field("crtc=")?.parse().ok()?,
+            seq: field("seq=")?.parse().ok()?,
+        })
     }
+
+    /// The output it is about. The event does not name its card. With several that have a screen at this
+    /// slot, it is the one whose refresh counter stands where the event says.
+    fn output(&self, cards: &[Card], files: &mut HashMap<String, usize>) -> io::Result<Option<usize>> {
+        let (mut first, mut candidates) = (0, Vec::new());
+        for (n, card) in cards.iter().enumerate() {
+            let crtcs = card.crtcs()?;
+            if let Some(id) = crtcs.get(self.pipe) {
+                if files.get(&self.file) == Some(&n) {
+                    return Ok(Some(first + self.pipe));
+                }
+                if card.crtc(*id)?.mode_valid != 0 {
+                    candidates.push((n, first + self.pipe, card.sequence(*id)));
+                }
+            }
+            first += crtcs.len();
+        }
+        if let [(n, output, _)] = candidates[..] {
+            files.insert(self.file.clone(), n);
+            return Ok(Some(output));
+        }
+        let mut exact = candidates.iter().filter(|c| c.2.is_some_and(|s| s.abs_diff(self.seq as u64) <= 1));
+        Ok(match (exact.next(), exact.next()) {
+            (Some((n, output, _)), None) => {
+                files.insert(self.file.clone(), *n);
+                Some(*output)
+            }
+            _ => None,
+        })
+    }
+}
+
+fn look(card: &Card, flip: Flip, last: &mut Seen, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
+    // Another session's screen is not looked at.
+    if ours().is_err() {
+        return Ok(());
+    }
+    let Some(&id) = card.crtcs()?.get(last.place) else { return Ok(()) };
+    let fb = card.crtc(id)?.fb_id;
+    if fb == last.fb {
+        return Ok(());
+    }
+    last.fb = fb;
+    if fb == 0 {
+        return Ok(());
+    }
+    let begin = Instant::now();
+    let m = match card.read(fb, (1, ROW_STEP)) {
+        Ok(m) => m,
+        // The kernel no longer knows a buffer that was flipped away and freed meanwhile.
+        Err(e) if e.raw_os_error().is_some() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let regions: Vec<Region> =
+        shared.0.lock().unwrap().regions.iter().filter(|r| r.output == flip.output).cloned().collect();
+    let mut hit = vec![false; regions.len()];
+    let (w, h) = (m.fb.width as usize, m.fb.height as usize);
+    let fresh = last.rows.len() != w * h.div_ceil(ROW_STEP);
+    if fresh {
+        last.rows = vec![0; w * h.div_ceil(ROW_STEP)];
+    }
+    let (mut changed, mut rows) = (0usize, [u32::MAX, 0]);
+    for (y, old) in (0..h).step_by(ROW_STEP).zip(last.rows.chunks_exact_mut(w)) {
+        let new = m.row(y);
+        let n = new.iter().zip(old.iter()).filter(|(a, b)| a != b).count();
+        if n > 0 {
+            changed += n;
+            rows = [rows[0].min(y as u32), y as u32];
+            for (r, hit) in regions.iter().zip(&mut hit).filter(|(r, _)| (r.y..r.y + r.height).contains(&y)) {
+                let across = r.x.min(w)..(r.x + r.width).min(w);
+                *hit |= new[across.clone()] != old[across];
+            }
+            old.copy_from_slice(new);
+        }
+    }
+    let ppm = if fresh { 1_000_000 } else { (changed * 1_000_000).div_ceil(last.rows.len()) as u32 };
+    let recording = ppm > 0 && shared.0.lock().unwrap().recording.is_some();
+    let picture = if recording { Some(card.read(fb, (RECORD_STEP, RECORD_STEP))?.picture(RECORD_STEP)?) } else { None };
+    let mut log = shared.0.lock().unwrap();
+    if let (Some(picture), Some(film)) = (picture, log.recording.as_mut()) {
+        film.push((flip.t, flip.output, picture));
+    }
+    log.frames.push(Frame {
+        t: flip.t,
+        output: flip.output,
+        ppm,
+        rows,
+        regions: regions.into_iter().zip(hit).filter(|(_, hit)| *hit).map(|(r, _)| r.name).collect(),
+        cost: begin.elapsed().as_micros() as u32,
+    });
+    shared.1.notify_all();
     Ok(())
 }
 
@@ -545,7 +714,7 @@ mod tests {
     #[test]
     fn trace_lines_give_their_time() {
         let line = "  <idle>-0       [002] d.h1.   123.456789: drm_vblank_event_delivered: file=0, crtc=1, seq=9";
-        assert_eq!(stamp(line), Some(123_456_789_000));
-        assert_eq!(stamp("CPU:2 [LOST 3 EVENTS]"), None);
+        assert_eq!(Event::parse(line), Some(Event { t: 123_456_789_000, file: "0".into(), pipe: 1, seq: 9 }));
+        assert_eq!(Event::parse("CPU:2 [LOST 3 EVENTS]"), None);
     }
 }
