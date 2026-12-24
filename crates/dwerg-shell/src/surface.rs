@@ -26,7 +26,13 @@ use wayland_client::{
     globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry::WlRegistry, wl_surface::WlSurface},
 };
-use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;
+use wayland_protocols::xdg::{
+    activation::v1::client::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1},
+        xdg_activation_v1::XdgActivationV1,
+    },
+    shell::client::xdg_popup::XdgPopup,
+};
 
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
@@ -180,6 +186,20 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
     Ok(desktop)
 }
 
+/// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
+/// and with nothing from a compositor that has no such tokens.
+pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<String>, &mut App) + 'static) {
+    let link = cx.default_global::<Link>().clone();
+    let mut shared = link.0.borrow_mut();
+    match shared.wayland.as_ref().and_then(|wayland| wayland.ask_token(app_id)) {
+        Some(token) => drop(shared.tokens.insert(token, Box::new(then))),
+        None => {
+            drop(shared);
+            then(None, cx);
+        }
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
 pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {
@@ -189,6 +209,7 @@ pub(crate) fn wayland_flush(object: &impl Proxy) {
 }
 
 type Listener<E> = Rc<dyn Fn(E, &mut App)>;
+type Then = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 struct Known {
     window: SurfaceRoleEvents,
@@ -197,9 +218,21 @@ struct Known {
 
 struct Wayland {
     shell: DwergShellV1,
+    activation: Option<XdgActivationV1>,
     queue: QueueHandle<Heard>,
     /// Until the first window is there and something can read it.
     unread: Option<EventQueue<Heard>>,
+}
+
+impl Wayland {
+    /// Names no press, for the compositor takes the shell's word that there was one.
+    fn ask_token(&self, app_id: &str) -> Option<ObjectId> {
+        let token = self.activation.as_ref()?.get_activation_token(&self.queue, ());
+        token.set_app_id(app_id.to_owned());
+        token.commit();
+        wayland_flush(&token);
+        Some(token.id())
+    }
 }
 
 #[derive(Default)]
@@ -207,6 +240,7 @@ struct Shared {
     wayland: Option<Wayland>,
     surfaces: HashMap<ObjectId, Known>,
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+    tokens: HashMap<ObjectId, Then>,
 }
 
 #[derive(Clone, Default)]
@@ -223,7 +257,8 @@ impl Link {
     ) -> anyhow::Result<RoleObject> {
         let mut shared = self.0.borrow_mut();
         if shared.wayland.is_none() {
-            shared.wayland = Some(connect(&context.surface)?);
+            let backend = context.surface.backend().upgrade().context("GPUI has no connection")?;
+            shared.wayland = Some(connect(&Connection::from_backend(backend))?);
         }
         let wayland = shared.wayland.as_ref().context("just connected")?;
         let name = options.name.to_owned();
@@ -285,19 +320,25 @@ impl Link {
                     listener(event, cx);
                 }
             }
+            Event::Token(id, token) => {
+                let then = self.0.borrow_mut().tokens.remove(&id);
+                if let Some(then) = then {
+                    then(Some(token), cx);
+                }
+            }
         }
     }
 }
 
-/// Finds the global on GPUI's own connection.
-fn connect(surface: &WlSurface) -> anyhow::Result<Wayland> {
-    let backend = surface.backend().upgrade().context("GPUI has no connection")?;
-    let (globals, unread) = registry_queue_init::<Heard>(&Connection::from_backend(backend))?;
+/// Finds the globals on GPUI's own connection.
+fn connect(connection: &Connection) -> anyhow::Result<Wayland> {
+    let (globals, unread) = registry_queue_init::<Heard>(connection)?;
     let queue = unread.handle();
     let shell = globals
         .bind(&queue, 1..=dwerg_protocol::VERSION, ())
         .context("this compositor has no dwerg_shell_v1 for this process, which Dwerg starts itself")?;
-    Ok(Wayland { shell, queue, unread: Some(unread) })
+    let activation = globals.bind(&queue, 1..=1, ()).ok();
+    Ok(Wayland { shell, activation, queue, unread: Some(unread) })
 }
 
 /// Does what every surface needs, and returns what only its owner can answer.
@@ -370,6 +411,7 @@ impl SurfaceRoleObject for RoleObject {
 enum Event {
     Surface(ObjectId, dwerg_surface_v1::Event),
     Desktop(ObjectId, DesktopEvent),
+    Token(ObjectId, String),
 }
 
 /// What the queue has read and nobody has been told yet.
@@ -402,6 +444,22 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
     }
 }
 
+impl Dispatch<XdgActivationTokenV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        asked: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            heard.0.push(Event::Token(asked.id(), token));
+            asked.destroy();
+        }
+    }
+}
+
 impl Dispatch<WlRegistry, GlobalListContents> for Heard {
     fn event(
         _: &mut Self,
@@ -415,3 +473,120 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 }
 
 delegate_noop!(Heard: DwergShellV1);
+delegate_noop!(Heard: XdgActivationV1);
+
+#[cfg(test)]
+mod tests {
+    use std::{os::unix::net::UnixStream, sync::Arc, thread, time::Duration};
+
+    use dwerg_protocol::server::dwerg_shell_v1::{self, DwergShellV1 as Shell};
+    use wayland_protocols::xdg::activation::v1::server::{
+        xdg_activation_token_v1::{self, XdgActivationTokenV1 as Token},
+        xdg_activation_v1::{self, XdgActivationV1 as Activation},
+    };
+    use wayland_server::{self as server, DataInit, Display, DisplayHandle, GlobalDispatch, New, Resource};
+
+    use super::*;
+
+    /// A compositor that has tokens, or none, for as long as its client is there.
+    struct Server(String);
+
+    fn serve(tokens: bool) -> Connection {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        thread::spawn(move || {
+            let mut display = Display::<Server>::new().unwrap();
+            let mut handle = display.handle();
+            handle.create_global::<Server, Shell, ()>(1, ());
+            if tokens {
+                handle.create_global::<Server, Activation, ()>(1, ());
+            }
+            let client = handle.insert_client(theirs, Arc::new(())).unwrap();
+            let mut server = Server(String::new());
+            while client.get_credentials(&handle).is_ok() {
+                display.dispatch_clients(&mut server).unwrap();
+                display.flush_clients().unwrap();
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Connection::from_socket(ours).unwrap()
+    }
+
+    impl<R: Resource + 'static> GlobalDispatch<R, ()> for Server
+    where
+        Self: server::Dispatch<R, ()>,
+    {
+        fn bind(
+            _: &mut Self,
+            _: &DisplayHandle,
+            _: &server::Client,
+            new: New<R>,
+            (): &(),
+            init: &mut DataInit<'_, Self>,
+        ) {
+            init.init(new, ());
+        }
+    }
+
+    impl server::Dispatch<Shell, ()> for Server {
+        fn request(
+            _: &mut Self,
+            _: &server::Client,
+            _: &Shell,
+            _: dwerg_shell_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            _: &mut DataInit<'_, Self>,
+        ) {
+        }
+    }
+
+    impl server::Dispatch<Activation, ()> for Server {
+        fn request(
+            _: &mut Self,
+            _: &server::Client,
+            _: &Activation,
+            request: xdg_activation_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            init: &mut DataInit<'_, Self>,
+        ) {
+            if let xdg_activation_v1::Request::GetActivationToken { id } = request {
+                init.init(id, ());
+            }
+        }
+    }
+
+    impl server::Dispatch<Token, ()> for Server {
+        fn request(
+            server: &mut Self,
+            _: &server::Client,
+            token: &Token,
+            request: xdg_activation_token_v1::Request,
+            (): &(),
+            _: &DisplayHandle,
+            _: &mut DataInit<'_, Self>,
+        ) {
+            match request {
+                xdg_activation_token_v1::Request::SetAppId { app_id } => server.0 = app_id,
+                xdg_activation_token_v1::Request::Commit => token.done(format!("for {}", server.0)),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_for_an_app_and_none_where_there_are_none() {
+        let mut wayland = connect(&serve(true)).unwrap();
+        let mut queue = wayland.unread.take().unwrap();
+        let mut heard = Heard::default();
+        let asked = ["org.example.Notes", "org.example.Files"].map(|app| (wayland.ask_token(app).unwrap(), app));
+        queue.roundtrip(&mut heard).unwrap();
+        let answers = heard.0.drain(..).map(|event| match event {
+            Event::Token(id, token) => (id, token),
+            _ => panic!("something else"),
+        });
+        assert_eq!(answers.collect::<Vec<_>>(), asked.map(|(id, app)| (id, format!("for {app}"))));
+
+        assert!(connect(&serve(false)).unwrap().ask_token("org.example.Notes").is_none());
+    }
+}

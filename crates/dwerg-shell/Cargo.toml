@@ -23,7 +23,10 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
 
 [dev-dependencies]
+dwerg-protocol = { workspace = true, features = ["client", "server"] }
 tempfile.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "server"] }
+wayland-server.workspace = true
 
 [lints]
 workspace = true

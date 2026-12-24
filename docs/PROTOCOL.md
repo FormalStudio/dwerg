@@ -104,6 +104,12 @@ preview through every motion.
   menu: it takes the keyboard, and a press outside closes it and all under it, but not the surface it hangs from. Without one it is a tooltip.
 * No role is the child of another. A popup belongs to a rectangle in the panel or in a `bar_item` through `set_anchor`.
 
+## Starting an app
+
+The shell asks `xdg_activation_v1` for a token before it starts an app, and gives it to the app. It names the app and no press. A token that
+the shell's own client asked for is good without a serial, since the shell starts nothing unless the user asked for it, with a key as well
+as with the pointer. Without the global the app starts without a token.
+
 ## Dragging
 
 | Between | How |

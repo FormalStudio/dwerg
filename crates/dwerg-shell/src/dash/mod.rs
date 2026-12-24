@@ -283,9 +283,9 @@ impl Dash {
     }
 
     /// Does what a click on the item does. With `another` it opens one more window of the app.
-    fn press(&self, item: &Item, another: bool, cx: &App) {
+    fn press(&self, item: &Item, another: bool, cx: &mut App) {
         match item {
-            Item::App(id) => self.apps.read(cx).press(id, another, cx),
+            Item::App(id) => self.apps.update(cx, |apps, cx| apps.press(id, another, cx)),
             Item::Grid => {
                 let desktop = self.desktop.read(cx);
                 desktop.show(if desktop.overview == Overview::Apps { Overview::Windows } else { Overview::Apps });

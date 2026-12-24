@@ -8,6 +8,7 @@ use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
 use crate::{
     model::{Desktop, Overview},
+    surface::activation_token,
     words,
 };
 
@@ -112,7 +113,7 @@ impl Apps {
 
     /// Does what a click on an app does: goes to its window or starts it. With `another` it opens one more window, if
     /// the app can.
-    pub fn press(&self, id: &str, another: bool, cx: &App) {
+    pub fn press(&self, id: &str, another: bool, cx: &mut App) {
         let Some(entry) = self.entries.iter().find(|entry| entry.id == id) else { return };
         let app = self.installed.as_ref().and_then(|installed| installed.get(id));
         let another = another || self.dock.click == Click::NewWindow;
@@ -172,14 +173,17 @@ impl Apps {
         });
     }
 
-    fn launch(&self, app: Installed, what: Start, cx: &App) {
-        cx.background_spawn(async move {
-            if let Err(error) = apps::start(&app, &what, None).await {
-                tracing::error!("{} did not start: {error}", app.id);
-            }
-        })
-        .detach();
+    fn launch(&self, app: Installed, what: Start, cx: &mut App) {
         self.desktop.read(cx).show(Overview::Closed);
+        let id = app.id.clone();
+        activation_token(&id, cx, move |token, cx| {
+            cx.background_spawn(async move {
+                if let Err(error) = apps::start(&app, &what, token.as_deref()).await {
+                    tracing::error!("{} did not start: {error}", app.id);
+                }
+            })
+            .detach();
+        });
     }
 }
 
