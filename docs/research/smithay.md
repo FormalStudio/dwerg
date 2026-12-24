@@ -5,8 +5,8 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `2507dfec98b404d1b8660047f10014026a600449`. The tag `dwerg-2026-12-24` keeps `09195117`, the head before the review's
-  fixes, for whoever still pins it.
+* Head: `8e5fa26a4579bca729cbd49903c010b8bc5ee9af`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+  keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
 
@@ -21,11 +21,12 @@ which ShojiWM keeps using and which nothing here touches.
 | `887e4c70` | `framebuffer_capture_region`: an effect says what it reads outside its geometry | Blur without trails | No |
 | `b76414c4` | A texture keeps its framebuffer object | NVIDIA stalls in `glDeleteFramebuffers`; blur binds textures every frame | No |
 | `16c4ae98` | An element that appears does not damage what is below it | A popup's first frame redrew the whole output | No |
-| `dbf8e79a` | Text input stays reachable, and is taken back, in the cases `set_compositor_input_method` misses when the compositor is the input method | Emoji picker | No |
-| `79a71e88` | `TextInputHandle::text_field` | Emoji picker at the caret, nothing remembered from password fields | No |
-| `ee674b16` | A paste that leaves the clipboard with its owner | Emoji into apps without text-input | No |
-| `f0505724` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
-| `2507dfec` | `X11Wm::connection` | Emoji into X11 apps, see below | No |
+| `2b65a073` | Text input stays reachable, and is taken back, in the cases `set_compositor_input_method` misses when the compositor is the input method | Emoji picker | No |
+| `b203536e` | `TextInputHandle::text_field` | Emoji picker at the caret, nothing remembered from password fields | No |
+| `66ca0109` | A paste that leaves the clipboard with its owner | Emoji into apps without text-input | No |
+| `4053a978` | `inject_text_keysyms` sends its keymaps to the focused client only | Typing into a Wayland app must not undo what is bound for X11 apps | No |
+| `f8c9ec85` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
+| `8e5fa26a` | `X11Wm::connection` | Emoji into X11 apps, see below | No |
 
 These came out different from `formal`:
 
@@ -83,6 +84,17 @@ There is no timer. The paste ends, and the client gets the real clipboard back:
 
 A client that has read the offer can read it again, so the read is no sign to end it. One that reads late, from the offer it already has, still gets the data.
 
+**When the focused app owns the clipboard, Dwerg types.** GTK 4, Qt and Chromium ignore every offer while a source of their own is the selection, so the
+app would paste what the user copied in it. `offer_data_device_paste` offers nothing then and returns `false`, and Dwerg calls
+`KeyboardHandle::inject_text_keysyms` in place of the paste shortcut.
+
+**Why the paste stays the first choice.** Typing would do without a clipboard and without knowing the app's paste shortcut, but it does not arrive everywhere:
+Chromium's `KeyEvent::GetCharacter` drops characters above U+FFFF, which most emoji are. GTK 4 and Qt take them. Current Chromium has text-input-v3 on by
+default and needs neither way; an Electron app without it needs the paste. This was read in the toolkits' sources, not run.
+
+One case is left without an answer: such an Electron app that owns the clipboard itself. A typed emoji above U+FFFF does not appear in it. Taking the clipboard
+from it would work and lose what the user copied, so Dwerg does not.
+
 ## Typing into X11 apps
 
 The paste does not reach them: it goes to `wl_data_device`, and X11 apps get the clipboard from `X11Wm`, whose `new_selection` takes the
@@ -91,20 +103,25 @@ in its source and in Xwayland 24.1's, and not run:
 
 1. **Find a spare keycode.** `X11Wm::connection()` (our patch) is the window manager's `x11rb` connection. `get_keyboard_mapping` shows the keycodes
    without keysyms.
-2. **Bind it.** `change_keyboard_mapping` with one keysym per keycode: `0x01000000` plus the code point, or the code point itself for Latin-1. With one keysym Shift
-   changes nothing. The server applies it to the core keyboard and to every device behind it, Xwayland's own included. Wait with `.check()`: when the reply is there, the binding
+2. **Let earlier keymaps arrive.** A new `wl_keyboard.keymap`, at a change of layout, replaces the map of Xwayland's keyboard and every binding with it. One that still
+   sits in the Wayland buffer would go out together with the key and undo the binding just before it. So call `flush_clients()` on the display, and then `sync()` on the X connection: a
+   server that is busy with this connection reads its next request without looking at the Wayland socket. The reply to `sync()` leaves when it goes back to polling, and there it
+   reads the Wayland events before any further request.
+3. **Bind it.** `change_keyboard_mapping` with two keysyms per keycode, the same one twice: `0x01000000` plus the code point, or the code point itself for Latin-1. A single keysym
+   with a case is expanded to its small and capital form, so É would be typed as é. Twice the same gives É with and without Shift. The server applies it to the core keyboard and to every device behind it, Xwayland's own included. Wait with `.check()`: when the reply is there, the binding
    holds for every key that comes later on any socket.
-3. **Press it over `wl_keyboard`**, with `KeyboardHandle::input_forward`, or `input_forward_bypassing_grab` while the picker borrows the keyboard. Real keys take the same way,
+4. **Press it over `wl_keyboard`**, with `KeyboardHandle::input_forward`, or `input_forward_bypassing_grab` while the picker borrows the keyboard. Real keys take the same way,
    so the order between them is the order of the calls. XTEST is the wrong way in: its requests come over another socket, with no order against real keys, and it is another device, so the
    server swaps the core keymap at each change between the two.
-4. **Do not restore at once.** An app that hears of a new mapping asks the server for it, and gets the one of that moment. A binding taken back right after the key is gone by then, and the app
+5. **Do not restore at once.** An app that hears of a new mapping asks the server for it, and gets the one of that moment. A binding taken back right after the key is gone by then, and the app
    sees no character. Leave it: the keycode had no use. A text with several code points takes a keycode for each, and the next text takes others, oldest first.
 
-A held Ctrl, Alt or Super still applies to the key, so type when `modifier_state()` has none. A new `wl_keyboard.keymap`, at a change of layout, replaces the
-map of Xwayland's keyboard and the bindings with it, so bind before every text.
+A held Ctrl, Alt or Super still applies to the key, so type when `modifier_state()` has none. Bind before every text, since a change of layout in between has taken the
+bindings away, and change no keymap between step 2 and the last key.
 
-`KeyboardHandle::inject_text_keysyms` (upstream) types keysyms into the focused client with a keymap of its own and puts the seat's keymap back in the same burst. That is point 4,
-so it suits Wayland clients, which take the events in order, and not X11 ones.
+`KeyboardHandle::inject_text_keysyms` (upstream) types keysyms into the focused client with a keymap of its own and puts the seat's keymap back in the same burst. That is point 5,
+so it suits Wayland clients, which take the events in order, and not X11 ones. Upstream sends those keymaps to every client, Xwayland too, which would take the bindings away; our
+patch sends them to the focused client alone.
 
 ## Text input when the compositor is the input method
 
@@ -177,11 +194,11 @@ The compositor half (`comp`, features `wayland_frontend, renderer_gl, use_system
 
 Run on 2026-12-24 in the `dwerg-dev` image on the skaibox.
 
-* `cargo test --features test_all_features`: 104 unit tests and 98 doc tests pass, 11 doc tests are marked ignored upstream.
+* `cargo test --features test_all_features`: 107 unit tests and 98 doc tests pass, 11 doc tests are marked ignored upstream.
 * Clippy with `-D warnings` passes for smithay, anvil, smallvil and smithay-drm-extras. anvil and `wlcs_anvil` build.
 * These feature sets check: Dwerg's four (`wayland_frontend, renderer_gl, use_system_lib, desktop`), `backend_drm` alone, `backend_drm, backend_gbm`.
 * wlcs against anvil, 1,225 tests: 196 pass, 695 fail, 334 skipped, on upstream `907cdaa7` and on the branch. Before the review's fixes each test had the same result on
-  both; after them the three counts are the same. The four
+  both; after the first review's the three counts are the same. It was not run again after the second review's. The four
   filters upstream's CI runs have no failure. Most of the 695 stop early: 341 test windows attach a buffer before the first
   configure, which Smithay refuses, and 266 time out. What such a test would have checked after that point is not compared.
 * Nothing here ran on a display: tearing, the VRR retry, the cursor moves and the overlay cursor compile and, where noted, have tests of
@@ -192,7 +209,7 @@ Run on 2026-12-24 in the `dwerg-dev` image on the skaibox.
 Upstream's `AI.md` wants AI-written code named as such in the commit message, a submitter who understands every line, and issue
 and pull request text written by a person. So the owner decides and sends; nothing has been sent.
 
-* Ready as they are, each a bug with a test or a small diff: opaque region rounding, the text input fixes, the damage of an appearing element.
+* Ready as they are, each a bug with a test or a small diff: opaque region rounding, the text input fixes, the keymaps of `inject_text_keysyms`, the damage of an appearing element.
 * Needs an API discussion first: `text_field`, `framebuffer_capture_region`, the paste offer, `UnderlyingStorage::Dmabuf`, `X11Wm::connection`, `update_cursor_position`.
 * Needs proof on hardware first: tearing flips, the VRR retry, framebuffer reuse (this version has not run on NVIDIA).
 

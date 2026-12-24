@@ -468,7 +468,8 @@ can take back the last insert (`delete_surrounding_text`), which the picker's Ba
    clipboard and gets the paste shortcut (Ctrl+Shift+V in terminals, by app id). There is no timer: it is offered the real clipboard
    again at a new selection, at the user's next key press or button, or when the focused surface changes. The real clipboard is never
    replaced. That matters, because setting it in Smithay cancels the client that owns it, after which there is nothing to put back.
-   The history sees neither step.
+   The history sees neither step. An app that owns the clipboard ignores such an offer, so it gets the text typed instead. Why typing
+   is not the rule for all: [smithay.md](research/smithay.md#a-paste-that-leaves-the-clipboard-alone).
 5. **X11 apps** get the text typed: a spare keycode is bound to the character through the window manager's X connection and pressed. The
    clipboard is not involved. How, and in what order against real keys: [smithay.md](research/smithay.md#typing-into-x11-apps).
 
