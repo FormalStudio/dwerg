@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `d38e4a91e2b36326bdab1f11cfcef5ada5fe9a65`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `8ecf957880b5ad30a732957223bd2404dfbb472f`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -53,6 +53,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `cfcf2fc5` | The blob with the mode is destroyed with the atomic surface that made it | Each display that went left one in the kernel, and each blob takes a number | No |
 | `41709c95` | `FrameFlags::SKIP_TESTS` renders a frame without a test commit | A test commit waits for the locks that setting the mode of another display holds, and the main thread with it | No |
 | `d38e4a91` | `shm::BufferMemory` lets another thread read a buffer without its `wl_buffer`, and says when the file was too short | The thread that uploads must not post errors or send the last release: a client's objects belong to the main thread | No |
+| `8ecf9578` | A reset of an atomic surface waits for the commits and tests of other threads | It destroys the mode's blob, which their request may name. Dwerg waits by itself, and the fork should not count on that | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium

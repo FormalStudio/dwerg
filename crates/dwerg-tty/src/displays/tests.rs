@@ -357,6 +357,9 @@ impl World {
         for (at, id) in &self.staying {
             self.check(known.contains(id), &format!("the display on {at} stays, and apps are told that it is gone"));
         }
+        let of_plain = self.displays.plain.map(|key| self.displays.entries.get(&key).map(|entry| &entry.place));
+        let wants_room = matches!(of_plain, None | Some(Some(Place::Waits | Place::Preparing)));
+        self.check(wants_room, "the others do without their planes, for a display that does not need it");
         let mut pipes: Vec<_> = self.displays.pipes().map(|screen| u32::from(screen.crtc)).collect();
         pipes.extend(self.displays.leaving.iter().map(|(crtc, _)| u32::from(*crtc)));
         self.check(pipes.iter().collect::<BTreeSet<_>>().len() == pipes.len(), "two displays have the same pipe");

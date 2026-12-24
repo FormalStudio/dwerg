@@ -223,8 +223,8 @@ impl Screen {
 
     /// Draws a frame, or finds planes for it, and leaves it with the display's compositor. While another display is given a
     /// mode, the kernel would only answer afterwards if something can be on a plane, so it is asked nothing then, and what was
-    /// not on its plane before is drawn. While one is asked what it is, its rate stays as it is: some drivers wait for that as well. It is plain, without overlay planes,
-    /// when another display needs what those take.
+    /// not on its plane before is drawn. While one is asked what it is, its rate stays as it is: some drivers wait for that as
+    /// well. It is plain, without overlay planes, when another display needs what those take.
     pub fn draw(
         &mut self,
         renderer: &mut Renderer,
