@@ -71,6 +71,8 @@ pub enum Command {
     ShowPointer,
     /// Give programs no picture of the screen, or give them pictures again.
     Lock(bool),
+    /// Have the GPU not finish the pictures that programs ask for, or finish them.
+    HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
     /// Press or let go of a button of the pointer.
@@ -462,6 +464,7 @@ impl State {
             },
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
+            Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),

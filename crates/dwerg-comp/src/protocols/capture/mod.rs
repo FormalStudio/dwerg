@@ -56,12 +56,23 @@ pub(super) struct Captures {
     copies: u64,
     /// Nothing is handed out while the screen is locked.
     locked: bool,
+    /// Copies that a test keeps from being done.
+    #[cfg(feature = "test-control")]
+    held: Option<Vec<Begun>>,
 }
 
 impl Captures {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
         wlr::offer(display, access);
-        Self { ext: ext::Globals::new(display, access), streams: Vec::new(), next: u32::MAX, copies: 0, locked: false }
+        Self {
+            ext: ext::Globals::new(display, access),
+            streams: Vec::new(),
+            next: u32::MAX,
+            copies: 0,
+            locked: false,
+            #[cfg(feature = "test-control")]
+            held: None,
+        }
     }
 }
 
@@ -250,6 +261,15 @@ impl State {
         self.redraw_all();
     }
 
+    /// Has no copy be done from now on, or lets them.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn hold_copies(&mut self, hold: bool) {
+        let held = std::mem::replace(&mut self.protocols.captures.held, hold.then(Vec::new));
+        for Begun { stream, number, reads, .. } in held.into_iter().flatten() {
+            self.copied(stream, number, reads);
+        }
+    }
+
     /// The size of what is captured, or none when it is not there.
     fn captured_size(&self, of: Of) -> Option<Size<i32, Pixels>> {
         match of {
@@ -366,6 +386,10 @@ impl State {
             }
         }
         self.protocols.captures.streams = streams;
+        #[cfg(feature = "test-control")]
+        if let Some(held) = &mut self.protocols.captures.held {
+            held.append(&mut begun);
+        }
         for Begun { stream, number, ready, reads } in begun {
             when_reached(&self.handle.clone(), self, &ready, move |state| state.copied(stream, number, reads));
         }

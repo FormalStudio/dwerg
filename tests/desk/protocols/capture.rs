@@ -397,20 +397,25 @@ fn a_locked_screen_gives_nothing_away() {
     assert!(streams[0].app.last(&frame, "Ready").is_some());
 }
 
-/// On a display so large that the software renderer is still at it when the lock comes.
 #[test]
 fn a_picture_that_is_being_copied_when_the_lock_comes_is_not_given() {
-    let desk = Desk::start(&["7680x4320"]);
+    let desk = Desk::start(&["640x480"]);
     let mut stream = Stream::output(&desk, Options::empty());
+    desk.control(&Command::HoldCopies(true));
     desk.control(&Command::Reset);
     stream.ask(None);
     assert!((0..20).any(|_| {
         desk.frame();
         desk.report().frames.iter().any(|frame| frame.captured > 0)
     }));
-    desk.control(&Command::Lock(true));
     stream.app.sync();
-    assert!(is_answered(&stream.app, stream.frame.as_ref().unwrap()));
+    let frame = stream.frame.clone().unwrap();
+    assert!(!is_answered(&stream.app, &frame));
+    desk.control(&Command::Lock(true));
+    desk.control(&Command::HoldCopies(false));
+    stream.app.sync();
+    assert!(stream.app.last(&frame, "Failed").is_some());
+    assert_eq!(stream.app.last(&frame, "Ready"), None);
 }
 
 #[test]
