@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `1a0a899bac89e44dbdf0cb0381a8ece135c6f9b5`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `d00ee84a348b77f2cfe05e62b860292bfb5bb9c6`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -28,6 +28,13 @@ which ShojiWM keeps using and which nothing here touches.
 | `f8c9ec85` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
 | `8e5fa26a` | `X11Wm::connection` | Emoji into X11 apps, see below | No |
 | `1a0a899b` | `TouchHandle::cancel` reaches fingers that are held still | A gesture or a drag that takes over a touch has to end it for the client | No |
+| `d6f6dd7b` | A read of a framebuffer leaves it readable | Follows from `b76414c4`: the next blit from a texture whose pixels were read copied nothing | No |
+| `012462ac` | The damage of a buffer that a client turned is where its surface shows it | The wrong part of such a window was drawn again | No |
+| `d4dffed5` | An anchor rectangle without a size is allowed | An app that places a popup at a point was ended | No |
+| `714adde9` | A subsurface moves with its parent's commit, and only what it committed is shown | Video and web content out of step with the window around it | No |
+| `9e60f632` | A viewport made after the first picture is checked for whole sizes. A second viewport or fractional scale is an error of the object that was asked | Our own check in `surface/mod.rs` can go | No |
+| `292f4c27` | A new buffer scale or transform counts without a new buffer | It was ignored until the next picture | No |
+| `d00ee84a` | Tests for the four above, from a client's side | | No |
 
 These came out different from `formal`:
 
