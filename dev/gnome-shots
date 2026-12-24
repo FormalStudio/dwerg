@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Takes the GNOME Shell reference screenshots in docs/research/gnome/shots with a headless
+# gnome-shell in a throwaway container, plus the actor geometry they are measured from.
+#
+#   dev/gnome-shots                  every scene, dark and light, scale 1 and 2
+#   dev/gnome-shots dark-1 light-2   only these variants
+#
+# BASE is the image to run in (default dwerg-dev, from dev/Dockerfile). It needs gnome-shell.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+base=${BASE:-dwerg-dev}
+out=$root/docs/research/gnome
+raw=$root/artifacts/gnome-shots
+variants=("$@")
+[ ${#variants[@]} -gt 0 ] || variants=(dark-1 dark-2 light-1 light-2)
+
+docker build -q -t dwerg-gnome-shots --build-arg "BASE=$base" "$here/gnome-shots.d" >/dev/null
+mkdir -p "$out/shots" "$raw"
+
+pids=()
+for v in "${variants[@]}"; do
+    mkdir -p "$raw/$v"
+    # glycin decodes the wallpaper inside bubblewrap, which needs to create user namespaces.
+    timeout 300 docker run --rm --network none --cpus 3 --shm-size 512m \
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN \
+        -v "$here/gnome-shots.d:/shots:ro" -v "$raw/$v:/out" \
+        -e SCHEME="${v%-*}" -e SCALE="${v#*-}" \
+        dwerg-gnome-shots python3 /shots/session.py >"$raw/$v/log" 2>&1 &
+    pids+=($!)
+done
+failed=0
+for i in "${!pids[@]}"; do
+    wait "${pids[$i]}" || { echo "${variants[$i]} failed, see $raw/${variants[$i]}/log" >&2; failed=1; }
+done
+[ $failed = 0 ] || exit 1
+
+for v in "${variants[@]}"; do
+    for f in "$raw/$v"/*.png; do
+        cp "$f" "$out/shots/$(basename "$f" .png)-$v.png"
+    done
+done
+[ ! -f "$raw/dark-1/geometry.json" ] || cp "$raw/dark-1/geometry.json" "$out/geometry.json"
+find "$out/shots" -name '*.png' -size +400k -exec echo "over 400 KB: {}" \;
+ls "$out/shots" | wc -l
