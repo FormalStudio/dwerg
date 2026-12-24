@@ -88,7 +88,14 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 
 impl Panel {
     fn new(shown: Shown, display: DisplayId, items: Items, cx: &mut Context<Self>) -> Self {
-        cx.observe(&shown.desktop, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.desktop, |panel, desktop, cx| {
+            // In the overview the search entry goes before it.
+            if panel.keyboard && desktop.read(cx).overview != Overview::Closed {
+                panel.set_keyboard(false, cx);
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();

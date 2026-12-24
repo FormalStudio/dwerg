@@ -9,7 +9,7 @@ use std::{
 use dwerg_ui::{
     dash::Dash as Shape,
     gpui::{
-        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, FocusHandle, Hsla,
+        AnyElement, App, AppContext, Bounds, ClickEvent, Context, DisplayId, Entity, EventEmitter, FocusHandle, Hsla,
         InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name,
         ScrollDelta, ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Task, Window, WindowHandle,
         div, point, prelude::FluentBuilder, px, size,
@@ -108,6 +108,11 @@ struct Face {
     /// Whether it has the dot of an app that runs.
     runs: bool,
 }
+
+/// Something was typed while the dash had the keyboard, which it has let go of.
+pub struct Typed(pub String);
+
+impl EventEmitter<Typed> for Dash {}
 
 /// The dash of a display.
 pub struct Dash {
@@ -295,8 +300,16 @@ impl Dash {
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        if event.keystroke.key == "escape" {
+        let first = self.items(cx).next().and_then(|item| self.focus.get(&item));
+        let back = event.keystroke.key == "tab" && modifiers.shift && first.is_some_and(|h| h.is_focused(window));
+        // Space presses the item.
+        let commands = modifiers.control || modifiers.alt || modifiers.platform;
+        let typed = event.keystroke.key_char.clone().filter(|text| !commands && !text.trim().is_empty());
+        if event.keystroke.key == "escape" || back {
             self.set_keyboard(false, cx);
+        } else if let Some(text) = typed {
+            self.set_keyboard(false, cx);
+            cx.emit(Typed(text));
         } else if event.keystroke.key == "menu" || event.keystroke.key == "f10" && modifiers.shift {
             if let Some(Item::App(id)) = self.in_use(window) {
                 self.open_menu(&id, true, window, cx);

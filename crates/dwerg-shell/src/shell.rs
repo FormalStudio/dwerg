@@ -1,14 +1,15 @@
 use std::{collections::HashMap, path::PathBuf};
 
 use dwerg_settings::Settings;
-use dwerg_ui::gpui::{App, AppContext, DisplayId, Entity};
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 
 use crate::{
     apps::Apps,
-    dash::{self, Dash},
+    dash::{self, Dash, Typed},
     look::Look,
     model::{Action, Desktop},
     panel::{self, Panel, Shown},
+    search::{self, Leaves, Search},
 };
 
 /// The shell with all of its surfaces.
@@ -19,6 +20,7 @@ pub struct Shell {
     bars: HashMap<DisplayId, Entity<Panel>>,
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
+    search: Option<Entity<Search>>,
 }
 
 impl Shell {
@@ -28,12 +30,12 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
-        let shell = cx.new(|_| Self { settings, shown, apps, bars: HashMap::new(), dash: None });
+        let shell = cx.new(|_| Self { settings, shown, apps, bars: HashMap::new(), dash: None, search: None });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
         let primary = shell.clone();
-        cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_dash(cx))).detach();
+        cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         shell
@@ -63,8 +65,8 @@ impl Shell {
         }
     }
 
-    /// Has the dash on the primary display.
-    fn cover_dash(&mut self, cx: &mut App) {
+    /// Has the dash and the search entry on the primary display.
+    fn cover_primary(&mut self, cx: &mut Context<Self>) {
         let Some(primary) = self.shown.desktop.read(cx).primary(cx) else { return };
         if self.dash.as_ref().is_some_and(|dash| dash.read(cx).display() == primary) {
             return;
@@ -72,10 +74,27 @@ impl Shell {
         if let Some(dash) = self.dash.take() {
             dash.update(cx, |dash, cx| dash.remove(cx));
         }
+        if let Some(search) = self.search.take() {
+            search.update(cx, |search, cx| search.remove(cx));
+        }
         let (desktop, apps) = (self.shown.desktop.clone(), self.apps.clone());
         match dash::open(primary, desktop, apps, self.settings.dock.icon_size, cx) {
-            Ok(dash) => self.dash = Some(dash),
+            Ok(dash) => {
+                let typed = |shell: &mut Self, _, Typed(text): &Typed, cx: &mut Context<Self>| {
+                    let field = shell.search.as_ref().map(|search| search.read(cx).field().clone());
+                    field.iter().for_each(|field| field.update(cx, |field, cx| field.write(text, cx)));
+                };
+                cx.subscribe(&dash, typed).detach();
+                self.dash = Some(dash);
+            }
             Err(error) => tracing::error!("no dash: {error:#}"),
+        }
+        match search::open(primary, self.shown.desktop.clone(), cx) {
+            Ok(search) => {
+                cx.subscribe(&search, |shell, _, Leaves, cx| shell.focus_dash(cx)).detach();
+                self.search = Some(search);
+            }
+            Err(error) => tracing::error!("no search entry: {error:#}"),
         }
     }
 

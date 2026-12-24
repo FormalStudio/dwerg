@@ -13,6 +13,9 @@ pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";
 /// The button of the app grid.
 pub const APPS: &str = "Apps";
+/// In the search entry while nothing is written there.
+pub const SEARCH_HINT: &str = "Type to search";
+pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
 

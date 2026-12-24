@@ -8,6 +8,8 @@
 pub mod bar;
 pub mod dash;
 pub mod dots;
+pub mod entry;
+pub mod field;
 pub mod label;
 pub mod soft;
 pub mod spring;
