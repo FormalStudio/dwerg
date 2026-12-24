@@ -131,10 +131,17 @@ class Runs(Folder):
         tree.mkdir(parents=True)
         for f in (host.labd, host.window, tree / "dwerg"):
             f.write_text("mine")
+        live = [self.dir / "session.sh", self.dir / "local.d"]
+        live[0].write_text("mine")
+        live[1].mkdir()
+        was, lab.REAL = lab.REAL, live
+        self.addCleanup(setattr, lab, "REAL", was)
         host.freeze(self.dir / "frozen", {"dwerg": {"payload": str(self.dir / "payload")}, "gnome": {}})
-        for f in (self.dir / "live-labd", self.dir / "live-window", tree / "dwerg"):
+        for f in (self.dir / "live-labd", self.dir / "live-window", tree / "dwerg", live[0]):
             f.write_text("another run's")
-        self.assertEqual([f.read_text() for f in (host.labd, host.window, host.payloads["dwerg"] / "root/dwerg")], ["mine"] * 3)
+        self.assertEqual([f.read_text() for f in (host.labd, host.window, host.payloads["dwerg"] / "root/dwerg", host.real / "session.sh")], ["mine"] * 4)
+        self.assertEqual((host.bin / "real.py").read_bytes(), (HERE / "real/real.py").read_bytes())
+        self.assertEqual(json.loads((host.bin / "host.json").read_text()), host.settings)
         self.assertNotIn("gnome", host.payloads)
 
 
@@ -158,7 +165,7 @@ class Session(Folder):
         if not supervisor:
             self.kill_holder()
         p = subprocess.Popen(["bash", str(HERE / "real/session.sh"), str(self.dir / "work"), *command], start_new_session=True,
-                             env=self.env(RUNTIME_DIRECTORY=str(self.dir / "state")))
+                             env=self.env(RUNTIME_DIRECTORY=str(self.dir / "state"), DWERG_LAB="x"))
         self.addCleanup(p.wait)
         self.addCleanup(lambda: subprocess.run(["pkill", "-9", "-s", str(p.pid)]))
         return p
@@ -194,42 +201,82 @@ OWN = Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid(
 class After(Folder):
     """after.sh on control groups of this account's own, which it may kill like root may the slot user's."""
 
-    def group(self, *command):
-        unit = f"dwerg-lab-test-{os.getpid()}-{len(self.units)}.scope"
-        self.units.append(unit)
-        p = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={self.slice}", f"--unit={unit}", *command])
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        top = next(iter(OWN.rglob(self.slice)), None) if until(lambda: any(OWN.rglob(self.slice))) else None
-        self.assertTrue(until(lambda: (top / unit / "cgroup.procs").exists()))
-        return p, top
-
-    def test_nothing_of_the_session_survives_and_everything_else_does(self):
-        self.units, self.slice = [], f"dwergtest{os.getpid()}.slice"
-        rig, top = self.group("sleep", "60")
-        (self.dir / "before").write_text(f"{top / self.units[0]}\n")
-        stubborn, _ = self.group("bash", "-c", "trap '' TERM HUP; while :; do sleep 1; done")
+    def setUp(self):
+        super().setUp()
+        self.slice, self.units = f"dwergtest{os.getpid()}.slice", 0
+        self.addCleanup(subprocess.run, ["systemctl", "--user", "stop", self.slice])
         (self.dir / "active").write_text("tty8\n")
+        for name in ("units", "environment"):
+            (self.dir / name).touch()
         self.program("chvt", f'echo "$1" >>"{self.dir}/chvt"')
         self.program("id", "echo 1")
-        self.program("runuser", "exit 0")
-        # Written by the slot user, so root must not even open them: a read of these would not return.
-        (self.dir / "state").mkdir()
-        for name in ("units", "environment"):
-            os.mkfifo(self.dir / "state" / name)
-        done = self.after(top)
+        self.program("runuser", "cat >/dev/null")
+
+    def group(self, *command, **env):
+        self.units += 1
+        unit = f"dwerg-lab-test-{os.getpid()}-{self.units}.scope"
+        p = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--slice={self.slice}", f"--unit={unit}", *command],
+                             env=os.environ | env)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.top = next(iter(OWN.rglob(self.slice)), None) if until(lambda: any(OWN.rglob(self.slice))) else None
+        self.assertTrue(until(lambda: "dwerg-lab-test" not in Path(f"/proc/{p.pid}/cmdline").read_text()))
+        return p, self.top / unit
+
+    def after(self, *vts):
+        return subprocess.run(["bash", str(HERE / "real/after.sh"), str(self.dir), "someone", *vts], text=True, capture_output=True, timeout=20,
+                              env=self.env(LAB_SLICE=str(self.top), LAB_ACTIVE=str(self.dir / "active")))
+
+    def test_only_what_the_session_started_is_ended(self):
+        rig, _ = self.group("sleep", "60")
+        other, _ = self.group("sleep", "60", DWERG_LAB="/tmp/dwerg-lab-real-another")
+        login, scope = self.group("bash", "-c", "trap '' TERM HUP; while :; do sleep 1; done")
+        (self.dir / "scope").write_text(f"0::{str(scope).removeprefix('/sys/fs/cgroup')}\n")
+        stubborn, _ = self.group("bash", "-c", "trap '' TERM HUP; while :; do sleep 1; done", DWERG_LAB=str(self.dir))
+        done = self.after("8", "1")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertTrue(until(lambda: stubborn.poll() is not None))
-        self.assertIsNone(rig.poll())
+        self.assertTrue(until(lambda: None not in (stubborn.poll(), login.poll())))
+        self.assertEqual((rig.poll(), other.poll()), (None, None))
+
+    def test_it_says_when_the_account_is_not_as_it_was(self):
+        marked, _ = self.group("sleep", "60", DWERG_LAB=str(self.dir))
+        self.program("runuser", "exit 1")
+        self.assertEqual(self.after().returncode, 1)
+        self.assertTrue(until(lambda: marked.poll() is not None))
+
+    def test_only_a_shown_session_gives_the_vt_back(self):
+        self.group("sleep", "60")
+        self.after("8", "1")
         self.assertEqual((self.dir / "chvt").read_text(), "1\n")
-        # He went to a third VT himself, and stays there.
+        self.after()
         (self.dir / "active").write_text("tty3\n")
-        self.after(top)
+        self.after("8", "1")
         self.assertEqual((self.dir / "chvt").read_text(), "1\n")
 
-    def after(self, top):
-        return subprocess.run(["bash", str(HERE / "real/after.sh"), str(self.dir), "someone", "8", "1"], text=True, capture_output=True, timeout=20,
-                              env=self.env(LAB_SLICE=str(top), LAB_ACTIVE=str(self.dir / "active"), RUNTIME_DIRECTORY=str(self.dir / "state")))
+
+class Restore(Folder):
+    """restore.sh with a stand-in for the account's systemd."""
+
+    def test_units_that_ran_before_are_kept(self):
+        # Sorted as en_US does, which C would not.
+        (self.dir / "units").write_text("a.service\nB.socket\nc-d.service\nC.timer\nold.target\n")
+        (self.dir / "environment").write_text("A=1\n")
+        self.program("systemctl", f"""shift; case $1 in
+            list-units) printf '%s loaded active active x\n' new.target old.target ;;
+            list-unit-files) printf '%s disabled\\n' gone.target old.target at@.target ;;
+            show) [ "$*" = 'show --value -p Wants -p Requires -- gone.target' ] && printf 'new.socket new.service\\n\\nB.socket\\n' ;;
+            show-environment) printf 'A=1\nDWERG_LAB=x\n' ;;
+            *) echo "$*" >>'{self.dir}/said' ;; esac""")
+        top = "/sys/fs/cgroup/user.slice/user-1.slice"
+        groups = [f"{top}/session-3.scope", f"{top}/user@1.service/app.slice/app-x.slice/c-d.service", f"{top}/user@1.service/session.slice/shell.service/sub"]
+        done = subprocess.run(["bash", str(HERE / "real/restore.sh"), str(self.dir)], input="".join(g + "\n" for g in groups), text=True, env=self.env())
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual((self.dir / "said").read_text().splitlines(), [
+            "stop -- shell.service new.target new.socket", "stop -- shell.service new.target new.socket",
+            "reset-failed -- shell.service new.target new.socket", "unset-environment A DWERG_LAB", "set-environment A=1", "restart -- c-d.service"])
+
+    def test_without_its_record_it_fails(self):
+        self.assertEqual(subprocess.run(["bash", str(HERE / "real/restore.sh"), str(self.dir)], input="", text=True).returncode, 1)
 
 
 if __name__ == "__main__":
