@@ -39,6 +39,11 @@ pub enum Command {
         /// The file.
         path: PathBuf,
     },
+    /// Show a picture behind the windows, or none.
+    Wallpaper {
+        /// The file.
+        path: Option<PathBuf>,
+    },
     /// Listen on another socket, whose clients are of a kind that is otherwise recognised by how it was started.
     Listen {
         /// The socket's path.
@@ -405,6 +410,7 @@ impl State {
                 Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
+            Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {

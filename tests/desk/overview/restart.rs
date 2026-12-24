@@ -1,0 +1,107 @@
+//! The shell's process ends, and there is another one.
+
+use std::{os::unix::fs::PermissionsExt, process::Command as Process, time::Instant};
+
+use dwerg_comp::ClockKind;
+use dwerg_test::{Desk, DeskOptions, Report, golden, program};
+
+use super::rest;
+use crate::windows::ms;
+
+const WITHOUT: &str = "--no-plugins";
+
+/// The fixture as a shell, behind a script that takes the flag it does not know and writes down each start.
+fn start(dir: &std::path::Path) -> Desk {
+    let script = dir.join("shell");
+    let (starts, fixture) = (dir.join("starts"), program("examples/fixture"));
+    let text = format!("#!/bin/sh\necho \"$$ $*\" >> '{}'\nexec '{}'\n", starts.display(), fixture.display());
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Desk::with(DeskOptions {
+        outputs: vec!["640x480".into()],
+        clock: ClockKind::Virtual,
+        shell: vec![script.into(), "--given".into()],
+    })
+}
+
+fn starts(dir: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("starts")).unwrap().lines().map(ToString::to_string).collect()
+}
+
+/// Its panel has a picture.
+fn drawn(report: &Report) -> bool {
+    report.shell.is_some() && report.surfaces.iter().any(|surface| surface.picture == Some((640, 32)))
+}
+
+/// Ends the shell the hard way, and waits for another one.
+fn kill(desk: &Desk) -> u32 {
+    let old = desk.until("there is a shell", drawn).shell.unwrap();
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    let is_new = |report: &Report| report.shell.is_some_and(|pid| pid != old) && drawn(report);
+    desk.until("the shell is back", is_new).shell.unwrap()
+}
+
+#[test]
+fn a_killed_shell_is_back_with_its_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    desk.until("there is a shell", drawn);
+    desk.frame();
+    let before = desk.capture(1);
+    let new = kill(&desk);
+    rest(&desk);
+    assert!(desk.capture(1) == before, "the panel is the same");
+    let starts = starts(dir.path());
+    assert_eq!((starts.len(), starts[1].as_str()), (2, format!("{new} --given").as_str()));
+}
+
+#[test]
+fn the_third_end_in_a_minute_takes_the_plugins_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    // Two, a minute of peace, and two more are not three.
+    for wait in [1, 61_000, 1, 1] {
+        kill(&desk);
+        desk.advance(ms(wait));
+    }
+    assert!(starts(dir.path()).iter().all(|start| !start.contains(WITHOUT)));
+    let before = desk.capture(1);
+    kill(&desk);
+    assert!(starts(dir.path())[5].ends_with(&format!("--given {WITHOUT}")));
+    // The words come from the worker.
+    let begin = Instant::now();
+    while desk.capture(1) == before {
+        assert!(begin.elapsed() < ms(30_000), "nothing is said");
+        desk.advance(ms(16));
+    }
+    rest(&desk);
+    golden!("desktop", "without-plugins", desk.capture(1));
+    desk.advance(ms(12_000));
+    assert!(desk.capture(1) == before, "it goes again");
+
+    // It stays that way, and one that ends at once does not keep the machine busy.
+    let old = desk.report().shell.unwrap();
+    assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+    desk.until("it is gone", |report| report.shell.is_none());
+    desk.advance(ms(4900));
+    assert_eq!(starts(dir.path()).len(), 6);
+    desk.advance(ms(200));
+    desk.until("it is back", drawn);
+    assert!(starts(dir.path())[6].contains(WITHOUT));
+}
+
+/// A systemd that is there and gives no scope, or has no `systemd-run`, costs a line in the log and not the shell.
+#[test]
+fn a_shell_without_a_scope_runs_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let desk = start(dir.path());
+    desk.until("there is a shell", drawn);
+    std::fs::create_dir_all(desk.dir().join("systemd/private")).unwrap();
+    for _ in 0..2 {
+        kill(&desk);
+        desk.advance(ms(1));
+    }
+    let starts = starts(dir.path());
+    assert_eq!(starts.len(), 3);
+    assert!(!starts[2].contains(WITHOUT), "a refusal is no crash");
+}

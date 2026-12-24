@@ -2,7 +2,9 @@
 
 mod hands;
 mod motion;
+mod restart;
 mod shows;
+mod wallpaper;
 
 use dwerg_comp::control::{Command, Swipe};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;

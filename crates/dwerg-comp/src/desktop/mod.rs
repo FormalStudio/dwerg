@@ -1,9 +1,16 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
 mod hands;
+mod message;
 mod nodes;
 mod number;
 mod overview;
+mod upload;
+mod wallpaper;
+mod worker;
+
+/// Behind the windows without a wallpaper, and until it is read.
+const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
 
 use std::collections::BTreeMap;
 
@@ -105,6 +112,8 @@ pub struct DesktopState {
     /// The window whose preview is pointed at.
     hovered: Option<WindowId>,
     hands: hands::Hands,
+    wallpaper: wallpaper::Wallpaper,
+    worker: worker::Worker,
     rests: Option<TimerId>,
 }
 
@@ -125,6 +134,8 @@ impl DesktopState {
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
+            wallpaper: wallpaper::Wallpaper::default(),
+            worker: worker::Worker::default(),
             rests: None,
         }
     }
@@ -194,10 +205,10 @@ impl State {
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
-        let plain = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
-        let root = self.scene.set_output(output, size, scale, plain);
+        let root = self.scene.set_output(output, size, scale, PLAIN);
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
-        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), plain);
+        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
+        self.want_wallpaper();
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.

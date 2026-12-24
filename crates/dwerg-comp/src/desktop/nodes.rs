@@ -236,11 +236,10 @@ impl DesktopState {
         let all = Rect::new(0., 0., size.width, size.height);
         let behind = layers[Layer::Background as usize];
         let color = Content::Color(backdrop(self.overview));
-        let (backdrop, first) = (
-            scene.insert(behind, Node::new(all, color)),
-            scene.insert(behind, Node::new(all, Content::Color(plain.into()))),
-        );
+        let (backdrop, first) =
+            (scene.insert(behind, Node::new(all, color)), scene.insert(behind, Node::new(all, Content::None)));
         let (Some(backdrop), Some(first)) = (backdrop, first) else { return };
+        scene.insert(first, Node { input: true, ..Node::new(all, Content::Color(plain.into())) });
         let [slide, dots] = [(); 2].map(|()| scene.add_progress(Motion::at(0.)));
         let screen = Screen {
             layers,
@@ -557,6 +556,12 @@ impl DesktopState {
         }
     }
 
+    /// The nodes whose children are the wallpaper: one of each workspace, and one behind them.
+    pub(super) fn holders(&self, output: OutputId) -> Vec<NodeId> {
+        let screen = self.screens.get(&output).into_iter();
+        screen.flat_map(|screen| screen.spaces.iter().map(|space| space.back).chain([screen.first])).collect()
+    }
+
     /// Whether everything is where the overview and the switches have it.
     pub(super) fn is_settled(&self, time: Time) -> bool {
         let windows = self.windows.values().flat_map(|shown| [&shown.x, &shown.y, &shown.scale]);
@@ -662,8 +667,11 @@ impl Space {
         let back = insert(Layer::Background, Node { clip: true, shadows: vec![shadow(overview)], ..plain() });
         let space = Self { id, nodes: [windows?, fullscreen?, over?], back: back?, place };
         // The same pictures as behind an output without a workspace.
-        let first = scene.node(screen.first).map(|node| node.content.clone()).unwrap_or_default();
-        scene.insert(space.back, Node { input: true, ..Node::new(Rect::default(), first) });
+        for node in scene.children(screen.first).to_vec() {
+            if let Some(node) = scene.node(node).cloned() {
+                scene.insert(space.back, node);
+            }
+        }
         Some(space)
     }
 }

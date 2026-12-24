@@ -1,4 +1,4 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, sync::Arc, time::Duration};
+use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
 
 use dwerg_scene::Scene;
 use dwerg_settings::Settings;
@@ -57,11 +57,13 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// The picture behind the windows, or none for a plain colour.
+    pub wallpaper: Option<PathBuf>,
     /// The settings to begin with.
     pub settings: Settings,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
-    pub control: Option<std::path::PathBuf>,
+    pub control: Option<PathBuf>,
 }
 
 /// What the compositor keeps for each client.
@@ -212,6 +214,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
