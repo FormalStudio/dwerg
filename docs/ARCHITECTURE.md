@@ -751,7 +751,7 @@ splits the pages of shared libraries among the processes that happen to run, and
 | --- | --- | --- |
 | Compositor alone | 45 MB | 34.7 MB |
 | Shell with bar, dash and one popup | 70 MB in M1 | 58.4 MB |
-| Shell with bar, dash and the seven kept popups of M2 | 100 MB in M2; the figure for M3 is set at its end | 118 to 142 MB, reckoned: 58.4 and six times 10 to 14. The patches of 1G are in since, and its gate says what they save here |
+| Shell with bar, dash and the seven kept popups of M2 | 100 MB in M2; the figure for M3 is set at its end | 43.5 MB on x86-64 and 44.9 MB on aarch64 in CI, with simple contents in the popups. Their buffers and those of the bar and dash come beside it: 61 MB of 70, on a GPU in its own memory |
 | Growth over 200 animations, compositor | 3 MB | 2.3 MB |
 | Growth over 200 animations, shell | 1 MB | 0 |
 
