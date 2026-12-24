@@ -168,9 +168,10 @@ impl State {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
     }
 
-    /// Whether the shell owes a picture of this surface, so that it may not wait for a callback.
-    pub(crate) fn shell_waits_for(&self, root: &WlSurface) -> bool {
-        self.shell.index(root).is_some_and(|i| self.shell.surfaces[i].update.is_some())
+    /// Whether the shell owes a picture of this surface, so that it may not wait for a callback. None for a surface that
+    /// is not the shell's.
+    pub(crate) fn shell_waits_for(&self, root: &WlSurface) -> Option<bool> {
+        self.shell.index(root).map(|i| self.shell.surfaces[i].update.is_some())
     }
 
     /// Handles the commit of a surface with a role. False when it has none.

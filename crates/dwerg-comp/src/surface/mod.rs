@@ -1,5 +1,7 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+use std::time::Duration;
+
 use dwerg_layout::{Rect, Size};
 use dwerg_render::{DeviceId, Picture};
 use dwerg_scene::{Content, ContentId, Node, NodeId};
@@ -16,8 +18,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, SurfaceData, TraversalAction, get_parent,
-            is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
+            CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes, SurfaceData, TraversalAction,
+            get_parent, is_sync_subsurface, send_surface_state, with_states, with_surface_tree_upward,
         },
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         presentation::PresentationState,
@@ -93,6 +95,21 @@ pub fn picture_size(surface: &WlSurface) -> Option<(u32, u32)> {
 pub fn surface_size(surface: &WlSurface) -> Option<Size> {
     let size = with_renderer_surface_state(surface, |state| state.surface_size()).flatten()?;
     Some(Size::new(f64::from(size.w), f64::from(size.h)))
+}
+
+/// Whether a surface of the tree waits for a frame callback.
+pub(crate) fn wants_frame(root: &WlSurface) -> bool {
+    let mut wants = false;
+    with_surface_tree_upward(
+        root,
+        (),
+        |_, _, ()| TraversalAction::DoChildren(()),
+        |_, states, ()| {
+            wants |= !states.cached_state.get::<SurfaceAttributes>().current().frame_callbacks.is_empty();
+        },
+        |_, _, ()| true,
+    );
+    wants
 }
 
 /// What a surface shows.
@@ -221,6 +238,15 @@ impl State {
         Some(Imported { pictures, source, size: Size::new(f64::from(view.dst.w), f64::from(view.dst.h)) })
     }
 
+    /// How long a tree of surfaces that is in no frame waits for its callback.
+    pub(crate) fn unseen_wait(&self, root: &WlSurface) -> Duration {
+        match self.shell_waits_for(root) {
+            Some(true) => Duration::ZERO,
+            Some(false) => Duration::from_millis(100),
+            None => Duration::from_secs(1),
+        }
+    }
+
     /// Tells a tree of surfaces the scale to draw at.
     pub(crate) fn set_scale(&self, root: &WlSurface, scale: f64) {
         with_surface_tree_upward(
@@ -268,13 +294,13 @@ impl CompositorHandler for State {
         self.update_tree(&root);
         let own = self.surfaces.trees().find(|(surface, _)| **surface == root).map(|(_, node)| node);
         if let Some(node) = own {
-            let answered = self.shell_waits_for(&root);
-            self.frame_unseen(&root, node, answered);
+            self.frame_unseen(&root, node, self.unseen_wait(&root));
         }
         self.redraw_all();
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_unseen(surface);
         self.shell_surface_lost(surface);
         self.drop_tree(surface);
         self.redraw_all();

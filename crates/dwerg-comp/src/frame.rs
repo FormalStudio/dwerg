@@ -1,6 +1,9 @@
 //! When each output is drawn, and what clients hear of it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    time::Duration,
+};
 
 use dwerg_anim::Time;
 use dwerg_layout::OutputId;
@@ -18,6 +21,7 @@ use smithay::{
 use crate::{
     State, TimerId,
     backend::{Schedule, Submission},
+    surface::wants_frame,
 };
 
 /// A frame that was seen.
@@ -74,6 +78,8 @@ struct Progress {
 #[derive(Default)]
 pub(crate) struct Frames {
     outputs: BTreeMap<OutputId, Progress>,
+    /// When a tree of surfaces that is in no frame may draw all the same.
+    unseen: HashMap<WlSurface, (Time, TimerId)>,
     /// Kept only while the control socket is open.
     pub(crate) log: Option<Vec<FrameRecord>>,
 }
@@ -87,9 +93,6 @@ impl Frames {
         self.outputs.values().any(|progress| progress.shown.contains(&node))
     }
 }
-
-/// How often a surface that is not seen may draw.
-const HIDDEN: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Progress {
     fn wants(&self) -> bool {
@@ -168,6 +171,10 @@ impl State {
         if changed {
             self.take_feedback(output);
         }
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, node)| (root.clone(), node)).collect();
+        for (root, node) in trees {
+            self.frame_unseen(&root, node, self.unseen_wait(&root));
+        }
         if submission != Submission::Queued {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
@@ -210,21 +217,33 @@ impl State {
         }
     }
 
-    /// Lets a surface draw that is in no frame, a while after it committed. Without it a client that asked for a frame
-    /// would wait until it is seen again, and show an old picture then.
-    pub(crate) fn frame_unseen(&mut self, surface: &WlSurface, node: NodeId, at_once: bool) {
-        if self.frames.shows(node) {
+    /// Lets a tree of surfaces that asked for a frame callback draw after this wait when no output shows it. Without that
+    /// the client would wait until it is seen again, and show an old picture then. A later call can only shorten the wait,
+    /// so a client that commits all the time still draws no more often.
+    pub(crate) fn frame_unseen(&mut self, root: &WlSurface, node: NodeId, wait: Duration) {
+        if self.frames.shows(node) || !wants_frame(root) {
+            return self.forget_unseen(root);
+        }
+        let due = self.now() + wait;
+        if self.frames.unseen.get(root).is_some_and(|(running, _)| *running <= due) {
             return;
         }
-        let surface = surface.clone();
-        let wait = if at_once { std::time::Duration::ZERO } else { HIDDEN };
-        self.after(wait, move |state| {
-            if state.frames.shows(node) {
-                return;
-            }
+        self.forget_unseen(root);
+        let surface = root.clone();
+        let timer = self.at(due, move |state| {
+            state.frames.unseen.remove(&surface);
+            // Without an output it stays owed: the first frame of the next one comes by here again.
             let Some(on) = state.outputs.ids().first().and_then(|id| state.outputs.output(*id)) else { return };
             let now = state.now().since_start();
             send_frames_surface_tree(&surface, on, now, None, |_, _| Some(on.clone()));
         });
+        self.frames.unseen.insert(root.clone(), (due, timer));
+    }
+
+    /// The tree is seen, or gone.
+    pub(crate) fn forget_unseen(&mut self, root: &WlSurface) {
+        if let Some((_, timer)) = self.frames.unseen.remove(root) {
+            self.cancel(timer);
+        }
     }
 }
