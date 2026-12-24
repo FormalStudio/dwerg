@@ -1,0 +1,415 @@
+# Games, overlays and X11
+
+What Discord's overlay, Steam, Proton and old X11 apps need from the compositor, checked on 2026-12-24. "Run" means it was
+run in the container described under [What was run](#what-was-run). "Read" means source, protocol text or an issue. The two are never
+mixed in one claim without saying so.
+
+## Recommendation
+
+**Replace xwayland-satellite with Smithay's `X11Wm` inside the compositor.** The test that decided it is a client that does what
+Steam's notification does: map a small window, then move it a little each frame until it rests in a corner.
+
+| Stack (run) | Corners right to 2 px | Toast took the keyboard |
+| --- | --- | --- |
+| Smithay's `X11Wm`, in its example compositor with a few lines changed so that it grants the place a client asks for | 4 of 4 (one output) | never |
+| The same design in wlroots (labwc), two outputs at scales 1 and 2 | 8 of 8 | never |
+| xwayland-satellite 0.8.3, same outputs | 0 of 8 | 8 of 8 |
+
+Three toasts were stacked in each corner. Over a fullscreen Wayland window, which is what a game is on the MacBook, the satellite again got 0 of 8 and labwc 8 of 8.
+The owner's fork of the satellite does no better.
+
+The satellite turns the window into an `xdg_toplevel`, and that has no position. Its maintainer says of
+Steam's notifications that they "end up appearing as a popup of whatever the last x11 window you had open was" and that this is
+["not easily supportable"](https://github.com/Supreeeme/xwayland-satellite/issues/206).
+
+Three more things follow from this report:
+
+* Discord's overlay finds layer-shell in Dwerg, but asks for two things the plan does not give it: `wp_fifo_manager_v1`, and a
+  view of the game's window through `zwlr_foreign_toplevel_manager_v1`, which the plan hides from ordinary programs.
+* Push to talk outside Discord's window needs a global key. That is planned for M3, and M2 is the first login, which has Discord in it.
+* Eighteen of the owner's fixes have no place in the plan yet. They are marked **no** in [the table](#games).
+
+## Overlays
+
+### Discord
+
+The new client (Phoenix, early access for Nitro) has been public
+[since December 2026](https://support.discord.com/hc/en-us/articles/45653406599575). Discord's CTO
+[announced overlay support for Linux](https://x.com/svishnevskiy/status/2121671429402005624) with it. Discord's own
+[overlay page](https://support.discord.com/hc/en-us/articles/217659737) still says Windows only. The facts below come from the strings in
+the client the owner has installed (`discord-phoenix`, aarch64). It was not run, so the order of events and the exact layer are not known.
+
+| Question | What the client holds | What Dwerg has to do |
+| --- | --- | --- |
+| Is there an overlay? | It looks for `zwlr_layer_shell_v1` and `wp_fifo_manager_v1`. Without the first it says "Your compositor does not support wlr-layer-shell, which is required for the Discord Game Overlay." | Offer both, to every app that is not sandboxed |
+| Clicks | Sets an input region, with "click zones" and a lock setting that can leave some of them open | Honour the region. A click outside it belongs to the game and changes no focus |
+| Keyboard | `set_keyboard_interactivity`, changed while it runs. On KWin it hands the focus back to the game itself | Give the keyboard on request, take it back at once when it is given up, and return it to the same game |
+| Which window is the game? | On KWin a script it loads reports position, size, output, scale, fullscreen and minimised. Elsewhere it starts a tracker on `zwlr_foreign_toplevel_manager_v1`. No string of `ext_foreign_toplevel_list_v1` | Let it see that the game is active, fullscreen, and on which output |
+| Game on another output | "the game moved to another output; reopening there" | Send the output enter and leave for the game's handle |
+| Hotkey, push to talk | `xx_hotkey_manager_v1`, KDE's shortcut service, the GlobalShortcuts portal, and an XInput2 listener on Xwayland | `xx-hotkey-v1` in M2, the portal in M3 |
+| In gamescope | `GAMESCOPE_EXTERNAL_OVERLAY` | Nothing |
+
+**Why it does not work on GNOME.** A maintainer closed the request for layer-shell in 2019: "we don't intend to support third party panels, lock
+screens, notification UI's". In November 2026 another wrote in the same issue that Discord "is abusing an API that it should not have access to",
+and later named a possible `xdg-overlay` protocol ([gnome-shell 1141](https://gitlab.gnome.org/GNOME/gnome-shell/-/work_items/1141)). Nothing of that
+protocol exists.
+
+**The hotkey protocol.** [`xx-hotkey-v1`](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/main/experimental/xx-hotkey/xx-hotkey-v1.xml)
+is in wayland-protocols as experimental. It sends `triggered` and `released`, which is what push to talk needs. The
+compositor may deny a trigger. The policy it suggests fits us: combinations, side buttons of the mouse, function and media keys yes, plain
+letters no. [niri](https://github.com/niri-wm/niri/pull/4145) and [Hyprland](https://github.com/hyprwm/Hyprland/pull/16407) merged it.
+
+### The others
+
+| Overlay | How it draws | What it needs from us |
+| --- | --- | --- |
+| Steam | Inside the game: it hooks GLX and Vulkan on X11 surfaces. [Nothing for a Wayland game](https://github.com/ValveSoftware/steam-for-linux/issues/8020), open since 2021 | X11 games that work well, so Proton's default is good enough to stay on |
+| MangoHud | [Inside the game](https://github.com/flightlessmango/MangoHud), as a Vulkan or OpenGL layer | Nothing. It does not end scanout |
+| OBS | Captures through the portal, or from inside the game with [obs-vkcapture](https://github.com/nowrep/obs-vkcapture). Its hotkeys: a [pull request](https://github.com/obsproject/obs-studio/pull/13661) for `xx-hotkey`, still open | The portal, and a capture that keeps scanout where it can |
+| Discover | [gtk-layer-shell](https://github.com/trigg/Discover) with an empty input region; on X11 an override-redirect window | Layer-shell; X11 windows above a Wayland game |
+| X11 overlays in general | Override-redirect, placed by absolute position | The new X11 base, see [the results](#overlays-of-x11-programs) |
+
+### Rules for the compositor
+
+1. Order from below: fullscreen game, `top`, `overlay`, banners and OSD of the shell, authentication dialog, lock.
+2. An overlay that appears or goes never changes the game's size, activated state or pointer lock. A game loses the lock only when
+   another surface takes the keyboard.
+3. When a layer surface gives up the keyboard, the window that had it before gets it back in the same step.
+4. An overlay with no output chosen opens on the output of the focused window.
+5. A surface with nothing in it (no buffer, or fully transparent and known to be so through a single-pixel buffer) does not count when deciding on scanout.
+
+### What an overlay costs
+
+Direct scanout ends as soon as anything lies over the game. Then the compositor draws every frame, and tearing stops:
+[Hyprland's page](https://github.com/hyprwm/hyprland-wiki/blob/main/content/configuring/extra/tearing.md) says it works only with the game as "the only
+thing visible on the screen". Two ways out, in this order:
+
+* **Scanout again when the overlay goes away.** Rule 5, plus leaving and entering on whole frames as planned.
+* **The overlay on a plane.** The MacBook has one overlay plane per display and the plan gives it to the cursor. In a game that has locked the
+  pointer the cursor is hidden, so the plane is free: offer it to a small layer surface with a dmabuf, by atomic test.
+  KWin does this for surfaces that update often ([how](https://zamundaaa.github.io/wayland/2025/10/23/more-kms-offloading.html)) and draws them itself when the
+  test fails.
+
+On g815 (NVIDIA) and on the MacBook neither has been measured.
+
+### Who may use it
+
+`ARCHITECTURE.md` already opens layer-shell to every app, and to a sandboxed one after asking once. That is right. KWin leaves it open to
+sandboxed apps ([source](https://invent.kde.org/plasma/kwin/-/raw/master/src/wayland_server.cpp)); Sway closes it to them
+([source](https://raw.githubusercontent.com/swaywm/sway/master/sway/server.c)). Flatpak's Discord gets the
+[Wayland and the X11 socket](https://github.com/flathub/com.discordapp.Discord), so it reaches this question.
+
+**What has to change is the fifth privileged global.** Foreign toplevels are hidden from everybody but the shell, the portal and allowed programs, so
+Discord's tracker finds nothing. Opening the whole window list to every program is not needed for it. Instead:
+
+* A program without the privilege is offered `zwlr_foreign_toplevel_manager_v1` with a short list: its own windows, and windows the compositor takes
+  for a game. Title, app id, output and state are sent. Requests on them (activate, close, minimise) are ignored.
+* A sandboxed app gets that short list with the same one question that gives it layer-shell.
+* An allowed program, the shell and the portal see all windows, as now.
+
+This rests on the client's strings. Before it is built, run Discord in the nested compositor with `WAYLAND_DEBUG=1` and see which events its tracker uses.
+
+## Steam's notifications
+
+The aim: the toast stands in the corner set in Steam, on the output Steam means, at its size, stacked and sliding as Steam does it. There is no
+rule with Steam's name in it. Steam uses ordinary X11 means, and the same support serves every program that places its own windows.
+
+### What Steam does
+
+Read in the client's own interface code (`steamui`, on the MacBook, build of December 2026):
+
+* Each toast is a window of its own, 283 by 70 units (90 for two of the kinds), titled `notificationtoasts_<n>_desktop`. Class `steamwebhelper`, `steam`.
+* It is created hidden with these flags: always on top, no taskbar icon, **not focusable**, no window shadow, no rounded corners,
+  composited, and override-redirect.
+* Its place is computed from the *usable* area of the default monitor: the chosen corner, minus Steam's insets, minus the height of the toasts
+  below it. While it slides (300 ms in, 300 ms out) Steam calls `MoveTo` and `ResizeTo` for each toast on every frame where its place changed.
+* All numbers are multiplied by the monitor's scale as Steam knows it.
+* The process creates its windows with SDL 3 on X11 (strings of `steamwebhelper` and its `libSDL3`).
+
+**One thing is not settled.** The flag says override-redirect, but a compositor author who looked at the real window found it
+[managed, without `_NET_WM_WINDOW_TYPE_NOTIFICATION`](https://github.com/noctalia-dev/umbriel/issues/1293). A user of the satellite
+[believes the opposite](https://github.com/Supreeeme/xwayland-satellite/issues/206). No toast was seen here: it takes an account that is signed in. So Dwerg has
+to be right for both, and the test has both.
+
+**Inside a game** the toast is drawn by Steam's overlay in the game's own picture (`notificationtoasts_uid<appid>`), not in a window. A Wayland
+game has no such overlay, so there the desktop window is the one that has to work, over a fullscreen game. In Big Picture it is part of the one big
+window. The client has no Wayland mode of its own; the
+[request for one](https://github.com/ValveSoftware/steam-for-linux/issues/4924) has been open for years.
+
+### What goes wrong elsewhere
+
+| Symptom | Cause | Where |
+| --- | --- | --- |
+| In the middle of the screen | The compositor centres it and ignores the move | [Steam 11159](https://github.com/ValveSoftware/steam-for-linux/issues/11159), Hyprland and niri |
+| Grows out of the bottom edge | The resize is applied and the move is not | [Umbriel 1293](https://github.com/noctalia-dev/umbriel/issues/1293) |
+| Right corner, hundreds of pixels too high | `_NET_WORKAREA` is one rectangle for all monitors. KWin subtracts the panel of the smaller monitor, and Steam cuts the main monitor with it | [Steam 12468](https://github.com/ValveSoftware/steam-for-linux/issues/12468), measured there; KDE closed [517915](https://bugs.kde.org/show_bug.cgi?id=517915) as won't fix |
+| On the wrong monitor | Steam uses the default monitor, so the RandR primary has to be the right one | [Steam 11802](https://github.com/ValveSoftware/steam-for-linux/issues/11802) |
+| Sticks to another X11 window, or is not seen | The satellite makes it a popup of the last X11 window | [satellite 206](https://github.com/Supreeeme/xwayland-satellite/issues/206) |
+| Over the lock screen | On X11 anything can be on top | [Steam 3986](https://github.com/ValveSoftware/steam-for-linux/issues/3986) |
+
+Users of niri and Hyprland write a rule on the title that floats the window at a fixed corner
+([niri's page](https://github.com/niri-wm/niri/blob/main/docs/wiki/Application-Issues.md)). It breaks the stack: every toast gets the same place. The owner's FormalShell has
+such a rule too (`e81ff6e0`). It is not to be carried over.
+
+### What Dwerg supports, for every X11 window
+
+| What the window says | What Dwerg does |
+| --- | --- |
+| Position in `WM_NORMAL_HINTS`, or a configure request with x and y, on a window that is not tiled, maximised or fullscreen | The window goes there, to the pixel. For a normal window the title bar stays reachable. A move while the window is up is applied without animation |
+| `_NET_WM_WINDOW_TYPE` notification, tooltip, menu, DND, splash, utility, dock | Notification, tooltip, menu and DND never take the keyboard, are in no list, and get no frame and no animation |
+| Override-redirect | Exactly where it is, no frame, no focus from us, in no list |
+| `_NET_WM_STATE_ABOVE` | Above normal windows. Above a fullscreen one only when the window also cannot take the focus, or its type is notification |
+| `_NET_WM_STATE_SKIP_TASKBAR`, `SKIP_PAGER` | Not in the dash, Alt+Tab or the overview |
+| `WM_HINTS` input off, or `_NET_WM_USER_TIME` 0 | No keyboard when it opens |
+| Motif hints without decoration | No bar, no rounding, no shadow, no hairline |
+| Under lock and authentication | Always |
+
+And what Dwerg tells the client:
+
+* **`_NET_WORKAREA`** is chosen so that its intersection with the *primary* output is exactly that output's usable area. One rectangle cannot
+  be right for all outputs, and the primary is the one that toolkits cut with it. The bar is at the top of the primary only, so with two outputs whose tops line
+  up the result is right for both. `_GTK_WORKAREAS_D0` carries the exact list per output. Smithay's window manager sets neither today, and in the run the property was missing.
+* **The RandR primary** is the output chosen in the settings. It never follows the focus (the owner's `18dfc785`).
+* A synthetic `ConfigureNotify` with the real place after every request.
+
+## X11
+
+### The result
+
+Same clients on each stack, Xwayland 26.1.0, two outputs: 1920x1080 at scale 1 and 3024x1964 at scale 2.
+
+| What | Satellite 0.8.3 | Owner's fork (`b3f73166`) | Window manager in the compositor |
+| --- | --- | --- | --- |
+| Client asks for a place or moves itself (run) | ignored; **X believes 0,0** while the window is elsewhere | same | labwc: honoured. Sway ignores it by policy, but X is told the real place |
+| Steam-like toasts on the desktop, managed / override-redirect (run) | 0 of 8 / 0 of 8 | not run | labwc 8 / 8 of 8, Smithay 4 / 4 of 4 |
+| The same over a fullscreen X11 game (run) | 0 of 8 / 2 of 8 | not run | labwc 8 / 8 of 8 |
+| The same over a fullscreen Wayland game (run) | 0 of 8 / 0 of 8 | 0 of 8 / 0 of 8 | labwc 8 / 8 of 8 |
+| Programs that place themselves: splash, tool palette, moving desktop pet, conky as a dock (run) | none in its place, moves ignored, each took the keyboard | not run | Smithay: all in place, palette and pet moved to the pixel, none took the keyboard |
+| Overlay over a fullscreen X11 game (run) | right | right | right |
+| <a id="overlays-of-x11-programs"></a>Overlay of an X11 program over a Wayland game (run) | **not on screen** | **not on screen** | right |
+| Same overlay when another X11 window takes the focus (run) | **gone** | **gone** | stays |
+| Menu at its owner (run) | right, also at scale 2 | right | right |
+| Iconify answered with `IconicState` (run) | no, stays normal: Wine takes the focus back | **yes** | Sway: no, by policy. Ours to answer |
+| `_NET_CLIENT_LIST` for `wmctrl` (run) | missing | there | there |
+| Global key grab while a Wayland app has the focus (run) | not delivered | not delivered | not delivered, until we forward keys (below) |
+| `xdotool` pointer position, key, active window (run) | works among X11 windows | same | same. A click arrived on no nested stack, whose seat had no pointer |
+| Clipboard X11 to Wayland and back (run) | works | works | works |
+| XEmbed tray icon in a tray of its own, `stalonetray` (run) | works | works | works |
+| Sharp at scale 2 beside scale 1 (run, read) | sharp, but an app that does not scale itself is half the size | same | Sway: right size, soft. With Smithay's client scale: sharp, see below |
+| Drag and drop with Wayland apps (read) | [not working](https://github.com/Supreeeme/xwayland-satellite/issues/133) | not working | Smithay has the bridge (`xwm/dnd.rs`) |
+| Tearing, explicit sync (read) | explicit sync passed on, tearing hint not | same | Xwayland is our client and [uses both](https://gitlab.freedesktop.org/xorg/xserver/-/blob/main/hw/xwayland/xwayland-present.c) |
+| Input methods, XIM (read) | [open](https://github.com/Supreeeme/xwayland-satellite/issues/92) | open | ibus's own XIM server talks to X11 directly on both |
+| Compositor's keyboard grab for remote desktops and VMs (read) | not passed on | not passed on | Smithay has it (`xwayland_keyboard_grab`) |
+
+A rootful Xwayland with openbox was run as a third choice. Positions, menus and mode changes are right inside its one big window, and nothing
+goes in or out: the clipboard did not cross in either direction. It is a good last resort for one old program and no base.
+
+### Why the arguments for the satellite no longer hold
+
+* **"An X11 window manager in the process that must not fail."** That stays true, and is the price. Xwayland itself remains a process of its own and may die without
+  taking anything along. Smithay's window manager is about 8,300 lines with 187 lines that hold an `unwrap`, `expect` or `panic`, and it got 35 commits since June 2026.
+  The answer is the hostile X11 client in the test plan, and a fix upstream for each panic it finds.
+* **"The overview and tiling know one kind of window."** They still do, if the X11 module offers its windows to the scene through the same interface as
+  xdg ones. That interface needs a place asked by the client, a layer (normal, above, over fullscreen) and "in no list".
+* **"No X11, no memory."** This has to be built. Smithay's `XWayland::spawn` starts the server at once, so Dwerg goes on holding the X11 socket itself and calls it on the
+  first connection. A patch upstream that lets it take over an existing socket fits beside the open one on [reserving a display](https://github.com/Smithay/smithay/pull/2269).
+* **"The fix would go into the satellite."** It would need positions both ways, types, stacking, override-redirect windows without a parent, drag and drop and
+  the work area, over a private protocol. That is most of a window manager in another process, on a fork that is 28 commits
+  behind an upstream whose [rewrite](https://github.com/Supreeeme/xwayland-satellite/issues/373) is under way.
+
+The owner's old compositor did not leave `X11Wm` over a fault: its upstream made the satellite the default (`ceb655a1`), and no commit names a reason.
+
+### Sharpness on mixed scales
+
+Xwayland has one coordinate space, so one scale for all X11 windows. COSMIC solves it on the same `X11Wm`
+([source](https://github.com/pop-os/cosmic-comp/blob/master/src/xwayland.rs)), and Dwerg does the same:
+
+* The X11 scale is the largest scale of the outputs, set with Smithay's `client_scale`. Outputs appear in X11 in that many pixels. This was read and not run: the nested example compositor has one output.
+* `Xft.dpi`, `Gdk/WindowScalingFactor` and the cursor size follow through XSETTINGS and the resource database, so Steam, Chromium, Java and GTK draw at that size.
+* On the panel (scale 2) this is sharp. On a scale 1 monitor the compositor halves the picture, which is slightly soft.
+* An app that cannot scale at all (Motif, Xaw, Tk) would be tiny. For those there is a switch per app: draw at scale 1, enlarged by the compositor, positions multiplied.
+  A game that asks for a fullscreen mode is not affected.
+
+### Global keys of X11 programs
+
+The old Discord client and TeamSpeak look for push to talk in X11, where a Wayland window's keys never arrive. COSMIC forwards chosen keys to
+Xwayland when no X11 window has the focus, with four levels: none, modifiers, combinations, all. Dwerg takes "combinations"
+as the default and "none" in the lock and password fields.
+
+### Old toolkits, one by one
+
+| Kind | How it was checked | Result |
+| --- | --- | --- |
+| Tk | Run: a window that asks for 300,200 | Smithay: opens there. Satellite: opens, X believes 1920,0 |
+| Xaw and Xlib (`xterm`, `xcalc`) | Run: opened | They open on both. The satellite tells X 1920,0 |
+| Wine (`winemine`) | Run: opened | Opens on both. The satellite tells X 0,0 |
+| Motif (`nedit`), GTK 2 (`gtk-demo`), `xfig` | Run, without a result: the script that opens their menus recorded no window on either stack | Goes to the pass by hand |
+| Java Swing | Not run: the image has no compiler for the test program | |
+| Menus of Motif, GTK 2, Xaw | A menu is an override-redirect window at a root position; the same thing as a synthetic client | right on every stack |
+| Qt 4 | not run; same mechanism | |
+| Tray icons (XEmbed) | Run: a tray program embeds an icon. The plan has no XEmbed tray | Steam, Discord and Electron use StatusNotifier. For Wine, run a small bridge as [KDE's xembed-sni-proxy](https://invent.kde.org/plasma/plasma-workspace/-/tree/master/xembed-sni-proxy); not in M2 |
+| JetBrains, Electron, Steam's client | read | JetBrains and Electron have Wayland modes, [not always by default](https://github.com/niri-wm/niri/blob/main/docs/wiki/Application-Issues.md). Steam is X11 only |
+
+## Games
+
+**Plan** says whether `ARCHITECTURE.md` and `ROADMAP.md` cover it today. Commits are ShojiWM's unless marked: F is FormalShell, S the satellite fork, Y the Smithay fork.
+
+### From the owner's repos
+
+| Problem | Fix | Plan | Package |
+| --- | --- | --- | --- |
+| Wine sized a game to the neighbour monitor, because a window entered every output it touched for a moment | `9744415f`, `d78fd9eb` | no | 1C, 2C |
+| Game went fullscreen on the focused output and not on its own | `5612b0f7`, S `b3f73166`, F `dd4e1007` | no | 2C, 2D |
+| Game picked its monitor from a RandR primary that followed the focus | `18dfc785`, S `7d1bd290` | no | 2D |
+| Game that sets a smaller mode drew small in a corner | `0e61f3a0`, S `979fbec`: the mode emulated for that client, the picture scaled | no | 2D |
+| Game that minimises on focus loss stole the focus back | `b2c3e461`, S `aa1ddb1` | no | 2D |
+| Wine sent no more state changes after one request without an answer | S `3c3f69b`; Smithay sends the same synthetic event | with `X11Wm` | 2D |
+| Game shrank or left fullscreen when it lost the focus | F `bd27f4a1`, `7d27128f` | no | 2C |
+| Fullscreen refused because of the client's own size limits | F `d07b3071` | no | 2C |
+| A window that opens during a game covered it | F `ae49378e`: it opens behind and asks for attention | no | 2C |
+| A click on a notification took the keyboard from the game | F `181a4fe9`, `bc66aa1c` | partly | 2F |
+| Pointer lock stayed with a surface without the keyboard | `a978879f` | partly | 2B |
+| Deadlock between pointer constraint and popup grab | `1d6e099f` | partly | 2B |
+| Pointer left a game that does not lock it | `e270cb86`, F `96110fdd`, `0fa49d27` | no | 2B, 2C |
+| Shortcuts inhibitor for games, VMs and remote desktops | `e6cd69dc` | yes | 2B |
+| Tearing for a game that asks | `33434c99`, Y `tearing` | lifted, not named | 2A, 1C |
+| A refused async flip left the output stuck | `d7d23307`, Y `ace96d66` | partly | 2A |
+| VRR refused by the driver, or only possible with a mode set | `efcd1266`, Y `b535bcf6` | partly | 2A |
+| VRR on for video too; cursor moves broke the game's rate | F `e0ed6bfa`, Y `vrr-cursor-only-commits` | partly: always on for the panel, off outside | 2A |
+| Scanout feedback changed all the time, so the game rebuilt its swapchain | `f3789e4c` | partly | 2D |
+| A game drew on the weak GPU | `96c37e51`: a second dmabuf global for games, told by `SteamAppId`, `WINEPREFIX` and parents such as `reaper` | no | 2D |
+| Slow or wrong copies between two GPUs | `11777662`, `91b0a76f` plus five | no, no target machine in M2 | 3E or later |
+| Stalls on NVIDIA from reads and new GL objects in each frame | `69d60c27`, `29c7f377` plus two | partly | 1B, 2A |
+| Video memory full ended the session | `673eb480`, `75b8adb2`, `d02cb6c0`: free caches, drop the frame, try again | no | 1B, 2A |
+| Buffer larger than the GPU takes ended the session | `68ad16b8` | no | 1C |
+| Panic inside `wayland-backend` | `657d695d` | no | 1C |
+| HDR game tone mapped twice | `6b0f6905`, `e6eb7f3f` | yes | 3E |
+| Late frames in games; pacing by the slower monitor | F `e81ff6e0`, `82c3c49a` | yes: late latch, faster output leads | 2A |
+| Discord's screen share took every frame of the game | `47e7d0cd`: 60 per second by default | no | 3B |
+| Banners and cards over a game | F `b75bea91`, `a66b6d7e` | partly: "full screen rules" | 2F |
+| Screen went off while playing with a gamepad | F `b75bea91` | yes: fullscreen windows hold the session awake | 2K |
+| Games started outside Steam not known as games | F `149a8545`, `96110fdd`: app id `.exe`, `steam_app_<id>`, `steam_proton` | no | 2C |
+| Bar or toast column kept an X11 game off scanout | F `81e5aaeb` | yes, with rule 5 above | 2A |
+| Two servers claimed one X display; stale lock files | `11ef0052`, `f0116724`, `6cbca78f` | no; still [open in Smithay](https://github.com/Smithay/smithay/issues/2286) | 2D |
+| Dead X window at odd places after an output left | S `fbd456b` | with `X11Wm` | 2D |
+| Edge of a fullscreen picture not black, scanout refused | `21b9f515` | yes | 1B |
+| Steam and Heroic games in the launcher, right icons | F `d1036e6e`, `6256a595` | no | 1D or 3D |
+
+### What others do that the owner did not need yet
+
+| What | Who | For Dwerg |
+| --- | --- | --- |
+| [`fifo-v1`](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/main/staging/fifo/fifo-v1.xml) and [`commit-timing-v1`](https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/main/staging/commit-timing/commit-timing-v1.xml) | Smithay has both modules | 1C. Discord's overlay asks for fifo. The barrier of a hidden window is cleared, so a game behind another never blocks |
+| Frame callbacks for hidden games | A game that waits for one [freezes or loses its connection](https://github.com/niri-wm/niri/issues/1959) | 1C: a hidden window gets a callback once a second, a window classed as game at the output's rate for 30 s and then 10 per second |
+| Pointer warp (`wp_pointer_warp_v1`) | [Wine's Wayland driver binds it](https://gitlab.winehq.org/wine/wine/-/raw/master/dlls/winewayland.drv/wayland.c) | 2B; Smithay has it |
+| Alpha modifier, viewporter, fractional scale, toplevel icon, colour manager, data control | same file | 1C and 3E. Wine loses its clipboard manager without data control and falls back to the ordinary one; leave data control privileged |
+| Tearing only for a fullscreen window that asks | KWin, Hyprland | 2A, with a switch per app |
+| Cursor stays confined after a mode or output change | [COSMIC 1908](https://github.com/pop-os/cosmic-comp/issues/1908), [2896](https://github.com/pop-os/cosmic-comp/issues/2896) are open on it | A test in 2B |
+| Window size kept when Alt+Tab leaves a game | [niri 4275](https://github.com/niri-wm/niri/issues/4275) | A test in 2C |
+| gamescope inside the session | Its Wayland backend [does not hold the pointer in niri](https://github.com/niri-wm/niri/blob/main/docs/wiki/Application-Issues.md) without `--backend sdl` | In the manual pass, and the lock test with gamescope in the container |
+
+### The rest of the list
+
+* **Proton.** Valve's builds [never contain Wine's Wayland driver](https://github.com/CachyOS/proton-cachyos#readme); it is an option in CachyOS's and
+  [GE's](https://github.com/GloriousEggroll/proton-ge-custom#readme) builds. So on x86 a game is an X11 window by default, and the X11 base is the
+  base for games. With the Wayland driver the game picks no absolute place, HDR comes from our colour manager, and Steam's overlay is gone.
+* **Raw input** is relative motion without acceleration, which `relative-pointer` carries (`dx_unaccel`). Nothing more to do.
+* **Gamepads** go straight to the game through evdev and hidraw. The compositor never reads them, so they count for nothing in the idle
+  timer: the fullscreen inhibitor in 2K covers it. The shell does not take gamepad input in M2.
+* **GameMode** changes the CPU governor and [holds the screensaver](https://github.com/FeralInteractive/gamemode) over D-Bus. It asks nothing of us but the
+  `org.freedesktop.ScreenSaver` name, which 2K has.
+* **Launchers.** Steam's menus and dialogs are X11 windows with parents and positions; Heroic is Electron; Lutris is GTK. Their tray icons are StatusNotifier.
+  Launchers inside Proton with the Wayland driver may show [a white window](https://github.com/CachyOS/proton-cachyos#proton-wayland-quirks), which is Proton's to fix.
+* **Big Picture** is one fullscreen X11 window that must hand the focus to the game and back. On KDE
+  [Resume fails](https://github.com/ValveSoftware/steam-for-linux/issues/13368): an X11 client's request to activate another X11 window has to be granted while it has the focus itself.
+* **Anti-cheat.** Nothing was found that looks at the compositor or the session. Whether a game runs depends on its Proton support.
+* **Notifications while playing.** Held back while a game is fullscreen and focused, kept in the list, shown as a count afterwards. Critical ones and calls come through.
+  Steam's own toasts are windows and are not touched.
+
+## The MacBook
+
+Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-aurora` 27.0, Steam's native ARM64 client through
+[aurora-steam-native](https://github.com/aurora-silicon/aurora-steam-native), `aurora-proton` 11.9, FEX, gamemode. `muvm` is installed too. gamescope, MangoHud, Heroic and Lutris are not.
+
+* **No virtual machine is involved.** Steam and what it starts run with 4 KB pages on the 16 KB kernel (`userpages 4k`). Only the
+  x86 code of a game goes through FEX. The driver is the host's own Vulkan.
+* **Games are Wayland windows.** Aurora's Proton turns Wine's Wayland driver on by default. Its [change](https://github.com/aurora-silicon/aurora-steam-native/pull/10)
+  gives two reasons: with Xwayland the time between frames varied by tens of seconds against 4.3 ms, and games opened on the external monitor.
+* So here the overlay of Discord matters more than elsewhere: Steam's own does not exist in these games. Neither do Steam's toasts inside the game, which makes the
+  desktop toast over a fullscreen Wayland window the case to get right.
+* **Steam itself is X11** and needs Xwayland at scale 2, with the external monitor at scale 1 beside it.
+* In a `muvm` machine an app would show up as an ordinary client whose Wayland or X11 connection is carried out of the guest. Nothing of the owner's uses it for games.
+
+## Test plan
+
+**In the container, on every change** (headless, software rendering):
+
+| Client | Checks |
+| --- | --- |
+| Toast | As Steam does it, managed and override-redirect: four corners, both outputs, scales 1 and 2, three stacked, sliding, on the desktop, over an X11 and over a Wayland fullscreen window. To the pixel; never the keyboard; in no list; same with a bar at the top through `_NET_WORKAREA` |
+| Self-placing apps | Splash screen, tool palette (`UTILITY`), desktop pet (shaped, moves itself), conky (`DOCK` and `DESKTOP`), a Wine tray popup |
+| Wine-like game | Fullscreen by state and by size, sets a RandR mode, asks for the wrong output, minimises on focus loss, sends a request and waits for the answer |
+| Overlay | Layer-shell with an empty input region over a fullscreen window: click reaches the game, pointer lock survives, the keyboard goes and comes back, reopens on the other output, under the lock and the authentication dialog |
+| Toplevel tracker | A plain client sees the game and its own windows, no others, and its requests do nothing |
+| Hotkey | `xx-hotkey-v1`: press and release while another app has the focus; a plain letter is denied |
+| Fifo | A hidden client with a barrier keeps going |
+| Hostile X11 client | Bad properties, huge sizes, loops of `transient-for`, dies in the middle of a drag. The compositor lives |
+| Real apps | xterm, a Motif editor, a Tk app, Java Swing, Wine's notepad: open, first menu, type, copy, close; picture of each |
+
+**In the lab VM:** two outputs at 60 and 144 Hz with a tearing client, scanout ended and resumed by an overlay that empties itself, explicit sync with a
+late fence, and memory pressure through a client that allocates until it fails.
+
+**On g815** (offline today): Proton on Valve's build, NVIDIA scanout and tearing, VRR, two GPUs, HDR.
+**On the MacBook:** the overlay plane with a game that hides the cursor, Aurora's Proton, Steam at scale 2 beside scale 1, Discord's overlay and push to talk.
+
+**By hand, before M2 ends:** Counter-Strike 2 (native, raw input), a Unity and an Unreal game under Proton, one old game that changes the mode, Minecraft (Java),
+Steam's window with menus, chat and Big Picture, a real Steam toast in each corner, Heroic, Discord's overlay with voice, MangoHud, OBS, gamescope around one game,
+IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
+
+## Proposed changes
+
+### `ARCHITECTURE.md`
+
+| Where | Change |
+| --- | --- |
+| Decision 6 | "X11 through Smithay's `X11Wm` in the compositor, Xwayland started by the first X11 client." Loses: xwayland-satellite, because it cannot carry position, type and stacking |
+| "Who may use it" | Foreign toplevels: a program without the privilege gets the list of its own windows and of games, read only. Add `xx-hotkey-v1`: open to all, with the policy for triggers, and shown in the settings |
+| Process table | Remove `xwayland-satellite`; `Xwayland` stays |
+| "Window frames" | An X11 window says what it is through its type and Motif hints; no frame, shadow or animation for notification, tooltip, menu, DND, splash, dock and override-redirect |
+| "Direct scanout" | Rule 5 on empty surfaces; the overlay plane goes to a layer surface while the pointer is hidden; tearing for a fullscreen window that asks |
+| "X11" | Replace with: the table [What Dwerg supports](#what-dwerg-supports-for-every-x11-window), the one X11 scale, work area and primary, forwarded keys |
+| New: "Games" | How a window is taken for a game (content type, app id, environment, parents) and what follows: focus, notifications, callbacks, GPU |
+
+### `ROADMAP.md`
+
+| Package | Add | Check |
+| --- | --- | --- |
+| 1C | `fifo-v1`, `commit-timing-v1`, tearing hint, callbacks for hidden windows, the short toplevel list, oversize buffers, the `wayland-backend` panic guard. In the scene: a place asked by the client, a layer above fullscreen, "in no list" | Fifo, tracker and overlay clients |
+| 1B, 2A | Memory exhaustion drops a frame and not the session; empty overlays do not end scanout; a refused async flip or VRR request falls back | Memory client; overlay that empties itself |
+| 2B | `xx-hotkey-v1`, pointer warp, lock and confinement that survive overlays, toasts and output changes, confinement by rule for games | Hotkey and overlay clients |
+| 2C | Game class; fullscreen on the output asked for and without size limits; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
+| 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, X11 scale and DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
+| 2F | A focused fullscreen game holds banners back; activating one gives the keyboard only on a click | Mocked bus with a game on top |
+| 2M | Nothing for M2; the XEmbed bridge goes to M3 | |
+| 3B | GlobalShortcuts on top of 2B's hotkeys; screen cast at 60 per second by default | |
+
+2D grows the most. Split it: **2D** keeps the protocols, and a new **2O X11** (`crates/dwerg-comp/src/x11`) has everything in its row above. 2O needs 1C and runs beside
+2C, which gives it placement and focus.
+
+## What was run
+
+Containers from Arch with `--rm`, no GPU, on a host under heavy load. The compositors were Sway 1.12 and labwc on wlroots' headless backend with the pixman renderer.
+Xwayland 26.1.0 ran without glamor. Clients were small python-xlib programs that set each property by hand and compared pictures from `grim` with what they
+had asked for, plus the real apps in the table above.
+
+Smithay's `X11Wm` ran in `anvil` (upstream `907cdaa7`), nested in Sway on one output. The copy was changed to place a window where it asked and to apply x and y of a
+configure request. COSMIC, on the same library, applies only the size after a window is mapped, so the toast would fail there as well: the library makes it
+possible and the compositor has to do it.
+
+A first round without a keyboard on the seat was thrown away: the satellite needs a focused window to attach an overlay to, and had none.
+
+* **Not run:** Discord, Steam, Proton and any game; anything on a GPU; drag and drop, IBus and XIM; Qt 4, Java Swing (the image has no compiler for the test
+  program), JetBrains, Electron; `X11Wm` with two outputs or with a client scale.
+* **A test without a result:** the RandR mode change. The clients set a mode without an error, but on no stack did Xwayland mark the window as emulated, and the window
+  filled the output in its full size. The rows about mode emulation rest on the owner's commits.
+* The strings of Discord's client and the code of Steam's are of the day they were read. Both change with every update.
