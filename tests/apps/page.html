@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  body { margin: 0; background: #fff }
+  textarea { display: block; box-sizing: border-box; width: 100vw; height: 100vh; padding: 20px; border: 0; outline: 0; resize: none; font: 20px sans-serif }
+</style>
+<textarea autofocus spellcheck="false"></textarea>
+<script>
+  addEventListener("load", () => requestAnimationFrame(() => (document.title = "ready")));
+</script>
