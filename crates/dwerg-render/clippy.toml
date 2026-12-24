@@ -1,0 +1,16 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::Renderer::render"
+reason = "`overview-passes` and the other budgets of passes do not see it: `Tools::paint` counts what it draws"
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::damage::OutputDamageTracker::render_output"
+reason = "`overview-passes` and the other budgets of passes do not see it: `Renderer::draw` counts what it draws"
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::gles::ffi::Gles2::BindFramebuffer"
+reason = "`overview-passes` and the other budgets of passes do not see what is drawn there: `Counts::target` counts it"

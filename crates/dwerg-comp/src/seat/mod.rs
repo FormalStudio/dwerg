@@ -1,8 +1,9 @@
 //! Keyboard, pointer, touch and who has them.
 //!
 //! The pointer goes to what is under it and stays with what it was pressed on. The keyboard goes to a shell surface that
-//! takes it, else to the layout's focused window, and from either to a menu that hangs from it. A press beside an open
-//! menu or popup closes it and goes no further.
+//! takes it, else to the layout's focused window, and from either to a menu that hangs from it. A popup that types into the
+//! focused window gets keys without that, and so do its menus. A press beside an open menu or popup closes it and goes no
+//! further.
 
 mod fingers;
 mod text_input;
@@ -142,7 +143,7 @@ impl State {
         if self.drags() {
             return None;
         }
-        let holder = self.xdg.grab().or_else(|| self.shell_popup());
+        let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
         self.under(at).filter(|(surface, _)| {
             let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
             holder.is_none_or(same) || self.shell_typist().is_some_and(same)
@@ -226,7 +227,13 @@ impl State {
         let under = self.under(at).map(|(surface, _)| surface);
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
-        let closed = self.is_beside_menus(under.as_ref()) && self.dismiss_grabs() || self.shell_pressed(root.as_ref());
+        // A press beside a menu leaves what the menu hangs from. The popup that types is an exception, so that one press is
+        // enough to be back in the app.
+        let typists = self.typists_menu().is_some();
+        let mut closed = self.is_beside_menus(under.as_ref()) && self.dismiss_menus(typists);
+        if typists || !closed {
+            closed |= self.shell_pressed(root.as_ref());
+        }
         if closed {
             self.refresh_focus();
             self.refresh_pointer();
@@ -355,9 +362,9 @@ impl State {
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;
-            self.dismiss_grabs();
+            self.dismiss_menus(false);
         }
-        let focus = self.xdg.grab().cloned().or(below).filter(Resource::is_alive);
+        let focus = self.menu().cloned().or(below).filter(Resource::is_alive);
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
