@@ -176,11 +176,20 @@ pub struct Access {
     pub overlays: Vec<String>,
 }
 
+/// What differs for one app: `[apps."steam_app_620"]`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct App {
+    /// Whether its windows are games. Without it that is told from what is known of them.
+    pub game: Option<bool>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 struct Values {
     appearance: Appearance,
     access: Access,
+    apps: BTreeMap<String, App>,
     fonts: Fonts,
     bar: Bar,
     clock: Clock,
@@ -194,6 +203,8 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Who may do what others may not.
     pub access: Access,
+    /// What differs for an app, by its app id.
+    pub apps: BTreeMap<String, App>,
     /// Text.
     pub fonts: Fonts,
     /// The top bar.
@@ -221,7 +232,7 @@ impl Settings {
         read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
-        let Values { appearance, access, fonts, bar, clock, dock } = match all.try_into() {
+        let Values { appearance, access, apps, fonts, bar, clock, dock } = match all.try_into() {
             Ok(values) => values,
             Err(error) => {
                 let error: toml::de::Error = error;
@@ -234,7 +245,7 @@ impl Settings {
                 return (last.clone(), mistakes);
             }
         };
-        (Self { appearance, access, fonts, bar, clock, dock, layers: read }, mistakes)
+        (Self { appearance, access, apps, fonts, bar, clock, dock, layers: read }, mistakes)
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.

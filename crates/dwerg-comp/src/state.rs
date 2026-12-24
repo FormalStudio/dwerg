@@ -14,7 +14,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind, Program},
+    access::{Access, Grants, Kind},
     backend::{Backend, BackendError},
     desktop::DesktopState,
     fifo::Fifo,
@@ -96,11 +96,8 @@ pub struct State {
     pub(crate) scene: Scene,
     pub(crate) access: Access,
     pub(crate) surfaces: Surfaces,
-    #[allow(dead_code, reason = "nothing waits for a buffer before WP 1H")]
     pub(crate) sync: Sync,
-    #[allow(dead_code, reason = "nothing waits for its turn before WP 1H")]
     pub(crate) fifo: Fifo,
-    #[allow(dead_code, reason = "there is no layer-shell before WP 1H")]
     pub(crate) layers: Layers,
     pub(crate) outputs: Outputs,
     pub(crate) xdg: Xdg,
@@ -178,9 +175,11 @@ impl Compositor {
         }
         .map_err(|e| Error::Socket(e.to_string()))?;
         let name = socket.socket_name().to_string_lossy().into_owned();
-        handle
-            .insert_source(socket, |stream, _, state| state.insert_client(stream, Kind::App(Program::default())))
-            .map_err(|e| failed(&e))?;
+        let meet = |stream, (): &mut (), state: &mut State| {
+            let program = state.access.recognise(&stream);
+            state.insert_client(stream, Kind::App(program));
+        };
+        handle.insert_source(socket, meet).map_err(|e| failed(&e))?;
         handle
             .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, state| {
                 // SAFETY: the display is not dropped while the source holds it.
@@ -200,9 +199,9 @@ impl Compositor {
             frames: Frames::default(),
             scene,
             surfaces: Surfaces::new(&dh),
-            sync: Sync::new(&dh),
+            sync: Sync::default(),
             fifo: Fifo::new(&dh),
-            layers: Layers::new(&dh),
+            layers: Layers::new(&dh, &access),
             outputs: Outputs::new(&dh),
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
@@ -253,6 +252,7 @@ impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
         self.look_below_pointer();
+        self.tell_lists();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");
         }

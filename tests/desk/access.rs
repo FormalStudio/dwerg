@@ -1,9 +1,31 @@
 //! Who sees which global.
 
-use dwerg_test::{Client, Desk, Role};
+use std::{
+    io::{BufRead, BufReader, IoSliceMut, Read, Write},
+    mem::MaybeUninit,
+    os::{
+        fd::OwnedFd,
+        unix::{fs::PermissionsExt, net::UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+};
+
+use dwerg_comp::control;
+use dwerg_test::{Client, Desk, Role, program};
+use rustix::{
+    net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg},
+    process::{Pid, Signal, kill_process},
+};
+use tempfile::TempDir;
+use wayland_client::Connection;
+
+use crate::windows::client::App;
 
 const PRIVILEGED: &str = "dwerg_test_privileged_v1";
 const ROLES: &str = "dwerg_shell_v1";
+const WINDOWS: &str = "zwlr_foreign_toplevel_manager_v1";
+const OVERLAYS: &str = "zwlr_layer_shell_v1";
 const SANDBOX: &str = "wp_security_context_manager_v1";
 
 #[test]
@@ -11,11 +33,16 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     let desk = Desk::start(&["640x480"]);
     let sees = |client: Option<Client>| {
         let client = client.map_or_else(|| desk.connect(), |client| desk.connect_as(client));
-        [ROLES, PRIVILEGED, SANDBOX, "wl_compositor"].map(|interface| client.sees(interface))
+        [ROLES, PRIVILEGED, SANDBOX, WINDOWS].map(|interface| client.sees(interface))
     };
     assert_eq!(sees(Some(Client::Shell)), [true, true, true, true]);
-    assert_eq!(sees(Some(Client::Lock)), [true, false, false, true]);
+    assert_eq!(sees(Some(Client::Lock)), [true, false, false, false]);
     assert_eq!(sees(None), [false, false, true, true]);
+    assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, false]);
+    assert!(!desk.connect_as(Client::Sandboxed).sees(OVERLAYS));
+    let toml = "[access]\noverlays = [\"org.example.Sandboxed\"]".into();
+    desk.control(&control::Command::Settings { toml });
+    assert!(desk.connect_as(Client::Sandboxed).sees(OVERLAYS), "one question gives it both");
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true]);
 }
 
@@ -36,4 +63,177 @@ fn a_wrong_request_ends_that_client_only() {
 
     good.surface(Role::Panel, "", Some(0), (0, 32));
     assert!(desk.is_alive());
+}
+
+/// A copy of the program that says what it is offered, in a folder of its own in this one.
+fn copy_in(folder: &Path) -> (TempDir, PathBuf) {
+    let dir = tempfile::Builder::new().prefix("dwerg-test-").tempdir_in(folder).unwrap();
+    std::fs::set_permissions(dir.path(), PermissionsExt::from_mode(0o755)).unwrap();
+    let path = dir.path().join("dwerg-sees");
+    std::fs::copy(program("dwerg-sees"), &path).unwrap();
+    (dir, path)
+}
+
+/// Where only root can write. The build container is root's.
+const ROOTS: &str = "/usr/lib";
+
+fn home() -> PathBuf {
+    std::env::home_dir().unwrap()
+}
+
+fn allow(desk: &Desk, programs: &[&Path]) {
+    desk.control(&control::Command::Settings { toml: format!("[access]\nprograms = {programs:?}") });
+}
+
+fn started(desk: &Desk, program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.env("XDG_RUNTIME_DIR", desk.dir()).env("WAYLAND_DISPLAY", desk.socket().file_name().unwrap());
+    command
+}
+
+fn is_privileged(output: &[u8]) -> bool {
+    let globals = str::from_utf8(output).unwrap();
+    assert!(globals.contains("wl_compositor"), "it did not get as far as that: {globals:?}");
+    globals.contains(PRIVILEGED)
+}
+
+/// Whether a program that is started by its path sees the privileged global.
+fn sees(desk: &Desk, path: &Path) -> bool {
+    is_privileged(&started(desk, path.to_str().unwrap()).output().unwrap().stdout)
+}
+
+#[test]
+fn a_program_is_allowed_by_the_path_of_its_file_and_by_nothing_else() {
+    let desk = Desk::start(&["640x480"]);
+    let (_a, allowed) = copy_in(Path::new(ROOTS));
+    let (_b, copy) = copy_in(&home());
+    let (_c, shared) = copy_in(Path::new("/tmp"));
+    assert!(!sees(&desk, &allowed), "nobody allowed it yet");
+    allow(&desk, &[&allowed]);
+    assert_eq!([&allowed, &copy, &shared].map(|path| sees(&desk, path)), [true, false, false]);
+    allow(&desk, &[&copy, &shared]);
+    let now = [&allowed, &copy, &shared].map(|path| sees(&desk, path));
+    assert_eq!(now, [false, true, false], "outside the home a folder has to be root's");
+
+    // One the settings name by a link is the file behind it.
+    let link = allowed.with_file_name("link");
+    std::os::unix::fs::symlink(&allowed, &link).unwrap();
+    allow(&desk, &[&link]);
+    assert_eq!([&allowed, &link, &copy].map(|path| sees(&desk, path)), [true, true, false]);
+
+    // Others may write to it now.
+    std::fs::set_permissions(&allowed, PermissionsExt::from_mode(0o775)).unwrap();
+    assert!(!sees(&desk, &allowed));
+}
+
+/// Has a program connect and hand its connection to another one. The compositor looks at it before the first has ended,
+/// or only afterwards.
+fn sees_with_the_connection_of(desk: &Desk, first: &Path, then: &Path, looked: bool) -> bool {
+    let compositor = Pid::from_raw(desk.pid() as i32).unwrap();
+    if !looked {
+        kill_process(compositor, Signal::STOP).unwrap();
+    }
+    let mut command = started(desk, first.to_str().unwrap());
+    let mut child = command.arg(then).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(child.stdout.take().unwrap());
+    said.read_line(&mut String::new()).unwrap();
+    if looked {
+        // Each answer is a turn of the event loop, and the connection was there before the first.
+        (0..3).for_each(|_| drop(desk.report()));
+    }
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    child.wait().unwrap();
+    if !looked {
+        kill_process(compositor, Signal::CONT).unwrap();
+    }
+    let mut globals = Vec::new();
+    said.read_to_end(&mut globals).unwrap();
+    is_privileged(&globals)
+}
+
+#[test]
+fn a_connection_belongs_to_the_program_that_made_it() {
+    let desk = Desk::start(&["640x480"]);
+    let (_a, allowed) = copy_in(Path::new(ROOTS));
+    let (_b, plain) = copy_in(&home());
+    allow(&desk, &[&allowed]);
+    assert!(!sees_with_the_connection_of(&desk, &plain, &allowed, true), "it was handed one of another program");
+    assert!(!sees_with_the_connection_of(&desk, &plain, &allowed, false));
+    // Its number can be anybody's by now.
+    assert!(!sees_with_the_connection_of(&desk, &allowed, &plain, false), "who made it is gone");
+    // The one thing the filter cannot prevent: an allowed program that gives away what it has.
+    assert!(sees_with_the_connection_of(&desk, &allowed, &plain, true));
+}
+
+/// A program in a mount namespace of its own can be under any path there, and in a user namespace of its own it can have
+/// `/proc` say that it is any file.
+#[test]
+fn a_namespace_does_not_make_a_program_another_one() {
+    let desk = Desk::start(&["640x480"]);
+    let (_a, allowed) = copy_in(Path::new(ROOTS));
+    let (_b, plain) = copy_in(&home());
+    allow(&desk, &[&allowed]);
+    let run = |flags: &str, script: &str| {
+        let mut command = started(&desk, "unshare");
+        command.args([flags, "sh", "-c", script]).args([&plain, &allowed]).output().unwrap()
+    };
+    if !run("-m", "true").status.success() || !run("-rm", "true").status.success() {
+        return eprintln!("not tested: this container may not make a namespace");
+    }
+    let inside = |flags| run(flags, r#"mount --bind "$0" "$1" && exec "$1""#).stdout;
+    assert!(!is_privileged(&inside("-m")), "another file under the allowed path");
+    assert!(!is_privileged(&inside("-rm")));
+    assert!(!is_privileged(&run("-rm", r#"exec "$1""#).stdout), "the allowed file, where the link proves nothing");
+    assert!(is_privileged(&run("-m", r#"exec "$1""#).stdout), "the allowed file, seen from another mount namespace");
+}
+
+/// A connection that this program made, for a client of the test's.
+fn lent_by(desk: &Desk, path: &Path, variables: &[(&str, &str)]) -> (Child, UnixStream, App) {
+    let (ours, its) = UnixStream::pair().unwrap();
+    let mut command = started(desk, path.to_str().unwrap());
+    let child = command.arg("--lend").envs(variables.iter().copied()).stdin(OwnedFd::from(its)).spawn().unwrap();
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut lent = RecvAncillaryBuffer::new(&mut space);
+    let mut byte = [0];
+    recvmsg(&ours, &mut [IoSliceMut::new(&mut byte)], &mut lent, RecvFlags::CMSG_CLOEXEC).unwrap();
+    let files = lent.drain().find_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(files) => Some(files),
+        _ => None,
+    });
+    let connection = Connection::from_socket(files.unwrap().next().unwrap().into()).unwrap();
+    (child, ours, App::new(connection))
+}
+
+#[test]
+fn a_game_is_known_by_its_file_and_not_by_what_it_was_started_with() {
+    let desk = Desk::start(&["640x480"]);
+    let (dir, plain) = copy_in(&home());
+    let wine = dir.path().join("wine64-preloader");
+    let library = dir.path().join("steamapps/common/Celeste");
+    std::fs::create_dir_all(&library).unwrap();
+    let steams = library.join("Celeste");
+    for path in [&wine, &steams] {
+        std::fs::copy(&plain, path).unwrap();
+    }
+    let inherited = [("WINEPREFIX", "/home/user/.wine"), ("SteamAppId", "620")];
+    for (path, variables, game) in [(&plain, &inherited[..], false), (&wine, &[], true), (&steams, &[], true)] {
+        let (mut child, lender, mut app) = lent_by(&desk, path, variables);
+        app.window((100, 100), 0xffff_ffff);
+        let report = desk.report();
+        assert_eq!((report.windows.len(), report.games.len()), (1, usize::from(game)), "{path:?}");
+        drop((app, lender));
+        child.wait().unwrap();
+        desk.until("its window is gone", |report| report.windows.is_empty());
+    }
+}
+
+#[test]
+fn programs_that_come_and_go_leave_nothing_open() {
+    let desk = Desk::start(&["640x480"]);
+    let open = || std::fs::read_dir(format!("/proc/{}/fd", desk.pid())).unwrap().count();
+    drop(crate::windows::app(&desk));
+    desk.report();
+    let before = open();
+    (0..200).for_each(|_| drop(crate::windows::app(&desk)));
+    desk.until("as many are open as before", |_| open() <= before);
 }
