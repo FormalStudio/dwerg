@@ -12,9 +12,9 @@ then on any Linux machine.
    the external one) while the machine is busy, and can be interrupted and reversed at any point.
 3. It uses far less memory than GNOME.
 4. What people install extensions for is built in, starting with the owner's own set.
-   Now Playing and an emoji picker are part of the desktop, on from the first login, and both have
-   to be better than what he runs in GNOME today (his Now Playing extension, and Smile opened by a
-   key). So is a panel for AirPods and for Nothing and CMF headphones: battery, noise control, and
+   Now Playing and an emoji picker are part of the desktop, on from the first login. Now Playing is
+   his own GNOME extension (FormalSnake/gnome-now-playing) carried over as it is, not a new design.
+   The emoji picker is new and has to be better than Smile opened by a key, which he has today. So is a panel for AirPods and for Nothing and CMF headphones: battery, noise control, and
    the settings their own apps have.
 5. It has a plugin system.
 6. Its apps are NativeDesktop apps. Trove is the file manager.

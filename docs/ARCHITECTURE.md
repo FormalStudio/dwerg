@@ -180,11 +180,12 @@ next frame will be seen.
 
 ## Two built-in features that set requirements
 
-Their look is in `docs/design/now-playing` and `docs/design/emoji-picker`. What follows is what they need from the core.
+Now Playing looks and works like the owner's GNOME extension (`docs/design/now-playing`); the emoji picker's look is
+in `docs/design/emoji-picker`. What follows is what they need from the core.
 
 ### Now Playing
 
-Cover, title and a live spectrum in the bar, wrapped around the notch, with a popup for the large cover and controls.
+Cover, title and a live spectrum in the bar, wrapped around the notch, with a popup for the cover and the controls.
 
 **The slot.** One `bar-item` surface cut into a left and a right part. The compositor knows the notch from the output's
 safe area and places one part at each side of it; without a notch the parts meet. The title that slides out under the
