@@ -29,7 +29,7 @@ fn write_shape(theme: &Path, name: &str, colors: &[u32], delay: u32) {
 }
 
 /// A desk that draws the pointer: red as it is by itself, green and then blue over text.
-fn with_pointer(outputs: &[&str]) -> Desk {
+pub fn with_pointer(outputs: &[&str]) -> Desk {
     let desk = Desk::start(outputs);
     let theme = desk.dir().join("theme");
     write_shape(&theme, "default", &[RED], 0);
@@ -39,12 +39,12 @@ fn with_pointer(outputs: &[&str]) -> Desk {
     desk
 }
 
-fn point(desk: &Desk, x: f64, y: f64) {
+pub fn point(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
 }
 
 /// Waits for a picture whose shape is read by another thread, which the clock of the test knows nothing of.
-fn once(desk: &Desk, output: u32, so: impl Fn(&Image) -> bool) -> Image {
+pub fn once(desk: &Desk, output: u32, so: impl Fn(&Image) -> bool) -> Image {
     for _ in 0..500 {
         desk.frame();
         let image = desk.capture(output);

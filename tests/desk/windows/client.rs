@@ -37,6 +37,17 @@ use wayland_protocols::{
             ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
             ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
         },
+        image_capture_source::v1::client::{
+            ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+            ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::{
+            ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
+            ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+            ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
+            ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
+        },
     },
     wp::{
         commit_timing::v1::client::{
@@ -53,8 +64,8 @@ use wayland_protocols::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
         },
         linux_dmabuf::zv1::client::{
-            zwp_linux_dmabuf_feedback_v1, zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
-            zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+            zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
+            zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
@@ -95,6 +106,9 @@ use wayland_protocols_wlr::{
     layer_shell::v1::client::{
         zwlr_layer_shell_v1::ZwlrLayerShellV1,
         zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    },
+    screencopy::v1::client::{
+        zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
     },
 };
 
@@ -617,6 +631,13 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    ExtImageCaptureSourceV1,
+    ExtImageCopyCaptureCursorSessionV1,
+    ExtImageCopyCaptureFrameV1,
+    ExtImageCopyCaptureManagerV1,
+    ExtImageCopyCaptureSessionV1,
+    ExtOutputImageCaptureSourceManagerV1,
     WlBuffer,
     WlCallback,
     WlCompositor,
@@ -657,10 +678,13 @@ keep! {
     ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
+    ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
+    ZwlrScreencopyFrameV1,
+    ZwlrScreencopyManagerV1,
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,
     ZxdgToplevelDecorationV1,

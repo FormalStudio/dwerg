@@ -69,6 +69,8 @@ pub enum Command {
     },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
+    /// Give programs no picture of the screen, or give them pictures again.
+    Lock(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -450,6 +452,7 @@ impl State {
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
             Command::ShowPointer => self.show_cursor(true),
+            Command::Lock(locked) => self.lock_captures(locked),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {

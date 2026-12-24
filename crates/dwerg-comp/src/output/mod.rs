@@ -14,7 +14,7 @@ use smithay::{
 };
 
 pub use self::identity::{Identity, recognise};
-use crate::{State, backend::OutputInfo};
+use crate::{State, backend::OutputInfo, protocols::Of};
 
 /// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -160,6 +160,7 @@ impl State {
             self.finish_layers(id);
             self.scene.remove_output(id);
             self.forget_left();
+            self.end_captures(Of::Output(id));
             self.remove_frames(id);
             for device in self.backend.devices() {
                 if let Some(renderer) = self.backend.renderer(device) {

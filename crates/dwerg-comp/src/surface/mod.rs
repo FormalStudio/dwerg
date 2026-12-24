@@ -524,6 +524,8 @@ impl State {
             Some(true) => Duration::ZERO,
             Some(false) => Duration::from_millis(100),
             None if self.is_game(root) => self.hidden_game_waits(root),
+            // As often as a display of 60 Hz: whoever records it sees it all the time.
+            None if self.is_captured(root) => Duration::from_micros(16_667),
             None => Duration::from_secs(1),
         }
     }

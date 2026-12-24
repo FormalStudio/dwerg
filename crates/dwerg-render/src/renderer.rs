@@ -134,8 +134,8 @@ struct Copy {
 /// GLES on one device, the pictures there, and what was drawn before.
 #[derive(Debug)]
 pub struct Renderer {
-    gles: GlesRenderer,
-    tools: Rc<Tools>,
+    pub(crate) gles: GlesRenderer,
+    pub(crate) tools: Rc<Tools>,
     pictures: BTreeMap<ContentId, Kept>,
     copies: Vec<Copy>,
     seen: BTreeMap<(OutputId, NodeId, u8), Seen>,

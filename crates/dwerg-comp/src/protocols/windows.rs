@@ -12,6 +12,7 @@ use smithay::{
 use crate::{
     State,
     access::{Access, Restricted},
+    protocols::Of,
     xdg::WindowInfo,
 };
 
@@ -28,6 +29,12 @@ impl Windows {
 }
 
 impl State {
+    /// The window that an entry of the list is for, while it is there.
+    pub(super) fn listed_window(&self, handle: &ForeignToplevelHandle) -> Option<WindowId> {
+        let mut listed = self.protocols.windows.handles.iter();
+        listed.find(|(_, own)| own.identifier() == handle.identifier()).map(|(id, _)| *id)
+    }
+
     /// Brings the list up to what changed in the layout.
     pub(crate) fn list_windows(&mut self, changes: &[Change]) {
         for change in changes {
@@ -37,6 +44,7 @@ impl State {
             if !listed {
                 if let Some(handle) = windows.handles.remove(id) {
                     windows.state.remove_toplevel(&handle);
+                    self.end_captures(Of::Window(*id));
                 }
                 continue;
             }

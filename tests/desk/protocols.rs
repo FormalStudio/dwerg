@@ -2,6 +2,7 @@
 
 mod activation;
 mod buffers;
+mod capture;
 mod clipboard;
 mod cursor;
 mod list;
