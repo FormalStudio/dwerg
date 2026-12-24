@@ -1,7 +1,7 @@
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 
-use crate::{Color, ContentId, Corners, Material, NodeId, Shadow};
+use crate::{Blur, Color, ContentId, Corners, NodeId, Shadow};
 
 /// All there is to draw on an output at one moment. Two equal frames look the same, unless a picture in them changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,19 +16,36 @@ pub struct Frame {
     pub scale: f64,
     /// What shows where no quad is.
     pub background: Color,
-    /// The one in front comes first.
+    /// The one in front comes first. What has no pixel on the output, or none inside its clips, is not here.
     pub quads: Vec<Quad>,
+    /// The ones that are drawn as one picture, which [`Quad::group`] counts in.
+    pub groups: Vec<Group>,
     /// Whether a later frame looks different by itself. When not, no further frame is needed.
     pub moving: bool,
+}
+
+/// Quads that follow each other and are drawn as one picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group {
+    /// The node it comes from.
+    pub node: NodeId,
+    /// 0 to 1, with that of all its parents. Its quads have their own only.
+    pub opacity: f32,
 }
 
 /// A rectangle to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quad {
-    /// The node it comes from. A node has at most one quad of each kind of paint.
+    /// The node it comes from.
     pub node: NodeId,
+    /// Tells the quads of a node apart, and is the same in every frame.
+    pub part: u8,
+    /// The group it is drawn in.
+    pub group: Option<usize>,
     /// Where, in device pixels. On whole pixels at rest, anywhere during a motion.
     pub rect: Rect,
+    /// How large it is drawn against its own size, with that of all its parents. Below 1 in an overview.
+    pub zoom: f64,
     /// Of its corners, in device pixels.
     pub radius: Corners<f64>,
     /// How far in from the left and the right edge it goes from nothing to all, in device pixels.
@@ -55,10 +72,19 @@ pub struct Clip {
 /// What a quad shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
-    /// The shadow of a rectangle of the quad's size. It reaches beyond the quad.
+    /// The shadow of a rectangle of the quad's size, in device pixels. It is around the quad and not in it.
     Shadow(Shadow),
-    /// The surface behind a popup or the panel.
-    Material(Material),
+    /// What is behind the quad, blurred, and a colour over it.
+    Material {
+        /// Over the blur.
+        color: Color,
+        /// In device pixels.
+        blur: Blur,
+        /// How much of the blur shows, over what is there without it.
+        blurred: f32,
+    },
+    /// A line inside the quad's edge: its colour, and its width in device pixels.
+    Hairline(Color, f64),
     /// One colour.
     Color(Color),
     /// A picture.
@@ -68,4 +94,33 @@ pub enum Paint {
         /// The piece of it, in the picture's logical pixels.
         source: Rect,
     },
+    /// A picture and its blurred copy.
+    Wallpaper {
+        /// Which one.
+        id: ContentId,
+        /// The piece of it, in the picture's logical pixels.
+        source: Rect,
+        /// How the copy is made, in device pixels.
+        blur: Blur,
+        /// How much of the copy shows.
+        blurred: f32,
+    },
+}
+
+impl Quad {
+    /// Whether any of it is inside its clips and an output of this size.
+    pub(crate) fn is_on(&self, size: (i32, i32)) -> bool {
+        let sides = |r: Rect| (r.x, r.y, r.x + r.width, r.y + r.height);
+        let mut all = sides(self.rect);
+        if let Paint::Shadow(shadow) = &self.paint {
+            let more = shadow.spread + shadow.reach();
+            all = (all.0 - more, all.1 - more + shadow.offset, all.2 + more, all.3 + more + shadow.offset);
+        }
+        let output = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
+        for within in self.clips.iter().map(|clip| clip.rect).chain([output]) {
+            let (left, top, right, bottom) = sides(within);
+            all = (all.0.max(left), all.1.max(top), all.2.min(right), all.3.min(bottom));
+        }
+        all.0 < all.2 && all.1 < all.3
+    }
 }

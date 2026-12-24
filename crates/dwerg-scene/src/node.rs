@@ -1,5 +1,5 @@
 use dwerg_anim::Motion;
-use dwerg_layout::{Point, Rect};
+use dwerg_layout::{Level, Point, Rect};
 
 /// A progress several values follow, made with [`Scene::add_progress`](crate::Scene::add_progress).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -164,6 +164,18 @@ pub enum Content {
         /// The piece of it to show, in the picture's logical pixels. It moves in a title that scrolls.
         source: RectValue,
     },
+    /// A picture that covers what is behind it and of which the renderer keeps a blurred copy, made once for each
+    /// picture and size. The overview fades between the two.
+    Wallpaper {
+        /// Which one.
+        id: ContentId,
+        /// The piece of it to show, in the picture's logical pixels.
+        source: Rect,
+        /// The radius and brightness of the copy.
+        blur: Blur,
+        /// How much of the copy shows, from 0 to 1.
+        blurred: Value,
+    },
 }
 
 /// What is behind a node: the look of a popup or the panel.
@@ -171,22 +183,23 @@ pub enum Content {
 pub struct Material {
     /// Over what is behind it.
     pub color: Color,
-    /// How what is behind it is blurred, if at all.
+    /// How what is behind it is blurred, if at all. [`Node::blurred`] says how much of that shows.
     pub blur: Option<Blur>,
-    /// A line inside the edge: its colour and width.
+    /// A line inside the edge, under the content: its colour and width.
     pub border: Option<(Color, f64)>,
 }
 
 /// A blur of what is behind a node.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blur {
-    /// In logical pixels.
+    /// In logical pixels, as in GNOME and in a shadow of CSS: twice the standard deviation.
     pub radius: f64,
     /// Multiplies the blurred picture.
     pub brightness: f32,
 }
 
-/// A shadow around a node's rectangle and corners.
+/// A shadow around a node's rectangle and corners. Nothing of it is drawn inside them. Without blur it is a line
+/// outside the edge, as wide as its spread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     /// How far down.
@@ -197,6 +210,33 @@ pub struct Shadow {
     pub spread: f64,
     /// Its colour.
     pub color: Color,
+}
+
+impl Shadow {
+    /// How far it goes beyond its spread. As CSS has it, a blur is twice the standard deviation, and after three of
+    /// those nothing is left.
+    pub fn reach(&self) -> f64 {
+        1.5 * self.blur
+    }
+}
+
+/// A shadow whose numbers move, for something that is lifted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShadowValue {
+    /// How far down.
+    pub offset: Value,
+    /// How soft, as in CSS.
+    pub blur: Value,
+    /// How much larger than the node, as in CSS.
+    pub spread: Value,
+    /// Its colour.
+    pub color: ColorValue,
+}
+
+impl From<Shadow> for ShadowValue {
+    fn from(s: Shadow) -> Self {
+        Self { offset: s.offset.into(), blur: s.blur.into(), spread: s.spread.into(), color: s.color.into() }
+    }
 }
 
 /// Moves and scales a node with its children, after its rectangle is known.
@@ -218,7 +258,10 @@ impl Default for Transform {
     }
 }
 
-/// Something on an output. Drawn from the back: shadow, material, content, children.
+/// Something on an output. Drawn from the back: shadows, material, content, children, hairline.
+///
+/// At rest its edges are on whole device pixels, a child's counted from its parent, so that a picture is sharp and stays
+/// where it is in a window that moves. On the way there it is anywhere.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     /// In the coordinates of its parent, before the transform.
@@ -235,16 +278,40 @@ pub struct Node {
     pub fade: (Value, Value),
     /// Whether its children end at its rectangle and corners.
     pub clip: bool,
-    /// Around it.
-    pub shadow: Option<Shadow>,
+    /// Around it, the one in front first.
+    pub shadows: Vec<ShadowValue>,
     /// Behind its content.
     pub material: Option<Material>,
+    /// How much of the material's blur shows, from 0 for what is behind it as it is to 1.
+    pub blurred: Value,
     /// In it.
     pub content: Content,
+    /// A line inside the edge, over content and children: its colour and width.
+    pub hairline: Option<(Color, f64)>,
+    /// Whether an opacity below 1 is that of all of it as one picture, so that what is behind something in it does not
+    /// show through. Costs a pass while it is not 1. One inside another is part of the outer one.
+    pub group: bool,
+    /// How it rests on whole pixels.
+    pub snap: Snap,
+    /// What it is in front of among its parent's children. After a change, [`Scene::restack`](crate::Scene::restack)
+    /// puts it there.
+    pub level: Level,
     /// Whether [`Scene::hit`](crate::Scene::hit) finds it.
     pub input: bool,
     /// Whether it and its children are drawn.
     pub visible: bool,
+}
+
+/// What of a node is on whole pixels while it rests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Snap {
+    /// Nothing, and nothing of its children. What a hand carries.
+    Off,
+    /// Its upper left corner and its size, so it is as large in one place as in another. A window that floats.
+    Size,
+    /// Each edge, so that two that touch still do. A window beside another, and the parts of one.
+    #[default]
+    Edges,
 }
 
 impl Node {
@@ -258,9 +325,14 @@ impl Node {
             radius: 0.0.into(),
             fade: (0.0.into(), 0.0.into()),
             clip: false,
-            shadow: None,
+            shadows: Vec::new(),
             material: None,
+            blurred: 1.0.into(),
             content,
+            hairline: None,
+            group: false,
+            snap: Snap::Edges,
+            level: Level::Normal,
             input: false,
             visible: true,
         }

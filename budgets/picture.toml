@@ -3,9 +3,29 @@
 [shader-compilations]
 limit = 0
 unit = "after the first frame"
-waits-for = "1B"
 
 [wallpaper-blurs]
 limit = 1
 unit = "in 100 frames of the overview"
-waits-for = "1B"
+
+[objects-in-a-motion]
+limit = 0
+unit = "textures and framebuffers after its first frames"
+
+[overview-passes]
+limit = 1
+unit = "in a frame of the overview's motion"
+
+[overview-shaded]
+limit = 2
+unit = "times each pixel of the output, in a frame of the overview's motion"
+
+# The output's own, two that make the blur's picture small, and one down and one up for each halving. The radius of 30
+# is 60 pixels at scale 2, which takes three.
+[drag-under-popup-passes]
+limit = 9
+unit = "in a frame of a window dragged under a popup with a blur, at scale 1 and 2"
+
+[drag-under-popup-shaded]
+limit = 2.5
+unit = "times each pixel of the damage, in the same frame"

@@ -25,6 +25,8 @@ env:
   DWERG_CACHE: /home/runner/dwerg-cache
   DWERG_PUBLISH: 1
   CARGO_INCREMENTAL: 0
+  # The target directory is in the cache already, and both do not fit into what a repository may keep.
+  RUSTC_WRAPPER: ""
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_TERM_COLOR: always
 

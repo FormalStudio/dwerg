@@ -1432,10 +1432,12 @@ dependencies = [
 name = "dwerg-render"
 version = "0.1.0"
 dependencies = [
+ "dwerg-anim",
  "dwerg-scene",
  "dwerg-test",
  "smithay",
  "thiserror 2.0.24",
+ "tracing",
 ]
 
 [[package]]

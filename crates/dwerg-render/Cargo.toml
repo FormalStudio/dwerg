@@ -10,8 +10,10 @@ publish.workspace = true
 dwerg-scene.workspace = true
 smithay.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+dwerg-anim.workspace = true
 dwerg-test.workspace = true
 
 [lints]

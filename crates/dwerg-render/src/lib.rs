@@ -8,15 +8,21 @@
 //! Pictures are kept by [`ContentId`] and hold on to their texture until they are replaced or dropped, not until the
 //! client's surface is gone. That is what leaves the panel on the screen when the shell dies.
 //!
-//! Until WP 1B lands, quads are drawn on whole pixels as plain rectangles: no corners, fades, shadows, borders, blur
-//! or shade.
+//! A partial redraw gives the bytes of a full one, so a shader's numbers never depend on the rectangle that is drawn.
 #![warn(missing_docs)]
 
+mod blur;
 mod element;
 mod offscreen;
+mod picture;
+mod pool;
 mod renderer;
+mod shape;
+mod small;
+mod tools;
 
 pub use dwerg_scene::{ContentId, Frame, OutputId, Rect, Time};
 pub use element::Element;
 pub use offscreen::{Image, Offscreen};
-pub use renderer::{Counters, DeviceId, Drawn, Error, Picture, Renderer};
+pub use picture::Picture;
+pub use renderer::{Counters, DeviceId, Drawn, Error, Renderer};

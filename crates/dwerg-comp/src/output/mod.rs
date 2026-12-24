@@ -143,6 +143,11 @@ impl State {
             self.finish_surfaces(id);
             self.scene.remove_output(id);
             self.remove_frames(id);
+            for device in self.backend.devices() {
+                if let Some(renderer) = self.backend.renderer(device) {
+                    renderer.forget_output(id);
+                }
+            }
         }
         left.into_iter().for_each(|(output, global)| self.retire(output, global));
         if !self.outputs.entries.is_empty() {
