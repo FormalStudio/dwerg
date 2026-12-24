@@ -254,7 +254,7 @@ One async stack: async-io, with a calloop executor in the compositor and GPUI's 
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
-value whole. A mistake in the user's file leaves the last good version in place; a wrong value in a plugin's layer is dropped alone. A plugin that
+value whole. A file that is not TOML leaves the last good version in place. In one that is, each key stands on its own: an unknown one is a line in the log, and a wrong value leaves that key as it was, in the user's file as in a plugin's layer. Who writes one key changes nothing else in the file, also no comment, and refuses when the old value of that key cannot be read. A plugin that
 is turned off takes its layer with it. **One record per setting** in `dwerg-settings` (key, type, range, default, label, search words, what a plugin may do) is
 the source of the file's checks, the controls and search of the Settings app, and the permission dialog. The keys are in
 [`design/settings.md`](design/settings.md). Settings of an output (scale, rate, brightness, white point, HDR gain, safe area, workspace pins) are one
