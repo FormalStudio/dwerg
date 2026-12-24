@@ -284,3 +284,31 @@ fn many_windows_with_long_names_do_not_end_who_lists_them() {
     let short = format!("a{}", "é".repeat(127));
     assert!(discord.heard.listed.iter().all(|handle| text(&discord, handle, "Title") == short));
 }
+
+#[test]
+fn a_title_that_always_moves_does_not_hide_the_news_of_other_windows() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut playing, mut other, mut discord) = (app(&desk), app(&desk), app(&desk));
+    let busy = window(&mut playing, "steam_app_1", "0");
+    let quiet = window(&mut other, "steam_app_2", "before");
+    discord.bind::<ZwlrForeignToplevelManagerV1>();
+    discord.sync();
+    let handle = listed(&discord, "steam_app_2");
+    let mut number = 0;
+    let mut change = |playing: &mut App, times| {
+        for _ in 0..times {
+            number += 1;
+            busy.toplevel.set_title(number.to_string());
+            playing.sync();
+        }
+    };
+    change(&mut playing, 150);
+    quiet.toplevel.set_title("after".into());
+    other.sync();
+    for _ in 0..30 {
+        change(&mut playing, 5);
+        desk.advance(Duration::from_millis(20));
+    }
+    discord.sync();
+    assert_eq!(text(&discord, &handle, "Title"), "after");
+}

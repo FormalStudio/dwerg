@@ -66,8 +66,8 @@ struct List {
     told: Vec<Known>,
     /// When everything it was told is paid for.
     due: Time,
-    /// There is more to tell.
-    held: bool,
+    /// Windows with news that were held back, the ones that have waited longest first.
+    held: Vec<WindowId>,
 }
 
 impl List {
@@ -85,21 +85,20 @@ impl List {
         parents_in(&mut now);
         let before = std::mem::take(&mut self.told);
         let old = |id| before.iter().find(|old| old.id == id);
-        self.held = false;
+        now.retain(|window| old(window.id).is_some() || !self.stopped);
+        let is_news =
+            |window: &&Known| old(window.id) != Some(*window) && !matches!(self.handles.get(&window.id), Some(None));
+        let mut news: Vec<_> = now.iter().filter(is_news).map(|window| window.id).collect();
+        // One that changes all the time goes behind the others, or they would never have their turn.
+        news.sort_by_key(|id| self.held.iter().position(|held| held == id).unwrap_or(usize::MAX));
+        let mut room = 0;
+        while room < news.len() && self.due < time + PRICE * AT_ONCE {
+            self.due = self.due.max(time) + PRICE;
+            room += 1;
+        }
+        self.held = news.split_off(room);
         now.retain_mut(|window| {
-            let old = old(window.id);
-            if old == Some(window) || matches!(self.handles.get(&window.id), Some(None)) {
-                return true;
-            }
-            if old.is_none() && self.stopped {
-                return false;
-            }
-            if self.due < time + PRICE * AT_ONCE {
-                self.due = self.due.max(time) + PRICE;
-                return true;
-            }
-            self.held = true;
-            old.map(|old| *window = old.clone()).is_some()
+            !self.held.contains(&window.id) || old(window.id).map(|old| *window = old.clone()).is_some()
         });
         // One that is held back is told as the parent later.
         parents_in(&mut now);
@@ -215,13 +214,13 @@ impl State {
         }
         let (now, time) = (self.known_windows(), self.now());
         let Lists { lists, known, waits } = &mut self.access.lists;
-        if *known == now && !lists.iter().any(|list| list.held) {
+        if *known == now && !lists.iter().any(|list| !list.held.is_empty()) {
             return;
         }
         lists.iter_mut().for_each(|list| list.tell(&self.display, &now, time));
         lists.retain(List::is_used);
         *known = now;
-        if lists.iter().any(|list| list.held) && !std::mem::replace(waits, true) {
+        if lists.iter().any(|list| !list.held.is_empty()) && !std::mem::replace(waits, true) {
             // This is called again at the end of that turn.
             self.at(time + LATER, |state| state.access.lists.waits = false);
         }
@@ -287,9 +286,10 @@ impl GlobalDispatch2<ZwlrForeignToplevelManagerV1, State> for Global {
             handles: BTreeMap::new(),
             told: Vec::new(),
             due: Time::default(),
-            held: true,
+            held: Vec::new(),
         };
         state.access.lists.lists.push(list);
+        state.access.lists.known.clear();
         // Now, since the client may ask for a sync next and take what came before for all there is.
         state.tell_lists();
     }
