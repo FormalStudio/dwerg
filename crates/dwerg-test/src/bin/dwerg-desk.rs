@@ -4,12 +4,11 @@
 use std::ffi::OsString;
 
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
+use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)
-        .init();
+    let filter = EnvFilter::builder().with_default_directive(LevelFilter::WARN.into()).from_env_lossy();
+    tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let mut arguments = std::env::args_os().skip(1);
     let mut next = || arguments.next().ok_or("too few arguments");
     let control = next()?.into();
