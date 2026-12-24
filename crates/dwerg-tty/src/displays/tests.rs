@@ -1,0 +1,444 @@
+use std::collections::BTreeSet;
+
+use smithay::reexports::drm::control::from_u32;
+
+use super::*;
+use crate::monitor::to_ask;
+
+struct Fake {
+    crtc: crtc::Handle,
+    id: OutputId,
+    serial: usize,
+    mode: usize,
+    home: bool,
+    overlaid: bool,
+}
+
+impl Pipe for Fake {
+    fn at_home(&self) -> bool {
+        self.home
+    }
+
+    fn overlaid(&self) -> bool {
+        self.overlaid
+    }
+}
+
+/// The same row of numbers for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % limit as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+}
+
+const SOCKETS: usize = 3;
+const MODES: usize = 3;
+/// Is no display for a desktop.
+const HEADSET: usize = 4;
+/// The driver takes none of its modes.
+const HOPELESS: usize = 3;
+
+/// What the driver says to a mode of a monitor when it is made ready, and when it is set.
+fn takes(serial: usize, mode: usize) -> (bool, bool) {
+    match (serial, mode) {
+        (1, 0) => (true, false),
+        (2, 0) => (false, false),
+        (2, 1) => (true, false),
+        (HOPELESS, _) => (mode == 1, false),
+        _ => (true, true),
+    }
+}
+
+enum Doing {
+    Clear,
+    Look(Vec<connector::Handle>, Vec<connector::Handle>),
+    Prepare(Box<Prepare>),
+    Light(connector::Handle),
+    PutOut,
+}
+
+/// A machine with sockets and monitors, and a session that comes and goes.
+struct World {
+    seed: u64,
+    dice: Dice,
+    displays: Displays<Fake>,
+    sockets: [Option<usize>; SOCKETS],
+    links_failed: [bool; SOCKETS],
+    pipes: u32,
+    doing: Option<Doing>,
+    /// Another session had the card while the thread was at work.
+    disturbed: bool,
+    away: bool,
+    /// The kernel has something to say of the connectors.
+    news: bool,
+    /// The pipes whose picture will be seen.
+    flips: Vec<crtc::Handle>,
+    /// The displays that are to stay, by their sockets.
+    staying: BTreeMap<usize, OutputId>,
+    numbers: BTreeMap<usize, OutputId>,
+    refusals: BTreeMap<(usize, usize), usize>,
+    told: Vec<String>,
+}
+
+fn handle(socket: usize) -> connector::Handle {
+    from_u32(socket as u32 + 1).unwrap()
+}
+
+fn socket(connector: connector::Handle) -> usize {
+    u32::from(connector) as usize - 1
+}
+
+impl World {
+    fn new(seed: u64) -> Self {
+        let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let pipes = 2 + dice.below(2) as u32;
+        Self {
+            seed,
+            dice,
+            displays: Displays::default(),
+            sockets: [Some(0), None, None],
+            links_failed: [false; SOCKETS],
+            pipes,
+            doing: None,
+            disturbed: false,
+            away: false,
+            news: false,
+            flips: Vec::new(),
+            staying: BTreeMap::new(),
+            numbers: BTreeMap::new(),
+            refusals: BTreeMap::new(),
+            told: Vec::new(),
+        }
+    }
+
+    fn note(&mut self, what: String) {
+        self.told.push(what);
+    }
+
+    #[track_caller]
+    fn check(&self, so: bool, what: &str) {
+        let last = &self.told[self.told.len().saturating_sub(40)..];
+        assert!(so, "seed {}: {what}\n{}", self.seed, last.join("\n"));
+    }
+
+    fn found(&self, connector: connector::Handle) -> Found {
+        let at = socket(connector);
+        let Some(serial) = self.sockets[at] else { return Found::Nothing };
+        if serial == HEADSET {
+            return Found::NoDesktop;
+        }
+        let pipes = (100..100 + self.pipes).map(|n| from_u32(n).unwrap()).collect();
+        let mut monitor = Monitor::fake(&format!("{serial}"), &format!("DP-{at}"), MODES as u16, pipes);
+        monitor.link_failed = self.links_failed[at];
+        Found::Monitor(Box::new(monitor))
+    }
+
+    /// The thread takes its next step, if there is one.
+    fn begin(&mut self) -> bool {
+        if self.doing.is_some() {
+            self.check(self.displays.at_work(), "it does not know that its thread is at work");
+            return false;
+        }
+        let Some(step) = self.displays.next() else { return false };
+        self.check(!self.away, "it reaches for the card of another session");
+        self.disturbed = false;
+        let doing = match step {
+            Step::Clear => {
+                self.check(self.displays.screens().all(|screen| screen.home), "a part of a display is away");
+                self.flips.clear();
+                Doing::Clear
+            }
+            Step::Look { known, asked } => Doing::Look(known, asked),
+            Step::Prepare(what) => {
+                let serial: usize = what.monitor.identity.serial.parse().unwrap();
+                let id = *self.numbers.entry(serial).or_insert(what.id);
+                self.check(id == what.id, "a monitor has got another number");
+                Doing::Prepare(what)
+            }
+            Step::Light(connector) => {
+                let home = self.displays.on(connector).is_some_and(|screen| screen.home);
+                self.check(home, "nothing to light it with");
+                Doing::Light(connector)
+            }
+            Step::PutOut(screen) => {
+                self.check(screen.home, "a part of it is away");
+                self.flips.retain(|crtc| *crtc != screen.crtc);
+                Doing::PutOut
+            }
+        };
+        let what = match &doing {
+            Doing::Clear => "clear".into(),
+            Doing::Look(known, asked) => format!("look, {known:?} known and {asked:?} asked"),
+            Doing::Prepare(what) => format!("prepare {} from mode {}", what.monitor.identity.serial, what.first),
+            Doing::Light(connector) => format!("light {connector:?}"),
+            Doing::PutOut => "put out".into(),
+        };
+        self.note(what);
+        self.doing = Some(doing);
+        true
+    }
+
+    /// What is said to a commit by a kernel that may have the card for another session.
+    fn answer(&mut self, serial: usize, mode: usize, so: bool) -> Result<(), Refusal> {
+        if self.away || (self.disturbed && self.dice.one_in(2)) {
+            // It is not always known that this was the reason.
+            return Err(if self.dice.one_in(2) { Refusal::Taken } else { Refusal::Driver("away".into()) });
+        }
+        if so {
+            return Ok(());
+        }
+        let refusals = self.refusals.entry((serial, mode)).or_default();
+        *refusals += 1;
+        let often = *refusals;
+        // One for the change itself, and one for what was under way when it came.
+        self.check(often <= 2, &format!("mode {mode} of {serial} is tried again and again"));
+        Err(Refusal::Driver("no".into()))
+    }
+
+    fn finish(&mut self) {
+        let Some(doing) = self.doing.take() else { return };
+        match doing {
+            Doing::Clear => {
+                let result = self.answer(0, 0, true);
+                self.note(format!("cleared: {result:?}"));
+                self.displays.cleared(&result);
+            }
+            Doing::Look(known, asked) => {
+                let now: Vec<_> = (0..SOCKETS).filter(|at| self.sockets[*at].is_some()).map(handle).collect();
+                let gone = known.iter().filter(|old| !now.contains(old)).map(|old| (*old, Found::Nothing));
+                let (ask, others) = to_ask(&now, &known, &asked);
+                let found: Vec<_> = gone.chain(ask.iter().map(|it| (*it, self.found(*it)))).collect();
+                self.note(format!("asked {ask:?} of {now:?}"));
+                self.displays.looked(found, others);
+            }
+            Doing::Prepare(what) => {
+                let serial: usize = what.monitor.identity.serial.parse().unwrap();
+                let mut result = Err(Refusal::Driver("no mode".into()));
+                for mode in what.first..MODES {
+                    let crowded = what.crowded && self.dice.one_in(2);
+                    result = match self.answer(serial, mode, takes(serial, mode).0 && !crowded) {
+                        Ok(()) => {
+                            Ok((Fake { crtc: what.crtc, id: what.id, serial, mode, home: true, overlaid: false }, mode))
+                        }
+                        Err(Refusal::Driver(_)) if what.crowded => Err(Refusal::Room),
+                        Err(refusal) => Err(refusal),
+                    };
+                    if !matches!(result, Err(Refusal::Driver(_))) {
+                        break;
+                    }
+                }
+                self.note(format!("prepared: {:?}", result.as_ref().map(|(_, mode)| mode)));
+                self.displays.prepared(what.connector, result);
+            }
+            Doing::Light(connector) => {
+                let Some((serial, mode, crtc)) =
+                    self.displays.on(connector).map(|screen| (screen.serial, screen.mode, screen.crtc))
+                else {
+                    return self.displays.set(connector, &Ok(()));
+                };
+                let result = self.answer(serial, mode, takes(serial, mode).1);
+                self.note(format!("lit: {result:?}"));
+                if result.is_ok() {
+                    self.links_failed[socket(connector)] = false;
+                    self.flips.push(crtc);
+                }
+                self.displays.set(connector, &result);
+            }
+            Doing::PutOut => self.displays.off(),
+        }
+    }
+
+    /// Something else is on some sockets.
+    fn replug(&mut self) {
+        let (a, b) = (self.dice.below(SOCKETS), self.dice.below(SOCKETS));
+        match self.dice.below(3) {
+            0 => self.sockets[a] = None,
+            1 => self.sockets.swap(a, b),
+            _ => {
+                let new = self.dice.below(HEADSET + 1);
+                if !self.sockets.contains(&Some(new)) {
+                    self.sockets[a] = Some(new);
+                }
+            }
+        }
+        self.note(format!("on the sockets: {:?}", self.sockets));
+        self.news = true;
+    }
+
+    /// Something happens.
+    fn event(&mut self) {
+        let before = self.sockets;
+        match self.dice.below(16) {
+            0 => self.replug(),
+            1 => {
+                self.away = !self.away;
+                self.note(format!("another session has the card: {}", self.away));
+                if self.away {
+                    self.disturbed = true;
+                    self.displays.pause();
+                    self.flips.clear();
+                } else {
+                    self.displays.resume();
+                }
+                self.refusals.clear();
+            }
+            2 => {
+                let at = self.dice.below(SOCKETS);
+                if self.staying.contains_key(&at) {
+                    self.links_failed[at] = true;
+                    self.note(format!("the link of {at} has failed"));
+                    let failed = self.displays.entries.get(&handle(at).into()).map_or(0, |entry| entry.failed);
+                    if failed >= RELIGHTS {
+                        self.staying.remove(&at);
+                    }
+                    self.news = true;
+                }
+            }
+            3 => {
+                // A frame is handed over by another thread.
+                let nth = self.dice.below(SOCKETS);
+                if let Some(screen) = self.displays.screens_mut().nth(nth).filter(|_| !self.away) {
+                    screen.home = false;
+                }
+            }
+            4 => {
+                let (nth, overlaid) = (self.dice.below(SOCKETS), self.dice.one_in(2) && !self.displays.plain());
+                if let Some(screen) = self.displays.screens_mut().nth(nth) {
+                    screen.overlaid = overlaid;
+                }
+            }
+            5 | 6 => self.come_home(),
+            7 if std::mem::take(&mut self.news) => self.displays.stirred(),
+            8..=10 => self.seen(),
+            _ => self.finish(),
+        }
+        if before != self.sockets {
+            self.refusals.clear();
+            self.staying.retain(|at, _| before[*at] == self.sockets[*at]);
+            for at in (0..SOCKETS).filter(|at| before[*at] != self.sockets[*at]) {
+                self.links_failed[at] = false;
+            }
+        }
+    }
+
+    fn come_home(&mut self) {
+        for crtc in (100..100 + self.pipes).map(|n| from_u32(n).unwrap()) {
+            if let Some(screen) = self.displays.at(crtc) {
+                screen.home = true;
+            }
+        }
+    }
+
+    fn seen(&mut self) {
+        if !self.flips.is_empty() && !self.away {
+            let crtc = self.flips.remove(self.dice.below(self.flips.len()));
+            let on = |(key, entry): (&u32, &Entry<Fake>)| match &entry.place {
+                Place::Screen(screen) if screen.crtc == crtc => Some(handle(*key as usize - 1)),
+                _ => None,
+            };
+            let connector = self.displays.entries.iter().find_map(on);
+            self.note(format!("seen on {connector:?}"));
+            connector.into_iter().for_each(|connector| self.displays.seen(connector));
+        }
+    }
+
+    fn look_at_all(&mut self) {
+        let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
+        self.check(known.iter().collect::<BTreeSet<_>>().len() == known.len(), "two displays have the same number");
+        for (at, id) in &self.staying {
+            self.check(known.contains(id), &format!("the display on {at} stays, and apps are told that it is gone"));
+        }
+        let mut pipes: Vec<_> = self.displays.pipes().map(|screen| u32::from(screen.crtc)).collect();
+        pipes.extend(self.displays.leaving.iter().map(|(crtc, _)| u32::from(*crtc)));
+        self.check(pipes.iter().collect::<BTreeSet<_>>().len() == pipes.len(), "two displays have the same pipe");
+        for (key, entry) in &self.displays.entries {
+            let at = *key as usize - 1;
+            if let Place::Screen(screen) = &entry.place
+                && screen.known
+                && self.sockets[at] == Some(screen.own.serial)
+            {
+                self.staying.insert(at, screen.id);
+            }
+        }
+    }
+
+    /// Nothing more happens from outside, and everything comes to its end.
+    fn rest(&mut self) {
+        self.away = false;
+        self.displays.resume();
+        self.displays.stirred();
+        for _ in 0..200 {
+            self.displays.screens_mut().for_each(|screen| screen.overlaid = false);
+            self.come_home();
+            self.begin();
+            self.finish();
+            self.seen();
+            self.look_at_all();
+        }
+        let begins = self.begin();
+        self.check(!begins, "it does not come to rest");
+        let lit = |at: usize| self.displays.entries.get(&handle(at).into()).map(|entry| &entry.place);
+        let mut dark = 0;
+        for at in 0..SOCKETS {
+            let is_right = match (self.sockets[at], lit(at)) {
+                (None | Some(HEADSET), place) => place.is_none(),
+                (Some(HOPELESS), Some(Place::Refused)) => true,
+                (Some(HOPELESS), Some(Place::Waits)) => self.displays.pipes().count() == self.pipes as usize,
+                (Some(serial), Some(Place::Screen(screen))) => {
+                    screen.light == Light::Lit && screen.known && takes(serial, screen.own.mode) == (true, true)
+                }
+                (Some(_), Some(Place::Waits)) => {
+                    dark += 1;
+                    true
+                }
+                _ => false,
+            };
+            self.check(is_right, &format!("socket {at} is not right in the end: {:?}", self.sockets));
+        }
+        let wanted = self.sockets.iter().flatten().filter(|serial| **serial < HOPELESS).count();
+        self.check(dark == wanted.saturating_sub(self.pipes as usize), "a display is dark although there is a pipe");
+    }
+}
+
+#[test]
+fn any_row_of_events_leaves_each_display_right_and_those_that_stay_untouched() {
+    for seed in 1..=4000 {
+        let mut world = World::new(seed);
+        for _ in 0..150 {
+            world.event();
+            world.begin();
+            world.look_at_all();
+        }
+        world.rest();
+    }
+}
+
+#[test]
+fn a_card_that_is_gone_is_not_asked_again() {
+    let mut world = World::new(1);
+    while world.displays.known().count() == 0 {
+        world.begin();
+        world.finish();
+        world.seen();
+    }
+    world.displays.stirred();
+    assert!(world.begin());
+    assert!(matches!(world.doing, Some(Doing::Look(..))));
+    let gone = world.displays.card_gone();
+    assert_eq!(gone, [Change::Gone { name: "DP-0".into(), id: OutputId::new(1) }]);
+    world.finish();
+    world.displays.stirred();
+    assert!(world.begin(), "its display is put out");
+    world.finish();
+    assert!(!world.begin());
+    assert_eq!(world.displays.known().count(), 0);
+}

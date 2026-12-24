@@ -11,15 +11,19 @@ use smithay::{
     backend::{
         allocator::format::FormatSet,
         drm::compositor::{FrameFlags, PrimaryPlaneElement},
-        renderer::{element::Id, utils::CommitCounter},
+        renderer::{
+            element::{Element as _, Id, RenderElement as _, RenderElementPresentationState, UnderlyingStorage},
+            utils::{Buffer, CommitCounter},
+        },
     },
     reexports::drm::control::{Mode, connector, crtc},
 };
 
 use crate::{
     clock::FlipClock,
+    displays::Pipe,
     monitor,
-    planes::Planes,
+    planes::{Piece, Planes},
     report,
     vrr::{Display, Vrr},
     work::{Black, Compositor, now},
@@ -49,6 +53,8 @@ pub struct Flight {
 pub struct Drawn {
     /// Whether there is something to hand over.
     pub different: bool,
+    /// Whether the GPU has drawn into the display's own buffer for it.
+    pub drew: bool,
     pub counters: Counters,
     /// Reached when the GPU is done with it, or `None` when it is.
     pub fence: Option<OwnedFd>,
@@ -83,10 +89,6 @@ pub struct Screen {
     pub flight: Option<Flight>,
     /// A flip that was heard of before the compositor came back from the thread that asked for it.
     pub early: Option<(Time, u64)>,
-    /// Its first frame was seen, so it has a picture and takes others.
-    pub lit: bool,
-    /// The compositor knows it. It goes on doing so while the display is lit anew, after another session had it.
-    pub known: bool,
     /// The time the last frame shows.
     pub shown_at: Time,
     /// The picture its mode was set with, until another one is seen.
@@ -111,19 +113,34 @@ pub struct Screen {
     overlaid: bool,
     /// How long the last call took that handed a frame over from another thread.
     pub call: Duration,
+    /// The next frame is drawn whole and tries no plane, since the last one was not shown.
+    whole: bool,
+    /// Clients' buffers on its planes, by the number of the frame. The compositor has them as well, and lets go of them on
+    /// whatever thread it is. With these the last one is always let go of here, and only then is the client told.
+    buffers: Vec<(u64, Vec<Buffer>)>,
     /// What it showed.
     pub did: report::Display,
+}
+
+impl Pipe for Screen {
+    fn at_home(&self) -> bool {
+        self.compositor.is_some()
+    }
+
+    fn overlaid(&self) -> bool {
+        self.overlaid || self.flight.as_ref().is_some_and(|flight| flight.overlaid)
+    }
 }
 
 impl Screen {
     pub fn new(
         info: OutputInfo,
-        connector: connector::Handle,
         crtc: crtc::Handle,
         mode: Mode,
         compositor: Compositor,
         planes: Planes,
         vrr: Vrr,
+        connector: connector::Handle,
     ) -> Self {
         let period = Duration::from_nanos(1_000_000_000_000 / monitor::rate(&mode).max(1));
         let ((width, height), hertz) = (mode.size(), monitor::rate(&mode) as f64 / 1000.);
@@ -138,8 +155,6 @@ impl Screen {
             costs: Costs::new(period),
             flight: None,
             early: None,
-            lit: false,
-            known: false,
             shown_at: Time::ZERO,
             black: None,
             number: 0,
@@ -153,13 +168,10 @@ impl Screen {
             held: None,
             overlaid: false,
             call: Duration::ZERO,
+            whole: false,
+            buffers: Vec::new(),
             did: report::Display { mode: format!("{width}x{height}@{hertz:.3}"), ..Default::default() },
         }
-    }
-
-    /// Whether something is on an overlay plane, or will be when the frame in flight is seen.
-    pub fn overlaid(&self) -> bool {
-        self.overlaid || self.flight.as_ref().is_some_and(|flight| flight.overlaid)
     }
 
     fn rested(&self, now: Time) -> bool {
@@ -173,9 +185,6 @@ impl Screen {
 
     /// Its next frame for the plan.
     pub fn job(&self, now: Time) -> Option<Job> {
-        if !self.lit {
-            return None;
-        }
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         let pace = |free: Time| {
             let period = self.clock.period();
@@ -213,8 +222,8 @@ impl Screen {
     }
 
     /// Draws a frame, or finds planes for it, and leaves it with the display's compositor. While another display is given a
-    /// mode, the kernel would only answer afterwards if something can be on a plane, so nothing new is tried then. While one is
-    /// asked what it is, its rate stays as it is: some drivers wait for that as well. It is plain, without overlay planes,
+    /// mode, the kernel would only answer afterwards if something can be on a plane, so it is asked nothing then, and what was
+    /// not on its plane before is drawn. While one is asked what it is, its rate stays as it is: some drivers wait for that as well. It is plain, without overlay planes,
     /// when another display needs what those take.
     pub fn draw(
         &mut self,
@@ -246,6 +255,7 @@ impl Screen {
             let (fence, later) = (None, arranged.fences);
             return Ok(Drawn {
                 different: false,
+                drew: false,
                 counters,
                 fence,
                 later,
@@ -256,12 +266,13 @@ impl Screen {
             });
         }
         let few = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
-        let tries = (!busy || arranged.steady) && !plain;
-        let flags = match (tries, plain) {
-            (true, _) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
-            (false, true) if !busy => few,
-            _ => FrameFlags::empty(),
+        let tries = !plain && !self.whole;
+        let mut flags = match (self.whole, plain) {
+            (true, _) => FrameFlags::empty(),
+            (false, true) => few,
+            (false, false) => few | FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT,
         };
+        flags.set(FrameFlags::SKIP_TESTS, busy);
         #[expect(clippy::disallowed_methods, reason = "counted below")]
         let result = compositor
             .render_frame(renderer.gles(), &arranged.pieces, Renderer::clear_color(frame), flags)
@@ -288,13 +299,29 @@ impl Screen {
         };
         let (different, overlaid) = (!result.is_empty, !result.overlay_elements.is_empty());
         let states = result.states;
+        if different {
+            let is_shown = |piece: &&Piece| {
+                let state = states.element_render_state(piece.id().clone());
+                state.is_some_and(|state| state.presentation_state == RenderElementPresentationState::ZeroCopy)
+            };
+            let buffers = arranged.pieces.iter().filter(is_shown).filter_map(|piece| {
+                match piece.underlying_storage(renderer.gles())? {
+                    UnderlyingStorage::Wayland(buffer) => Some(buffer.clone()),
+                    _ => None,
+                }
+            });
+            self.buffers.push((self.number + 1, buffers.collect()));
+        }
         if !different {
             self.overlaid = overlaid;
         } else if let Some(pointer) = arranged.pointer(&states) {
             *self.did.pointer.entry(pointer).or_default() += 1;
         }
-        let way =
-            if tries { self.planes.judge(renderer, frame.size, &arranged, scanned_out, &states) } else { Way::Busy };
+        let way = if tries {
+            self.planes.judge(renderer, frame.size, &arranged, scanned_out, &states, !busy)
+        } else {
+            Way::Busy
+        };
         let mut counters = renderer.counters() - before;
         counters.passes += passes;
         counters.damaged += damaged;
@@ -306,7 +333,8 @@ impl Screen {
         };
         self.window = picture.filter(|_| shown).map(|picture| (since(&picture), picture)).map(|(at, it)| (it, at));
         let tears = shown && frame.fullscreen.as_ref().is_some_and(|window| window.tears);
-        Ok(Drawn { different, counters, fence, later: arranged.fences, way, tears, held: None, overlaid })
+        let drew = passes > 0;
+        Ok(Drawn { different, drew, counters, fence, later: arranged.fences, way, tears, held: None, overlaid })
     }
 
     /// Hands over the frame that was drawn last.
@@ -321,15 +349,31 @@ impl Screen {
         let refused = compositor.take_async_rejection();
         self.tore = tears && refused.is_none() && result.is_ok();
         if result.is_err() {
-            self.flight = None;
+            self.refused();
         } else if let Some(flight) = &mut self.flight {
             flight.tears = self.tore;
         }
         result.map_err(|error| BackendError::Unavailable(error.to_string()))
     }
 
-    /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of.
-    pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, asked_for: bool) -> u64 {
+    /// The last frame will not be seen. Smithay counts its buffer as shown all the same, so what is different in the next one
+    /// would be worked out from a picture that is not there.
+    pub fn refused(&mut self) {
+        self.flight = None;
+        self.whole = true;
+        if let Some(compositor) = &mut self.compositor {
+            compositor.reset_buffer_ages();
+        }
+    }
+
+    /// The mode is about to be set with a picture that is not the compositor's.
+    pub fn lights(&mut self) {
+        self.takes_off(now(), now(), false, None);
+    }
+
+    /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of. `drew` is
+    /// whether it drew anything at all, or nothing for a picture that the compositor does not know.
+    pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, drew: Option<bool>) -> u64 {
         self.number += 1;
         self.tore = false;
         let flight = Flight {
@@ -339,11 +383,11 @@ impl Screen {
             thread: now() - began,
             drawing,
             tears: false,
-            asked_for,
+            asked_for: drew.is_some(),
             overlaid: false,
         };
-        if asked_for && !drawing {
-            self.costs.note(flight.rested, flight.thread, Duration::ZERO);
+        if !drawing {
+            self.costs.note(flight.rested, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
         }
         self.flight = Some(flight);
         self.shown_at = shown_at;
@@ -356,7 +400,7 @@ impl Screen {
         flight.drawing = false;
         let gpu = at - from.max(flight.began + flight.thread);
         tracing::trace!(output = self.info.name, number, ?gpu, "a frame was drawn");
-        self.costs.note(flight.rested, flight.thread, gpu);
+        self.costs.note(flight.rested, flight.thread, Some(gpu));
     }
 
     /// The frame in flight was seen. Says when.
@@ -389,6 +433,8 @@ impl Screen {
         );
         if flight.asked_for {
             self.black = None;
+            self.whole = false;
+            self.buffers.retain(|(number, _)| *number >= self.number);
             self.overlaid = flight.overlaid;
             let in_time = at <= flight.shown_at + self.clock.period() / 2;
             self.costs.seen(in_time);

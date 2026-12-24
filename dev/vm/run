@@ -47,8 +47,8 @@ def build():
     """The compositor and its tests. Returns where they are."""
     root, unix = "/src/target/vm/sysroot", TARGET.replace("-", "_")
     docker("sh", "-c", f"""flock /cache/.rustup.lock rustup target add {TARGET} 2>/dev/null
-cargo build --locked --package dwerg-tty --example dwerg-tty-desk
-cargo test --locked --package dwerg-tty --test vm --no-run --message-format json >/src/target/vm/tests.json""", env={
+cargo build --locked --package dwerg-tty --features test-control --example dwerg-tty-desk
+cargo test --locked --package dwerg-tty --features test-control --test vm --no-run --message-format json >/src/target/vm/tests.json""", env={
         "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": "/src/target/vm/build", "CARGO_BUILD_TARGET": TARGET,
         "RUSTC_WRAPPER": "sccache", "SCCACHE_DIR": "/cache/sccache", "SCCACHE_CACHE_SIZE": "5G",
         f"CARGO_TARGET_{unix.upper()}_LINKER": "aarch64-linux-gnu-gcc",

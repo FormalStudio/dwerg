@@ -1,6 +1,9 @@
 //! The displays are somebody else's for a while, or gone with their card.
 
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 use dwerg_comp::scanout::Scanout;
 
@@ -106,24 +109,69 @@ fn the_displays_are_lit_after_a_sleep() {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
-fn without_its_card_it_goes_on_without_displays() {
+fn without_its_card_the_session_ends_after_a_while() {
     let card = Card::new(2, &[]);
     let seat = Seat::start(&card, "");
     seat.lit(2);
     let mut app = seat.connect_as(dwerg_test::Client::Sandboxed);
     app.window("app", (300, 200), 0xff20_4080);
+    let lost = Instant::now();
     card.lose();
     seat.lit(0);
     app.window("another", (300, 200), 0xff80_4020);
     assert_eq!(seat.report().outputs.len(), 0);
-    let time = || {
-        let stat = fs::read_to_string(format!("/proc/{}/stat", Seat::pid().unwrap())).unwrap();
-        // User and system time, in hundredths of a second.
-        let fields = stat.rsplit(')').next().unwrap().split_whitespace().skip(11).take(2);
-        fields.map(|ticks| ticks.parse::<u64>().unwrap()).sum::<u64>()
-    };
-    let before = time();
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(time() - before <= 2, "it does not rest without a card");
-    seat.end("TERM");
+    until("it has ended", || Seat::pid().is_none().then_some(()));
+    assert!(lost.elapsed() > Duration::from_secs(8), "{:?}", lost.elapsed());
+    let log = until("the end is in the log", || {
+        let log = Seat::log();
+        let (_, end) = log.rsplit_once("so the session ends")?;
+        end.contains("Deactivated").then(|| end.to_owned())
+    });
+    assert!(log.contains("Deactivated successfully"), "{log}");
+}
+
+/// Which of these comes next is by chance, and the same with the same seed.
+struct Chance(u64);
+
+impl Chance {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % end
+    }
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_display_that_stays_is_an_output_through_any_row_of_switches() {
+    let card = Card::new(2, &[]);
+    // Long enough that a switch often comes in the middle of a step.
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=40"]);
+    let first = seat.lit(2).outputs[0].number;
+    let painter = Painter::start(&seat, 0);
+    let _awake = Awake::start();
+    let seed = std::process::id().into();
+    let mut chance = Chance(seed);
+    let mut plugged = true;
+    for step in 0..400 {
+        match chance.below(5) {
+            0 | 1 => drop(run("chvt", &[&OTHER.to_string()])),
+            2 | 3 => drop(run("chvt", &[&OURS.to_string()])),
+            _ => {
+                plugged = !plugged;
+                card.plug(1, plugged);
+            }
+        }
+        for _ in 0..chance.below(4) {
+            let outputs = seat.report().outputs;
+            let stays = outputs.iter().any(|output| output.number == first);
+            assert!(stays, "seed {seed}, step {step}: {outputs:?}");
+            std::thread::sleep(Duration::from_millis(chance.below(40)));
+        }
+    }
+    switch(OURS);
+    seat.lit(1 + usize::from(plugged));
+    moves(&seat, &[first]);
+    painter.end();
 }

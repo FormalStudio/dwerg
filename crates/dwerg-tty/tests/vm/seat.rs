@@ -377,3 +377,54 @@ impl Drop for Flips {
         let _ = fs::write(self.0.join("events/drm/drm_vblank_event_delivered/enable"), "0");
     }
 }
+
+/// Something that was asked of the driver, or done.
+pub struct Commit {
+    pub thread: u32,
+    /// In seconds.
+    pub at: f64,
+    pub flags: u32,
+}
+
+impl Commit {
+    /// Nothing is to be changed, only looked at.
+    pub const TEST: u32 = 0x100;
+    /// A mode may be set.
+    pub const MODE: u32 = 0x400;
+}
+
+/// Every atomic commit there is, by whom and with which flags.
+pub struct Commits(&'static Path);
+
+impl Commits {
+    pub fn trace() -> Self {
+        let commits = Self(Path::new("/sys/kernel/tracing"));
+        let probe = "p:dwerg/commit drm_mode_atomic_ioctl flags=+0($arg2):x32";
+        fs::write(commits.0.join("kprobe_events"), probe).unwrap();
+        fs::write(commits.0.join("buffer_size_kb"), "8192").unwrap();
+        fs::write(commits.0.join("trace"), "").unwrap();
+        fs::write(commits.0.join("events/dwerg/commit/enable"), "1").unwrap();
+        commits
+    }
+
+    pub fn take(self) -> Vec<Commit> {
+        let trace = fs::read_to_string(self.0.join("trace")).unwrap();
+        let commit = |line: &str| {
+            // "name-thread [processor] flags time: commit: (...) flags=0x..."
+            let (head, tail) = line.split_once(": commit: ")?;
+            let (name, rest) = head.split_once(" [")?;
+            let thread = name.rsplit_once('-')?.1.trim().parse().ok()?;
+            let at = rest.split_whitespace().last()?.parse().ok()?;
+            let flags = u32::from_str_radix(tail.split_once("flags=0x")?.1.trim(), 16).ok()?;
+            Some(Commit { thread, at, flags })
+        };
+        trace.lines().filter_map(commit).collect()
+    }
+}
+
+impl Drop for Commits {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("events/dwerg/commit/enable"), "0");
+        let _ = fs::write(self.0.join("kprobe_events"), "-:dwerg/commit");
+    }
+}

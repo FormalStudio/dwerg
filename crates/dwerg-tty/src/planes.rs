@@ -399,8 +399,6 @@ pub struct Planes {
     refused: bool,
     /// The window whose own buffer no plane took. A plate would be of no use to it.
     stuck: Option<(NodeId, Fit)>,
-    /// Whether the last frame was a client's buffer, with nothing but the pointer over it.
-    alone: bool,
 }
 
 /// A frame, ready for the display's compositor.
@@ -413,8 +411,6 @@ pub struct Arranged {
     window: Option<Range<usize>>,
     /// After each of these the output is to be drawn again.
     pub fences: Vec<OwnedFd>,
-    /// Whether the planes are used as in the last frame, so that the kernel need not be asked if they can be.
-    pub steady: bool,
 }
 
 impl Planes {
@@ -428,7 +424,6 @@ impl Planes {
             over: plate(),
             refused: false,
             stuck: None,
-            alone: false,
         }
     }
 
@@ -469,8 +464,7 @@ impl Planes {
         {
             self.stuck = None;
         }
-        let steady = self.alone && window.is_some() && pieces[..first].iter().all(Piece::is_pointer);
-        Ok(Arranged { pieces, pointed, window, fences, steady })
+        Ok(Arranged { pieces, pointed, window, fences })
     }
 
     fn pointer(&mut self, renderer: &mut Renderer, element: Element, paint: Paint) -> (Piece, Option<OwnedFd>) {
@@ -507,7 +501,8 @@ impl Planes {
     }
 
     /// Notes what the planes took, and says how the frame came to the screen. `scanned_out` is the piece that is shown in
-    /// place of the display's own buffer.
+    /// place of the display's own buffer. When the kernel was not `asked`, the planes had no chance to take something new,
+    /// which is no refusal.
     pub fn judge(
         &mut self,
         renderer: &mut Renderer,
@@ -515,8 +510,8 @@ impl Planes {
         arranged: &Arranged,
         scanned_out: Option<NodeId>,
         states: &RenderElementStates,
+        asked: bool,
     ) -> Way {
-        self.alone = false;
         let Arranged { pieces, window, .. } = arranged;
         let Some(window) = window.clone() else {
             return if scanned_out.is_some() { Way::Scanout } else { Way::Drawn };
@@ -526,15 +521,19 @@ impl Planes {
             matches!(state, Some(RenderElementPresentationState::Rendering { .. }))
         };
         let (front, own) = (&pieces[..window.start], &pieces[window]);
+        let is_shown = |node: NodeId| own.iter().any(|piece| piece.node() == Some(node));
+        if !asked && (front.iter().any(|piece| is_drawn(&piece)) || !scanned_out.is_some_and(is_shown)) {
+            return Way::Busy;
+        }
         if let Some(over) = front.iter().find(is_drawn) {
             self.refused |= matches!(over, Piece::Plate(Shown { of: Of::Things(_), .. }, _));
             return over.node().map_or(Way::Several, Way::Over);
         }
         if let Some(node) = scanned_out {
-            if !own.iter().any(|piece| piece.node() == Some(node)) {
+            if !is_shown(node) {
                 return Way::Over(node);
             }
-            (self.stuck, self.alone) = (None, front.iter().all(Piece::is_pointer));
+            self.stuck = None;
             return Way::Scanout;
         }
         let Some(first) = own.first() else { return Way::Several };

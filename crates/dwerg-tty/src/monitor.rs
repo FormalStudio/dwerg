@@ -1,6 +1,6 @@
 //! What hangs on a connector: which monitor it is, how large, and in which mode it is shown.
 
-use std::io;
+use std::{ffi::CStr, io};
 
 use dwerg_comp::output::Identity;
 use dwerg_render::Rect;
@@ -8,7 +8,8 @@ use libdisplay_info::{cta::CTA, info::Info};
 use smithay::{
     backend::drm::DrmDeviceFd,
     reexports::drm::control::{
-        AtomicCommitFlags, Device as _, Mode, ModeFlags, ModeTypeFlags, atomic::AtomicModeReq, connector, property,
+        AtomicCommitFlags, Device as _, Mode, ModeFlags, ModeTypeFlags, atomic::AtomicModeReq, connector, crtc,
+        property,
     },
 };
 
@@ -30,11 +31,22 @@ pub struct Monitor {
     pub builtin: bool,
     /// The modes to try, the best one first.
     pub modes: Vec<Mode>,
+    /// The pipes it can have.
+    pub crtcs: Vec<crtc::Handle>,
     /// What the kernel says of a camera in the panel, in the pixels of the whole panel.
     cutout: Option<Cutout>,
     pub hdr: Option<Hdr>,
     /// Whether its link has failed since its mode was set, so that it has to be set again.
     pub link_failed: bool,
+}
+
+/// What is on a connector.
+#[derive(Clone, Debug)]
+pub enum Found {
+    Nothing,
+    /// A headset for example, which is for one app and not for the desktop.
+    NoDesktop,
+    Monitor(Box<Monitor>),
 }
 
 /// Where a panel has a hole, from `cutout_geometry` of its connector.
@@ -78,11 +90,6 @@ impl Monitor {
         self.cutout.and_then(|cutout| cutout.within(mode.size()))
     }
 
-    /// Whether both are the same monitor in the same place, whose link has not failed.
-    pub fn stays(&self, new: &Self) -> bool {
-        self.identity == new.identity && !new.link_failed
-    }
-
     /// The scale that suits its size: 109 pixels to an inch are one on a desk, 127 on a laptop, which is nearer.
     pub fn scale(&self, mode: &Mode) -> f64 {
         let (width, _) = self.millimetres;
@@ -94,28 +101,37 @@ impl Monitor {
     }
 }
 
-/// All connectors as the kernel has them in mind, and whether something is connected, without asking any monitor.
-pub fn connected(card: &DrmDeviceFd) -> io::Result<Vec<(connector::Handle, bool)>> {
+/// The connectors that the kernel says something is on, without asking any monitor.
+pub fn connected(card: &DrmDeviceFd) -> io::Result<Vec<connector::Handle>> {
     let all = card.resource_handles()?;
-    let known = all.connectors().iter().filter_map(|connector| {
+    let connected = all.connectors().iter().copied().filter(|connector| {
         // One that went between the two calls, as those of a dock do, is as good as not connected.
-        let info = card.get_connector(*connector, false).ok()?;
-        Some((*connector, info.state() == connector::State::Connected))
+        let info = card.get_connector(*connector, false);
+        info.is_ok_and(|info| info.state() == connector::State::Connected)
     });
-    Ok(known.collect())
+    Ok(connected.collect())
+}
+
+/// Which connectors to ask what is on them, when something is on `now`. The kernel says that something is different, and not
+/// what: some drivers only find out when they are asked. So those that were not known are asked first, and whether there
+/// are more to ask is the second answer. Those that nothing is on any more need not be asked.
+pub fn to_ask<T: PartialEq + Copy>(now: &[T], known: &[T], asked: &[T]) -> (Vec<T>, bool) {
+    let (rest, news): (Vec<_>, Vec<_>) =
+        now.iter().copied().filter(|it| !asked.contains(it)).partition(|it| known.contains(it));
+    if news.is_empty() { (rest, false) } else { (news, !rest.is_empty()) }
 }
 
 /// Asks what hangs on a connector now. This can take a tenth of a second and more, and holds the kernel's lock on all
 /// connectors meanwhile.
-pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> Option<Wish>) -> Option<Monitor> {
-    let info = card.get_connector(connector, true).ok()?;
+pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&str) -> Option<Wish>) -> Found {
+    let Ok(info) = card.get_connector(connector, true) else { return Found::Nothing };
     if info.state() != connector::State::Connected || info.interface() == connector::Interface::Writeback {
-        return None;
+        return Found::Nothing;
     }
     let properties = properties(card, connector);
     let number = |name: &str| properties.iter().find(|(other, ..)| other == name).map(|(_, _, value)| *value);
     if number("non-desktop") == Some(1) {
-        return None;
+        return Found::NoDesktop;
     }
     let blob = |name: &str| {
         let (_, kind, value) = properties.iter().find(|(other, ..)| other == name)?;
@@ -133,17 +149,38 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
         serial: text(Info::serial),
         connector: path.unwrap_or_else(|| name.clone()),
     };
+    let encoders = info.encoders().iter().filter_map(|encoder| card.get_encoder(*encoder).ok());
+    let all = card.resource_handles().ok();
+    let pipes = encoders.filter_map(|encoder| Some(all.as_ref()?.filter_crtcs(encoder.possible_crtcs())));
+    let mut crtcs = Vec::new();
+    for crtc in pipes.flatten() {
+        if !crtcs.contains(&crtc) {
+            crtcs.push(crtc);
+        }
+    }
     use connector::Interface::{DSI, EmbeddedDisplayPort, LVDS};
-    Some(Monitor {
+    Found::Monitor(Box::new(Monitor {
         identity,
-        millimetres: info.size().map_or((0, 0), |(width, height)| (width as i32, height as i32)),
+        millimetres: millimetres(info.size().unwrap_or_default()),
         builtin: matches!(info.interface(), EmbeddedDisplayPort | LVDS | DSI),
         modes: in_order(info.modes(), wish(&name)),
+        crtcs,
         cutout: Cutout::read(card, &name),
         hdr: edid.as_ref().and_then(hdr),
         name,
-        link_failed: number("link-status") == Some(1),
-    })
+        link_failed: number("link-status") == Some(FAILED),
+    }))
+}
+
+/// `link-status` of a connector whose link has failed. It stays until somebody sets it back to 0.
+const FAILED: u64 = 1;
+
+/// The size of a picture, or zero when that is not known. Some monitors, televisions above all, have the ratio of their sides
+/// in its place, in millimetres or in centimetres.
+fn millimetres((width, height): (u32, u32)) -> (i32, i32) {
+    let ratio = [(16, 9), (16, 10), (4, 3), (5, 4), (21, 9)];
+    let is_ratio = |unit: u32| ratio.iter().any(|(w, h)| (w * unit, h * unit) == (width, height));
+    if width == 0 || height == 0 || is_ratio(1) || is_ratio(10) { (0, 0) } else { (width as i32, height as i32) }
 }
 
 fn hdr(of: &Info) -> Option<Hdr> {
@@ -169,17 +206,26 @@ fn properties(card: &DrmDeviceFd, connector: connector::Handle) -> Vec<(String, 
     named.collect()
 }
 
-/// Takes away the HDR that another session has left on a display, or ours would be shown far too bright. Not while a probe
-/// goes on: the kernel's lock on the connectors is needed.
-pub fn without_hdr(card: &DrmDeviceFd, connector: connector::Handle) -> io::Result<()> {
+/// Whether a property of a connector is to be 0 before its mode is set: the HDR that another session has left, or ours would
+/// be shown far too bright, and that its link had failed, which the kernel leaves to us to take back.
+fn is_reset(name: &CStr, value: u64) -> bool {
+    match name.to_bytes() {
+        b"HDR_OUTPUT_METADATA" | b"Colorspace" => value != 0,
+        b"link-status" => value == FAILED,
+        _ => false,
+    }
+}
+
+/// Takes away what is not to be there when a display is lit. Not while a probe goes on: the kernel's lock on the connectors is
+/// needed.
+pub fn reset(card: &DrmDeviceFd, connector: connector::Handle) -> io::Result<()> {
     let set = card.get_properties(connector)?;
     let mut request = AtomicModeReq::new();
     let mut is_set = false;
     for (id, value) in set.iter().filter(|(_, value)| **value != 0) {
         let info = card.get_property(*id)?;
-        // The default of both is 0.
-        if [c"HDR_OUTPUT_METADATA", c"Colorspace"].contains(&info.name()) {
-            tracing::info!(property = ?info.name(), value, "another session has left this on a display");
+        if is_reset(info.name(), *value) {
+            tracing::info!(property = ?info.name(), value, "this is taken off a display");
             request.add_raw_property(connector.into(), *id, 0);
             is_set = true;
         }
@@ -242,8 +288,58 @@ fn made(width: u16, height: u16, hertz: u32) -> Mode {
 }
 
 #[cfg(test)]
+impl Monitor {
+    /// One with as many modes as this, for tests that know no display.
+    pub fn fake(serial: &str, connector: &str, modes: u16, crtcs: Vec<crtc::Handle>) -> Self {
+        let identity = Identity {
+            maker: "Maker".into(),
+            model: "Model".into(),
+            serial: serial.into(),
+            connector: connector.into(),
+        };
+        Self {
+            name: connector.into(),
+            identity,
+            millimetres: (0, 0),
+            builtin: false,
+            modes: (0..modes).map(|n| made(1920 - n * 100, 1080, 60)).collect(),
+            crtcs,
+            cutout: None,
+            hdr: None,
+            link_failed: false,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ratio_is_no_size() {
+        for ratio in [(16, 9), (160, 90), (160, 100), (16, 10), (0, 0), (600, 0)] {
+            assert_eq!(millimetres(ratio), (0, 0), "{ratio:?}");
+        }
+        for size in [(597, 336), (344, 193), (155, 87), (1210, 680)] {
+            assert_eq!(millimetres(size), (size.0 as i32, size.1 as i32));
+        }
+    }
+
+    #[test]
+    fn a_display_is_lit_without_what_another_session_or_a_failed_link_has_left() {
+        let names = [c"HDR_OUTPUT_METADATA", c"Colorspace", c"link-status", c"max bpc"];
+        assert_eq!(names.map(|name| is_reset(name, 1)), [true, true, true, false]);
+        assert_eq!(names.map(|name| is_reset(name, 0)), [false; 4]);
+    }
+
+    #[test]
+    fn a_new_connector_hides_no_other_change() {
+        assert_eq!(to_ask(&[1, 2], &[1, 2], &[]), (vec![1, 2], false));
+        assert_eq!(to_ask(&[1, 2, 3], &[1, 2], &[]), (vec![3], true));
+        // The third is nothing after all, and the others still get their turn.
+        assert_eq!(to_ask(&[1, 2, 3], &[1, 2], &[3]), (vec![1, 2], false));
+        assert_eq!(to_ask(&[3], &[], &[]), (vec![3], false));
+    }
 
     fn listed(width: u16, height: u16, hertz: u32, preferred: bool) -> Mode {
         let mut raw = drm_ffi::drm_mode_modeinfo::from(made(width, height, hertz));

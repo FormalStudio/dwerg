@@ -57,4 +57,5 @@ fn a_main_thread_that_does_not_rest_is_an_ordinary_one_again() {
     assert!(policy().contains("SCHED_RR"), "{}", policy());
     until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
     seat.lit(1);
+    assert_eq!(seat.displays()["realtime"], false);
 }

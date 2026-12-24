@@ -4,11 +4,12 @@
 //! The main thread draws and hands over the frames of the displays that are lit. Everything that can wait in the kernel is
 //! [`work`] for another thread: asking a monitor what it is, setting a mode, switching off.
 //!
-//! What the kernel says of the connectors is noted at once in [`Card::found`]. [`Tty::settle`] compares it with what is lit,
-//! after each thing that has changed, and takes the next step.
+//! Which display is lit, and what comes next, is decided in [`displays`]. [`Tty::begin`] has it done, after each thing that has
+//! changed.
 #![warn(missing_docs)]
 
 mod clock;
+mod displays;
 mod fence;
 mod monitor;
 mod planes;
@@ -20,7 +21,7 @@ mod vrr;
 mod work;
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     os::fd::{AsFd, OwnedFd},
     path::{Path, PathBuf},
     time::Duration,
@@ -30,7 +31,6 @@ use dwerg_comp::{
     Presented, State,
     backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted},
     latch::{self, Busy},
-    output::{Identity, recognise},
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
 use rustix::fs::{Dev, OFlags};
@@ -52,7 +52,7 @@ use smithay::{
         },
         drm::{
             Device as _,
-            control::{Device as _, Mode, connector, crtc},
+            control::{Mode, connector, crtc},
         },
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
     },
@@ -61,6 +61,7 @@ use smithay::{
 };
 
 use crate::{
+    displays::{Change, Displays, Step},
     monitor::{Monitor, Wish},
     planes::Planes,
     report::{Report, What},
@@ -70,6 +71,9 @@ use crate::{
 
 /// The one GPU.
 const GPU: DeviceId = DeviceId(0);
+
+/// How long the session goes on without its card. The apps draw with it as well, so nothing can be saved by more.
+const WITHOUT_CARD: Duration = Duration::from_secs(10);
 
 /// Takes the seat, its GPU and its displays. There is no output yet when it is back: each one comes with
 /// [`State::set_outputs`] once it is lit.
@@ -128,7 +132,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let id = device.device_id();
     handle
         .insert_source(watch, move |event, _, state| match event {
-            UdevEvent::Changed { device_id } if device_id == id => with(state, |tty, _| tty.look()),
+            UdevEvent::Changed { device_id } if device_id == id => with(state, |tty, news| tty.stirred(news)),
             UdevEvent::Removed { device_id } if device_id == id => with(state, Tty::lost),
             _ => {}
         })
@@ -141,13 +145,10 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         })
         .map_err(|e| refused(&e))?;
     signals::listen(handle, tell_report).map_err(|e| refused(&e))?;
-    let mut report = Report::of(driver(&fd));
+    let report = Report::of(driver(&fd));
     // After the shaders are compiled, which takes longer than the limit allows.
     match priority::raise() {
-        Ok(()) => {
-            report.realtime = true;
-            tracing::info!("the main thread is before all ordinary ones");
-        }
+        Ok(()) => tracing::info!("the main thread is before all ordinary ones"),
         Err(error) => {
             tracing::warn!(%error, "the main thread is an ordinary one, so a busy machine can make frames late")
         }
@@ -156,34 +157,28 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let card = Card {
         fd,
         id,
-        device: Some(device),
+        device: Some(Box::new(device)),
         gbm,
         formats,
         node: render_node.map_or(id, |node| node.dev_id()),
         readable,
         renderer,
-        found: BTreeMap::new(),
-        places: BTreeMap::new(),
-        names: BTreeMap::new(),
+        displays: Displays::default(),
     };
     let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
     let mut tty = Tty {
         card,
         wishes,
-        known: Vec::new(),
-        queue: VecDeque::new(),
-        at_work: None,
         tell,
         handle: handle.clone(),
         idle_since: Time::ZERO,
-        paused: false,
-        foreign: false,
-        plain: false,
+        going: None,
         lock: Lock::default(),
         report,
         lost: BTreeMap::new(),
     };
-    tty.look();
+    // Nothing is lit yet, so there is nothing to tell of it.
+    tty.begin(&mut News::default());
     Ok(Box::new(tty))
 }
 
@@ -214,14 +209,14 @@ fn wishes(text: &str) -> Vec<(String, Wish)> {
 /// What the compositor is to be told once the backend is not borrowed any more.
 #[derive(Default)]
 struct News {
-    /// Other displays are lit.
-    outputs: bool,
     /// Frames that were seen.
     presented: Vec<(OutputId, Presented)>,
     /// Frames can be planned again.
     replan: bool,
     /// Displays whose picture is not the last frame any more.
     redraw: Vec<OutputId>,
+    /// Displays that did not take their last frame, and why.
+    refused: Vec<(OutputId, String)>,
 }
 
 fn driver(card: &DrmDeviceFd) -> String {
@@ -232,7 +227,9 @@ fn driver(card: &DrmDeviceFd) -> String {
 fn tell_report(state: &mut State) {
     let scanouts: Vec<_> = state.scanouts().collect();
     let Some(tty) = state.backend::<Tty>() else { return };
-    for screen in tty.card.screens() {
+    tty.report.realtime = priority::is_raised();
+    tty.report.displays.clear();
+    for screen in tty.card.displays.screens() {
         let mut display = screen.did.clone();
         let own = scanouts.iter().filter(|(output, ..)| *output == screen.info.id);
         display.scanout = own.map(|(_, row, frames)| (format!("{row:?}"), *frames)).collect();
@@ -248,12 +245,15 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     let mut news = News::default();
     let Some(tty) = state.backend::<Tty>() else { return };
     act(tty, &mut news);
-    let outputs = news.outputs.then(|| tty.outputs());
+    let outputs = tty.card.displays.has_changed().then(|| tty.outputs());
     if let Some(outputs) = outputs {
         state.set_outputs(outputs);
     }
     for (output, presented) in news.presented {
         state.presented(output, presented);
+    }
+    for (output, error) in news.refused {
+        state.refused(output, &error);
     }
     for output in news.redraw {
         state.redraw(output);
@@ -263,24 +263,12 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     }
 }
 
-/// What a connector's display is doing.
-enum Place {
-    /// The `display` thread makes it ready.
-    Preparing(Monitor, crtc::Handle, OutputId),
-    /// It has a mode, or gets it with its first frame.
-    Screen(Box<Screen>, Monitor),
-    /// It is switched off, and its pipe is free after that.
-    Leaving(crtc::Handle),
-    /// The driver has no room for it. It is tried again when it, or another one, comes or goes.
-    Refused(Monitor),
-}
-
 /// The GPU and what hangs on it.
 struct Card {
     fd: DrmDeviceFd,
     id: Dev,
-    /// Away while the `display` thread makes a display ready.
-    device: Option<DrmDevice>,
+    /// Away while the `display` thread makes a display ready, or takes the card back from another session.
+    device: Option<Box<DrmDevice>>,
     gbm: GbmDevice<DrmDeviceFd>,
     formats: Vec<Format>,
     /// What clients draw with: its render node, or the card where there is none.
@@ -288,325 +276,236 @@ struct Card {
     /// What the renderer reads.
     readable: FormatSet,
     renderer: Renderer,
-    /// What the kernel says of the connectors, or `None` for one without a monitor.
-    found: BTreeMap<u32, (connector::Handle, Option<Monitor>)>,
-    places: BTreeMap<u32, Place>,
-    /// Of all connectors that had a monitor.
-    names: BTreeMap<u32, String>,
-}
-
-impl Card {
-    fn screens(&self) -> impl Iterator<Item = &Screen> {
-        self.places.values().filter_map(|place| match place {
-            Place::Screen(screen, _) => Some(&**screen),
-            _ => None,
-        })
-    }
-
-    fn screens_mut(&mut self) -> impl Iterator<Item = &mut Screen> {
-        self.places.values_mut().filter_map(|place| match place {
-            Place::Screen(screen, _) => Some(&mut **screen),
-            _ => None,
-        })
-    }
-
-    fn name(&self, connector: connector::Handle) -> String {
-        self.names.get(&connector.into()).cloned().unwrap_or_default()
-    }
-
-    /// A pipe for a connector that no other display has.
-    fn free_crtc(&self, connector: connector::Handle) -> Option<crtc::Handle> {
-        let taken = |crtc: &crtc::Handle| {
-            self.places.values().any(|place| match place {
-                Place::Preparing(_, other, _) | Place::Leaving(other) => other == crtc,
-                Place::Screen(screen, _) => screen.crtc == *crtc,
-                Place::Refused(_) => false,
-            })
-        };
-        let all = self.fd.resource_handles().ok()?;
-        let info = self.fd.get_connector(connector, false).ok()?;
-        let encoders = info.encoders().iter().filter_map(|encoder| self.fd.get_encoder(*encoder).ok());
-        encoders.flat_map(|encoder| all.filter_crtcs(encoder.possible_crtcs())).find(|crtc| !taken(crtc))
-    }
+    displays: Displays<Box<Screen>>,
 }
 
 /// The displays of this machine.
 struct Tty {
     card: Card,
     wishes: Vec<(String, Wish)>,
-    /// All displays of this session, the one that was seen last at the end.
-    known: Vec<(OutputId, Identity)>,
-    queue: VecDeque<Work>,
-    /// What the `display` thread does, or `None` when there is none: whether modes are set.
-    at_work: Option<bool>,
     tell: Sender<Done>,
     handle: LoopHandle<'static, State>,
     /// When the GPU was done with the last frame.
     idle_since: Time,
-    /// Another session has the displays.
-    paused: bool,
-    /// It had them, and what it left on the card is still to be cleared away.
-    foreign: bool,
-    /// No display uses overlay planes until a new one, which had no room, was tried again.
-    plain: bool,
+    /// The display that is being switched off, without the parts that the thread has.
+    going: Option<Box<Screen>>,
     lock: Lock,
     report: Report,
-    /// Since when a connector has no monitor any more.
-    lost: BTreeMap<u32, Time>,
+    /// Since when a display is gone.
+    lost: BTreeMap<OutputId, Time>,
+}
+
+fn describe(monitor: &Monitor, id: OutputId, mode: &Mode) -> OutputInfo {
+    let (width, height) = mode.size();
+    OutputInfo {
+        id,
+        device: GPU,
+        name: monitor.name.clone(),
+        identity: monitor.identity.clone(),
+        size: (width.into(), height.into()),
+        millimetres: monitor.millimetres,
+        scale: monitor.scale(mode),
+        refresh: monitor::rate(mode) as i32,
+        builtin: monitor.builtin,
+        notch: monitor.notch(mode),
+    }
 }
 
 impl Tty {
-    fn enqueue(&mut self, work: Work) {
-        self.queue.push_back(work);
-        self.start_next();
-    }
-
-    fn start_next(&mut self) {
-        // Nothing may reach a card that belongs to another session.
-        if self.at_work.is_some() || self.paused {
-            return;
-        }
-        let Some(work) = self.queue.pop_front() else { return };
-        self.at_work = Some(work.sets_modes());
-        if let Work::Light { connector, .. } | Work::PutOut { connector, .. } = &work {
-            self.report.sets(&self.card.name(*connector), now());
-        }
-        if let Err(error) = work.start(self.tell.clone()) {
-            tracing::error!(%error, "no thread for the displays");
-            self.at_work = None;
-        }
-    }
-
-    /// Whether the kernel's modeset locks are taken, or about to be.
-    fn sets_modes(&self) -> bool {
-        self.at_work == Some(true)
-    }
-
-    /// Finds out what has changed on the connectors.
-    fn look(&mut self) {
-        // One that has not begun yet sees this change too.
-        if self.queue.iter().any(|work| matches!(work, Work::Look { .. })) {
-            return;
-        }
-        let known = self.card.found.values().map(|(connector, monitor)| (*connector, monitor.is_some())).collect();
-        self.enqueue(Work::Look { card: self.card.fd.clone(), known, wishes: self.wishes.clone() });
-    }
-
-    fn finished(&mut self, done: Done, news: &mut News) {
-        if !matches!(done, Done::Flipped { .. }) {
-            self.at_work = None;
-        }
-        if let Done::Lit { .. } | Done::PutOut { .. } = done {
-            self.report.has_set(now());
-        }
-        match done {
-            Done::Looked(found) => {
-                for (connector, monitor, took) in found {
-                    let old = self.card.found.insert(connector.into(), (connector, monitor.clone()));
-                    let was = old.and_then(|(_, monitor)| monitor);
-                    match (&was, &monitor) {
-                        (None, Some(new)) => {
-                            self.card.names.insert(connector.into(), new.name.clone());
-                            tracing::info!(name = new.name, identity = ?new.identity, "a display is there");
-                            self.report.step(now(), &new.name, What::Probe, took, None);
-                            if let Some(since) = self.lost.remove(&connector.into()) {
-                                self.report.step(now(), &new.name, What::Loss, now() - since, None);
-                            }
-                        }
-                        (Some(old), None) => {
-                            tracing::info!(name = old.name, "a display is gone");
-                            self.lost.insert(connector.into(), now());
-                        }
-                        _ => {}
-                    }
-                    if was.is_some() != monitor.is_some() {
-                        // There may be room now for one that was refused.
-                        self.card.places.retain(|_, place| !matches!(place, Place::Refused(_)));
-                    }
-                }
-            }
-            Done::Prepared { connector, took, device, compositor } => {
-                self.card.device = Some(*device);
-                let (what, error) = match &compositor {
-                    Ok(_) => (What::Preparation, None),
-                    Err(Refusal::Room) => (What::Room, None),
-                    Err(error) => (What::Preparation, Some(format!("{error:?}"))),
-                };
-                self.report.step(now(), &self.card.name(connector), what, took, error);
-                self.plain = matches!(compositor, Err(Refusal::Room));
-                if self.plain {
-                    news.redraw.extend(self.card.screens().filter(|screen| screen.lit).map(|screen| screen.info.id));
-                }
-                if let Some(Place::Preparing(monitor, crtc, id)) = self.card.places.remove(&connector.into()) {
-                    let place = match compositor {
-                        // It begins anew.
-                        Err(Refusal::Taken | Refusal::Room | Refusal::Old) => None,
-                        Ok(ready) => {
-                            let (compositor, mode, vrr) = *ready;
-                            let info = self.describe(&monitor, id, &mode);
-                            let planes = compositor.surface().planes();
-                            let planes = Planes::new(&self.card.gbm, planes, &self.card.formats);
-                            let mut screen = Screen::new(info, connector, crtc, mode, compositor, planes, vrr);
-                            screen.did.hdr = monitor.hdr;
-                            Some(Place::Screen(Box::new(screen), monitor))
-                        }
-                        Err(Refusal::Driver(error)) => {
-                            tracing::error!(name = monitor.name, error, "a display stays dark");
-                            Some(Place::Refused(monitor))
-                        }
-                    };
-                    self.card.places.extend(place.map(|place| (connector.into(), place)));
-                }
-            }
-            Done::Lit { connector, compositor, result, took } => {
-                tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a mode was set");
-                let result = result.map(|black| {
-                    if let Some(Place::Screen(screen, _)) = self.card.places.get_mut(&connector.into()) {
-                        screen.black = Some(black);
-                    }
-                });
-                self.returned(connector, *compositor, result, news);
-            }
-            Done::Flipped { connector, compositor, result, took } => {
-                if let Some(Place::Screen(screen, _)) = self.card.places.get_mut(&connector.into()) {
-                    screen.call = took;
-                }
-                self.returned(connector, *compositor, result, news);
-            }
-            Done::PutOut { connector } => drop(self.card.places.remove(&connector.into())),
-        }
-        // What was away when the session went, or came, may be back now.
-        if self.paused {
-            self.let_go();
-        } else {
-            self.regain(news);
-        }
-        self.settle(news);
-        self.start_next();
+    /// Has the `display` thread do what comes next, if it is free.
+    fn begin(&mut self, news: &mut News) {
         news.replan = true;
+        let Some(step) = self.card.displays.next() else { return };
+        let work = match step {
+            Step::Clear => {
+                let Some(device) = self.card.device.take() else {
+                    return self.card.displays.cleared(&Ok(()));
+                };
+                let away = |screen: &mut Box<Screen>| Some((screen.crtc, screen.compositor.take()?));
+                let compositors = self.card.displays.screens_mut().filter_map(away).collect();
+                Work::Clear { device, compositors }
+            }
+            Step::Look { known, asked } => {
+                Work::Look { card: self.card.fd.clone(), known, asked, wishes: self.wishes.clone() }
+            }
+            Step::Prepare(what) => {
+                if let Some(since) = self.lost.remove(&what.id) {
+                    self.report.step(now(), &what.monitor.name, What::Loss, now() - since, None);
+                }
+                let Some(device) = self.card.device.take() else {
+                    return self.card.displays.prepared(what.connector, Err(Refusal::Taken));
+                };
+                let (gbm, formats) = (self.card.gbm.clone(), self.card.formats.clone());
+                Work::Prepare(Box::new(Preparation { what, device, gbm, formats }))
+            }
+            Step::Light(connector) => {
+                let screen = self.card.displays.on(connector);
+                let Some((screen, compositor)) =
+                    screen.and_then(|screen| screen.compositor.take().map(|it| (screen, it)))
+                else {
+                    return self.card.displays.set(connector, &Err(Refusal::Taken));
+                };
+                screen.lights();
+                self.report.sets(&screen.info.name, now());
+                Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+            }
+            Step::PutOut(mut screen) => {
+                self.report.sets(&screen.info.name, now());
+                let work = Work::PutOut { compositor: screen.compositor.take(), black: screen.black.take() };
+                self.going = Some(screen);
+                work
+            }
+        };
+        work.start(self.tell.clone());
+    }
+
+    /// Something is different on the connectors.
+    fn stirred(&mut self, news: &mut News) {
+        self.card.displays.stirred();
+        self.begin(news);
+    }
+
+    fn note(&mut self, changes: Vec<Change>, took: impl Fn(connector::Handle) -> Duration) {
+        for change in changes {
+            match change {
+                Change::Came(connector) => {
+                    if let Some(new) = self.card.displays.monitor(connector) {
+                        tracing::info!(name = new.name, identity = ?new.identity, "a display is there");
+                        self.report.step(now(), &new.name, What::Probe, took(connector), None);
+                    }
+                }
+                Change::Gone { name, id } => {
+                    tracing::info!(name, "a display is gone");
+                    self.lost.extend(id.map(|id| (id, now())));
+                }
+            }
+        }
+    }
+
+    /// A thread has done its piece of work.
+    fn finished(&mut self, done: Done, news: &mut News) {
+        match done {
+            Done::Cleared { device, compositors, result } => {
+                self.card.device = Some(device);
+                for (crtc, mut compositor) in compositors {
+                    let Some(screen) = self.card.displays.at(crtc) else { continue };
+                    if result.is_ok() {
+                        // Its last frame is not seen any more, and nobody says so.
+                        let _ = compositor.frame_submitted();
+                        screen.early = None;
+                        if screen.flight.take().is_some_and(|flight| flight.asked_for) {
+                            news.presented.push((screen.info.id, unseen()));
+                        }
+                        screen.clock.forget();
+                    }
+                    screen.compositor = Some(compositor);
+                }
+                self.card.displays.cleared(&result);
+            }
+            Done::Looked { found, others } => {
+                let took: Vec<_> = found.iter().map(|(connector, _, took)| (*connector, *took)).collect();
+                let found = found.into_iter().map(|(connector, new, _)| (connector, new)).collect();
+                let changes = self.card.displays.looked(found, others);
+                self.note(changes, |connector| {
+                    took.iter().find(|(other, _)| *other == connector).map(|(_, took)| *took).unwrap_or_default()
+                });
+            }
+            Done::Prepared { from, result, took } => self.prepared(*from, result, took, news),
+            Done::Lit { connector, crtc, compositor, result, took } => {
+                self.report.has_set(now());
+                tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a mode was set");
+                if let Some(screen) = self.card.displays.at(crtc) {
+                    screen.compositor = Some(compositor);
+                    let early = screen.early.take();
+                    if let Err(error) = &result {
+                        screen.flight = None;
+                        let error = Some(format!("{}: {error}", screen.did.mode));
+                        self.report.step(now(), &screen.info.name, What::Refusal, took, error);
+                    }
+                    let result = result.map(|black| screen.black = Some(black));
+                    self.card.displays.set(connector, &result);
+                    if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
+                        self.flipped(crtc, at, sequence, news);
+                    }
+                }
+            }
+            Done::PutOut => {
+                self.report.has_set(now());
+                self.going = None;
+                self.card.displays.off();
+            }
+            Done::Flipped { crtc, compositor, result, took } => self.handed_over(crtc, compositor, result, took, news),
+        }
+        // It was away when the session went.
+        if self.card.displays.paused() {
+            self.let_go();
+        }
+        self.begin(news);
+    }
+
+    fn prepared(
+        &mut self,
+        from: Preparation,
+        result: Result<Box<work::Ready>, Refusal>,
+        took: Duration,
+        news: &mut News,
+    ) {
+        let Preparation { what, device, .. } = from;
+        self.card.device = Some(device);
+        let (step, error) = match &result {
+            Ok(_) => (What::Preparation, None),
+            Err(Refusal::Room) => (What::Room, None),
+            Err(error) => (What::Preparation, Some(error.to_string())),
+        };
+        self.report.step(now(), &what.monitor.name, step, took, error);
+        if let Err(Refusal::Room) = result {
+            news.redraw.extend(self.card.displays.lit().map(|screen| screen.info.id));
+        }
+        let mode = result.as_ref().ok().and_then(|ready| what.monitor.modes.get(ready.mode)).copied();
+        let result = result.map(|ready| *ready).and_then(|work::Ready { compositor, mode: place, vrr }| {
+            let mode = mode.ok_or(Refusal::Taken)?;
+            let info = describe(&what.monitor, what.id, &mode);
+            let planes = Planes::new(&self.card.gbm, compositor.surface().planes(), &self.card.formats);
+            let mut screen = Screen::new(info, what.crtc, mode, compositor, planes, vrr, what.connector);
+            screen.did.hdr = what.monitor.hdr;
+            Ok((Box::new(screen), place))
+        });
+        self.card.displays.prepared(what.connector, result);
     }
 
     /// The compositor of a display is back from the thread that handed its frame over.
-    fn returned(
+    fn handed_over(
         &mut self,
-        connector: connector::Handle,
-        compositor: work::Compositor,
+        crtc: crtc::Handle,
+        compositor: Box<work::Compositor>,
         result: Result<(), Refusal>,
+        took: Duration,
         news: &mut News,
     ) {
-        let Some(Place::Screen(screen, _)) = self.card.places.get_mut(&connector.into()) else { return };
-        screen.compositor = Some(Box::new(compositor));
-        if let Err(error) = result {
-            match &error {
-                Refusal::Old => news.redraw.push(screen.info.id),
-                error => {
-                    let error = Some(format!("{error:?}"));
-                    self.report.step(now(), &screen.info.name, What::Refusal, Duration::ZERO, error);
-                }
+        let stays = self.card.displays.screens().any(|screen| screen.crtc == crtc);
+        let Some(screen) = self.card.displays.at(crtc) else { return };
+        screen.compositor = Some(compositor);
+        screen.call = took;
+        let early = screen.early.take();
+        let Err(error) = result else {
+            if let Some((at, sequence)) = early {
+                self.flipped(crtc, at, sequence, news);
             }
-            // It is as if it had been seen, or nobody would draw the next one.
-            screen.early = screen.flight.as_ref().map(|_| (now(), 0));
-            if !screen.lit {
-                let (_, monitor) = self.card.found.get(&connector.into()).cloned().unwrap_or((connector, None));
-                screen.early = None;
-                screen.flight = None;
-                if let (Some(monitor), Refusal::Driver(_)) = (monitor, error) {
-                    let crtc = screen.crtc;
-                    news.outputs |= screen.known;
-                    let (compositor, black) = (screen.compositor.take(), screen.black.take());
-                    self.card.places.insert(connector.into(), Place::Leaving(crtc));
-                    self.enqueue(Work::PutOut { connector, compositor, black });
-                    tracing::error!(name = monitor.name, "a display stays dark");
-                }
-                return;
-            }
-        }
-        if let Some((at, sequence)) = screen.early.take() {
-            let crtc = screen.crtc;
-            self.flipped(crtc, at, sequence, news);
-        }
-    }
-
-    fn describe(&mut self, monitor: &Monitor, id: OutputId, mode: &Mode) -> OutputInfo {
-        self.known.retain(|(other, _)| *other != id);
-        self.known.push((id, monitor.identity.clone()));
-        let (width, height) = mode.size();
-        OutputInfo {
-            id,
-            device: GPU,
-            name: monitor.name.clone(),
-            identity: monitor.identity.clone(),
-            size: (width.into(), height.into()),
-            millimetres: monitor.millimetres,
-            scale: monitor.scale(mode),
-            refresh: monitor::rate(mode) as i32,
-            builtin: monitor.builtin,
-            notch: monitor.notch(mode),
-        }
-    }
-
-    /// The number a monitor had before in this session, or a new one.
-    fn number(&self, monitor: &Monitor) -> Option<OutputId> {
-        let used = |id: OutputId| {
-            self.card.screens().any(|screen| screen.info.id == id)
-                || self.card.places.values().any(|place| matches!(place, Place::Preparing(_, _, other) if *other == id))
-        };
-        let free: Vec<_> = self.known.iter().filter(|(id, _)| !used(*id)).cloned().collect();
-        let had = recognise(&free, std::slice::from_ref(&monitor.identity)).into_iter().flatten().next();
-        had.or_else(|| {
-            (1..).filter_map(OutputId::new).find(|id| !used(*id) && !self.known.iter().any(|(k, _)| k == id))
-        })
-    }
-
-    /// Takes the next step from what is lit to what should be.
-    fn settle(&mut self, news: &mut News) {
-        if self.paused || self.foreign {
             return;
-        }
-        let overlaid = self.card.screens().any(Screen::overlaid);
-        for (key, (connector, monitor)) in self.card.found.clone() {
-            match (self.card.places.get_mut(&key), monitor) {
-                // Those give up their overlay planes first.
-                (None, Some(_)) if self.plain && overlaid => {}
-                (None, Some(monitor)) => {
-                    let (Some(crtc), Some(id)) = (self.card.free_crtc(connector), self.number(&monitor)) else {
-                        // A pipe is free when one that goes is off.
-                        continue;
-                    };
-                    let Some(device) = self.card.device.take() else { continue };
-                    let preparation = Preparation {
-                        connector,
-                        crtc,
-                        modes: monitor.modes.clone(),
-                        device,
-                        gbm: self.card.gbm.clone(),
-                        formats: self.card.formats.clone(),
-                        name: monitor.name.clone(),
-                        builtin: monitor.builtin,
-                        crowded: !self.plain && overlaid,
-                    };
-                    self.card.places.insert(key, Place::Preparing(monitor, crtc, id));
-                    self.enqueue(Work::Prepare(Box::new(preparation)));
-                }
-                (Some(Place::Screen(screen, lit)), new) if !new.as_ref().is_some_and(|new| lit.stays(new)) => {
-                    // One that is away comes back first.
-                    let Some(compositor) = screen.compositor.take() else { continue };
-                    let (crtc, black) = (screen.crtc, screen.black.take());
-                    news.outputs |= screen.known;
-                    if let Some((_, Some(monitor))) = self.card.found.get_mut(&key) {
-                        monitor.link_failed = false;
-                    }
-                    self.card.places.insert(key, Place::Leaving(crtc));
-                    self.enqueue(Work::PutOut { connector, compositor: Some(compositor), black });
-                }
-                (Some(Place::Refused(old)), Some(new)) if !old.stays(&new) => drop(self.card.places.remove(&key)),
-                (Some(Place::Refused(_)), None) => drop(self.card.places.remove(&key)),
-                (Some(Place::Screen(screen, _)), _) if !screen.lit && screen.flight.is_none() => {
-                    let Some(compositor) = screen.compositor.take() else { continue };
-                    screen.takes_off(now(), now(), false, false);
-                    self.enqueue(Work::Light { connector, compositor, card: self.card.fd.clone() });
-                }
-                _ => {}
+        };
+        screen.refused();
+        let id = screen.info.id;
+        match error {
+            _ if !stays => {}
+            // What is drawn now is drawn under the lock.
+            Refusal::Old => {
+                news.presented.push((id, unseen()));
+                news.redraw.push(id);
+            }
+            error => {
+                let error = error.to_string();
+                self.report.step(now(), &screen.info.name, What::Refusal, took, Some(error.clone()));
+                news.refused.push((id, error));
             }
         }
     }
@@ -614,7 +513,7 @@ impl Tty {
     /// The GPU is done with a frame.
     fn drawn(&mut self, output: OutputId, number: u64, at: Time, news: &mut News) {
         let before = std::mem::replace(&mut self.idle_since, at);
-        if let Some(screen) = self.card.screens_mut().find(|screen| screen.info.id == output) {
+        if let Some(screen) = self.card.displays.screens_mut().find(|screen| screen.info.id == output) {
             screen.finished(number, before, at);
         }
         news.replan = true;
@@ -622,50 +521,53 @@ impl Tty {
 
     /// A frame was seen.
     fn flipped(&mut self, crtc: crtc::Handle, at: Time, sequence: u64, news: &mut News) {
-        let refused = sequence == 0;
-        let Some(screen) = self.card.screens_mut().find(|screen| screen.crtc == crtc) else { return };
+        let stays = self.card.displays.screens().any(|screen| screen.crtc == crtc);
+        let Some(screen) = self.card.displays.at(crtc) else { return };
         if screen.compositor.is_none() {
             screen.early = Some((at, sequence));
             return;
         }
         let Some((flight, at)) = screen.landed(at) else { return };
-        let output = screen.info.id;
+        if !stays {
+            return;
+        }
+        let (output, connector) = (screen.info.id, screen.connector);
         let call = std::mem::take(&mut screen.call);
-        if screen.lit && !refused {
+        if flight.asked_for {
             let period = screen.clock.period();
             self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
-        }
-        if !screen.lit {
-            (screen.lit, screen.known) = (true, true);
+            let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
+            let kind = if flight.tears { clock - Kind::Vsync } else { clock };
+            news.presented.push((output, Presented { at, sequence, kind }));
+        } else {
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
             self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
-            news.outputs = true;
+            self.card.displays.seen(connector);
             news.redraw.push(output);
         }
-        if flight.asked_for {
-            let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
-            let kind = if refused { Kind::empty() } else { clock };
-            let kind = if flight.tears { kind - Kind::Vsync } else { kind };
-            news.presented.push((output, Presented { at, sequence, kind }));
-        }
-        news.replan = true;
-        if self.plain {
-            self.settle(news);
-        }
+        self.begin(news);
     }
 
-    /// The card is gone from the machine, and its displays with it. The apps go on.
+    /// The card is gone from the machine, and its displays with it.
     fn lost(&mut self, news: &mut News) {
         tracing::error!("the GPU is gone");
-        self.card.found.values_mut().for_each(|(_, monitor)| *monitor = None);
-        self.settle(news);
-        news.replan = true;
+        let changes = self.card.displays.card_gone();
+        self.note(changes, |_| Duration::ZERO);
+        let end = |_, _: &mut (), state: &mut State| {
+            tracing::error!("there was no GPU for {WITHOUT_CARD:?}, so the session ends");
+            state.stop();
+            TimeoutAction::Drop
+        };
+        if let Err(error) = self.handle.insert_source(Timer::from_duration(WITHOUT_CARD), end) {
+            tracing::error!(%error, "the session goes on without a GPU");
+        }
+        self.begin(news);
     }
 
     /// Another session gets the displays.
     fn pause(&mut self, news: &mut News) {
         tracing::info!("the session is not on the seat any more");
-        (self.paused, self.foreign) = (true, true);
+        self.card.displays.pause();
         self.let_go();
         news.replan = true;
     }
@@ -681,58 +583,19 @@ impl Tty {
     /// The displays are this session's again.
     fn resume(&mut self, news: &mut News) {
         tracing::info!("the session is on the seat");
-        self.paused = false;
-        self.regain(news);
-        self.settle(news);
-        self.start_next();
-        news.replan = true;
+        self.card.displays.resume();
+        self.begin(news);
     }
+}
 
-    /// Clears away what another session left on the displays, as soon as no thread works on them.
-    fn regain(&mut self, news: &mut News) {
-        let away = self.sets_modes() || self.card.screens().any(|screen| screen.compositor.is_none());
-        if !self.foreign || self.paused || away {
-            return;
-        }
-        let Some(device) = &mut self.card.device else { return };
-        let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
-        if let Err(error) = cleared {
-            tracing::error!(%error, "the GPU does not come back");
-            if !work::ours(&self.card.fd) {
-                let again = |_, _: &mut (), state: &mut State| {
-                    with(state, |tty, news| {
-                        tty.regain(news);
-                        tty.settle(news);
-                    });
-                    TimeoutAction::Drop
-                };
-                if self.handle.insert_source(Timer::from_duration(work::AGAIN), again).is_ok() {
-                    return;
-                }
-            }
-        }
-        self.foreign = false;
-        for screen in self.card.screens_mut() {
-            let Some(compositor) = &mut screen.compositor else { continue };
-            if let Err(error) = compositor.reset_state() {
-                tracing::error!(%error, output = screen.info.name, "a display's state is not known");
-            }
-            // Its last frame is not seen any more, and nobody says so.
-            let _ = compositor.frame_submitted();
-            if screen.flight.take().is_some_and(|flight| flight.asked_for) {
-                news.presented.push((screen.info.id, Presented { at: now(), sequence: 0, kind: Kind::empty() }));
-            }
-            screen.lit = false;
-            screen.clock.forget();
-        }
-        self.look();
-    }
+/// Of a frame that nobody sees.
+fn unseen() -> Presented {
+    Presented { at: now(), sequence: 0, kind: Kind::empty() }
 }
 
 impl Backend for Tty {
     fn outputs(&self) -> Vec<OutputInfo> {
-        let mut lit: Vec<_> =
-            self.card.screens().filter(|screen| screen.known).map(|screen| screen.info.clone()).collect();
+        let mut lit: Vec<_> = self.card.displays.known().map(|screen| screen.info.clone()).collect();
         lit.sort_by_key(|info| (!info.builtin, info.id));
         lit
     }
@@ -758,32 +621,29 @@ impl Backend for Tty {
     }
 
     fn plane(&self, output: OutputId) -> Option<Plane> {
-        let screen = self.card.screens().find(|screen| screen.info.id == output)?;
+        let screen = self.card.displays.screens().find(|screen| screen.info.id == output)?;
         Some(Plane { node: self.card.id, formats: screen.scanout.clone() })
     }
 
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
-        if self.paused || self.foreign {
+        let displays = &self.card.displays;
+        if !displays.ours() {
             return Vec::new();
         }
-        let wanted = self.card.screens().filter(|screen| wanted.contains(&screen.info.id));
+        let wanted = displays.lit().filter(|screen| wanted.contains(&screen.info.id));
         let jobs: Vec<_> = wanted.filter_map(|screen| screen.job(now)).collect();
-        let until = self.card.screens().filter_map(Screen::busy_until).max();
+        let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
         let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
         latch::plan(now, &busy, &jobs)
     }
 
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let began = now();
-        let (away, asking) = (self.sets_modes(), self.at_work.is_some());
-        let (tell, lock, plain) = (self.tell.clone(), self.lock.clone(), self.plain);
-        let Card { renderer, places, .. } = &mut self.card;
-        let screen = places.values_mut().find_map(|place| match place {
-            Place::Screen(screen, _) if screen.info.id == frame.output && screen.lit => Some(screen),
-            _ => None,
-        });
-        let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
-        let Drawn { different, counters, fence, later, way, tears, held, overlaid } =
+        let (tell, lock) = (self.tell.clone(), self.lock.clone());
+        let Card { renderer, displays, .. } = &mut self.card;
+        let (away, asking, plain) = (displays.sets_modes(), displays.at_work(), displays.plain());
+        let screen = displays.lit_mut(frame.output).ok_or(BackendError::NoOutput(frame.output))?;
+        let Drawn { different, drew, counters, fence, later, way, tears, held, overlaid } =
             screen.draw(renderer, frame, away, asking, plain)?;
         screen.last = Some(frame.clone());
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
@@ -811,11 +671,11 @@ impl Backend for Tty {
         if !different {
             screen.shown_at = frame.time;
             if plain {
-                self.handle.insert_idle(|state| with(state, |tty, news| tty.settle(news)));
+                self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
             }
             return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
-        let number = screen.takes_off(began, frame.time, fence.is_some(), true);
+        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew));
         if let Some(flight) = &mut screen.flight {
             flight.overlaid = overlaid;
         }
@@ -830,7 +690,7 @@ impl Backend for Tty {
         }
         if away {
             if let Some(compositor) = screen.compositor.take() {
-                work::flip(screen.connector, compositor, number, lock, tell).map_err(|error| failed(&error))?;
+                work::flip(screen.crtc, compositor, number, lock, tell);
             }
         } else {
             screen.queue(tears)?;
@@ -843,11 +703,8 @@ impl Backend for Tty {
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
-        let Card { renderer, places, .. } = &mut self.card;
-        let last = places.values().find_map(|place| match place {
-            Place::Screen(screen, _) if screen.info.id == output => screen.last.as_ref(),
-            _ => None,
-        });
+        let Card { renderer, displays, .. } = &mut self.card;
+        let last = displays.screens().find(|screen| screen.info.id == output).and_then(|screen| screen.last.as_ref());
         let frame = last.ok_or(BackendError::NoOutput(output))?;
         let mut copy = renderer.offscreen(frame.size)?;
         renderer.draw(frame, &mut copy)?;
@@ -855,11 +712,11 @@ impl Backend for Tty {
     }
 
     fn refresh(&self, output: OutputId) -> Refresh {
-        let screen = self.card.screens().find(|screen| screen.info.id == output);
+        let screen = self.card.displays.screens().find(|screen| screen.info.id == output);
         let refresh = |screen: &Screen| {
             let period = screen.clock.period();
             if screen.varies() { Refresh::variable(period) } else { Refresh::fixed(period) }
         };
-        screen.map_or(Refresh::Unknown, refresh)
+        screen.map_or(Refresh::Unknown, |screen| refresh(screen))
     }
 }

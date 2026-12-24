@@ -83,7 +83,7 @@ enum Stage {
     Planned(Schedule, TimerId),
     /// It waits to be seen.
     Drawn,
-    /// The last one could not be drawn, and it is not tried again before [`RETRY`] is over.
+    /// The last one could not be drawn or shown, and it is not tried again before a [`pause`] is over.
     Failed,
 }
 
@@ -94,8 +94,8 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
-    /// The last frame could not be drawn, which the log has.
-    failing: bool,
+    /// How many frames in a row could not be drawn or shown.
+    failed: u32,
     feedback: Option<OutputPresentationFeedback>,
     /// The nodes that something is seen of in the last frame.
     shown: BTreeSet<NodeId>,
@@ -115,8 +115,14 @@ pub(crate) struct Frames {
     pub(crate) log: Option<Log>,
 }
 
-/// How long an output rests after a frame that could not be drawn, when memory ran out for example.
-const RETRY: Duration = Duration::from_millis(250);
+/// How often a frame that could not be drawn or shown is tried again. After that the output waits for something new.
+const TRIES: u32 = 8;
+
+/// How long an output rests after so many frames in a row that could not be drawn, when memory ran out for example, or that
+/// the display did not take: 20 ms after the first and 2.5 s after the last that is tried again, or 5 s for all of them.
+fn pause(failed: u32) -> Duration {
+    Duration::from_millis(10) * 2_u32.pow(failed.min(TRIES))
+}
 
 impl Frames {
     fn shows(&self, nodes: &[NodeId]) -> bool {
@@ -125,6 +131,12 @@ impl Frames {
 }
 
 impl Progress {
+    fn shows_again(&mut self, output: OutputId) {
+        if std::mem::take(&mut self.failed) > 0 {
+            tracing::warn!(?output, "frames are shown again");
+        }
+    }
+
     fn shows(&self, nodes: &[NodeId]) -> bool {
         nodes.iter().any(|node| self.shown.contains(node))
     }
@@ -200,19 +212,11 @@ impl State {
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
-            Err(error) => {
-                if !std::mem::replace(&mut progress.failing, true) {
-                    tracing::error!(%error, ?output, "a frame was not drawn, and is tried again until it is");
-                }
-                progress.stage = Stage::Failed;
-                progress.dirty = true;
-                self.after(RETRY, move |state| state.try_again(output));
-                // Another output may have waited for this one.
-                return self.replan();
-            }
+            Err(error) => return self.refused(output, &error),
         };
-        if std::mem::take(&mut progress.failing) {
-            tracing::warn!(?output, "frames are drawn again");
+        // One that is queued can still be refused.
+        if submission != Submission::Queued {
+            progress.shows_again(output);
         }
         progress.stage = Stage::Drawn;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
@@ -299,11 +303,34 @@ impl State {
         self.shown(output).filter(|root| committed.contains(*root)).map(name).collect()
     }
 
-    fn try_again(&mut self, output: OutputId) {
-        if let Some(progress) = self.frames.outputs.get_mut(&output) {
-            progress.stage = Stage::None;
+    /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
+    /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
+    pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.failed = progress.failed.saturating_add(1);
+        if progress.failed == 1 {
+            tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
+        progress.stage = Stage::Failed;
+        progress.dirty = progress.failed <= TRIES;
+        progress.moving &= progress.dirty;
+        let wait = pause(progress.failed);
+        self.after(wait, move |state| state.try_again(output));
+        // Another output may have waited for this one.
         self.replan();
+    }
+
+    fn try_again(&mut self, output: OutputId) {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.stage = Stage::None;
+        if progress.dirty {
+            return self.replan();
+        }
+        if progress.failed == TRIES + 1 {
+            tracing::error!(?output, "it shows an old picture until something is different");
+        }
+        // Its clients still wait to hear that they may draw, and would show nothing different otherwise.
+        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty() });
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
@@ -347,6 +374,10 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
+        // Without a count it is the word of nobody that something was seen.
+        if presented.sequence > 0 {
+            progress.shows_again(output);
+        }
         self.sync.release_buffers(output);
         self.fifo.note_seen(output, presented.at);
         let at = presented.at.since_start();

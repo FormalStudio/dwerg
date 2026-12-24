@@ -158,7 +158,10 @@ It holds up the change of the model only. Preparing and lighting a display goes 
 | A monitor drops the link when it wakes or changes its input | Held for 1.5 s. If it takes longer, its windows come over and go back when it returns: one movement each way |
 | It drops the link **because we switched it off** | Not a change at all. While the screens are off, locked with the screens off, or the machine sleeps, a loss is only noted. **Losses** are looked at when every monitor from before is back, 5 s after the screens are on, when the session is unlocked, or at the first thing done on a dark display, whichever is first. A display that is **there** is lit at once, known or new |
 | It returns under another connector | [The same monitor](#which-monitor-it-is), so the same windows |
-| The link fails later (`link-status` is `BAD`) | Its mode is set again on that display alone. Windows and apps hear nothing |
+| The link fails later (`link-status` is `BAD`) | Its mode is set again on that display alone, up to three times, and then its next one. The commit that does it also sets `link-status` back to `GOOD`, which the kernel leaves to the compositor. Windows and apps hear nothing |
+| The connector says `non-desktop`, as a headset's does | It is kept as what it is and never lit |
+| The session is not on the seat, or it goes in the middle of a step | What has not begun is thrown away. What the driver says while the card is another session's is no refusal. The displays that are there stay outputs, and are lit again when the session is back |
+| The graphics card goes | The displays go with it. If it is the only one and does not come back within 10 s, that is logged and the session ends cleanly |
 
 The 500 ms, 1.5 s, 3 s and 5 s are starting values without a measurement behind them, in one place in the code and in no settings. 2A logs how long each link takes and how long each loss lasts, and the owner's monitor and dock decide.
 
@@ -200,8 +203,10 @@ the other way stays. The scanner of `smithay-drm-extras` probes every connector.
 **When the driver refuses** (not enough bandwidth, no free pipe), in this order, each tried with `TEST_ONLY`:
 
 1. The staying displays give up their overlay planes, by an ordinary frame each. Tested **without** `ALLOW_MODESET`: if that passes, the kernel guarantees that nothing is seen of it, as far as the driver knows (`drm_mode.h`).
-2. The new display gets its next lower rate, then its next smaller mode.
-3. It stays dark, and a notification says so and opens the display settings.
+2. The new display gets its next lower rate, then its next smaller mode. The same when a mode passes the test and fails when it is set: none is tried twice, and the report says which failed.
+3. It stays dark, and a notification says so and opens the display settings. It is tried again when it is plugged in anew, when its settings change, or when another display goes and leaves it room.
+
+A display for which there is no pipe waits, and is prepared as soon as one is free.
 
 A staying display never gets another mode, rate or buffer format for the sake of a new one. That is the user's to choose.
 

@@ -38,3 +38,9 @@ pub fn raise() -> io::Result<()> {
         done(libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &first))
     }
 }
+
+/// Whether the first thread of the process still is before the ordinary ones. It is not when [`LIMIT`] was reached since.
+pub fn is_raised() -> bool {
+    // SAFETY: both only ask the kernel.
+    unsafe { libc::sched_getscheduler(libc::getpid()) & !libc::SCHED_RESET_ON_FORK == libc::SCHED_RR }
+}

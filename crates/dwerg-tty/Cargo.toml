@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Has the driver fail or take its time where a test wants it to.
+test-control = ["dwerg-comp/test-control"]
+
 [dependencies]
 dwerg-comp.workspace = true
 dwerg-render.workspace = true

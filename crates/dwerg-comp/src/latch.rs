@@ -110,8 +110,10 @@ impl Costs {
         (thread.min(self.most), gpu.min(self.most))
     }
 
-    /// Notes what a frame cost.
-    pub fn note(&mut self, rested: bool, thread: Duration, gpu: Duration) {
+    /// Notes what a frame cost. One for which the GPU drew nothing, since only the pointer has moved or a game's own buffer is
+    /// shown, says nothing of the next one that is drawn, and is not noted.
+    pub fn note(&mut self, rested: bool, thread: Duration, gpu: Option<Duration>) {
+        let Some(gpu) = gpu else { return };
         let frames = if rested { &mut self.rested } else { &mut self.moving };
         if frames.len() == REMEMBERED {
             frames.pop_front();
@@ -435,12 +437,23 @@ mod tests {
     fn a_frame_after_a_rest_is_expected_to_cost_what_such_frames_did() {
         let mut costs = Costs::new(ms(8.));
         assert_eq!(costs.expected(false), (ms(1.), ms(2.)));
-        costs.note(true, ms(2.), ms(3.));
-        (0..40).for_each(|n| costs.note(false, ms(0.5), ms(if n == 0 { 7. } else { 1. })));
+        costs.note(true, ms(2.), Some(ms(3.)));
+        (0..40).for_each(|n| costs.note(false, ms(0.5), Some(ms(if n == 0 { 7. } else { 1. }))));
         assert_eq!(costs.expected(true), (ms(2.), ms(3.)));
         assert_eq!(costs.expected(false), (ms(0.5), ms(1.)), "the slow one is more than 32 frames ago");
-        costs.note(false, ms(20.), ms(1.));
+        costs.note(false, ms(20.), Some(ms(1.)));
         assert_eq!(costs.expected(false), (ms(4.), ms(1.)), "one that is late in any case");
+    }
+
+    /// A menu is drawn after the pointer alone has moved for a while.
+    #[test]
+    fn frames_that_drew_nothing_do_not_hide_what_one_costs_that_does() {
+        let mut costs = Costs::new(ms(16.));
+        costs.note(false, ms(1.), Some(ms(5.)));
+        (0..100).for_each(|_| costs.note(false, ms(0.2), None));
+        let (thread, gpu) = costs.expected(false);
+        let menu = Job { pace: Pace::Fixed { next: at(16.), period: ms(16.) }, thread, gpu, ..job(1, GPU, fixed(16.)) };
+        assert_eq!(planned(0., &Busy::default(), &[menu]), [(9., 16.)]);
     }
 
     #[test]
