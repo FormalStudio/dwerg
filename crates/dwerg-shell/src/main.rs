@@ -15,7 +15,11 @@ use nd_gpui::gpui_platform;
 /// The Dwerg desktop's shell. It does not start by itself: the compositor does that.
 #[derive(Parser)]
 #[command(version)]
-struct Arguments {}
+struct Arguments {
+    /// Start without plugins, as the compositor does after three crashes
+    #[arg(long)]
+    no_plugins: bool,
+}
 
 /// The user's settings, or the defaults when there are none or they are wrong.
 fn settings(file: &Path) -> Settings {
@@ -38,7 +42,10 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    Arguments::parse();
+    let arguments = Arguments::parse();
+    if arguments.no_plugins {
+        tracing::info!("starts without plugins");
+    }
     gpui_platform::application().run(|cx: &mut App| {
         let file = dwerg_settings::user_file(|name| std::env::var_os(name));
         let settings = file.as_deref().map(settings).unwrap_or_default();

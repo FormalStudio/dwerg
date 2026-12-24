@@ -15,7 +15,7 @@ struct Real {
     folder: TempDir,
 }
 
-fn start() -> Real {
+fn start(arguments: &[&str]) -> Real {
     let folder = tempfile::tempdir().unwrap();
     for sub in ["applications", "dwerg"] {
         std::fs::create_dir(folder.path().join(sub)).unwrap();
@@ -29,6 +29,7 @@ fn start() -> Real {
     let mut shell = vec!["env".into()];
     shell.extend(["XDG_DATA_HOME", "XDG_CONFIG_HOME"].map(|name| format!("{name}={}", folder.path().display()).into()));
     shell.push(program("dwerg-shell").into());
+    shell.extend(arguments.iter().map(Into::into));
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });
     let drawn = |report: &Report| shows(report, Role::Panel) && shows(report, Role::Dash);
     let shell = desk.until("the bar and the dash are drawn", drawn).shell.unwrap();
@@ -49,7 +50,7 @@ fn begin_a_minute() {
 
 #[test]
 fn the_shell_sleeps_at_rest() {
-    let Real { desk, shell, folder: _folder } = start();
+    let Real { desk, shell, folder: _folder } = start(&[]);
     for view in [1, 0].repeat(10) {
         desk.control(&Command::Overview { view });
         std::thread::sleep(Duration::from_millis(100));
@@ -62,7 +63,7 @@ fn the_shell_sleeps_at_rest() {
 
 #[test]
 fn the_shell_takes_little_memory() {
-    let Real { desk, shell, folder: _folder } = start();
+    let Real { desk, shell, folder: _folder } = start(&[]);
     desk.control(&Command::Overview { view: 1 });
     std::thread::sleep(Duration::from_secs(1));
     let report = desk.report();
@@ -77,4 +78,10 @@ fn the_shell_takes_little_memory() {
     desk.until("the menu is drawn", has_popup);
     std::thread::sleep(Duration::from_secs(1));
     budget!("shell", "memory", probe::memory(shell));
+}
+
+#[test]
+fn the_shell_starts_without_plugins() {
+    let Real { mut desk, folder: _folder, .. } = start(&["--no-plugins"]);
+    assert!(desk.is_alive());
 }
