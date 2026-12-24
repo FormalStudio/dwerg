@@ -122,6 +122,7 @@ fn hold(desktop: &Desktop, rules: &Rules, known: &BTreeSet<WindowId>) {
                     assert_eq!(workspace.id, active);
                 }
             }
+            assert!(workspace.windows.is_sorted_by_key(|id| desktop.is_over_panel(*id)), "under one that is lower");
             seen.extend(&workspace.windows);
         }
         let empty = |i: usize| !row[i].windows.iter().any(|id| desktop.window(*id).unwrap().listed);
@@ -199,7 +200,10 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
             assert_eq!(changes.contains(&Change::Workspace(workspace.id)), !same);
             let was = (1..=4).flat_map(|raw| before.workspaces(o(raw))).find(|w| w.id == workspace.id);
             if let Some(was) = was {
-                assert_eq!(changes.contains(&Change::Stacking(workspace.id)), was.windows != workspace.windows);
+                let place = |desktop: &Desktop, id: &WindowId| (*id, desktop.level(*id), desktop.is_over_panel(*id));
+                let was: Vec<_> = was.windows.iter().map(|id| place(before, id)).collect();
+                let is: Vec<_> = workspace.windows.iter().map(|id| place(after, id)).collect();
+                assert_eq!(changes.contains(&Change::Stacking(workspace.id)), was != is);
             }
         }
     }
