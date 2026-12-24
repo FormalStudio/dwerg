@@ -455,11 +455,13 @@ can take back the last insert (`delete_surrounding_text`), which the picker's Ba
 2. The keyboard is borrowed in the same step, so no letter typed fast after the shortcut reaches the app. The app gets
    neither `wl_keyboard.leave` nor `text-input` `leave`: its caret stays, and so does its selection.
 3. `commit` becomes `commit_string` and `done` on the app's text input.
-4. **Fallback** for a field that never enabled text-input, X11 apps above all: the focused client alone is offered the emoji as the
-   clipboard, gets the paste shortcut (Ctrl+Shift+V in terminals, by app id), and is offered the real clipboard again once it has read
-   it, or after 500 ms. The real clipboard is never replaced. That matters, because setting it in Smithay cancels the client that
-   owns it (`selection/seat_data.rs`), after which there is nothing to put back. Offering something else to one client is a
-   patch to the fork's queue, in WP 0. The history sees neither step.
+4. **Fallback** for a Wayland field that never enabled text-input: the focused client alone is offered the emoji as the
+   clipboard and gets the paste shortcut (Ctrl+Shift+V in terminals, by app id). There is no timer: it is offered the real clipboard
+   again at a new selection, at the user's next key press or button, or when the focused surface changes. The real clipboard is never
+   replaced. That matters, because setting it in Smithay cancels the client that owns it, after which there is nothing to put back.
+   The history sees neither step.
+5. **X11 apps** get the text typed: a spare keycode is bound to the character through the window manager's X connection and pressed. The
+   clipboard is not involved. How, and in what order against real keys: [smithay.md](research/smithay.md#typing-into-x11-apps).
 
 A user's own input method (ibus, fcitx5) keeps working: it holds `input-method-v2`, and the picker borrows the keyboard in
 front of it. In a password field the picker does not remember what was used.

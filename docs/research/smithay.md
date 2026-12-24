@@ -5,7 +5,8 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `09195117c3dc49b03f99a40e4a02a85eac4e4e67`.
+* Head: `2507dfec98b404d1b8660047f10014026a600449`. The tag `dwerg-2026-12-24` keeps `09195117`, the head before the review's
+  fixes, for whoever still pins it.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
 
@@ -14,22 +15,31 @@ which ShojiWM keeps using and which nothing here touches.
 | Commit | What | Why Dwerg needs it | Upstream |
 | --- | --- | --- | --- |
 | `cf49319f` | Tearing page flips, with a synced flip when the driver refuses, and the refusal reported | Games that ask for tearing | No |
-| `5b8c453d` | A frame the driver rejects with VRR on goes out again without it | One bad connector and mode pair must not freeze an output | No |
-| `02fcb532` | `update_cursor_position` moves the cursor plane without a render | Pointer motion on Intel, AMD and NVIDIA | No |
-| `5955fbdc` | Opaque regions round inwards | Dark line at the edge of GTK windows at fractional scales | No |
-| `65b1eb9d` | `framebuffer_capture_region`: an effect says what it reads outside its geometry | Blur without trails | No |
-| `184334d7` | A texture keeps its framebuffer object | NVIDIA stalls in `glDeleteFramebuffers`; blur binds textures every frame | No |
-| `448f23fe` | An element that appears does not damage what is below it | A popup's first frame redrew the whole output | No |
-| `4f8b75f9` | Text input stays reachable in three cases when the compositor is the input method | Emoji picker | No |
-| `f07b5d22` | `TextInputHandle::text_field` | Emoji picker at the caret, nothing remembered from password fields | No |
-| `0235c49b` | A paste that leaves the clipboard with its owner | Emoji into apps without text-input | No |
-| `2ed2dc40` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
-| `09195117` | Two clippy fixes for `184334d7` and `448f23fe` | Fold them into those two at the next rebase | |
+| `9b1ef871` | A frame the driver rejects with VRR on goes out again without it | One bad connector and mode pair must not freeze an output | No |
+| `33c9f8d3` | `update_cursor_position` moves the cursor plane without a render | Pointer motion on Intel, AMD and NVIDIA | No |
+| `8596c1ca` | Opaque regions round inwards | Dark line at the edge of GTK windows at fractional scales | No |
+| `887e4c70` | `framebuffer_capture_region`: an effect says what it reads outside its geometry | Blur without trails | No |
+| `b76414c4` | A texture keeps its framebuffer object | NVIDIA stalls in `glDeleteFramebuffers`; blur binds textures every frame | No |
+| `16c4ae98` | An element that appears does not damage what is below it | A popup's first frame redrew the whole output | No |
+| `dbf8e79a` | Text input stays reachable, and is taken back, in the cases `set_compositor_input_method` misses when the compositor is the input method | Emoji picker | No |
+| `79a71e88` | `TextInputHandle::text_field` | Emoji picker at the caret, nothing remembered from password fields | No |
+| `ee674b16` | A paste that leaves the clipboard with its owner | Emoji into apps without text-input | No |
+| `f0505724` | `UnderlyingStorage::Dmabuf` | The compositor's own cursor on Apple's overlay plane | No |
+| `2507dfec` | `X11Wm::connection` | Emoji into X11 apps, see below | No |
 
-Two of these came out different from `formal`:
+These came out different from `formal`:
+
+* **Opaque regions.** `formal` rounds inwards with a plain `floor`, and a product just below a whole number loses a pixel: a
+  fullscreen window on 3024x1964 at scale 1.25 claims 3023x1963. It then fails the test for covering the output, the wallpaper stays an element
+  of the frame, and the window is not scanned out on the primary plane. Edges within 1e-4 of a pixel now count as on it. A test sweeps 13 display
+  sizes over all scales from 0.5 to 4 in steps of 1/120. `formal` still has this; 2560x1440 at 1 and 2560x2880 at 1.25 come out whole.
+* **VRR rejection.** The retry without VRR also covers `commit_frame` and `update_cursor_position`; on `formal` a cursor move that is refused fails for good.
+  Plane tests carry the VRR flag, so failures from before are forgotten when it changes, or scanout stays off after the retry.
 
 * **Framebuffer reuse.** `formal` freed framebuffers through a queue shared by the whole EGL share group.
   Framebuffer names belong to one context, so a second renderer could delete one of its own. Each renderer now has its own queue.
+  A texture remembers the framebuffer of the first renderer that binds it. A second renderer that draws to the same texture still makes and frees one per
+  bind, which is the stall on NVIDIA again: let one renderer draw to a texture, and give each GPU's renderer textures of its own.
 * **`update_cursor_position` with VRR on.** `formal` refused it. A cursor-only commit does refresh a VRR panel,
   which is right on a desktop and wrong in a game, so the caller decides.
 
@@ -59,11 +69,42 @@ screen, unscaled at every size, and next to a client buffer on the primary plane
 
 ## A paste that leaves the clipboard alone
 
-`offer_data_device_paste(dh, seat, mime_types, user_data)` offers the compositor's own data to the focused client as
-its selection. `end_data_device_paste` offers the real one again. The owner's source is never cancelled, and a focus change ends the
-paste by itself. The request for the data arrives in `SelectionHandler::send_selection` with `user_data`, as for a compositor
-selection. End the paste after that call, not after a fixed delay: a client that asks later gets the old clipboard.
-Clipboard managers on `wlr-data-control` or `ext-data-control` do not see the offer.
+For Wayland clients without text-input. `offer_data_device_paste(dh, seat, mime_types, user_data)` offers the compositor's own data to the
+focused client as its selection. The owner's source is never cancelled, and clipboard managers on `wlr-data-control` or
+`ext-data-control` do not see the offer. The request for the data arrives in `SelectionHandler::send_selection` with `user_data`.
+
+There is no timer. The paste ends, and the client gets the real clipboard back:
+
+* at a new selection, from whatever client. Smithay does this.
+* when the focused surface changes. Smithay does this in `set_data_device_focus`, also when it names the same client again, so
+  Dwerg calls that for every change of the surface and not only of the client.
+* at the user's next key press or button. Dwerg calls `end_data_device_paste` for that, before it passes the key on. The keys of the paste shortcut
+  it sends itself do not count.
+
+A client that has read the offer can read it again, so the read is no sign to end it. One that reads late, from the offer it already has, still gets the data.
+
+## Typing into X11 apps
+
+The paste does not reach them: it goes to `wl_data_device`, and X11 apps get the clipboard from `X11Wm`, whose `new_selection` takes the
+ownership from the X11 app that has it. So Dwerg types the text, and the clipboard is not involved. The work is in 2I and 2O. What Smithay has for it was read
+in its source and in Xwayland 24.1's, and not run:
+
+1. **Find a spare keycode.** `X11Wm::connection()` (our patch) is the window manager's `x11rb` connection. `get_keyboard_mapping` shows the keycodes
+   without keysyms.
+2. **Bind it.** `change_keyboard_mapping` with one keysym per keycode: `0x01000000` plus the code point, or the code point itself for Latin-1. With one keysym Shift
+   changes nothing. The server applies it to the core keyboard and to every device behind it, Xwayland's own included. Wait with `.check()`: when the reply is there, the binding
+   holds for every key that comes later on any socket.
+3. **Press it over `wl_keyboard`**, with `KeyboardHandle::input_forward`, or `input_forward_bypassing_grab` while the picker borrows the keyboard. Real keys take the same way,
+   so the order between them is the order of the calls. XTEST is the wrong way in: its requests come over another socket, with no order against real keys, and it is another device, so the
+   server swaps the core keymap at each change between the two.
+4. **Do not restore at once.** An app that hears of a new mapping asks the server for it, and gets the one of that moment. A binding taken back right after the key is gone by then, and the app
+   sees no character. Leave it: the keycode had no use. A text with several code points takes a keycode for each, and the next text takes others, oldest first.
+
+A held Ctrl, Alt or Super still applies to the key, so type when `modifier_state()` has none. A new `wl_keyboard.keymap`, at a change of layout, replaces the
+map of Xwayland's keyboard and the bindings with it, so bind before every text.
+
+`KeyboardHandle::inject_text_keysyms` (upstream) types keysyms into the focused client with a keymap of its own and puts the seat's keymap back in the same burst. That is point 4,
+so it suits Wayland clients, which take the events in order, and not X11 ones.
 
 ## Text input when the compositor is the input method
 
@@ -71,11 +112,22 @@ Clipboard managers on `wlr-data-control` or `ext-data-control` do not see the of
 and `commit_string` and `delete_surrounding_text` work through the handle. It gave no way to read what the field says about itself.
 `TextInputHandle::text_field()` returns the enabled field's surface, caret rectangle (surface coordinates), content hint and purpose.
 
+Before the picker remembers what was inserted, it checks the hints `HiddenText` and `SensitiveData` and the purposes `Password` and `Pin`: a client can say it
+in either place. The hint `None` with the purpose `Normal` is also what a client that said nothing has. It means unknown, not harmless.
+
+## When `frame_submitted` fails
+
+`DrmCompositor::frame_submitted` marks the pending frame as shown and then submits the queued one. When that fails, it returns the error, and the `user_data` of
+the frame that was just shown is lost, together with the frame that was queued. Upstream has the same. So Dwerg gives `queue_frame` no presentation feedback to
+keep. Its `user_data` is a frame number, and the feedback waits in the output's own queue by that number. The vblank belongs to the oldest frame
+in that queue whatever `frame_submitted` returns: on an error Dwerg sends its feedback, discards the feedback of the frame that did not go out, and
+renders again.
+
 ## Dropped from `formal`
 
 | Patch | Reason |
 | --- | --- |
-| `3e794be0` refresh rate override per client | ShojiWM tells its Xwayland the refresh rate of another output with it. Nothing in Dwerg's plan for X11 inside the compositor ([gaming-x11.md](gaming-x11.md)) asks for that. If it turns out to be needed, try upstream's `Output::create_global_with_filter` first, which can show one client a `wl_output` of its own |
+| `3e794be0` refresh rate override per client | Dwerg needs what it is for, not the patch. Xwayland is one client for all X11 apps, also with `X11Wm` in the compositor, and paces them to one monitor: a GL app on the fast monitor can run at the 60 Hz of the one beside it. The way there is an `Output` that only Xwayland sees, through upstream's `Output::create_global_with_filter`. Gate in 2O |
 | `bbc5c5f8`, `a04c9a0c` `render_texture_to_texture`, `with_deferred_frame_flushes` | Dwerg writes its own blur, and `GlesRenderer::with_context` with `GlesTexture::tex_id` is enough for that |
 | `36d6aecc` `Output::set_subpixel` | No use in Dwerg |
 | `5f0e6ebf` `Space::refresh_with` | Dwerg does not use `Space` |
@@ -92,7 +144,7 @@ their imports, not compiled. Three places need a look:
 * **presentation**: `send_frames_surface_tree` sends no frame callback to a surface without a buffer any more, nor to its
   subsurfaces. ShojiWM's own throttling sits on top of it.
 * **flip clock and frame submit (from `tty.rs`)**: `queue_frame_tearing`, `take_async_rejection`, `take_vrr_rejection`, `use_vrr` and
-  `update_cursor_position` keep their names. The last one no longer refuses with VRR on.
+  `update_cursor_position` keep their names. The last one no longer refuses with VRR on, and falls back without it.
 * **anything that matches on `UnderlyingStorage` or `ExportBuffer`** has the new `Dmabuf` variant.
 
 What Dwerg's own code meets:
@@ -125,10 +177,10 @@ The compositor half (`comp`, features `wayland_frontend, renderer_gl, use_system
 
 Run on 2026-12-24 in the `dwerg-dev` image on the skaibox.
 
-* `cargo test --features test_all_features`: 100 unit tests and 98 doc tests pass, 11 doc tests are marked ignored upstream.
+* `cargo test --features test_all_features`: 104 unit tests and 98 doc tests pass, 11 doc tests are marked ignored upstream.
 * Clippy with `-D warnings` passes for smithay, anvil, smallvil and smithay-drm-extras. anvil and `wlcs_anvil` build.
 * These feature sets check: Dwerg's four (`wayland_frontend, renderer_gl, use_system_lib, desktop`), `backend_drm` alone, `backend_drm, backend_gbm`.
-* wlcs against anvil: the same result for each of 1,237 tests on upstream `907cdaa7` and on the branch (196 pass, 701 fail, 340 skipped). The four
+* wlcs against anvil, run before the review's fixes: the same result for each of 1,237 tests on upstream `907cdaa7` and on the branch (196 pass, 701 fail, 340 skipped). The four
   filters upstream's CI runs have no failure. Most of the 701 stop early: 341 test windows attach a buffer before the first
   configure, which Smithay refuses, and 266 time out. What such a test would have checked after that point is not compared.
 * Nothing here ran on a display: tearing, the VRR retry, the cursor moves and the overlay cursor compile and, where noted, have tests of
@@ -139,8 +191,8 @@ Run on 2026-12-24 in the `dwerg-dev` image on the skaibox.
 Upstream's `AI.md` wants AI-written code named as such in the commit message, a submitter who understands every line, and issue
 and pull request text written by a person. So the owner decides and sends; nothing has been sent.
 
-* Ready as they are, each a bug with a test or a small diff: opaque region rounding, the three text input fixes, the damage of an appearing element.
-* Needs an API discussion first: `text_field`, `framebuffer_capture_region`, the paste offer, `UnderlyingStorage::Dmabuf`, `update_cursor_position`.
+* Ready as they are, each a bug with a test or a small diff: opaque region rounding, the text input fixes, the damage of an appearing element.
+* Needs an API discussion first: `text_field`, `framebuffer_capture_region`, the paste offer, `UnderlyingStorage::Dmabuf`, `X11Wm::connection`, `update_cursor_position`.
 * Needs proof on hardware first: tearing flips, the VRR retry, framebuffer reuse (this version has not run on NVIDIA).
 
 ## Moving the branch forward
