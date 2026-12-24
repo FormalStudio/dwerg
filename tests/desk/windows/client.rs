@@ -29,6 +29,10 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::{
+        background_effect::v1::client::{
+            ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+            ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+        },
         data_control::v1::client::{
             ext_data_control_device_v1::ExtDataControlDeviceV1, ext_data_control_manager_v1::ExtDataControlManagerV1,
             ext_data_control_offer_v1::ExtDataControlOfferV1, ext_data_control_source_v1::ExtDataControlSourceV1,
@@ -631,6 +635,8 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    ExtBackgroundEffectManagerV1,
+    ExtBackgroundEffectSurfaceV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,
     ExtImageCaptureSourceV1,
     ExtImageCopyCaptureCursorSessionV1,

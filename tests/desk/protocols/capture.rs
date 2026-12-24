@@ -14,7 +14,7 @@ use drm::{
     control::Device as _,
 };
 use dwerg_comp::control::{Command, Gpu};
-use dwerg_test::{Desk, Image};
+use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
 use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
 use wayland_protocols::{
@@ -177,9 +177,18 @@ fn a_picture_of_a_display_is_what_it_shows_and_the_next_one_comes_when_that_chan
     let desk = Desk::start(&["640x480"]);
     let mut other = app(&desk);
     let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
-    desk.frame();
+    let captured = |run: &mut dyn FnMut()| desk.cost(run).frames.iter().map(|frame| frame.captured).sum::<u64>();
+    let nobody = captured(&mut || {
+        other.paint(&window.surface, (80, 60), BLUE);
+        window.surface.commit();
+        other.sync();
+        desk.frame();
+    });
+    budget!("protocols", "captures-for-nobody", nobody as f64);
     let mut stream = Stream::output(&desk, Options::empty());
-    let image = stream.next(&desk);
+    let mut image = None;
+    assert_eq!(captured(&mut || image = Some(stream.next(&desk))), 1);
+    let image = image.unwrap();
     assert!(opaque(image) == opaque(desk.capture(1)), "not the same picture");
     assert_eq!(stream.changed(), [0, 0, 640, 480]);
 

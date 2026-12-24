@@ -206,7 +206,10 @@ impl DmabufHandler for State {
     }
 
     fn dmabuf_imported(&mut self, _: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        let devices = self.backend.devices();
+        // One that was offered and has no output is opened by asking for its renderer, so those come last.
+        let offered = self.protocols.buffers.gpus.iter().map(|gpu| gpu.device);
+        let mut devices = self.backend.devices();
+        devices.extend(offered.filter(|device| !devices.contains(device)).collect::<Vec<_>>());
         let reads = |device| {
             let renderer = self.backend.renderer(device);
             renderer.is_some_and(|renderer| renderer.gles().import_dmabuf(&dmabuf, None).is_ok())

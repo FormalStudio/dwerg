@@ -153,6 +153,12 @@ impl Surfaces {
         (tree.surfaces.iter().map(laid).collect(), own)
     }
 
+    /// The surfaces of a tree that have a picture, the lowest first, with their nodes and where they are.
+    pub(crate) fn seen_in(&self, root: &WlSurface) -> impl Iterator<Item = (&WlSurface, NodeId, Rect)> {
+        let tree = self.trees.iter().find(|tree| tree.root == *root);
+        tree.into_iter().flat_map(|tree| &tree.surfaces).map(|shown| (&shown.surface, shown.node, shown.rect))
+    }
+
     /// The node that holds the pictures of a tree, with its corner at the root's.
     pub(crate) fn tree_node(&self, root: &WlSurface) -> Option<NodeId> {
         self.trees.iter().find(|tree| tree.root == *root).map(|tree| tree.node)
@@ -389,6 +395,7 @@ impl State {
         if grown {
             self.tree_on_output(root);
         }
+        self.lay_blur_of(root);
         self.lay_children(root);
     }
 
@@ -580,6 +587,7 @@ impl CompositorHandler for State {
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         self.note_commit(surface);
+        self.note_drawn(surface);
         self.commit_cursor(surface);
         if is_sync_subsurface(surface) {
             return;

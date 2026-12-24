@@ -425,3 +425,64 @@ fn a_material_without_strength_is_a_colour() {
     assert!(matches!(stage.frame().quads[1].paint, Paint::Color(_)));
     assert_eq!(stage.draw().counters.passes, 1);
 }
+
+/// A window in a workspace, both cut to their round corners, with something in it that has a material and round corners
+/// itself. Drawn small and see-through when `zoom` is not 1.
+fn with_region(scale: f64, zoom: f64, material: Option<Material>, region: Option<&[Rect]>) -> Stage {
+    let mut stage = Stage::new((240, 160), scale, 0xff00_0000);
+    wallpaper(&mut stage, (240, 160), 2);
+    let round = |rect, radius: f64| Node { radius: radius.into(), clip: true, ..Node::new(rect, Content::None) };
+    let mut workspace = round(at(0., 0., 240., 160.), 40.);
+    workspace.transform.scale = zoom.into();
+    let workspace = stage.insert(stage.root, workspace);
+    let window = stage.insert(workspace, round(at(20., 20., 200., 120.), 15.));
+    let opacity = if zoom == 1. { 1. } else { 0.8 };
+    let region = region.map(Into::into);
+    let part = Node { material, region, opacity: opacity.into(), ..round(at(0., 0., 200., 120.), 30.) };
+    stage.insert(window, part);
+    stage
+}
+
+/// Inside of a region it is as if all had the material, and beside it as if nothing had. A pixel that is drawn twice is
+/// neither.
+#[test]
+fn a_material_is_in_its_region_only() {
+    // Neighbours that meet between two pixels, and one that lies over another.
+    let corner = [Rect::new(0., 0., 33., 120.), Rect::new(33., 77., 167., 43.), Rect::new(20., 90., 50., 10.)];
+    let within = [Rect::new(3., 5., 33., 111.), Rect::new(36., 77., 101., 33.)];
+    let blurred = material(true);
+    let plain = Material { blur: None, color: color(0xff35_84e4), border: None };
+    for (scale, zoom) in [(1., 1.), (1.25, 1.), (1.25, 0.37)] {
+        // The box around the first is all of it, so its blur is the same one. Without blur the box is not seen at all.
+        for (material, region) in [(blurred, &corner[..]), (plain, &corner), (plain, &within)] {
+            let without_border = Material { border: None, ..material };
+            let image = |material, region| with_region(scale, zoom, material, region).image();
+            let [some, all, none] =
+                [image(Some(without_border), Some(region)), image(Some(without_border), None), image(None, None)];
+            let stage = with_region(scale, zoom, Some(without_border), Some(region));
+            let quads = stage.frame().quads;
+            let drawn = quads.iter().find_map(|quad| quad.region.clone()).unwrap();
+            if zoom == 1. {
+                let place = |at: f64| (at + 20.) * scale;
+                let right: Vec<_> = region.iter().map(|part| place(part.x + part.width)).collect();
+                assert_eq!(drawn.iter().map(|part| part.x + part.width).collect::<Vec<_>>(), right);
+            }
+            let within = |at: u32, from: f64, length: f64| {
+                let (from, to) = ((from + 1e-3).floor(), (from + length - 1e-3).ceil());
+                (from..to).contains(&f64::from(at))
+            };
+            let is_in = |x, y| drawn.iter().any(|part| within(x, part.x, part.width) && within(y, part.y, part.height));
+            for (x, y) in (0..some.height).flat_map(|y| (0..some.width).map(move |x| (x, y))) {
+                let should = if is_in(x, y) { &all } else { &none };
+                assert_eq!(some.at(x, y), should.at(x, y), "at {x},{y}, scale {scale}, zoom {zoom}, {material:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_region_of_many_parts_is_blurred_once_and_one_of_none_not_at_all() {
+    let rows: Vec<_> = (0..60).map(|i| Rect::new(f64::from(i % 5), 2. * f64::from(i), 190., 1.)).collect();
+    let blurs = |region: Option<&[Rect]>| with_region(1., 1., Some(material(true)), region).draw().counters.blurs;
+    assert_eq!([blurs(None), blurs(Some(&rows)), blurs(Some(&[]))], [1, 1, 0]);
+}

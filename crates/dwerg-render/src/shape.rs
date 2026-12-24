@@ -135,6 +135,12 @@ impl Shape {
     /// None when nothing of it is to be seen.
     pub(crate) fn new(quad: &Quad) -> Option<Self> {
         let mut own = Round::new(quad.rect, quad.radius);
+        if quad.region.is_some() {
+            // The parts are whole pixels, and so is the box around them.
+            let outside = own.outside().to_f64();
+            let (from, to) = (outside.loc, outside.loc + outside.size);
+            own.sides = [from.x, from.y, to.x, to.y];
+        }
         let mut clips: Vec<Round> = Vec::new();
         let mut plain = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
         for Clip { rect, radius } in &quad.clips {
@@ -219,6 +225,20 @@ impl Shape {
             inside = inside.iter().flat_map(|r| clip.iter().filter_map(|c| c.intersection(*r))).collect();
         }
         inside
+    }
+
+    /// All pixels that these rectangles of the output touch, each of them once, from the upper left corner of the
+    /// geometry. The seam of a part is then under what the app draws beside it.
+    pub(crate) fn parts(&self, region: &[Rect]) -> Vec<Rectangle<i32, Physical>> {
+        let at = self.geometry.loc;
+        let mut parts: Vec<Rectangle<i32, Physical>> = Vec::with_capacity(region.len());
+        for part in region {
+            let mut part = Round::new(*part, 0.0.into()).outside();
+            part.loc -= at;
+            let new = Rectangle::subtract_rects_many([part], parts.iter().copied());
+            parts.extend(new.into_iter().filter(|part| !part.is_empty()));
+        }
+        parts
     }
 
     /// Leaves out what is certain to be empty, which saves the pixels in the middle of a line and of a shadow.

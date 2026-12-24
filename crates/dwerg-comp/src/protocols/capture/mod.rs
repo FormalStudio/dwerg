@@ -12,7 +12,7 @@ use std::os::fd::OwnedFd;
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Point, Rect, WindowId};
-use dwerg_render::{DeviceId, Offscreen, Reading};
+use dwerg_render::{Counters, DeviceId, Offscreen, Reading};
 use dwerg_scene::{Color, Corners, Frame, NodeId, Paint, Quad};
 use rustix::fs::Dev;
 use smithay::{
@@ -287,11 +287,13 @@ impl State {
             && self.xdg.window(root).is_some_and(|id| captures.streams.iter().any(|stream| stream.of == Of::Window(id)))
     }
 
-    /// Draws what is asked for of an output and of the windows on it, after a frame of that output.
-    pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) {
+    /// Draws what is asked for of an output and of the windows on it, after a frame of that output, and says what that
+    /// cost.
+    pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) -> Counters {
         if self.protocols.captures.locked || self.protocols.captures.streams.is_empty() {
-            return;
+            return Counters::default();
         }
+        let before = self.drawn_for(output);
         let mut streams = std::mem::take(&mut self.protocols.captures.streams);
         for stream in &mut streams {
             if self.captured_with(stream.of) == Some(output) {
@@ -300,6 +302,30 @@ impl State {
         }
         self.protocols.captures.streams = streams;
         self.end_streams(Stream::is_over);
+        self.drawn_for(output) - before
+    }
+
+    /// What everything cost so far that was drawn with the GPU of an output.
+    fn drawn_for(&mut self, output: OutputId) -> Counters {
+        let device = self.outputs.info(output).map(|info| info.device);
+        let renderer = device.and_then(|device| self.backend.renderer(device));
+        renderer.map(|renderer| renderer.counters()).unwrap_or_default()
+    }
+
+    /// Keeps the clients' buffers in a picture until the GPU has read them. The display can be done with them before.
+    fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
+        let Some(renderer) = self.backend.renderer(device) else { return };
+        let buffers = picture.quads.iter().filter_map(|quad| match quad.paint {
+            Paint::Picture { id, .. } => renderer.picture(id)?.buffer.clone(),
+            _ => None,
+        });
+        let buffers: Vec<_> = buffers.filter(|buffer| get_dmabuf(buffer).is_ok()).collect();
+        if !buffers.is_empty() {
+            match renderer.done() {
+                Ok(done) => self.when_reached(&done, move |_| drop(buffers)),
+                Err(error) => complain(&error),
+            }
+        }
     }
 
     fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame) {
@@ -346,6 +372,7 @@ impl State {
                 stream.changed = None;
             }
         }
+        self.keep_read(device, &picture);
     }
 
     /// Begins to copy what a client wants into its buffer, and says whether it is one for that.
@@ -478,6 +505,7 @@ impl State {
                     opacity: 1.,
                     shade: 0.,
                     clips: Vec::new(),
+                    region: None,
                     paint: Paint::Picture { id: laid.content, source: laid.source },
                 });
             }

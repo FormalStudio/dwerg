@@ -49,6 +49,8 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// What the pictures cost that programs took of it.
+    pub captured: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -212,9 +214,10 @@ impl State {
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
+        let captured = self.capture(output, &frame);
         if self.frames.log.is_some() {
             let (stale, commits) = (self.stale(output), self.new_in(output));
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale, commits };
+            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, captured, stale, commits };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }
@@ -223,7 +226,6 @@ impl State {
             self.take_feedback(output);
         }
         self.keep_buffers(output);
-        self.capture(output, &frame);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));

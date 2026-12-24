@@ -55,10 +55,15 @@ impl Renderer {
     ) -> Result<Reading, Error> {
         let target = self.gles.bind(&mut from.texture)?;
         let mapping = self.gles.copy_framebuffer(&target, piece, format)?;
+        Ok(Reading { mapping, ready: self.done()? })
+    }
+
+    /// When all that was asked of the GPU so far is done, and nothing of it reads a client's buffer any more.
+    pub fn done(&mut self) -> Result<SyncPoint, Error> {
         let fence = EGLFence::create(self.gles.egl_context().display()).ok();
         // SAFETY: it takes nothing and gives nothing back. A fence that is not flushed is never reached.
         self.gles.with_context(|gl| unsafe { gl.Flush() })?;
-        Ok(Reading { mapping, ready: fence.map(SyncPoint::from).unwrap_or_default() })
+        Ok(fence.map(SyncPoint::from).unwrap_or_default())
     }
 
     /// The pixels, the upper row first. Waits for them when they are not there yet.

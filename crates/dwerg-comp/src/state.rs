@@ -143,6 +143,7 @@ impl State {
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.blur_changed();
         self.redraw_all();
     }
 
@@ -198,8 +199,9 @@ impl Compositor {
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
         access.set_grants(grants(&options.settings));
+        let settings = Arc::new(options.settings);
         let mut state = State {
-            settings: Arc::new(options.settings),
+            settings: settings.clone(),
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
             scene: Scene::new(),
@@ -213,7 +215,7 @@ impl Compositor {
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh, options.pointer),
             desktop: DesktopState::default(),
-            protocols: Protocols::new(&dh, &access),
+            protocols: Protocols::new(&dh, &access, &settings),
             access,
             backend,
             signal: event_loop.get_signal(),

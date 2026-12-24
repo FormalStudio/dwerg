@@ -71,6 +71,8 @@ pub enum Command {
     ShowPointer,
     /// Give programs no picture of the screen, or give them pictures again.
     Lock(bool),
+    /// Use little power, or as much as there is again.
+    SavePower(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -343,6 +345,8 @@ pub struct Frame {
     pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// Times a framebuffer was drawn into for programs that capture.
+    pub captured: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -360,6 +364,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            captured: record.captured.passes,
             stale: record.stale,
             commits: record.commits.clone(),
         }
@@ -453,6 +458,7 @@ impl State {
             },
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
+            Command::SavePower(saving) => self.save_power(saving),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
