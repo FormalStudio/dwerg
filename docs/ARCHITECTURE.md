@@ -893,8 +893,8 @@ its own, as `docs/research/session-services.md` proposed. The compositor moves i
 protection from the out-of-memory killer it inherits, so that a shell that eats the memory is killed and the compositor is not.
 
 It starts it again at once. The new shell gets the model of windows and workspaces in its first message and holds no state
-that is not in settings or the compositor. After three crashes in a minute it starts without plugins, and the compositor says so in a message
-it draws itself. In the spike the overview kept animating with the shell killed, and a new shell showed its content 0.7 s after it was
+that is not in settings or the compositor. One that has not bound the shell's protocol 10 s after its start is ended, which counts as a crash.
+After three crashes in a minute it starts without plugins, and the compositor says so in a message it draws itself. In the spike the overview kept animating with the shell killed, and a new shell showed its content 0.7 s after it was
 started, on a host at load 60.
 
 **The compositor.** Every app loses its connection, and nearly all toolkits then exit. So the session ends and the login
