@@ -1,6 +1,6 @@
 //! What the shell that is shipped, `dwerg-shell`, costs with the bar, the dash and its menu, at a real time.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
@@ -78,6 +78,33 @@ fn the_shell_takes_little_memory() {
     desk.until("the menu is drawn", has_popup);
     std::thread::sleep(Duration::from_secs(1));
     budget!("shell", "memory", probe::memory(shell));
+}
+
+/// How many bytes a process, or with a thread's number that thread, has read.
+fn has_read(process: u32, thread: Option<u32>) -> u64 {
+    let of = thread.map_or(String::new(), |thread| format!("/task/{thread}"));
+    let io = std::fs::read_to_string(format!("/proc/{process}{of}/io")).unwrap();
+    io.lines().find_map(|line| line.strip_prefix("rchar: ")).unwrap().parse().unwrap()
+}
+
+#[test]
+fn the_installed_apps_are_not_read_by_the_thread_that_draws() {
+    let Real { desk: _desk, shell, folder } = start(&[]);
+    // The first thread of a process has its number.
+    let read = || [None, Some(shell)].map(|thread| has_read(shell, thread));
+    let before = read();
+    let text = format!("[Desktop Entry]\nType=Application\nName=Long\nExec=true\n#{}\n", "x".repeat(1_000_000));
+    for i in 0..8 {
+        std::fs::write(folder.path().join(format!("applications/org.example.Long{i}.desktop")), &text).unwrap();
+    }
+    let all = 8 * text.len() as u64;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while read()[0] - before[0] < all {
+        assert!(Instant::now() < deadline, "they are not read");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let main = read()[1] - before[1];
+    assert!(main < all / 8, "the main thread has read {main} bytes");
 }
 
 #[test]
