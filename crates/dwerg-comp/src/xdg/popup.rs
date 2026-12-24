@@ -3,6 +3,8 @@
 //! Smithay's `PopupManager` is not used: it walks from a popup to its parents without an end, so a client that makes a
 //! popup its own grandparent would stop the compositor. Here a popup hangs from a surface that was there before it.
 
+use std::collections::HashSet;
+
 use dwerg_layout::{Point, Rect};
 use dwerg_scene::{Content, Node, NodeId};
 use smithay::{
@@ -31,6 +33,8 @@ pub struct Popup {
     /// What it hangs from: a window, a surface of the shell or another popup that is older. None until a surface that is
     /// no `xdg_surface` takes it.
     parent: Option<WlSurface>,
+    /// Where it asked to be. Smithay forgets it when the popup is hidden, and it may be shown again.
+    positioner: PositionerState,
     /// At its place, and holds its tree. There while it is shown.
     node: Option<NodeId>,
     /// It has the keyboard, and a press beside it closes it.
@@ -42,6 +46,21 @@ pub struct Popup {
 impl Xdg {
     fn popup(&self, surface: &WlSurface) -> Option<usize> {
         self.popups.iter().position(|popup| popup.popup.wl_surface() == surface)
+    }
+
+    /// The popups that hang from a surface and from one another, those that others hang from first.
+    fn popups_of(&self, base: &WlSurface) -> Vec<usize> {
+        #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]
+        let mut above = HashSet::from([base]);
+        let mut all = Vec::new();
+        // What a popup hangs from is older, so it comes before it.
+        for (i, popup) in self.popups.iter().enumerate() {
+            if popup.parent.as_ref().is_some_and(|parent| above.contains(parent)) {
+                above.insert(popup.popup.wl_surface());
+                all.push(i);
+            }
+        }
+        all
     }
 
     /// The surface that a popup and the popups under it hang from. For every other surface, that surface.
@@ -91,7 +110,7 @@ impl State {
         if dismissed {
             popup.send_popup_done();
         }
-        self.xdg.popups.push(Popup { popup, parent, node: None, grabs: false, dismissed });
+        self.xdg.popups.push(Popup { popup, parent, positioner, node: None, grabs: false, dismissed });
         let mut depth = 0;
         let mut at = Some(self.xdg.popups.len() - 1);
         while let Some(i) = at {
@@ -118,8 +137,7 @@ impl State {
         }
         set_parent(popup.wl_surface(), parent);
         self.xdg.popups[i].parent = Some(parent.clone());
-        let positioner = popup.with_pending_state(|state| state.positioner);
-        let place = self.popup_place(Some(parent), &positioner);
+        let place = self.popup_place(Some(parent), &self.xdg.popups[i].positioner);
         popup.with_pending_state(|state| state.geometry = place);
         true
     }
@@ -164,27 +182,26 @@ impl State {
     pub(super) fn reposition_popup(&mut self, popup: &PopupSurface, positioner: PositionerState, token: u32) {
         let Some(i) = self.xdg.popup(popup.wl_surface()) else { return };
         let place = self.popup_place(self.xdg.popups[i].parent.as_ref(), &positioner);
+        self.xdg.popups[i].positioner = positioner;
         popup.with_pending_state(|state| (state.geometry, state.positioner) = (place, positioner));
         popup.send_repositioned(token);
     }
 
     /// The popups of a window or a surface of the shell go to another output with it.
     pub(crate) fn popups_on_output(&mut self, base: &WlSurface) {
-        let popups: Vec<_> = self.xdg.popups.iter().map(|popup| popup.popup.wl_surface().clone()).collect();
-        for popup in popups.iter().filter(|popup| self.xdg.base(popup) == *base).collect::<Vec<_>>() {
-            self.tree_on_output(popup);
+        for i in self.xdg.popups_of(base) {
+            self.tree_on_output(&self.xdg.popups[i].popup.wl_surface().clone());
         }
     }
 
     /// Finds a place again for the popups that want one when what they hang from moves.
     pub(crate) fn place_popups_again(&mut self, base: &WlSurface) {
-        for i in 0..self.xdg.popups.len() {
-            let Popup { popup, parent, node, .. } = &self.xdg.popups[i];
-            let positioner = popup.with_pending_state(|state| state.positioner);
-            if node.is_none() || !positioner.reactive || self.xdg.base(popup.wl_surface()) != *base {
+        for i in self.xdg.popups_of(base) {
+            let Popup { popup, parent, positioner, node, .. } = &self.xdg.popups[i];
+            if node.is_none() || !positioner.reactive {
                 continue;
             }
-            let place = self.popup_place(parent.as_ref(), &positioner);
+            let place = self.popup_place(parent.as_ref(), positioner);
             popup.with_pending_state(|state| state.geometry = place);
             if let Err(error) = popup.send_pending_configure() {
                 tracing::debug!(%error, "a popup keeps its place");
@@ -200,8 +217,11 @@ impl State {
         let Some(geometry) = geometry(root) else {
             if self.xdg.popups[i].node.is_some() {
                 self.hide_popup(i);
-                // Smithay forgets it with the picture, and a popup may be shown again.
+                // Smithay forgets all of this with the picture, and a popup may be shown again.
                 set_parent(root, &parent);
+                let positioner = self.xdg.popups[i].positioner;
+                let place = self.popup_place(Some(&parent), &positioner);
+                popup.with_pending_state(|state| (state.geometry, state.positioner) = (place, positioner));
                 self.refresh_focus();
             } else if !popup.is_initial_configure_sent() {
                 self.scale_for(root);
@@ -216,7 +236,7 @@ impl State {
         }
         let place = popup.with_committed_state(|state| state.map(|state| state.geometry.loc)).unwrap_or_default();
         let rect = Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height);
-        let hangs = of(popup.with_pending_state(|state| state.positioner.anchor_rect));
+        let hangs = of(self.xdg.popups[i].positioner.anchor_rect);
         if self.xdg.popups[i].node.is_none() {
             let Some((above, at)) = self.popup_layer(&parent, hangs) else {
                 self.dismiss(i);
@@ -288,34 +308,34 @@ impl State {
         any
     }
 
-    /// Closes the popups of a surface that is hidden or gone.
+    /// Closes the popups of a surface that is hidden or gone, the innermost first.
     pub(crate) fn dismiss_popups_of(&mut self, base: &WlSurface) {
-        for i in (0..self.xdg.popups.len()).rev() {
-            if self.xdg.base(self.xdg.popups[i].popup.wl_surface()) == *base {
-                self.dismiss(i);
+        for i in self.xdg.popups_of(base).into_iter().rev() {
+            if !std::mem::replace(&mut self.xdg.popups[i].dismissed, true) {
+                self.take_off(i);
+                self.xdg.popups[i].popup.send_popup_done();
             }
         }
     }
 
-    /// Closes a popup and those that hang from it, the innermost first.
+    /// Closes a popup and those that hang from it.
     fn dismiss(&mut self, i: usize) {
-        if std::mem::replace(&mut self.xdg.popups[i].dismissed, true) {
-            return;
+        if !std::mem::replace(&mut self.xdg.popups[i].dismissed, true) {
+            self.hide_popup(i);
+            self.xdg.popups[i].popup.send_popup_done();
         }
-        self.hide_popup(i);
-        self.xdg.popups[i].popup.send_popup_done();
     }
 
+    /// Takes a popup out of the picture, and closes those that hang from it.
     fn hide_popup(&mut self, i: usize) {
-        let surface = self.xdg.popups[i].popup.wl_surface().clone();
-        for child in (i + 1..self.xdg.popups.len()).rev() {
-            if self.xdg.popups[child].parent.as_ref() == Some(&surface) {
-                self.dismiss(child);
-            }
-        }
+        self.dismiss_popups_of(&self.xdg.popups[i].popup.wl_surface().clone());
+        self.take_off(i);
+    }
+
+    fn take_off(&mut self, i: usize) {
         self.xdg.popups[i].grabs = false;
         let Some(node) = self.xdg.popups[i].node.take() else { return };
-        self.drop_tree(&surface);
+        self.drop_tree(&self.xdg.popups[i].popup.wl_surface().clone());
         self.scene.remove(node);
     }
 

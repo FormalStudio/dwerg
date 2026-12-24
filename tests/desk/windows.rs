@@ -4,6 +4,7 @@ pub mod client;
 mod cost;
 mod input;
 mod pace;
+mod popups;
 
 use std::{
     os::{fd::AsFd, unix::net::UnixStream},
