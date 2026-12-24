@@ -76,6 +76,8 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `gestures.three-horizontal`, `gestures.four-horizontal` | action | `"workspaces"` | s | I | read |
 | `gestures.<three or four>-<pinch or hold>` | action | `"none"` | a | I | read |
 | `gestures.distance` | 0.5 to 2, a factor on a step | 1 | s | I | |
+| `drag.spring-delay` | 300 to 1000 ms, or `"off"`: a rest on a folder, icon or workspace opens it | 500 | s | O | |
+| `drag.raise-delay` | 300 to 1000 ms, or `"off"`: a rest on a covered window brings it up | 500 | a | O | |
 
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
@@ -182,6 +184,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".tearing` | switch: when the app asks for it | true | a | O | |
 | `apps."<id>".x11-scale` | `"desktop"`, `"enlarged"` | `"desktop"` | a, for X11 apps | O | |
+| `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
 | `[[windows.rule]]` | match; workspace, output, size, state, on top, no shadow | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
@@ -241,7 +244,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 
 ### Displays
 
-One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
+`vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial. `[[display]]` holds `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
 `white-point`, `hdr-gain`, `safe-area`, `oled` and `profile`. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
@@ -260,6 +263,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
 | `power.screensaver` | seconds, 0 is never | 0, or 180 with a display marked as OLED | s | O | never |
+| `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
 | `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
 | `power.dim` | switch | true | s | S | never |
@@ -432,21 +436,23 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | `ARCHITECTURE.md`, "Settings" | Values have three layers: default, plugin, user. Both processes read `settings.toml` and `~/.local/state/dwerg/plugin-settings.toml` on a worker and swap the merged value. One record per setting is the source of checks, controls, search and permissions |
 | `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
 | 0 core, `protocol/` | An optional layout answer: workspace, serial, a split tree. A gesture action with two declared states |
-| 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed` and curves as checked data. Workspaces `together`, `primary`, `separate`. Split trees and layout tables in `dwerg-layout` |
+| 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |
 | 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
 | 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
 | 2B | `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
-| 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; `tiling.layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
+| 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; split trees and layout tables in `dwerg-layout`, `tiling.layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
-| 2G | The record per setting, the layers, `plugins.may-change`, GNOME's names for import and search |
-| 2K | `power.lid` and `power.lid-docked`; the lock starts with the first keyboard layout and shows it |
+| 2G | The record per setting, GNOME's names for import and search |
+| 2Q | `drag.spring-delay`, `drag.raise-delay` |
+| 2K | `power.game-idle`; `power.lid` and `power.lid-docked`; the lock starts with the first keyboard layout and shows it |
+| 2O | `apps."<id>".x11-global-keys` and when it is offered |
 | 2M | `bar.*`; bar at the bottom and on every display; `drives` |
 | 3C | `overview.grid-order` and its reset; settings in the search from 2G's index |
 | 3F | `capture.*`, sound of the system in a recording |
 | 3G | The pages and the Plugins page above. It finishes after 4A for that page |
 | 3H | `dock.*`; dash and dock as one part |
-| 4A | What [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
+| 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
 | 4B | After weather: sensors, an app menu, a face for GSConnect |
 | `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
 | `crates/dwerg-settings` | The layers have one test each: a plugin turned off leaves no trace, your value wins, a handover returns your value, a bad value in a plugin's layer hurts only that plugin |

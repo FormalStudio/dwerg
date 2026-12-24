@@ -147,7 +147,7 @@ which that list does not have.
 | Extension | Package |
 | --- | --- |
 | caffeine | 2K for the state, 2F for the tile and timers |
-| tiling-assistant | 2C, groups 1A |
+| tiling-assistant | 2C, groups included |
 | blur-my-shell | 1B, off on power saver |
 | even-scroll | 2B |
 | notch-strip | 1A for the safe area, read by 2A |
@@ -226,19 +226,23 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 
 | Part | Package |
 | --- | --- |
-| Discord's overlay | 1C for layer-shell, fifo and the short list of windows |
+| Discord's overlay | 1H for layer-shell, fifo and the short list of windows |
 | Push to talk while another app has the focus | 2B, for old X11 programs 2O, through the portal 3B |
 | Steam's notifications in their corner | 2O |
-| Old X11 apps: places, menus, drag and drop | 2O |
-| Scanout, tearing, VRR for games | 2A, with the list of what may end scanout |
+| Old X11 apps: places, menus, drag and drop | 2O, drags with 2Q |
+| X11 games on the screen's own GPU, at its own pixels | 2O, scanned out by 2R |
+| Global keys of old X11 programs | 2O, off until switched on for an app |
+| An Xwayland that crashes or hangs | 2O: costs the X11 apps |
+| Scanout and tearing for games | 2A, with the list of what may end scanout; on NVIDIA 2R |
+| VRR for games, on external monitors too | 2R, with a setting per output |
 | Focus, size and fullscreen of a game | 2C |
 | Notifications while playing | 2F |
-| Two GPUs: each screen drawn by its own | 1B draws for a device, 2A chooses it and copies between them |
+| Two GPUs: each screen drawn by its own | 2R, on types 0 has laid down |
 | Two GPUs: apps on the integrated one, games on the discrete one | 2D, and 2C tells what is a game |
-| Two GPUs: little video memory, and the unused one asleep | 1B counts and frees, 2A opens and closes, 2E keeps the shell off it |
-| On time while a game uses every core | 2A, 2E for the right to it |
+| Two GPUs: little video memory, and the unused one asleep | 2R counts, frees, opens and closes, 2E keeps the shell off it |
+| On time while a game uses every core | 2A, 2E for the right to it, 2R measures what it costs the game |
 | Emoji into X11 apps | 2I |
-| Screensaver and screen off for an OLED | 2K |
+| Screensaver and screen off for an OLED, also with a paused game | 2K |
 
 ## GNOME's apps for settings
 
@@ -303,4 +307,4 @@ From requirement 10 of [`VISION.md`](VISION.md) and [`research/gaming-x11.md`](r
 | `aurora-focus` | 4F |
 | Listing and registering with GDM | 2E |
 
-From `docs/VISION.md`, without a row above: the headphones panel is 2J, plugins are 4A and 4B, the Settings app is 3G.
+From `docs/VISION.md`, without a row above: drag and drop across the desktop is 2Q ([its design](design/drag-and-drop.md)) with NativeDesktop's part in its own repository, the headphones panel is 2J, plugins are 4A and 4B, the Settings app is 3G.
