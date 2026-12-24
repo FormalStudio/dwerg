@@ -99,7 +99,8 @@ impl Screen {
         });
         let places: Vec<_> = places.collect();
         let width = mode(frame.size, self.transform).w;
-        let i = shown.chunks_exact(4).zip(truth.chunks_exact(4)).zip(0..).position(|((a, b), i)| {
+        let (a, b) = (shown.as_chunks::<4>().0, truth.as_chunks::<4>().0);
+        let i = a.iter().zip(b).zip(0..).position(|((a, b), i)| {
             let here = |rect: &Rectangle<i32, Physical>| rect.contains((i % width, i / width));
             let blurred = || places.iter().any(|(rect, paint)| matches!(paint, Paint::Material { .. }) && here(rect));
             a != b && !(a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 1) && blurred())
