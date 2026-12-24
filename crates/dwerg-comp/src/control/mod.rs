@@ -10,6 +10,7 @@ use std::{
 
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_settings::{Origin, Settings};
 use serde::{Deserialize, Serialize};
 use smithay::{
     backend::input::{Axis, AxisSource},
@@ -99,6 +100,11 @@ pub enum Command {
         listed: bool,
         /// Whether it may take the focus.
         focus: bool,
+    },
+    /// Put other settings in place of the ones in use.
+    Settings {
+        /// As in the user's file. What it leaves out is at its default.
+        toml: String,
     },
     /// Connect another display.
     Connect {
@@ -398,6 +404,7 @@ impl State {
                 let place = place.map(|(x, y)| Point::new(x, y));
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
+            Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
             Command::Connect { output } => {
                 let output = output.parse()?;
                 self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
