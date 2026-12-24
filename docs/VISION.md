@@ -28,6 +28,9 @@ then on any Linux machine.
    Settings app and in the file. What has no setting can be changed by a plugin: plugins may read
    and set settings, and replace parts of the shell, not only add to it. None of this weakens
    requirement 5's promise: a plugin cannot freeze the desktop.
+   There is one Settings app. Everything GNOME spreads over Settings, Tweaks, the Extensions app,
+   Extension Manager and dconf-editor is in it: finding, installing, updating, configuring and
+   removing plugins, fonts, themes, startup apps, title bar buttons, and a search over all of it.
 
 ## How we know
 
