@@ -39,6 +39,10 @@ const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const ABS_MT_TRACKING_ID: u16 = 0x39;
 
+/// How long a chord stays down. All its events at once is something no hand does, and a menu that
+/// opens on the press can then lose the release.
+const HOLD: Duration = Duration::from_millis(40);
+
 /// Range of the absolute pointer on both axes.
 const POINTER_MAX: i32 = 65535;
 /// The touchpad is 156 mm by 100 mm, about the target machine's, at 40 units per mm.
@@ -187,6 +191,7 @@ impl Input {
             stamp = clock();
             self.keyboard.send(&[(EV_KEY, *code, 1)])?;
         }
+        std::thread::sleep(HOLD);
         if codes.len() == 1 && is_modifier(codes[0]) {
             stamp = clock();
         }

@@ -2,8 +2,8 @@
 # so every difference between the two slots is the lab's own noise.
 #
 # A build drops in at `payload` (from the repository root), without touching the image:
-#   *.pkg.tar.*   aarch64 Arch packages, installed with pacman -U
-#   root/         a tree copied over /, for a build without a package
+#   <arch>/*.pkg.tar.*   Arch packages, installed with pacman -U
+#   <arch>/root/         a tree copied over /, for a build without a package
 # Either has to bring /usr/local/share/wayland-sessions/dwerg.desktop. Then set `shell` to its
 # processes and `title` to "Dwerg".
 title = "GNOME (in Dwerg's slot)"

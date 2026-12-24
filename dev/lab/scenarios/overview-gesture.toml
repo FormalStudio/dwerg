@@ -8,6 +8,7 @@ do = "swipe"
 fingers = 3
 dy = -45
 ms = 350
+app = { event = "blur" }
 measure = "up"
 film = "up"
 shot = "open"
@@ -17,4 +18,5 @@ do = "swipe"
 fingers = 3
 dy = 45
 ms = 350
+app = { event = "focus" }
 measure = "down"

@@ -6,6 +6,7 @@ windows = ["1", "2"]
 [[step]]
 do = "key"
 keys = "Super"
+app = { event = "blur" }
 measure = "open"
 film = "open"
 shot = "open"
@@ -13,5 +14,6 @@ shot = "open"
 [[step]]
 do = "key"
 keys = "Super"
+app = { event = "focus" }
 measure = "close"
 shot = "closed"

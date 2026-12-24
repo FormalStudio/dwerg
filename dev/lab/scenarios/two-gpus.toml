@@ -1,0 +1,33 @@
+title = "Screens on two graphics cards"
+about = "Each screen hangs off a card of its own, as on the owner's gaming laptop. A window is on both in turn, and the overview has to move on both at once."
+order = 95
+# Runs in a VM of its own with two cards, and only when it is asked for: `lab run two-gpus`.
+gpus = 2
+only_by_name = true
+windows = ["1"]
+
+[[step]]
+do = "key"
+keys = "Super"
+app = { event = "blur" }
+measure = "overview"
+film = "overview"
+shot = "overview"
+
+[[step]]
+do = "key"
+keys = "Super"
+app = { event = "focus" }
+measure = "overview closes"
+
+[[step]]
+do = "key"
+keys = "Super+Shift+Down"
+measure = "to the other screen"
+shot = "to the other screen"
+
+[[step]]
+do = "key"
+keys = "Super+Shift+Up"
+measure = "and back"
+shot = "and back"

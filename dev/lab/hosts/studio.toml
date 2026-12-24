@@ -1,0 +1,9 @@
+# The Mac Studio, a shared machine. Apple silicon like the MacBook, so this is the reference guest.
+dir = "build-ext/dwerg-lab"
+arch = "aarch64"
+rootfs = "http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz"
+signer = "alarm.asc"
+# Homebrew's QEMU there belongs to someone else, so vm/qemu.sh builds one.
+build_qemu = true
+# Runs start from a stored login screen, and otherwise from a boot.
+snapshot = true

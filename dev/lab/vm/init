@@ -1,16 +1,18 @@
 #!/bin/bash
-# First process of the installer: the Arch Linux ARM root filesystem running from memory. It writes
-# itself onto /dev/vda, finishes the system in a chroot (setup.sh) and hands the kernel to the host.
+# First process of the installer: the distribution's root filesystem running from memory. It writes
+# itself onto a disk, finishes the system in a chroot (setup.sh) and hands the kernel to the host.
 #
-#   /dev/vda  the image        /dev/vdb  the root filesystem tarball, raw
-#   /dev/vdc  a tar the host reads the kernel, the initramfs and the package list from
-#   /dev/vdd  downloaded packages, kept between builds
+# Its disks, by their serial, because the kernel finds them in any order:
+#   root      the image        src  the root filesystem tarball, raw
+#   out       a tar the host reads the kernel, the initramfs and the package list from
+#   packages  downloaded packages, kept between builds
 export PATH=/usr/bin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev
 ln -sf /proc/self/fd /dev/fd
-exec >/dev/ttyAMA0 2>&1 </dev/null
+ln -sf fd/0 /dev/stdin
+exec >/dev/console 2>&1 </dev/null
 
 finish() {
     echo "LAB-INSTALL $1"
@@ -21,12 +23,22 @@ finish() {
 trap 'finish failed' EXIT
 set -euo pipefail
 
+[ -e "/usr/lib/modules/$(uname -r)/modules.dep" ] || depmod
 modprobe virtio_net
-mke2fs -q -t ext4 -L lab -E lazy_itable_init=0 /dev/vda
+for d in /sys/block/vd*; do
+    declare "$(cat "$d/serial")=/dev/${d##*/}"
+done
+# One program with several names, and repacking x86's tarball keeps only the first of them.
+mkfs=$(command -v mke2fs mkfs.ext4 | head -1)
+"$mkfs" -q -t ext4 -L lab -E lazy_itable_init=0 "$root"
 mkdir -p /mnt
-mount -o noatime /dev/vda /mnt
-# The tarball is followed by the padding of its block device, which gzip calls trailing garbage.
-gzip -dcq /dev/vdb 2>/dev/null | tar -xp --numeric-owner --xattrs -C /mnt --exclude=./usr/lib/firmware || true
+mount -o noatime "$root" /mnt
+# The tarball is followed by the padding of its block device, which either tool calls trailing garbage.
+if [ "$(uname -m)" = aarch64 ]; then
+    gzip -dcq <"$src" 2>/dev/null | tar -xp --numeric-owner --xattrs -C /mnt --exclude=./usr/lib/firmware || true
+else
+    zstd -dcq <"$src" 2>/dev/null | tar -xp --numeric-owner --xattrs -C /mnt --strip-components=1 || true
+fi
 [ -x /mnt/usr/bin/pacman ]
 
 mount --bind /dev /mnt/dev
@@ -36,8 +48,8 @@ mount -t proc proc /mnt/proc
 mount -t sysfs sys /mnt/sys
 mount -t tmpfs tmpfs /mnt/run
 mount -t tmpfs tmpfs /mnt/tmp
-[ "$(blkid -s TYPE -o value /dev/vdd)" = ext4 ] || mke2fs -q -t ext4 /dev/vdd
-mount /dev/vdd /mnt/var/cache/pacman/pkg
+[ "$(blkid -s TYPE -o value "$packages")" = ext4 ] || "$mkfs" -q -t ext4 "$packages"
+mount "$packages" /mnt/var/cache/pacman/pkg
 
 # QEMU's user network always hands out these addresses.
 ip link set lo up
@@ -51,7 +63,8 @@ echo nameserver 10.0.2.3 >/mnt/etc/resolv.conf
 cp -r /lab /mnt/tmp/lab
 chroot /mnt /bin/bash /tmp/lab/setup.sh
 
-tar -cf /dev/vdc -C /mnt/boot Image initramfs-linux.img packages.txt
+cp /mnt/boot/Image /mnt/boot/kernel 2>/dev/null || cp /mnt/boot/vmlinuz-linux /mnt/boot/kernel
+tar -cf "$out" -C /mnt/boot kernel initramfs-linux.img packages.txt
 # pacman-key leaves a gpg-agent behind that holds the chroot open.
 for p in /proc/[0-9]*; do
     [ "$(readlink "$p/root")" != /mnt ] || kill -9 "${p#/proc/}"

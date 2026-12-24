@@ -1,0 +1,16 @@
+# The owner's laptop while it is booted in Linux. His session may be live, so vm.py keeps to the
+# limits below and starts nothing beside a game.
+dir = "build/dwerg-lab"
+arch = "x86_64"
+rootfs = "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst"
+signer = "arch.asc"
+# A boot is quick there, QEMU 11.1.4 reads back a virtio-gpu it cannot parse, and a snapshot would not
+# survive the distribution's next QEMU.
+snapshot = false
+# The Intel chip. The NVIDIA one (renderD128) stays free for games.
+gl = "/dev/dri/renderD129"
+# Held while a VM is measured, and by everyone else who times something on that machine.
+lock = "/tmp/dwerg-g815.lock"
+spare_gb = 6
+cores_away = 18
+cores_present = 12

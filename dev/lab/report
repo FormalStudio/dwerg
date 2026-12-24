@@ -19,8 +19,22 @@ RESULT = json.loads((RUN / "results.json").read_text())
 A, B = (list(RESULT["slots"]) * 2)[:2]
 TITLE = {k: v["title"] for k, v in RESULT["slots"].items()}
 SESSIONS = {s: [x for x in RESULT["sessions"] if x["slot"] == s] for s in (A, B)}
+RENDERER = RESULT.get("renderer", "llvmpipe")
+REAL = RESULT.get("real", False)
+# QEMU copies every frame that a borrowed GPU draws back to memory, on the thread that draws. Times are its own.
+TIMED = "virgl" not in RENDERER
 LAB_OWN = ("lab-window", "labd")
 esc = html.escape
+
+
+def first(slot, kind):
+    """The pictures, films or memory of a slot, each from the first of its sessions that has it."""
+    out = {}
+    for s in SESSIONS[slot]:
+        for label, v in s[kind].items():
+            out.setdefault(label, (s["folder"], v))
+    return out
+
 
 METRICS = [("first_ms", "First changed frame", "ms"), ("settled_ms", "Settled", "ms"),
            ("missed_pct", "Refreshes missed", "%"), ("worst_ms", "Longest gap", "ms")]
@@ -43,13 +57,14 @@ def compare(a, b, points=False):
     """The verdict on two sets of samples where lower is better.
 
     A winner needs both: ranges that do not overlap, and medians further apart than the larger
-    range within one slot. Otherwise the difference is not told apart from noise."""
+    range within one slot. Below four samples that happens by chance too often: once in five with two
+    and once in twenty with three, against less than once in a hundred with four."""
     if not a or not b:
         return None
     x, y = spread(a), spread(b)
     gap = abs(x["median"] - y["median"])
     noise = max(x["max"] - x["min"], y["max"] - y["min"])
-    clear = (x["max"] < y["min"] or y["max"] < x["min"]) and gap > noise and min(x["n"], y["n"]) > 1
+    clear = (x["max"] < y["min"] or y["max"] < x["min"]) and gap > noise and min(x["n"], y["n"]) >= 4
     ratio = None if points or not x["median"] else y["median"] / x["median"]
     return {A: x, B: y, "ratio": ratio, "winner": (A if x["median"] < y["median"] else B) if clear else None}
 
@@ -62,6 +77,7 @@ def gather():
             v = {s: [m[key] for x in SESSIONS[s] for m in x["measures"].get(label, []) if m] for s in (A, B)}
             c = compare(v[A], v[B], unit == "%")
             if c:
+                c["winner"] = c["winner"] if TIMED else None
                 rows.append({"label": label, "metric": key, "title": title, "unit": unit, **c})
     for kind, unit, scale in (("memory", "MiB", 1024), ("wakeups", "/s", 1), ("ns", "ms/s", 1e6)):
         source = "memory" if kind == "memory" else "idle"
@@ -129,15 +145,14 @@ def table(rows):
 
 def shots(name):
     out = []
-    first = {s: SESSIONS[s][0]["shots"] for s in (A, B) if SESSIONS[s]}
-    labels = dict.fromkeys(l for s in first.values() for l in s if l.split("/")[0] == name)
-    for label in labels:
-        pairs = list(zip(first[A].get(label, []), first[B].get(label, [])))
+    left, right = first(A, "shots"), first(B, "shots")
+    for label in dict.fromkeys(l for l in (*left, *right) if l.split("/")[0] == name):
+        (fa, a), (fb, b) = left.get(label, ("", [])), right.get(label, ("", []))
         # The primary screen is the second output, and it is where the shell draws.
-        for o, (a, b) in reversed(list(enumerate(pairs))):
-            pa, pb = f"{SESSIONS[A][0]['folder']}/{a}", f"{SESSIONS[B][0]['folder']}/{b}"
+        for o, (pa, pb) in reversed(list(enumerate(zip(a, b)))):
+            pa, pb = f"{fa}/{pa}", f"{fb}/{pb}"
             diff, share = difference(pa, pb)
-            size = "{width}x{height}".format(**RESULT["outputs"][o])
+            size = "x".join(map(str, Image.open(RUN / pa).size))
             figures = [(TITLE[A], picture(pa)), (TITLE[B], picture(pb))]
             if diff:
                 figures.append((f"Difference: {share:.2f}% of pixels", picture(diff)))
@@ -151,13 +166,13 @@ def films(name):
     """Every recorded frame of the output that moved most, in the order the display took them."""
     out = []
     for s in (A, B):
-        for label, frames in SESSIONS[s][0]["films"].items() if SESSIONS[s] else ():
+        for label, (folder, frames) in first(s, "films").items():
             if label.split("/")[0] != name or not frames:
                 continue
             outputs = [f["output"] for f in frames]
             busiest = max(set(outputs), key=outputs.count)
             frames = [f for f in frames if f["output"] == busiest]
-            cells = "".join(f'<figure><img loading="lazy" src="{picture(SESSIONS[s][0]["folder"] + "/" + f["file"], 320)}" alt="">'
+            cells = "".join(f'<figure><img loading="lazy" src="{picture(folder + "/" + f["file"], 320)}" alt="">'
                             f'<figcaption>{f["ms"]:.0f} ms</figcaption></figure>' for f in frames)
             out.append(f'<details><summary>{esc(TITLE[s])}, {esc(label.split("/", 1)[1])}: {len(frames)} frames</summary><div class="film">{cells}</div></details>')
     return "".join(out)
@@ -166,9 +181,7 @@ def films(name):
 def processes():
     out = []
     for s in (A, B):
-        if not SESSIONS[s]:
-            continue
-        label, rows = next(iter(SESSIONS[s][0]["memory"].items()), (None, []))
+        label, (_, rows) = next(iter(first(s, "memory").items()), (None, (None, [])))
         rows = sorted((r for r in rows if not any(o in r["name"] for o in LAB_OWN)), key=lambda r: -r["kib"])
         if rows:
             body = "".join(f'<tr><th>{esc(r["name"])}</th><td>{r["kib"] / 1024:.1f}</td></tr>' for r in rows)
@@ -190,9 +203,17 @@ for name in names:
 
 wins = {s: sum(r["winner"] == s for r in rows) for s in (A, B)}
 packages = RESULT.get("packages", {})
-versions = ", ".join(f"{p} {packages[p]}" for p in ("gnome-shell", "mutter", "mesa", "linux-aarch64") if p in packages)
+versions = ", ".join(f"{p} {packages[p]}" for p in ("gnome-shell", "mutter", "mesa", "linux-aarch64", "linux") if p in packages)
 costs = [m["cost_us"] for s in RESULT["sessions"] for ms in s["measures"].values() for m in ms if m]
-dropped = [f"{TITLE[s]}: {', '.join(SESSIONS[s][0]['payload'])}" for s in dict.fromkeys((A, B)) if SESSIONS[s][0]["payload"]]
+dropped = [f"{TITLE[s]}: {', '.join(SESSIONS[s][0]['payload'])}" for s in dict.fromkeys((A, B)) if SESSIONS[s] and SESSIONS[s][0]["payload"]]
+if REAL:
+    honest = f"HARDWARE. Both ran on the machine itself, on its own screens, drawn by {RENDERER}."
+elif "llvmpipe" in RENDERER:
+    honest = ("A VIRTUAL MACHINE WITHOUT A GRAPHICS CHIP, drawn in software. The ratios count, and the milliseconds "
+              "do not describe real hardware.")
+else:
+    honest = (f"A VIRTUAL MACHINE that borrows the host's graphics chip ({RENDERER}). It shows that a build works on a "
+              "GPU and what memory it takes. Its times are mostly QEMU's own, which copies every frame, so they name no winner.")
 builds = f"Builds dropped in for {'; '.join(dropped)}." if dropped else "No build was dropped in."
 page = f"""<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Dwerg lab, {esc(RESULT["started"])}</title><style>
@@ -212,11 +233,11 @@ nav a {{ margin-right: 14px; }} details {{ margin: 10px 0; }}
 <p>{esc(RESULT["started"])}, on {esc(RESULT["host"])}. {esc(versions)}. {esc(builds)}</p>
 <p>Clear wins: {esc(TITLE[A])} {wins[A]}, {esc(TITLE[B])} {wins[B]}, of {len(rows)} numbers. A winner is marked only
 when the two ranges do not overlap and the medians are further apart than either range is wide.</p>
-<p>Both run in the same virtual machine without a graphics chip, so the ratios count and the milliseconds do not
-describe real hardware. Reading a frame back cost the guest {statistics.median(costs) / 1000 if costs else 0:.1f} ms in the median, in both.</p>
+<p><strong>{esc(honest)}</strong> Reading a frame back cost {statistics.median(costs) / 1000 if costs else 0:.1f} ms in the median, in both.</p>
 <nav>{"".join(f'<a href="#{n}">{esc(RESULT["scenarios"].get(n, {"title": "Log in"})["title"])}</a>' for n in names)}</nav>
 {"".join(sections)}<section><h2>Every process</h2>{processes()}</section></html>"""
 (RUN / "report.html").write_text(page)
-(RUN / "report.json").write_text(json.dumps({"started": RESULT["started"], "slots": TITLE, "outputs": RESULT["outputs"],
+(RUN / "report.json").write_text(json.dumps({"started": RESULT["started"], "slots": TITLE, "outputs": RESULT.get("outputs", []),
+                                             "host": RESULT["host"], "renderer": RENDERER, "hardware": REAL,
                                              "packages": packages, "wins": wins, "numbers": rows, "pixels_different_pct": DIFFS,
                                              "failures": {s["folder"]: s["failures"] for s in RESULT["sessions"] if s["failures"]}}, indent=1))

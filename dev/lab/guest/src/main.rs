@@ -2,6 +2,8 @@
 //! line on stdin and answers each with one JSON line. `dev/lab/lab` is the other end.
 
 mod frames;
+#[cfg(target_env = "gnu")]
+mod gpu;
 mod input;
 mod procs;
 

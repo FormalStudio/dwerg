@@ -1,5 +1,5 @@
 title = "An hour of use, compressed"
-about = "200 windows opened and closed and 100 trips to the overview, with the memory before, halfway and after. What is not given back shows here."
+about = "200 windows opened and closed and 100 trips to the overview, each as soon as the last one took effect, with the memory before, halfway and after. What is not given back shows here."
 order = 90
 rounds = 1
 
@@ -13,19 +13,24 @@ times = 100
 [[step.step]]
 do = "open"
 window = "1"
-quiet = 60
+quiet = 0
 [[step.step]]
 do = "key"
 keys = "Super"
-quiet = 60
+app = { event = "blur" }
+# While the overview still moves, a second Super means something else in GNOME: the app grid. The wait
+# has to be longer than the longest gap between two frames of that motion.
+quiet = 300
 [[step.step]]
 do = "key"
 keys = "Super"
-quiet = 60
+app = { event = "focus" }
+quiet = 0
 [[step.step]]
 do = "close"
 window = "1"
-quiet = 60
+app = { event = "unmapped" }
+quiet = 0
 
 [[step]]
 do = "memory"
@@ -37,11 +42,17 @@ times = 100
 [[step.step]]
 do = "open"
 window = "2"
-quiet = 60
+quiet = 0
 [[step.step]]
 do = "close"
 window = "2"
-quiet = 60
+app = { event = "unmapped" }
+quiet = 0
+
+[[step]]
+do = "wait"
+expect = false
+quiet = 2000
 
 [[step]]
 do = "memory"

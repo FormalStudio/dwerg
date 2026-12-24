@@ -1,9 +1,15 @@
 #!/bin/bash
-# Turns the plain Arch Linux ARM root into the lab's guest. Runs in a chroot inside the installer.
+# Turns the plain Arch Linux (ARM) root into the lab's guest. Runs in a chroot inside the installer.
 set -euo pipefail
 
 pacman-key --init
-pacman-key --populate archlinuxarm
+if [ "$(uname -m)" = aarch64 ]; then
+    keyring=archlinuxarm kernel=linux-aarch64
+else
+    keyring=archlinux kernel=linux
+    echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >/etc/pacman.d/mirrorlist
+fi
+pacman-key --populate "$keyring"
 sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/; s/^CheckSpace/#CheckSpace/' /etc/pacman.conf
 
 # There is no hardware here that wants firmware, and it is a gigabyte.
@@ -18,7 +24,7 @@ HOOKS=(base systemd modconf block filesystems)
 C
 
 mapfile -t packages < <(sed 's/#.*//' /tmp/lab/packages | tr -s ' \n' '\n' | sed '/^$/d')
-pacman -Syu --noconfirm --needed "${packages[@]}"
+pacman -Syu --noconfirm --needed "$kernel" mkinitcpio "${packages[@]}"
 # Leaves the installed versions in the cache disk and drops older ones.
 pacman -Sc --noconfirm >/dev/null
 pacman -Q >/boot/packages.txt

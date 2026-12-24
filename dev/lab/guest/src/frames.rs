@@ -7,11 +7,16 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::clock;
+#[cfg(target_env = "gnu")]
+use crate::gpu::{Buffer, Gpu, Plane};
+#[cfg(target_env = "gnu")]
+use std::{cell::OnceCell, path::PathBuf};
 
 const TRACE: &str = "/sys/kernel/tracing/instances/lab";
 /// Rows compared for changes: one in this many. Anything the desktops draw is taller than this.
@@ -88,20 +93,50 @@ struct MapDumb {
     offset: u64,
 }
 
-struct Card(File);
+/// What reads a card's buffers.
+enum Reader {
+    /// They are ordinary memory: a virtual card without a GPU behind it.
+    Map,
+    /// The GPU that drew them. Set up at the first use, because it then belongs to that thread.
+    #[cfg(target_env = "gnu")]
+    Gpu(PathBuf, OnceCell<Box<Gpu>>),
+}
+
+struct Card {
+    file: File,
+    reader: Reader,
+}
+
+// SAFETY: a card is handed to its thread before its reader is set up, and stays there.
+unsafe impl Send for Card {}
 
 impl Card {
-    fn open() -> io::Result<Self> {
-        let file = OpenOptions::new().read(true).write(true).open("/dev/dri/card0")?;
+    /// Every graphics card, in the kernel's order.
+    fn all() -> io::Result<Vec<Self>> {
+        let mut paths: Vec<_> = fs::read_dir("/dev/dri")?.flatten().map(|e| e.path()).collect();
+        paths.retain(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("card")));
+        paths.sort();
+        paths.iter().map(|p| Self::open(p)).collect()
+    }
+
+    fn open(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
         // Whoever opens a card nobody holds becomes its master and would keep the desktop off it.
         // SAFETY: DROP_MASTER takes no argument.
         unsafe { libc::ioctl(file.as_raw_fd(), 0x641f) };
-        Ok(Self(file))
+        let mut card = Self { file, reader: Reader::Map };
+        let mut answer = 0i32;
+        // VIRTGPU_GETPARAM of VIRTGPU_PARAM_3D_FEATURES, which only a virtio card knows.
+        let virtio = card.call(0x43, &mut [1u64, &raw mut answer as u64]).is_ok();
+        if !virtio || answer != 0 {
+            card.reader = Reader::gpu(path)?;
+        }
+        Ok(card)
     }
 
     fn call<T>(&self, nr: u32, arg: &mut T) -> io::Result<()> {
         // SAFETY: the request encodes the size of the structure it is given.
-        let r = unsafe { libc::ioctl(self.0.as_raw_fd(), iowr(nr, size_of::<T>()) as _, arg as *mut T) };
+        let r = unsafe { libc::ioctl(self.file.as_raw_fd(), iowr(nr, size_of::<T>()) as _, arg as *mut T) };
         if r < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
     }
 
@@ -119,57 +154,132 @@ impl Card {
         Ok(c)
     }
 
-    fn map(&self, fb_id: u32) -> io::Result<Mapped<'_>> {
+    /// The buffer's pixels, or at least one in `step` of them each way.
+    #[cfg_attr(not(target_env = "gnu"), allow(unused_variables))]
+    fn read(&self, fb_id: u32, step: (usize, usize)) -> io::Result<Pixels> {
         let mut fb = GetFb2 { fb_id, ..Default::default() };
         self.call(0xCE, &mut fb)?;
-        let len = fb.offsets[0] as usize + fb.pitches[0] as usize * fb.height as usize;
-        let mapped = self.map_handle(fb.handles[0], len);
-        // GETFB2 made a handle for this file, which would otherwise keep the buffer alive.
-        let mut close = [fb.handles[0], 0];
-        // SAFETY: GEM_CLOSE takes a structure of two u32.
-        unsafe { libc::ioctl(self.0.as_raw_fd(), 0x4008_6409u32 as _, close.as_mut_ptr()) };
-        Ok(Mapped { ptr: mapped?, len, fb, _card: self })
+        let pixels = match &self.reader {
+            Reader::Map => {
+                let len = fb.offsets[0] as usize + fb.pitches[0] as usize * fb.height as usize;
+                self.map_handle(fb.handles[0], len).map(|ptr| Data::Mapped { ptr, len })
+            }
+            #[cfg(target_env = "gnu")]
+            Reader::Gpu(path, gpu) => self.through_gpu(path, gpu, &fb, step).map(|data| Data::Copied { data, step }),
+        };
+        // GETFB2 made handles for this file, which would otherwise keep the buffer alive. Planes of one
+        // buffer share a handle, and closing it a second time only fails.
+        for handle in fb.handles.into_iter().filter(|h| *h != 0) {
+            let mut close = [handle, 0];
+            // SAFETY: GEM_CLOSE takes a structure of two u32.
+            unsafe { libc::ioctl(self.file.as_raw_fd(), 0x4008_6409u32 as _, close.as_mut_ptr()) };
+        }
+        Ok(Pixels { data: pixels?, fb })
+    }
+
+    fn export(&self, handle: u32) -> io::Result<OwnedFd> {
+        let mut prime = [handle, libc::O_CLOEXEC as u32, u32::MAX];
+        self.call(0x2d, &mut prime)?;
+        // SAFETY: the kernel just made this descriptor for us.
+        Ok(unsafe { OwnedFd::from_raw_fd(prime[2] as i32) })
+    }
+
+    #[cfg(target_env = "gnu")]
+    fn through_gpu(
+        &self,
+        path: &Path,
+        gpu: &OnceCell<Box<Gpu>>,
+        fb: &GetFb2,
+        step: (usize, usize),
+    ) -> io::Result<Vec<u32>> {
+        if gpu.get().is_none() {
+            let _ = gpu.set(Box::new(Gpu::open(path)?));
+        }
+        let used = fb.handles.iter().take_while(|h| **h != 0).count();
+        let files: Vec<OwnedFd> = fb.handles[..used].iter().map(|h| self.export(*h)).collect::<Result<_, _>>()?;
+        let planes = files.iter().enumerate().map(|(n, f)| Plane {
+            fd: f.as_raw_fd(),
+            offset: fb.offsets[n],
+            pitch: fb.pitches[n],
+        });
+        let buffer = Buffer {
+            width: fb.width,
+            height: fb.height,
+            format: fb.format,
+            // DRM_MODE_FB_MODIFIERS
+            modifier: (fb.flags & 2 != 0).then_some(fb.modifier[0]),
+            planes: planes.collect(),
+        };
+        gpu.get().unwrap().read(&buffer, step)
     }
 
     fn map_handle(&self, handle: u32, len: usize) -> io::Result<*mut u8> {
         let mut dumb = MapDumb { handle, ..Default::default() };
-        let (fd, offset, owned) = match self.call(0xB3, &mut dumb) {
-            Ok(()) => (self.0.as_raw_fd(), dumb.offset, false),
-            // A buffer imported from somewhere else can only be mapped through its dma-buf.
-            Err(_) => {
-                let mut prime = [handle, libc::O_CLOEXEC as u32, u32::MAX];
-                self.call(0x2d, &mut prime)?;
-                (prime[2] as i32, 0, true)
-            }
+        // A buffer imported from somewhere else can only be mapped through its dma-buf.
+        let exported = match self.call(0xB3, &mut dumb) {
+            Ok(()) => None,
+            Err(_) => Some(self.export(handle)?),
         };
+        let fd = exported.as_ref().map_or(self.file.as_raw_fd(), |f| f.as_raw_fd());
         // SAFETY: a fresh read-only mapping of a buffer of at least `len` bytes.
-        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, offset as _) };
-        let result = if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) };
-        if owned {
-            // SAFETY: the descriptor came from PRIME_HANDLE_TO_FD above and nothing else has it.
-            unsafe { libc::close(fd) };
-        }
-        result
+        let p =
+            unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_SHARED, fd, dumb.offset as _) };
+        if p == libc::MAP_FAILED { Err(io::Error::last_os_error()) } else { Ok(p.cast()) }
     }
 }
 
-struct Mapped<'a> {
-    ptr: *mut u8,
-    len: usize,
-    fb: GetFb2,
-    _card: &'a Card,
+impl Reader {
+    #[cfg(target_env = "gnu")]
+    fn gpu(card: &Path) -> io::Result<Self> {
+        Ok(Self::Gpu(card.to_owned(), OnceCell::new()))
+    }
+
+    #[cfg(not(target_env = "gnu"))]
+    fn gpu(card: &Path) -> io::Result<Self> {
+        Err(io::Error::other(format!("{} has a GPU, and this build of labd cannot use one", card.display())))
+    }
 }
 
-impl Mapped<'_> {
+enum Data {
+    Mapped {
+        ptr: *mut u8,
+        len: usize,
+    },
+    /// Only one pixel in `step` each way is there, as R, G, B, A bytes.
+    #[cfg_attr(not(target_env = "gnu"), allow(dead_code))]
+    Copied {
+        data: Vec<u32>,
+        step: (usize, usize),
+    },
+}
+
+struct Pixels {
+    data: Data,
+    fb: GetFb2,
+}
+
+impl Pixels {
+    /// Row `y` of the screen, which has to be one that was read.
     fn row(&self, y: usize) -> &[u32] {
-        let start = self.fb.offsets[0] as usize + y * self.fb.pitches[0] as usize;
-        assert!(start + self.fb.width as usize * 4 <= self.len);
-        // SAFETY: in bounds by the assertion, and pitches of 32-bit formats are multiples of four.
-        unsafe { std::slice::from_raw_parts(self.ptr.add(start).cast(), self.fb.width as usize) }
+        match &self.data {
+            Data::Mapped { ptr, len } => {
+                let start = self.fb.offsets[0] as usize + y * self.fb.pitches[0] as usize;
+                assert!(start + self.fb.width as usize * 4 <= *len);
+                // SAFETY: in bounds by the assertion, and pitches of 32-bit formats are multiples of four.
+                unsafe { std::slice::from_raw_parts(ptr.add(start).cast(), self.fb.width as usize) }
+            }
+            Data::Copied { data, step } => {
+                let w = self.fb.width as usize / step.0;
+                &data[y / step.1 * w..][..w]
+            }
+        }
     }
 
     /// The function that turns this buffer's pixels into R, G, B.
     fn decoder(&self) -> io::Result<fn(u32) -> [u8; 3]> {
+        if matches!(self.data, Data::Copied { .. }) {
+            return Ok(|p| [p as u8, (p >> 8) as u8, (p >> 16) as u8]);
+        }
         Ok(match &self.fb.format.to_le_bytes() {
             b"XR24" | b"AR24" => |p| [(p >> 16) as u8, (p >> 8) as u8, p as u8],
             b"XB24" | b"AB24" => |p| [p as u8, (p >> 8) as u8, (p >> 16) as u8],
@@ -182,21 +292,25 @@ impl Mapped<'_> {
         })
     }
 
+    /// One pixel in `step` each way, which is what the pixels were read with.
     fn picture(&self, step: usize) -> io::Result<Picture> {
         let rgb = self.decoder()?;
         let (w, h) = (self.fb.width as usize / step, self.fb.height as usize / step);
+        let skip = if matches!(self.data, Data::Copied { .. }) { 1 } else { step };
         let mut data = Vec::with_capacity(w * h * 3);
         for y in 0..h {
-            data.extend(self.row(y * step).iter().step_by(step).take(w).flat_map(|p| rgb(*p)));
+            data.extend(self.row(y * step).iter().step_by(skip).take(w).flat_map(|p| rgb(*p)));
         }
         Ok(Picture { width: w as u32, height: h as u32, data })
     }
 }
 
-impl Drop for Mapped<'_> {
+impl Drop for Pixels {
     fn drop(&mut self) {
-        // SAFETY: the mapping made in `map_handle`, unmapped once.
-        unsafe { libc::munmap(self.ptr.cast(), self.len) };
+        if let Data::Mapped { ptr, len } = self.data {
+            // SAFETY: the mapping made in `map_handle`, unmapped once.
+            unsafe { libc::munmap(ptr.cast(), len) };
+        }
     }
 }
 
@@ -239,6 +353,8 @@ struct Log {
 
 #[derive(Clone, serde::Serialize)]
 pub struct Output {
+    /// Its place among the output slots of all cards. A slot without a screen counts too.
+    pub slot: usize,
     pub crtc: u32,
     pub width: u16,
     pub height: u16,
@@ -247,7 +363,16 @@ pub struct Output {
 
 pub struct Watcher {
     shared: Arc<(Mutex<Log>, Condvar)>,
-    card: Card,
+    cards: Vec<Card>,
+}
+
+/// Every output slot of every card. Its place in here is the number an output goes by.
+fn slots(cards: &[Card]) -> io::Result<Vec<(&Card, u32)>> {
+    let mut all = Vec::new();
+    for card in cards {
+        all.extend(card.crtcs()?.into_iter().map(|id| (card, id)));
+    }
+    Ok(all)
 }
 
 struct Seen {
@@ -267,12 +392,12 @@ impl Watcher {
         let pipe = BufReader::new(File::open(format!("{TRACE}/trace_pipe"))?);
 
         let shared: Arc<(Mutex<Log>, Condvar)> = Arc::default();
-        let (log, card) = (shared.clone(), Card::open()?);
+        let (log, cards) = (shared.clone(), Card::all()?);
         std::thread::Builder::new().name("frames".into()).spawn(move || {
             let mut seen: Vec<Seen> = Vec::new();
             for line in pipe.lines() {
                 let result = line.and_then(|line| match stamp(&line) {
-                    Some(t) => look(&card, t, &mut seen, &log),
+                    Some(t) => look(&cards, t, &mut seen, &log),
                     None => Ok(()),
                 });
                 if let Err(e) = result {
@@ -280,18 +405,18 @@ impl Watcher {
                 }
             }
         })?;
-        Ok(Self { shared, card: Card::open()? })
+        Ok(Self { shared, cards: Card::all()? })
     }
 
     pub fn outputs(&self) -> io::Result<Vec<Output>> {
         let mut out = Vec::new();
-        for id in self.card.crtcs()? {
-            let c = self.card.crtc(id)?;
+        for (slot, (card, id)) in slots(&self.cards)?.into_iter().enumerate() {
+            let c = card.crtc(id)?;
             if c.mode_valid != 0 {
                 let m = &c.mode;
                 let total = m.htotal as f64 * m.vtotal as f64;
                 let hz = if total > 0.0 { m.clock as f64 * 1000.0 / total } else { m.vrefresh as f64 };
-                out.push(Output { crtc: id, width: m.hdisplay, height: m.vdisplay, hz });
+                out.push(Output { slot, crtc: id, width: m.hdisplay, height: m.vdisplay, hz });
             }
         }
         Ok(out)
@@ -341,12 +466,12 @@ impl Watcher {
     }
 
     pub fn picture(&self, output: usize) -> io::Result<Picture> {
-        let id = *self.card.crtcs()?.get(output).ok_or_else(|| io::Error::other("no such output"))?;
+        let (card, id) = *slots(&self.cards)?.get(output).ok_or_else(|| io::Error::other("no such output"))?;
         // The buffer can be flipped away and freed between the two calls.
         for _ in 0..5 {
-            let fb = self.card.crtc(id)?.fb_id;
+            let fb = card.crtc(id)?.fb_id;
             if fb != 0
-                && let Ok(m) = self.card.map(fb)
+                && let Ok(m) = card.read(fb, (1, 1))
             {
                 return m.picture(1);
             }
@@ -362,8 +487,8 @@ fn stamp(line: &str) -> Option<u64> {
     Some(s.parse::<u64>().ok()? * 1_000_000_000 + us.parse::<u64>().ok()? * 1000)
 }
 
-fn look(card: &Card, t: u64, seen: &mut Vec<Seen>, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
-    for (output, id) in card.crtcs()?.into_iter().enumerate() {
+fn look(cards: &[Card], t: u64, seen: &mut Vec<Seen>, shared: &(Mutex<Log>, Condvar)) -> io::Result<()> {
+    for (output, (card, id)) in slots(cards)?.into_iter().enumerate() {
         if seen.len() <= output {
             seen.push(Seen { fb: 0, rows: Vec::new() });
         }
@@ -377,7 +502,7 @@ fn look(card: &Card, t: u64, seen: &mut Vec<Seen>, shared: &(Mutex<Log>, Condvar
             continue;
         }
         let begin = Instant::now();
-        let Ok(m) = card.map(fb) else { continue };
+        let Ok(m) = card.read(fb, (1, ROW_STEP)) else { continue };
         let (w, h) = (m.fb.width as usize, m.fb.height as usize);
         let fresh = last.rows.len() != w * h.div_ceil(ROW_STEP);
         if fresh {
@@ -396,7 +521,7 @@ fn look(card: &Card, t: u64, seen: &mut Vec<Seen>, shared: &(Mutex<Log>, Condvar
         let ppm = if fresh { 1_000_000 } else { (changed * 1_000_000).div_ceil(last.rows.len()) as u32 };
         let mut log = shared.0.lock().unwrap();
         if ppm > 0 && log.recording.is_some() {
-            let picture = m.picture(RECORD_STEP)?;
+            let picture = card.read(fb, (RECORD_STEP, RECORD_STEP))?.picture(RECORD_STEP)?;
             log.recording.as_mut().unwrap().push((t, output, picture));
         }
         log.frames.push(Frame { t, output, ppm, rows, cost: begin.elapsed().as_micros() as u32 });

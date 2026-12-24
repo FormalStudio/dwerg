@@ -8,6 +8,10 @@ slots hold GNOME, and the difference between them is the lab's own noise.
 dev/lab/lab image            # once: QEMU, the guest tool and the VM image, from nothing
 dev/lab/lab run              # all scenarios, one fresh VM per slot
 dev/lab/lab run overview snap --times 2 --rounds 5
+dev/lab/lab run --times 4    # enough fresh VMs to compare memory and idle work too
+dev/lab/lab --host studio run
+dev/lab/lab run --gl         # g815 only: the guest draws with the host's GPU
+dev/lab/lab run two-gpus     # one screen on each of two graphics cards
 dev/lab/lab stop             # end anything left on the VM host
 ```
 
@@ -17,29 +21,46 @@ every sample, and the original pictures.
 
 ## Where it runs
 
-| Part | Where |
-| --- | --- |
-| `lab`, `report` | the skaibox, in this checkout. Needs `ssh studio`, Docker with the `dwerg-dev` image, Python with Pillow and numpy |
-| QEMU and the image | the studio, in `~/build-ext/dwerg-lab` on the external disk. `LAB_HOST` and `LAB_DIR` change that |
-| `labd` | the guest. Pushed into it at the start of every run, so a change to it needs no new image |
+`lab` and `report` run on the skaibox in this checkout, and need Docker with the `dwerg-dev` image and Python with
+Pillow and numpy. The VM runs on a host from `dev/lab/hosts/`, reached over ssh. `labd` is pushed into the guest at the
+start of every run, so a change to it needs no new image.
 
-The guest is Arch Linux ARM on Apple's hypervisor: the target machine's architecture and distribution. QEMU is
-built from its release because Homebrew's bottle only runs from `/opt/homebrew`, which belongs to someone else on
-that Mac. It has no window, no network of its own beyond an ssh port on the studio's loopback, and takes one ssh key,
-in `~/.local/state/dwerg-lab` on the skaibox. It runs under `taskpolicy -c utility`, below everyone else's work.
+| Host | Guest | Use it for |
+| --- | --- | --- |
+| `studio` | Arch Linux ARM on Apple's hypervisor, drawn in software | The reference: the MacBook's architecture and distribution |
+| `g815` | Arch Linux x86_64 on KVM, drawn in software or by the Intel GPU | Quick runs, and seeing a build work on a GPU |
+
+Without `--host` (or `LAB_HOST`) the g815 is used while it runs Linux, else the studio. Never compare numbers from one with
+numbers from the other. Both guests have the same GNOME, mutter and Mesa; the kernels differ, because each distribution has its own.
+
+| | studio | g815 |
+| --- | --- | --- |
+| Folder | `~/build-ext/dwerg-lab`, 8 GB, 7.2 GB of it the image | `~/build/dwerg-lab`, 8 GB, 6.4 GB of it the image |
+| QEMU | built from its release: Homebrew's only runs from `/opt/homebrew`, someone else's on that Mac | the system's |
+| Image from nothing | 305 s, QEMU included | 132 s |
+| A run starts from | a snapshot of the login screen, 9 s | a boot, 7 s |
+| All scenarios, one session | 340 s | |
+| Stays out of the way by | `taskpolicy -c utility` | the limits below |
+
+The g815 is the owner's laptop, and his session may be live. Every VM there runs in a systemd scope at nice 19, with half the memory at
+most and an hour to live: 18 cores while his session is locked and 12 when it is not, adjusted during the run. Nothing starts beside a
+game or with less than 6 GB of memory to spare. Runs hold `/tmp/dwerg-g815.lock`, which everyone who measures
+on that machine takes. The six processors are pinned to the fast cores.
+
+No VM has a window. The guest's network ends at an ssh port on the host's loopback, which takes one key, in
+`~/.local/state/dwerg-lab` on the skaibox.
 
 The guest has 6 processors, 4 GB of memory, no swap, and the owner's docked screens: 2560x1440 at scale 1 as the
 primary, 3024x1964 at scale 2 below it, both at 60 Hz. The clock starts at 10:00 on 2026-12-24 in every run.
 
-A run starts from a snapshot of the login screen, in a private copy of the image that is deleted afterwards. When
-the `lab` command ends, for whatever reason, its ssh connection closes, and the wrapper on the studio kills QEMU.
-QEMU also exits by itself when the wrapper dies.
+A run uses a private copy of the image that is deleted afterwards. When the `lab` command ends, for whatever reason, its
+ssh connection closes, and the wrapper on the host kills QEMU. QEMU also exits by itself when the wrapper dies.
 
 ## Drop in a Dwerg build
 
-Put the build in `artifacts/lab-payload/`, either as
+Put the build in `artifacts/lab-payload/aarch64/` for the studio and `artifacts/lab-payload/x86_64/` for the g815, either as
 
-* `*.pkg.tar.*`: aarch64 Arch packages, installed with `pacman -U`, or
+* `*.pkg.tar.*`: Arch packages, installed with `pacman -U`, or
 * `root/`: a tree that is copied over `/`.
 
 It has to bring `/usr/local/share/wayland-sessions/dwerg.desktop`, which replaces the stand-in that starts GNOME. Then
@@ -52,6 +73,7 @@ What the lab expects of a session, all of which `docs/research/session-services.
 * it opens input devices through logind and draws through KMS,
 * `WAYLAND_DISPLAY` is in the systemd user manager's environment,
 * the lock screen sets logind's `LockedHint`,
+* a window loses the keyboard while the overview is open, and a new window on an empty desktop gets it,
 * GNOME's default shortcuts do what they do in GNOME.
 
 ## Add a scenario
@@ -89,15 +111,19 @@ shot = "open"               # picture of both screens, in the first round
 There is no sleep. Every step ends when the picture has not changed for `quiet` ms (400 unless given), and fails after
 `timeout` ms (10,000). `expect = false` allows a step that changes nothing. `app = { event = "focus", window = "3" }` waits
 for the test window to report `mapped`, `focus`, `blur`, `size`, `key` or `unmapped`, and `locked = true` for logind. A step that
-fails ends its scenario, with a picture, and the run goes on to the next.
+fails ends its scenario, with a picture, and the run goes on to the next. After each scenario the lab opens a window and
+presses Super or Escape until it has the focus, so the next one starts from an empty desktop.
+
+A scenario with `gpus = 2` gets a VM of its own with one screen on each of two cards, and `only_by_name = true` keeps one out of a
+run that names none.
 
 ## Refresh the image
 
-`lab image` again. It installs today's packages, which is how the guest follows the target machine; Arch Linux ARM keeps
-no old versions, so an image cannot be rebuilt as it was. The versions are in every report. `lab image --keep-disk` only
-repeats the first logins and the snapshot. To start from truly nothing, delete `~/build-ext/dwerg-lab` on the studio first.
-The root filesystem's signature is checked against Arch Linux ARM's key (`dev/lab/vm/alarm.asc`); QEMU and libslirp are
-pinned by hash in `dev/lab/vm/qemu.sh`.
+`lab image` again, with `--host`. It installs today's packages, which is how the guest follows the target machine; Arch Linux
+ARM keeps no old versions, so an image cannot be rebuilt as it was. The versions are in every report. `lab image --keep-disk` only
+repeats the first logins. To start from truly nothing, delete the host's folder first. The signatures of the root filesystems and of
+Arch's kernel are checked against `dev/lab/vm/alarm.asc` and `dev/lab/vm/arch.asc`; the studio's QEMU and libslirp are pinned by hash in
+`dev/lab/vm/qemu.sh`.
 
 ## What the numbers mean
 
@@ -121,15 +147,40 @@ with the one before: a frame that changed under 60 pixels in a million is a blin
 nothing. A moving pointer is not counted if the desktop uses the cursor plane.
 
 **What software rendering and QEMU do to it.** The guest has no graphics chip. Mesa draws on the processors, and the display
-is a virtio-gpu whose refresh is a 60 Hz timer in the guest's kernel. So:
+is a virtio-gpu whose refresh is a 60 Hz timer in the guest's kernel. The gaps between frames come out as whole multiples
+of 16.67 ms, so a missed refresh is a real one. So:
 
 * The numbers can prove a **ratio**: with the same input, screens, processors and Mesa, one desktop needs fewer refreshes or less memory
   than the other. They can prove a **regression** between two builds of Dwerg in the same way.
 * They cannot prove an **absolute time**. Blur, shadows and large areas cost far more here than on the M4's GPU, so a desktop that
   fills many pixels looks worse than it is, and one that is slow on the processor looks relatively better than it is.
-* They say nothing about 120 or 144 Hz, variable refresh, direct scanout, overlay planes, tearing or power. Those need the MacBook.
+* A VM says nothing about 120 or 144 Hz, variable refresh, direct scanout, overlay planes, tearing or power. Those need the MacBook.
 * Memory is honest for processes, but textures that would live with a GPU driver are ordinary memory of the shell here, and Mesa's software
   renderer brings its own compiler and thread stacks. Both desktops carry both, and the owner's machine has neither in this form.
-* The studio is shared. Another job there takes processor time from the guest, and the report holds the load at the start of each session.
+* Both hosts have other work. It takes processor time from the guest, so a session waits for a calm host, and the report's `results.json` holds the load at its start.
 
 GNOME turns its animations off when it has no graphics chip, so the image starts it with `--force-animations`.
+
+**With `--gl`** the guest's OpenGL runs on the g815's Intel GPU through virgl. That shows that a build works on a GPU, and what
+memory it takes without a software renderer inside. It says nothing about time: QEMU copies every finished frame back to memory on the
+thread that also executes the guest's drawing, 10 to 20 ms per frame, so the report names no winner on time there. With two cards, the
+second stays a plain one, because QEMU drives only one accelerated card.
+
+## The noise floor
+
+GNOME against itself on the studio, two sessions in each slot, three rounds, 2026-12-24. All 38 pairs of pictures were identical to
+the pixel, and no scenario failed.
+
+| Number | How far apart the medians of the four sessions are |
+| --- | --- |
+| First changed frame | 20% for a typical step, up to 50% for one in ten |
+| Settled | 16% for a typical step, up to 42% for one in ten |
+| Memory of the whole session after login | 722 to 724 MiB in three, 824 MiB in the fourth |
+| Memory of the shell after long use | 527 to 612 MiB |
+| Wakeups at rest, whole session | 16.4 to 17.1 a second |
+
+A single session therefore proves nothing about a difference below about a half, and memory differs by 100 MiB from one login to the
+next because Mesa's software renderer and GNOME's garbage collector do. The report names a winner only when the two ranges do not
+overlap, the medians are further apart than either range is wide, and each side has at least four samples. By chance that happens less
+than once in a hundred numbers; with two samples it is one in five. Memory and idle work give one sample per session, so they need
+`--times 4`.
