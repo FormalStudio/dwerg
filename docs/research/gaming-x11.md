@@ -327,6 +327,42 @@ as the default and "none" in the lock and password fields.
 * **Notifications while playing.** Held back while a game is fullscreen and focused, kept in the list, shown as a count afterwards. Critical ones and calls come through.
   Steam's own toasts are windows and are not touched.
 
+### Why games stuttered on Linux and not in Windows
+
+**The kernel put the processor to sleep too deeply in the middle of a frame.** On the g815 the idle governor `menu` picked C2, which takes 127 µs to wake from, again and again while a game's threads
+handed work to each other. The compositor, Proton and the NVIDIA driver had no part in it. Another governor of the same kernel, `teo`, brings Cyberpunk 2077 to the level of Windows.
+It is the game's own benchmark in D3D12 on the HDMI screen, with the owner's settings and environment under FormalWM, the governors taking turns:
+
+| | fps | 99% | Neighbouring frames differ by | Hitches in 65 s | GPU busy |
+| --- | --- | --- | --- | --- | --- |
+| `menu`, three runs | 89, 89, 89 | 21.0 to 21.3 ms | 1.25 to 1.35 ms | 52, 39, 29 | 79% |
+| **`teo`, three runs** | **111, 114, 113** | **10.7 to 11.0 ms** | **0.08 to 0.09 ms** | **0, 1, 1** | 97 to 98% |
+| Windows, five runs | 113 to 115 | 12.0 to 12.7 ms | 1.24 ms | 0 or 1 over 25 ms | |
+
+With `menu` the first 45 seconds run at 80 fps and the rest at 110; with `teo` the game is fast from the first second. What proves the cause is one run in which only one thing changed every few seconds.
+The share is of a fast run's rate at the same place in the benchmark:
+
+| Changed within the run | Rate |
+| --- | --- |
+| Nothing | 69 to 70% |
+| All sleep but the lightest forbidden | 104% |
+| C1 only (1 µs) | 105% |
+| C2 allowed as well (127 µs) | **67%** |
+| `teo`, every state allowed | **102%** |
+| Processor clock held at 80% | 65% |
+| Uncore clock at its highest | 73% |
+
+* With `teo` nothing else that was tried matters any more: another Proton build (115 to 116 fps), no `scx_lavd` (115 to 116), gamescope alone (108) and GNOME (110). FormalWM costs this game nothing.
+* At rest both take the same power (5.4 W with `teo`, 5.5 W with `menu`, four turns of 45 seconds each), and the same Rust crates build in 17.3 and 17.4 s (five builds each). The g815 is always on its charger, so battery was
+  not measured.
+* BeamNG hardly waits for the processor and gains less. Two runs each, 99% of its frame times with `teo` / `menu`: Vulkan 18.1, 18.5 / 25.7, 18.1 ms; D3D12 under Proton 26.9, 26.3 / 29.1, 30.9 ms; DX11 under Proton 29.3, 30.2 / 156.6, 30.4 ms.
+* **What stays is Proton's D3D12.** BeamNG in D3D12 runs at 50 to 56 fps against 62 to 74 in Windows, and a Godot scene needs about 4 ms more of GPU time per picture on both Proton builds. The cause is not known; no compositor is involved.
+  Native Vulkan (73 to 90 fps) and DX11 (25 to 46) are at the level of Windows (59 to 80, 29 to 40). Cyberpunk does not show the loss.
+* Higher power limits, `thermald` and a frame cap were tried and dropped: the processor hit its limit because of the stutter's cause and not the other way round.
+* **For Dwerg:** the hardware report names the idle governor when the machine has a sleep state that takes over 100 µs to leave, since a compositor's thread waits for the same wakeups. Dwerg changes no system
+  setting by itself; this one is in the owner's spec for the g815 since 2026-12-24.
+* `dev/lab/feel/knobs.py` switches one setting within a run, `guard.sh` holds one for a whole run and puts it back.
+
 ## The MacBook
 
 Read over ssh on 2026-12-24, nothing started. Kernel 7.3.0, 16 KB pages, `mesa-aurora` 27.0, Steam's native ARM64 client through
