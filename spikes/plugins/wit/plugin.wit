@@ -1,0 +1,45 @@
+package dwerg:plugin@0.1.0;
+
+interface types {
+    enum kind { root, row, column, %list, label, icon, button, toggle }
+
+    /// WIT has no recursive types, so a tree is a list of nodes in depth-first order and each node
+    /// says how many direct children follow it.
+    record node {
+        kind: kind,
+        key: option<string>,
+        text: option<string>,
+        on: option<bool>,
+        action: option<string>,
+        children: u32,
+    }
+
+    record reply { id: u32, ok: bool, body: string }
+
+    variant event {
+        timer(u32),
+        action(string),
+        reply(reply),
+    }
+
+    record dbus-call { name: string, path: string, member: string }
+
+    variant host-call {
+        every(u32),
+        dbus(dbus-call),
+    }
+}
+
+interface host {
+    use types.{host-call};
+    /// Returns at once. The answer arrives as an event with the same id.
+    call: func(call: host-call) -> u32;
+    log: func(line: string);
+}
+
+world plugin {
+    use types.{node, event};
+    import host;
+    export start: func(settings: string) -> list<node>;
+    export handle: func(event: event) -> list<node>;
+}

@@ -1,0 +1,22 @@
+[package]
+name = "runner"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# One engine per build. With none of them the binary is the baseline the sizes are compared with.
+[features]
+quickjs = ["dep:rquickjs"]
+wasmtime = ["dep:wasmtime", "wasmtime/pulley"]
+wasmtime-jit = ["wasmtime", "wasmtime/cranelift"]
+wasmi = ["dep:wasmi"]
+
+[dependencies]
+proto.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+landlock = "0.4"
+seccompiler = "0.5"
+rquickjs = { version = "0.15", optional = true }
+wasmtime = { version = "52", optional = true, default-features = false, features = ["runtime", "component-model", "std"] }
+wasmi = { version = "2", optional = true, default-features = false, features = ["std", "validate", "auto-dispatch", "stable"] }

@@ -1,0 +1,19 @@
+[package]
+name = "plugin-rs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# `component` for Wasmtime, `core` for Wasmi, neither for a program of its own.
+[features]
+component = ["dep:wit-bindgen"]
+core = []
+hostile = []
+
+[dependencies]
+proto.workspace = true
+serde_json.workspace = true
+wit-bindgen = { version = "0.64", optional = true }
