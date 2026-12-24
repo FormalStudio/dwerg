@@ -119,7 +119,11 @@ impl Outputs {
     }
 }
 
-impl OutputHandler for State {}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: Output, resource: WlOutput) {
+        self.tell_lists_of_output(&output, &resource);
+    }
+}
 
 impl State {
     /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.

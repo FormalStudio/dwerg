@@ -54,9 +54,15 @@ use wayland_protocols::{
         },
     },
 };
-use wayland_protocols_wlr::layer_shell::v1::client::{
-    zwlr_layer_shell_v1::ZwlrLayerShellV1,
-    zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::{
+        zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+    },
+    layer_shell::v1::client::{
+        zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    },
 };
 
 /// What the compositor said, in order.
@@ -67,6 +73,8 @@ pub struct Heard {
     pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
     serials: Vec<(ObjectId, u32)>,
+    /// The windows in the lists that were asked for.
+    pub listed: Vec<ZwlrForeignToplevelHandleV1>,
 }
 
 /// The connection and what every test needs of it.
@@ -368,6 +376,26 @@ impl Dispatch<DwergSurfaceV1, ()> for Heard {
     }
 }
 
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        manager: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => heard.listed.push(toplevel),
+            _ => heard.events.push((manager.id(), format!("{event:?}"))),
+        }
+    }
+
+    wayland_client::event_created_child!(Heard, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
 /// Keeps the events of these interfaces, and the serial of those that have one.
 macro_rules! keep {
     ($($interface:ty $([$($event:path),+])?,)+) => {$(
@@ -422,6 +450,7 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpTextInputManagerV3,

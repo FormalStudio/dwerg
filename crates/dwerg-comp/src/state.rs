@@ -247,6 +247,7 @@ impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
         self.look_below_pointer();
+        self.tell_lists();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");
         }

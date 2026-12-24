@@ -126,6 +126,7 @@ list, borrow keys and type. So:
   client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist, with one exception.
 * **The exception: a short list of windows.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is
   offered that global with its own windows and those taken for [a game](#games) in it: title, app id, output and state. Its requests on them do nothing.
+  A sandboxed app gets it with the one question that gives it layer-shell.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
   needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
@@ -1048,4 +1049,4 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
-* **What Discord's overlay listens to** is known from the strings in its client only. 1H runs it in the nested compositor before the short list is built.
+* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The short list was built from those, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

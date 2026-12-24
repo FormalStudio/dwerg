@@ -9,9 +9,12 @@ use std::{
 use dwerg_comp::control;
 use dwerg_test::{Desk, program};
 use wayland_client::Connection;
-use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1,
+    layer_shell::v1::client::zwlr_layer_shell_v1::Layer,
+};
 
-use super::{BLUE, GREEN, layers::overlay};
+use super::{BLUE, GREEN, layers::overlay, short_list};
 use crate::windows::{client::App, rgba};
 
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -63,8 +66,11 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     let desk = Desk::start(&["640x480"]);
     let mut nested = Nested::start(&desk);
     assert_eq!(desk.report().windows[0].1, "dwerg");
-    let socket = UnixStream::connect(desk.dir().join("wayland-inner")).unwrap();
-    let mut app = App::new(Connection::from_socket(socket).unwrap());
+    let connect = || {
+        let socket = UnixStream::connect(desk.dir().join("wayland-inner")).unwrap();
+        App::new(Connection::from_socket(socket).unwrap())
+    };
+    let mut app = connect();
     app.window((100, 80), BLUE);
     let [left, top, width, height] = seen(&desk, BLUE);
     assert_eq!((width, height), (100., 80.));
@@ -88,7 +94,13 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     other.window((50, 50), 0xffff_ffff);
     hears(&desk, &mut app, |app| app.last(&app.keyboard, "Key ").unwrap().contains("Released"));
 
-    overlay(&mut app, Layer::Overlay, (320, 240), GREEN);
+    let game = short_list::window(&mut app, "steam_app_620", "Portal 2");
+    game.toplevel.set_fullscreen(None);
+    app.sync();
+    let mut discord = connect();
+    discord.bind::<ZwlrForeignToplevelManagerV1>();
+    assert_eq!(short_list::ids(&mut discord), ["steam_app_620"]);
+    overlay(&mut discord, Layer::Overlay, (320, 240), GREEN);
     desk.until("the overlay is over the app", |_| {
         let picture = desk.capture(1);
         picture.bounds(rgba(BLUE)).is_none() && picture.bounds(rgba(GREEN)).is_some()

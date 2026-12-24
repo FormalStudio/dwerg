@@ -3,6 +3,7 @@
 
 mod game;
 mod peer;
+mod windows;
 
 use std::{
     os::unix::net::UnixStream,
@@ -69,11 +70,11 @@ pub enum Restricted {
     VirtualKeyboard,
     /// `ext-data-control-v1`.
     DataControl,
-    /// `ext-foreign-toplevel-list-v1` and wlr's.
+    /// `ext-foreign-toplevel-list-v1`, and all windows in wlr's.
     ForeignToplevel,
     /// `security-context-v1`, with which a sandbox marks what it starts.
     SecurityContext,
-    /// `wlr-layer-shell-v1`: every app, and a sandboxed one after the user has allowed it.
+    /// `wlr-layer-shell-v1` and the short list of windows: every app, and a sandboxed one after the user has allowed it.
     LayerShell,
 }
 
@@ -118,6 +119,7 @@ pub struct Access {
     grants: Arc<RwLock<Grants>>,
     /// The user's folder, where programs are allowed that others than root can write to.
     home: Option<PathBuf>,
+    lists: windows::Lists,
     _security_context: SecurityContextState,
     _content_type: ContentTypeState,
 }
@@ -130,8 +132,10 @@ impl Access {
             _security_context: SecurityContextState::new::<State, _>(display, filter),
             _content_type: ContentTypeState::new::<State>(display),
             home: peer::home(),
+            lists: windows::Lists::default(),
             grants,
         };
+        windows::offer(display, &access);
         #[cfg(feature = "test-control")]
         display.create_global::<State, DwergTestPrivilegedV1, _>(
             1,

@@ -20,12 +20,12 @@ const LEFT: u32 = 0x110;
 const KEY_A: u32 = 30;
 
 pub struct Overlay {
-    surface: WlSurface,
-    layer: ZwlrLayerSurfaceV1,
+    pub surface: WlSurface,
+    pub layer: ZwlrLayerSurfaceV1,
 }
 
 /// A layer surface before its first commit.
-fn bare(app: &App, output: Option<&WlOutput>, layer: Layer) -> Overlay {
+pub fn bare(app: &App, output: Option<&WlOutput>, layer: Layer) -> Overlay {
     let surface = app.surface();
     let shell = app.bind::<ZwlrLayerShellV1>();
     let layer = shell.get_layer_surface(&surface, output, layer, "test".into(), &app.handle, ());
@@ -33,7 +33,7 @@ fn bare(app: &App, output: Option<&WlOutput>, layer: Layer) -> Overlay {
 }
 
 /// Asks for a size, and shows a picture of that.
-fn show(app: &mut App, overlay: &Overlay, size: (i32, i32), color: u32) {
+pub fn show(app: &mut App, overlay: &Overlay, size: (i32, i32), color: u32) {
     overlay.layer.set_size(size.0 as u32, size.1 as u32);
     overlay.surface.commit();
     app.sync();

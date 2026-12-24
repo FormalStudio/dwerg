@@ -391,7 +391,7 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: None },
+                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());

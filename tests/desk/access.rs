@@ -14,6 +14,8 @@ use tempfile::TempDir;
 
 const PRIVILEGED: &str = "dwerg_test_privileged_v1";
 const ROLES: &str = "dwerg_shell_v1";
+const WINDOWS: &str = "zwlr_foreign_toplevel_manager_v1";
+const OVERLAYS: &str = "zwlr_layer_shell_v1";
 const SANDBOX: &str = "wp_security_context_manager_v1";
 
 #[test]
@@ -21,11 +23,16 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     let desk = Desk::start(&["640x480"]);
     let sees = |client: Option<Client>| {
         let client = client.map_or_else(|| desk.connect(), |client| desk.connect_as(client));
-        [ROLES, PRIVILEGED, SANDBOX, "wl_compositor"].map(|interface| client.sees(interface))
+        [ROLES, PRIVILEGED, SANDBOX, WINDOWS].map(|interface| client.sees(interface))
     };
     assert_eq!(sees(Some(Client::Shell)), [true, true, true, true]);
-    assert_eq!(sees(Some(Client::Lock)), [true, false, false, true]);
+    assert_eq!(sees(Some(Client::Lock)), [true, false, false, false]);
     assert_eq!(sees(None), [false, false, true, true]);
+    assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, false]);
+    assert!(!desk.connect_as(Client::Sandboxed).sees(OVERLAYS));
+    let toml = "[access]\noverlays = [\"org.example.Sandboxed\"]".into();
+    desk.control(&control::Command::Settings { toml });
+    assert!(desk.connect_as(Client::Sandboxed).sees(OVERLAYS), "one question gives it both");
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true]);
 }
 
