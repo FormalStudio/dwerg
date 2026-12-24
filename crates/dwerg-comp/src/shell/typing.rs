@@ -9,7 +9,7 @@ use smithay::{
         Keycode, Keysym, ModifiersState,
         xkb::{self, compose},
     },
-    reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId},
+    reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
     wayland::Dispatch2,
 };
 
@@ -22,13 +22,15 @@ pub(super) struct Typing {
     borrowed: bool,
     /// What the shell knows of the field, while the popup is open.
     told: Option<(bool, Purpose)>,
-    /// The bytes of each commit since the popup opened, or none for one that no field took.
+    /// What had the focus when the popup opened, which is who it types for.
+    into: Option<WlSurface>,
+    /// The bytes of each commit since the popup opened, or none for one that nobody took.
     commits: Vec<Option<u32>>,
 }
 
 impl Typing {
     pub fn new(object: DwergInputMethodV1) -> Self {
-        Self { object, borrowed: false, told: None, commits: Vec::new() }
+        Self { object, borrowed: false, told: None, into: None, commits: Vec::new() }
     }
 }
 
@@ -99,17 +101,24 @@ fn bits(modifiers: &ModifiersState) -> Modifiers {
 
 impl State {
     /// The popup that has the keys while the app has the focus.
-    fn borrower(&mut self) -> Option<&mut Typing> {
-        if self.shell_modal().is_some() || self.xdg.grab().is_some() {
+    fn borrower(&self) -> Option<&Typing> {
+        // A menu of the shell has the keys itself. One of the app has the focus, and what it holds can be typed into.
+        let menu = self.xdg.grab().is_some_and(|menu| self.shell_output(&self.xdg.base(menu)).is_some());
+        if menu || self.shell_modal().is_some() {
             return None;
         }
-        let open = self.shell.surfaces.iter_mut().find(|s| s.open && s.typing.is_some())?;
-        open.typing.as_mut().filter(|typing| typing.borrowed)
+        let open = self.shell.surfaces.iter().find(|s| s.open && s.typing.is_some())?;
+        open.typing.as_ref().filter(|typing| typing.borrowed)
     }
 
     /// Whether the next key goes to a popup that types into the focused app.
-    pub(crate) fn borrows_keys(&mut self) -> bool {
+    pub(crate) fn borrows_keys(&self) -> bool {
         self.borrower().is_some()
+    }
+
+    /// The open popup that types into the focused app, if there is one.
+    pub(crate) fn shell_typist(&self) -> Option<&WlSurface> {
+        self.shell.surfaces.iter().find(|s| s.open && s.typing.is_some()).map(|s| &s.surface)
     }
 
     /// A key that was pressed or let go while a popup had borrowed the keyboard.
@@ -169,8 +178,9 @@ impl State {
     /// A popup opens: it borrows the keyboard, and hears what it types into.
     pub(super) fn start_typing(&mut self, i: usize) {
         let field = self.field();
+        let focus = self.keyboard_focus();
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
-        (typing.borrowed, typing.told) = (true, Some(field));
+        (typing.borrowed, typing.told, typing.into) = (true, Some(field), focus);
         typing.object.field(field.0.into(), field.1);
         if let Some(compose) = &mut self.shell.keys.compose {
             compose.reset();
@@ -180,7 +190,7 @@ impl State {
     /// A popup closes, or has no input method any more.
     pub(super) fn stop_typing(&mut self, i: usize) {
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
-        (typing.borrowed, typing.told) = (false, None);
+        (typing.borrowed, typing.told, typing.into) = (false, None, None);
         typing.commits.clear();
         self.stop_repeat();
         self.tell_modifiers();
@@ -213,8 +223,13 @@ impl State {
         let of = |typing: &super::typing::Typing| typing.object == *object;
         let Some(i) = self.shell.surfaces.iter().position(|s| s.typing.as_ref().is_some_and(of)) else { return };
         let open = self.shell.surfaces[i].open;
+        let focus = self.keyboard_focus();
+        let into = self.shell.surfaces[i].typing.as_ref().and_then(|typing| typing.into.as_ref());
         let typed = match &request {
-            dwerg_input_method_v1::Request::Commit { text } => self.type_text(text),
+            // The user may have gone somewhere else while this was on its way.
+            dwerg_input_method_v1::Request::Commit { text } => {
+                into.is_some() && into == focus.as_ref() && self.type_text(text)
+            }
             _ => false,
         };
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
@@ -229,7 +244,7 @@ impl State {
                 if open {
                     typing.commits.push(typed.then_some(text.len() as u32));
                 }
-                object.committed(if typed { Way::Typed } else { Way::Copied });
+                object.committed(if typed { Way::Typed } else { Way::NotDelivered });
             }
             dwerg_input_method_v1::Request::TakeBack => {
                 if let Some(bytes) = typing.commits.pop().flatten() {

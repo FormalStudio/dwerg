@@ -7,34 +7,56 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_v3::{ContentHint, ContentPurpose, ZwpTextInputV3},
 };
 
-use super::{key, ms, toggle};
+use super::{button, key, ms, point, toggle};
 use crate::windows::{
     app,
-    client::{App, Part},
+    client::{App, Part, Window},
     rgba, shell,
 };
 
 const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
+const RED: u32 = 0xffe0_1b24;
 /// From `linux/input-event-codes.h`.
 const A: u32 = 30;
 const SHIFT: u32 = 42;
 
 /// An app that fills the output, with a caret in it.
-fn editor(desk: &Desk) -> (App, ZwpTextInputV3) {
+fn editor(desk: &Desk) -> (App, ZwpTextInputV3, Window) {
     let mut app = app(desk);
     let manager: ZwpTextInputManagerV3 = app.bind();
     let input = manager.get_text_input(&app.seat, &app.handle, ());
-    app.window((640, 480), GREEN);
+    let window = app.window((640, 480), GREEN);
     app.sync();
     assert!(app.last(&input, "Enter").is_some(), "it can say where its caret is before anything asks");
+    has_a_caret(&mut app, &input, (100, 200));
+    app.forget();
+    (app, input, window)
+}
+
+/// A field of the focused surface is in use, with a caret 20 high.
+fn has_a_caret(app: &mut App, input: &ZwpTextInputV3, (x, y): (i32, i32)) {
     input.enable();
     input.set_content_type(ContentHint::None, ContentPurpose::Url);
-    input.set_cursor_rectangle(100, 200, 2, 20);
+    input.set_cursor_rectangle(x, y, 2, 20);
     input.commit();
     app.sync();
-    app.forget();
-    (app, input)
+}
+
+/// What the app was told to type and to delete.
+fn typed(app: &mut App, input: &ZwpTextInputV3) -> Vec<String> {
+    app.sync();
+    let told = app.told(input).into_iter();
+    told.filter(|event| event.starts_with("Commit") || event.starts_with("Delete")).map(str::to_owned).collect()
+}
+
+/// What became of each text.
+fn answers(shell: &mut App, method: &DwergInputMethodV1) -> Vec<String> {
+    shell.sync();
+    let told = shell.told(method).into_iter();
+    told.filter_map(|event| event.strip_prefix("Committed { way: Value(")?.strip_suffix(") }"))
+        .map(str::to_owned)
+        .collect()
 }
 
 fn picker(desk: &Desk) -> (App, Part, DwergInputMethodV1) {
@@ -54,7 +76,7 @@ fn press(desk: &Desk, code: u32) {
 #[test]
 fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
     let desk = Desk::start(&["640x480"]);
-    let (mut app, input) = editor(&desk);
+    let (mut app, input, _window) = editor(&desk);
     let (mut shell, picker, method) = picker(&desk);
     toggle(&desk, "emoji-picker");
     desk.frame();
@@ -69,9 +91,9 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
     press(&desk, A);
     key(&desk, SHIFT, false);
     shell.sync();
-    let typed: Vec<_> = shell.told(&method).iter().filter(|event| event.contains("text: \"a\"")).copied().collect();
-    assert_eq!(typed.len(), 1);
-    assert!(typed[0].contains("keysym: 97") && typed[0].contains("state: Value(Pressed)"), "{typed:?}");
+    let plain: Vec<_> = shell.told(&method).iter().filter(|event| event.contains("text: \"a\"")).copied().collect();
+    assert_eq!(plain.len(), 1);
+    assert!(plain[0].contains("keysym: 97") && plain[0].contains("state: Value(Pressed)"), "{plain:?}");
     assert!(shell.told(&method).iter().any(|event| event.contains("text: \"A\"")));
 
     method.commit("héllo".into());
@@ -80,10 +102,8 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
     method.take_back();
     method.take_back();
     shell.sync();
-    app.sync();
-    let told = app.told(&input);
     assert_eq!(
-        told.iter().filter(|event| !event.starts_with("Done")).copied().collect::<Vec<_>>(),
+        typed(&mut app, &input),
         [
             "CommitString { text: Some(\"héllo\") }",
             "CommitString { text: Some(\"😀\") }",
@@ -92,8 +112,7 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
         ]
     );
     assert_eq!(app.told(&app.keyboard), [""; 0], "it heard no key and kept the focus");
-    let committed = shell.told(&method).into_iter().filter(|event| event.starts_with("Committed"));
-    assert_eq!(committed.collect::<Vec<_>>(), ["Committed { way: Value(Typed) }"; 2]);
+    assert_eq!(answers(&mut shell, &method), ["Typed"; 2]);
 
     picker.role.close();
     shell.sync();
@@ -105,7 +124,7 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
 #[test]
 fn a_held_key_repeats_for_the_picker_until_it_is_let_go() {
     let desk = Desk::start(&["640x480"]);
-    let (_app, _input) = editor(&desk);
+    let _editor = editor(&desk);
     let (mut shell, _picker, method) = picker(&desk);
     toggle(&desk, "emoji-picker");
     key(&desk, A, true);
@@ -120,7 +139,7 @@ fn a_held_key_repeats_for_the_picker_until_it_is_let_go() {
 #[test]
 fn a_key_is_let_go_where_it_was_pressed() {
     let desk = Desk::start(&["640x480"]);
-    let (mut app, _input) = editor(&desk);
+    let (mut app, _input, _window) = editor(&desk);
     let (mut shell, picker, method) = picker(&desk);
     key(&desk, SHIFT, true);
     toggle(&desk, "emoji-picker");
@@ -161,11 +180,129 @@ fn a_picker_without_a_text_field_opens_in_the_window_and_says_what_became_of_the
     let (mut shell, _picker, method) = picker(&desk);
     toggle(&desk, "emoji-picker");
     method.commit("x".into());
-    shell.sync();
     desk.frame();
     assert_eq!(desk.capture(1).at(320, 240), rgba(BLUE));
-    assert_eq!(
-        shell.told(&method),
-        ["Field { active: 0, purpose: Value(Normal) }", "Committed { way: Value(Copied) }"]
-    );
+    assert_eq!(answers(&mut shell, &method), ["NotDelivered"], "it is not on the clipboard either");
+    assert_eq!(shell.last(&method, "Field"), Some("Field { active: 0, purpose: Value(Normal) }"));
+}
+
+#[test]
+fn text_reaches_only_the_window_the_picker_was_opened_for_and_only_while_it_is_open() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, input, _window) = editor(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    method.commit("before".into());
+    shell.sync();
+    toggle(&desk, "emoji-picker");
+    method.commit("in time".into());
+    assert_eq!(answers(&mut shell, &method), ["NotDelivered", "Typed"]);
+    app.window((640, 480), RED);
+    has_a_caret(&mut app, &input, (10, 10));
+    method.commit("for the first window".into());
+    method.take_back();
+    assert_eq!(answers(&mut shell, &method), ["NotDelivered", "Typed", "NotDelivered"]);
+    picker.role.close();
+    method.commit("too late".into());
+    assert_eq!(answers(&mut shell, &method)[3..], ["NotDelivered"]);
+    assert_eq!(typed(&mut app, &input), ["CommitString { text: Some(\"in time\") }"]);
+}
+
+#[test]
+fn text_can_be_taken_back_after_a_press_on_the_picker_and_not_once_the_app_heard_something() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, input, _window) = editor(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    toggle(&desk, "emoji-picker");
+    desk.frame();
+    let tooltip = shell.bare_popup(None, &shell.below((60, 40), (100, 0, 20, 20)));
+    picker.role.get_popup(&tooltip.popup);
+    shell.show_popup(&tooltip, (60, 40), RED);
+    let deleted = |app: &mut App, shell: &mut App| {
+        app.forget();
+        method.take_back();
+        shell.sync();
+        typed(app, &input).iter().filter(|event| event.starts_with("Delete")).count()
+    };
+    let click = |x, y| {
+        point(&desk, x, y);
+        button(&desk, true);
+        button(&desk, false);
+    };
+    let write = |shell: &mut App| {
+        method.commit("x".into());
+        shell.sync();
+    };
+    write(&mut shell);
+    click(120., 300.);
+    assert_eq!(deleted(&mut app, &mut shell), 1, "after a press on the picker");
+    write(&mut shell);
+    click(200., 260.);
+    assert_eq!(deleted(&mut app, &mut shell), 1, "after one on what hangs from it");
+
+    write(&mut shell);
+    method.give_back();
+    shell.sync();
+    press(&desk, A);
+    assert_eq!(deleted(&mut app, &mut shell), 0, "the app typed something behind it");
+    write(&mut shell);
+    has_a_caret(&mut app, &input, (100, 300));
+    assert_eq!(deleted(&mut app, &mut shell), 0, "another field");
+}
+
+#[test]
+fn a_picker_over_a_menu_of_the_app_has_the_keys_and_the_menu_stays() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, input, window) = editor(&desk);
+    let menu = app.bare_popup(Some(&window.xdg), &app.below((100, 60), (10, 10, 20, 20)));
+    menu.popup.grab(&app.seat, 0);
+    app.show_popup(&menu, (100, 60), RED);
+    has_a_caret(&mut app, &input, (10, 10));
+    let (mut shell, _picker, method) = picker(&desk);
+    app.forget();
+    toggle(&desk, "emoji-picker");
+    press(&desk, A);
+    shell.sync();
+    app.sync();
+    assert!(shell.told(&method).iter().any(|event| event.contains("text: \"a\"")));
+    assert_eq!(app.told(&app.keyboard), [""; 0]);
+    // The caret is at 20, 40, and the picker 8 under its line.
+    point(&desk, 150., 130.);
+    button(&desk, true);
+    button(&desk, false);
+    method.commit("x".into());
+    shell.sync();
+    assert!(shell.last(&shell.pointer, "Button").is_some(), "it has its presses as well");
+    assert_eq!(typed(&mut app, &input).len(), 1);
+    assert_eq!(app.told(&menu.popup), [""; 0], "the menu is still there");
+}
+
+#[test]
+fn a_menu_that_the_picker_opens_after_a_key_stays_and_has_the_keys() {
+    let desk = Desk::start(&["640x480"]);
+    let _editor = editor(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    toggle(&desk, "emoji-picker");
+    let menu = shell.bare_popup(None, &shell.below((60, 40), (10, 10, 20, 20)));
+    picker.role.get_popup(&menu.popup);
+    menu.popup.grab(&shell.seat, 0);
+    shell.show_popup(&menu, (60, 40), RED);
+    press(&desk, A);
+    shell.sync();
+    assert!(shell.last(&menu.popup, "PopupDone").is_none());
+    assert!(shell.last(&shell.keyboard, "Key {").is_some());
+    assert!(shell.last(&method, "Key {").is_none());
+}
+
+#[test]
+fn a_picker_opens_at_the_caret_when_the_pointer_is_on_another_output() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let _editor = editor(&desk);
+    let (mut shell, _picker, _method) = picker(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    point(&desk, 900., 300.);
+    // As a button of the shell does. After a key it is the window's output for every popup.
+    model.toggle_surface("emoji-picker".into());
+    shell.sync();
+    let picker = desk.report().surfaces[0].clone();
+    assert_eq!((picker.open, picker.output, picker.rect), (true, 1, Some([80., 228., 200., 100.])));
 }

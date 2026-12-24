@@ -62,12 +62,14 @@ impl Xdg {
 
 impl State {
     /// Whether a press on a surface, or on none, is beside the open menus. For a menu of an app only one on another app is,
-    /// since the app closes its own menus. The shell's close on their own surface as well.
+    /// since the app closes its own menus, and a popup that types into that app is not. The shell's close on their own
+    /// surface as well.
     pub(crate) fn is_beside_menus(&self, pressed: Option<&WlSurface>) -> bool {
         let Some(menu) = self.xdg.grab() else { return false };
         let Some(pressed) = pressed else { return true };
         if self.shell_output(&self.xdg.base(menu)).is_none() {
-            return !pressed.id().same_client_as(&menu.id());
+            let types = self.shell_typist() == Some(&self.xdg.base(&root_of(pressed)));
+            return !types && !pressed.id().same_client_as(&menu.id());
         }
         self.xdg.popup(&root_of(pressed)).is_none_or(|i| !self.xdg.popups[i].grabs)
     }
@@ -334,10 +336,12 @@ impl State {
         self.redraw_all();
     }
 
-    /// Whether the user has just done something with a client: it has the keyboard, or got the last press.
+    /// Whether the user has just done something with a client: it has the keyboard, borrows it, or got the last press.
     fn is_used(&self, client: &Client) -> bool {
+        let typist = self.shell_typist().filter(|_| self.borrows_keys()).and_then(Resource::client);
         self.last_used().is_some_and(|last| *last == client.id())
             || self.keyboard_focus().and_then(|focus| focus.client()).is_some_and(|focused| focused.id() == client.id())
+            || typist.is_some_and(|typist| typist.id() == client.id())
     }
 }
 

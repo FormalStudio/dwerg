@@ -129,7 +129,10 @@ impl State {
             return None;
         }
         let holder = self.xdg.grab().or_else(|| self.shell_popup());
-        self.under(at).filter(|(surface, _)| holder.is_none_or(|holder| surface.id().same_client_as(&holder.id())))
+        self.under(at).filter(|(surface, _)| {
+            let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
+            holder.is_none_or(same) || self.shell_typist().is_some_and(same)
+        })
     }
 
     /// The pointer moved to a place on the desktop.
@@ -194,7 +197,9 @@ impl State {
         }
         self.pressed_on(root.as_ref());
         self.seats.used = client;
-        self.forget_commits();
+        if root.as_ref() != self.shell_typist() {
+            self.forget_commits();
+        }
         true
     }
 

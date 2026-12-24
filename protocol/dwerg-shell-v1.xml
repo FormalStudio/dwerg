@@ -605,10 +605,11 @@
     </enum>
 
     <enum name="way">
-      <description summary="how committed text reached the app"/>
+      <description summary="what became of committed text"/>
       <entry name="typed" value="0" summary="through the field's text input"/>
       <entry name="pasted" value="1" summary="through the clipboard, which holds its old content again"/>
       <entry name="copied" value="2" summary="nothing had the focus, so it is on the clipboard now"/>
+      <entry name="not_delivered" value="3" summary="nothing took it, and it is not on the clipboard"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -659,7 +660,7 @@
     </event>
 
     <event name="committed">
-      <description summary="the text of the oldest unanswered commit is with the app"/>
+      <description summary="the answer to the oldest unanswered commit"/>
       <arg name="way" type="uint" enum="way"/>
     </event>
   </interface>

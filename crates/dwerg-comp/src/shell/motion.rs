@@ -92,6 +92,13 @@ impl State {
         focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
     }
 
+    /// The output a popup at the caret opens on, which is where the caret is, however it was asked for.
+    fn output_of_caret(&self, i: usize) -> Option<OutputId> {
+        let s = &self.shell.surfaces[i];
+        let window = self.desktop.layout().focus().filter(|_| s.placement == Placement::Caret);
+        window.and_then(|window| self.window_output(window))
+    }
+
     /// Opens or closes a surface now, or opens it with its first picture when it has none yet.
     pub(super) fn set_open(&mut self, i: usize, open: bool, reason: Reason) {
         self.forget_opening(i);
@@ -145,7 +152,7 @@ impl State {
             let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
             self.close_popups(Some(i), why);
         }
-        let to = self.output_for(reason);
+        let to = self.output_of_caret(i).or_else(|| self.output_for(reason));
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
             // What is left of a motion on the other output is not carried over.
