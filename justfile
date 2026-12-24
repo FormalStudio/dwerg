@@ -1,5 +1,6 @@
 # Every recipe runs in the build container, from inside it or from outside.
 box := if env("DWERG_DEV", "") == "1" { "" } else { "dev/box " }
+wlcs_box := if box == "" { "" } else { "DWERG_STAGE=wlcs dev/box " }
 
 [private]
 default:
@@ -28,14 +29,31 @@ build:
 
 # The tests, all or those nextest's arguments choose.
 test *arguments: build
-    {{ box }}cargo nextest run --locked --workspace {{ arguments }}
+    {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ arguments }}
 
 # The tests of the whole desktop in one module of tests/desk, like `just desk roles`.
 desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 
-# Takes what the tests drew just now as the golden images of this architecture. Look at them first, in artifacts/golden.
-bless *arguments: build
-    DWERG_BLESS=1 {{ box }}cargo nextest run --locked --workspace {{ arguments }}
+# Mir's conformance suite, all of it or like `just wlcs 'XdgPopup*'`. Not in `ci`: it needs an image of its own.
+wlcs tests="*":
+    {{ wlcs_box }}crates/dwerg-wlcs/run.sh '{{ tests }}'
+
+# `just bless roles::`, or `just bless -E 'test(/popup/)'`. Look at the pictures first, in artifacts/golden. They are taken
+# only when all of these tests have passed.
+# Takes what some tests draw as the golden images of this architecture, and says which are new or changed.
+[positional-arguments]
+bless +tests:
+    @{{ just_executable() }} _tests-by-name "$@"
+    @{{ just_executable() }} build
+    rm -rf artifacts/blessed
+    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace "$@"
+    {{ box }}cargo run --quiet --locked --package dwerg-test --bin dwerg-bless
+
+# Any other option of nextest's, or nothing, would choose all of them.
+[positional-arguments, private]
+_tests-by-name *tests:
+    @[ $# -gt 0 ] || { echo "which tests?" >&2; exit 1; }
+    @for test in "$@"; do case "$test" in -E) ;; -* | "" | " "*) echo "not the name of a test: '$test'" >&2; exit 1 ;; esac; done
 
 # What the last run of the tests measured, beside its limits.
 budgets:

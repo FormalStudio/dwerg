@@ -21,6 +21,7 @@ use crate::{
     frame::Frames,
     layers::Layers,
     output::Outputs,
+    process,
     seat::Seats,
     shell::Shell,
     shell_process::ShellProcess,
@@ -161,6 +162,7 @@ impl Compositor {
         options: Options,
         backend: impl FnOnce(&LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError>,
     ) -> Result<Self, Error> {
+        process::use_small_pages()?;
         let failed = |error: &dyn std::fmt::Display| Error::Loop(error.to_string());
         let event_loop = EventLoop::<State>::try_new().map_err(|e| failed(&e))?;
         let handle = event_loop.handle();
@@ -208,9 +210,7 @@ impl Compositor {
             handle,
             display: dh,
         };
-        for output in state.backend.outputs() {
-            state.add_output(output);
-        }
+        state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
@@ -244,7 +244,9 @@ impl Compositor {
 }
 
 impl State {
+    /// The end of a turn of the event loop.
     fn flush(&mut self) {
+        self.look_below_pointer();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");
         }

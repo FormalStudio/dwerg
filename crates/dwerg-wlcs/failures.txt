@@ -1,0 +1,68 @@
+# The tests of wlcs that Dwerg does not pass, each group with its reason. `just wlcs` fails when one more fails, or when one
+# of these passes, so a line leaves with its fault.
+
+# The test shows a picture in a window before the window's configure, or again after it was taken down. xdg-shell forbids it,
+# and Smithay ends the client. The interactive moves and resizes among them are package 2C's besides.
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/4
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/5
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/6
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_after_surface_unmapped_and_remapped/7
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/4
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/5
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/6
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/7
+XdgToplevelStableTest.pointer_leaves_surface_during_interactive_move
+XdgToplevelStableTest.pointer_leaves_surface_during_interactive_resize
+XdgToplevelStableTest.surface_can_be_moved_interactively
+XdgToplevelStableTest.surface_can_be_resized_interactively
+XdgToplevelStableTest.touch_can_not_steal_pointer_based_move
+
+# They move the window by its title bar first, which is package 2C's.
+XdgPopupTest.when_parent_surface_is_moved_a_nonreactive_popup_is_not_moved
+XdgPopupTest.when_parent_surface_is_moved_a_reactive_popup_is_moved
+
+# Without a geometry of its own a window's corner is that of all its surfaces together, as xdg-shell has it. So when a
+# subsurface comes out over the upper or left edge, the window moves in. The test wants the main surface to stay.
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/10
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/11
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/8
+SurfaceInputRegions/SurfaceInputCombinations.input_seen_by_subsurface_after_parent_unmapped_and_remapped/9
+XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_extends_parent_input_region/0
+XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_under_input_device_once/0
+XdgShellStableSubsurfaces/SubsurfaceTest.subsurface_moves_under_input_device_twice/0
+
+# The test wants the pointer on neither of two subsurfaces that are both under it.
+XdgShellStableSubsurfaces/SubsurfaceTest.place_above_simple/0
+XdgShellStableSubsurfaces/SubsurfaceTest.place_below_simple/0
+
+# The popup is moved with the client's next commit, as xdg-shell has it. The test makes none.
+XdgPopupTest.popup_can_be_repositioned
+
+# Smithay does not look at the buffer or the role yet when a surface becomes an xdg_surface, only when it is given a role
+# there or commits.
+XdgSurfaceStableTest.attaching_buffer_to_unconfigured_xdg_surface_is_an_error
+XdgSurfaceStableTest.creating_xdg_surface_from_wl_surface_with_attached_buffer_is_an_error
+XdgSurfaceStableTest.creating_xdg_surface_from_wl_surface_with_committed_buffer_is_an_error
+XdgSurfaceStableTest.creating_xdg_surface_from_wl_surface_with_existing_role_is_an_error
+
+# The client is ended by an error of the decoration, whose error it is. The test asks for one of the manager.
+XdgDecorationV1Test.destroying_toplevel_before_decoration_throws_orphaned
+
+# The source has a broken width too, without a size to draw it at, and that error comes first.
+WpViewporterTest.source_rectangle_out_of_buffer_bounds_raises_protocol_error
+
+# They go out with the answer to the window's first commit. The test makes none.
+XdgDecorationV1Test.set_mode_client_results_in_a_configure_event
+XdgDecorationV1Test.set_mode_server_results_in_a_configure_event
+XdgDecorationV1Test.unset_mode_results_in_a_configure_event
+XdgToplevelStableTest.wm_capabilities_are_sent
+
+# The window is told its real size when it becomes active. The test wants 0 by 0, which leaves it to the client.
+XdgToplevelStableConfigurationTest.defaults
+
+# Smithay sends nothing to a surface that is gone, not even that the finger on it was lifted. The protocol does not say so
+# either.
+AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/subsurface_at_x0_y0
+AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/subsurface_at_x7_y12
+AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/xdg_surface_stable
+AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/xdg_surface_stable_12_5_20_6

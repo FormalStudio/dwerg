@@ -1,6 +1,8 @@
 //! Displays as clients see them: `wl_output`, `xdg_output`, scale and place.
 
-use std::collections::BTreeMap;
+mod identity;
+
+use std::{collections::BTreeMap, time::Duration};
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
 use smithay::reexports::wayland_server::DisplayHandle;
@@ -11,6 +13,7 @@ use smithay::{
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
+pub use self::identity::{Identity, recognise};
 use crate::{State, backend::OutputInfo};
 
 /// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
@@ -48,15 +51,30 @@ struct Entry {
     global: GlobalId,
 }
 
+/// How long a client may still bind the global of an output that is gone. It has not read that the global is gone when it
+/// asks for it, and would be ended for a mistake it did not make.
+const GLOBAL_STAYS: Duration = Duration::from_secs(10);
+
+/// How long the last output is still there when the next has come. A surface enters that one only once its client has bound
+/// it.
+const LAST_STAYS: Duration = Duration::from_secs(1);
+
 /// The outputs there are.
 pub struct Outputs {
     entries: BTreeMap<OutputId, Entry>,
+    /// The one that went last when none of the others stayed. Clients keep it until [`LAST_STAYS`] after the next came, since
+    /// some toolkits cannot do without any.
+    last: Option<(Output, GlobalId)>,
     _manager: OutputManagerState,
 }
 
 impl Outputs {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
-        Self { entries: BTreeMap::new(), _manager: OutputManagerState::new_with_xdg_output::<State>(display) }
+        Self {
+            entries: BTreeMap::new(),
+            last: None,
+            _manager: OutputManagerState::new_with_xdg_output::<State>(display),
+        }
     }
 
     /// The numbers of all outputs.
@@ -79,6 +97,16 @@ impl Outputs {
         self.entries.get(&id).map(|entry| &entry.output)
     }
 
+    /// The one that went last, while clients still have it.
+    pub(crate) fn last(&self) -> Option<&Output> {
+        self.last.as_ref().map(|(last, _)| last)
+    }
+
+    /// Whether it is the one that stays for clients while there is no other.
+    pub(crate) fn is_last(&self, output: &Output) -> bool {
+        self.last.as_ref().is_some_and(|(last, _)| last == output)
+    }
+
     /// The output behind a client's object.
     pub fn from_resource(&self, resource: &WlOutput) -> Option<OutputId> {
         let output = Output::from_resource(resource)?;
@@ -89,20 +117,67 @@ impl Outputs {
 impl OutputHandler for State {}
 
 impl State {
-    /// A display is there. For the backend.
-    pub fn add_output(&mut self, info: OutputInfo) {
+    /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.
+    /// All changes are one step, so a window goes to its new place at once, and a display that stays is not touched.
+    pub fn set_outputs(&mut self, all: Vec<OutputInfo>) {
+        let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
+        let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
+        let ids: Vec<_> = gone.iter().map(|(id, _)| *id).collect();
+        let mut left: Vec<_> = Vec::new();
+        if self.outputs.entries.is_empty()
+            && let Some((_, last)) = gone.pop()
+        {
+            left.extend(self.outputs.last.replace((last.output, last.global)));
+        }
+        left.extend(gone.into_iter().map(|(_, entry)| (entry.output, entry.global)));
+
+        let mut new = Vec::new();
+        let mut set = Vec::with_capacity(all.len());
+        for info in all {
+            let known = self.desktop.layout().output(info.id).filter(|output| self.outputs.info(output.id).is_some());
+            set.push(known.cloned().unwrap_or_else(|| {
+                new.push(info.id);
+                self.new_output(info)
+            }));
+        }
+        if !new.is_empty() {
+            self.offer_buffers();
+        }
+        self.apply(Command::SetOutputs(set));
+        for id in ids {
+            self.finish_surfaces(id);
+            self.scene.remove_output(id);
+            self.remove_frames(id);
+            for device in self.backend.devices() {
+                if let Some(renderer) = self.backend.renderer(device) {
+                    renderer.forget_output(id);
+                }
+            }
+        }
+        // An open dialog darkens the new ones as well.
+        self.dim();
+        left.into_iter().for_each(|(output, global)| self.retire(output, global));
+        if !self.outputs.entries.is_empty() {
+            self.retire_last();
+        }
+        new.into_iter().for_each(|id| self.redraw(id));
+    }
+
+    /// Makes what clients and the scene know of a display, and gives what the layout is to know.
+    fn new_output(&mut self, info: OutputInfo) -> LayoutOutput {
         let id = info.id;
         let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
         let logical = |pixels: i32| (f64::from(pixels) / info.scale).round();
         let rect = Rect::new(x, 0., logical(info.size.0), logical(info.size.1));
+        let or_unknown = |text: &str| if text.is_empty() { "Unknown".into() } else { text.into() };
         let output = Output::new(
             info.name.clone(),
             PhysicalProperties {
                 size: info.millimetres.into(),
                 subpixel: Subpixel::Unknown,
-                make: "Unknown".into(),
-                model: info.description.clone(),
-                serial_number: String::new(),
+                make: or_unknown(&info.identity.maker),
+                model: or_unknown(&info.identity.model),
+                serial_number: info.identity.serial.clone(),
             },
         );
         let mode = Mode { size: info.size.into(), refresh: info.refresh };
@@ -115,10 +190,7 @@ impl State {
             .map(|n| Rect::new(n.x / info.scale, n.y / info.scale, n.width / info.scale, n.height / info.scale));
         self.add_output_nodes(id, info.size, info.scale);
         self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
-        let new = LayoutOutput { id, rect, reserved: Insets::default(), notch };
-        let all = self.desktop.layout().outputs().filter(|output| output.id != id).cloned().chain([new]);
-        self.apply(Command::SetOutputs(all.collect()));
-        self.redraw(id);
+        LayoutOutput { id, rect, reserved: Insets::default(), notch }
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.
@@ -132,20 +204,21 @@ impl State {
         }
     }
 
-    /// A display is gone. For the backend.
-    pub fn remove_output(&mut self, id: OutputId) {
-        let Some(entry) = self.outputs.entries.remove(&id) else { return };
-        let left = self.desktop.layout().outputs().filter(|output| output.id != id).cloned();
-        self.apply(Command::SetOutputs(left.collect()));
-        self.finish_surfaces(id);
-        self.scene.remove_output(id);
-        self.remove_frames(id);
-        for device in self.backend.devices() {
-            if let Some(renderer) = self.backend.renderer(device) {
-                renderer.forget_output(id);
+    /// Has the last output go some time after the next has come.
+    fn retire_last(&mut self) {
+        let Some((last, _)) = self.outputs.last.clone() else { return };
+        self.after(LAST_STAYS, move |state| {
+            if let Some((output, global)) = state.outputs.last.take_if(|(output, _)| *output == last) {
+                state.retire(output, global);
             }
-        }
-        self.display.remove_global::<Self>(entry.global);
+        });
+    }
+
+    /// Tells the clients that an output is gone, once everything on it is on another.
+    fn retire(&mut self, output: Output, global: GlobalId) {
+        output.leave_all();
+        self.display.disable_global::<Self>(global.clone());
+        self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
     }
 }
 

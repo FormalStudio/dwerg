@@ -16,12 +16,13 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::Monotonic,
+    wayland::compositor::is_sync_subsurface,
 };
 
 use crate::{
     State, TimerId,
     backend::{Schedule, Submission},
-    surface::wants_frame,
+    surface::{root_of, wants_frame},
 };
 
 /// A frame that was seen.
@@ -36,7 +37,7 @@ pub struct Presented {
 }
 
 /// What a frame was and cost, for tests and for the report.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct FrameRecord {
     /// Where.
     pub output: OutputId,
@@ -48,6 +49,23 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// The shell's surfaces in it whose picture is older than an update they were sent.
+    pub stale: u32,
+    /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// id of a window, neither of anything else.
+    pub commits: Vec<(Option<u32>, String)>,
+}
+
+/// What happened since the control socket forgot what was before.
+#[derive(Default)]
+#[cfg_attr(not(feature = "test-control"), allow(dead_code))]
+pub(crate) struct Log {
+    /// The frames of all outputs.
+    pub frames: Vec<FrameRecord>,
+    /// Each commit of a surface of the shell: its role, its name and the output it was on.
+    pub commits: Vec<(u32, String, OutputId)>,
+    /// How many updates the shell was sent.
+    pub updates: u32,
 }
 
 /// What an output's next frame is doing.
@@ -74,8 +92,10 @@ struct Progress {
     /// The last frame could not be drawn, which the log has.
     failing: bool,
     feedback: Option<OutputPresentationFeedback>,
-    /// The nodes in the last frame.
+    /// The nodes that something is seen of in the last frame.
     shown: BTreeSet<NodeId>,
+    /// The roots of the trees that committed since the last frame, wherever they are. Only with a log.
+    committed: Vec<WlSurface>,
 }
 
 /// The frames of all outputs.
@@ -85,19 +105,23 @@ pub(crate) struct Frames {
     /// When a tree of surfaces that is in no frame may draw all the same.
     unseen: HashMap<WlSurface, (Time, TimerId)>,
     /// Kept only while the control socket is open.
-    pub(crate) log: Option<Vec<FrameRecord>>,
+    pub(crate) log: Option<Log>,
 }
 
 /// How long an output rests after a frame that could not be drawn, when memory ran out for example.
 const RETRY: Duration = Duration::from_millis(250);
 
 impl Frames {
-    fn shows(&self, node: NodeId) -> bool {
-        self.outputs.values().any(|progress| progress.shown.contains(&node))
+    fn shows(&self, nodes: &[NodeId]) -> bool {
+        self.outputs.values().any(|progress| progress.shows(nodes))
     }
 }
 
 impl Progress {
+    fn shows(&self, nodes: &[NodeId]) -> bool {
+        nodes.iter().any(|node| self.shown.contains(node))
+    }
+
     /// Whether the backend is to keep room for its next frame.
     fn wants(&self) -> bool {
         (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed)
@@ -154,10 +178,13 @@ impl State {
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
         let drawn_at = self.now();
+        self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
+        let carried = self.pose_drag(shown_at);
         let Some(frame) = self.scene.sample(output, shown_at) else { return };
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
@@ -175,23 +202,74 @@ impl State {
             tracing::warn!(?output, "frames are drawn again");
         }
         progress.stage = Stage::Drawn;
-        progress.moving = frame.moving;
-        progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
+        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
+        let device = self.outputs.info(output).map(|info| info.device);
+        let renderer = device.and_then(|device| self.backend.renderer(device));
+        progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
-        if let Some(log) = &mut self.frames.log {
-            log.push(FrameRecord { output, drawn_at, shown_at, changed, counters });
+        if self.frames.log.is_some() {
+            let (stale, commits) = (self.stale(output), self.new_in(output));
+            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale, commits };
+            if let Some(log) = &mut self.frames.log {
+                log.frames.push(record);
+            }
         }
         if changed {
             self.take_feedback(output);
         }
-        let trees: Vec<_> = self.surfaces.trees().map(|(root, node)| (root.clone(), node)).collect();
-        for (root, node) in trees {
-            self.frame_unseen(&root, node, self.unseen_wait(&root));
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
+        for (root, nodes) in trees {
+            self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
+        if moves {
+            self.refresh_pointer();
+        }
+    }
+
+    /// The shell is sent an update. Without this a test cannot tell a run without a stale picture from one in which no
+    /// picture was asked for.
+    pub(crate) fn note_update(&mut self) {
+        self.frames.log.iter_mut().for_each(|log| log.updates += 1);
+    }
+
+    /// The shell's surfaces that an output shows although they owe a newer picture.
+    fn stale(&self, output: OutputId) -> u32 {
+        self.shown(output).filter(|root| self.shell_waits_for(root) == Some(true)).count() as u32
+    }
+
+    /// The roots of the trees in the last frame of an output.
+    fn shown(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> {
+        let progress = self.frames.outputs.get(&output);
+        let trees = progress.into_iter().flat_map(|progress| self.surfaces.trees().map(move |tree| (progress, tree)));
+        trees.filter(|(progress, (_, nodes))| progress.shows(nodes)).map(|(_, (root, _))| root)
+    }
+
+    /// A surface was committed, which a frame shows from now on.
+    pub(crate) fn note_commit(&mut self, surface: &WlSurface) {
+        if self.frames.log.is_some() && !is_sync_subsurface(surface) {
+            let root = root_of(surface);
+            for progress in self.frames.outputs.values_mut() {
+                if !progress.committed.contains(&root) {
+                    progress.committed.push(root.clone());
+                }
+            }
+        }
+    }
+
+    /// What the last frame of an output shows a commit of for the first time.
+    fn new_in(&mut self, output: OutputId) -> Vec<(Option<u32>, String)> {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return Vec::new() };
+        let committed = std::mem::take(&mut progress.committed);
+        let name = |root: &WlSurface| match (self.shell_name(root), self.xdg.window(root)) {
+            (Some((role, name)), _) => (Some(role), name),
+            (None, Some(window)) => (None, self.xdg.info(window).app_id),
+            (None, None) => (None, String::new()),
+        };
+        self.shown(output).filter(|root| committed.contains(*root)).map(name).collect()
     }
 
     fn try_again(&mut self, output: OutputId) {
@@ -202,13 +280,14 @@ impl State {
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
-    /// callback, which the next frame of another one sees to.
+    /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
         if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
             self.cancel(timer);
         }
-        for other in self.outputs.ids() {
-            self.mark(other);
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
+        for (root, nodes) in trees {
+            self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         self.replan();
     }
@@ -218,7 +297,7 @@ impl State {
             return;
         };
         let mut feedback = OutputPresentationFeedback::new(on);
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
@@ -241,7 +320,7 @@ impl State {
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
         // Another output may have waited for this one, when the GPU had no room for both.
@@ -251,8 +330,8 @@ impl State {
     /// Lets a tree of surfaces that asked for a frame callback draw after this wait when no output shows it. Without that
     /// the client would wait until it is seen again, and show an old picture then. A later call can only shorten the wait,
     /// so a client that commits all the time still draws no more often.
-    pub(crate) fn frame_unseen(&mut self, root: &WlSurface, node: NodeId, wait: Duration) {
-        if self.frames.shows(node) || !wants_frame(root) {
+    pub(crate) fn frame_unseen(&mut self, root: &WlSurface, nodes: &[NodeId], wait: Duration) {
+        if self.frames.shows(nodes) || !wants_frame(root) {
             return self.forget_unseen(root);
         }
         let due = self.now() + wait;
@@ -263,8 +342,8 @@ impl State {
         let surface = root.clone();
         let timer = self.at(due, move |state| {
             state.frames.unseen.remove(&surface);
-            // Without an output it stays owed: the first frame of the next one comes by here again.
-            let Some(on) = state.outputs.ids().first().and_then(|id| state.outputs.output(*id)) else { return };
+            let first = state.outputs.ids().first().and_then(|id| state.outputs.output(*id));
+            let Some(on) = first.or_else(|| state.outputs.last()) else { return };
             let now = state.now().since_start();
             send_frames_surface_tree(&surface, on, now, None, |_, _| Some(on.clone()));
         });

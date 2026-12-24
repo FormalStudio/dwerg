@@ -23,6 +23,7 @@ pkill -f "[f]eel.py record"; sudo -n -u fstest1 rm -rf -- $dir/runs/$name; mkdir
 others() { loginctl list-sessions --no-legend | awk '\$3 == "fstest1" && /[ ]user[ ]/'; }
 for _ in \$(seq 60); do [ -z "\$(others)" ] && break; sleep 5; done
 [ -z "\$(others)" ] || { echo "someone else is logged in as fstest1: \$(others)"; exit 1; }
+XDG_RUNTIME_DIR=/run/user/1000 systemctl --user show-environment | grep -E '^(__|DXVK|VKD3D|PROTON|WINE|STEAM_|SDL_|VK_|GBM_|MESA_|NVK?_|CUDA_|MANGOHUD|LD_|SHOJI_RENDER)' | sudo -n -u fstest1 tee $dir/owner.env > /dev/null
 bash \$R/calm.sh >&2
 { p=
   for _ in \$(seq 900); do p=\$(sudo -n -u fstest1 cat \$I/pid 2>/dev/null) && break; sleep 0.5; done
@@ -39,5 +40,6 @@ find \$O ! -type f ! -type d -delete
 systemctl is-active -q dwerg-feel-guard && [ ! -e \$O/no-guard ] && echo "in place to the end:${change:- nothing changed}" > \$O/guard.txt || echo "INVALID: the guard was not there to the end" > \$O/guard.txt
 sudo -n bash \$R/guard.sh stop
 journalctl -u dwerg-feel-guard -o cat -n 4 --no-pager | grep -E 'put back|over 95' | tail -1 >> \$O/guard.txt; cat \$O/guard.txt
+echo "the game's environment:" \$(grep -E '^(__|DXVK|VKD3D|PROTON|WINE|SDL_|VK_|GBM_|NV|MANGOHUD|LD_)' \$O/environment.txt)
 python3 \$R/feel.py report \$O
 S

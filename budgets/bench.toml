@@ -1,0 +1,29 @@
+# WP 1E. The bench's own limits: each test plants a mistake that has to go over one, then measures without it.
+
+[memory-of-a-small-window]
+limit = 0.5
+unit = "MB, anonymous, more in the compositor by the window"
+
+[wakeups-with-a-client-at-rest]
+limit = 0
+unit = "wakeups of any thread at rest"
+
+[commits-for-one-change]
+limit = 1
+unit = "commits of the shell"
+
+[passes-for-one-change]
+limit = 1
+unit = "times a framebuffer is drawn into"
+
+[damage-of-a-small-window]
+limit = 512
+unit = "pixels, all of the window's"
+
+[late-frames]
+limit = 0
+unit = "refreshes without a new frame while something moves"
+
+[latency]
+limit = 1
+unit = "refreshes from a commit until it is seen"

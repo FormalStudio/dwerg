@@ -2,6 +2,7 @@
 # Runs a command in the build container: dev/box cargo check. Without a command it only sees to the image.
 #
 # The image is named after the hash of its Dockerfile, so a change there is a new image, here and in the registry.
+#   DWERG_STAGE   the stage of the Dockerfile, ci without it
 #   DWERG_CPUS    processors to use at most, 4 without it
 #   DWERG_CACHE   where Cargo and the toolchain live, a volume or a directory
 #   RUSTC_WRAPPER    sccache without it, which keeps what was compiled in the cache for every other checkout, 5 GB at
@@ -16,8 +17,9 @@ aarch64 | arm64) arch=arm64 ;;
 *) arch=amd64 ;;
 esac
 hash=$(sha256sum dev/Dockerfile | cut -c1-16)
-image=dwerg-ci:$hash
-published=ghcr.io/formalstudio/dwerg-ci:$arch-$hash
+stage=${DWERG_STAGE:-ci}
+image=dwerg-$stage:$hash
+published=ghcr.io/formalstudio/dwerg-$stage:$arch-$hash
 
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     if said=$(docker pull --quiet "$published" 2>&1); then
@@ -31,7 +33,7 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
             [ -z "${DWERG_PUBLISH-}" ] || exit 1
             ;;
         esac
-        docker build --target ci --tag "$image" dev
+        docker build --target "$stage" --tag "$image" dev
         if [ -n "${DWERG_PUBLISH-}" ]; then
             docker tag "$image" "$published"
             docker push --quiet "$published"

@@ -236,6 +236,7 @@ crates/
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
+  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, wlcs
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and
@@ -671,6 +672,16 @@ before anything is built on it. If it fails, this direction is read back. Vulkan
 
 **Until then, a desktop on the game's GPU follows the game.** A game in a window there, or one on the other screen, holds up each frame we draw on that GPU for about one of its own. That output then runs at the game's
 rate, about 130 of 240 Hz with the stand-in, and the other one keeps its own.
+
+### Explicit sync
+
+`linux-drm-syncobj-v1` is on from the first login, for Wayland clients and for Xwayland, on every device whose driver passes `drmSyncobjEventfd`. Without it NVIDIA's driver
+waits for the GPU inside every present: the same scene ran at 98 fps instead of 149, with the GPU a third idle and nothing that looks wrong
+([measured](research/gaming-x11.md#explicit-sync)).
+
+* The main thread never waits for a point. A commit is applied when its acquire point has signalled, and until then the window keeps its last picture.
+* The release point is signalled when the last screen that shows the buffer has moved on. A second screen that does not show it holds nothing.
+* A client that commits a buffer of an NVIDIA GPU without an acquire point is logged once, by name and process. So is a device the global is not offered on, with the reason. The hardware report has both.
 
 ### What ends scanout of a game
 

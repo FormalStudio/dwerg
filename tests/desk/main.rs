@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
-//! | `frames`, `latch`, `shell` | the core owner |
+//! | `binary`, `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
 //! | `overview` | 1F |
 //! | `dash`, `panel`, `stage` | 1D |
@@ -15,6 +15,7 @@
 
 mod access;
 mod bench;
+mod binary;
 mod dash;
 mod frames;
 mod guests;

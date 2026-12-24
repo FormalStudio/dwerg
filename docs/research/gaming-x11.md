@@ -90,7 +90,7 @@ thing visible on the screen". Two ways out, in this order:
   KWin does this for surfaces that update often ([how](https://zamundaaa.github.io/wayland/2025/10/23/more-kms-offloading.html)) and draws them itself when the
   test fails.
 
-On the MacBook neither has been measured. On the NVIDIA of the g815 a composited frame waits for one frame of the game, see [Beside a game on the NVIDIA](#beside-a-game-on-the-nvidia).
+On the MacBook neither has been measured. On the NVIDIA of the g815 it depends on how the game hands over its work: see [Beside a game on the NVIDIA](#beside-a-game-on-the-nvidia).
 
 ### Who may use it
 
@@ -348,8 +348,8 @@ The owner's g815 is the reference for games (`VISION.md`). Measured on it on 202
 of 4 to 9 seconds, so differences of a few percent mean nothing.
 
 **In short:** each screen is composited by the GPU it hangs on, apps and shell draw on the Intel, and games draw on the NVIDIA. One thread for both outputs still
-holds. While a game fills the NVIDIA, though, every frame that needs that GPU waits for about one frame of the game, and neither the thread plan nor a high
-context priority changes that. A fullscreen game must therefore reach scanout. For everything else there is NVIDIA's copy queue, which a game does not block.
+holds. Explicit sync has to work from the first login, for Wayland and for Xwayland: without it NVIDIA's driver loses about 4 ms at every present, which is
+a third of the frame rate ([measured](#explicit-sync)). A program that hands the GPU one long pass makes the compositor's own frame wait for that whole pass, whatever the priority of the context. So a fullscreen game should reach scanout, and copies between the GPUs belong on NVIDIA's copy queue, which a game does not block.
 
 ### The machine
 
@@ -469,25 +469,55 @@ The question was whether latches planned together on one thread hold when the ou
 * The misses at 60 Hz are the Intel waking up: alone at 60 Hz a frame of 1.4 ms sometimes took 9 to 11. Its cost has to be learned per GPU, and the margin after a rest has to be larger.
 * **The plan needs one more rule.** In the first version an output whose last frame was still on its GPU stayed first in the queue, and the Intel's screen missed 236 frames although
   each took 1.3 ms. An output with a frame pending must leave the plan until its fence signals. With that, 3 were missed beside the same game.
-* The slowest of the last 32 frames is a useless cost once a game shares the GPU: it says 9 ms, more than two periods. A GPU that is busy with a game has to be planned as "one frame at a time, as soon as the last is done".
+* The slowest of the last 32 frames is a useless cost once a load of long passes shares the GPU: it says 9 ms, more than two periods. A GPU in that state has to be planned as "one frame at a time, as soon as the last is done".
 * A copy between the GPUs puts one frame in both queues, with the second half after the first.
 
 ### Beside a game on the NVIDIA
 
-| What asks for the NVIDIA while the game runs | Ready after (median / 99%) |
+This is the bad case: a synthetic load that hands the GPU its whole frame in one pass. Beside Cyberpunk 2077 a redraw was ready much sooner, but the game ran
+without explicit sync then and left the GPU idle a third of the time, so those numbers are withdrawn until they are taken again.
+
+| What asks for the NVIDIA while that load runs | Ready after (median / 99%) |
 | --- | --- |
 | Small redraw of 900x700 in GLES (0.12 ms on an idle GPU) | 7.4 / 8.7 ms |
 | The same with a high priority context, which the driver grants | 7.3 / 7.6 ms |
 | Vulkan copy of 2560x1440 from the Intel, graphics queue | 8.0 / 8.2 ms |
 | **The same copy on the copy queue** | **0.71 / 0.99 ms** (0.70 / 0.91 when idle) |
 
-The game's own frame took 7.5 ms, so the first three wait for one frame of it. A 240 Hz desktop on that GPU then runs at about 130 Hz. What Dwerg does about it:
+The load's own frame took 7.5 ms, so the first three wait for one frame of it, and a 240 Hz desktop on that GPU runs at about 130 Hz. Dwerg has to survive this case without planning every game as if it were one:
 
-* **A fullscreen game goes to scanout,** and then nothing of ours needs the GPU. An overlay or toast ends that, and each composited frame waits for a frame of the game. That makes rule 5 of the overlays and the overlay plane matter more here than on the MacBook.
-* A game in a window on HDMI: that output is paced by the game. One composited frame per frame of the game, never two in the queue.
-* A desktop on HDMI beside a game on the other screen: it follows at the game's rate. If that proves too slow on the real screens, that one output can be drawn on the Intel and sent over the copy queue. By the
+* **A fullscreen game goes to scanout,** and then nothing of ours needs the GPU. An overlay or toast ends that, and each composited frame then waits for at most a frame of the game. Rule 5 of the overlays and the overlay plane keep that worst case short.
+* A game in a window on HDMI: never two composited frames in the queue. If the fence of the last one is late, wait for it instead of adding another.
+* A desktop on HDMI beside a game on the other screen: if it loses its rate beside real games, that one output can be drawn on the Intel and sent over the copy queue. By the
   parts that is 1.1 ms plus 0.7 ms for a small redraw. It has not been run end to end, and it needs the wrong pixels above solved.
 * A realtime context ([`EGL_NV_context_priority_realtime`](https://registry.khronos.org/EGL/extensions/NV/EGL_NV_context_priority_realtime.txt)) is not offered by this driver on this machine.
+
+### Explicit sync
+
+NVIDIA's driver puts no fence on the buffers it hands over. If it cannot give the compositor one through `linux-drm-syncobj-v1` or, for X11, through Xwayland's
+Present, it waits for the GPU inside every present, and the game cannot prepare its next frame meanwhile. The same Godot scene (native Vulkan, 2560x1440, heavy on the GPU,
+[`spikes/proton-share`](../../spikes/proton-share)) under FormalWM, one after the other. The runs without sync have the driver's `__NV_DISABLE_EXPLICIT_SYNC=1`:
+
+| Client | Explicit sync | fps | Median / 99% | GPU busy | GPU time per picture |
+| --- | --- | --- | --- | --- | --- |
+| Wayland | yes | 149 | 6.7 / 7.4 ms | 98% | 6.5 ms |
+| Wayland | no | 98 | 10.1 / 10.7 ms | 64% | 6.5 ms |
+| X11 through Xwayland | yes | 151 | 6.6 / 7.9 ms | 100% | 6.5 ms |
+| X11 through Xwayland | no | 93 | 10.8 / 11.9 ms | 60% | 6.5 ms |
+
+In Windows the scene runs at 133 fps. Every frame is late by the same amount, so nothing stutters and nothing looks wrong. The one sign is a GPU that is a third idle while
+the processor is not busy either. What follows for Dwerg:
+
+* **2D:** [`linux-drm-syncobj-v1`](https://wayland.app/protocols/linux-drm-syncobj-v1) is on from the first login on the g815, on every device whose kernel driver passes `drmSyncobjEventfd`. The compositor never waits for a point on
+  its main thread: a commit is applied when its acquire point has signalled. The release point is signalled when the last screen that shows the buffer has moved on, and a slower
+  second screen must not hold it (FormalWM's `a9ea8c8a` and `f0cf2883`).
+* **2O:** Xwayland gets the same global as any other client. X11 programs hand their points over with [Present 1.4](https://gitlab.freedesktop.org/xorg/proto/xorgproto/-/raw/master/presentproto.txt) and
+  [DRI3 1.4](https://gitlab.freedesktop.org/xorg/proto/xorgproto/-/raw/master/dri3proto.txt).
+* **In the log:** once per client that commits a dmabuf of an NVIDIA device without an acquire point: its name, its process and "no explicit sync, about 4 ms a frame lost". The
+  same line when the global is not offered on a device, with the reason. The hardware report carries both.
+* **The test measures, it does not look for the global.** `spikes/proton-share/sync.sh` starts the scene as a Wayland and as an X11 client, each with and without sync. It passes when
+  the frame with sync takes at most 1.15 times the GPU time of its picture, for both kinds of client. This needs the g815, since the virtual machine has no NVIDIA driver. The VM checks the
+  order: a client whose acquire point signals 50 ms late is not shown early, holds up no other window, and gets its release.
 
 ### Video memory
 
@@ -560,7 +590,7 @@ compositor's main thread, reset on fork so that no child inherits it, below the 
 | Real apps | xterm, a Motif editor, a Tk app, Java Swing, Wine's notepad: open, first menu, type, copy, close; picture of each |
 
 **In the lab VM:** two outputs at 60 and 144 Hz with a tearing client, scanout ended and resumed by an overlay that empties itself, explicit sync with a
-late fence, and memory pressure through a client that allocates until it fails.
+late fence ([what it checks](#explicit-sync)), and memory pressure through a client that allocates until it fails.
 
 **On g815:** Proton on Valve's build, NVIDIA scanout and tearing, VRR, HDR, and part 3 of [Two GPUs](#testing-it).
 **On the MacBook:** the overlay plane with a game that hides the cursor, Aurora's Proton, Steam at scale 2 beside scale 1, Discord's overlay and push to talk.
@@ -596,6 +626,7 @@ IntelliJ under X11, GIMP 2, one Wine program with a tray icon.
 | 2E | Dwerg's names in NVIDIA's list without a buffer pool; the shell's Vulkan drivers limited to the integrated GPU | Memory in the hardware report |
 | 2B | `xx-hotkey-v1`, pointer warp, lock and confinement that survive overlays, toasts and output changes, confinement by rule for games | Hotkey and overlay clients |
 | 2C | Game class; fullscreen on the output asked for and without size limits; a fullscreen game keeps its size when it loses the focus; new windows open behind it | Wine-like game |
+| 2D, 2O | `linux-drm-syncobj-v1` for Wayland and Xwayland from the first login; a log line for a client without it | `sync.sh` on the g815: a frame takes at most 1.15 times its GPU time |
 | 2D | `X11Wm` in place of the satellite: placement, types, stacking, override-redirect, work area, stable primary, RandR mode emulation, `IconicState`, X11 scale and DPI, drag and drop, forwarded keys, display lock. Dmabuf feedback that names the strong GPU for games | Toast client, self-placing apps, hostile X11 client, real apps |
 | 2F | A focused fullscreen game holds banners back; activating one gives the keyboard only on a click | Mocked bus with a game on top |
 | 2M | Nothing for M2; the XEmbed bridge goes to M3 | |
@@ -618,7 +649,7 @@ A first round without a keyboard on the seat was thrown away: the satellite need
 
 The part on [two GPUs](#two-gpus) ran on the g815 itself (NVIDIA driver 620.85.02, Mesa 26.3.2, kernel 7.3.8), offscreen, on 18 of 24 cores.
 
-* **Not run:** Discord, Steam, Proton and any game; X11 on a GPU; drag and drop, IBus and XIM; Qt 4, Java Swing (the image has no compiler for the test
+* **Not run in the containers:** Discord, Steam, Proton and any game; X11 on a GPU; drag and drop, IBus and XIM; Qt 4, Java Swing (the image has no compiler for the test
   program), JetBrains, Electron; `X11Wm` with two outputs or with a client scale.
 * **A test without a result:** the RandR mode change. The clients set a mode without an error, but on no stack did Xwayland mark the window as emulated, and the window
   filled the output in its full size. The rows about mode emulation rest on the owner's commits.

@@ -10,6 +10,10 @@ publish.workspace = true
 name = "desk"
 path = "../../tests/desk/main.rs"
 
+[[test]]
+name = "gnome"
+path = "../../tests/gnome/main.rs"
+
 [dependencies]
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol = { workspace = true, features = ["client"] }
@@ -22,7 +26,7 @@ tempfile.workspace = true
 toml.workspace = true
 tracing-subscriber.workspace = true
 wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
+wayland-protocols = { workspace = true, features = ["client", "unstable"] }
 
 [lints]
 workspace = true

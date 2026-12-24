@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     ops::Sub,
     rc::Rc,
     time::Duration,
@@ -139,6 +139,7 @@ pub struct Renderer {
     pictures: BTreeMap<ContentId, Kept>,
     copies: Vec<Copy>,
     seen: BTreeMap<(OutputId, NodeId, u8), Seen>,
+    shown: BTreeMap<OutputId, BTreeSet<NodeId>>,
     frames: u64,
     /// Whether a copy could not be made, so that the log has it once.
     failed: bool,
@@ -149,7 +150,7 @@ impl Renderer {
     pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
         let tools = Rc::new(Tools::new(&mut gles)?);
         let (pictures, seen) = (BTreeMap::new(), BTreeMap::new());
-        Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, frames: 0, failed: false })
+        Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, shown: BTreeMap::new(), frames: 0, failed: false })
     }
 
     /// Draws with Mesa's software renderer, which needs no display and no GPU.
@@ -242,13 +243,23 @@ impl Renderer {
         let now = self.frames;
         self.seen.retain(|(output, ..), seen| *output != frame.output || seen.frame == now);
         look_behind(&mut elements, frame.background);
-        uncover(&mut elements, Rectangle::from_size(frame.size.into()));
+        let output = Rectangle::from_size(frame.size.into());
+        uncover(&mut elements, output);
+        self.shown.insert(frame.output, with_a_pixel(&elements, output));
         Ok(elements)
+    }
+
+    /// The nodes whose pictures can be seen in the last frame of an output: those that are not behind something opaque,
+    /// by the same rule that leaves them out when it is drawn.
+    pub fn shown(&self, id: OutputId) -> &BTreeSet<NodeId> {
+        const NONE: &BTreeSet<NodeId> = &BTreeSet::new();
+        self.shown.get(&id).unwrap_or(NONE)
     }
 
     /// Lets go of what was drawn for an output that is gone.
     pub fn forget_output(&mut self, id: OutputId) {
         self.seen.retain(|(output, ..), _| *output != id);
+        self.shown.remove(&id);
     }
 
     /// Frees what was not used for so long. Each frame does that with ten seconds, and nothing does while there is none.
@@ -316,7 +327,15 @@ impl Renderer {
                 _ => None,
             };
         }
-        Ok(Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Behind::default() }))
+        Ok(Some(Element {
+            id,
+            node: quad.node,
+            damage,
+            look,
+            tools: self.tools.clone(),
+            made,
+            behind: Behind::default(),
+        }))
     }
 
     fn group(&mut self, frame: &Frame, group: &Group, children: Vec<Element>) -> Option<Element> {
@@ -336,7 +355,7 @@ impl Renderer {
         };
         seen.frame = self.frames;
         let (id, damage, made) = (seen.id.clone(), seen.damage.snapshot(), seen.made.clone());
-        Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Behind::default() })
+        Some(Element { id, node: group.node, damage, look, tools: self.tools.clone(), made, behind: Behind::default() })
     }
 
     /// A copy that only makes a picture nicer, or none of it: the frame is drawn all the same.
@@ -467,6 +486,25 @@ fn look_behind(elements: &mut [Element], clear: Color) {
             }
         }
     }
+}
+
+/// The nodes of the pictures that are not hidden altogether. Of a group that can be seen it has all.
+fn with_a_pixel(elements: &[Element], output: Rectangle<i32, Physical>) -> BTreeSet<NodeId> {
+    let mut nodes = BTreeSet::new();
+    let mut front = Vec::new();
+    for element in elements {
+        let pictures = match &element.look.what {
+            What::Picture { .. } => std::slice::from_ref(element),
+            What::Group(children) => children,
+            _ => &[],
+        };
+        let own = element.look.shape.geometry.intersection(output).filter(|_| !pictures.is_empty());
+        if own.is_some_and(|own| !Rectangle::subtract_rects_many([own], front.iter().copied()).is_empty()) {
+            nodes.extend(pictures.iter().map(|picture| picture.node));
+        }
+        front.extend(element.look.hides());
+    }
+    nodes
 }
 
 /// Lets nothing in front of a blur hide what the blur reads: that is not drawn otherwise, and the blur without it stays

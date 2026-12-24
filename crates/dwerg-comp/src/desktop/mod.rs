@@ -192,33 +192,25 @@ impl State {
     /// Does something to the layout, and brings the scene, the focus and the shell's model up to it. The one way to change
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
-        let added = if let Command::AddWindow(new) = &command { Some(new.id) } else { None };
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             return;
         }
         self.desktop.follow(&mut self.scene, &changes);
-        // Whoever adds a window lays its surfaces into the node.
-        std::mem::take(&mut self.desktop.bare)
-            .into_iter()
-            .filter(|id| Some(*id) != added)
-            .for_each(|id| self.lay_window(id));
-        for change in &changes {
-            if let Change::Focus(window) = change {
-                self.xdg.activate(*window);
+        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
+        // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
+        if changes.iter().any(|change| matches!(change, Change::Output(_) | Change::Workspace(_) | Change::Focus(_))) {
+            self.windows_placed();
+        } else {
+            for change in &changes {
+                if let Change::Window(id) | Change::Place(id) = change {
+                    self.window_placed(*id);
+                }
             }
         }
         self.tell_shell(&changes);
         self.refresh_focus();
         self.redraw_all();
-    }
-
-    /// Lays the surfaces of a window into its node, which is a new one.
-    fn lay_window(&mut self, id: WindowId) {
-        if let (Some(root), Some(node)) = (self.xdg.surface(id).cloned(), self.window_node(id)) {
-            self.drop_tree(&root);
-            self.show_tree(&root, node);
-        }
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
@@ -252,7 +244,7 @@ impl State {
 
     /// The scale a tree of surfaces is drawn at, sent when it is known.
     pub(crate) fn scale_for(&self, root: &WlSurface) {
-        let output = self.shell_output(root).or_else(|| self.output_in_use());
+        let output = self.output_of(root).or_else(|| self.output_in_use());
         if let Some(info) = output.and_then(|output| self.outputs.info(output)) {
             self.set_scale(root, info.scale);
         }
@@ -260,7 +252,6 @@ impl State {
 
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
-        self.shell_pressed(root);
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
             self.apply(Command::ActivateWindow(window));
         }

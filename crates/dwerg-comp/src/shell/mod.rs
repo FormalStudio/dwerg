@@ -1,38 +1,44 @@
 //! The compositor's side of the role protocol. `docs/PROTOCOL.md` says how each role behaves.
 //!
-//! This is the stub WP 1D starts on. It takes every request and answers what the shell waits for, but opens and closes
-//! without a motion, draws a surface's whole picture and keeps its parts unused, cancels a drag at once, opens the
-//! switcher and the OSD without waiting for their commit, and types nothing into apps. WP 1C does all of that. It sends
-//! no `wallpaper` and holds no picture for `recolour`, which is WP 2P.
+//! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
+//! for WP 2P.
 
 mod desktop;
+mod drag;
+mod motion;
+mod parts;
 mod place;
 mod surface;
+mod typing;
 
-use dwerg_layout::{Insets, OutputId, Rect, Size, View};
+use std::collections::{BTreeMap, BTreeSet};
+
+use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_lock_v1::{self, DwergLockV1},
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
-    dwerg_surface_v1::{self, DwergSurfaceV1, Reason, Visibility},
+    dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
-use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId};
+use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene, Snap};
 use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
     },
-    utils::SERIAL_COUNTER,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
-pub use surface::{Part, Stop};
+pub(crate) use drag::Holder;
+pub(crate) use parts::Number;
+use place::Spot;
 
 use crate::{
-    State,
+    State, TimerId,
     access::{Access, Kind, Restricted},
     output::Reserver,
     state::ClientState,
-    surface::{picture_size, surface_size},
+    surface::{Laid, picture_size, surface_size},
 };
 
 /// A surface with a role.
@@ -47,20 +53,48 @@ struct RoleSurface {
     on: OutputId,
     /// Has the material and the corners, and holds the surface's tree. Made with the first picture.
     node: Option<NodeId>,
-    configured: bool,
-    /// The size asked for, and the size and bounds that were sent last.
+    /// The size asked for, what was sent, and whether any of that was acknowledged.
     asked: (i32, i32),
-    sent: Option<((i32, i32), (i32, i32))>,
+    sent: Option<Sent>,
+    acknowledged: bool,
     open: bool,
+    /// The shell knows that it can be seen.
+    shown: bool,
+    /// Until when it is on its way.
+    motion: Option<TimerId>,
+    opening: Option<motion::Opening>,
     keyboard: bool,
     radius: Option<f64>,
     anchors: Vec<(DwergSurfaceV1, Rect)>,
+    placement: Placement,
+    /// Where an open popup is, which stays while it is open.
+    spot: Option<Spot>,
     pending: Pending,
-    parts: Vec<Part>,
-    /// The update that has no answer yet.
-    update: Option<u32>,
-    has_input_method: bool,
+    parts: Vec<parts::Part>,
+    pieces: Vec<parts::Piece>,
+    /// The picture that the pieces were cut from.
+    laid: Option<Laid>,
+    tracks: BTreeMap<u32, parts::Track>,
+    targets: Vec<drag::Target>,
+    /// The update that has no answer yet, and the first and the last one there were.
+    update: Option<Serial>,
+    updates: Option<(Serial, Serial)>,
+    typing: Option<typing::Typing>,
     commits: u64,
+}
+
+/// The configures so far.
+struct Sent {
+    bounds: (i32, i32),
+    first: Serial,
+    last: Serial,
+}
+
+impl Sent {
+    fn has(&self, serial: u32) -> bool {
+        let serial = Serial::from(serial);
+        serial.is_no_older_than(&self.first) && self.last.is_no_older_than(&serial)
+    }
 }
 
 /// What takes effect with the next commit.
@@ -68,8 +102,11 @@ struct RoleSurface {
 struct Pending {
     open: bool,
     resize: bool,
-    parts: Option<Vec<Part>>,
-    ready: Option<u32>,
+    radius: Option<f64>,
+    parts: Option<Vec<parts::Part>>,
+    tracks: Vec<parts::SetTrack>,
+    targets: Option<Vec<drag::Target>>,
+    ready: Option<Serial>,
 }
 
 /// The last picture of a surface that is always open, after the shell died.
@@ -79,6 +116,7 @@ struct Ghost {
     on: OutputId,
     node: NodeId,
     pictures: Vec<ContentId>,
+    tracks: BTreeMap<u32, parts::Track>,
 }
 
 /// What the shell has made, and what it follows.
@@ -86,10 +124,20 @@ pub struct Shell {
     surfaces: Vec<RoleSurface>,
     ghosts: Vec<Ghost>,
     desktops: Vec<DwergDesktopV1>,
+    /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
+    listed: BTreeSet<WindowId>,
+    numbers: BTreeMap<Number, ProgressId>,
+    /// The window whose preview is pointed at.
+    hovered: Option<WindowId>,
+    /// What darkens each output behind a dialog.
+    dims: BTreeMap<OutputId, NodeId>,
+    wanted: Option<motion::Wanted>,
+    drag: Option<drag::Drag>,
+    keys: typing::Keys,
 }
 
 /// One surface of the shell, for tests.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SurfaceInfo {
     /// Its role, by its number in the protocol.
     pub role: u32,
@@ -99,6 +147,8 @@ pub struct SurfaceInfo {
     pub output: OutputId,
     /// The pixels of its picture, once it has one.
     pub picture: Option<(u32, u32)>,
+    /// Where it is on its output at rest, once it has a picture.
+    pub rect: Option<Rect>,
     /// Whether it is open.
     pub open: bool,
     /// Commits so far.
@@ -109,16 +159,27 @@ impl Shell {
     pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
         let filter = Box::new(access.filter(Restricted::Role));
         display.create_global::<State, DwergShellV1, _>(dwerg_protocol::VERSION, Global(filter));
-        Self { surfaces: Vec::new(), ghosts: Vec::new(), desktops: Vec::new() }
+        Self {
+            surfaces: Vec::new(),
+            ghosts: Vec::new(),
+            desktops: Vec::new(),
+            listed: BTreeSet::new(),
+            numbers: BTreeMap::new(),
+            hovered: None,
+            dims: BTreeMap::new(),
+            wanted: None,
+            drag: None,
+            keys: typing::Keys::new(),
+        }
     }
 
-    /// All surfaces with a role.
-    pub fn surfaces(&self) -> Vec<SurfaceInfo> {
+    fn info(&self, scene: &Scene) -> Vec<SurfaceInfo> {
         let info = |s: &RoleSurface| SurfaceInfo {
             role: s.role.into(),
             name: s.name.clone(),
             output: s.on,
             picture: s.node.and_then(|_| picture_size(&s.surface)),
+            rect: s.node.and_then(|node| scene.node(node)).map(|node| node.rect.at_rest()),
             open: s.open,
             commits: s.commits,
         };
@@ -144,28 +205,40 @@ fn opens(role: Role) -> bool {
     matches!(role, Role::Popup | Role::Banner | Role::Osd | Role::Switcher | Role::Dialog)
 }
 
-/// Whether a surface can be seen.
-fn visible(role: Role, open: bool, view: View) -> bool {
+/// Whether a surface that does not open and close by itself can be seen.
+fn visible(role: Role, view: View) -> bool {
     match role {
         Role::Panel | Role::BarItem | Role::Lock => true,
         Role::Dash | Role::Search | Role::Labels => view != View::Desktop,
         Role::GridPage => view == View::Apps,
-        _ => open,
+        _ => false,
     }
 }
 
 fn material(role: Role) -> Option<Material> {
     let color = match role {
-        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search => return None,
-        Role::Panel | Role::BarItem | Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel => return None,
+        Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Dash => Color::from_argb(0xff38_383b),
         _ => Color::from_argb(0xff36_363a),
     };
     Some(Material { color, blur: None, border: None })
 }
 
 impl State {
+    /// All surfaces of the shell.
+    pub fn shell_surfaces(&self) -> Vec<SurfaceInfo> {
+        self.shell.info(&self.scene)
+    }
+
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
+    }
+
+    /// The role of a surface, by its number in the protocol, and its name.
+    pub(crate) fn shell_name(&self, root: &WlSurface) -> Option<(u32, String)> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        Some((s.role.into(), s.name.clone()))
     }
 
     /// Whether the shell owes a picture of this surface, so that it may not wait for a callback. None for a surface that
@@ -180,13 +253,17 @@ impl State {
         let picture = surface_size(root);
         let s = &mut self.shell.surfaces[i];
         s.commits += 1;
-        if !s.configured {
-            if picture.is_some() {
-                s.object.post_error(dwerg_surface_v1::Error::Unconfigured, "a buffer before the first configure");
-                return true;
-            }
-            s.configured = true;
-            self.configure(i, true);
+        if let Some(log) = &mut self.frames.log {
+            log.commits.push((s.role.into(), s.name.clone(), s.on));
+        }
+        if !s.acknowledged && picture.is_some() {
+            let message = "a buffer before the first configure was acknowledged";
+            s.object.post_error(dwerg_surface_v1::Error::Unconfigured, message);
+            return true;
+        }
+        if s.sent.is_none() {
+            s.pending.resize = false;
+            self.configure(i);
             return true;
         }
         let pending = std::mem::take(&mut s.pending);
@@ -195,47 +272,61 @@ impl State {
                 s.object.post_error(dwerg_surface_v1::Error::InvalidPart, "a part without a stop");
                 return true;
             }
-            s.parts = parts;
+            if s.parts != parts {
+                (s.parts, s.laid) = (parts, None);
+            }
+        }
+        s.radius = pending.radius.or(s.radius);
+        if let Some(targets) = pending.targets {
+            s.targets = targets;
         }
         if pending.ready.is_some() && pending.ready == s.update {
             s.update = None;
         }
         if pending.resize {
-            self.configure(i, false);
+            self.configure(i);
         }
+        let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
             Some(size) => self.map(i, size),
             None => self.unmap(i),
         }
+        if self.shell.surfaces[i].node.is_some() != mapped {
+            self.refresh_focus();
+        }
+        pending.tracks.iter().for_each(|track| self.send_track(i, track));
         if pending.open {
             self.set_open(i, true, Reason::Request);
         }
+        self.open_if_ready(i);
+        self.handed_over(root);
         true
     }
 
-    /// Sends the size to draw, and what it depends on. Without `force` only when something is different.
-    fn configure(&mut self, i: usize, force: bool) {
+    /// Sends the size to draw, and what it depends on.
+    fn configure(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let Some(info) = self.outputs.info(s.on) else { return };
         let Some(rect) = self.outputs.rect(s.on) else { return };
         let bounds = place::bounds(s.role, rect.size());
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
-        if !force && s.sent == Some((size, bounds)) {
-            return;
-        }
+        let before = s.sent.as_ref();
         if s.role == Role::Panel {
             let n = info.notch.unwrap_or_default();
             let scale = info.scale;
             s.object.notch(n.x / scale, n.y / scale, n.width / scale, n.height / scale);
         }
-        if s.sent.is_none_or(|(_, sent)| sent != bounds) {
+        if before.is_none_or(|sent| sent.bounds != bounds) {
             s.object.bounds(bounds.0, bounds.1);
         }
-        s.object.configure(SERIAL_COUNTER.next_serial().into(), size.0, size.1);
-        self.shell.surfaces[i].sent = Some((size, bounds));
+        let last = SERIAL_COUNTER.next_serial();
+        let first = before.map_or(last, |sent| sent.first);
+        s.object.configure(last.into(), size.0, size.1);
+        self.shell.surfaces[i].sent = Some(Sent { bounds, first, last });
     }
 
+    /// Brings what is in the scene up to a new picture.
     fn map(&mut self, i: usize, size: Size) {
         let s = &self.shell.surfaces[i];
         let (role, on, root) = (s.role, s.on, s.surface.clone());
@@ -244,7 +335,9 @@ impl State {
             let Some(layer) = self.desktop.layer(on, place::layer(role)) else { return };
             let node = Node {
                 material: material(role),
-                clip: true,
+                shadows: place::shadow(role).into_iter().map(Into::into).collect(),
+                snap: if role == Role::DragIcon { Snap::Off } else { Snap::Edges },
+                clip: !matches!(role, Role::BarItem | Role::Labels | Role::DragIcon),
                 visible: false,
                 ..Node::new(Rect::default(), Content::None)
             };
@@ -252,20 +345,61 @@ impl State {
             self.shell.surfaces[i].node = Some(node);
             self.show_tree(&root, node);
             self.remove_ghosts(i);
+            if role == Role::Panel {
+                self.raise_items(on);
+            }
+        } else {
+            self.update_tree(&root);
         }
+        let (pictures, own) = self.surfaces.laid(&root);
+        let own = own.map(|own| pictures[own]);
+        let s = &self.shell.surfaces[i];
+        let cut = s.laid != own && !(s.parts.is_empty() && s.pieces.is_empty());
         self.place(i, size);
-        if role == Role::Panel {
-            self.reserve(on, Reserver::Panel, Insets { top: size.height, ..Insets::default() });
+        if cut {
+            self.lay_parts(i);
+            self.place_hanging(i);
         }
-        if first && self.shell.surfaces[i].node.is_some() {
-            self.tell_visibility(i, visible(role, self.shell.surfaces[i].open, self.desktop.view()));
+        if role == Role::Panel {
+            let height = self.frame_part(i).map_or(size.height, |frame| frame.first().height);
+            self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
+        }
+        if first && role == Role::Lock {
+            self.close_popups(None, Reason::Desktop);
+            self.cancel_drag();
+        }
+        if first && !opens(role) && visible(role, self.desktop.view()) {
+            self.tell_visibility(i, true);
+            self.tell_position(i);
         }
     }
 
+    /// A surface is gone from the scene, and closed when it was open.
     fn unmap(&mut self, i: usize) {
+        self.forget_opening(i);
+        self.leave_icon(i);
         let s = &mut self.shell.surfaces[i];
-        let Some(node) = s.node.take() else { return };
-        let (root, role, on) = (s.surface.clone(), s.role, s.on);
+        let (role, on, root) = (s.role, s.on, s.surface.clone());
+        let was_open = std::mem::take(&mut s.open);
+        let timer = s.motion.take();
+        if let Some(timer) = timer {
+            self.cancel(timer);
+        }
+        if was_open {
+            self.shell.surfaces[i].object.closed(Reason::Request);
+            self.stop_typing(i);
+        }
+        if was_open || timer.is_some() {
+            self.shell.surfaces[i].object.settled(dwerg_surface_v1::State::Closed);
+        }
+        if role == Role::Dialog {
+            self.dim();
+        }
+        self.dismiss_popups_of(&root);
+        let Some(node) = self.shell.surfaces[i].node.take() else { return };
+        self.tell_visibility(i, false);
+        self.drop_pieces(i);
+        self.shell.surfaces[i].laid = None;
         self.drop_tree(&root);
         self.scene.remove(node);
         if role == Role::Panel {
@@ -275,24 +409,45 @@ impl State {
 
     /// Puts the surface where its role belongs on the output it is on.
     fn place(&mut self, i: usize, size: Size) {
+        let frame = self.frame_part(i);
         let s = &self.shell.surfaces[i];
         let (Some(node), Some(output)) = (s.node, self.outputs.rect(s.on)) else { return };
-        let parent = |object: &DwergSurfaceV1| {
-            let parent = self.shell.surfaces.iter().find(|p| p.object == *object && p.on == s.on)?;
-            Some(self.scene.node(parent.node?)?.rect.at_rest())
+        let size = frame.as_ref().map_or(size, |frame| frame.first().size());
+        let spot = match s.role {
+            Role::BarItem => self.anchor(i).map(Spot::Under),
+            Role::Popup => s.spot.or_else(|| self.spot(i)),
+            _ => None,
         };
-        let anchor = s.anchors.iter().find_map(|(object, r)| {
-            let p = parent(object)?;
-            Some(Rect::new(p.x + r.x, p.y + r.y, r.width, r.height))
-        });
         let reserved = self.desktop.layout().output(s.on).map_or(0., |o| o.reserved.top);
-        let rect = place::rect(s.role, size, output.size(), reserved, anchor);
+        let rect = place::rect(s.role, size, output.size(), reserved, spot);
+        let (rect, picture) = match &frame {
+            Some(frame) => frame.laid(Point::new(rect.x, rect.y)),
+            None => (rect.into(), RectValue::from(Rect::default())),
+        };
         let radius = s.radius.unwrap_or_else(|| place::radius(s.role));
-        let show = visible(s.role, s.open, self.desktop.view());
+        // An item can be drawn before the panel that says where it is.
+        let lost = !s.anchors.is_empty() && s.role == Role::BarItem && spot.is_none();
+        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| visible(s.role, self.desktop.view()) && !lost);
+        let tree = self.surfaces.tree_node(&s.surface);
+        let before = self.scene.node(node).map(|node| node.rect.at_rest());
+        let moved = before.is_some_and(|before| (before.x, before.y) != (rect.at_rest().x, rect.at_rest().y));
+        let changed = before != Some(rect.at_rest());
+        let at_notch = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight);
+        let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(at_notch);
         if let Some(node) = self.scene.node_mut(node) {
-            node.rect = rect.into();
-            node.radius = radius.into();
-            node.visible = show;
+            node.rect = rect;
+            node.radius = frame.and_then(|frame| frame.radius()).unwrap_or_else(|| radius.into());
+            node.visible = show.unwrap_or(node.visible);
+        }
+        if let Some(tree) = tree.and_then(|tree| self.scene.node_mut(tree)) {
+            tree.rect = picture;
+        }
+        // Those parts stay at the notch when their surface moves.
+        if cut {
+            self.lay_parts(i);
+        }
+        if changed {
+            self.place_hanging(i);
         }
     }
 
@@ -302,97 +457,117 @@ impl State {
         }
     }
 
-    fn tell_visibility(&self, i: usize, shown: bool) {
-        let s = &self.shell.surfaces[i];
-        s.object.visibility(if shown { Visibility::Shown } else { Visibility::Hidden });
-        let at = s.node.and_then(|node| self.scene.node(node)).map(|node| node.rect.at_rest());
-        if let (true, Some(at), Some(output)) = (shown, at, self.outputs.rect(s.on)) {
-            s.object.position((output.x + at.x).round() as i32, (output.y + at.y).round() as i32);
+    /// Puts the items of the bar over a panel that came after them.
+    fn raise_items(&mut self, on: OutputId) {
+        let items = self.shell.surfaces.iter().filter(|s| s.role == Role::BarItem && s.on == on);
+        for node in items.filter_map(|s| s.node) {
+            self.scene.restack(node, None);
         }
     }
 
-    fn set_open(&mut self, i: usize, open: bool, reason: Reason) {
-        let s = &mut self.shell.surfaces[i];
-        if s.open == open || !opens(s.role) || s.node.is_none() {
+    /// Places what belongs to a rectangle of the panel or of an item in it again, after that has moved: the items of a
+    /// panel, and the popups of both.
+    fn place_hanging(&mut self, i: usize) {
+        let (role, on) = (self.shell.surfaces[i].role, self.shell.surfaces[i].on);
+        if !matches!(role, Role::Panel | Role::BarItem) {
             return;
         }
-        s.open = open;
-        let role = s.role;
-        if open && role == Role::Popup {
-            for other in (0..self.shell.surfaces.len()).filter(|other| *other != i) {
-                if self.shell.surfaces[other].role == Role::Popup {
-                    self.set_open(other, false, Reason::Replaced);
-                }
+        for j in 0..self.shell.surfaces.len() {
+            let s = &self.shell.surfaces[j];
+            let hangs = s.anchors.iter().any(|(object, _)| *object == self.shell.surfaces[i].object);
+            if s.on == on && hangs && (s.role == Role::Popup || role == Role::Panel && s.role == Role::BarItem) {
+                self.follow_anchor(j);
+            }
+            // Those come out from behind the panel, at its lower edge.
+            let s = &self.shell.surfaces[j];
+            if role == Role::Panel && s.on == on && s.pieces.iter().any(parts::Piece::is_under_notch) {
+                self.lay_parts(j);
             }
         }
-        self.place_again(i);
-        self.tell_visibility(i, open);
-        let object = &self.shell.surfaces[i].object;
-        if open {
-            object.opened(reason);
-            object.settled(dwerg_surface_v1::State::Open);
-        } else {
-            object.closed(reason);
-            object.settled(dwerg_surface_v1::State::Closed);
-        }
-        self.refresh_focus();
-        self.refresh_pointer();
-        self.redraw_all();
     }
 
-    /// Opens or closes the popup or dialog of a name on the output in use, as its key does.
-    pub fn toggle_surface(&mut self, name: &str, reason: dwerg_surface_v1::Reason) {
-        let Some(output) = self.output_in_use() else { return };
-        let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && s.on == output);
-        match found {
-            Some(i) => self.set_open(i, !self.shell.surfaces[i].open, reason),
-            None => self.shell.desktops.iter().for_each(|d| d.wanted(name.into(), output.raw())),
+    /// Puts a surface to where its anchor is now.
+    fn follow_anchor(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        if s.open && s.placement == Placement::Anchor {
+            self.shell.surfaces[i].spot = self.spot(i);
+        }
+        self.place_again(i);
+    }
+
+    fn tell_visibility(&mut self, i: usize, shown: bool) {
+        let s = &mut self.shell.surfaces[i];
+        if std::mem::replace(&mut s.shown, shown) != shown {
+            s.object.visibility(if shown { Visibility::Shown } else { Visibility::Hidden });
+        }
+    }
+
+    /// Says where a surface came to rest.
+    fn tell_position(&self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        if let Some(at) = self.shell_rect(&s.surface) {
+            s.object.position(at.x.round() as i32, at.y.round() as i32);
         }
     }
 
     /// The popups that are open and the surfaces that are not follow the output in use.
     pub(crate) fn output_in_use_changed(&mut self) {
-        let Some(output) = self.output_in_use() else { return };
-        for i in 0..self.shell.surfaces.len() {
-            let s = &self.shell.surfaces[i];
-            if s.fixed.is_none() && !s.open && s.on != output {
-                self.move_to(i, output);
-            }
+        (0..self.shell.surfaces.len()).for_each(|i| self.follow(i));
+    }
+
+    fn follow(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let rests = s.fixed.is_none() && !s.open && s.motion.is_none();
+        if let Some(output) = self.output_in_use().filter(|output| rests && s.on != *output) {
+            self.move_to(i, output);
         }
     }
 
     fn move_to(&mut self, i: usize, output: OutputId) {
         let s = &mut self.shell.surfaces[i];
         let from = std::mem::replace(&mut s.on, output);
-        let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.configured);
-        if let Some(old) = self.outputs.output(from) {
-            old.leave(&root);
-        }
+        let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.sent.is_some());
         if let Some(new) = self.outputs.output(output) {
             new.enter(&root);
         }
-        self.scale_for(&root);
+        let left = self.tree_enters(&root);
         if let (Some(node), Some(layer)) = (node, self.desktop.layer(output, place::layer(role))) {
             self.scene.reparent(node, layer);
         }
         if configured {
-            self.configure(i, true);
+            self.configure(i);
         }
+        if let Some(old) = self.outputs.output(from) {
+            old.leave(&root);
+        }
+        self.tree_leaves(&root, left.as_ref());
+        self.popups_on_output(&root);
         self.place_again(i);
+        if !self.shell.surfaces[i].parts.is_empty() {
+            self.lay_parts(i);
+        }
     }
 
     pub(crate) fn overview_changed(&mut self) {
         self.tell_overview();
+        self.take_numbers();
+        self.close_popups(None, Reason::Desktop);
         for i in 0..self.shell.surfaces.len() {
-            let s = &self.shell.surfaces[i];
-            if s.open && s.role == Role::Popup {
-                self.set_open(i, false, Reason::Desktop);
-            } else if matches!(s.role, Role::Dash | Role::Search | Role::Labels | Role::GridPage) {
+            let role = self.shell.surfaces[i].role;
+            if matches!(role, Role::Dash | Role::Search | Role::Labels | Role::GridPage) {
                 self.place_again(i);
-                let s = &self.shell.surfaces[i];
-                self.tell_visibility(i, s.node.is_some() && visible(s.role, s.open, self.desktop.view()));
+                let s = &mut self.shell.surfaces[i];
+                let shown = visible(role, self.desktop.view());
+                // Or the dash would have the keys of the next search.
+                s.keyboard &= shown;
+                let shown = shown && s.node.is_some();
+                self.tell_visibility(i, shown);
+                if shown {
+                    self.tell_position(i);
+                }
             }
         }
+        self.lay_labels();
     }
 
     /// The shell's surface that has the keyboard.
@@ -400,34 +575,81 @@ impl State {
         let view = self.desktop.view();
         let takes = |s: &&RoleSurface| {
             s.node.is_some()
-                && visible(s.role, s.open, view)
+                && (s.open || visible(s.role, view))
                 && match s.role {
                     Role::Lock | Role::Dialog | Role::Search => true,
-                    Role::Popup => !s.has_input_method,
+                    Role::Popup => s.typing.is_none(),
                     _ => s.keyboard,
                 }
         };
         let of = |role: Role| self.shell.surfaces.iter().filter(takes).find(|s| s.role == role);
-        let order = [Role::Lock, Role::Dialog, Role::Popup, Role::Search, Role::Dash, Role::Banner, Role::Panel];
+        // Search always wants the keyboard, so a dash behind it would never get what it asks for.
+        let order = [Role::Lock, Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel];
         order.into_iter().find_map(of).map(|s| s.surface.clone())
     }
 
-    /// A press outside of an open popup closes it.
-    pub(crate) fn shell_pressed(&mut self, root: Option<&WlSurface>) {
+    /// A press outside of an open popup or of the switcher closes it. True when it did, and then the press goes no
+    /// further. One on the bar leaves a popup to the shell, which closes it or opens another one in its place.
+    pub(crate) fn shell_pressed(&mut self, root: Option<&WlSurface>) -> bool {
         let on = root.and_then(|root| self.shell.index(root));
-        if on.is_some_and(|i| matches!(self.shell.surfaces[i].role, Role::Panel | Role::BarItem)) {
-            return;
-        }
+        let on_bar = on.is_some_and(|i| matches!(self.shell.surfaces[i].role, Role::Panel | Role::BarItem));
+        let mut closed = false;
         for i in 0..self.shell.surfaces.len() {
-            if self.shell.surfaces[i].role == Role::Popup && on != Some(i) {
+            let s = &self.shell.surfaces[i];
+            let closes = s.role == Role::Popup && !on_bar || s.role == Role::Switcher;
+            if closes && s.open && on != Some(i) {
                 self.set_open(i, false, Reason::Pointer);
+                closed = true;
             }
         }
+        closed
+    }
+
+    /// The popup of the shell that is open.
+    pub(crate) fn shell_popup(&self) -> Option<&WlSurface> {
+        self.shell.surfaces.iter().find(|s| s.role == Role::Popup && s.open).map(|s| &s.surface)
+    }
+
+    /// The surface that takes all input while it is there: the lock, else a dialog.
+    pub(crate) fn shell_modal(&self) -> Option<&WlSurface> {
+        let of = |role| {
+            let mut all = self.shell.surfaces.iter();
+            all.find(|s| s.role == role && s.node.is_some() && (s.open || role == Role::Lock)).map(|s| &s.surface)
+        };
+        of(Role::Lock).or_else(|| of(Role::Dialog))
+    }
+
+    /// Where a surface of the shell is on the desktop, at rest.
+    pub(crate) fn shell_rect(&self, root: &WlSurface) -> Option<Rect> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        let (output, rect) = (self.outputs.rect(s.on)?, self.scene.node(s.node?)?.rect.at_rest());
+        Some(Rect::new(output.x + rect.x, output.y + rect.y, rect.width, rect.height))
+    }
+
+    /// The node that holds the menus of a surface of the shell, and where in it the point is that their places count from
+    /// for one that hangs from `rect`. They are not laid into the surface's own node, which cuts off what is outside of its
+    /// corners.
+    pub(crate) fn shell_popup_layer(&self, root: &WlSurface, rect: Rect) -> Option<(NodeId, Point)> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        let (frame, by) = (self.scene.node(s.node?)?.rect.at_rest(), self.shell_shift(root, rect));
+        Some((self.desktop.layer(s.on, place::layer(s.role))?, Point::new(frame.x + by.x, frame.y + by.y)))
+    }
+
+    /// How far a rectangle of a surface's picture is from where it would be without parts.
+    pub(crate) fn shell_shift(&self, root: &WlSurface, rect: Rect) -> Point {
+        let Some(i) = self.shell.index(root) else { return Point::default() };
+        let at = self.in_frame(i, rect);
+        Point::new(at.x - rect.x, at.y - rect.y)
     }
 
     /// An output is gone, and what the shell has on it.
     pub(crate) fn finish_surfaces(&mut self, output: OutputId) {
-        self.shell.ghosts.retain(|ghost| ghost.on != output);
+        let gone: Vec<_> = self.shell.ghosts.extract_if(.., |ghost| ghost.on == output).collect();
+        gone.into_iter().for_each(|ghost| self.remove_ghost(ghost));
+        self.shell.dims.remove(&output);
+        if let Some(progress) = self.shell.numbers.remove(&Number::Workspace(output)) {
+            self.scene.remove_progress(progress);
+        }
         let next = self.outputs.ids().first().copied();
         for i in 0..self.shell.surfaces.len() {
             if self.shell.surfaces[i].on != output {
@@ -436,7 +658,14 @@ impl State {
             match (self.shell.surfaces[i].fixed, next) {
                 (None, Some(next)) => {
                     self.set_open(i, false, Reason::Desktop);
-                    self.move_to(i, next);
+                    // What is left of its motion would be seen on the next one.
+                    if let Some(timer) = self.shell.surfaces[i].motion.take() {
+                        self.cancel(timer);
+                        self.settle(&self.shell.surfaces[i].object.clone());
+                    }
+                    if self.shell.surfaces[i].on == output {
+                        self.move_to(i, next);
+                    }
                 }
                 _ => {
                     self.unmap(i);
@@ -444,26 +673,34 @@ impl State {
                 }
             }
         }
+        self.refresh_focus();
     }
 
     fn remove_surface(&mut self, object: &DwergSurfaceV1) {
         let Some(i) = self.shell.surfaces.iter().position(|s| s.object == *object) else { return };
         self.unmap(i);
-        self.shell.surfaces.remove(i);
+        let s = self.shell.surfaces.remove(i);
+        self.drop_tracks(s.tracks);
         self.refresh_focus();
         self.redraw_all();
     }
 
-    /// The `wl_surface` of a role is gone without a word, as when the shell dies. The panel stays as it was.
+    /// The `wl_surface` of a role is gone before the role. When the shell has died, the panel stays as it was.
     pub(crate) fn shell_surface_lost(&mut self, root: &WlSurface) {
         let Some(i) = self.shell.index(root) else { return };
-        if self.shell.surfaces[i].role != Role::Panel {
+        let s = &self.shell.surfaces[i];
+        if s.role != Role::Panel || s.object.client().is_some() {
             self.unmap(i);
         }
         let s = self.shell.surfaces.remove(i);
-        if let Some(node) = s.node {
-            let pictures = self.leave_tree(root);
-            self.shell.ghosts.push(Ghost { role: s.role, name: s.name, on: s.on, node, pictures });
+        match s.node {
+            Some(node) => {
+                self.dismiss_popups_of(root);
+                let (role, name, on, tracks) = (s.role, s.name, s.on, s.tracks);
+                let pictures = self.leave_tree(root);
+                self.shell.ghosts.push(Ghost { role, name, on, node, pictures, tracks });
+            }
+            None => self.drop_tracks(s.tracks),
         }
         self.refresh_focus();
         self.redraw_all();
@@ -472,10 +709,14 @@ impl State {
     fn remove_ghosts(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let same = |g: &mut Ghost| g.role == s.role && g.name == s.name && g.on == s.on;
-        for ghost in self.shell.ghosts.extract_if(.., same).collect::<Vec<_>>() {
-            self.scene.remove(ghost.node);
-            ghost.pictures.into_iter().for_each(|id| self.remove_picture(id));
-        }
+        let gone: Vec<_> = self.shell.ghosts.extract_if(.., same).collect();
+        gone.into_iter().for_each(|ghost| self.remove_ghost(ghost));
+    }
+
+    fn remove_ghost(&mut self, ghost: Ghost) {
+        self.scene.remove(ghost.node);
+        ghost.pictures.into_iter().for_each(|id| self.remove_picture(id));
+        self.drop_tracks(ghost.tracks);
     }
 }
 
@@ -548,23 +789,37 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     fixed,
                     on,
                     node: None,
-                    configured: false,
                     asked: (0, 0),
                     sent: None,
+                    acknowledged: false,
                     open: false,
+                    shown: false,
+                    motion: None,
+                    opening: None,
                     keyboard: false,
                     radius: None,
                     anchors: Vec::new(),
+                    placement: Placement::Anchor,
+                    spot: None,
                     pending: Pending::default(),
                     parts: Vec::new(),
+                    pieces: Vec::new(),
+                    laid: None,
+                    tracks: BTreeMap::new(),
+                    targets: Vec::new(),
                     update: None,
-                    has_input_method: false,
+                    updates: None,
+                    typing: None,
                     commits: 0,
                 });
                 state.scale_for(&surface);
+                state.open_if_wanted(state.shell.surfaces.len() - 1);
             }
             dwerg_shell_v1::Request::GetDesktop { id } => {
                 let desktop = init.init(id, desktop::Object);
+                if self.locks {
+                    return shell.post_error(Error::InvalidRole, "the lock process gets no windows");
+                }
                 state.send_model(&desktop);
                 state.shell.desktops.push(desktop);
             }
