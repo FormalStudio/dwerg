@@ -68,8 +68,8 @@ already ([ARCHITECTURE.md, "Colours"](../ARCHITECTURE.md#colours)); this adds wh
   the style and the contrast in one step.
 * **Read before the first window,** on the main thread. It is a few kilobytes. No process is started and no bus call is waited for.
 * **Watched after that.** `nd-theme` watches the folder, so a file that is renamed into place, or appears later, is seen.
-* **The app does not fade its colours here.** The compositor keeps the old picture over all windows while they change and fades it once, so a
-  second fade below it would be seen as a delay. `nd-adwaita`'s own fade of 200 ms is for the other desktops.
+* **The app does not fade its colours.** The compositor keeps the old picture over all windows while they change and fades it once, so a
+  second fade below it would be seen as a delay. An app has its new colours complete in one frame, on every desktop.
 * **Settings an app has of its own win:** a theme picked in the app, a text size for its editor.
 
 `XDG_CURRENT_DESKTOP` naming Dwerg is what decides that this file is read: after a change to GNOME it is still there, and old. Without the file the app gets GNOME's colours, and the
