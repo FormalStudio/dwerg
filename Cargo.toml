@@ -53,6 +53,7 @@ toml = "0.9"
 toml_edit = { version = "0.25", default-features = false, features = ["display", "parse"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
+unicode-bidi = "0.3"
 unicode-segmentation = "1"
 uuid = { version = "1", features = ["v5"] }
 wayland-backend = "0.3"
@@ -96,7 +97,7 @@ dwerg-comp = [
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
-dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-segmentation"]
+dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
   "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "clap", "tracing", "tracing-subscriber", "uuid", "wayland-client",
