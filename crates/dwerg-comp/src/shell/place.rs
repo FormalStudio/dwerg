@@ -87,7 +87,7 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         },
         Role::Dash => (across, output.height - size.height - 12.),
         Role::Banner => (across, reserved + 12.),
-        Role::Search => (across, reserved + 24.),
+        Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
         Role::Osd => (across, output.height * 0.75),
         Role::Switcher | Role::Dialog => (across, (output.height - size.height) / 2.),
@@ -131,6 +131,12 @@ mod tests {
         assert_eq!(at(930.), Rect::new(760., 40., 400., 300.));
         assert_eq!(at(1860.).x, 1508.);
         assert_eq!(at(0.).x, 12.);
+    }
+
+    #[test]
+    fn the_search_stands_where_gnome_has_it() {
+        let at = rect(Role::Search, Size::new(370., 37.), Size::new(1920., 1080.), 32., None);
+        assert_eq!(at, Rect::new(775., 44., 370., 37.));
     }
 
     #[test]
