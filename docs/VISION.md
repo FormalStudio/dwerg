@@ -24,6 +24,9 @@ then on any Linux machine.
    Colours can follow the wallpaper, as in Material You: shell, NativeDesktop apps, GTK, Qt and the
    terminal change together and at once, without starting an app again. A fixed theme or GNOME's own
    colours stay possible.
+   Drag and drop is part of the system and not of each app: what is dragged is lifted, carried and
+   set down as one object, with the same look and motion in the shell, in NativeDesktop apps and,
+   as far as they allow, in GTK, Qt, browsers and X11 apps. Everything that can sensibly take a drop does.
 
 7. It is designed better than FormalShell, the owner's earlier shell. FormalShell's features and
    service code may be reused, its look and layout may not. GNOME's finish is the lowest bar.
