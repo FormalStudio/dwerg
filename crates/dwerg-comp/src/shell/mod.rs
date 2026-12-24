@@ -276,9 +276,13 @@ impl State {
         if pending.resize {
             self.configure(i, false);
         }
+        let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
             Some(size) => self.map(i, size),
             None => self.unmap(i),
+        }
+        if self.shell.surfaces[i].node.is_some() != mapped {
+            self.refresh_focus();
         }
         pending.tracks.iter().for_each(|track| self.send_track(i, track));
         if pending.open {
@@ -599,6 +603,7 @@ impl State {
                 }
             }
         }
+        self.refresh_focus();
     }
 
     fn remove_surface(&mut self, object: &DwergSurfaceV1) {

@@ -1,7 +1,7 @@
 //! How surfaces come and go, where they are, and who has the input meanwhile.
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Desk, Role, budget};
+use dwerg_test::{Client, Desk, Role, budget};
 use wayland_client::Proxy;
 
 use super::{button, key, point, rest, toggle};
@@ -143,7 +143,7 @@ fn a_dialog_takes_every_key_and_press_and_darkens_what_is_behind_it() {
     assert!(desk.report().surfaces[0].open);
     assert_eq!(app.told(&app.pointer), [""; 0]);
     assert_eq!(app.told(&app.keyboard), [""; 0]);
-    assert!(shell.last(&shell.keyboard, "Key").is_some());
+    assert!(shell.last(&shell.keyboard, "Key {").is_some());
     dialog.role.close();
     shell.sync();
     app.sync();
@@ -260,4 +260,37 @@ fn a_pointer_that_moves_over_a_still_desktop_costs_nobody_a_frame() {
         desk.frame();
     }
     budget!("protocols", "pointer-frames", desk.report().frames.len() as f64 / f64::from(moves));
+}
+
+#[test]
+fn a_lock_has_the_keyboard_from_its_first_picture_on() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    app.window((640, 480), GREEN);
+    let mut shell = shell(&desk);
+    let popup = popup(&mut shell, "calendar", BLUE);
+    let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
+    let screen = lock.part(Role::Lock, "", Some(0), (640, 480));
+    lock.fill(&screen, (640, 480), BLUE);
+    app.sync();
+    app.forget();
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    toggle(&desk, "calendar");
+    key(&desk, A, true);
+    key(&desk, A, false);
+    for client in [&mut app, &mut shell, &mut lock] {
+        client.sync();
+    }
+    assert!(lock.last(&lock.keyboard, "Key {").is_some());
+    assert_eq!(app.told(&app.keyboard), [""; 0]);
+    assert!(shell.last(&shell.keyboard, "Key {").is_none());
+    assert!(shell.last(&popup.role, "Opened").is_none(), "nothing opens under it");
+
+    screen.surface.attach(None, 0, 0);
+    screen.surface.commit();
+    lock.sync();
+    app.sync();
+    assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
 }

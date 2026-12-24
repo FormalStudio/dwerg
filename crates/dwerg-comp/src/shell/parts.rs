@@ -80,8 +80,8 @@ pub(super) struct SetTrack {
 
 /// The nodes of a part.
 pub(super) struct Piece {
-    /// Which part, by its place among them.
-    part: usize,
+    /// What it was made from. The surface may have other parts already while these are still there.
+    part: Part,
     node: NodeId,
     /// What it is laid into when that is not the surface: a place at a window, or behind the bar.
     holder: Option<NodeId>,
@@ -252,7 +252,7 @@ impl State {
         let (pictures, own) = self.surfaces.laid(&root);
         let Some(own) = own.map(|own| pictures[own]) else { return };
         let mut pieces = Vec::new();
-        for (index, part) in parts.iter().enumerate().filter(|(_, part)| part.kind != Kind::Frame) {
+        for part in parts.iter().filter(|part| part.kind != Kind::Frame) {
             let progress = self.driver(i, part);
             let along = Along { progress, stops: &part.stops };
             let at = self.scene.node(frame).map(|node| node.rect.at_rest()).unwrap_or_default();
@@ -304,7 +304,7 @@ impl State {
             let Some(node) = self.scene.insert(holder.unwrap_or(tree), node) else { continue };
             let target = WindowId::new(part.target).filter(|_| part.kind == Kind::Preview);
             let window = target.map(|window| self.lay_window(window, node, &along)).unwrap_or_default();
-            pieces.push(Piece { part: index, node, holder, window });
+            pieces.push(Piece { part: part.clone(), node, holder, window });
         }
         // Without a part to show, the picture is shown whole.
         let cut = parts.iter().any(|part| part.kind != Kind::Frame);
@@ -340,7 +340,7 @@ impl State {
         let (pictures, own) = self.surfaces.laid(root);
         for (_, child) in pictures.into_iter().enumerate().filter(|(i, _)| Some(*i) != own) {
             let middle = Point::new(child.rect.x + child.rect.width / 2., child.rect.y + child.rect.height / 2.);
-            let into = self.piece_at(i, middle).map(|(part, piece)| (part.clone(), piece.node));
+            let into = self.piece_at(i, middle).map(|piece| (piece.part.clone(), piece.node));
             let rect = into.map(|(part, piece)| {
                 let along = Along { progress: self.driver(i, &part), stops: &part.stops };
                 self.scene.reparent(child.node, piece);
@@ -353,10 +353,9 @@ impl State {
         }
     }
 
-    /// The part that shows a point of the picture, with its nodes.
-    fn piece_at(&self, i: usize, point: Point) -> Option<(&Part, &Piece)> {
-        let s = &self.shell.surfaces[i];
-        s.pieces.iter().map(|piece| (&s.parts[piece.part], piece)).find(|(part, _)| part.covers(point))
+    /// The part that shows a point of the picture.
+    fn piece_at(&self, i: usize, point: Point) -> Option<&Piece> {
+        self.shell.surfaces[i].pieces.iter().find(|piece| piece.part.covers(point))
     }
 
     /// The pictures of a window, as large as the rectangle of a part allows.
@@ -383,10 +382,7 @@ impl State {
         let now = self.surfaces.laid(root).0;
         for i in 0..self.shell.surfaces.len() {
             let s = &self.shell.surfaces[i];
-            let shows = |piece: &&Piece| {
-                let part = &s.parts[piece.part];
-                part.kind == Kind::Preview && part.target == window.raw()
-            };
+            let shows = |piece: &&Piece| piece.part.kind == Kind::Preview && piece.part.target == window.raw();
             if s.pieces.iter().filter(shows).any(|piece| piece.window.iter().map(|(laid, _)| laid).ne(&now)) {
                 self.lay_parts(i);
             }
@@ -440,8 +436,8 @@ impl State {
         let corner = tree.map(|tree| tree.rect.at_rest()).unwrap_or_default();
         let rest = moved(rect, Point::new(corner.x, corner.y));
         let middle = Point::new(rect.x + rect.width / 2., rect.y + rect.height / 2.);
-        let Some((part, piece)) = self.piece_at(i, middle) else { return rest };
-        let progress = match self.scene.node(piece.node).map(|node| &node.rect.x) {
+        let Some(Piece { part, node, .. }) = self.piece_at(i, middle) else { return rest };
+        let progress = match self.scene.node(*node).map(|node| &node.rect.x) {
             Some(Value::Shared { progress, .. }) => self.scene.progress(*progress).map_or(0., |motion| motion.target()),
             _ => 0.,
         };
@@ -459,7 +455,7 @@ impl State {
     /// The window whose label shows a point of a surface.
     pub(crate) fn labelled(&self, root: &WlSurface, point: Point) -> Option<WindowId> {
         let i = self.shell.index(root).filter(|i| self.shell.surfaces[*i].role == Role::Labels)?;
-        self.piece_at(i, point).and_then(|(part, _)| WindowId::new(part.target))
+        self.piece_at(i, point).and_then(|piece| WindowId::new(piece.part.target))
     }
 
     /// The top bar of an output and the part of it that the display does not show.

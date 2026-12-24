@@ -137,7 +137,7 @@ fn what_nothing_takes_flies_home() {
         key(&desk, ESCAPE, true);
         key(&desk, ESCAPE, false);
         assert_eq!(scene.told(drag), ["Cancelled"]);
-        assert!(scene.shell.last(&scene.shell.keyboard, "Key").is_none(), "the popup does not hear of it");
+        assert!(scene.shell.last(&scene.shell.keyboard, "Key {").is_none(), "the popup does not hear of it");
         button(&desk, false);
     };
     let ends: [End<'_>; 4] = [&refused, &silent, &outside, &escape];

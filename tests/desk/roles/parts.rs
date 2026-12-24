@@ -129,6 +129,32 @@ fn a_subsurface_goes_with_the_part_its_middle_is_in() {
 }
 
 #[test]
+fn a_subsurface_outlives_the_part_it_was_in() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let popup = popup(&desk, &mut shell, |part| {
+        part.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 1, 20., 20.);
+        stop(part, 0, (0., 0.), (0., 0., 20., 20.));
+        slider(part);
+    });
+    let child = shell.surface();
+    let subsurface = shell.subcompositor.get_subsurface(&child, &popup.surface, &shell.handle, ());
+    subsurface.set_position(155, 15);
+    subsurface.set_desync();
+    shell.paint(&child, (10, 10), GREEN);
+    child.commit();
+    popup.surface.commit();
+    shell.sync();
+    popup.role.clear_parts();
+    popup.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 1, 20., 20.);
+    stop(&popup.role, 0, (0., 0.), (0., 0., 20., 20.));
+    popup.surface.commit();
+    shell.sync();
+    desk.frame();
+    assert_eq!(at(&desk, 10, 10), rgba(RED), "and no part shows the subsurface");
+}
+
+#[test]
 fn a_frame_part_grows_the_surface_and_not_its_picture() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = shell(&desk);

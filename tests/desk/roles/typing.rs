@@ -99,7 +99,7 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
     shell.sync();
     press(&desk, A);
     app.sync();
-    assert_eq!(app.told(&app.keyboard).iter().filter(|event| event.starts_with("Key")).count(), 2);
+    assert_eq!(app.told(&app.keyboard).iter().filter(|event| event.starts_with("Key {")).count(), 2);
 }
 
 #[test]
@@ -126,14 +126,14 @@ fn a_key_is_let_go_where_it_was_pressed() {
     toggle(&desk, "emoji-picker");
     key(&desk, SHIFT, false);
     app.sync();
-    assert!(app.last(&app.keyboard, "Key").unwrap().contains("Released"));
+    assert!(app.last(&app.keyboard, "Key {").unwrap().contains("Released"));
     app.forget();
     key(&desk, A, true);
     picker.role.close();
     shell.sync();
     key(&desk, A, false);
     app.sync();
-    assert!(app.last(&app.keyboard, "Key").is_none(), "it never heard the press");
+    assert!(app.last(&app.keyboard, "Key {").is_none(), "it never heard the press");
 
     app.forget();
     toggle(&desk, "emoji-picker");
@@ -141,7 +141,7 @@ fn a_key_is_let_go_where_it_was_pressed() {
     shell.sync();
     press(&desk, A);
     app.sync();
-    assert!(app.last(&app.keyboard, "Key").is_some());
+    assert!(app.last(&app.keyboard, "Key {").is_some());
     app.forget();
     method.borrow();
     shell.sync();
@@ -149,7 +149,7 @@ fn a_key_is_let_go_where_it_was_pressed() {
     method.destroy();
     shell.sync();
     app.sync();
-    assert!(app.last(&app.keyboard, "Key").is_none());
+    assert!(app.last(&app.keyboard, "Key {").is_none());
     assert!(app.last(&app.keyboard, "Leave").is_some(), "without its input method the popup takes the focus");
 }
 

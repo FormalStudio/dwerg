@@ -210,7 +210,7 @@ impl State {
     /// The shell's surfaces that an output shows although they owe a newer picture.
     fn stale(&self, output: OutputId) -> u32 {
         let Some(progress) = self.frames.outputs.get(&output) else { return 0 };
-        let shown = self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node));
+        let shown = self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes));
         shown.filter(|(root, _)| self.shell_waits_for(root) == Some(true)).count() as u32
     }
 

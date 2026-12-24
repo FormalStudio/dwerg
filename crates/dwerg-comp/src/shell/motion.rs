@@ -99,6 +99,11 @@ impl State {
         if s.open == open || !opens(s.role) {
             return;
         }
+        // Under a lock or a dialog it would have the keys of what is over it.
+        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.shell_modal().is_some() {
+            return;
+        }
+        let s = &mut self.shell.surfaces[i];
         if open && s.node.is_none() {
             s.opening = Some(Opening { reason, timer: None });
             return;

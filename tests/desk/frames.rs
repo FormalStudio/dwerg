@@ -117,7 +117,6 @@ fn a_callback_outlives_the_output_of_its_window() {
 #[test]
 fn a_callback_outlives_all_outputs() {
     let (desk, mut app) = unplugged_with_a_callback_owed();
-    desk.advance(ms(100));
     desk.control(&Command::Disconnect { output: 2 });
     desk.advance(ms(2000));
     app.sync();
