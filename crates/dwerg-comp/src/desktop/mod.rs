@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Rect, Size, View, WindowId, WorkspaceId};
-use dwerg_scene::{Color, Content, Node, NodeId, Scene};
+use dwerg_scene::{Color, Content, Node, NodeId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::State;
@@ -166,9 +166,11 @@ impl DesktopState {
         let layer = Layer::of_window(layout.level(id), layout.is_over_panel(id), self.view);
         let Some(layer) = self.layer(on.id, layer) else { return };
         let visible = layout.is_visible(id);
+        // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is dragged.
+        let snap = if layout.is_placed(id) { Snap::Edges } else { Snap::Size };
         let known = self.windows.get(&id).copied().filter(|(node, _)| scene.node(*node).is_some());
         let Some((node, before)) = known else {
-            if let Some(node) = scene.insert(layer, Node { visible, ..Node::new(rect, Content::None) }) {
+            if let Some(node) = scene.insert(layer, Node { visible, snap, ..Node::new(rect, Content::None) }) {
                 self.windows.insert(id, (node, layer));
                 self.bare.push(id);
             }
@@ -177,6 +179,7 @@ impl DesktopState {
         if let Some(node) = scene.node_mut(node) {
             node.rect = rect.into();
             node.visible = visible;
+            node.snap = snap;
         }
         if before != layer {
             scene.reparent(node, layer);
@@ -268,7 +271,7 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Tile, WindowState};
 
     use super::*;
 
@@ -387,6 +390,21 @@ mod tests {
         // Its parent is set on the way, as xdg-shell allows.
         shown.apply(Command::SetParent { window: id(3), parent: Some(id(1)) });
         assert_eq!(shown.in_front(), (3, 1));
+    }
+
+    #[test]
+    fn only_a_window_with_a_place_of_the_desktop_is_fitted_to_its_neighbours() {
+        let mut shown = Shown::new();
+        shown.open(1, None, false);
+        let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].0).unwrap().snap;
+        assert_eq!(snap(&shown), Snap::Size);
+        for (maximized, tile) in [(true, None), (false, Some(Tile::Left))] {
+            let state = WindowState { maximized, tile, ..WindowState::default() };
+            shown.apply(Command::SetState { window: id(1), state });
+            assert_eq!(snap(&shown), Snap::Edges);
+            shown.apply(Command::SetState { window: id(1), state: WindowState::default() });
+            assert_eq!(snap(&shown), Snap::Size);
+        }
     }
 
     #[test]
