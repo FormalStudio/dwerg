@@ -6,6 +6,7 @@
 # binaries, and results.txt is written there.
 #   sway-intel, sway-nvidia: wlroots draws both screens on the named GPU
 #   anvil: Smithay, each screen on its own GPU. PROBE* in the environment goes to it
+# A test named click* answers clicks (on-screens.sh makes them) and takes twice as long.
 name=$1; shift
 cd "$(dirname "$0")" || exit 1
 here=$PWD
@@ -27,6 +28,7 @@ while read -r label args; do
   echo " -- $label: $args"
   (sleep 6; echo "    $(power | paste -sd' ')") &
   p=$!
+  case $label in click*) export CLICKS=$PWD/answers-$label ;; *) unset CLICKS ;; esac
   # shellcheck disable=SC2086
   case $label in x11*) SDL_VIDEODRIVER=x11 timeout 30 ./window $args ;; *) SDL_VIDEODRIVER=wayland timeout 30 ./window $args ;; esac
   wait $p
@@ -34,7 +36,7 @@ done < tests
 echo "  done $(date +%T)"
 echo done > finished
 C
-chmod +x client.sh; rm -f finished
+chmod +x client.sh; rm -f finished answers-*
 printf '%s\n' "$@" > tests
 echo "${APPS:-yes}" > apps
 case $name in
@@ -44,14 +46,14 @@ case $name in
 output * bg #333333 solid_color
 output HDMI-A-1 mode ${HDMI_MODE:-2560x1440@240Hz} position 0 0 adaptive_sync ${VRR:-off} allow_tearing ${TEAR:-no}
 output DP-2 position 2560 0 scale 1
-output eDP-2 disable
+output eDP-2 position 5120 0 scale 1.25
 seat * hide_cursor 1000
 exec $here/client.sh
 S
     sway --unsupported-gpu -c "$here/sway.conf" > "$here/$name.log" 2>&1 & ;;
   anvil*)
     export ANVIL_DRM_DEVICE=${ANVIL_DRM_DEVICE:-$(readlink -f /dev/dri/by-path/pci-0000:00:02.0-render)}
-    RUST_LOG=${RUST_LOG:-warn} ./anvil --tty-udev > "$here/$name.log" 2>&1 &
+    RUST_LOG=${RUST_LOG:-warn} LD_LIBRARY_PATH=$here/${ANVIL:-anvil-777b} PROBE_FAST=1 "$here/${ANVIL:-anvil-777b}/anvil" --tty-udev > "$here/$name.log" 2>&1 &
     sleep 4
     export WAYLAND_DISPLAY=$(ls -t "$XDG_RUNTIME_DIR" | grep -m1 -E '^wayland-[0-9]+$')
     export DISPLAY=$(ls -t /tmp/.X11-unix | sed -n '1s/X/:/p')

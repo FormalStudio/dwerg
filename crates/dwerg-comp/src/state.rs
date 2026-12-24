@@ -1,4 +1,4 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, sync::Arc, time::Duration};
+use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
 
 use dwerg_scene::Scene;
 use dwerg_settings::Settings;
@@ -60,11 +60,13 @@ pub struct Options {
     pub shell: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
+    /// The picture behind the windows, or none for a plain colour.
+    pub wallpaper: Option<PathBuf>,
     /// The settings to begin with.
     pub settings: Settings,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
-    pub control: Option<std::path::PathBuf>,
+    pub control: Option<PathBuf>,
 }
 
 /// How many bytes are kept for a client that does not read. One that has more to read is ended, and what fills its socket
@@ -144,6 +146,7 @@ impl State {
             self.cursor_theme_changed();
         }
         self.blur_changed();
+        self.show_backdrops();
         self.redraw_all();
     }
 
@@ -204,11 +207,13 @@ impl Compositor {
         let access = Access::new(&dh);
         access.set_grants(grants(&options.settings));
         let settings = Arc::new(options.settings);
+        let mut scene = Scene::new();
+        let desktop = DesktopState::new(&mut scene);
         let mut state = State {
             settings: settings.clone(),
             timers: Timers::new(options.clock, handle.clone()),
             frames: Frames::default(),
-            scene: Scene::new(),
+            scene,
             surfaces: Surfaces::new(&dh),
             sync: Sync::default(),
             fifo: Fifo::new(&dh),
@@ -218,7 +223,7 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh, options.pointer),
-            desktop: DesktopState::default(),
+            desktop,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             backend,
@@ -226,6 +231,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {

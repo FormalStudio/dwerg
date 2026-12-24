@@ -9,8 +9,8 @@ use std::time::Duration;
 use common::{connect, desktop, o, output, row, rules, shape, w, window};
 use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
 use dwerg_layout::{
-    Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Pin, Point, Rect, Rules, Size,
-    Tile, View, WindowState,
+    Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Picker, Pin, Point, Rect,
+    Rules, Size, Tile, View, WindowState,
 };
 
 fn open(desktop: &mut Desktop, raw: u32) {
@@ -300,7 +300,7 @@ fn a_sticky_window_comes_along_and_makes_no_workspace() {
     // During a swipe it stays where it is.
     let ids = row(&desktop, 1);
     let place = |workspace| {
-        let placement = desktop.placement_at(o(1), View::Desktop, workspace);
+        let placement = desktop.placement_at(o(1), View::Desktop, workspace, Picker::Gnome);
         placement.windows.into_iter().map(|(id, rect)| (id.raw(), rect.x)).collect::<Vec<_>>()
     };
     let at = rect(&desktop, 1).x;
@@ -464,7 +464,7 @@ fn a_sticky_window_is_stacked_among_the_windows_a_swipe_goes_to() {
     open(&mut desktop, 2);
     let ids = row(&desktop, 1);
     let swipe = |desktop: &Desktop, to: usize| -> Vec<u32> {
-        let windows = desktop.placement_at(o(1), View::Desktop, ids[to]).windows;
+        let windows = desktop.placement_at(o(1), View::Desktop, ids[to], Picker::Gnome).windows;
         windows.iter().map(|(id, _)| id.raw()).collect()
     };
     go(&mut desktop, 1, 0);

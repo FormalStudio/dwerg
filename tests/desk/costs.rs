@@ -8,14 +8,14 @@ use tempfile::TempDir;
 
 use crate::{dash::APPS, stage::*};
 
-struct Real {
-    desk: Desk,
+pub struct Real {
+    pub desk: Desk,
     /// Its process.
-    shell: u32,
-    folder: TempDir,
+    pub shell: u32,
+    pub folder: TempDir,
 }
 
-fn start(arguments: &[&str]) -> Real {
+pub fn start(arguments: &[&str]) -> Real {
     let folder = tempfile::tempdir().unwrap();
     for sub in ["applications", "dwerg"] {
         std::fs::create_dir(folder.path().join(sub)).unwrap();
@@ -31,9 +31,13 @@ fn start(arguments: &[&str]) -> Real {
     shell.push(program("dwerg-shell").into());
     shell.extend(arguments.iter().map(Into::into));
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });
-    let drawn = |report: &Report| shows(report, Role::Panel) && shows(report, Role::Dash);
     let shell = desk.until("the bar and the dash are drawn", drawn).shell.unwrap();
     Real { desk, shell, folder }
+}
+
+/// Its bar and its dash have a picture.
+pub fn drawn(report: &Report) -> bool {
+    shows(report, Role::Panel) && shows(report, Role::Dash)
 }
 
 fn shows(report: &Report, role: Role) -> bool {

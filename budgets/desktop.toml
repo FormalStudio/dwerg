@@ -5,11 +5,27 @@ limit = 3
 unit = "MB over 200 animations"
 slack = 5
 only = "x86_64"
-waits-for = "1F"
 
 [shell-growth]
 limit = 1
 unit = "MB over 200 animations"
 slack = 5
 only = "x86_64"
-waits-for = "1F"
+
+[passes-in-motion]
+limit = 1
+unit = "times a framebuffer is drawn into, in a frame of the overview or of a switch"
+
+[missed-in-motion]
+limit = 0
+unit = "refreshes of two outputs without the next step of the overview"
+
+[shell-commits-in-motion]
+limit = 1
+unit = "commits of the shell while the overview or a switch goes from one place of rest to another"
+
+# Each window's small picture, which takes 6 and is made when it is first shown at less than its size, and for each output
+# the blurred wallpaper, which takes 7 and is made once.
+[passes-for-an-opening]
+limit = 32
+unit = "times a framebuffer is drawn into beside the output's, over the first opening with three windows on two outputs"

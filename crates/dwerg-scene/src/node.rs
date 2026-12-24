@@ -26,6 +26,28 @@ pub enum Value {
         /// Positions and values.
         stops: Vec<(f64, Motion)>,
     },
+    /// Between stops that are themselves between stops of another progress. The place of a workspace is between the one on
+    /// the desktop and the one in the overview, and each of these goes from workspace to workspace.
+    Nested {
+        /// What it follows.
+        progress: ProgressId,
+        /// What each of its stops follows.
+        inner: ProgressId,
+        /// Positions of the first, and for each the positions and values of the second.
+        stops: Vec<(f64, Vec<(f64, Motion)>)>,
+    },
+}
+
+impl Value {
+    /// Where it is going, for one that moves by itself; one that follows a progress counts as at its first stop.
+    pub fn at_rest(&self) -> f64 {
+        let first = |stops: &[(f64, Motion)]| stops.first().map_or(0., |(_, motion)| motion.target());
+        match self {
+            Self::Own(motion) => motion.target(),
+            Self::Shared { stops, .. } => first(stops),
+            Self::Nested { stops, .. } => stops.first().map_or(0., |(_, stops)| first(stops)),
+        }
+    }
 }
 
 impl From<f64> for Value {
@@ -56,11 +78,7 @@ impl From<Rect> for RectValue {
 impl RectValue {
     /// Where it is going, for one whose numbers move by themselves; a shared one counts as at 0 there.
     pub fn at_rest(&self) -> Rect {
-        let end = |value: &Value| match value {
-            Value::Own(motion) => motion.target(),
-            Value::Shared { stops, .. } => stops.first().map_or(0., |(_, motion)| motion.target()),
-        };
-        Rect::new(end(&self.x), end(&self.y), end(&self.width), end(&self.height))
+        Rect::new(self.x.at_rest(), self.y.at_rest(), self.width.at_rest(), self.height.at_rest())
     }
 
     /// A rectangle that goes from stop to stop by a shared progress.

@@ -53,6 +53,11 @@ pub enum Command {
         /// The file.
         path: PathBuf,
     },
+    /// Show a picture behind the windows, or none.
+    Wallpaper {
+        /// The file.
+        path: Option<PathBuf>,
+    },
     /// Listen on another socket, whose clients are of a kind that is otherwise recognised by how it was started.
     Listen {
         /// The socket's path.
@@ -369,6 +374,8 @@ pub struct Frame {
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
     /// id of a window, neither of anything else.
     pub commits: Vec<(Option<u32>, String)>,
+    /// Where each window is drawn in it, by its number, in logical pixels of the output.
+    pub places: Vec<(u32, [f64; 4])>,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -384,6 +391,7 @@ impl From<&FrameRecord> for Frame {
             captured: record.captured.passes,
             stale: record.stale,
             commits: record.commits.clone(),
+            places: record.places.iter().map(|(id, r)| (id.raw(), [r.x, r.y, r.width, r.height])).collect(),
         }
     }
 }
@@ -477,6 +485,7 @@ impl State {
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
+            Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Compose { done, open } => {
                 if !self.compose(done, open) {
@@ -491,11 +500,11 @@ impl State {
             }),
             Command::Hold { overview, workspace } => {
                 if let Some(at) = overview {
-                    self.hold_number(crate::shell::Number::Overview, at);
+                    self.hold_overview(at);
                 }
                 if let Some((output, at)) = workspace {
                     let output = OutputId::new(output).ok_or("0 is no output")?;
-                    self.hold_number(crate::shell::Number::Workspace(output), at);
+                    self.hold_switch(output, at);
                 }
             }
             Command::Wish { app, place, level, listed, focus } => {

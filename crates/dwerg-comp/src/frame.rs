@@ -6,9 +6,9 @@ use std::{
 };
 
 use dwerg_anim::Time;
-use dwerg_layout::OutputId;
+use dwerg_layout::{OutputId, Rect, WindowId};
 use dwerg_render::Counters;
-use dwerg_scene::NodeId;
+use dwerg_scene::{Frame, NodeId};
 use smithay::{
     desktop::utils::{OutputPresentationFeedback, send_frames_surface_tree, take_presentation_feedback_surface_tree},
     reexports::{
@@ -56,6 +56,8 @@ pub struct FrameRecord {
     /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
     /// id of a window, neither of anything else.
     pub commits: Vec<(Option<u32>, String)>,
+    /// Where each window is drawn in it, in logical pixels of the output.
+    pub places: Vec<(WindowId, Rect)>,
 }
 
 /// What happened since the control socket forgot what was before.
@@ -94,6 +96,8 @@ struct Progress {
     /// The last frame could not be drawn, which the log has.
     failing: bool,
     feedback: Option<OutputPresentationFeedback>,
+    /// The time that the last frame shows.
+    shown_at: Time,
     /// The nodes that something is seen of in the last frame.
     shown: BTreeSet<NodeId>,
     /// The roots of the trees that committed since the last frame, wherever they are. Only with a log.
@@ -131,6 +135,13 @@ impl Progress {
 }
 
 impl State {
+    /// The time that a change of a motion counts from: that of the picture drawn last when things move, which can be ahead
+    /// of the clock. From an earlier one they would seem to jump by what they moved since.
+    pub(crate) fn moment(&self) -> Time {
+        let moving = self.frames.outputs.values().filter(|progress| progress.moving);
+        moving.map(|progress| progress.shown_at).min().unwrap_or_default().max(self.now())
+    }
+
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
         if self.mark(output) {
@@ -209,6 +220,7 @@ impl State {
             tracing::warn!(?output, "frames are drawn again");
         }
         progress.stage = Stage::Drawn;
+        progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
         let renderer = device.and_then(|device| self.backend.renderer(device));
@@ -216,8 +228,9 @@ impl State {
         let changed = submission != Submission::Unchanged;
         let captured = self.capture(output, &frame);
         if self.frames.log.is_some() {
-            let (stale, commits) = (self.stale(output), self.new_in(output));
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, captured, stale, commits };
+            let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(&frame));
+            let record =
+                FrameRecord { output, drawn_at, shown_at, changed, counters, captured, stale, commits, places };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }
@@ -288,6 +301,19 @@ impl State {
             (None, None) => (None, String::new()),
         };
         self.shown(output).filter(|root| committed.contains(*root)).map(name).collect()
+    }
+
+    /// Where a frame has each window.
+    fn places(&self, frame: &Frame) -> Vec<(WindowId, Rect)> {
+        let one = frame.scale;
+        let logical = |r: Rect| Rect::new(r.x / one, r.y / one, r.width / one, r.height / one);
+        let place = |root: &WlSurface| {
+            let (pictures, own) = self.surfaces.laid(root);
+            let node = pictures[own?].node;
+            frame.quads.iter().find(|quad| quad.node == node).map(|quad| logical(quad.rect))
+        };
+        let windows = self.desktop.layout().windows();
+        windows.filter_map(|window| Some((window.id, place(self.xdg.surface(window.id)?)?))).collect()
     }
 
     fn try_again(&mut self, output: OutputId) {

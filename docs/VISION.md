@@ -68,6 +68,11 @@ then on any Linux machine.
     when it returns they are back where they were, each window with its size and place. The same holds for a dock with
     two monitors, a closed lid, and a monitor that drops out for a second or announces itself twice.
 
+13. Four things that people know from other systems are part of the desktop. What is under way, a download, a build, a timer or a call, shows its
+    progress in the bar and, as far as the user allows, on the lock screen, and an app made with NativeDesktop gets the same on every system
+    with one call. Space shows a file large, out of its icon and back. A key over a running game shows how even its frames are and what it is set to.
+    And while the screen is shared, notifications, password managers and what else the user chose stay out of the picture the others get.
+
 ## How we know
 
 GNOME and Dwerg run side by side in the same virtual machine, driven by the same scripted input.

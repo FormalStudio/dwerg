@@ -13,6 +13,7 @@ mod typing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dwerg_anim::Motion;
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::DwergDesktopV1,
@@ -20,7 +21,7 @@ use dwerg_protocol::server::{
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
-use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene, Snap};
+use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene, Snap, Value};
 use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
@@ -31,12 +32,12 @@ use smithay::{
 
 pub(crate) use drag::Holder;
 pub(crate) use motion::rests_at;
-pub(crate) use parts::Number;
 use place::Spot;
 
 use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
+    desktop::Layer,
     output::Reserver,
     state::ClientState,
     surface::{Laid, picture_size, surface_size},
@@ -130,7 +131,8 @@ pub struct Shell {
     /// Those that call themselves something else since it was last told, and whether it is too early to tell it again.
     renamed: BTreeSet<WindowId>,
     told_names: bool,
-    numbers: BTreeMap<Number, ProgressId>,
+    /// How far each window is pointed at, for the parts that show it.
+    hovers: BTreeMap<WindowId, ProgressId>,
     /// The window whose preview is pointed at.
     hovered: Option<WindowId>,
     /// What darkens each output behind a dialog.
@@ -170,7 +172,7 @@ impl Shell {
             listed: BTreeSet::new(),
             renamed: BTreeSet::new(),
             told_names: false,
-            numbers: BTreeMap::new(),
+            hovers: BTreeMap::new(),
             hovered: None,
             dims: BTreeMap::new(),
             wanted: None,
@@ -435,7 +437,8 @@ impl State {
         let radius = s.radius.unwrap_or_else(|| place::radius(s.role));
         // An item can be drawn before the panel that says where it is.
         let lost = !s.anchors.is_empty() && s.role == Role::BarItem && spot.is_none();
-        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| visible(s.role, self.desktop.view()) && !lost);
+        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| self.is_there(s.role) && !lost);
+        let overview = self.with_overview(s.role, rect.at_rest(), output.size());
         let tree = self.surfaces.tree_node(&s.surface);
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
         let moved = before.is_some_and(|before| (before.x, before.y) != (rect.at_rest().x, rect.at_rest().y));
@@ -446,6 +449,9 @@ impl State {
             node.rect = rect;
             node.radius = frame.and_then(|frame| frame.radius()).unwrap_or_else(|| radius.into());
             node.visible = show.unwrap_or(node.visible);
+            if let Some((opacity, down)) = overview {
+                (node.opacity, node.transform.y) = (opacity, down);
+            }
         }
         if let Some(tree) = tree.and_then(|tree| self.scene.node_mut(tree)) {
             tree.rect = picture;
@@ -557,26 +563,66 @@ impl State {
         }
     }
 
-    pub(crate) fn overview_changed(&mut self) {
+    /// Whether something of a surface that does not open and close by itself is in the picture, or on its way there.
+    fn is_there(&self, role: Role) -> bool {
+        visible(role, self.desktop.view()) || place::layer(role) == Layer::Overview && self.desktop.has_overview()
+    }
+
+    /// The opacity and the way down of what belongs to the overview, which come and go with it.
+    fn with_overview(&self, role: Role, rect: Rect, output: Size) -> Option<(Value, Value)> {
+        let along = |values: [f64; 3]| {
+            let stops = values.into_iter().enumerate().map(|(view, value)| (view as f64, Motion::at(value)));
+            Value::Shared { progress: self.desktop.overview(), stops: stops.collect() }
+        };
+        let below = output.height - rect.y;
+        match role {
+            Role::Dash => Some((along([0., 1., 1.]), along([below, 0., 0.]))),
+            Role::Search => Some((along([0., 1., 1.]), 0.0.into())),
+            Role::Labels => Some((along([0., 1., 0.]), 0.0.into())),
+            Role::GridPage => Some((1.0.into(), along([below, below, 0.]))),
+            _ => None,
+        }
+    }
+
+    fn overview_surfaces(&self) -> Vec<usize> {
+        let of_overview = |i: &usize| place::layer(self.shell.surfaces[*i].role) == Layer::Overview;
+        (0..self.shell.surfaces.len()).filter(of_overview).collect()
+    }
+
+    /// Shows what belongs to the overview while anything of that is in the picture, and hides it afterwards.
+    pub(crate) fn place_overview(&mut self) {
+        self.overview_surfaces().into_iter().for_each(|i| self.place_again(i));
+        if self.desktop.has_overview() {
+            self.lay_labels();
+        }
+    }
+
+    /// The overview goes another way from now on. The shell makes its one commit for it.
+    pub(crate) fn overview_begins(&mut self) {
         self.tell_overview();
-        self.take_numbers();
         self.close_popups(None, Reason::Desktop);
-        for i in 0..self.shell.surfaces.len() {
-            let role = self.shell.surfaces[i].role;
-            if matches!(role, Role::Dash | Role::Search | Role::Labels | Role::GridPage) {
-                self.place_again(i);
-                let s = &mut self.shell.surfaces[i];
-                let shown = visible(role, self.desktop.view());
-                // Or the dash would have the keys of the next search.
-                s.keyboard &= shown;
-                let shown = shown && s.node.is_some();
-                self.tell_visibility(i, shown);
-                if shown {
-                    self.tell_position(i);
-                }
+        for i in self.overview_surfaces() {
+            let s = &mut self.shell.surfaces[i];
+            let shown = visible(s.role, self.desktop.view());
+            // Or the dash would have the keys of the next search.
+            s.keyboard &= shown;
+            if shown && s.node.is_some() {
+                self.tell_visibility(i, true);
             }
         }
-        self.lay_labels();
+    }
+
+    /// The overview is where it was going.
+    pub(crate) fn overview_rests(&mut self) {
+        self.tell_overview_settled();
+        for i in self.overview_surfaces() {
+            let s = &self.shell.surfaces[i];
+            let shown = visible(s.role, self.desktop.view()) && s.node.is_some();
+            self.tell_visibility(i, shown);
+            if shown {
+                self.tell_position(i);
+            }
+        }
     }
 
     /// The shell's surface that has the keyboard.
@@ -656,9 +702,7 @@ impl State {
         let gone: Vec<_> = self.shell.ghosts.extract_if(.., |ghost| ghost.on == output).collect();
         gone.into_iter().for_each(|ghost| self.remove_ghost(ghost));
         self.shell.dims.remove(&output);
-        if let Some(progress) = self.shell.numbers.remove(&Number::Workspace(output)) {
-            self.scene.remove_progress(progress);
-        }
+        self.desktop.forget_output(&mut self.scene, output);
         let next = self.outputs.ids().first().copied();
         for i in 0..self.shell.surfaces.len() {
             if self.shell.surfaces[i].on != output {
@@ -734,13 +778,17 @@ struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);
 impl GlobalDispatch2<DwergShellV1, State> for Global {
     fn bind(
         &self,
-        _: &mut State,
+        state: &mut State,
         _: &DisplayHandle,
         client: &Client,
         resource: New<DwergShellV1>,
         init: &mut DataInit<'_, State>,
     ) {
-        let locks = client.get_data::<ClientState>().is_some_and(|data| data.kind == Kind::Lock);
+        let kind = client.get_data::<ClientState>().map(|data| &data.kind);
+        let locks = kind == Some(&Kind::Lock);
+        if kind == Some(&Kind::Shell) {
+            state.stop_waiting_for_the_shell();
+        }
         init.init(resource, Bound { locks });
     }
 
