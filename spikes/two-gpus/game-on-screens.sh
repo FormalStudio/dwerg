@@ -19,6 +19,10 @@ flock 9
 ssh g815 "bash -s" <<S
 R=~/build/dwerg-feel-runs; O=\$R/$name; I=$dir/runs/$name
 pkill -f "[f]eel.py record"; sudo -n -u fstest1 rm -rf -- $dir/runs/$name; mkdir -p "\$O"
+# The end of a session ends every login of fstest1, FormalShell's test rig included.
+others() { loginctl list-sessions --no-legend | awk '\$3 == "fstest1" && /[ ]user[ ]/'; }
+for _ in \$(seq 60); do [ -z "\$(others)" ] && break; sleep 5; done
+[ -z "\$(others)" ] || { echo "someone else is logged in as fstest1: \$(others)"; exit 1; }
 bash \$R/calm.sh >&2
 { p=
   for _ in \$(seq 900); do p=\$(sudo -n -u fstest1 cat \$I/pid 2>/dev/null) && break; sleep 0.5; done
