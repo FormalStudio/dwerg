@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `d00ee84a348b77f2cfe05e62b860292bfb5bb9c6`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `2e20cd6957c925c5cb16dbbd6e5b8081a7e23276`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -35,6 +35,14 @@ which ShojiWM keeps using and which nothing here touches.
 | `9e60f632` | A viewport made after the first picture is checked for whole sizes. A second viewport or fractional scale is an error of the object that was asked | Our own check in `surface/mod.rs` can go | No |
 | `292f4c27` | A new buffer scale or transform counts without a new buffer | It was ignored until the next picture | No |
 | `d00ee84a` | Tests for the four above, from a client's side | | No |
+| `0d0a9af1` | A test for `d6f6dd7b` on a window's own framebuffer | A pbuffer stands in for the window | No |
+| `b9feb6dd` | A new subsurface and the order of subsurfaces wait for the parent's commit, like the position since `714adde9` | It was shown at 0,0 until the parent committed | No |
+| `3eae2724` | A viewport or a crop on a turned buffer draws the right part, and the damage and opaque parts of memory and texture elements follow the transform | Whatever is drawn with an element of Smithay; `picture.rs` inverts itself and does not change | No |
+| `2e20cd69` | A drag by touch that is cancelled ends the touch for the client | It went on getting motion and up | No |
+
+A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
+Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium
+(`WaylandFrameManager`) and Firefox (`moz_container_wayland_invalidate`) commit the parent after they make one.
 
 These came out different from `formal`:
 
