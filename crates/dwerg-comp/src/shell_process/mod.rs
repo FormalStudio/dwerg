@@ -17,7 +17,7 @@ use rustix::{
 };
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
-use crate::{State, access::Kind, process};
+use crate::{State, access::Kind, process, time::TimerId};
 
 /// So many ends within this time, and it starts without its plugins.
 const LIMIT: usize = 3;
@@ -36,8 +36,8 @@ pub struct ShellProcess {
     child: Option<Child>,
     /// Says whether it has run at all, when it is in a scope: `systemd-run` ends in its place when there is none to be had.
     ran: Option<UnixStream>,
-    /// It has the desktop's own protocol.
-    is_there: bool,
+    /// When it is ended for not having the desktop's own protocol yet.
+    patience: Option<TimerId>,
     command: Vec<OsString>,
     display: String,
     /// When it ended, within the last minute.
@@ -52,10 +52,6 @@ impl ShellProcess {
     /// The number of the process, while there is one.
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
-    }
-
-    pub(crate) fn has_come(&mut self) {
-        self.is_there = true;
     }
 }
 
@@ -133,18 +129,25 @@ impl State {
         if let Err(error) = may_be_killed(child.id()) {
             tracing::warn!(%error, "the shell is as protected from the end of memory as the compositor");
         }
-        let pid = child.id();
         let shell = &mut self.shell_process;
-        (shell.child, shell.ran, shell.is_there) = (Some(child), ran, false);
+        (shell.child, shell.ran) = (Some(child), ran);
         self.insert_client(ours, Kind::Shell);
-        self.at(self.now() + COMES, move |state| state.shell_should_be_there(pid));
+        let patience = self.at(self.now() + COMES, Self::shell_should_be_there);
+        self.shell_process.patience = Some(patience);
         Ok(())
     }
 
+    /// It has the desktop's own protocol, or has ended.
+    pub(crate) fn stop_waiting_for_the_shell(&mut self) {
+        if let Some(patience) = self.shell_process.patience.take() {
+            self.cancel(patience);
+        }
+    }
+
     /// Ends one that hangs before anything of it is seen, which counts as any other end.
-    fn shell_should_be_there(&mut self, pid: u32) {
-        let shell = &mut self.shell_process;
-        let Some(child) = shell.child.as_mut().filter(|child| child.id() == pid && !shell.is_there) else { return };
+    fn shell_should_be_there(&mut self) {
+        self.shell_process.patience = None;
+        let Some(child) = &mut self.shell_process.child else { return };
         tracing::error!("the shell has not connected in {COMES:?}");
         if let Err(error) = child.kill() {
             tracing::error!(%error, "it cannot be ended");
@@ -166,6 +169,7 @@ impl State {
     fn shell_ended(&mut self) {
         let status = self.shell_process.child.take().map(|mut child| child.wait());
         tracing::error!(?status, "the shell ended");
+        self.stop_waiting_for_the_shell();
         let now = self.now();
         let shell = &mut self.shell_process;
         let by_itself = status.and_then(Result::ok).is_some_and(|status| status.code().is_some());

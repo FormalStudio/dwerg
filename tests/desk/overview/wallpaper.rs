@@ -129,15 +129,22 @@ fn a_file_that_is_no_picture_is_a_line_in_the_log() {
     assert!(desk.is_alive());
 }
 
-/// The compositor answers all the while, and never later than a frame at 60 Hz allows.
+/// The compositor answers all the while, and never works on it for longer than a frame at 60 Hz allows.
 #[test]
 fn a_large_wallpaper_holds_nothing_up() {
     let desk = Desk::with(DeskOptions { outputs: vec!["2560x1440".into()], clock: ClockKind::Real, shell: vec![] });
     let noise = |x: u32, y: u32| [((x * 7) ^ (y * 13)) as u8, ((x * 3) ^ y) as u8, (x ^ (y * 5)) as u8, 255];
-    let path = desk.dir().join("large.png");
     let (width, height) = (5000, 3000);
     let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| noise(x, y))).collect();
-    golden::write(&path, &Image { width, height, pixels }).unwrap();
+    let image = Image { width, height, pixels };
+    let path = desk.dir().join("large.png");
+    golden::write(&path, &image).unwrap();
+    // What it had of a processor, since the time on a clock is also that of all else on the computer.
+    let thread = format!("/proc/{0}/task/{0}/schedstat", desk.pid());
+    let worked = || {
+        let ran = std::fs::read_to_string(&thread).unwrap();
+        Duration::from_nanos(ran.split_whitespace().next().unwrap().parse().unwrap())
+    };
     let before = desk.report().frames.len();
     desk.control(&Command::Wallpaper { path: Some(path) });
     let mut waits = Vec::new();
@@ -145,15 +152,15 @@ fn a_large_wallpaper_holds_nothing_up() {
     // The first frame after this is the one with the picture in it.
     while desk.report().frames.len() == before {
         assert!(begin.elapsed() < Duration::from_secs(30));
-        let asked = Instant::now();
+        let asked = worked();
         desk.control(&Command::Pointer { x: 10., y: 10. });
-        waits.push(asked.elapsed());
+        waits.push(worked() - asked);
         std::thread::sleep(ms(1));
     }
     waits.sort_unstable();
     let late = waits[waits.len() * 99 / 100];
-    println!("{} answers, 99 of 100 within {late:?}, the last after {:?}", waits.len(), waits.last());
-    assert!(waits.len() > 50 && late < ms(16), "{} answers, {late:?}", waits.len());
+    println!("{} answers, 99 of 100 for {late:?}, the longest {:?}", waits.len(), waits.last());
+    assert!(waits.len() > 50 && late < ms(8), "{} answers, {late:?}", waits.len());
 }
 
 /// What text on a colour is held against, as WCAG has it.

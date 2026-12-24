@@ -31,7 +31,7 @@ pub(super) const OVERVIEW_COLOR: u32 = 0xff18_181b;
 /// How much of the blurred wallpaper shows over that. White text on it has a contrast of 6 where the wallpaper is white.
 const WALLPAPER: f64 = 0.28;
 /// The icon that the shell lays over a preview's lower edge hangs out by this much.
-const PICKER: Picker = Picker::Inside { edge: 24., hangs: 20.5, apart: 12. };
+const PICKER: Picker = Picker::Inside { edge: 24., hangs: 45., apart: 12. };
 
 /// What is on one output.
 #[derive(Debug)]

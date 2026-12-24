@@ -1,1 +1,224 @@
-//! The real shell: panel, dash, search and labels.
+//! The top bar.
+
+use std::time::Duration;
+
+use dwerg_comp::control::Command;
+use dwerg_test::{Image, Role, budget, golden};
+
+use crate::stage::{ENTER, ESCAPE, LEFT, LEFT_KEY, RIGHT, Scene, Stage, TAB, around, changed, gnome, near};
+
+#[test]
+fn the_bar_is_where_gnomes_is() {
+    let stage = Scene::default().open();
+    let rest = stage.bar(1, 32);
+    let lit = |from: u32, to: u32| {
+        around((0..32).flat_map(|y| (from..to).map(move |x| (x, y))).filter(|(x, y)| rest.at(*x, *y)[0] > 40))
+    };
+    for (dot, span) in gnome("notification", ".workspace-dot").into_iter().zip([(0, 46), (46, 72)]) {
+        near("a dot", lit(span.0, span.1), dot);
+    }
+    for (id, places) in [("#panelActivities.panel-button", 1), (".panel-button.clock-display", 1), (".panel-button", 2)]
+    {
+        // GNOME's machine had two keyboard layouts, so its first plain button is the input source.
+        let button = gnome("notification", id)[places - 1];
+        let [x, y, width, height] = button;
+        stage.point((x + width / 2) as f64, 1.);
+        near(id, changed(&rest, &stage.bar(1, 32)), [x + 3, y + 3, width - 6, height - 6]);
+    }
+}
+
+#[test]
+fn the_bar_in_dark_and_light() {
+    let outputs = ["1280x720", "1600x900@60*1.25", "1920x1080@60*1.5", "2560x1440@60*2"];
+    for (name, dark) in [("dark", true), ("light", false)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &outputs, settings: &settings, ..Scene::default() }.open();
+        for (i, (scale, height)) in [("1", 32), ("1.25", 40), ("1.5", 48), ("2", 64)].into_iter().enumerate() {
+            golden!("shell", &format!("bar-{name}-{scale}x"), stage.bar(i as u32 + 1, height));
+        }
+    }
+}
+
+#[test]
+fn a_theme_a_large_text_and_a_line_from_the_right() {
+    let theme = "[appearance]\ndark = true\ncolours = { bar = \"#100f0f\", on-bar = \"#fffcf0\" }";
+    golden!("shell", "bar-theme", Scene { settings: theme, ..Scene::default() }.open().bar(1, 32));
+    let large = "appearance.dark = true\nfonts.scale = 2.0";
+    golden!("shell", "bar-large", Scene { settings: large, ..Scene::default() }.open().bar(1, 64));
+    let arabic = Scene { language: "ar_EG.UTF-8", clock: "10:10\u{2002}24/12", ..Scene::default() };
+    golden!("shell", "bar-rtl", arabic.open().bar(1, 32));
+    // Lists of its own, a clock that is long and at the edge, and more workspaces than two.
+    let settings =
+        "appearance.dark = true\nbar = { left = [\"status\"], center = [], right = [\"workspaces\", \"clock\"] }";
+    let clock = "miércoles, 24 de septiembre\u{2002}10:10:10";
+    let other = Scene { outputs: &["640x480"], settings, clock, ..Scene::default() }.open();
+    golden!("shell", "bar-lists", other.bar(1, 32));
+}
+
+#[test]
+fn a_click_opens_the_overview_and_a_pointer_that_leaves_leaves_no_trace() {
+    let stage = Scene { outputs: &["1280x720"], ..Scene::default() }.open();
+    let rest = stage.bar(1, 32);
+    stage.point(36., 0.);
+    let hovered = stage.bar(1, 32);
+    stage.button(true);
+    let pressed = stage.bar(1, 32);
+    golden!("shell", "bar-pressed", pressed);
+    stage.point(640., 400.);
+    assert!(rest == stage.bar(1, 32), "let go here it would do nothing");
+    stage.button(false);
+    stage.point(36., 0.);
+    assert!(hovered == stage.bar(1, 32) && hovered != pressed);
+    stage.click(LEFT);
+    let open = stage.bar(1, 32);
+    golden!("shell", "bar-open", open);
+    assert!(rest != hovered && hovered != open);
+    stage.click(LEFT);
+    stage.point(640., 400.);
+    assert!(stage.bar(1, 32) == rest);
+}
+
+#[test]
+fn keys_go_through_the_bar_and_open_what_they_are_on() {
+    let stage = Scene { outputs: &["1280x720"], focus: Some("focus-bar"), ..Scene::default() }.open();
+    let first = stage.bar(1, 32);
+    stage.key(TAB);
+    golden!("shell", "bar-focus", stage.bar(1, 32));
+    stage.key(RIGHT);
+    assert!(stage.bar(1, 32) != first);
+    stage.key(RIGHT);
+    assert!(stage.bar(1, 32) == first, "it goes round the end");
+    stage.key(ENTER);
+    assert!(stage.bar(1, 32) != first);
+    // The keyboard is the search entry's then, whose Escape closes the overview.
+    stage.key(ESCAPE);
+    let rest = stage.bar(1, 32);
+    stage.key(RIGHT);
+    assert!(first != rest && rest == stage.bar(1, 32), "the bar has let go of the keyboard");
+}
+
+#[test]
+fn the_keyboard_goes_on_from_an_item_that_goes() {
+    let mut stage = Scene { outputs: &["1280x720"], focus: Some("focus-layouts"), ..Scene::default() }.open();
+    stage.key(TAB);
+    let clock = stage.bar(1, 32);
+    stage.key(TAB);
+    let two = stage.bar(1, 32);
+    let _second = stage.app.window("org.example.Files", (400, 300), 0xff80_8080);
+    stage.app.sync();
+    stage.rest(|_| true);
+    let one = stage.bar(1, 32);
+    assert!(changed(&two, &one)[0] > 1100, "the layout is gone");
+    stage.key(LEFT_KEY);
+    let before = stage.bar(1, 32);
+    stage.key(RIGHT);
+    assert!(before != one && stage.bar(1, 32) == one, "the item after it had the keyboard");
+    assert!(changed(&clock, &before)[0] > 1100, "and the one before that is the clock");
+}
+
+/// The bar's beginning, or its whole width, while something is held at five places of its way.
+fn on_the_way(stage: &Stage, part: (u32, u32, u32, u32), hold: impl Fn(f64) -> Command) -> Image {
+    // It says that it begins to move, which the shell may answer once.
+    stage.desk.control(&hold(0.));
+    stage.rest(|_| true);
+    let mut pictures = Vec::new();
+    let cost = stage.desk.cost(|| {
+        for at in [0., 0.25, 0.5, 0.75, 1.] {
+            stage.desk.control(&hold(at));
+            stage.desk.frame();
+            pictures.push(stage.desk.capture(1).part(part));
+        }
+    });
+    budget!("shell", "motion-commits", cost.commits());
+    assert_eq!(cost.commits(), 0, "the shell draws nothing for it, not {:?}", cost.commits);
+    Image::row(&pictures)
+}
+
+#[test]
+fn the_dots_go_along_with_a_swipe() {
+    let between = |at| Command::Hold { overview: None, workspace: Some((1, at)) };
+    let dark = Scene { outputs: &["1280x720@60*2"], ..Scene::default() }.open();
+    golden!("shell", "bar-swipe", on_the_way(&dark, (0, 0, 176, 64), between));
+    let settings = "appearance.dark = false\nfonts.scale = 2.0";
+    let arabic = Scene { outputs: &["1280x720"], language: "ar_EG.UTF-8", settings, ..Scene::default() }.open();
+    golden!("shell", "bar-swipe-rtl-large", on_the_way(&arabic, (1104, 0, 176, 64), between));
+}
+
+#[test]
+fn the_bar_goes_along_with_the_overview() {
+    let way = |at| Command::Hold { overview: Some(at), workspace: None };
+    for (name, dark) in [("dark", true), ("light", false)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x960@60*2"], settings: &settings, ..Scene::default() }.open();
+        golden!("shell", &format!("bar-overview-{name}"), on_the_way(&stage, (0, 0, 1280, 64), way));
+    }
+}
+
+#[test]
+fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
+    // The light look has a second one for the overview that has come to rest.
+    for (dark, times) in [(true, 1), (false, 2)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
+        for command in [Command::Overview { view: 1 }, Command::Overview { view: 0 }] {
+            let cost = stage.desk.cost(|| {
+                stage.desk.control(&command);
+                stage.desk.advance(Duration::from_millis(500));
+            });
+            let bar = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(Role::Panel));
+            let bar = bar.map(|(_, commits)| commits).sum::<u64>();
+            assert!((1..=times).contains(&bar), "{bar} for {command:?}, dark {dark}");
+        }
+    }
+}
+
+#[test]
+fn nothing_is_drawn_again_when_the_overview_has_come_to_rest() {
+    // In the light look the dots are cut in other pieces for the way, as they change their ink, and once more after it.
+    for (dark, times) in [(true, 1), (false, 2)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
+        stage.overview(1);
+        stage.overview(0);
+        for view in [1, 0] {
+            let cost = stage.desk.cost(|| {
+                stage.desk.control(&Command::Overview { view });
+                for _ in 0..25 {
+                    std::thread::sleep(Duration::from_millis(30));
+                    stage.desk.advance(Duration::from_millis(100));
+                }
+            });
+            let of = |wanted: Role| -> u64 {
+                let these = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(wanted));
+                these.map(|(_, commits)| commits).sum()
+            };
+            let (bar, dash) = (of(Role::Panel), of(Role::Dash));
+            assert!((1..=times).contains(&bar) && dash == 1, "{bar} and {dash}, dark {dark}, to {view}");
+        }
+    }
+}
+
+/// GPUI would draw a window that is not in use 30 times a second, and no surface of the shell is ever in use to it.
+#[test]
+fn the_bar_answers_in_the_next_frame_also_right_after_another_answer() {
+    let stage = Scene { outputs: &["640x480"], ..Scene::default() }.open();
+    for view in [1, 0].repeat(5) {
+        let cost = stage.desk.cost(|| {
+            stage.desk.control(&Command::Overview { view });
+            stage.desk.frame();
+        });
+        let bar = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(Role::Panel));
+        assert_eq!(bar.map(|(_, commits)| commits).sum::<u64>(), 1, "to {view}");
+    }
+}
+
+#[test]
+fn the_bar_stays_as_it_was_when_the_shell_is_killed() {
+    let stage = Scene { outputs: &["1280x720"], settings: "appearance.dark = false", ..Scene::default() }.open();
+    let before = stage.bar(1, 32);
+    let shell = stage.desk.report().shell.unwrap();
+    std::process::Command::new("kill").args(["-9", &shell.to_string()]).status().unwrap();
+    stage.desk.until("the shell is gone", |report| report.shell != Some(shell));
+    stage.desk.frame();
+    assert!(stage.bar(1, 32) == before);
+}

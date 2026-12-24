@@ -9,9 +9,22 @@
 //! its own section to [`Settings`] as a struct with `#[serde(default)]`.
 #![warn(missing_docs)]
 
-use std::path::PathBuf;
+mod check;
+mod write;
+
+use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+pub use check::Mistake;
+pub use write::{NotWritten, PinChange, of_pin, write_pin};
+
+/// The user's file, whether it is there or not. `variable` is the environment.
+pub fn user_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let set = |name| variable(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let folder = set("XDG_CONFIG_HOME").or_else(|| Some(set("HOME")?.join(".config")))?;
+    Some(folder.join("dwerg/settings.toml"))
+}
 
 /// Where a value comes from. A later one wins over an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,16 +37,6 @@ pub enum Origin {
     User,
 }
 
-/// A layer that could not be read.
-#[derive(Debug, thiserror::Error)]
-#[error("{origin:?}: {error}")]
-pub struct Invalid {
-    /// Which one.
-    pub origin: Origin,
-    /// What is wrong, with the line.
-    pub error: String,
-}
-
 /// How things look.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -44,11 +47,122 @@ pub struct Appearance {
     pub reduced_motion: bool,
     /// How strong a blur is, from 0 for none to 1.
     pub blur: f64,
+    /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
+    pub colours: BTreeMap<String, String>,
+    /// The icon theme, by the name of its folder.
+    pub icons: String,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { dark: false, reduced_motion: false, blur: 1. }
+        Self { dark: false, reduced_motion: false, blur: 1., colours: BTreeMap::new(), icons: "Adwaita".into() }
+    }
+}
+
+/// Text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Fonts {
+    /// How much larger than its set size all text is.
+    pub scale: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Self { scale: 1. }
+    }
+}
+
+/// The top bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Bar {
+    /// Its items from the edge where a line of text begins.
+    pub left: Vec<String>,
+    /// Its items in the middle.
+    pub center: Vec<String>,
+    /// Its items up to the edge where a line of text ends.
+    pub right: Vec<String>,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        let list = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
+        Self {
+            left: list(&["workspaces"]),
+            center: list(&["clock"]),
+            right: list(&["plugins", "tray", "indicators", "input", "status"]),
+        }
+    }
+}
+
+/// How many hours the clock counts to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Hours {
+    /// 0 to 23.
+    #[serde(rename = "24h")]
+    Day,
+    /// Twice 1 to 12.
+    #[serde(rename = "12h")]
+    HalfDay,
+}
+
+/// The clock in the bar.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Clock {
+    /// Its hours, or the region's.
+    pub format: Option<Hours>,
+    /// The day and the month.
+    pub date: bool,
+    /// The day of the week.
+    pub weekday: bool,
+    /// The seconds.
+    pub seconds: bool,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self { format: None, date: true, weekday: false, seconds: false }
+    }
+}
+
+/// What a click on an app in the dock does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Click {
+    /// Goes to the app's window, or starts it.
+    #[default]
+    Focus,
+    /// The same, and out of sight when it is there already.
+    FocusOrMinimise,
+    /// Opens another window.
+    NewWindow,
+}
+
+/// The dash of the overview, and the dock it becomes on the desktop.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Dock {
+    /// The apps that are always in it, by the names of their desktop files.
+    pub pinned: Vec<String>,
+    /// What a click does.
+    pub click: Click,
+    /// Whether running apps that are not pinned are in it.
+    pub running: bool,
+    /// The largest size of an icon, or GNOME's.
+    pub icon_size: Option<u32>,
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        let gnome = ["Epiphany", "Calendar", "Music", "Nautilus", "Software", "TextEditor"];
+        Self {
+            pinned: gnome.iter().map(|app| format!("org.gnome.{app}")).collect(),
+            click: Click::Focus,
+            running: true,
+            icon_size: None,
+        }
     }
 }
 
@@ -67,6 +181,10 @@ pub struct Access {
 struct Values {
     appearance: Appearance,
     access: Access,
+    fonts: Fonts,
+    bar: Bar,
+    clock: Clock,
+    dock: Dock,
 }
 
 /// All settings, with where each comes from.
@@ -76,29 +194,47 @@ pub struct Settings {
     pub appearance: Appearance,
     /// Who may do what others may not.
     pub access: Access,
+    /// Text.
+    pub fonts: Fonts,
+    /// The top bar.
+    pub bar: Bar,
+    /// The clock in the bar.
+    pub clock: Clock,
+    /// The dash and the dock.
+    pub dock: Dock,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
 }
 
 impl Settings {
     /// Reads layers over the defaults, each as the text of a TOML file. The order is the origins', not the given one.
-    /// One wrong layer makes the whole invalid, and the caller keeps the settings it has.
-    pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>) -> Result<Self, Invalid> {
-        let mut read = Vec::new();
+    ///
+    /// Each key stands on its own: a wrong value leaves its key as it was in `last`, and an unknown one counts for
+    /// nothing. A layer that is not TOML stays as it was there as a whole. All of that is told.
+    pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>, last: &Self) -> (Self, Vec<Mistake>) {
+        let (mut read, mut mistakes) = (Vec::new(), Vec::new());
         for (origin, text) in layers {
-            // As the whole type first, since only that knows the line of a wrong value.
-            let checked = toml::from_str::<Values>(&text).and_then(|_| toml::from_str::<toml::Table>(&text));
-            match checked {
-                Ok(table) => read.push((origin, table)),
-                Err(error) => return Err(Invalid { origin, error: error.to_string() }),
-            }
+            let before = last.layers.iter().find(|(of, _)| *of == origin).map(|(_, table)| table);
+            let table = check::layer(&origin, &text, before, &mut mistakes);
+            read.push((origin, table));
         }
         read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
-        let values: Values =
-            all.try_into().map_err(|e: toml::de::Error| Invalid { origin: Origin::User, error: e.to_string() })?;
-        Ok(Self { appearance: values.appearance, access: values.access, layers: read })
+        let Values { appearance, access, fonts, bar, clock, dock } = match all.try_into() {
+            Ok(values) => values,
+            Err(error) => {
+                let error: toml::de::Error = error;
+                mistakes.push(Mistake {
+                    origin: Origin::User,
+                    key: String::new(),
+                    line: None,
+                    error: error.to_string(),
+                });
+                return (last.clone(), mistakes);
+            }
+        };
+        (Self { appearance, access, fonts, bar, clock, dock, layers: read }, mistakes)
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.
@@ -125,22 +261,57 @@ fn merge(into: &mut toml::Table, from: &toml::Table) {
 mod tests {
     use super::*;
 
+    fn read(layers: impl IntoIterator<Item = (Origin, &'static str)>) -> Settings {
+        let layers = layers.into_iter().map(|(origin, text)| (origin, text.to_owned()));
+        let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+        assert_eq!(mistakes, []);
+        settings
+    }
+
     #[test]
     fn the_user_wins_over_a_plugin_and_each_value_knows_its_origin() {
-        let settings = Settings::from_layers([
-            (Origin::User, "[appearance]\ndark = true".into()),
-            (Origin::Plugin("calm".into()), "[appearance]\ndark = false\nreduced-motion = true".into()),
-        ])
-        .unwrap();
-        assert_eq!(settings.appearance, Appearance { dark: true, reduced_motion: true, blur: 1. });
+        let calm = Origin::Plugin("calm".into());
+        let settings = read([
+            (Origin::User, "[appearance]\ndark = true"),
+            (calm.clone(), "[appearance]\ndark = false\nreduced-motion = true"),
+        ]);
+        assert!(settings.appearance.dark && settings.appearance.reduced_motion);
         assert_eq!(settings.origin("appearance.dark"), &Origin::User);
-        assert_eq!(settings.origin("appearance.reduced-motion"), &Origin::Plugin("calm".into()));
+        assert_eq!(settings.origin("appearance.reduced-motion"), &calm);
         assert_eq!(settings.origin("access.programs"), &Origin::Default);
     }
 
     #[test]
-    fn a_wrong_value_names_its_line() {
-        let error = Settings::from_layers([(Origin::User, "[appearance]\n\ndark = 3".into())]).unwrap_err();
-        assert!(error.error.contains("line 3"), "{error}");
+    fn a_list_of_the_user_takes_the_place_of_the_default_and_leaves_the_others() {
+        let settings =
+            read([(Origin::User, "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"")]);
+        assert!(settings.bar.left.is_empty());
+        assert_eq!(settings.bar.center, ["clock"]);
+        assert_eq!((settings.clock.format, settings.clock.date), (Some(Hours::HalfDay), true));
+        assert_eq!((settings.dock.click, settings.dock.running), (Click::NewWindow, true));
+    }
+
+    #[test]
+    fn a_mistake_costs_its_own_key_only_and_names_its_line() {
+        let last = read([(Origin::User, "[appearance]\ndark = true\n[fonts]\nscale = 1.5")]);
+        let text = "[appearance]\ndark = 3\nicons = \"Mine\"\ncolours = { a = \"#fff\", b = 1 }\n\n\
+                    [dock]\npinned = [\"mine.A\"]\nrunning = 1\n[dock2]\nx = 1\ny = 2";
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, text.into())], &last);
+        assert_eq!(settings.dock.pinned, ["mine.A"]);
+        assert_eq!((settings.appearance.dark, &*settings.appearance.icons), (true, "Mine"), "dark is as it was");
+        assert_eq!(settings.appearance.colours, BTreeMap::from([("a".into(), "#fff".into())]));
+        assert_eq!((settings.dock.running, settings.fonts.scale), (true, 1.), "and what it never was is the default");
+        let mut told: Vec<_> = mistakes.iter().map(|mistake| (&*mistake.key, mistake.line)).collect();
+        told.sort();
+        let lines = [("appearance.colours.b", 4), ("appearance.dark", 2), ("dock.running", 8), ("dock2", 9)];
+        assert_eq!(told, lines.map(|(key, line)| (key, Some(line))));
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_leaves_everything_as_it_was() {
+        let last = read([(Origin::User, "[appearance]\ndark = true")]);
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, "[fonts]\nscale = 2\n[dock".into())], &last);
+        assert_eq!(settings, last);
+        assert!(mistakes[0].to_string().contains("line 3"), "{}", mistakes[0]);
     }
 }

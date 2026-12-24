@@ -185,7 +185,7 @@ fn previews_are_apart_and_inside_on_any_output() {
 #[test]
 fn previews_and_their_icons_stay_in_the_workspace() {
     const EDGE: f64 = 24.;
-    const HANGS: f64 = 20.5;
+    const HANGS: f64 = 45.;
     const APART: f64 = 12.;
     let picker = Picker::Inside { edge: EDGE, hangs: HANGS, apart: APART };
     let sizes: [(&str, &dyn Fn(u32) -> Size); 4] = [

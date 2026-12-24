@@ -4,7 +4,10 @@ use dwerg_test::{Role, golden};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
-use crate::windows::{app, rgba, window_at};
+use crate::{
+    stage::Scene,
+    windows::{app, rgba, window_at},
+};
 
 fn reduce_motion(desk: &Desk) {
     desk.control(&Command::Settings { toml: "[appearance]\nreduced-motion = true".into() });
@@ -262,7 +265,10 @@ fn a_fullscreen_window_becomes_a_preview_and_fills_the_output_again() {
     assert!(desk.capture(1) == full);
 }
 
-/// Each preview, and the icon of 64 pixels that the shell hangs 20.5 out of it, in the picture of the workspace.
+/// How far an icon is below its preview.
+const HANGS: f64 = 45.;
+
+/// Each preview, and the icon of 64 pixels that the shell hangs 45 out of it, in the picture of the workspace.
 #[test]
 fn previews_and_their_icons_stay_in_the_workspace() {
     const PAPER: [u8; 4] = [250, 250, 250, 255];
@@ -298,10 +304,31 @@ fn previews_and_their_icons_stay_in_the_workspace() {
         for (_, [x, y, width, height]) in places {
             let within = *x >= left + 23. && x + width <= 1920. - left - 23. && *y >= top + 23.;
             assert!(
-                within && y + height + 20.5 <= bottom - 23.,
+                within && y + height + HANGS <= bottom - 23.,
                 "{count}: {x} {y} {width} {height} in {left} {top} {bottom}"
             );
         }
         desk.control(&Command::Reset);
     }
+}
+
+/// The shell hangs the icons, and the compositor leaves room for them.
+#[test]
+fn the_icons_of_the_shell_hang_as_far_out_as_there_is_room_for() {
+    let folder = tempfile::tempdir().unwrap();
+    let icon = folder.path().join("green.png");
+    let pixels = [0, 255, 0, 255].repeat(64 * 64);
+    golden::write(&icon, &dwerg_test::Image { width: 64, height: 64, pixels }).unwrap();
+    let apps = [("Green", icon.to_str().unwrap())];
+    let settings = "appearance.dark = true\ndock.pinned = []";
+    let stage = Scene { apps: &apps, windows: &["Green"; 5], settings, ..Scene::default() }.open();
+    stage.overview(1);
+    let edges: Vec<_> = stage.previews().iter().map(|[_, y, _, height]| (y + height) as f64).collect();
+    // The dash below has one of them too.
+    let workspace = stage.desk.capture(1).part((0, 0, 1920, 950));
+    let [_, top, _, height] = workspace.bounds([0, 255, 0, 255]).unwrap();
+    assert_eq!(edges.len(), 5);
+    let (first, last) = edges.iter().fold((f64::MAX, 0_f64), |(a, b), edge| (a.min(*edge), b.max(*edge)));
+    assert!((top - (first + HANGS - 64.)).abs() <= 1.5, "{top} {first}");
+    assert!((top + height - (last + HANGS)).abs() <= 1.5, "{top} {height} {last}");
 }

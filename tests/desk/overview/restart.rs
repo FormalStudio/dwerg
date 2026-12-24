@@ -6,7 +6,10 @@ use dwerg_comp::ClockKind;
 use dwerg_test::{Desk, DeskOptions, Report, golden, program};
 
 use super::rest;
-use crate::windows::ms;
+use crate::{
+    costs::{self, Real},
+    windows::ms,
+};
 
 const WITHOUT: &str = "--no-plugins";
 
@@ -196,4 +199,25 @@ fn a_shell_that_never_connects_is_ended_and_started_again() {
     // That one has connected, and nobody asks again.
     desk.advance(ms(30_000));
     assert_eq!(desk.report().shell, second);
+}
+
+/// The shell that is shipped, which has to know the argument.
+#[test]
+fn the_real_shell_comes_back_without_plugins_and_a_refused_scope_is_no_crash() {
+    let Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let kill = |old: u32| {
+        assert!(Process::new("kill").args(["-9", &old.to_string()]).status().unwrap().success());
+        let is_new = |report: &Report| report.shell.is_some_and(|pid| pid != old) && costs::drawn(report);
+        let new = desk.until("the shell is back", is_new).shell.unwrap();
+        let command = std::fs::read(format!("/proc/{new}/cmdline")).unwrap();
+        (new, String::from_utf8(command).unwrap().contains(WITHOUT))
+    };
+    systemd_run(&desk, "#!/bin/sh\nexit 1\n");
+    let (second, plain) = kill(shell);
+    assert!(!plain);
+    assert!(desk.log().contains("no scope of its own"));
+    let (third, plain) = kill(second);
+    assert!(!plain, "two ends and a refusal are not three ends");
+    let (_, plain) = kill(third);
+    assert!(plain);
 }
