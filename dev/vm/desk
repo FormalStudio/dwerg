@@ -1,0 +1,75 @@
+#!/bin/bash
+# Runs tests of tests/desk in an emulated machine with a virtio GPU, for what needs a DRM device:
+# dev/vm/desk guests::waiting. It needs no KVM and no device of this machine, and is for x86-64 only.
+#
+# The machine's root is the build container's, read only under a tmpfs. DWERG_DEVICE makes a test fail that finds no device.
+set -euo pipefail
+
+if [ "${1-}" != --inside ]; then
+    cd "$(dirname "$0")/../.."
+    [ "$(uname -m)" = x86_64 ] || { echo "dev/vm/desk: only on x86-64" >&2; exit 1; }
+    dev/box cargo build --locked -p dwerg-comp -p dwerg-test --bins --examples
+    built=$(dev/box cargo test --locked -p dwerg-test --test desk --no-run 2>&1 | tee /dev/stderr)
+    tests=$(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' <<<"$built")
+    image=dwerg-ci:$(sha256sum dev/Dockerfile | cut -c1-16)
+    exec docker run --rm --init --cpus 4 --cpu-shares 256 -v "$PWD:/src:ro" "$image" \
+        nice -n 19 /src/dev/vm/desk --inside "/src/$tests" "$@"
+fi
+
+shift
+pacman -Sy --noconfirm --needed linux qemu-system-x86 qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci \
+    busybox cpio >/tmp/pacman 2>&1 || { cat /tmp/pacman; exit 1; }
+modules=(/usr/lib/modules/*)
+root=/tmp/initrd
+mkdir -p $root/{bin,proc,sys,dev,container,over,new}
+cp /usr/bin/busybox $root/bin/
+for module in virtio_pci 9pnet_virtio 9p overlay virtio_gpu; do
+    modprobe -S "${modules[0]##*/}" --show-depends $module
+done | awk '$1 == "insmod" && !seen[$2]++ { print $2 }' >/tmp/modules
+while read -r file; do
+    name=$(basename "$file" .zst)
+    zstd -dqf "$file" -o "$root/$name"
+    echo "/$name" >>$root/modules
+done </tmp/modules
+
+cat >$root/init <<'END'
+#!/bin/busybox sh
+for tool in mount insmod mkdir switch_root; do alias $tool="/bin/busybox $tool"; done
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+while read -r module; do insmod $module; done </modules
+shared=trans=virtio,version=9p2000.L,ro,msize=512000,cache=loose
+mount -t 9p -o $shared root /container
+mount -t tmpfs tmpfs /over
+mkdir /over/upper /over/work
+mount -t overlay -o lowerdir=/container,upperdir=/over/upper,workdir=/over/work root /new
+mount -t 9p -o $shared src /new/src
+mount -t tmpfs tmpfs /new/tmp
+for dir in proc sys dev; do mount --move /$dir /new/$dir; done
+mkdir -p /new/dev/shm
+mount -t tmpfs tmpfs /new/dev/shm
+exec /bin/busybox switch_root /new /bin/bash /inside
+END
+chmod +x $root/init
+(cd $root && find . | cpio -o -H newc --quiet) >/tmp/initrd.img
+
+# Each test in a process of its own, as nextest does it.
+cat >/inside <<END
+export HOME=/root PATH=/usr/bin DWERG_DEVICE=1 DWERG_PATIENCE=120
+cd /src
+failed=0 ran=0
+for test in \$($1 --list --format terse ${*:2} | sed -n 's/: test\$//p'); do
+    $1 --exact \$test --nocapture && ran=\$((ran + 1)) || failed=\$((failed + 1))
+done
+echo "in the machine: \$ran passed, \$failed failed"
+exec busybox poweroff -f
+END
+
+timeout 900 qemu-system-x86_64 -accel tcg,thread=multi -cpu max -smp 4 -m 3G -nographic -no-reboot -nic none \
+    -kernel "${modules[0]}/vmlinuz" -initrd /tmp/initrd.img -append "console=ttyS0 quiet panic=-1" \
+    -device virtio-gpu-pci \
+    -virtfs local,path=/,mount_tag=root,security_model=none,readonly=on,multidevs=remap \
+    -virtfs local,path=/src,mount_tag=src,security_model=none,readonly=on,multidevs=remap \
+    </dev/null | tee /tmp/said
+grep -aq 'in the machine: [1-9][0-9]* passed, 0 failed' /tmp/said

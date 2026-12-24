@@ -107,6 +107,11 @@ impl Outputs {
         self.last.as_ref().is_some_and(|(last, _)| last == output)
     }
 
+    /// What one of them keeps free on an output.
+    pub(crate) fn reserved(&self, id: OutputId, by: Reserver) -> Insets {
+        self.entries.get(&id).and_then(|entry| entry.reserved.0.get(&by)).copied().unwrap_or_default()
+    }
+
     /// The output behind a client's object.
     pub fn from_resource(&self, resource: &WlOutput) -> Option<OutputId> {
         let output = Output::from_resource(resource)?;
@@ -114,7 +119,11 @@ impl Outputs {
     }
 }
 
-impl OutputHandler for State {}
+impl OutputHandler for State {
+    fn output_bound(&mut self, output: Output, resource: WlOutput) {
+        self.tell_lists_of_output(&output, &resource);
+    }
+}
 
 impl State {
     /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.
@@ -142,10 +151,12 @@ impl State {
         }
         if !new.is_empty() {
             self.offer_buffers();
+            self.offer_sync();
         }
         self.apply(Command::SetOutputs(set));
         for id in ids {
             self.finish_surfaces(id);
+            self.finish_layers(id);
             self.scene.remove_output(id);
             self.forget_left();
             self.remove_frames(id);
@@ -157,6 +168,7 @@ impl State {
         }
         // An open dialog darkens the new ones as well.
         self.dim();
+        self.place_cursor();
         left.into_iter().for_each(|(output, global)| self.retire(output, global));
         if !self.outputs.entries.is_empty() {
             self.retire_last();
@@ -202,6 +214,9 @@ impl State {
         if output.reserved != reserved {
             output.reserved = reserved;
             self.apply(Command::SetOutput(output));
+            if by == Reserver::Panel {
+                self.arrange_layers(id);
+            }
         }
     }
 

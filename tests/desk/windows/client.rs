@@ -1,7 +1,11 @@
 //! A client whose every object is at hand and whose every event is kept as text, for protocols that `ScriptedClient`
 //! does not speak.
 
-use std::{fs::File, io::Write, os::fd::AsFd};
+use std::{
+    fs::File,
+    io::{ErrorKind, Write},
+    os::fd::AsFd,
+};
 
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
@@ -15,16 +19,50 @@ use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::{ObjectId, WaylandError},
     protocol::{
-        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard::WlKeyboard,
-        wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry,
-        wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface, wl_surface::WlSurface, wl_touch::WlTouch,
+        wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device,
+        wl_data_device::WlDataDevice, wl_data_device_manager::WlDataDeviceManager, wl_data_offer::WlDataOffer,
+        wl_data_source, wl_data_source::WlDataSource, wl_keyboard::WlKeyboard, wl_output::WlOutput,
+        wl_pointer::WlPointer, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry, wl_seat::WlSeat, wl_shm,
+        wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor, wl_subsurface::WlSubsurface,
+        wl_surface::WlSurface, wl_touch::WlTouch,
     },
 };
 use wayland_protocols::{
+    ext::{
+        data_control::v1::client::{
+            ext_data_control_device_v1::ExtDataControlDeviceV1, ext_data_control_manager_v1::ExtDataControlManagerV1,
+            ext_data_control_offer_v1::ExtDataControlOfferV1, ext_data_control_source_v1::ExtDataControlSourceV1,
+        },
+        foreign_toplevel_list::v1::client::{
+            ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+            ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
+        },
+    },
     wp::{
+        commit_timing::v1::client::{
+            wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+        },
+        content_type::v1::client::{
+            wp_content_type_manager_v1::WpContentTypeManagerV1, wp_content_type_v1::WpContentTypeV1,
+        },
+        cursor_shape::v1::client::{
+            wp_cursor_shape_device_v1::WpCursorShapeDeviceV1, wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+        },
+        fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        presentation_time::client::{
+            wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
+        },
+        primary_selection::zv1::client::{
+            zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1,
+            zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
+            zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
+            zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+        tearing_control::v1::client::{
+            wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
         },
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
@@ -32,6 +70,7 @@ use wayland_protocols::{
         viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::{
+        activation::v1::client::{xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1},
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
         },
@@ -44,6 +83,16 @@ use wayland_protocols::{
         },
     },
 };
+use wayland_protocols_wlr::{
+    foreign_toplevel::v1::client::{
+        zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+        zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
+    },
+    layer_shell::v1::client::{
+        zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
+    },
+};
 
 /// What the compositor said, in order.
 #[derive(Default)]
@@ -53,6 +102,21 @@ pub struct Heard {
     pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
     serials: Vec<(ObjectId, u32)>,
+    /// What the compositor made: the object it came through, and it.
+    made: Vec<(ObjectId, Made)>,
+    /// What this client has on offer, which whoever asks is sent at once.
+    pub copied: Vec<(ObjectId, Vec<u8>)>,
+    /// The windows in the lists that were asked for.
+    pub listed: Vec<ZwlrForeignToplevelHandleV1>,
+}
+
+/// An object that came with an event.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Made {
+    Offer(WlDataOffer),
+    Primary(ZwpPrimarySelectionOfferV1),
+    Control(ExtDataControlOfferV1),
+    Window(ExtForeignToplevelHandleV1),
 }
 
 /// The connection and what every test needs of it.
@@ -137,6 +201,11 @@ impl App {
         self.registry.bind(global.0, global.2.min(I::interface().version), &self.handle, ())
     }
 
+    /// Whether a global is announced to it.
+    pub fn sees(&self, interface: &str) -> bool {
+        self.heard.globals.iter().any(|global| global.1 == interface)
+    }
+
     /// Binds the output with this number in the order they were announced in, whether it is still there or not.
     pub fn output(&self, index: usize) -> WlOutput {
         let global = self.heard.globals.iter().filter(|g| g.1 == "wl_output").nth(index).unwrap();
@@ -151,6 +220,18 @@ impl App {
     /// Sends everything and does not wait.
     pub fn flush(&self) {
         self.queue.flush().unwrap();
+    }
+
+    /// Sends everything as soon as there is room for it. After each request of very many, since a client that fills its own
+    /// buffer is ended by its library. False when the compositor has ended this client.
+    pub fn push(&self) -> bool {
+        loop {
+            match self.queue.flush() {
+                Ok(()) => return true,
+                Err(WaylandError::Io(error)) if error.kind() == ErrorKind::WouldBlock => std::thread::yield_now(),
+                Err(_) => return false,
+            }
+        }
     }
 
     /// The interface and code of the protocol error that the requests so far have to lead to.
@@ -181,6 +262,12 @@ impl App {
     pub fn order(&self, objects: &[ObjectId]) -> Vec<&str> {
         let events = self.heard.events.iter().filter(|(of, _)| objects.contains(of));
         events.filter_map(|(_, event)| event.split([' ', '(']).next()).collect()
+    }
+
+    /// What the compositor made with events of an object, the last one at the end.
+    pub fn made(&self, by: &impl Proxy) -> Vec<Made> {
+        let by = by.id();
+        self.heard.made.iter().filter(|(of, _)| *of == by).map(|(_, made)| made.clone()).collect()
     }
 
     /// Forgets the events so far.
@@ -354,6 +441,91 @@ impl Dispatch<DwergSurfaceV1, ()> for Heard {
     }
 }
 
+/// Keeps the events of an interface that brings objects.
+macro_rules! makes {
+    ($($interface:ty, $event:pat => $made:expr, $opcode:path => $child:ty;)+) => {$(
+        impl Dispatch<$interface, ()> for Heard {
+            fn event(
+                heard: &mut Self,
+                object: &$interface,
+                event: <$interface as Proxy>::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let $event = &event {
+                    heard.made.push((object.id(), $made));
+                }
+                heard.events.push((object.id(), format!("{event:?}")));
+            }
+
+            wayland_client::event_created_child!(Heard, $interface, [$opcode => ($child, ())]);
+        }
+    )+};
+}
+
+makes! {
+    WlDataDevice, wl_data_device::Event::DataOffer { id } => Made::Offer(id.clone()),
+        wl_data_device::EVT_DATA_OFFER_OPCODE => WlDataOffer;
+    ZwpPrimarySelectionDeviceV1, zwp_primary_selection_device_v1::Event::DataOffer { offer } => Made::Primary(offer.clone()),
+        zwp_primary_selection_device_v1::EVT_DATA_OFFER_OPCODE => ZwpPrimarySelectionOfferV1;
+    ExtDataControlDeviceV1, ext_data_control_device_v1::Event::DataOffer { id } => Made::Control(id.clone()),
+        ext_data_control_device_v1::EVT_DATA_OFFER_OPCODE => ExtDataControlOfferV1;
+    ExtForeignToplevelListV1, ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } => Made::Window(toplevel.clone()),
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => ExtForeignToplevelHandleV1;
+}
+
+/// Writes what was copied to whoever asks. An event is kept without its pipe.
+macro_rules! gives {
+    ($($interface:ty, $send:path;)+) => {$(
+        impl Dispatch<$interface, ()> for Heard {
+            fn event(
+                heard: &mut Self,
+                object: &$interface,
+                event: <$interface as Proxy>::Event,
+                (): &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+                if let $send { mime_type, fd } = event {
+                    let copied = heard.copied.iter().find(|(of, _)| *of == object.id());
+                    if let Some((_, content)) = copied {
+                        File::from(fd).write_all(content).unwrap();
+                    }
+                    return heard.events.push((object.id(), format!("Send {mime_type}")));
+                }
+                heard.events.push((object.id(), format!("{event:?}")));
+            }
+        }
+    )+};
+}
+
+gives! {
+    WlDataSource, wl_data_source::Event::Send;
+    ZwpPrimarySelectionSourceV1, zwp_primary_selection_source_v1::Event::Send;
+    ExtDataControlSourceV1, ext_data_control_source_v1::Event::Send;
+}
+
+impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        manager: &ZwlrForeignToplevelManagerV1,
+        event: zwlr_foreign_toplevel_manager_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_foreign_toplevel_manager_v1::Event::Toplevel { toplevel } => heard.listed.push(toplevel),
+            _ => heard.events.push((manager.id(), format!("{event:?}"))),
+        }
+    }
+
+    wayland_client::event_created_child!(Heard, ZwlrForeignToplevelManagerV1, [
+        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ()),
+    ]);
+}
+
 /// Keeps the events of these interfaces, and the serial of those that have one.
 macro_rules! keep {
     ($($interface:ty $([$($event:path),+])?,)+) => {$(
@@ -377,11 +549,20 @@ macro_rules! keep {
 }
 
 use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_touch};
+use wayland_protocols::ext::{
+    data_control::v1::client::{ext_data_control_device_v1, ext_data_control_source_v1},
+    foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1,
+};
+use wayland_protocols::wp::primary_selection::zv1::client::{
+    zwp_primary_selection_device_v1, zwp_primary_selection_source_v1,
+};
 
 keep! {
     WlBuffer,
     WlCallback,
     WlCompositor,
+    WlDataDeviceManager,
+    WlDataOffer,
     WlKeyboard [wl_keyboard::Event::Enter, wl_keyboard::Event::Key],
     WlOutput,
     WlPointer [wl_pointer::Event::Enter, wl_pointer::Event::Button],
@@ -393,17 +574,39 @@ keep! {
     WlSubsurface,
     WlSurface,
     WlTouch [wl_touch::Event::Down],
+    WpCommitTimerV1,
+    WpCommitTimingManagerV1,
+    WpContentTypeManagerV1,
+    WpContentTypeV1,
+    WpCursorShapeDeviceV1,
+    WpCursorShapeManagerV1,
+    WpFifoManagerV1,
+    WpFifoV1,
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
+    WpPresentation,
+    WpPresentationFeedback,
+    WpTearingControlManagerV1,
+    WpTearingControlV1,
     WpViewport,
     WpViewporter,
+    XdgActivationTokenV1,
+    XdgActivationV1,
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    ZwlrForeignToplevelHandleV1,
+    ZwlrLayerShellV1,
+    ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
+    ZwpPrimarySelectionDeviceManagerV1,
+    ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,
     ZxdgToplevelDecorationV1,
+    ExtDataControlManagerV1,
+    ExtDataControlOfferV1,
+    ExtForeignToplevelHandleV1,
     DwergShellV1,
     DwergDragV1,
     DwergInputMethodV1,

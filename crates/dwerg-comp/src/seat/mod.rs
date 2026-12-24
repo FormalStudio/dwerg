@@ -1,12 +1,14 @@
 //! Keyboard, pointer, touch and who has them.
 //!
 //! The pointer goes to what is under it and stays with what it was pressed on. The keyboard goes to a shell surface that
-//! takes it, else to the layout's focused window, and from either to a menu that hangs from it. A popup that types into the
-//! focused window gets keys without that, and so do its menus. A press beside an open menu or popup closes it and goes no
-//! further.
+//! takes it, else to a layer surface that does, else to the layout's focused window, and from each to a menu that hangs from
+//! it. A popup that types into the focused window gets keys without that, and so do its menus. A press beside an open menu or
+//! popup closes it and goes no further.
 
+mod cursor;
 mod fingers;
 mod text_input;
+mod theme;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,12 +18,16 @@ use smithay::{
     input::{
         Seat, SeatHandler, SeatState,
         keyboard::{FilterResult, KeyboardHandle},
-        pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle},
+        pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
+        tablet::TabletSeatHandler,
         touch::{GrabStartData, TouchGrab, TouchHandle},
     },
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::{SERIAL_COUNTER, Serial},
-    wayland::{pointer_constraints::PointerConstraintsHandler, pointer_gestures::PointerGesturesState},
+    wayland::{
+        cursor_shape::CursorShapeManagerState, pointer_constraints::PointerConstraintsHandler,
+        pointer_gestures::PointerGesturesState,
+    },
 };
 
 use crate::{
@@ -32,6 +38,14 @@ use crate::{
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
+
+/// Presses, keys and fingers that all went to one client.
+pub(crate) struct Pressed {
+    /// None when it was the empty desktop.
+    pub client: Option<ClientId>,
+    pub first: Serial,
+    pub last: Serial,
+}
 
 /// The one seat.
 pub struct Seats {
@@ -55,14 +69,18 @@ pub struct Seats {
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
     used: Option<ClientId>,
+    /// The last of all presses, with those before it.
+    pressed: Option<Pressed>,
     /// What would have the keyboard without a menu.
     below_menus: Option<WlSurface>,
+    cursor: cursor::Cursor,
     _text_input: text_input::Manager,
     _gestures: PointerGesturesState,
+    _shapes: CursorShapeManagerState,
 }
 
 impl Seats {
-    pub(crate) fn new(display: &DisplayHandle) -> Self {
+    pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
         if let Err(error) = seat.add_keyboard(Default::default(), 500, 30) {
@@ -83,8 +101,11 @@ impl Seats {
             fingers: BTreeMap::new(),
             taken_keys: BTreeSet::new(),
             used: None,
+            pressed: None,
             below_menus: None,
+            cursor: cursor::Cursor::new(shows_pointer),
             _gestures: PointerGesturesState::new::<State>(display),
+            _shapes: CursorShapeManagerState::new::<State>(display),
         }
     }
 }
@@ -132,6 +153,7 @@ impl State {
             takes_input(&shown.surface, shown.at(point))
                 && modal.is_none_or(|modal| base == *modal)
                 && !self.shell_ignores_pointer(&base)
+                && !self.is_cursor(root)
         };
         let (node, point) = self.scene.hit(output, self.now(), Point::new(at.x - origin.x, at.y - origin.y), takes)?;
         let (_, shown) = surfaces.get(&node)?;
@@ -164,6 +186,7 @@ impl State {
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
         self.look_below_pointer();
+        self.wake_cursor(true);
     }
 
     /// The pointer moved by this much.
@@ -239,6 +262,7 @@ impl State {
             return false;
         }
         self.pressed_on(root.as_ref());
+        self.layer_pressed(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
             self.forget_commits();
@@ -287,6 +311,21 @@ impl State {
         };
         pointer.button(self, &event);
         pointer.frame(self);
+        if pressed {
+            self.note_press(pointer.current_focus().as_ref(), event.serial);
+        }
+    }
+
+    fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
+        let client = on.and_then(Resource::client).map(|client| client.id());
+        let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
+        let first = before.map_or(last, |before| before.first);
+        self.seats.pressed = Some(Pressed { client, first, last });
+    }
+
+    /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
+    pub(crate) fn pressed(&self) -> Option<&Pressed> {
+        self.seats.pressed.as_ref()
     }
 
     /// The buttons that are down have nothing to do with a surface any more, and nobody hears when they are let go. For
@@ -320,6 +359,7 @@ impl State {
         if !taken {
             if pressed {
                 self.forget_commits();
+                self.note_press(keyboard.current_focus().as_ref(), serial);
             }
             keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
             return;
@@ -347,7 +387,8 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
-        let below = self.shell_focus().or_else(|| self.xdg.surface(self.desktop.layout().focus()?).cloned());
+        let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
+        let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;
@@ -370,6 +411,11 @@ impl State {
 
 impl PointerConstraintsHandler for State {}
 
+/// There are no tablets before WP 2B, but the shapes of pointers and pens come through one protocol.
+impl TabletSeatHandler for State {
+    type ToolFocus = WlSurface;
+}
+
 impl SeatHandler for State {
     type KeyboardFocus = WlSurface;
     type PointerFocus = WlSurface;
@@ -377,6 +423,14 @@ impl SeatHandler for State {
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
         &mut self.seats.state
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.offer_selections(seat, focused);
+    }
+
+    fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
+        self.set_cursor(image);
     }
 
     fn touch_down_grab(&mut self, start: GrabStartData<Self>) -> impl TouchGrab<Self> {

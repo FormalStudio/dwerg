@@ -28,7 +28,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "777bc4153e9acdc16a6f8cb6d3ac0325005ed372", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_udev"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "955490066c7dc8c25e67b9e67b97180fa10e8172", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_udev"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad3d0224de63b0f696f4a8674103c0cffd9be" }
@@ -37,13 +37,15 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad
 
 anyhow = "1"
 bitflags = "2"
+calloop-wayland-source = "0.4"
 clap = { version = "4", features = ["derive"] }
+drm = "0.14"
 drm-ffi = "0.9"
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
 png = "0.18"
-rustix = { version = "1", features = ["fs", "mm", "net", "process", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -54,8 +56,11 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 wayland-backend = "0.3"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
+wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
-wayland-server = "0.31"
+# The size of a buffer of a connection is there from 1.23.
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
+xcursor = "0.3"
 
 [workspace.lints.rust]
 unused_must_use = "deny"
@@ -87,7 +92,8 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "cosmic-text", "rustix", "serde", "serde_json", "thiserror", "tracing",
+  "smithay", "calloop-wayland-source", "cosmic-text", "libc", "rustix", "serde", "serde_json", "thiserror", "tracing",
+  "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
@@ -109,8 +115,8 @@ dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
-  "dwerg-comp", "dwerg-render", "dwerg-protocol", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
-  "tracing-subscriber", "wayland-client", "wayland-protocols",
+  "dwerg-comp", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
+  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
 ]
 
 [patch.crates-io]

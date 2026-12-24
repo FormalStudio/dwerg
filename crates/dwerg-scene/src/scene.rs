@@ -225,7 +225,7 @@ impl Scene {
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
         let Root { size, scale, background, .. } = *root;
-        Some(Frame { output, time, size, scale, background, quads, groups, moving })
+        Some(Frame { output, time, size, scale, background, quads, groups, cursor: None, moving })
     }
 
     /// The frontmost node with `input` at a point of an output, in logical pixels, and the point of its picture that

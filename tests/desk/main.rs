@@ -9,6 +9,7 @@
 //! | `memory` | 1G |
 //! | `overview` | 1F |
 //! | `panel` | 1D |
+//! | `protocols` | 2D |
 //! | `roles`, `windows` | 1C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
@@ -22,6 +23,7 @@ mod latch;
 mod memory;
 mod overview;
 mod panel;
+mod protocols;
 mod roles;
 mod shell;
 mod windows;

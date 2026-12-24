@@ -126,13 +126,18 @@ list, borrow keys and type. So:
   client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist, with one exception.
 * **The exception: a short list of windows.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is
   offered that global with its own windows and those taken for [a game](#games) in it: title, app id, output and state. Its requests on them do nothing.
+  A sandboxed app gets it with the one question that gives it layer-shell.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
   needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
-  things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. The portal is the installed file in
-  `xdg-desktop-portal-dwerg.service`. An allowed program is a full path, and by default the file and every folder above it have to be writable by
+  things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. That path is what the process sees, so it counts only when our
+  own file of that name is the same one, and only in our user namespace, since in one of its own a process can set what the link says. The portal is
+  `/usr/lib/xdg-desktop-portal-dwerg` in `xdg-desktop-portal-dwerg.service`: the unit alone proves nothing, since any program of the user can start one. An allowed program is a full path, and by default the file and every folder above it have to be writable by
   root only. A name counts nowhere, so renaming a program gains nothing. If anything cannot be read, the answer is no.
+  A file is looked at only when its path is an allowed one, since a program can run from a file system that it answers for itself, and keep whoever asks waiting.
+  It protects from a copy under the same name, a link, a program that is handed a connection of another one, one whose process ended before it was looked
+  at, and one in a mount or user namespace of its own (`tests/desk/access.rs`).
 * **A program in the home folder can be allowed too,** by its full path in the settings. What that costs, and what the settings say beside it:
   any program of the user can replace that file and so gets the same access.
 * **A sandboxed app** is marked by `security-context-v1`, with an app id that its sandbox vouches for. It gets none of the five and goes through the
@@ -140,6 +145,9 @@ list, borrow keys and type. So:
 * **Layer-shell is not privileged.** Overlays in games, Discord's for one, and small tools use it. Any app may put surfaces on its `top` and
   `overlay` layers. They are always below the lock and the authentication dialogs, and cannot take the keyboard from either. A
   sandboxed app may do so after the user has allowed it once.
+  A surface that names no output is on that of the focused window, and closes when that output goes. One that asks for the keyboard always has it
+  before any window does, one that takes it on demand from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
+  free begins below the panel and is at most half of the output each way, or one program could leave no room for windows.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 
 This is a fence against curious and careless programs, not against one that attacks. It does not protect against a process of the same
@@ -147,6 +155,7 @@ user that
 
 * loads its own code into an allowed program (`LD_PRELOAD`, a debugger where the kernel allows one, a plugin) or reads its memory,
 * connects and hands the open connection to a child, then becomes an allowed program before the compositor has looked,
+* is an allowed program and gives its connection to another one,
 * is a script, once the user has allowed its interpreter: then every script of that interpreter is allowed. The settings say so when
   the path is one.
 
@@ -222,7 +231,7 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, cosmic-text, image, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info
   dwerg            the binary, which picks a backend                      comp, tty
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita
@@ -844,7 +853,7 @@ How Xwayland takes this, and whether it has to be offered the discrete GPU as a 
 ## Games
 
 The owner plays while Discord and other apps run beside the game. A window is **taken for a game** by its content type, by its app id (`steam_app_<id>`, an `.exe`, gamescope), or because the process
-carries `SteamAppId` or `WINEPREFIX` or has Steam's `reaper` as a parent. A switch per app corrects a wrong guess either way.
+carries `SteamAppId` or `WINEPREFIX` or has Steam's `reaper` as a parent. `apps."<id>".game` corrects a wrong guess either way.
 
 What follows from it:
 
@@ -1040,4 +1049,4 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs and with one scale for X11** was read in COSMIC's source and not run here. 2O starts with it.
-* **What Discord's overlay listens to** is known from the strings in its client only. 1H runs it in the nested compositor before the short list is built.
+* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The short list was built from those, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.
