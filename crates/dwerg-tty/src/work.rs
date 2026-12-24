@@ -1,0 +1,253 @@
+//! What may wait in the kernel, away from the main thread. The `display` thread asks monitors what they are, sets modes and
+//! switches displays off, one thing after the other. While it holds the kernel's locks for that, the frames of the displays
+//! that stay go through a `flip` thread each. A thread lives as long as its piece of work.
+//!
+//! What a piece of work needs is handed over to it and comes back with [`Done`], so nothing is locked on this side.
+
+use std::time::Duration;
+
+use dwerg_render::Time;
+use smithay::{
+    backend::{
+        allocator::{
+            Format, Fourcc,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, PlaneConfig, PlaneState,
+            compositor::{DrmCompositor, FrameError},
+            exporter::gbm::{GbmFramebufferExporter, NodeFilter},
+        },
+    },
+    output::OutputModeSource,
+    reexports::{
+        calloop::channel::Sender,
+        drm::control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+    },
+    utils::{Clock, Monotonic, Rectangle, Size, Transform},
+};
+
+use crate::monitor::{self, Monitor, Wish};
+
+/// What puts the pictures of one display on its planes. Each frame carries its number.
+pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, u64, DrmDeviceFd>;
+
+/// The formats a display's own buffers can have, the best one first.
+const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
+
+/// Something for the `display` thread.
+pub enum Work {
+    /// Asks what hangs on the connectors: on those that differ from what was known, or else on all.
+    Look { card: DrmDeviceFd, known: Vec<(connector::Handle, bool)>, wishes: Vec<(String, Wish)> },
+    /// Makes a display ready in one of these modes, the first the driver takes.
+    Prepare(Box<Preparation>),
+    /// Sets the mode, with a black picture.
+    Light { connector: connector::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
+    /// Switches a display off. Its black picture may still be seen, so that goes after it.
+    PutOut { connector: connector::Handle, compositor: Option<Box<Compositor>>, black: Option<Black> },
+}
+
+/// What a display is made of.
+pub struct Preparation {
+    pub connector: connector::Handle,
+    pub crtc: crtc::Handle,
+    pub modes: Vec<Mode>,
+    pub device: DrmDevice,
+    pub gbm: GbmDevice<DrmDeviceFd>,
+    pub formats: Vec<Format>,
+}
+
+/// What became of it.
+pub enum Done {
+    Looked(Vec<(connector::Handle, Option<Monitor>)>),
+    Prepared {
+        connector: connector::Handle,
+        device: Box<DrmDevice>,
+        compositor: Result<Box<(Compositor, Mode)>, String>,
+    },
+    /// The mode is set, or the driver has refused it. The time is what the kernel took.
+    Lit {
+        connector: connector::Handle,
+        compositor: Box<Compositor>,
+        result: Result<Black, String>,
+        took: Duration,
+    },
+    PutOut {
+        connector: connector::Handle,
+    },
+    /// A frame of a display that stays was handed over by its `flip` thread.
+    Flipped {
+        connector: connector::Handle,
+        compositor: Box<Compositor>,
+        result: Result<(), String>,
+    },
+}
+
+/// The time now, as the kernel stamps flips.
+pub fn now() -> Time {
+    Time::from_start(Clock::<Monotonic>::new().now().into())
+}
+
+impl Work {
+    /// Whether the kernel's modeset locks are taken by it.
+    pub fn sets_modes(&self) -> bool {
+        !matches!(self, Self::Look { .. })
+    }
+
+    /// Does it on a thread of its own.
+    pub fn start(self, tell: Sender<Done>) -> std::io::Result<()> {
+        std::thread::Builder::new().name("display".into()).spawn(move || drop(tell.send(self.run()))).map(drop)
+    }
+
+    fn run(self) -> Done {
+        match self {
+            Self::Look { card, known, wishes } => Done::Looked(look(&card, &known, &wishes)),
+            Self::Prepare(what) => prepare(*what),
+            Self::Light { connector, compositor, card } => {
+                let began = now();
+                let result = light(&compositor, card);
+                Done::Lit { connector, compositor, result, took: now() - began }
+            }
+            Self::PutOut { connector, compositor, black } => {
+                // Dropping it switches the pipe off and waits until the kernel has.
+                drop(compositor);
+                drop(black);
+                Done::PutOut { connector }
+            }
+        }
+    }
+}
+
+/// A black picture in ordinary memory, which every driver can show. The kernel clears it, so it costs the GPU and the main
+/// thread nothing, and whatever a driver does with the picture that sets a mode, and for how long, nothing of the session is
+/// seen in it.
+pub struct Black {
+    card: DrmDeviceFd,
+    buffer: DumbBuffer,
+    picture: framebuffer::Handle,
+}
+
+impl Black {
+    fn new(card: DrmDeviceFd, (width, height): (u16, u16)) -> std::io::Result<Self> {
+        let buffer = card.create_dumb_buffer((width.into(), height.into()), Fourcc::Xrgb8888, 32)?;
+        match card.add_framebuffer(&buffer, 24, 32) {
+            Ok(picture) => Ok(Self { card, buffer, picture }),
+            Err(error) => {
+                let _ = card.destroy_dumb_buffer(buffer);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for Black {
+    fn drop(&mut self) {
+        let _ = self.card.destroy_framebuffer(self.picture);
+        let _ = self.card.destroy_dumb_buffer(self.buffer);
+    }
+}
+
+fn light(compositor: &Compositor, card: DrmDeviceFd) -> Result<Black, String> {
+    let surface = compositor.surface();
+    let (width, height) = surface.pending_mode().size();
+    let black = Black::new(card, (width, height)).map_err(|error| error.to_string())?;
+    let (w, h) = (i32::from(width), i32::from(height));
+    let config = PlaneConfig {
+        src: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
+        dst: Rectangle::from_size((w, h).into()),
+        transform: Transform::Normal,
+        alpha: 1.,
+        damage_clips: None,
+        fb: black.picture,
+        fence: None,
+    };
+    let plane = PlaneState { handle: surface.plane(), config: Some(config) };
+    surface.commit([plane], true).map_err(|error| error.to_string())?;
+    Ok(black)
+}
+
+/// Hands over the frame of a display that stays, while the `display` thread holds the kernel's locks.
+pub fn flip(
+    connector: connector::Handle,
+    mut compositor: Box<Compositor>,
+    number: u64,
+    tell: Sender<Done>,
+) -> std::io::Result<()> {
+    let work = move || {
+        let result = compositor.queue_frame(number).map_err(|error| error.to_string());
+        drop(tell.send(Done::Flipped { connector, compositor, result }));
+    };
+    std::thread::Builder::new().name("flip".into()).spawn(work).map(drop)
+}
+
+fn look(
+    card: &DrmDeviceFd,
+    known: &[(connector::Handle, bool)],
+    wishes: &[(String, Wish)],
+) -> Vec<(connector::Handle, Option<Monitor>)> {
+    let now = match monitor::connected(card) {
+        Ok(now) => now,
+        Err(error) => {
+            tracing::warn!(%error, "the connectors cannot be read");
+            return Vec::new();
+        }
+    };
+    let gone = known.iter().filter(|(old, was)| *was && !now.iter().any(|(new, _)| new == old)).map(|(old, _)| *old);
+    let news: Vec<_> = now.iter().filter(|new| !known.contains(new)).map(|(connector, _)| *connector).collect();
+    // The kernel said that something is different and not what, and some drivers only find out when they are asked.
+    let ask = if news.is_empty() { now.iter().map(|(connector, _)| *connector).collect() } else { news };
+    let wish = |name: &str| wishes.iter().find(|(other, _)| other == name).map(|(_, wish)| *wish);
+    gone.map(|connector| (connector, None))
+        .chain(ask.into_iter().map(|connector| (connector, monitor::probe(card, connector, wish))))
+        .collect()
+}
+
+fn prepare(what: Preparation) -> Done {
+    let Preparation { connector, crtc, modes, mut device, gbm, formats } = what;
+    let mut refused = String::from("it has no mode");
+    for mode in modes {
+        match compositor(&mut device, &gbm, &formats, connector, crtc, mode) {
+            Ok(compositor) => {
+                return Done::Prepared {
+                    connector,
+                    device: Box::new(device),
+                    compositor: Ok(Box::new((compositor, mode))),
+                };
+            }
+            Err(error) => {
+                tracing::warn!(?mode, %error, "the driver does not take a mode");
+                refused = error;
+            }
+        }
+    }
+    Done::Prepared { connector, device: Box::new(device), compositor: Err(refused) }
+}
+
+fn compositor(
+    device: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    formats: &[Format],
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    mode: Mode,
+) -> Result<Compositor, String> {
+    let surface = device.create_surface(crtc, mode, &[connector]).map_err(|error| error.to_string())?;
+    let (width, height) = mode.size();
+    let source = OutputModeSource::Static {
+        size: Size::from((i32::from(width), i32::from(height))),
+        scale: 1.0.into(),
+        transform: Transform::Normal,
+    };
+    DrmCompositor::new(
+        source,
+        surface,
+        None,
+        GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
+        GbmFramebufferExporter::new(gbm.clone(), NodeFilter::All),
+        FORMATS,
+        formats.iter().copied(),
+        device.cursor_size(),
+        Some(gbm.clone()),
+    )
+    .map_err(|error: FrameError<_, _, _>| error.to_string())
+}

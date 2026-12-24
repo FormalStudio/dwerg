@@ -1,0 +1,294 @@
+//! A compositor in a login session on a virtual terminal of its own.
+
+use std::{
+    cell::RefCell,
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+
+use dwerg_comp::control::{self, Reply, Report};
+use dwerg_test::{Client, Role, ScriptedClient};
+
+use crate::vkms::Card;
+
+/// The terminal the compositor is on, and the one that is seen when it is not.
+pub const OURS: u32 = 5;
+pub const OTHER: u32 = 6;
+
+const UNIT: &str = "dwerg-tty-test";
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Runs a program to its end and gives what it says.
+pub fn run(program: &str, arguments: &[&str]) -> String {
+    let output = Command::new(program).args(arguments).output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Waits until something is so.
+pub fn until<T>(what: &str, mut so: impl FnMut() -> Option<T>) -> T {
+    let begin = Instant::now();
+    loop {
+        if let Some(value) = so() {
+            return value;
+        }
+        assert!(begin.elapsed() < PATIENCE, "waited too long until {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The terminal that is seen.
+pub fn terminal() -> u32 {
+    fs::read_to_string("/sys/class/tty/tty0/active").unwrap().trim().trim_start_matches("tty").parse().unwrap()
+}
+
+/// Whether the kernel draws text on a terminal, as it does when no compositor has it.
+pub fn shows_text(terminal: u32) -> bool {
+    run("kbdinfo", &["-C", &format!("/dev/tty{terminal}"), "getmode"]).trim() == "text"
+}
+
+/// The compositor.
+pub struct Seat {
+    dir: PathBuf,
+    control: RefCell<BufReader<UnixStream>>,
+    sockets: RefCell<u32>,
+}
+
+impl Seat {
+    /// Starts it on a card, with other modes than the best ones for some connectors.
+    pub fn start(card: &Card, modes: &str) -> Self {
+        let failed = Said;
+        // logind starts a login on each terminal that is looked at, and that one hangs up whoever has the terminal.
+        for terminal in [OURS, OTHER] {
+            let logins = ["getty", "autovt"].map(|kind| format!("{kind}@tty{terminal}.service"));
+            run("systemctl", &["mask", "--quiet", "--runtime", "--now", &logins[0], &logins[1]]);
+        }
+        run("systemctl", &["stop", UNIT]);
+        run("chvt", &[&OURS.to_string()]);
+        let program = std::env::var("DWERG_TTY_DESK").expect("the path of dwerg-tty-desk");
+        let user = "lab";
+        run("loginctl", &["enable-linger", user]);
+        let id = run("id", &["-u", user]);
+        let dir = PathBuf::from(format!("/run/user/{}", id.trim()));
+        for left in ["control", "wayland-test", "wayland-test.lock"] {
+            let _ = fs::remove_file(dir.join(left));
+        }
+        let (terminal, utmp) = (format!("TTYPath=/dev/tty{OURS}"), format!("UtmpIdentifier=tty{OURS}"));
+        let mut command = Command::new("systemd-run");
+        command.args(["--quiet", "--collect", "--unit", UNIT]);
+        for property in [
+            "PAMName=login",
+            &format!("User={user}"),
+            &terminal,
+            &utmp,
+            "StandardInput=tty-force",
+            "TTYReset=yes",
+            "TTYVHangup=yes",
+            "StandardOutput=journal",
+            "StandardError=journal",
+            "LimitCORE=0",
+            "LimitRTPRIO=1",
+        ] {
+            command.args(["-p", property]);
+        }
+        command.args(["-E", "XDG_SESSION_TYPE=wayland", "-E", "LIBSEAT_BACKEND=logind", "-E", "RUST_BACKTRACE=1"]);
+        command.arg("-E").arg(format!("DWERG_GPU={}", card.path())).arg("-E").arg(format!("DWERG_MODES={modes}"));
+        for name in ["RUST_LOG", "DWERG_TTY_TEST"] {
+            if let Ok(value) = std::env::var(name) {
+                command.arg("-E").arg(format!("{name}={value}"));
+            }
+        }
+        command.arg(program).arg(dir.join("control")).arg("wayland-test");
+        assert!(command.status().unwrap().success());
+        let stream = until("the compositor has started", || {
+            assert!(Self::pid().is_some(), "it has ended");
+            UnixStream::connect(dir.join("control")).ok()
+        });
+        std::mem::forget(failed);
+        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+        Self { dir, control: RefCell::new(BufReader::new(stream)), sockets: RefCell::new(0) }
+    }
+
+    /// The compositor's process, while it runs.
+    pub fn pid() -> Option<u32> {
+        let pid = run("systemctl", &["show", "--value", "-p", "MainPID", UNIT]).trim().parse().ok()?;
+        (pid != 0).then_some(pid)
+    }
+
+    /// The last it has said.
+    pub fn log() -> String {
+        // The login has put it in a unit of its own.
+        let unit = format!("UNIT={UNIT}.service");
+        run("journalctl", &["--no-pager", "-o", "cat", "-n", "60", "-b", &unit, "+", "_COMM=dwerg-tty-desk"])
+    }
+
+    /// Asks the control socket for something.
+    pub fn control(&self, command: &control::Command) -> Reply {
+        let mut stream = self.control.borrow_mut();
+        writeln!(stream.get_mut(), "{}", serde_json::to_string(command).unwrap()).unwrap();
+        let mut line = String::new();
+        let read = stream.read_line(&mut line);
+        assert!(read.as_ref().is_ok_and(|n| *n > 0), "no answer to {command:?}: {read:?}\n{}", Self::log());
+        serde_json::from_str(&line).unwrap()
+    }
+
+    pub fn report(&self) -> Report {
+        match self.control(&control::Command::Report) {
+            Reply::Report(report) => report,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until this many displays are lit.
+    pub fn lit(&self, displays: usize) -> Report {
+        until(&format!("{displays} displays are lit"), || {
+            let report = self.report();
+            (report.outputs.len() == displays).then_some(report)
+        })
+    }
+
+    /// Connects a client that is the shell, or another kind.
+    pub fn connect_as(&self, client: Client) -> ScriptedClient {
+        *self.sockets.borrow_mut() += 1;
+        let path = self.dir.join(format!("test-{}", self.sockets.borrow()));
+        let _ = fs::remove_file(&path);
+        let reply = self.control(&control::Command::Listen { path: path.clone(), client });
+        assert!(matches!(reply, Reply::Done), "{reply:?}");
+        ScriptedClient::connect(&path)
+    }
+
+    /// Sends it a signal and waits until it has ended.
+    pub fn end(&self, signal: &str) {
+        run("systemctl", &["kill", "--kill-whom=main", "-s", signal, UNIT]);
+        until("the compositor has ended", || Self::pid().is_none().then_some(()));
+    }
+}
+
+/// Shows what the compositor has said if the test fails.
+struct Said;
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("{}", Seat::log());
+        }
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        drop(Said);
+        run("systemctl", &["stop", UNIT]);
+        run("chvt", &["1"]);
+    }
+}
+
+/// A panel on an output that is different in each frame, by an app that draws when it is told to.
+pub struct Painter(Arc<AtomicBool>, JoinHandle<()>);
+
+impl Painter {
+    pub fn start(seat: &Seat, output: usize) -> Self {
+        let mut shell = seat.connect_as(Client::Shell);
+        let panel = shell.surface(Role::Panel, "", Some(output), (0, 32));
+        let size = shell.size(&panel).unwrap();
+        let pictures = [0xff20_2020, 0xff80_8080].map(|color| shell.buffer(size, color));
+        let ends = Arc::new(AtomicBool::new(false));
+        let end = ends.clone();
+        let paint = move || {
+            for picture in pictures.iter().cycle().take_while(|_| !ends.load(Ordering::Relaxed)) {
+                let before = shell.heard.frames;
+                panel.surface.attach(Some(picture), 0, 0);
+                panel.surface.damage_buffer(0, 0, size.0, size.1);
+                panel.surface.frame(&shell.handle, ());
+                panel.surface.commit();
+                while shell.heard.frames == before {
+                    shell.wait();
+                }
+            }
+        };
+        Self(end, std::thread::spawn(paint))
+    }
+
+    pub fn end(self) {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.join().unwrap();
+    }
+}
+
+/// Keeps every processor from sleeping, without taking time from anything else. The host lets a virtual one that sleeps
+/// wait for milliseconds, so without this the kernel itself is late with its refreshes.
+pub struct Awake(Child);
+
+impl Awake {
+    pub fn start() -> Self {
+        let spin = "for n in $(seq $(nproc)); do while :; do :; done & done; wait";
+        Self(Command::new("setsid").args(["chrt", "-i", "0", "sh", "-c", spin]).spawn().unwrap())
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        run("kill", &["--", &format!("-{}", self.0.id())]);
+        let _ = self.0.wait();
+    }
+}
+
+/// Every flip the kernel tells anybody of, as its own trace has them. The compositor's word is not taken for it.
+pub struct Flips(&'static Path);
+
+impl Flips {
+    fn trace() -> Self {
+        let dir = Path::new("/sys/kernel/tracing");
+        fs::write(dir.join("trace_clock"), "mono").unwrap();
+        fs::write(dir.join("buffer_size_kb"), "8192").unwrap();
+        fs::write(dir.join("events/drm/drm_vblank_event_delivered/enable"), "1").unwrap();
+        fs::write(dir.join("trace"), "").unwrap();
+        Self(dir)
+    }
+
+    /// The least of the refreshes that showed no new frame, in percent and for the worst pipe, in three runs of something.
+    /// The host takes a processor away from the machine now and then, and that is no fault of what runs in it.
+    pub fn missed(pipes: u32, mut during: impl FnMut()) -> f64 {
+        let flips = Self::trace();
+        let runs = (0..3).map(|_| {
+            flips.take();
+            during();
+            let seen = flips.take();
+            let shares = (0..pipes).map(|pipe| {
+                let at: Vec<_> = seen.iter().filter(|(crtc, _)| *crtc == pipe).map(|(_, seq)| *seq).collect();
+                let all = at.last().unwrap() - at.first().unwrap();
+                let missed = all + 1 - at.len() as u32;
+                eprintln!("pipe {pipe}: {missed} of {all} refreshes without a new frame");
+                f64::from(missed) * 100. / f64::from(all)
+            });
+            shares.fold(0., f64::max)
+        });
+        runs.fold(f64::INFINITY, f64::min)
+    }
+
+    /// The pipe and the refresh each flip was at, since the last call.
+    fn take(&self) -> Vec<(u32, u32)> {
+        let trace = fs::read_to_string(self.0.join("trace")).unwrap();
+        fs::write(self.0.join("trace"), "").unwrap();
+        let number = |line: &str, name: &str| -> Option<u32> {
+            let (_, rest) = line.split_once(name)?;
+            rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+        };
+        let flips = trace.lines().filter(|line| line.contains("drm_vblank_event_delivered:"));
+        flips.filter_map(|line| Some((number(line, "crtc=")?, number(line, "seq=")?))).collect()
+    }
+}
+
+impl Drop for Flips {
+    fn drop(&mut self) {
+        let _ = fs::write(self.0.join("events/drm/drm_vblank_event_delivered/enable"), "0");
+    }
+}

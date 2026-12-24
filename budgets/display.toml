@@ -1,0 +1,6 @@
+# WP 2A. What is counted on `vkms`, in the virtual machine, comes from `dev/vm/run`.
+
+[missed-refreshes]
+limit = 2
+unit = "% of the refreshes of one of two displays, 60 and 144 Hz, that show no new frame while both change all the time"
+waits-for = "dev/vm/run"

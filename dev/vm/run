@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""The tests that need displays of the kernel's: `vkms` in the lab's virtual machine. See docs/LAB.md for the machine.
+
+  dev/vm/run [test...]        all of crates/dwerg-tty/tests/vm, or those whose names contain one of these
+
+The ARM guest gets binaries that are built here against its own libraries. The module comes from its kernel's sources."""
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+WORK = REPO / "target/vm"
+TARGET = "aarch64-unknown-linux-gnu"
+LIBRARIES = """cd /; { echo usr/include; echo usr/lib/pkgconfig; echo usr/share/pkgconfig
+find usr/lib -maxdepth 1 \\( -name '*.so*' -o -name '*crt*.o' -o -name 'libc_nonshared.a' \\) -size -3M; } |
+tar -c --exclude=usr/include/boost --exclude='usr/include/c++' --exclude='usr/include/qt6' --exclude='usr/include/llvm*' -T -"""
+
+
+def lab():
+    loader = importlib.machinery.SourceFileLoader("lab", str(REPO / "dev/lab/lab"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("lab", loader))
+    loader.exec_module(module)
+    return module
+
+
+def docker(*command, env={}):
+    base = "dwerg-ci:" + subprocess.run(["sha256sum", REPO / "dev/Dockerfile"], capture_output=True, text=True, check=True).stdout[:16]
+    subprocess.run([REPO / "dev/box"], check=True)
+    subprocess.run(["docker", "build", "--quiet", "--build-arg", f"BASE={base}", "--tag", "dwerg-vm", REPO / "dev/vm"],
+                   check=True, stdout=subprocess.DEVNULL)
+    cpus = os.environ.get("DWERG_CPUS", "4")
+    settings = [a for pair in env.items() for a in ("-e", "=".join(pair))]
+    subprocess.run(["docker", "run", "--rm", "--init", "--cpus", cpus, "--cpu-shares", "256", "-e", f"CARGO_BUILD_JOBS={cpus}",
+                    *settings, "-v", f"{REPO}:/src", "-v", f"{os.environ.get('DWERG_CACHE', 'dwerg-box')}:/cache",
+                    "dwerg-vm", "nice", "-n", "19", *command], check=True)
+
+
+def build():
+    """The compositor and its tests. Returns where they are."""
+    root, unix = "/src/target/vm/sysroot", TARGET.replace("-", "_")
+    docker("sh", "-c", f"""flock /cache/.rustup.lock rustup target add {TARGET} 2>/dev/null
+cargo build --locked --package dwerg-tty --example dwerg-tty-desk
+cargo test --locked --package dwerg-tty --test vm --no-run --message-format json >/src/target/vm/tests.json""", env={
+        "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": "/src/target/vm/build", "CARGO_BUILD_TARGET": TARGET,
+        "RUSTC_WRAPPER": "sccache", "SCCACHE_DIR": "/cache/sccache", "SCCACHE_CACHE_SIZE": "5G",
+        f"CARGO_TARGET_{unix.upper()}_LINKER": "aarch64-linux-gnu-gcc",
+        f"CARGO_TARGET_{unix.upper()}_RUSTFLAGS": f"-Clink-arg=--sysroot={root} -Clink-arg=-Wl,--allow-shlib-undefined",
+        f"CC_{unix}": "aarch64-linux-gnu-gcc", f"CFLAGS_{unix}": f"--sysroot={root}",
+        "PKG_CONFIG_ALLOW_CROSS": "1", "PKG_CONFIG_SYSROOT_DIR": root,
+        "PKG_CONFIG_LIBDIR": f"{root}/usr/lib/pkgconfig:{root}/usr/share/pkgconfig"})
+    said = [json.loads(line) for line in (WORK / "tests.json").read_text().splitlines()]
+    tests = next(m["executable"] for m in said if m.get("executable") and m["target"]["name"] == "vm")
+    return WORK / f"build/{TARGET}/debug/examples/dwerg-tty-desk", REPO / Path(tests).relative_to("/src")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("tests", nargs="*")
+    parser.add_argument("--host", default="studio")
+    args = parser.parse_args()
+    WORK.mkdir(parents=True, exist_ok=True)
+    tools = lab()
+
+    class Guest(tools.Guest):
+        def push(self):
+            """Waits until it has booted. Nothing of the lab's is started in it."""
+            deadline = time.time() + 90
+            while subprocess.run([*self.ssh, "true"], capture_output=True).returncode:
+                if time.time() > deadline:
+                    raise SystemExit("the guest does not answer: " + self.host("serial")["serial"][-3000:])
+                time.sleep(1)
+
+    host = tools.Host(args.host)
+    host.sync()
+    with Guest(host, "--cold") as guest:
+        release = guest.root("uname -r").strip()
+        module = WORK / release / "vkms.ko"
+        if not (WORK / "sysroot/usr/lib/crt1.o").exists():
+            (WORK / "sysroot").mkdir(exist_ok=True)
+            subprocess.run(["tar", "-x", "-C", str(WORK / "sysroot")], input=guest.root(LIBRARIES, text=False), check=True)
+            (WORK / "sysroot/lib").symlink_to("usr/lib")
+        if not module.exists():
+            module.parent.mkdir(exist_ok=True)
+            (module.parent / "config").write_text(guest.root("zcat /proc/config.gz"))
+            docker("bash", "/src/dev/vm/vkms.sh", f"/src/target/vm/{release}", release)
+        compositor, tests = build()
+        files = [a for file in (module, compositor, tests, REPO / "budgets") for a in ("-C", str(file.parent), file.name)]
+        bundle = subprocess.run(["tar", "-c", "--mode=0755", *files], stdout=subprocess.PIPE, check=True).stdout
+        subprocess.run([*guest.ssh, "mkdir -p /run/dwerg /src/crates/dwerg-test && tar -x -C /run/dwerg && ln -sfn /run/dwerg/budgets /src/budgets"], input=bundle, check=True)
+        script = f"""systemctl stop gdm; modprobe drm_shmem_helper; insmod /run/dwerg/vkms.ko create_default_dev=0
+export DWERG_TTY_DESK=/run/dwerg/{compositor.name}
+/run/dwerg/{tests.name} --ignored --test-threads 1 {shlex.join(args.tests)}"""
+        sys.exit(subprocess.run([*guest.ssh, script]).returncode)
+
+
+if __name__ == "__main__":
+    main()

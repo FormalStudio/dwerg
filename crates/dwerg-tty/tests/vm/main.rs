@@ -1,0 +1,8 @@
+//! The backend on the kernel's virtual displays, `vkms`. It needs a machine whose seat and modules are its own, so this
+//! runs in the lab's virtual machine: `dev/vm/run`.
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
+#![allow(clippy::disallowed_methods, reason = "this process is not the compositor")]
+
+mod seat;
+mod session;
+mod vkms;
