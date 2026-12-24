@@ -165,6 +165,8 @@ pub enum Command {
         /// The number of the display's node, and the layouts it shows without drawing.
         plane: Option<(u64, Vec<u64>)>,
     },
+    /// Read large pictures in a thread, as with a real display.
+    Apart,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -518,6 +520,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
+            Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::Report => return Ok(Reply::Report(self.report())),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),

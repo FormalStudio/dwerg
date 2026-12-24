@@ -1,5 +1,7 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+mod upload;
+
 use std::{collections::HashMap, ffi::CString, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
@@ -121,6 +123,7 @@ pub struct Surfaces {
     last_content: u64,
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
+    uploads: upload::Uploads,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -134,6 +137,7 @@ impl Surfaces {
             trees: Vec::new(),
             last_content: 0,
             largest: i32::MAX,
+            uploads: upload::Uploads::default(),
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -505,15 +509,20 @@ impl State {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
             return None;
         }
+        let mut uploaded = self.uploaded(surface);
         for device in self.backend.devices() {
             let Some(renderer) = self.backend.renderer(device) else { continue };
             let gles = renderer.gles();
-            if let Err(error) = with_states(surface, |states| import_surface(gles, states)) {
+            // The thread works for the first one.
+            let uploaded = uploaded.take();
+            if uploaded.is_none()
+                && let Err(error) = with_states(surface, |states| import_surface(gles, states))
+            {
                 tracing::warn!(%error, ?device, "a buffer could not be read");
             }
             let context = gles.context_id();
             let picture = with_renderer_surface_state(surface, |state| {
-                let texture = state.texture(context).cloned()?;
+                let texture = uploaded.or_else(|| state.texture(context).cloned())?;
                 let view = state.view()?;
                 Some(Picture {
                     texture,

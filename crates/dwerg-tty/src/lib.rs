@@ -611,6 +611,10 @@ impl Backend for Tty {
         Some(self.card.fd.clone())
     }
 
+    fn uploads_apart(&self) -> bool {
+        true
+    }
+
     fn gpus(&self) -> Vec<Gpu> {
         vec![Gpu { device: GPU, node: self.card.node, integrated: true, formats: self.card.readable.clone() }]
     }

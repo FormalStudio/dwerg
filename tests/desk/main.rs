@@ -26,4 +26,5 @@ mod panel;
 mod protocols;
 mod roles;
 mod shell;
+mod uploads;
 mod windows;

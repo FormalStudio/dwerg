@@ -166,6 +166,9 @@ impl State {
         }
         self.hold_until_due(surface, &client);
         let Some(buffer) = attached(surface) else { return };
+        if let Some(number) = self.upload(surface, &buffer, |state| state.sync.number()) {
+            return self.hold(number, surface, client, None);
+        }
         #[cfg(feature = "test-control")]
         self.hold_for_test(surface, &client, &buffer);
         let need = match (acquire_point(surface), get_dmabuf(&buffer)) {
@@ -209,7 +212,7 @@ impl State {
         self.sync.waits.push(Wait { number, surface: surface.clone(), client, barrier, source });
     }
 
-    fn buffer_ready(&mut self, number: u64) {
+    pub(crate) fn buffer_ready(&mut self, number: u64) {
         let Some(index) = self.sync.waits.iter().position(|wait| wait.number == number) else { return };
         let wait = self.sync.waits.swap_remove(index);
         wait.barrier.signal();

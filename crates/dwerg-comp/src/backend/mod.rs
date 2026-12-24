@@ -158,6 +158,11 @@ pub trait Backend: std::any::Any {
         None
     }
 
+    /// Whether large pictures in ordinary memory are read in a thread, so that a commit with one counts a little later.
+    fn uploads_apart(&self) -> bool {
+        false
+    }
+
     /// When the next frames of these outputs are made and seen, planned together ([`latch::plan`](crate::latch::plan)).
     /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer
     /// now, but room is left for it. An earlier answer for a frame that has not begun is void. One without an answer waits

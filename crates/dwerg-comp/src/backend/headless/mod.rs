@@ -144,6 +144,8 @@ pub struct Headless {
     busy: Busy,
     gpus: Vec<Gpu>,
     plane: Option<Plane>,
+    /// Whether large pictures are read in a thread. Then a commit with one counts at no certain moment.
+    pub apart: bool,
 }
 
 impl Headless {
@@ -160,6 +162,7 @@ impl Headless {
             busy: Busy::default(),
             gpus: Vec::new(),
             plane: None,
+            apart: false,
         };
         for output in outputs {
             headless.connect(output)?;
@@ -212,6 +215,10 @@ impl Headless {
 }
 
 impl Backend for Headless {
+    fn uploads_apart(&self) -> bool {
+        self.apart
+    }
+
     fn gpus(&self) -> Vec<Gpu> {
         self.gpus.clone()
     }
