@@ -4,7 +4,7 @@ use dwerg_comp::control::Command;
 use dwerg_test::{Client, Desk, Role, budget};
 use wayland_client::Proxy;
 
-use super::{button, key, point, rest, toggle};
+use super::{button, key, point, reduce_motion, rest, toggle};
 use crate::windows::{
     app,
     client::{App, Part},
@@ -13,6 +13,7 @@ use crate::windows::{
 
 const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
+const WHITE: u32 = 0xffff_ffff;
 /// `KEY_A`.
 const A: u32 = 30;
 
@@ -71,20 +72,35 @@ fn a_popup_moves_in_and_out_and_the_shell_hears_when_it_rests() {
 }
 
 #[test]
-fn a_popup_that_turns_round_settles_once() {
-    let desk = Desk::start(&["640x480"]);
-    let mut shell = shell(&desk);
-    let popup = popup(&mut shell, "calendar", BLUE);
-    toggle(&desk, "calendar");
-    desk.advance(ms(60));
-    let before = desk.capture(1).at(320, 100);
-    toggle(&desk, "calendar");
-    desk.advance(ms(1));
-    let after = desk.capture(1).at(320, 100);
-    assert!(before[2].abs_diff(after[2]) < 40, "no jump: {before:?}, {after:?}");
-    rest(&desk);
-    shell.sync();
-    assert_eq!(events(&shell, &popup), ["Opened", "Visibility", "Closed", "Settled", "Visibility"]);
+fn what_turns_round_keeps_its_place_and_speed_and_settles_once() {
+    for role in [Role::Popup, Role::Banner, Role::Dialog] {
+        let desk = Desk::start(&["640x480@1000"]);
+        let mut shell = shell(&desk);
+        let part = shell.part(role, "it", None, (300, 200));
+        shell.fill(&part, (300, 200), WHITE);
+        // How light it is, and where its lower edge is.
+        let look = |_| {
+            desk.advance(ms(1));
+            let picture = desk.capture(1);
+            let light = |y: u32| i32::from(picture.at(320, y)[0]);
+            let edge = (0..479).max_by_key(|y| light(*y) - light(*y + 1)).unwrap();
+            [light(edge / 2), edge as i32]
+        };
+        open(&mut shell, &part);
+        let mut seen: Vec<_> = (0..30).map(look).collect();
+        part.role.close();
+        shell.sync();
+        seen.extend((0..30).map(look));
+        for what in [0, 1] {
+            let jump = seen.windows(2).map(|two| two[1][what].abs_diff(two[0][what])).max();
+            assert!(jump <= Some(6), "{role:?}: {seen:?}");
+        }
+        assert!(seen[34][0] > seen[29][0], "it keeps its speed for a moment: {role:?}: {seen:?}");
+        assert!(seen[59][0] < seen[34][0], "{role:?}: {seen:?}");
+        desk.advance(ms(500));
+        shell.sync();
+        assert_eq!(events(&shell, &part), ["Opened", "Visibility", "Closed", "Settled", "Visibility"]);
+    }
 }
 
 #[test]
@@ -150,6 +166,55 @@ fn a_dialog_takes_every_key_and_press_and_darkens_what_is_behind_it() {
     assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back to {:?}", window.surface.id());
     rest(&desk);
     assert_eq!(desk.capture(1).at(20, 20), light[0]);
+}
+
+#[test]
+fn an_output_that_comes_while_a_dialog_is_open_is_dark_as_well() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
+    shell.fill(&dialog, (200, 100), BLUE);
+    open(&mut shell, &dialog);
+    rest(&desk);
+    desk.control(&Command::Connect { output: "640x480".into() });
+    rest(&desk);
+    let dark = desk.capture(1).at(20, 20);
+    assert_eq!(desk.capture(2).at(20, 20), dark);
+    dialog.role.close();
+    shell.sync();
+    rest(&desk);
+    let light = desk.capture(1).at(20, 20);
+    assert!(light[0] > dark[0]);
+    assert_eq!(desk.capture(2).at(20, 20), light);
+}
+
+#[test]
+fn a_popup_closes_with_its_output_and_is_seen_on_no_other() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut shell = shell(&desk);
+    let popup = popup(&mut shell, "calendar", BLUE);
+    desk.frame();
+    let empty = desk.capture(1);
+    point(&desk, 900., 300.);
+    open(&mut shell, &popup);
+    desk.advance(ms(60));
+    shell.sync();
+    shell.forget();
+    desk.control(&Command::Disconnect { output: 2 });
+    shell.sync();
+    assert_eq!(events(&shell, &popup), ["Closed", "Settled", "Visibility"]);
+    for _ in 0..5 {
+        desk.frame();
+        assert!(desk.capture(1) == empty);
+    }
+    let surface = desk.report().surfaces[0].clone();
+    assert_eq!((surface.open, surface.output), (false, 1));
+    shell.forget();
+    open(&mut shell, &popup);
+    rest(&desk);
+    shell.sync();
+    assert_eq!(desk.capture(1).at(320, 100), rgba(BLUE), "it can open there");
+    assert_eq!(events(&shell, &popup), ["Opened", "Visibility", "Settled", "Position"]);
 }
 
 #[test]
@@ -293,6 +358,72 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     lock.sync();
     app.sync();
     assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
+}
+
+#[test]
+fn a_banner_is_under_the_panel_and_has_the_keyboard_only_when_it_asks() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    app.window((300, 300), GREEN);
+    let mut shell = shell(&desk);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (640, 32), BLUE);
+    let banner = shell.part(Role::Banner, "", None, (200, 60));
+    shell.fill(&banner, (200, 60), GREEN);
+    open(&mut shell, &banner);
+    assert_eq!(desk.report().surfaces[1].rect, Some([220., 44., 200., 60.]));
+    for part in [&panel, &banner] {
+        app.sync();
+        app.forget();
+        shell.forget();
+        part.role.set_keyboard(1);
+        shell.sync();
+        app.sync();
+        let entered = shell.last(&shell.keyboard, "Enter").unwrap().contains(&format!("{:?}", part.surface));
+        assert!(entered && app.last(&app.keyboard, "Leave").is_some());
+        part.role.set_keyboard(0);
+        shell.sync();
+        app.sync();
+        assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
+    }
+}
+
+#[test]
+fn a_press_on_the_bar_leaves_the_popup_to_the_shell() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (640, 32), GREEN);
+    let popup = popup(&mut shell, "calendar", BLUE);
+    open(&mut shell, &popup);
+    rest(&desk);
+    point(&desk, 20., 16.);
+    button(&desk, true);
+    button(&desk, false);
+    shell.sync();
+    assert!(shell.last(&popup.role, "Closed").is_none());
+    assert!(shell.last(&shell.pointer, "Button").is_some(), "its button hears the press");
+}
+
+#[test]
+fn with_reduced_motion_a_popup_fades_in_its_place() {
+    let begins = |reduced| {
+        let desk = Desk::start(&["640x480@1000"]);
+        if reduced {
+            reduce_motion(&desk);
+        }
+        let mut shell = shell(&desk);
+        let popup = popup(&mut shell, "calendar", WHITE);
+        desk.advance(ms(5));
+        let before = desk.capture(1).at(320, 206);
+        open(&mut shell, &popup);
+        desk.advance(ms(20));
+        // The second pixel from the lower edge that it has at rest.
+        let edge = desk.capture(1).at(320, 206);
+        (edge[0] > before[0], desk.capture(1).at(320, 100)[0] < 200)
+    };
+    assert_eq!(begins(true), (true, true));
+    assert_eq!(begins(false), (false, true), "else it comes from further up and grows");
 }
 
 #[test]

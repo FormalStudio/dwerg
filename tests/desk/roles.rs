@@ -7,7 +7,7 @@ mod typing;
 mod updates;
 
 use dwerg_comp::control::Command;
-use dwerg_protocol::client::dwerg_surface_v1::{Event, Reason};
+use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, Event, Kind, Reason};
 use dwerg_test::{Client, Desk, DeskOptions, Role, budget, golden, probe};
 use wayland_client::WEnum;
 
@@ -159,8 +159,10 @@ fn a_commit_of_a_subsurface_is_not_one_of_the_surface_it_is_in() {
 #[test]
 fn a_shell_that_breaks_the_protocol_is_told_how() {
     type Mistake = fn(&mut App, &Part);
-    let (invalid_serial, unconfigured, invalid_popup) = (2, 3, 7);
-    let mistakes: [(u32, Mistake); 5] = [
+    let (invalid_size, invalid_serial, unconfigured, invalid_popup) = (1, 2, 3, 7);
+    let mistakes: [(u32, Mistake); 7] = [
+        (invalid_size, |_, part| part.role.set_anchor(&part.role, 0., 0., -1., 10.)),
+        (invalid_size, |_, part| part.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 0, 10., -1.)),
         (invalid_serial, |shell, part| part.role.ack_configure(shell.serial(&part.role).wrapping_add(1000))),
         (invalid_serial, |_, part| part.role.ready(1)),
         (unconfigured, |shell, _| {
@@ -205,6 +207,23 @@ fn the_lock_process_hears_nothing_of_the_windows() {
 }
 
 #[test]
+fn the_shell_knows_which_output_is_the_primary_one() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    let primary = |shell: &App| {
+        let told = shell.told(&model).into_iter().filter(|event| event.starts_with("Output {"));
+        told.map(|event| event.contains("Primary")).collect::<Vec<_>>()
+    };
+    assert_eq!(primary(&shell), [true, false]);
+    shell.forget();
+    desk.control(&Command::Disconnect { output: 1 });
+    shell.sync();
+    assert_eq!(primary(&shell).last(), Some(&true), "the other one is it now");
+}
+
+#[test]
 fn windows_are_under_the_panel_and_the_model_has_them() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = desk.connect_as(Client::Shell);
@@ -236,10 +255,55 @@ fn the_panel_stays_in_the_picture_after_the_shell_is_gone() {
     assert!(desk.capture(1) == before);
 
     let mut next = desk.connect_as(Client::Shell);
-    let panel = next.surface(Role::Panel, "", Some(0), (0, 32));
+    let panel = next.surface(Role::Panel, "", Some(0), (0, 20));
     next.fill(&panel, 0xff00_0000);
     desk.frame();
     assert_eq!(desk.capture(1).at(10, 10), BLACK);
+    assert_ne!(desk.capture(1).at(10, 25), BLUE, "the old one is gone and not only covered");
+}
+
+#[test]
+fn a_panel_that_a_living_shell_takes_away_leaves_neither_a_picture_nor_room() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let mut app = app(&desk);
+    let window = app.window((100, 100), 0xffff_ffff);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (640, 32), 0xff35_84e4);
+    let size = |app: &mut App| {
+        window.toplevel.set_maximized();
+        app.sync();
+        let size = app.last(&window.toplevel, "Configure {").unwrap().to_owned();
+        window.toplevel.unset_maximized();
+        app.sync();
+        size
+    };
+    assert!(size(&mut app).starts_with("Configure { width: 640, height: 448,"));
+    // Its picture goes before its role, though the other order is the right one.
+    panel.surface.destroy();
+    shell.sync();
+    desk.frame();
+    assert_ne!(desk.capture(1).at(10, 10), BLUE);
+    assert!(size(&mut app).starts_with("Configure { width: 640, height: 480,"));
+}
+
+#[test]
+fn every_size_that_is_asked_for_is_answered() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let popup = shell.part(Role::Popup, "calendar", None, (300, 200));
+    shell.fill(&popup, (300, 200), 0xff35_84e4);
+    let sizes = |shell: &App| {
+        let told = shell.told(&popup.role).into_iter().filter(|event| event.starts_with("Configure"));
+        told.map(|event| event[event.find("width").unwrap()..].to_owned()).collect::<Vec<_>>()
+    };
+    let answer = "width: 300, height: 200 }";
+    assert_eq!(sizes(&shell), [answer]);
+    popup.role.set_size(300, 200);
+    popup.surface.commit();
+    popup.surface.commit();
+    shell.sync();
+    assert_eq!(sizes(&shell), [answer; 2]);
 }
 
 #[test]

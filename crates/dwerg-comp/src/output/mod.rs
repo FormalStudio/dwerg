@@ -149,6 +149,8 @@ impl State {
                 }
             }
         }
+        // An open dialog darkens the new ones as well.
+        self.dim();
         left.into_iter().for_each(|(output, global)| self.retire(output, global));
         if !self.outputs.entries.is_empty() {
             self.retire_last();

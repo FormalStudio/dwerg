@@ -74,9 +74,13 @@ impl Entrance {
 /// The first moment from `now` on at which something that comes to rest is at rest.
 pub(super) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
     let after = |ms: u64| now + Duration::from_millis(ms);
-    let (mut moving, mut resting) = (0_u64, 60_000);
+    let (mut moving, mut resting) = (0_u64, 1_u64);
     if rests(now) {
         return now;
+    }
+    // A track of the shell can take as many milliseconds as fit into 32 bits, and a spring somewhat longer.
+    while resting < 1 << 34 && !rests(after(resting)) {
+        (moving, resting) = (resting, 2 * resting);
     }
     while resting - moving > 1 {
         let middle = moving.midpoint(resting);
@@ -210,7 +214,7 @@ impl State {
     }
 
     /// The motion of a surface is over.
-    fn settle(&mut self, object: &DwergSurfaceV1) {
+    pub(super) fn settle(&mut self, object: &DwergSurfaceV1) {
         let Some(i) = self.shell.surfaces.iter().position(|s| s.object == *object) else { return };
         let s = &mut self.shell.surfaces[i];
         s.motion = None;
@@ -230,7 +234,7 @@ impl State {
     }
 
     /// Darkens every output behind an open dialog.
-    pub(super) fn dim(&mut self) {
+    pub(crate) fn dim(&mut self) {
         let dialogs = self.shell.surfaces.iter().filter(|s| s.role == Role::Dialog && s.open);
         let to = if dialogs.count() > 0 { 0.5 } else { 0. };
         let (now, style) = (self.now(), Style::new(100, Curve::EaseOutQuad));
@@ -240,6 +244,9 @@ impl State {
                 continue;
             };
             let known = self.shell.dims.get(&output).copied();
+            if known.is_none() && to == 0. {
+                continue;
+            }
             let id = known.or_else(|| {
                 let black = Content::Color(Color { a: 1., ..Color::default() }.into());
                 let rect = Rect::new(0., 0., size.width, size.height);

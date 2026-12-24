@@ -66,9 +66,15 @@ impl State {
             to.done();
         }
         self.take_numbers();
-        let moved = changes.iter().any(|change| matches!(change, Change::Window(_) | Change::Place(_)));
+        let moves = |change: &Change| matches!(change, Change::Window(_) | Change::WindowRemoved(_) | Change::Place(_));
+        let moved = changes.iter().any(moves);
         if moved && self.desktop.view() != View::Desktop {
             self.lay_labels();
+        }
+        for change in changes {
+            if let Change::WindowRemoved(id) = change {
+                self.drop_hover(*id);
+            }
         }
     }
 

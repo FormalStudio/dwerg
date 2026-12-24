@@ -85,7 +85,6 @@ struct RoleSurface {
 
 /// The configures so far.
 struct Sent {
-    size: (i32, i32),
     bounds: (i32, i32),
     first: Serial,
     last: Serial,
@@ -263,7 +262,8 @@ impl State {
             return true;
         }
         if s.sent.is_none() {
-            self.configure(i, true);
+            s.pending.resize = false;
+            self.configure(i);
             return true;
         }
         let pending = std::mem::take(&mut s.pending);
@@ -284,7 +284,7 @@ impl State {
             s.update = None;
         }
         if pending.resize {
-            self.configure(i, false);
+            self.configure(i);
         }
         let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
@@ -303,8 +303,8 @@ impl State {
         true
     }
 
-    /// Sends the size to draw, and what it depends on. Without `force` only when something is different.
-    fn configure(&mut self, i: usize, force: bool) {
+    /// Sends the size to draw, and what it depends on.
+    fn configure(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let Some(info) = self.outputs.info(s.on) else { return };
         let Some(rect) = self.outputs.rect(s.on) else { return };
@@ -312,9 +312,6 @@ impl State {
         let or = |asked: i32, bound: i32| if asked > 0 { asked.min(bound) } else { bound };
         let size = (or(s.asked.0, bounds.0), or(s.asked.1, bounds.1));
         let before = s.sent.as_ref();
-        if !force && before.is_some_and(|sent| (sent.size, sent.bounds) == (size, bounds)) {
-            return;
-        }
         if s.role == Role::Panel {
             let n = info.notch.unwrap_or_default();
             let scale = info.scale;
@@ -326,7 +323,7 @@ impl State {
         let last = SERIAL_COUNTER.next_serial();
         let first = before.map_or(last, |sent| sent.first);
         s.object.configure(last.into(), size.0, size.1);
-        self.shell.surfaces[i].sent = Some(Sent { size, bounds, first, last });
+        self.shell.surfaces[i].sent = Some(Sent { bounds, first, last });
     }
 
     /// Brings what is in the scene up to a new picture.
@@ -348,6 +345,9 @@ impl State {
             self.shell.surfaces[i].node = Some(node);
             self.show_tree(&root, node);
             self.remove_ghosts(i);
+            if role == Role::Panel {
+                self.raise_items(on);
+            }
         } else {
             self.update_tree(&root);
         }
@@ -358,6 +358,7 @@ impl State {
         self.place(i, size);
         if cut {
             self.lay_parts(i);
+            self.place_hanging(i);
         }
         if role == Role::Panel {
             self.reserve(on, Reserver::Panel, Insets { top: size.height, ..Insets::default() });
@@ -423,10 +424,13 @@ impl State {
             None => (rect.into(), RectValue::from(Rect::default())),
         };
         let radius = s.radius.unwrap_or_else(|| place::radius(s.role));
-        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| visible(s.role, self.desktop.view()));
+        // An item can be drawn before the panel that says where it is.
+        let lost = !s.anchors.is_empty() && s.role == Role::BarItem && spot.is_none();
+        let show = (!opens(s.role) && s.role != Role::DragIcon).then(|| visible(s.role, self.desktop.view()) && !lost);
         let tree = self.surfaces.tree_node(&s.surface);
         let before = self.scene.node(node).map(|node| node.rect.at_rest());
         let moved = before.is_some_and(|before| (before.x, before.y) != (rect.at_rest().x, rect.at_rest().y));
+        let changed = before != Some(rect.at_rest());
         let at_notch = |part: &parts::Part| matches!(part.attach, Attach::NotchLeft | Attach::NotchRight);
         let cut = moved && !s.pieces.is_empty() && s.parts.iter().any(at_notch);
         if let Some(node) = self.scene.node_mut(node) {
@@ -441,12 +445,53 @@ impl State {
         if cut {
             self.lay_parts(i);
         }
+        if changed {
+            self.place_hanging(i);
+        }
     }
 
     fn place_again(&mut self, i: usize) {
         if let Some(size) = surface_size(&self.shell.surfaces[i].surface) {
             self.place(i, size);
         }
+    }
+
+    /// Puts the items of the bar over a panel that came after them.
+    fn raise_items(&mut self, on: OutputId) {
+        let items = self.shell.surfaces.iter().filter(|s| s.role == Role::BarItem && s.on == on);
+        for node in items.filter_map(|s| s.node) {
+            self.scene.restack(node, None);
+        }
+    }
+
+    /// Places what belongs to a rectangle of the panel or of an item in it again, after that has moved: the items of a
+    /// panel, and the popups of both.
+    fn place_hanging(&mut self, i: usize) {
+        let (role, on) = (self.shell.surfaces[i].role, self.shell.surfaces[i].on);
+        if !matches!(role, Role::Panel | Role::BarItem) {
+            return;
+        }
+        for j in 0..self.shell.surfaces.len() {
+            let s = &self.shell.surfaces[j];
+            let hangs = s.anchors.iter().any(|(object, _)| *object == self.shell.surfaces[i].object);
+            if s.on == on && hangs && (s.role == Role::Popup || role == Role::Panel && s.role == Role::BarItem) {
+                self.follow_anchor(j);
+            }
+            // Those come out from behind the panel, at its lower edge.
+            let s = &self.shell.surfaces[j];
+            if role == Role::Panel && s.on == on && s.pieces.iter().any(parts::Piece::is_under_notch) {
+                self.lay_parts(j);
+            }
+        }
+    }
+
+    /// Puts a surface to where its anchor is now.
+    fn follow_anchor(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        if s.open && s.placement == Placement::Anchor {
+            self.shell.surfaces[i].spot = self.spot(i);
+        }
+        self.place_again(i);
     }
 
     fn tell_visibility(&mut self, i: usize, shown: bool) {
@@ -489,7 +534,7 @@ impl State {
             self.scene.reparent(node, layer);
         }
         if configured {
-            self.configure(i, true);
+            self.configure(i);
         }
         if let Some(old) = self.outputs.output(from) {
             old.leave(&root);
@@ -612,7 +657,14 @@ impl State {
             match (self.shell.surfaces[i].fixed, next) {
                 (None, Some(next)) => {
                     self.set_open(i, false, Reason::Desktop);
-                    self.move_to(i, next);
+                    // What is left of its motion would be seen on the next one.
+                    if let Some(timer) = self.shell.surfaces[i].motion.take() {
+                        self.cancel(timer);
+                        self.settle(&self.shell.surfaces[i].object.clone());
+                    }
+                    if self.shell.surfaces[i].on == output {
+                        self.move_to(i, next);
+                    }
                 }
                 _ => {
                     self.unmap(i);
@@ -632,10 +684,11 @@ impl State {
         self.redraw_all();
     }
 
-    /// The `wl_surface` of a role is gone without a word, as when the shell dies. The panel stays as it was.
+    /// The `wl_surface` of a role is gone before the role. When the shell has died, the panel stays as it was.
     pub(crate) fn shell_surface_lost(&mut self, root: &WlSurface) {
         let Some(i) = self.shell.index(root) else { return };
-        if self.shell.surfaces[i].role != Role::Panel {
+        let s = &self.shell.surfaces[i];
+        if s.role != Role::Panel || s.object.client().is_some() {
             self.unmap(i);
         }
         let s = self.shell.surfaces.remove(i);

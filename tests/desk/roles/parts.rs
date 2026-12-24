@@ -1,5 +1,6 @@
 //! Pictures cut into parts that move without a commit, and what is laid into them.
 
+use dwerg_comp::control::Command;
 use dwerg_protocol::client::dwerg_surface_v1::{Attach, Curve, Driver, DwergSurfaceV1, Kind};
 use dwerg_test::{Desk, Role};
 
@@ -76,6 +77,39 @@ fn a_part_moves_without_a_commit_and_the_shell_hears_when_it_is_there() {
     shell.sync();
     desk.frame();
     assert_eq!([at(&desk, 50, 50), at(&desk, 150, 50)], [rgba(RED), rgba(BLUE)], "whole again");
+}
+
+/// How often the shell heard that a track is there.
+fn arrivals(shell: &mut App, part: &Part) -> usize {
+    shell.sync();
+    shell.told(&part.role).into_iter().filter(|event| event.starts_with("Arrived")).count()
+}
+
+#[test]
+fn a_track_arrives_at_its_end_also_when_that_is_far_or_was_put_off() {
+    // One frame a second, since most of them would show the same.
+    let desk = Desk::start(&["640x480@1"]);
+    let mut shell = shell(&desk);
+    let popup = popup(&desk, &mut shell, slider);
+    let send = |shell: &mut App, value, duration| {
+        popup.role.set_track(7, value, duration, Curve::Linear);
+        popup.surface.commit();
+        shell.sync();
+    };
+    send(&mut shell, 1., 90_000);
+    desk.advance(ms(89_000));
+    assert_eq!(arrivals(&mut shell, &popup), 0);
+    desk.advance(ms(1100));
+    assert_eq!(arrivals(&mut shell, &popup), 1);
+
+    shell.forget();
+    send(&mut shell, 0., 4000);
+    desk.advance(ms(2000));
+    send(&mut shell, 1., 20_000);
+    desk.advance(ms(5000));
+    assert_eq!(arrivals(&mut shell, &popup), 0, "another one took its place");
+    desk.advance(ms(60_000));
+    assert_eq!(arrivals(&mut shell, &popup), 1);
 }
 
 #[test]
@@ -236,4 +270,116 @@ fn what_hangs_under_the_notch_comes_out_from_behind_the_bar() {
     shell.sync();
     rest(&desk);
     assert_eq!([at(320, 40), at(320, 25)], [rgba(BLUE), rgba(GREEN)]);
+}
+
+#[test]
+fn an_item_of_the_bar_is_where_the_panel_has_it_also_when_the_panel_comes_later() {
+    let desk = Desk::start(&["640x480+notch=100x32"]);
+    let mut shell = shell(&desk);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    let item = shell.part(Role::BarItem, "clock", Some(0), (60, 20));
+    item.role.set_anchor(&panel.role, 100., 0., 60., 32.);
+    shell.fill(&item, (60, 20), RED);
+    let hanging = shell.part(Role::BarItem, "now-playing", Some(0), (60, 20));
+    hanging.role.set_anchor(&panel.role, 200., 0., 60., 32.);
+    shell.paint(&hanging.surface, (60, 20), BLUE);
+    hanging.role.add_part(Kind::Picture, Attach::NotchBottom, 0, Driver::Track, 1, 60., 20.);
+    stop(&hanging.role, 0, (0., 0.), (-30., 0., 60., 20.));
+    hanging.surface.commit();
+    shell.sync();
+    let at = |x, y| {
+        desk.frame();
+        desk.capture(1).at(x, y)
+    };
+    assert_ne!(at(10, 10), rgba(RED), "without a panel it is nowhere");
+    shell.fill(&panel, (640, 32), GREEN);
+    assert_eq!([at(110, 10), at(10, 10), at(320, 40)], [rgba(RED), rgba(GREEN), rgba(BLUE)]);
+    panel.role.set_size(0, 50);
+    shell.fill(&panel, (640, 50), GREEN);
+    assert_eq!([at(320, 40), at(320, 60)], [rgba(GREEN), rgba(BLUE)], "it hangs from the bar's lower edge");
+    let popup = shell.part(Role::Popup, "calendar", None, (100, 100));
+    popup.role.set_anchor(&item.role, 0., 0., 60., 20.);
+    popup.role.open();
+    shell.fill(&popup, (100, 100), BLUE);
+    assert_eq!(desk.report().surfaces[3].rect, Some([80., 58., 100., 100.]));
+
+    // The piece of the panel's picture that the item is in is drawn further right.
+    panel.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 0, 640., 50.);
+    stop(&panel.role, 0, (0., 0.), (200., 0., 640., 50.));
+    panel.surface.commit();
+    shell.sync();
+    assert_eq!(at(310, 10), rgba(RED));
+    assert_ne!(at(110, 10), rgba(RED));
+    assert_eq!(desk.report().surfaces[3].rect, Some([280., 58., 100., 100.]), "and what hangs from the item");
+}
+
+#[test]
+fn what_the_bar_shows_follows_the_overview_and_the_workspace() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let mut app = app(&desk);
+    app.window((100, 100), GREEN);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.paint_with(&panel.surface, (640, 32), |x, _| if x < 20 { RED } else { BLUE });
+    for (driver, source, y) in [(Driver::Overview, 0., 0.), (Driver::Workspace, 20., 16.)] {
+        panel.role.add_part(Kind::Picture, Attach::Surface, 0, driver, 0, 16., 16.);
+        for at in 0..3 {
+            stop(&panel.role, at, (source, 0.), (f64::from(at) * 100., y, 16., 16.));
+        }
+    }
+    panel.surface.commit();
+    shell.sync();
+    // At which stop each of them is.
+    let stops = || {
+        rest(&desk);
+        let picture = desk.capture(1);
+        [(RED, 8), (BLUE, 24)].map(|(color, y)| (0..3).find(|at| picture.at(at * 100 + 8, y) == rgba(color)))
+    };
+    assert_eq!(stops(), [Some(0), Some(0)]);
+    for view in [1, 2] {
+        desk.control(&Command::Overview { view });
+        assert_eq!(stops(), [Some(view), Some(0)]);
+    }
+    desk.control(&Command::Overview { view: 0 });
+    let next = shell.last(&model, "Workspace {").unwrap().to_owned();
+    let number = next.split(['{', ',', ':']).nth(2).unwrap().trim().parse().unwrap();
+    model.activate_workspace(number);
+    shell.sync();
+    assert_eq!(stops(), [Some(0), Some(1)], "{next}");
+}
+
+#[test]
+fn a_label_goes_with_its_window() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = app.window((100, 100), GREEN);
+    let mut shell = shell(&desk);
+    desk.control(&Command::Overview { view: 1 });
+    let labels = shell.part(Role::Labels, "", Some(0), (640, 480));
+    shell.paint(&labels.surface, (640, 480), RED);
+    labels.role.add_part(Kind::Picture, Attach::WindowBottom, 1, Driver::Hover, 0, 20., 10.);
+    for at in 0..2 {
+        stop(&labels.role, at, (0., 0.), (-10., 0., 20., 10.));
+    }
+    labels.surface.commit();
+    shell.sync();
+    let label = || {
+        rest(&desk);
+        desk.capture(1).bounds(rgba(RED))
+    };
+    let under = || {
+        let picture = desk.capture(1).bounds(rgba(GREEN)).unwrap();
+        Some([picture[0] + picture[2] / 2. - 10., picture[1] + picture[3], 20., 10.])
+    };
+    assert_eq!(label(), under());
+    let before = under();
+    app.paint(&window.surface, (200, 160), GREEN);
+    window.surface.commit();
+    app.sync();
+    assert_eq!(label(), under(), "without a commit of the shell");
+    assert_ne!(under(), before);
+    window.toplevel.destroy();
+    app.sync();
+    assert_eq!(label(), None);
 }

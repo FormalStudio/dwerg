@@ -89,6 +89,13 @@ pub(super) struct Piece {
     window: Vec<(Laid, NodeId)>,
 }
 
+impl Piece {
+    /// Whether it is laid out from the lower edge of the panel.
+    pub fn is_under_notch(&self) -> bool {
+        self.part.attach == Attach::NotchBottom
+    }
+}
+
 /// The stops of a part with the progress between them.
 struct Along<'a> {
     progress: ProgressId,
@@ -171,6 +178,13 @@ impl State {
         }
     }
 
+    /// Forgets the number of a window that is gone.
+    pub(super) fn drop_hover(&mut self, window: WindowId) {
+        if let Some(progress) = self.shell.numbers.remove(&Number::Hover(window)) {
+            self.scene.remove_progress(progress);
+        }
+    }
+
     /// Another window's preview is pointed at, or none.
     pub(crate) fn hover(&mut self, window: Option<WindowId>) {
         let before = std::mem::replace(&mut self.shell.hovered, window);
@@ -193,7 +207,9 @@ impl State {
         match (part.driver, WindowId::new(part.target)) {
             (Driver::Overview, _) => self.number(Number::Overview),
             (Driver::Workspace, _) => self.number(Number::Workspace(self.shell.surfaces[i].on)),
-            (Driver::Hover, Some(window)) => self.number(Number::Hover(window)),
+            (Driver::Hover, Some(window)) if self.desktop.layout().window(window).is_some() => {
+                self.number(Number::Hover(window))
+            }
             _ => self.track(i, part.track),
         }
     }

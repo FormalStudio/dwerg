@@ -92,12 +92,12 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if !matches!(s.role, Role::Popup | Role::BarItem) {
                     return wrong_role(object, "set_anchor", s.role);
                 }
+                if width < 0. || height < 0. {
+                    return object.post_error(Error::InvalidSize, "a negative length");
+                }
                 s.anchors.retain(|(p, _)| *p != parent && p.is_alive());
                 s.anchors.push((parent, Rect::new(x, y, width, height)));
-                if s.open && s.placement == Placement::Anchor {
-                    state.shell.surfaces[i].spot = state.spot(i);
-                }
-                state.place_again(i);
+                state.follow_anchor(i);
                 state.redraw_all();
             }
             Request::SetKeyboard { on } => {
@@ -114,6 +114,9 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 };
                 if !attaches(s.role, attach) {
                     return object.post_error(Error::InvalidPart, format!("{attach:?} is not for {:?}", s.role));
+                }
+                if width < 0. || height < 0. {
+                    return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let part = Part { kind, attach, target, driver, track, size: (width, height), stops: Vec::new() };
                 s.pending.parts.get_or_insert_with(|| s.parts.clone()).push(part);
