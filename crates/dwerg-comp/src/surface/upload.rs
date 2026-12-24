@@ -1,6 +1,9 @@
 //! Large pictures in ordinary memory go to the GPU in a thread of their own. One of 2560x1440 takes the main thread longer
 //! than a whole frame does. The commit is held back meanwhile, so the surface keeps the picture before it, and that is why a
 //! surface has two textures in turn: nothing is written into the one that can be seen.
+//!
+//! The thread gets the memory of a buffer and nothing of the client's objects, which belong to the main thread: it is that one
+//! that ends a client whose file is too short.
 
 use std::sync::{
     Arc, Mutex, OnceLock, PoisonError,
@@ -11,21 +14,22 @@ use smithay::{
     backend::{
         egl::EGLContext,
         renderer::{
-            ImportMem as _, ImportMemWl as _, Renderer as _,
-            gles::{GlesRenderer, GlesTexture},
+            Renderer as _,
+            gles::{GlesError, GlesRenderer, GlesTexture},
         },
     },
     reexports::{
         calloop::channel::{Event, Sender, channel},
         wayland_server::{
-            DisplayHandle,
+            Client, DisplayHandle, Resource as _,
+            backend::protocol::ProtocolError,
             protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
         },
     },
     utils::{Buffer as Pixels, Rectangle, Size},
     wayland::{
         compositor::{Cacheable, Damage, SurfaceAttributes, with_states},
-        shm::{BufferData, with_buffer_contents},
+        shm::{BufferAccessError, BufferData, BufferMemory, buffer_memory},
     },
 };
 
@@ -36,6 +40,9 @@ const LARGE: i32 = 1 << 20;
 
 /// With more rectangles than this in the damage, the one around all of them is taken.
 const PIECES: usize = 16;
+
+/// `wl_display.error.implementation`. The buffer that was wrong may not be there any more to name.
+const IMPLEMENTATION: u32 = 3;
 
 type Piece = Rectangle<i32, Pixels>;
 
@@ -90,15 +97,33 @@ impl Textures {
         // The others go: there were more for a moment, since the client was ahead.
         free.pop().map_or((None, Vec::new()), |(texture, stale)| (Some(texture), few(stale)))
     }
+
+    /// Lets go of what a client that was ahead leaves behind, but for one texture for its next commit. Says whether there was
+    /// any.
+    fn trim(&mut self) -> bool {
+        let (before, mut spare) = (self.all.len(), false);
+        self.all.retain_mut(|texture| {
+            let Some(cell) = Arc::get_mut(&mut texture.cell) else { return true };
+            let own = cell.get_mut().map(|own| own.is_unique_reference());
+            own == Some(false) || (own.is_some() && !std::mem::replace(&mut spare, true))
+        });
+        self.all.len() < before
+    }
 }
 
 fn few(pieces: Vec<Piece>) -> Vec<Piece> {
     if pieces.len() <= PIECES { pieces } else { pieces.into_iter().reduce(Rectangle::merge).into_iter().collect() }
 }
 
+enum Order {
+    Read(Job),
+    /// Textures were let go of, which their context has to do on its own thread.
+    Clean,
+}
+
 struct Job {
     number: u64,
-    buffer: WlBuffer,
+    memory: BufferMemory,
     texture: Option<GlesTexture>,
     pieces: Vec<Piece>,
     cell: Cell,
@@ -106,12 +131,25 @@ struct Job {
     breaks: bool,
 }
 
+/// What the thread says of a job.
+struct Told {
+    number: u64,
+    /// The client's file is shorter than its pool. That is seen only once: the kernel has put zeroes in its place.
+    short: bool,
+}
+
+/// A commit whose buffer the thread reads. The client is known by itself, since it may destroy its surface and its buffer.
+struct UnderWay {
+    number: u64,
+    surface: WlSurface,
+    client: Client,
+}
+
 /// The way to the thread, which is there from the first large picture on.
 #[derive(Default)]
 pub(crate) struct Uploads {
-    thread: Option<mpsc::Sender<Job>>,
-    /// The numbers of the commits it has not told of yet.
-    under_way: Vec<u64>,
+    thread: Option<mpsc::Sender<Order>>,
+    under_way: Vec<UnderWay>,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
     /// The thread ends in the middle of its next picture.
@@ -156,11 +194,12 @@ impl State {
         if !self.backend.uploads_apart() {
             return None;
         }
-        let data = with_buffer_contents(buffer, |_, _, data| data).ok().filter(large);
-        let Some((data, thread)) = data.and_then(|data| Some((data, self.upload_thread()?))) else {
+        let memory = buffer_memory(buffer).ok().filter(|memory| large(&memory.data()));
+        let Some(((memory, client), thread)) = memory.zip(surface.client()).zip(self.upload_thread()) else {
             forget(surface);
             return None;
         };
+        let data = memory.data();
         let number = number(self);
         let cell = Cell::default();
         let (texture, pieces) = with_states(surface, |states| {
@@ -175,15 +214,15 @@ impl State {
         });
         let job = Job {
             number,
-            buffer: buffer.clone(),
+            memory,
             texture,
             pieces,
             cell,
             #[cfg(feature = "test-control")]
             breaks: self.surfaces.uploads.breaks,
         };
-        thread.send(job).ok()?;
-        self.surfaces.uploads.under_way.push(number);
+        thread.send(Order::Read(job)).ok()?;
+        self.surfaces.uploads.under_way.push(UnderWay { number, surface: surface.clone(), client });
         Some(number)
     }
 
@@ -195,7 +234,7 @@ impl State {
         })
     }
 
-    fn upload_thread(&mut self) -> Option<mpsc::Sender<Job>> {
+    fn upload_thread(&mut self) -> Option<mpsc::Sender<Order>> {
         if self.surfaces.uploads.thread.is_none() && !self.surfaces.uploads.failed {
             match self.start_uploads() {
                 Ok(thread) => self.surfaces.uploads.thread = Some(thread),
@@ -208,7 +247,33 @@ impl State {
         self.surfaces.uploads.thread.clone()
     }
 
-    fn start_uploads(&mut self) -> Result<mpsc::Sender<Job>, String> {
+    /// The thread has read a buffer, or found that it cannot be.
+    fn uploaded_one(&mut self, told: &Told) {
+        let uploads = &mut self.surfaces.uploads;
+        let Some(at) = uploads.under_way.iter().position(|it| it.number == told.number) else { return };
+        let UnderWay { surface, client, .. } = uploads.under_way.swap_remove(at);
+        if told.short {
+            // Its commits go with it. This one would show a black picture.
+            let error = ProtocolError {
+                code: IMPLEMENTATION,
+                object_id: 1,
+                object_interface: "wl_display".into(),
+                message: "a file is shorter than its wl_shm_pool".into(),
+            };
+            return client.kill(&self.display, error);
+        }
+        self.buffer_ready(told.number);
+        let trimmed = with_states(&surface, |states| {
+            let own = states.data_map.get::<Mutex<Textures>>();
+            own.is_some_and(|own| own.lock().unwrap_or_else(PoisonError::into_inner).trim())
+        });
+        if trimmed && let Some(thread) = &self.surfaces.uploads.thread {
+            // It tells by itself when it is gone.
+            let _ = thread.send(Order::Clean);
+        }
+    }
+
+    fn start_uploads(&mut self) -> Result<mpsc::Sender<Order>, String> {
         let device = self.backend.devices().into_iter().next().ok_or("there is no GPU")?;
         let main = self.backend.renderer(device).ok_or("there is no GPU")?.gles();
         let context = EGLContext::new_shared(main.egl_context().display(), main.egl_context());
@@ -217,16 +282,14 @@ impl State {
         let (jobs, work) = mpsc::channel();
         let (tell, done) = channel();
         let ready = |event, (): &mut (), state: &mut Self| match event {
-            Event::Msg(number) => {
-                state.surfaces.uploads.under_way.retain(|other| *other != number);
-                state.buffer_ready(number);
-            }
+            Event::Msg(told) => state.uploaded_one(&told),
             // What it still had is read on the main thread, when each commit counts.
             Event::Closed => {
                 tracing::error!("the thread for large pictures has ended, and the main thread reads them");
                 let uploads = &mut state.surfaces.uploads;
                 (uploads.thread, uploads.failed) = (None, true);
-                std::mem::take(&mut uploads.under_way).into_iter().for_each(|number| state.buffer_ready(number));
+                let left = std::mem::take(&mut uploads.under_way);
+                left.into_iter().for_each(|it| state.buffer_ready(it.number));
             }
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
@@ -236,24 +299,33 @@ impl State {
     }
 }
 
-fn read_all(context: EGLContext, work: &Receiver<Job>, tell: &Sender<u64>) {
+fn read_all(context: EGLContext, work: &Receiver<Order>, tell: &Sender<Told>) {
     // SAFETY: the context was made for this thread and moved into it, so it is current on no other one.
     let mut gles = unsafe { GlesRenderer::new(context) }
         .inspect_err(|error| tracing::warn!(%error, "large pictures are read on the main thread"))
         .ok();
-    for job in work {
-        #[cfg(feature = "test-control")]
-        assert!(!job.breaks, "a test wants to see this");
-        let Job { number, buffer, texture, pieces, cell, .. } = job;
-        if let Some(gles) = &mut gles {
-            match read(gles, &buffer, texture, &pieces) {
-                Ok(texture) => drop(cell.set(texture)),
-                Err(error) => tracing::warn!(error, "a large picture is read again on the main thread"),
+    for order in work {
+        if let Order::Read(job) = order {
+            #[cfg(feature = "test-control")]
+            assert!(!job.breaks, "a test wants to see this");
+            let Job { number, memory, texture, pieces, cell, .. } = job;
+            let read = gles.as_mut().map(|gles| read(gles, &memory, texture, &pieces));
+            let short = matches!(read, Some(Err(GlesError::BufferAccessError(BufferAccessError::BadMap))));
+            match read {
+                Some(Ok(texture)) => drop(cell.set(texture)),
+                Some(Err(error)) if !short => {
+                    tracing::warn!(%error, "a large picture is read again on the main thread");
+                }
+                _ => {}
             }
-            let _ = gles.cleanup_texture_cache();
+            // The main thread looks whether anybody else has it.
+            drop(cell);
+            if tell.send(Told { number, short }).is_err() {
+                return;
+            }
         }
-        if tell.send(number).is_err() {
-            return;
+        if let Some(gles) = &mut gles {
+            let _ = gles.cleanup_texture_cache();
         }
     }
 }
@@ -261,31 +333,17 @@ fn read_all(context: EGLContext, work: &Receiver<Job>, tell: &Sender<u64>) {
 /// Gives a texture the pixels of a buffer, of which only these pieces are different, or makes a new one.
 fn read(
     gles: &mut GlesRenderer,
-    buffer: &WlBuffer,
+    memory: &BufferMemory,
     texture: Option<GlesTexture>,
     pieces: &[Piece],
-) -> Result<GlesTexture, String> {
-    let old = match texture {
-        Some(texture) => with_buffer_contents(buffer, |memory, length, data| {
-            let four = matches!(data.format, Format::Argb8888 | Format::Xrgb8888 | Format::Abgr8888 | Format::Xbgr8888);
-            let (from, all) = (usize::try_from(data.offset).ok()?, usize::try_from(data.stride * data.height).ok()?);
-            if !four || data.stride != data.width * 4 || from + all > length {
-                return None;
-            }
-            // SAFETY: Smithay says how long the pool is. The client can write to it meanwhile, but the slice is only taken
-            // apart for its pointer, which goes to GL.
-            let pixels = unsafe { std::slice::from_raw_parts(memory.add(from), all) };
-            pieces.iter().try_for_each(|piece| gles.update_memory(&texture, pixels, *piece)).ok().map(|()| texture)
-        })
-        .map_err(|error| error.to_string())?,
-        None => None,
-    };
-    let texture = match old {
-        Some(texture) => texture,
-        None => gles.import_shm_buffer(buffer, None, &[]).map_err(|error| error.to_string())?,
+) -> Result<GlesTexture, GlesError> {
+    // Nothing is different, which an import takes for everything.
+    let texture = match texture {
+        Some(texture) if pieces.is_empty() => texture,
+        texture => gles.import_buffer_memory(memory, texture, pieces)?,
     };
     // The commit counts from the moment the pixels are there, and not from when the GPU was told of them.
     // SAFETY: the call takes nothing and only waits.
-    gles.with_context(|gl| unsafe { gl.Finish() }).map_err(|error| error.to_string())?;
+    gles.with_context(|gl| unsafe { gl.Finish() })?;
     Ok(texture)
 }

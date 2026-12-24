@@ -141,3 +141,71 @@ fn a_thread_that_breaks_leaves_no_window_standing_still() {
     client.sync();
     until_shown(&desk, 4);
 }
+
+/// The file of a buffer that is gone in part is found out while it is read, in the thread.
+#[test]
+fn a_client_whose_file_is_too_short_is_ended_and_no_other() {
+    for destroys in [false, true] {
+        let desk = Desk::start(&["1280x800@60"]);
+        desk.control(&Command::Apart);
+        let mut other = desk.connect();
+        let window = other.window("other", SIZE, color(0, 0));
+        let mut client = desk.connect();
+        let short = client.window("short", (100, 100), 0xff00_00ff);
+        let buffer = client.short_buffer(SIZE);
+        short.surface.attach(Some(&buffer), 0, 0);
+        short.surface.damage_buffer(0, 0, SIZE.0, SIZE.1);
+        short.surface.commit();
+        if destroys {
+            buffer.destroy();
+        }
+        client.connection.flush().unwrap();
+        // The client's library loses an error that comes together with the end of the connection.
+        while !desk.log().contains("a file is shorter than its wl_shm_pool") {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        commit(&mut other, &window, 1);
+        other.sync();
+        until_shown(&desk, 1);
+    }
+}
+
+/// The memory of a process that belongs to nobody else, in MiB. Without a GPU the textures are in it.
+fn memory(desk: &Desk) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", desk.pid())).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("RssAnon:")).unwrap();
+    line.trim().trim_end_matches(" kB").parse::<u64>().unwrap() / 1024
+}
+
+#[test]
+fn a_client_that_was_ahead_and_rests_leaves_no_pictures_behind() {
+    let desk = Desk::start(&["1280x800@60"]);
+    desk.control(&Command::Apart);
+    let mut client = desk.connect();
+    let window = client.window("large", SIZE, color(0, 0));
+    until_shown(&desk, 0);
+    for commits in 1..=3 {
+        commit(&mut client, &window, commits);
+        client.sync();
+        until_shown(&desk, commits);
+    }
+    let before = memory(&desk);
+    let last = client.pixels(SIZE, |x, _| color(x, 4));
+    // 1.8 MiB each.
+    for _ in 0..200 {
+        window.surface.attach(Some(&last), 0, 0);
+        window.surface.damage_buffer(0, 0, SIZE.0, SIZE.1);
+        window.surface.commit();
+    }
+    client.sync();
+    until_shown(&desk, 4);
+    let mut after = memory(&desk);
+    for _ in 0..100 {
+        if after <= before + 40 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        after = memory(&desk);
+    }
+    assert!(after <= before + 40, "{before} MiB before, and {after} after 200 pictures");
+}

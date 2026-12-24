@@ -284,6 +284,17 @@ impl ScriptedClient {
         let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| pixel(color(x, y)))).collect();
         let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
         file.write_all(&pixels).unwrap();
+        self.in_file(&file, (width, height))
+    }
+
+    /// A buffer whose file ends after its first page.
+    pub fn short_buffer(&self, size: (i32, i32)) -> WlBuffer {
+        let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
+        file.write_all(&[0xff; 4096]).unwrap();
+        self.in_file(&file, size)
+    }
+
+    fn in_file(&self, file: &File, (width, height): (i32, i32)) -> WlBuffer {
         let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
         pool.destroy();
