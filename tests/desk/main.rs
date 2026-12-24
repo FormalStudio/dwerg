@@ -5,14 +5,17 @@
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
-//! | `latch`, `shell` | the core owner |
+//! | `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
 //! | `overview` | 1F |
 //! | `panel` | 1D |
 //! | `roles`, `windows` | 1C |
 
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
+
 mod access;
 mod bench;
+mod frames;
 mod guests;
 mod latch;
 mod memory;

@@ -60,6 +60,8 @@ enum Stage {
     Planned(Schedule, TimerId),
     /// It waits to be seen.
     Drawn,
+    /// The last one could not be drawn, and it is not tried again before [`RETRY`] is over.
+    Failed,
 }
 
 #[derive(Default)]
@@ -84,11 +86,10 @@ pub(crate) struct Frames {
     pub(crate) log: Option<Vec<FrameRecord>>,
 }
 
-impl Frames {
-    pub(crate) fn remove(&mut self, output: OutputId) {
-        self.outputs.remove(&output);
-    }
+/// How long an output rests after a frame that could not be drawn, when memory ran out for example.
+const RETRY: Duration = Duration::from_millis(250);
 
+impl Frames {
     fn shows(&self, node: NodeId) -> bool {
         self.outputs.values().any(|progress| progress.shown.contains(&node))
     }
@@ -133,7 +134,7 @@ impl State {
             let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
             let plan = plans.iter().find(|plan| plan.output == output).copied();
             let next = match (stage, plan) {
-                (Stage::Drawn, _) => continue,
+                (Stage::Drawn | Stage::Failed, _) => continue,
                 (Stage::Planned(old, _), Some(new)) if old == new => continue,
                 (_, None) => Stage::None,
                 // Always through a timer: what asked for the frame may be in the middle of a change.
@@ -154,16 +155,19 @@ impl State {
         progress.stage = Stage::None;
         progress.dirty = false;
         let Some(frame) = self.scene.sample(output, shown_at) else { return };
-        progress.stage = Stage::Drawn;
-        progress.moving = frame.moving;
-        progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
                 tracing::error!(%error, ?output, "a frame was not drawn");
-                (Submission::Unchanged, Counters::default())
+                progress.stage = Stage::Failed;
+                progress.dirty = true;
+                self.after(RETRY, move |state| state.try_again(output));
+                return;
             }
         };
+        progress.stage = Stage::Drawn;
+        progress.moving = frame.moving;
+        progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let changed = submission != Submission::Unchanged;
         if let Some(log) = &mut self.frames.log {
             log.push(FrameRecord { output, drawn_at, shown_at, changed, counters });
@@ -179,6 +183,21 @@ impl State {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
+    }
+
+    fn try_again(&mut self, output: OutputId) {
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            progress.stage = Stage::None;
+        }
+        self.replan();
+    }
+
+    /// An output is gone. The others may have waited for its frames.
+    pub(crate) fn remove_frames(&mut self, output: OutputId) {
+        if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
+            self.cancel(timer);
+        }
+        self.replan();
     }
 
     fn take_feedback(&mut self, output: OutputId) {
@@ -212,9 +231,8 @@ impl State {
         for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
-        if progress.wants() {
-            self.replan();
-        }
+        // Another output may have waited for this one, when the GPU had no room for both.
+        self.replan();
     }
 
     /// Lets a tree of surfaces that asked for a frame callback draw after this wait when no output shows it. Without that

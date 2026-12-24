@@ -136,7 +136,7 @@ impl State {
         self.apply(Command::RemoveOutput(id));
         self.finish_surfaces(id);
         self.scene.remove_output(id);
-        self.frames.remove(id);
+        self.remove_frames(id);
         self.display.remove_global::<Self>(entry.global);
     }
 }
