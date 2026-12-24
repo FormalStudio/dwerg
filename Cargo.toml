@@ -85,7 +85,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "cosmic-text", "rustix", "serde", "serde_json", "thiserror", "tracing",
+  "smithay", "cosmic-text", "libc", "rustix", "serde", "serde_json", "thiserror", "tracing",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
@@ -108,7 +108,7 @@ dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
   "dwerg-comp", "dwerg-render", "dwerg-protocol", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
-  "tracing-subscriber", "wayland-client", "wayland-protocols",
+  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
 ]
 
 # FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
