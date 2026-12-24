@@ -10,7 +10,7 @@ How Dwerg is built, and why. Numbers name the command or file they come from. Th
 | 1 | A new compositor on the owner's Smithay fork, with about 10,000 lines of ShojiWM's modules lifted in | Depending on `shojiwm_lib`; forking cosmic-comp or anvil |
 | 2 | Two processes. The shell supplies pictures as Wayland surfaces with a role; the compositor owns where they are, how large, how opaque, what is blurred behind them, and every animation between those | GPUI inside the compositor; plain layer-shell |
 | 3 | The shell is raw GPUI from NativeDesktop's pinned fork, with `nd-theme` for colours. Apps, Settings included, use `nd` | The shell on `nd`; a toolkit of our own |
-| 4 | Shell popups stay mapped while closed, so the compositor opens them on the frame after the key | Making a window when it is asked for |
+| 4 | Shell popups stay mapped while closed, one surface each, so the compositor opens them on the frame after the key | Making a window when it is asked for |
 | 5 | One compositor thread for protocol, layout and drawing; one redraw loop per output, latched together. **Provisional** until the two-output spike has run | A render thread per output |
 | 6 | X11 through xwayland-satellite, a process of its own, started by the first X11 client | An X11 window manager inside the compositor |
 | 7 | A shell crash costs nothing but a moment of a still panel. A compositor crash ends the session at the login screen | Restarting the compositor under running apps |
@@ -73,7 +73,7 @@ Not lifted: its gamma module, which needs a `GAMMA_LUT` the owner's display driv
   1. No shell surface covers a screen. The overview's background, scrims, dimming and wallpaper are the compositor's.
   2. Three patches for NativeDesktop's GPUI queue, which its apps gain from too: one atlas and one set of pipelines
      per process, path textures only once a scene has a path, and no swapchain for a surface that is hidden and not
-     prewarmed.
+     prewarmed. They are package 1G, before 2F adds most of the popups.
 
 **Raw GPUI, not `nd`.** `nd` keeps a retained copy of every window's tree for its element updates and has no place for
 a role in its window kinds. The shell needs neither its native controls nor its cross-platform layer. It does take
@@ -93,11 +93,15 @@ The rules per role (focus, modality, what a click outside does, input region, ch
   finger. That is how the workspace dots are halfway at half a swipe, how a submenu pushes the rows below it down, and how
   the OSD's bar moves, with one commit by the shell and none on the way. What cannot be said that way is animated by the shell and
   has a commit budget: a slider under the finger, a toggle's colour, a spinner.
-* **One surface per output, at that output's scale.** The owner's normal setup is scale 2 beside scale 1. A closed popup is kept
-  ready for the output it would open on, and is drawn again when that changes. Volume shows an OSD on each output.
+* **A surface is drawn at the scale of the output it is on.** The owner's normal setup is scale 2 beside scale 1. What shows on
+  several outputs at once (the OSD) has a surface for each. A popup has one, see [below](#memory-of-closed-popups).
 * **A picture has a content serial.** The compositor numbers what it has told the shell, and a commit says what it answers. Quick
   settings, calendar and the emoji picker open at once with the picture that is there. The switcher and the OSD wait for the
-  commit with the serial of the key, because a wrong list or an old volume is worse than one frame.
+  commit with the serial of the key, because a wrong list or an old volume is worse than a short wait.
+* **The wait has an end, and nothing depends on it but the picture.** Alt+Tab switches in the compositor, from its own focus
+  history, whether or not a list is shown. GNOME shows the list 150 ms after the key (`docs/research/gnome/windows.md`), so that is the
+  time the shell has: the list appears then, or on the first frame after its commit if that is later, and never when Alt was let go before.
+  The OSD appears with its commit. After 100 ms without one it appears with its last picture, and the new value moves in when it comes.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
 * **Typing without focus.** One popup at a time may borrow the keyboard: it gets keys while the app keeps its focus, and
@@ -110,22 +114,44 @@ The rules per role (focus, modality, what a click outside does, input region, ch
 A private path in the runtime directory keeps out sandboxed apps only: any other program of the user can open it, read the window
 list, borrow keys and type. So:
 
-* The compositor starts the shell with an **inherited socket**, as it does the lock. The privileged globals exist for that
-  connection only.
-* Every global has a filter by client. Screen capture, `input-method-v2`, virtual keyboard, data control and foreign
-  toplevels go to the shell, the portal and programs the user has allowed by name in the settings; `security-context-v1` marks what comes
-  from a sandbox and gets none of them.
+* **What the compositor starts gets an inherited socket:** the shell, the lock and the greeter. The role protocol exists on those
+  connections only, and unlocking on the lock's only.
+* **Five globals are privileged:** screen capture, `input-method-v2`, virtual keyboard, data control and foreign toplevels. Each has a filter by
+  client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist.
+* **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
+  compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
+  things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. The file and every folder above it have to belong to root and be writable
+  by root only. The portal is the installed file in `xdg-desktop-portal-dwerg.service`. An allowed program is a path, which the
+  settings show in full. A name counts nowhere, so renaming a program gains nothing. If anything cannot be read, the answer is no.
+* **A sandboxed app** is marked by `security-context-v1`, with an app id that its sandbox vouches for. It gets none of the five and goes through the
+  portal, which asks.
+* **Layer-shell is not privileged.** Overlays in games, Discord's for one, and small tools use it. Any app may put surfaces on its `top` and
+  `overlay` layers. They are always below the lock and the authentication dialogs, and cannot take the keyboard from either. A
+  sandboxed app may do so after the user has allowed it once.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 
-This is a fence against curious and careless programs, not against one that attacks: a process of the same user can still read the memory
-of others where the kernel allows it.
+This is a fence against curious and careless programs, not against one that attacks. It does not protect against a process of the same
+user that
+
+* loads its own code into an allowed program (`LD_PRELOAD`, a debugger where the kernel allows one, a plugin) or reads its memory,
+* connects and hands the open connection to a child, then becomes an allowed program before the compositor has looked,
+* is a script, once the user has allowed its interpreter: then every script of that interpreter is allowed. The settings say so when
+  the path is one.
 
 ### Memory of closed popups
 
-Keeping a popup mapped buys the first frame and costs its buffers. Small ones that open from a key or a click (quick
-settings, calendar, OSD, switcher, emoji picker) stay, one for each scale in use. At scale 2 a popup of 388x440 is 2.7 MB a
-buffer, so the second scale costs little; its atlas and path textures cost more until the patches above are in. Large ones (app grid pages, search results) are made when the overview starts
-to open, which leaves the length of its motion to draw them, and are dropped 10 s after it closes.
+Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB of the shell's memory each today
+([Measurements](#measurements)). The rule:
+
+* **One kept surface per popup,** at the scale of the output in use. When another output with another scale comes into use, the
+  shell draws it again in the background.
+* **If the key comes before that is done,** the popup still opens on the next frame, with the picture there is, scaled. The sharp one replaces it
+  when it arrives. The size on the screen is the same, so nothing moves.
+* **Kept:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, and the OSD once per output, since it shows on
+  all of them at once. With his two displays that is seven surfaces, budgeted together [below](#budgets).
+* **Made when asked:** the headphones panel, dialogs, window menus and tray menus, which are a click away and may take the
+  33 ms a new window took in the spike. App grid pages and search results are made when the overview starts to open, which leaves the
+  length of its motion to draw them, and are dropped 10 s after it closes.
 
 ## Processes and threads
 
@@ -170,7 +196,7 @@ crates/
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates
   dwerg-settings   the typed settings file, watched by both processes     serde
-  dwerg-session    the systemd session, crash policy, restore, report     zbus
+  dwerg-session    the systemd session, its end, restore, report          zbus
   dwerg-portal     the portal backend                                     protocol, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
@@ -233,7 +259,7 @@ something would change what he sees, it is not saved. Read from the extension's 
 | Moving cover in the bar, 96 px | the video's rate, at most 15 a second | playing |
 | Moving cover in the panel, 640 px | the video's rate, at most 30 a second | playing, while the panel is open |
 | A title too long for the bar | every display frame, 30 px a second after resting 2 s | playing, where the title is in the bar |
-| Position in the panel | every 250 ms | while the panel is open |
+| Position in the panel | every 250 ms | playing, while the panel is open |
 
 It holds everything still when the bar item cannot be seen, while a window is fullscreen on that output, and with animations off or
 reduced motion. It does **not** change anything on the power-saver profile, and Dwerg does not either.
@@ -245,11 +271,13 @@ reduced motion. It does **not** change anything on the power-saver profile, and 
   second and damage 1,056 pixels a step; the same bars inside the panel cost 76 ms and damage 61,440. Both figures include software drawing.
 * **The long title is moved by the compositor.** The shell draws it once and the part scrolls, so it costs the shell nothing.
   The compositor still draws a frame per refresh while it moves, as GNOME does.
-* **Steps share a wakeup.** The cover's step falls on every second step of the spectrum. The rates stay what they are.
+* **Steps share a wakeup.** What is due less often than the spectrum (the bar's cover, the position) is done on the step of the spectrum
+  nearest to its time, at most 17 ms off. Its next time is counted from when it was due, not from when it was done, so 15
+  and 4 a second stay 15 and 4.
 * **No child processes.** The extension runs `pw-dump`, `pw-record` and `ffmpeg`. Here one PipeWire capture listens to the
   player's own stream, as the extension does (not to the output, which would show other apps' sound too), and the analysis runs on
-  PipeWire's thread. The bar's small copy of the cover video is made once and decoded in the process; the large one is
-  decoded only while the panel is open.
+  PipeWire's thread. The bar's small copy of the cover video is made once and decoded in the process. While the panel is open
+  the large one is decoded instead, and bar and panel show that same picture, as in the extension.
 * **It stops completely.** In each case above where the extension holds still, there is no timer and no capture left.
 
 **The slot.** One `bar-item` surface cut into a left and a right part. The compositor knows the notch from the output's safe area and
@@ -305,8 +333,9 @@ input event -> main thread, stamped with its kernel time
 * **Direct scanout.** A fullscreen opaque window whose buffer the plane takes goes to the primary plane, and the compositor draws nothing.
   Entering and leaving happens on whole frames, tried with an atomic test commit first.
 * **The cursor on the overlay plane.** The owner's MacBook has one primary and one overlay plane per display and **no cursor
-  plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane and tested like any
-  other. Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
+  plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane, with a test
+  commit. Smithay's overlay path takes only buffers of clients (`drm/exporter/mod.rs`), so this needs a patch in the fork's queue: a
+  dmabuf as an element's `UnderlyingStorage`, with a key for the framebuffer cache. 2A starts after it. Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
   of our own buffers. Until hardware shows that it works, moving the pointer is budgeted as a composited frame with two
   cursor-sized rectangles of damage, and a visible pointer over a fullscreen window as the end of scanout.
 * **VRR is on for the built-in panel all the time,** as Aurora runs it today, and off for the external monitor, which stays at its highest
@@ -328,7 +357,7 @@ input event -> main thread, stamped with its kernel time
 
 ## Budgets
 
-`budgets.toml`, checked by `just ci`. Three groups, because they can be trusted differently.
+One file per package in `budgets/`, checked by `just ci`. Three groups, because they can be trusted differently.
 
 **Counts.** Equal on every machine, so CI fails on any excess.
 
@@ -337,7 +366,8 @@ input event -> main thread, stamped with its kernel time
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
 | Wakeups in 20 s at rest, shell | 0, and one a minute for the clock | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
-| Key to the frame that shows it, with content of the same serial (switcher, OSD) | the second frame | not tested: the spike's popup never changes |
+| Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
 | Commits by the shell from the start to the end of a motion of two declared states | 1 | not counted |
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
@@ -349,7 +379,8 @@ splits the pages of shared libraries among the processes that happen to run, and
 | | Budget | Spike |
 | --- | --- | --- |
 | Compositor alone | 45 MB | 34.7 MB |
-| Shell with bar, dash and one popup | 70 MB in M1; the figure for M3 is set at the end of M2 | 58.4 MB |
+| Shell with bar, dash and one popup | 70 MB in M1 | 58.4 MB |
+| Shell with bar, dash and the seven kept popups of M2 | 100 MB in M2; the figure for M3 is set at its end | 118 to 142 MB, reckoned: 58.4 and six times 10 to 14. The patches of 1G have to save the rest |
 | Growth over 200 animations, compositor | 3 MB | 2.3 MB |
 | Growth over 200 animations, shell | 1 MB | 0 |
 
@@ -357,12 +388,12 @@ splits the pages of shared libraries among the processes that happen to run, and
 
 | | Holds still | Playing | Playing, panel open |
 | --- | --- | --- | --- |
-| Steps of the shell a second | 0 | 30, the cover on every second one | 30, and the position on every eighth |
+| Wakeups for steps a second | 0 | 30, the cover on 15 of them | 30, the cover on each, the position on 4 |
 | Compositor frames a second | 0 | 30, or the display's rate while a long title moves | 30 |
-| Damage a step, scale 1 | 0 | the bars, the cover and the title's part | and the large cover, 640 px |
+| Damage a step, scale 1 | 0 | the bars, the cover and the title's part | the same, and the panel's cover and position |
 | Commits of the panel surface | 0 | 0 | 0 |
 | Audio captures | 0 | 1 | 1 |
-| Video decoders | 0 | 1 at 96 px | 1 at 640 px |
+| Video decoders | 0 | 1 at 96 px | 1 at 640 px, shown in the panel and in the bar |
 
 Processor time and wakeups for it are set from the first hardware report, since the spike's are mostly the software
 renderer's ([Measurements](#measurements)).
@@ -377,6 +408,7 @@ renderer's ([Measurements](#measurements)).
 | Session helpers, without Xwayland | 80 MB | 338 MB |
 | Missed frames in 200 overview motions, at 120 and 144 Hz | 1 in 1,000 | to be measured in the VM |
 | Compositor processor time a frame | 0.5 ms | to be measured in the VM |
+| The shell's answer to a key, until its commit (OSD, switcher), median and 95% | 8 ms, 16 ms. The spike's panel took 5.0 and 10.5 on a busy host | to be measured in the VM |
 
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
@@ -399,7 +431,11 @@ new shell commits its own. That takes work: Smithay lets go of a surface's textu
 dead client is destroyed with it. So the compositor holds a reference to the last texture of each role that is always open. **The spike did not do this**:
 its picture after the crash (`no-shell.png`) has windows and overview, and no panel. It is a picture test in 1C.
 
-The compositor starts the shell again at once. It gets the model of windows and workspaces in its first message and holds no state
+**The compositor alone starts and restarts the shell,** since only it can hand over the socket. The shell is therefore not a systemd unit of
+its own, as `docs/research/session-services.md` proposed. The compositor moves it into a scope of its own and undoes the
+protection from the out-of-memory killer it inherits, so that a shell that eats the memory is killed and the compositor is not.
+
+It starts it again at once. The new shell gets the model of windows and workspaces in its first message and holds no state
 that is not in settings or the compositor. After three crashes in a minute it starts without plugins, and the compositor says so in a message
 it draws itself. In the spike the overview kept animating with the shell killed, and a new shell showed its content 0.7 s after it was
 started, on a host at load 60.
@@ -424,13 +460,14 @@ again. Nothing the user's other programs send can end the lock.
 | --- | --- | --- |
 | Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands never lose a window | `dwerg-anim`, `dwerg-layout` |
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
-| Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `dwerg-render/tests`, `tests/golden` |
+| Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
+| Buffers that are not ready | In the container, a blocker the test holds and lets go: the logic, without a device. The real `linux-drm-syncobj` protocol needs a DRM device, so it runs in the VM. A missing device is a failure there, and `just ci` prints the test as not run | `dwerg-comp/tests`, `dev/vm` |
 | Whole desktop | `Desk`: compositor, real shell and clients in one container, driven by keys and finger traces | `tests/desk` |
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |
 | Display paths | A VM with two `vkms` outputs and recorded libinput traces through `uinput`. `vkms` lists no mode above 61 Hz, so the test sets a mode of its own at 144 Hz | `dev/vm` |
 | Hardware only | VRR (`vkms` has none), the overlay plane for the cursor, scanout, the colour matrix. Listed in `dwerg-session report` as seen or not seen | the owner's sessions |
-| Speed and memory | The budgets above, in each of the runs above | `budgets.toml` |
+| Speed and memory | The budgets above, in each of the runs above | `budgets/` |
 
 The virtual clock is the point of the headless backend: a test asks for the frame at 83 ms and gets the same one each
 time, however busy the host is. Wall-clock runs exist only for the latency numbers.

@@ -5,7 +5,8 @@ session. **no** is a decision, with its reason where the row does not say it. A 
 
 ## GNOME Shell
 
-The rows of [`research/gnome/features.md`](research/gnome/features.md), where each has its parity test.
+The rows of [`research/gnome/features.md`](research/gnome/features.md), where each has its parity test, and the wallpaper, which that
+list does not have.
 
 ### Bar and menus
 
@@ -13,6 +14,7 @@ The rows of [`research/gnome/features.md`](research/gnome/features.md), where ea
 | --- | --- | --- |
 | Top bar with clock and status icons | must | 1D, his layout 2M |
 | Workspace indicator in Activities | must | 1D |
+| Desktop wallpaper, light and dark | must | 1B draws it, 1F loads it, 2G has the setting |
 | Hot corner | must | 2B |
 | Menu open, close, switch by sliding | must | 2F |
 | Quick settings grid and submenus | must | 2F |
@@ -220,7 +222,7 @@ The rows of [`research/gnome/features.md`](research/gnome/features.md), where ea
 | `org.freedesktop.Notifications`, `org.gtk.Notifications` | 2F |
 | `org.kde.StatusNotifierWatcher` | 2M |
 | `org.freedesktop.ScreenSaver`, `gsd-screensaver-proxy` | 2K |
-| `org.gnome.ScreenSaver` | **no**, `loginctl lock-session` works |
+| `org.gnome.ScreenSaver` | **no**. `loginctl lock-session` and `LockedHint` do the same, 2K |
 | `org.gnome.keyring.SystemPrompter` | 3D, `gcr-prompter` until then |
 | polkit agent | 2L |
 | `org.freedesktop.a11y.Manager` | 4D |
@@ -230,7 +232,7 @@ The rows of [`research/gnome/features.md`](research/gnome/features.md), where ea
 | `Xwayland` | 2D |
 | `mutter-x11-frames` | **no**, 2C draws them |
 | `gnome-shell-calendar-server`, `glycin-image-rs` | **no** |
-| `gnome-session-*` | 2E |
+| `gnome-session-*` | 2E; the shell's process is started by the compositor, 1F |
 | `org.gnome.SessionManager` | 2K, the four inhibit calls |
 | Autostart | 2E |
 | `dbus-broker` | 2E keeps it |
