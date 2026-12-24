@@ -1468,6 +1468,9 @@ dependencies = [
  "async-io",
  "chrono",
  "rustix 1.1.7",
+ "thiserror 2.0.24",
+ "tracing",
+ "zbus 5.19.0",
 ]
 
 [[package]]

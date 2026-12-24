@@ -5,4 +5,5 @@
 //! service. Nothing here wakes up while nothing changes.
 #![warn(missing_docs)]
 
+pub mod apps;
 pub mod clock;

@@ -58,6 +58,7 @@ wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-scanner = "0.31"
 wayland-server = "0.31"
+zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [workspace.lints.rust]
 unused_must_use = "deny"
