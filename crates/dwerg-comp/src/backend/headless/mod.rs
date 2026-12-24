@@ -12,6 +12,7 @@ use super::{Backend, BackendError, OutputInfo, Schedule, Submission};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
+    output::Identity,
 };
 
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
@@ -149,18 +150,19 @@ impl Headless {
         Ok(Box::new(headless))
     }
 
-    /// Adds an output, for [`State::add_output`](crate::State::add_output).
-    pub fn connect(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
+    /// Adds an output, before [`State::set_outputs`](crate::State::set_outputs).
+    pub fn connect(&mut self, output: &HeadlessOutput) -> Result<(), BackendError> {
         self.last += 1;
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
         let notch =
             output.notch.map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
+        let name = format!("HEADLESS-{number}");
         let info = OutputInfo {
             id,
             device: Self::DEVICE,
-            name: format!("HEADLESS-{number}"),
-            description: format!("Headless {number}"),
+            name: name.clone(),
+            identity: Identity { model: format!("Headless {number}"), connector: name, ..Identity::default() },
             size: output.size,
             millimetres: (0, 0),
             scale: output.scale,
@@ -171,12 +173,12 @@ impl Headless {
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
         let HeadlessOutput { vrr, takes, fails, passes, .. } = *output;
-        let screen = Screen { info: info.clone(), target, vrr, takes, fails, passes, given: 0, draw_at, shown_at };
+        let screen = Screen { info, target, vrr, takes, fails, passes, given: 0, draw_at, shown_at };
         self.screens.insert(id, screen);
-        Ok(info)
+        Ok(())
     }
 
-    /// Takes an output away, after [`State::remove_output`](crate::State::remove_output).
+    /// Takes an output away, before [`State::set_outputs`](crate::State::set_outputs).
     pub fn disconnect(&mut self, output: OutputId) {
         self.screens.remove(&output);
     }

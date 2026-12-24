@@ -658,6 +658,31 @@ fn clients_keep_the_last_output_until_there_is_another() {
 }
 
 #[test]
+fn a_window_on_a_display_that_is_swapped_for_another_moves_once() {
+    let (desk, mut app, window, _, of_window) = on_the_second_of_two();
+    desk.control(&Command::Swap { output: 2, by: "1920x1080@60*2".into() });
+    app.sync();
+    assert_eq!(app.order(&of_window).iter().filter(|event| **event == "Configure").count(), 1);
+    assert_eq!(app.told(&window.surface).iter().filter(|event| event.starts_with("Enter")).count(), 1);
+}
+
+#[test]
+fn the_only_display_swapped_for_another_leaves_no_window_on_none() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = app.window((100, 100), GREEN);
+    app.forget();
+    desk.control(&Command::Swap { output: 1, by: "800x600".into() });
+    app.sync();
+    app.output(1);
+    app.sync();
+    desk.advance(ms(1_000));
+    app.sync();
+    assert_eq!((app.order(&[window.surface.id()]), app.heard.removed.len()), (vec!["Enter", "Leave"], 1));
+    assert_eq!(desk.capture(2).at(320, 240), rgba(GREEN));
+}
+
+#[test]
 fn title_bars_are_drawn_by_the_client() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);

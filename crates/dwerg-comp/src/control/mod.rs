@@ -110,6 +110,13 @@ pub enum Command {
         /// Its number.
         output: u32,
     },
+    /// Take a display away and connect another one at the same moment.
+    Swap {
+        /// The number of the one that goes.
+        output: u32,
+        /// The one that comes, as in `Connect`.
+        by: String,
+    },
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -393,13 +400,20 @@ impl State {
             }
             Command::Connect { output } => {
                 let output = output.parse()?;
-                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
-                self.add_output(info);
+                self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
+                self.set_outputs(self.backend.outputs());
             }
             Command::Disconnect { output } => {
                 let output = OutputId::new(output).ok_or("0 is no output")?;
-                self.remove_output(output);
                 self.backend::<Headless>().ok_or("not a headless compositor")?.disconnect(output);
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Swap { output, by } => {
+                let (output, by) = (OutputId::new(output).ok_or("0 is no output")?, by.parse()?);
+                let backend = self.backend::<Headless>().ok_or("not a headless compositor")?;
+                backend.disconnect(output);
+                backend.connect(&by)?;
+                self.set_outputs(self.backend.outputs());
             }
             Command::Report => return Ok(Reply::Report(self.report())),
             Command::Reset => self.frames.log = Some(Log::default()),

@@ -210,9 +210,7 @@ impl Compositor {
             handle,
             display: dh,
         };
-        for output in state.backend.outputs() {
-            state.add_output(output);
-        }
+        state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;

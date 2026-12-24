@@ -195,11 +195,14 @@ impl State {
         }
         self.desktop.follow(&mut self.scene, &changes);
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
-        for change in &changes {
-            match change {
-                Change::Window(id) | Change::Place(id) => self.window_placed(*id),
-                Change::Focus(_) => self.windows_placed(),
-                _ => {}
+        // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
+        if changes.iter().any(|change| matches!(change, Change::Output(_) | Change::Workspace(_) | Change::Focus(_))) {
+            self.windows_placed();
+        } else {
+            for change in &changes {
+                if let Change::Window(id) | Change::Place(id) = change {
+                    self.window_placed(*id);
+                }
             }
         }
         self.tell_shell(&changes);

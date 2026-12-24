@@ -100,7 +100,7 @@ impl State {
         flags.set(OutputFlags::Builtin, info.builtin);
         flags.set(OutputFlags::Primary, self.desktop.layout().primary_output() == Some(id));
         let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
-        to.output(id.raw(), info.name.clone(), info.description.clone(), x, y, width, height, info.scale, flags);
+        to.output(id.raw(), info.name.clone(), info.identity.label(), x, y, width, height, info.scale, flags);
     }
 
     fn send_workspace(&self, to: &DwergDesktopV1, id: WorkspaceId) {
