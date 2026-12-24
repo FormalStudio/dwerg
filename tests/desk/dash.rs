@@ -95,6 +95,7 @@ fn a_dash_with_very_many_apps_and_one_with_none() {
     golden!("shell", "dash-many", wide.foot(1, 84));
     let narrow = many("800x600");
     narrow.overview(1);
+    narrow.point(20., 300.);
     golden!("shell", "dash-scrolls", narrow.foot(1, 84));
     for _ in 0..19 {
         narrow.press(RIGHT);
@@ -114,6 +115,7 @@ fn the_dash_from_the_right_and_with_the_keyboard() {
     let scene = Scene { outputs: &["800x600"], settings: &settings, apps: &APPS, ..Scene::default() };
     let stage = Scene { language: "ar_EG.UTF-8", focus: Some("focus-dash"), ..scene }.open();
     stage.overview(1);
+    stage.point(20., 300.);
     let first = stage.foot(1, 100);
     golden!("shell", "dash-rtl", first);
     stage.key(TAB);
