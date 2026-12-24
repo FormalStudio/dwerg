@@ -230,6 +230,8 @@ pub struct Report {
     pub surfaces: Vec<Surface>,
     /// The windows the layout knows, the one in use last at the end: number, app id, title.
     pub windows: Vec<(u32, String, String)>,
+    /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
+    pub limits: Vec<(u32, [f64; 4])>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
@@ -449,12 +451,18 @@ impl State {
             let info = self.xdg.info(id);
             (id.raw(), info.app_id, info.title)
         };
+        let limits = |w: &dwerg_layout::Window| {
+            let most = |side: f64| if side.is_finite() { side } else { 0. };
+            let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
+            (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
+        };
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
+            limits: self.desktop.layout().windows().map(limits).collect(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

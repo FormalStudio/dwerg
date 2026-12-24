@@ -48,6 +48,10 @@ impl Xdg {
         self.popups.iter().position(|popup| popup.popup.wl_surface() == surface)
     }
 
+    pub(super) fn popup_of(&self, surface: &WlSurface) -> Option<&PopupSurface> {
+        self.popup(surface).map(|i| &self.popups[i].popup)
+    }
+
     /// The popups that hang from a surface and from one another, those that others hang from first.
     fn popups_of(&self, base: &WlSurface) -> Vec<usize> {
         #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]

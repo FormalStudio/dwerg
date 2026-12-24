@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
 use smithay::{
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel},
         wayland_server::{
             DisplayHandle, Resource,
             protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
@@ -22,7 +22,7 @@ use smithay::{
         compositor::with_states,
         shell::xdg::{
             PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgToplevelSurfaceData,
+            XdgShellSurfaceUserData, XdgToplevelSurfaceData,
         },
     },
 };
@@ -39,6 +39,8 @@ struct Entry {
     size: Size,
     /// The configure that asked for that size, until the window has answered it.
     resize: Option<Serial>,
+    /// It opened with the size of a state, so the size it wants without one is not known.
+    sizeless: bool,
     /// Configures so far.
     configures: u64,
 }
@@ -217,7 +219,7 @@ impl State {
         }
         let Some(geometry) = geometry else {
             if std::mem::take(&mut entry.mapped) {
-                (entry.size, entry.resize, entry.wanted) = Default::default();
+                entry.wanted = Default::default();
                 self.unmap_window(id, root);
             } else if !entry.toplevel.is_initial_configure_sent() {
                 self.configure_unmapped(id);
@@ -236,17 +238,30 @@ impl State {
             if limits != Some((min_size, max_size)) {
                 self.apply(Command::SetLimits { window: id, min_size, max_size });
             }
-            if answered {
-                self.resized(id, geometry.size());
+            if answered && !self.desktop.layout().is_placed(id) {
+                self.took_size(id, geometry.size());
             }
         }
         self.move_tree(root, Point::new(-geometry.x, -geometry.y));
     }
 
+    /// A window that may choose its size has done so. The first one after a state that it opened with lies where a new
+    /// window would, which is around the same middle.
+    fn took_size(&mut self, id: WindowId, size: Size) {
+        let opens = self.xdg.windows.get_mut(&id).is_some_and(|entry| std::mem::take(&mut entry.sizeless));
+        let layout = self.desktop.layout();
+        let area = self.window_output(id).and_then(|output| layout.work_area(output)).filter(|_| opens);
+        let Some((area, window)) = area.zip(layout.window(id)) else { return self.resized(id, size) };
+        let rect = window.rect.centered(size);
+        let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect }.moved_into(area);
+        self.apply(Command::SetRect { window: id, rect });
+    }
+
     fn map_window(&mut self, id: WindowId, size: Size) {
-        let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
-        (entry.size, entry.resize) = (size, None);
         let Some(new) = self.new_window(id, size) else { return };
+        let sizeless = self.desktop.layout().first_size(&new).is_some();
+        let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
+        (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
         #[cfg(feature = "test-control")]
         self.xdg.wishes.remove(&self.xdg.info(id).app_id);
         self.apply(Command::AddWindow(new));
@@ -287,6 +302,20 @@ impl State {
         self.show_tree(&root, node);
         if let Some(geometry) = geometry(&root) {
             self.move_tree(&root, Point::new(-geometry.x, -geometry.y));
+        }
+    }
+
+    /// A `wl_surface` is gone. When it goes before the window or the popup on it, that ends its client, and the rest of the
+    /// client's objects follow. An error of the surface itself cannot be sent any more, and that of the object between the
+    /// two says the same.
+    pub(crate) fn window_surface_lost(&self, root: &WlSurface) {
+        let window = self.xdg.window(root).and_then(|id| self.xdg.windows.get(&id));
+        let role = match self.xdg.popup_of(root) {
+            Some(popup) => popup.xdg_popup().data::<XdgShellSurfaceUserData>(),
+            None => window.and_then(|entry| entry.toplevel.xdg_toplevel().data::<XdgShellSurfaceUserData>()),
+        };
+        if let Some(role) = role {
+            role.xdg_surface().post_error(xdg_surface::Error::DefunctRoleObject, "its wl_surface was destroyed first");
         }
     }
 
@@ -336,8 +365,10 @@ impl State {
         let root = entry.toplevel.wl_surface().clone();
         let moved = self.is_tree_elsewhere(&root);
         let left = if moved { self.tree_enters(&root) } else { None };
+        let placed = self.desktop.layout().is_placed(id);
         if let Some(entry) = self.xdg.windows.get_mut(&id) {
-            entry.configure(&window.state, tiled, active, window.rect.size(), bounds);
+            let size = if entry.sizeless && !placed { Size::default() } else { window.rect.size() };
+            entry.configure(&window.state, tiled, active, size, bounds);
         }
         if moved {
             self.tree_leaves(&root, left.as_ref());
@@ -371,7 +402,7 @@ impl State {
             self.apply(Command::SetState { window: id, state });
         } else {
             to(&mut entry.wanted.0);
-            entry.wanted.1 = output;
+            entry.wanted.1 = output.or(entry.wanted.1);
             if !entry.toplevel.is_initial_configure_sent() {
                 return;
             }
@@ -397,6 +428,7 @@ impl XdgShellHandler for State {
                 wanted: Default::default(),
                 size: Size::default(),
                 resize: None,
+                sizeless: false,
                 configures: 0,
             };
             self.xdg.windows.insert(id, entry);

@@ -592,6 +592,7 @@ impl CompositorHandler for State {
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_unseen(surface);
         self.shell_surface_lost(surface);
+        self.window_surface_lost(surface);
         self.drop_tree(surface);
         self.surfaces.note_commit(&root_of(surface));
         self.refresh_pointer();

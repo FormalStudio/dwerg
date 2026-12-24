@@ -5,6 +5,7 @@ mod cost;
 mod input;
 mod pace;
 mod popups;
+mod states;
 
 use std::{
     os::{fd::AsFd, unix::net::UnixStream},
