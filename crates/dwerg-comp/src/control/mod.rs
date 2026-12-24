@@ -11,9 +11,16 @@ use std::{
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use serde::{Deserialize, Serialize};
-use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+use smithay::{
+    backend::input::{Axis, AxisSource},
+    input::pointer::AxisFrame,
+    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+};
 
 use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, xdg::Wish};
+
+/// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
+const CLICK: f64 = 10.;
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +59,17 @@ pub enum Command {
         /// Whether it goes down.
         pressed: bool,
     },
+    /// Turn the wheel.
+    Wheel {
+        /// To the right, in 120ths of a click.
+        x: i32,
+        /// Down, in 120ths of a click.
+        y: i32,
+    },
+    /// Do something with a finger on a screen.
+    Touch(Touch),
+    /// Do something with three or more fingers on the touchpad.
+    Swipe(Swipe),
     /// Press or let go of a key.
     Key {
         /// From `linux/input-event-codes.h`.
@@ -120,6 +138,34 @@ impl From<Level> for dwerg_layout::Level {
             Level::OverFullscreen => Self::OverFullscreen,
         }
     }
+}
+
+/// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Touch {
+    /// It is put down.
+    Down { finger: u32, x: f64, y: f64 },
+    /// It moves to another place.
+    Move { finger: u32, x: f64, y: f64 },
+    /// It is lifted.
+    Up { finger: u32 },
+    /// What all fingers did so far was not meant for a surface.
+    Cancel,
+}
+
+/// What three or more fingers do together on the touchpad.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Swipe {
+    /// They begin to move, this many.
+    Begin { fingers: u32 },
+    /// They move on by this much, in logical pixels.
+    Move { x: f64, y: f64 },
+    /// They are lifted. A cancelled swipe is one that turned into something else.
+    End { cancelled: bool },
 }
 
 /// Who connects to a socket of [`Command::Listen`].
@@ -282,6 +328,26 @@ impl State {
             }
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
+            Command::Wheel { x, y } => {
+                let mut axis = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
+                for (axis_of, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
+                    if turned != 0 {
+                        axis = axis.v120(axis_of, turned).value(axis_of, f64::from(turned) / 120. * CLICK);
+                    }
+                }
+                self.pointer_axis(axis);
+            }
+            Command::Touch(touch) => match touch {
+                Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
+                Touch::Move { finger, x, y } => self.touch_moved(finger, Point::new(x, y)),
+                Touch::Up { finger } => self.touch_up(finger),
+                Touch::Cancel => self.touch_cancelled(),
+            },
+            Command::Swipe(swipe) => match swipe {
+                Swipe::Begin { fingers } => self.swipe_begun(fingers),
+                Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
+                Swipe::End { cancelled } => self.swipe_ended(cancelled),
+            },
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {

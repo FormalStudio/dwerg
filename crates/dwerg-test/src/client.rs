@@ -21,17 +21,27 @@ use wayland_client::{
         wl_buffer::WlBuffer,
         wl_callback::{self, WlCallback},
         wl_compositor::WlCompositor,
+        wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
+        wl_pointer::{self, WlPointer},
         wl_registry::{self, WlRegistry},
+        wl_seat::WlSeat,
         wl_shm::{self, WlShm},
         wl_shm_pool::WlShmPool,
         wl_surface::WlSurface,
+        wl_touch::{self, WlTouch},
     },
 };
-use wayland_protocols::xdg::shell::client::{
-    xdg_surface::{self, XdgSurface},
-    xdg_toplevel::XdgToplevel,
-    xdg_wm_base::{self, XdgWmBase},
+use wayland_protocols::{
+    wp::pointer_gestures::zv1::client::{
+        zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+        zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    },
+    xdg::shell::client::{
+        xdg_surface::{self, XdgSurface},
+        xdg_toplevel::XdgToplevel,
+        xdg_wm_base::{self, XdgWmBase},
+    },
 };
 
 /// A client that does what the test says and nothing else. The objects are open, so a test can send any request, also
@@ -46,6 +56,8 @@ pub struct ScriptedClient {
     pub compositor: WlCompositor,
     /// The outputs in the order they were announced.
     pub outputs: Vec<WlOutput>,
+    /// `wl_seat`. The client has its pointer, keyboard, touch and swipes, and keeps what they say in [`Heard`].
+    pub seat: WlSeat,
     /// The role protocol, for clients that see it.
     pub shell: Option<DwergShellV1>,
     /// What the compositor said.
@@ -64,6 +76,14 @@ pub struct Heard {
     pub surfaces: Vec<(DwergSurfaceV1, dwerg_surface_v1::Event)>,
     /// Events of the model.
     pub desktop: Vec<dwerg_desktop_v1::Event>,
+    /// Events of the pointer.
+    pub pointer: Vec<wl_pointer::Event>,
+    /// Events of the keyboard.
+    pub keyboard: Vec<wl_keyboard::Event>,
+    /// Events of fingers on a screen.
+    pub touch: Vec<wl_touch::Event>,
+    /// Events of three or more fingers on the touchpad.
+    pub swipes: Vec<zwp_pointer_gesture_swipe_v1::Event>,
     /// Frame callbacks that were answered.
     pub frames: u32,
     /// Windows' configures: serial.
@@ -99,7 +119,14 @@ impl ScriptedClient {
         queue.roundtrip(&mut heard).unwrap();
         let named = |name: &str| heard.globals.iter().filter(|g| g.1 == name).map(|g| (g.0, g.2)).collect::<Vec<_>>();
         let one = |name: &str| *named(name).first().unwrap_or_else(|| panic!("no {name}"));
+        let seat: WlSeat = registry.bind(one("wl_seat").0, 8, &handle, ());
+        let pointer = seat.get_pointer(&handle, ());
+        seat.get_keyboard(&handle, ());
+        seat.get_touch(&handle, ());
+        let gestures: ZwpPointerGesturesV1 = registry.bind(one("zwp_pointer_gestures_v1").0, 1, &handle, ());
+        gestures.get_swipe_gesture(&pointer, &handle, ());
         let mut client = Self {
+            seat,
             compositor: registry.bind(one("wl_compositor").0, 6, &handle, ()),
             shm: registry.bind(one("wl_shm").0, 1, &handle, ()),
             wm: registry.bind(one("xdg_wm_base").0, 3, &handle, ()),
@@ -252,6 +279,51 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
     }
 }
 
+impl Dispatch<WlPointer, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlPointer,
+        event: wl_pointer::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.pointer.push(event);
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &WlKeyboard,
+        event: wl_keyboard::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.keyboard.push(event);
+    }
+}
+
+impl Dispatch<WlTouch, ()> for Heard {
+    fn event(heard: &mut Self, _: &WlTouch, event: wl_touch::Event, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        heard.touch.push(event);
+    }
+}
+
+impl Dispatch<ZwpPointerGestureSwipeV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        _: &ZwpPointerGestureSwipeV1,
+        event: zwp_pointer_gesture_swipe_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        heard.swipes.push(event);
+    }
+}
+
 impl Dispatch<WlCallback, ()> for Heard {
     fn event(
         heard: &mut Self,
@@ -292,6 +364,8 @@ impl Dispatch<XdgSurface, ()> for Heard {
 
 delegate_noop!(Heard: WlCompositor);
 delegate_noop!(Heard: WlShmPool);
+delegate_noop!(Heard: ZwpPointerGesturesV1);
+delegate_noop!(Heard: ignore WlSeat);
 delegate_noop!(Heard: ignore WlShm);
 delegate_noop!(Heard: ignore WlBuffer);
 delegate_noop!(Heard: ignore WlSurface);

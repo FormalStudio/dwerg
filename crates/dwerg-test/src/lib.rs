@@ -22,7 +22,7 @@ use std::path::Path;
 
 pub use client::{RoleSurface, ScriptedClient, Window};
 pub use desk::{Desk, DeskOptions, Image, program};
-pub use dwerg_comp::control::{Client, Report};
+pub use dwerg_comp::control::{Client, Report, Swipe, Touch};
 pub use dwerg_protocol::client::dwerg_shell_v1::Role;
 
 /// The root of the repository.
