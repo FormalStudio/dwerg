@@ -7,7 +7,7 @@ use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::Frame;
-use smithay::wayland::presentation::Refresh;
+use smithay::{backend::drm::DrmDeviceFd, wayland::presentation::Refresh};
 
 use crate::output::Identity;
 
@@ -85,6 +85,12 @@ pub trait Backend: std::any::Any {
 
     /// What draws on a device, and holds the pictures there.
     fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer>;
+
+    /// What clients' sync points are waited for on: the GPU of the first of [`devices`](Self::devices). Without one clients
+    /// are offered no explicit sync.
+    fn sync_device(&self) -> Option<DrmDeviceFd> {
+        None
+    }
 
     /// When the next frames of these outputs are made and seen, planned together ([`latch::plan`](crate::latch::plan)).
     /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer

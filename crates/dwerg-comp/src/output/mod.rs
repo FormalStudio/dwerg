@@ -142,6 +142,7 @@ impl State {
         }
         if !new.is_empty() {
             self.offer_buffers();
+            self.offer_sync();
         }
         self.apply(Command::SetOutputs(set));
         for id in ids {

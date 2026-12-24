@@ -5393,14 +5393,17 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=777bc4153e9acdc16a6f8cb6d3ac0325005ed372#777bc4153e9acdc16a6f8cb6d3ac0325005ed372"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=7c4dec0c7a3dfc6608d12bfbceffa7e15094ea3f#7c4dec0c7a3dfc6608d12bfbceffa7e15094ea3f"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
  "calloop",
  "cursor-icon",
  "downcast-rs 2.0.2",
+ "drm",
+ "drm-ffi",
  "drm-fourcc",
+ "drm-sys",
  "errno",
  "gbm",
  "gl_generator",

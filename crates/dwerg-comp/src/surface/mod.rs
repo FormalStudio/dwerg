@@ -558,6 +558,10 @@ impl CompositorHandler for State {
         &client.get_data::<ClientState>().expect("a client without data").compositor
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        self.watch_commits(surface);
+    }
+
     fn new_subsurface(&mut self, surface: &WlSurface, parent: &WlSurface) {
         let above = std::iter::successors(Some(parent.clone()), get_parent).take(DEEPEST + 1).count();
         if above + height(surface) > DEEPEST {
@@ -596,6 +600,7 @@ impl CompositorHandler for State {
 
     fn destroyed(&mut self, surface: &WlSurface) {
         self.forget_unseen(surface);
+        self.forget_waits(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
         self.drop_tree(surface);

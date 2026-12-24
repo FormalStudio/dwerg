@@ -94,7 +94,6 @@ pub struct State {
     pub(crate) scene: Scene,
     pub(crate) access: Access,
     pub(crate) surfaces: Surfaces,
-    #[allow(dead_code, reason = "nothing waits for a buffer before WP 1H")]
     pub(crate) sync: Sync,
     #[allow(dead_code, reason = "nothing waits for its turn before WP 1H")]
     pub(crate) fifo: Fifo,
@@ -195,7 +194,7 @@ impl Compositor {
             frames: Frames::default(),
             scene: Scene::new(),
             surfaces: Surfaces::new(&dh),
-            sync: Sync::new(&dh),
+            sync: Sync::default(),
             fifo: Fifo::new(&dh),
             layers: Layers::new(&dh),
             outputs: Outputs::new(&dh),

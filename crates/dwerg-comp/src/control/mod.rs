@@ -108,6 +108,13 @@ pub enum Command {
         /// Whether it may take the focus.
         focus: bool,
     },
+    /// Have every buffer of a size not ready from now on, as if its client's GPU still drew into it, or ready again.
+    Ready {
+        /// Width and height in pixels.
+        size: (i32, i32),
+        /// Whether they are.
+        ready: bool,
+    },
     /// Put other settings in place of the ones in use.
     Settings {
         /// As in the user's file. What it leaves out is at its default.
@@ -239,6 +246,8 @@ pub struct Report {
     pub windows: Vec<(u32, String, String)>,
     /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
     pub limits: Vec<(u32, [f64; 4])>,
+    /// Commits that wait for their buffer.
+    pub waiting: usize,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
@@ -422,6 +431,7 @@ impl State {
                 let place = place.map(|(x, y)| Point::new(x, y));
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
+            Command::Ready { size, ready } => self.set_ready(size, ready),
             Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
             Command::Connect { output } => {
                 let output = output.parse()?;
@@ -479,6 +489,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
+            waiting: self.sync.waiting(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

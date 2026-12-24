@@ -217,6 +217,7 @@ impl State {
         if changed {
             self.take_feedback(output);
         }
+        self.keep_buffers(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
@@ -242,7 +243,7 @@ impl State {
     }
 
     /// The roots of the trees in the last frame of an output.
-    fn shown(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> {
+    pub(crate) fn shown(&self, output: OutputId) -> impl Iterator<Item = &WlSurface> {
         let progress = self.frames.outputs.get(&output);
         let trees = progress.into_iter().flat_map(|progress| self.surfaces.trees().map(move |tree| (progress, tree)));
         trees.filter(|(progress, (_, nodes))| progress.shows(nodes)).map(|(_, (root, _))| root)
@@ -285,6 +286,7 @@ impl State {
         if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
             self.cancel(timer);
         }
+        self.sync.drop_buffers(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
@@ -316,6 +318,7 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
+        self.sync.release_buffers(output);
         let at = presented.at.since_start();
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
