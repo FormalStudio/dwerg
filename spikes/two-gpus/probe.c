@@ -1,5 +1,5 @@
 // What the two GPUs of a laptop can share, and what a copy between them costs.
-// probe <pci of GPU a> <pci of GPU b> share|copy|fence|soak
+// probe <pci of GPU a> <pci of GPU b> share|copy|fence|soak; SOAK=<buffers of 25 frames each>
 #include "gpu.h"
 
 static struct gpu G[2];
@@ -266,15 +266,15 @@ static void fences(void) {
 
 // Frames of the first GPU read by the second through EGL, buffers fresh and reused.
 static void soak(void) {
-  enum { BUFS = 14, USES = 25, W = 2560, H = 2880 };
-  int wrong = 0;
+  enum { USES = 25, W = 2560, H = 2880 };
+  int wrong = 0, bufs = getenv("SOAK") ? atoi(getenv("SOAK")) : 14;
   GLuint pat, f;
   use(&G[0]);
   pat = program(PATTERN);
   use(&G[1]);
   local(W, H, &f);
   uint8_t *px = malloc(W * H * 4);
-  for (int a = 0; a < BUFS; a++) {
+  for (int a = 0; a < bufs; a++) {
     struct buf b;
     use(&G[0]);
     if (!buf_alloc(&G[0], &b, W, H, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR)) die("alloc");
@@ -303,7 +303,7 @@ static void soak(void) {
     glDeleteTextures(1, &t);
     gbm_bo_destroy(b.bo);
   }
-  printf("soak through EGL: %d of %d frames wrong\n", wrong, BUFS * USES);
+  printf("soak through EGL: %d of %d frames wrong\n", wrong, bufs * USES);
 }
 
 int main(int c, char **v) {

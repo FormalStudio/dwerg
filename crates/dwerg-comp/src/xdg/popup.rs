@@ -3,6 +3,8 @@
 //! Smithay's `PopupManager` is not used: it walks from a popup to its parents without an end, so a client that makes a
 //! popup its own grandparent would stop the compositor. Here a popup hangs from a surface that was there before it.
 
+mod unfold;
+
 use std::collections::HashSet;
 
 use dwerg_layout::{Point, Rect};
@@ -22,6 +24,8 @@ use smithay::{
     },
 };
 
+pub(super) use unfold::Leaving;
+
 use super::Xdg;
 use crate::{
     State,
@@ -37,7 +41,10 @@ pub struct Popup {
     positioner: PositionerState,
     /// At its place, and holds its tree. There while it is shown.
     node: Option<NodeId>,
-    /// It has the keyboard, and a press beside it closes it.
+    look: unfold::Look,
+    /// The middle of what it hangs from, as a share of its rectangle.
+    anchor: Point,
+    /// It is a menu: it gets the keys, and a press beside it closes it.
     grabs: bool,
     /// It was told to go. It stays here until the client destroys it.
     dismissed: bool,
@@ -75,20 +82,35 @@ impl Xdg {
         }
         base
     }
-
-    /// The popup that has the keyboard, which is the innermost one that asked for it.
-    pub(crate) fn grab(&self) -> Option<&WlSurface> {
-        let open = |popup: &&Popup| popup.grabs && popup.node.is_some();
-        self.popups.iter().rfind(open).map(|popup| popup.popup.wl_surface())
-    }
 }
 
 impl State {
+    /// Whether a popup hangs from the one that types into the focused app. A menu that does gets its keys as that one does,
+    /// and leaves the app its focus and its own menus.
+    fn is_typists(&self, popup: &Popup) -> bool {
+        self.shell_typist().is_some_and(|typist| self.xdg.base(popup.popup.wl_surface()) == *typist)
+    }
+
+    fn innermost(&self, typists: bool) -> Option<&WlSurface> {
+        let open = |popup: &&Popup| popup.grabs && popup.node.is_some() && self.is_typists(popup) == typists;
+        self.xdg.popups.iter().rfind(open).map(|popup| popup.popup.wl_surface())
+    }
+
+    /// The menu that has the focus, which is the innermost one.
+    pub(crate) fn menu(&self) -> Option<&WlSurface> {
+        self.innermost(false)
+    }
+
+    /// The menu of the popup that types into the focused app.
+    pub(crate) fn typists_menu(&self) -> Option<&WlSurface> {
+        self.innermost(true)
+    }
+
     /// Whether a press on a surface, or on none, is beside the open menus. For a menu of an app only one on another app is,
     /// since the app closes its own menus, and a popup that types into that app is not. The shell's close on their own
     /// surface as well.
     pub(crate) fn is_beside_menus(&self, pressed: Option<&WlSurface>) -> bool {
-        let Some(menu) = self.xdg.grab() else { return false };
+        let Some(menu) = self.typists_menu().or_else(|| self.menu()) else { return false };
         let Some(pressed) = pressed else { return true };
         if self.shell_output(&self.xdg.base(menu)).is_none() {
             let types = self.shell_typist() == Some(&self.xdg.base(&root_of(pressed)));
@@ -114,7 +136,16 @@ impl State {
         if dismissed {
             popup.send_popup_done();
         }
-        self.xdg.popups.push(Popup { popup, parent, positioner, node: None, grabs: false, dismissed });
+        self.xdg.popups.push(Popup {
+            popup,
+            parent,
+            positioner,
+            node: None,
+            look: Default::default(),
+            anchor: Point::default(),
+            grabs: false,
+            dismissed,
+        });
         let mut depth = 0;
         let mut at = Some(self.xdg.popups.len() - 1);
         while let Some(i) = at {
@@ -238,18 +269,21 @@ impl State {
         if self.xdg.popups[i].dismissed {
             return true;
         }
-        let place = popup.with_committed_state(|state| state.map(|state| state.geometry.loc)).unwrap_or_default();
-        let rect = Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height);
-        let hangs = of(self.xdg.popups[i].positioner.anchor_rect);
+        let (place, hangs) = popup
+            .with_committed_state(|state| state.map(|state| (state.geometry.loc, state.positioner.anchor_rect)))
+            .unwrap_or_default();
+        let (rect, hangs) = (Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height), of(hangs));
+        self.xdg.popups[i].anchor = unfold::anchor(rect, hangs);
         if self.xdg.popups[i].node.is_none() {
             let Some((above, at)) = self.popup_layer(&parent, hangs) else {
                 self.dismiss(i);
                 return true;
             };
-            let rect = Rect::new(at.x + rect.x, at.y + rect.y, rect.width, rect.height);
-            let Some(node) = self.scene.insert(above, Node::new(rect, Content::None)) else { return true };
+            let laid = Rect::new(at.x + rect.x, at.y + rect.y, rect.width, rect.height);
+            let Some(node) = self.scene.insert(above, Node::new(laid, Content::None)) else { return true };
             self.xdg.popups[i].node = Some(node);
             self.show_tree(root, node);
+            self.unfold(i);
             self.refresh_focus();
         } else if let Some((_, at)) = self.popup_layer(&parent, hangs)
             && let Some(node) = self.xdg.popups[i].node.and_then(|node| self.scene.node_mut(node))
@@ -286,25 +320,29 @@ impl State {
         if kept_out || !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
             return self.dismiss(i);
         }
-        // Another menu of the same or of another client closes for this one, but not what this one hangs from.
+        // Another menu of the same or of another client closes for this one, but not what this one hangs from, nor what the
+        // app has open for one that types into it.
         let mut keep = vec![i];
         while let Some(above) = keep.last().and_then(|i| self.xdg.popups[*i].parent.as_ref()) {
             let Some(above) = self.xdg.popup(above) else { break };
             keep.push(above);
         }
+        let typists = self.is_typists(&self.xdg.popups[i]);
         for other in (0..self.xdg.popups.len()).rev() {
-            if self.xdg.popups[other].grabs && !keep.contains(&other) {
+            let popup = &self.xdg.popups[other];
+            if popup.grabs && !keep.contains(&other) && self.is_typists(popup) == typists {
                 self.dismiss(other);
             }
         }
         self.xdg.popups[i].grabs = true;
     }
 
-    /// Closes every popup that has a grab, and says whether there was one.
-    pub(crate) fn dismiss_grabs(&mut self) -> bool {
+    /// Closes the menus of the popup that types into the focused app, or all others, and says whether there was one.
+    pub(crate) fn dismiss_menus(&mut self, typists: bool) -> bool {
         let mut any = false;
         for i in (0..self.xdg.popups.len()).rev() {
-            if self.xdg.popups[i].grabs && !self.xdg.popups[i].dismissed {
+            let popup = &self.xdg.popups[i];
+            if popup.grabs && !popup.dismissed && self.is_typists(popup) == typists {
                 self.dismiss(i);
                 any = true;
             }
@@ -337,10 +375,13 @@ impl State {
     }
 
     fn take_off(&mut self, i: usize) {
-        self.xdg.popups[i].grabs = false;
-        let Some(node) = self.xdg.popups[i].node.take() else { return };
-        self.drop_tree(&self.xdg.popups[i].popup.wl_surface().clone());
-        self.scene.remove(node);
+        if let Some(node) = self.xdg.popups[i].node.take() {
+            self.fold(i, node);
+        }
+        let had_keys = std::mem::take(&mut self.xdg.popups[i].grabs) && self.is_typists(&self.xdg.popups[i]);
+        if had_keys {
+            self.may_have_given_back();
+        }
     }
 
     pub(super) fn remove_popup(&mut self, popup: &PopupSurface) {

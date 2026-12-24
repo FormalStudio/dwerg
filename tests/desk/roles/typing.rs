@@ -1,5 +1,6 @@
 //! Typing into an app from a popup that does not take the focus.
 
+use dwerg_comp::control::Touch;
 use dwerg_protocol::client::{dwerg_input_method_v1::DwergInputMethodV1, dwerg_surface_v1::Placement};
 use dwerg_test::{Desk, Role};
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -10,7 +11,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
 use super::{button, key, ms, point, toggle};
 use crate::windows::{
     app,
-    client::{App, Part, Window},
+    client::{App, Part, Popup, Window},
     rgba, shell,
 };
 
@@ -276,21 +277,179 @@ fn a_picker_over_a_menu_of_the_app_has_the_keys_and_the_menu_stays() {
     assert_eq!(app.told(&menu.popup), [""; 0], "the menu is still there");
 }
 
-#[test]
-fn a_menu_that_the_picker_opens_after_a_key_stays_and_has_the_keys() {
-    let desk = Desk::start(&["640x480"]);
-    let _editor = editor(&desk);
-    let (mut shell, picker, method) = picker(&desk);
-    toggle(&desk, "emoji-picker");
+/// Opens the picker's menu, which is 60 by 40, 10 to the right in the picker and 30 down.
+fn skin_tones(shell: &mut App, picker: &Part) -> Popup {
     let menu = shell.bare_popup(None, &shell.below((60, 40), (10, 10, 20, 20)));
     picker.role.get_popup(&menu.popup);
     menu.popup.grab(&shell.seat, 0);
     shell.show_popup(&menu, (60, 40), RED);
+    menu
+}
+
+fn close(shell: &mut App, menu: Popup) {
+    menu.popup.destroy();
+    menu.xdg.destroy();
+    menu.surface.destroy();
+    shell.sync();
+}
+
+/// An app with a field in a popover of its own, as a file manager renames in.
+fn renaming(desk: &Desk) -> (App, ZwpTextInputV3, Popup) {
+    let (mut app, input, window) = editor(desk);
+    let popover = app.bare_popup(Some(&window.xdg), &app.below((100, 60), (10, 10, 20, 20)));
+    popover.popup.grab(&app.seat, 0);
+    app.show_popup(&popover, (100, 60), RED);
+    has_a_caret(&mut app, &input, (10, 10));
+    app.forget();
+    (app, input, popover)
+}
+
+/// What the keyboard told a client of its focus and of keys.
+fn heard(app: &App) -> Vec<&str> {
+    let of = |event: &&str| ["Enter", "Leave", "Key "].iter().any(|kind| event.starts_with(kind));
+    app.told(&app.keyboard).into_iter().filter(of).collect()
+}
+
+#[test]
+fn a_menu_of_the_picker_has_the_keys_through_it_and_leaves_the_app_everything() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, input, popover) = renaming(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    toggle(&desk, "emoji-picker");
+    method.commit("one".into());
+    let menu = skin_tones(&mut shell, &picker);
     press(&desk, A);
+    method.commit("three".into());
     shell.sync();
     assert!(shell.last(&menu.popup, "PopupDone").is_none());
-    assert!(shell.last(&shell.keyboard, "Key {").is_some());
-    assert!(shell.last(&method, "Key {").is_none());
+    assert!(shell.told(&method).iter().any(|event| event.contains("text: \"a\"")));
+    assert_eq!(heard(&shell), [""; 0]);
+    assert_eq!(answers(&mut shell, &method), ["Typed"; 2]);
+
+    close(&mut shell, menu);
+    method.take_back();
+    method.take_back();
+    shell.sync();
+    assert_eq!(
+        typed(&mut app, &input),
+        [
+            "CommitString { text: Some(\"one\") }",
+            "CommitString { text: Some(\"three\") }",
+            "DeleteSurroundingText { before_length: 5, after_length: 0 }",
+            "DeleteSurroundingText { before_length: 3, after_length: 0 }",
+        ]
+    );
+    assert_eq!(heard(&app), [""; 0], "it kept the focus");
+    assert_eq!(app.told(&popover.popup), [""; 0], "and what it had open");
+}
+
+#[test]
+fn a_menu_of_a_picker_that_gave_the_keys_back_has_them_until_it_closes() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, _input, popover) = renaming(&desk);
+    let (mut shell, picker, method) = picker(&desk);
+    toggle(&desk, "emoji-picker");
+    method.give_back();
+    shell.sync();
+    let click = || {
+        point(&desk, 150., 130.);
+        button(&desk, true);
+        button(&desk, false);
+    };
+    let keys = |app: &mut App| {
+        app.sync();
+        let keys = app.told(&app.keyboard).into_iter().filter(|event| event.starts_with("Key {")).count();
+        app.forget();
+        keys
+    };
+    click();
+    let menu = skin_tones(&mut shell, &picker);
+    shell.forget();
+    press(&desk, A);
+    key(&desk, SHIFT, true);
+    shell.sync();
+    assert!(shell.last(&menu.popup, "PopupDone").is_none());
+    assert_eq!(shell.told(&method).len(), 3, "{:?}", shell.told(&method));
+    assert_eq!(keys(&mut app), 0);
+
+    close(&mut shell, menu);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Modifiers").unwrap().contains("mods_depressed: 1"), "it is still held");
+    app.forget();
+    key(&desk, SHIFT, false);
+    assert_eq!(keys(&mut app), 0, "it never heard the press");
+    shell.forget();
+    press(&desk, A);
+    shell.sync();
+    assert_eq!(shell.told(&method), [""; 0]);
+    assert_eq!(keys(&mut app), 2);
+
+    click();
+    skin_tones(&mut shell, &picker);
+    key(&desk, A, true);
+    drop(shell);
+    app.sync();
+    desk.advance(ms(1000));
+    key(&desk, A, false);
+    app.sync();
+    assert_eq!(heard(&app), [""; 0], "neither the key nor that the menu had it");
+    press(&desk, A);
+    assert_eq!(keys(&mut app), 2);
+    assert_eq!(app.told(&popover.popup), [""; 0]);
+}
+
+#[test]
+fn a_press_beside_the_pickers_menu_closes_it_and_one_beside_the_picker_closes_both() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut app, _input, popover) = renaming(&desk);
+    let (mut shell, picker, _method) = picker(&desk);
+    let is_open = || desk.report().surfaces[0].open;
+    let done = |shell: &mut App, menu: &Popup| {
+        shell.sync();
+        shell.last(&menu.popup, "PopupDone").is_some()
+    };
+    // The caret is at 20, 40, so the picker is from 8, 68 to 208, 168 and its menu from 18, 98 to 78, 138.
+    let on_menu = |shell: &mut App| {
+        let menu = skin_tones(shell, &picker);
+        desk.advance(ms(1000));
+        point(&desk, 40., 120.);
+        button(&desk, true);
+        button(&desk, false);
+        shell.sync();
+        assert!(shell.last(&shell.pointer, "Button").is_some(), "the menu has its own");
+        assert!(!done(shell, &menu));
+        shell.forget();
+        menu
+    };
+    toggle(&desk, "emoji-picker");
+    let menu = on_menu(&mut shell);
+    app.forget();
+    point(&desk, 40., 50.);
+    app.sync();
+    assert!(app.last(&app.pointer, "Enter").is_none(), "the app is out of reach");
+    point(&desk, 150., 130.);
+    button(&desk, true);
+    button(&desk, false);
+    assert!(done(&mut shell, &menu) && is_open());
+    assert!(shell.last(&shell.pointer, "Button").is_none(), "the press is over with that");
+    close(&mut shell, menu);
+
+    let menu = on_menu(&mut shell);
+    point(&desk, 500., 400.);
+    button(&desk, true);
+    button(&desk, false);
+    assert!(done(&mut shell, &menu) && !is_open());
+    close(&mut shell, menu);
+
+    toggle(&desk, "emoji-picker");
+    let menu = on_menu(&mut shell);
+    desk.touch(Touch::Down { finger: 0, x: 500., y: 400. });
+    desk.touch(Touch::Up { finger: 0 });
+    assert!(done(&mut shell, &menu) && !is_open());
+    app.sync();
+    assert_eq!([app.last(&app.pointer, "Button"), app.last(&app.touch, "Down")], [None; 2]);
+    assert_eq!(app.told(&popover.popup), [""; 0], "what the app has open stays");
+    assert_eq!(heard(&app), [""; 0]);
 }
 
 #[test]
