@@ -1,7 +1,7 @@
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 
-use crate::{Color, ContentId, Corners, Material, NodeId, Shadow};
+use crate::{Blur, Color, ContentId, Corners, NodeId, Shadow};
 
 /// All there is to draw on an output at one moment. Two equal frames look the same, unless a picture in them changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -18,15 +18,30 @@ pub struct Frame {
     pub background: Color,
     /// The one in front comes first.
     pub quads: Vec<Quad>,
+    /// The ones that are drawn as one picture, which [`Quad::group`] counts in.
+    pub groups: Vec<Group>,
     /// Whether a later frame looks different by itself. When not, no further frame is needed.
     pub moving: bool,
+}
+
+/// Quads that follow each other and are drawn as one picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Group {
+    /// The node it comes from.
+    pub node: NodeId,
+    /// 0 to 1, with that of all its parents. Its quads have their own only.
+    pub opacity: f32,
 }
 
 /// A rectangle to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Quad {
-    /// The node it comes from. A node has at most one quad of each kind of paint.
+    /// The node it comes from.
     pub node: NodeId,
+    /// Tells the quads of a node apart, and is the same in every frame.
+    pub part: u8,
+    /// The group it is drawn in.
+    pub group: Option<usize>,
     /// Where, in device pixels. On whole pixels at rest, anywhere during a motion.
     pub rect: Rect,
     /// Of its corners, in device pixels.
@@ -55,10 +70,19 @@ pub struct Clip {
 /// What a quad shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Paint {
-    /// The shadow of a rectangle of the quad's size. It reaches beyond the quad.
+    /// The shadow of a rectangle of the quad's size, in device pixels. It is around the quad and not in it.
     Shadow(Shadow),
-    /// The surface behind a popup or the panel.
-    Material(Material),
+    /// What is behind the quad, blurred, and a colour over it.
+    Material {
+        /// Over the blur.
+        color: Color,
+        /// In device pixels.
+        blur: Blur,
+        /// How much of the blur shows, over what is there without it.
+        blurred: f32,
+    },
+    /// A line inside the quad's edge: its colour, and its width in device pixels.
+    Hairline(Color, f64),
     /// One colour.
     Color(Color),
     /// A picture.
@@ -67,5 +91,16 @@ pub enum Paint {
         id: ContentId,
         /// The piece of it, in the picture's logical pixels.
         source: Rect,
+    },
+    /// A picture and its blurred copy.
+    Wallpaper {
+        /// Which one.
+        id: ContentId,
+        /// The piece of it, in the picture's logical pixels.
+        source: Rect,
+        /// How the copy is made, in device pixels.
+        blur: Blur,
+        /// How much of the copy shows.
+        blurred: f32,
     },
 }

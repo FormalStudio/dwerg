@@ -1,23 +1,38 @@
-use std::collections::BTreeMap;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, btree_map::Entry},
+    ops::Sub,
+    rc::Rc,
+    time::Duration,
+};
 
-use dwerg_scene::{Color, ContentId, Frame, NodeId, Paint, Quad};
+use dwerg_scene::{ContentId, Frame, Group, NodeId, OutputId, Paint, Quad, Rect, Time};
 use smithay::{
     backend::{
         SwapBuffersError,
         allocator::Fourcc,
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind, Color32F, ExportMem, Offscreen as _, Renderer as _,
+            Bind as _, Color32F, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
             damage::OutputDamageTracker,
             element::Id,
-            gles::{GlesError, GlesRenderer, GlesTexture},
-            utils::{Buffer, CommitCounter},
+            gles::{GlesError, GlesRenderer},
+            utils::{CommitCounter, DamageBag},
         },
     },
-    utils::{Logical, Physical, Rectangle, Size, Transform},
+    utils::{Buffer as Pixels, Physical, Rectangle, Transform},
 };
 
-use crate::{Element, Image, Offscreen};
+use crate::{
+    Element, Image, Offscreen, Picture,
+    blur::{Blurred, Plan, half},
+    element::{Key, Look, Made, Second, What, blended},
+    offscreen::Shows,
+    picture::{Kept, buffer_rect},
+    pool::{Format, KEEP},
+    small::Small,
+    tools::{Tools, area},
+};
 
 /// Why nothing could be drawn.
 #[derive(Debug, thiserror::Error)]
@@ -41,32 +56,39 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub u32);
 
-/// What a [`ContentId`] looks like at the moment.
-#[derive(Clone, Debug)]
-pub struct Picture {
-    /// The pixels.
-    pub texture: GlesTexture,
-    /// Its size in logical pixels, which is what a quad's source counts in.
-    pub size: Size<i32, Logical>,
-    /// How the pixels are turned.
-    pub transform: Transform,
-    /// Where it hides what is behind it, in logical pixels.
-    pub opaque: Vec<Rectangle<i32, Logical>>,
-    /// The client's buffer, which is what a display's plane can show without drawing.
-    pub buffer: Option<Buffer>,
-}
-
 /// What drawing cost, in counts that are the same on every machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
-    /// Times a framebuffer was bound.
+    /// Times a framebuffer was drawn into: the output's, and those of blurs, groups and small copies.
     pub passes: u32,
-    /// Quads drawn.
+    /// Draws, without clearing.
     pub draws: u32,
     /// Pixels in the damage.
     pub damaged: u64,
-    /// Shaders compiled since the renderer was made.
+    /// Pixels those draws covered, in all passes. Over `damaged` it says how often a pixel was drawn.
+    pub shaded: u64,
+    /// Blurs, of a wallpaper or of what is behind a material.
+    pub blurs: u32,
+    /// Textures and framebuffers made. A frame that needs one can be late, so a motion has them at its start only.
+    pub objects: u32,
+    /// Shader programs compiled.
     pub shaders: u32,
+}
+
+impl Sub for Counters {
+    type Output = Self;
+
+    fn sub(self, before: Self) -> Self {
+        Self {
+            passes: self.passes - before.passes,
+            draws: self.draws - before.draws,
+            damaged: self.damaged - before.damaged,
+            shaded: self.shaded - before.shaded,
+            blurs: self.blurs - before.blurs,
+            objects: self.objects - before.objects,
+            shaders: self.shaders - before.shaders,
+        }
+    }
 }
 
 /// What came of a [`Renderer::draw`].
@@ -78,33 +100,53 @@ pub struct Drawn {
     pub counters: Counters,
 }
 
-#[derive(Debug)]
-struct Entry {
-    picture: Picture,
-    commit: CommitCounter,
-}
-
 /// What an element of an earlier frame looked like, to tell whether it is a different one now.
 #[derive(Debug)]
 struct Seen {
     id: Id,
-    commit: CommitCounter,
-    quad: Quad,
-    picture: CommitCounter,
+    damage: DamageBag<i32, Physical>,
+    state: State,
+    picture: Option<CommitCounter>,
+    made: Rc<RefCell<Made>>,
+    /// The number of the frame that had it last.
+    frame: u64,
+}
+
+#[derive(Debug, PartialEq)]
+enum State {
+    Quad(Quad),
+    /// Its opacity, where it is, and what is in it.
+    Group(f32, Rectangle<i32, Physical>, Vec<Key>),
+}
+
+/// Among the parts of a node, its group.
+const GROUP: u8 = u8::MAX;
+
+/// The blurred copy of a wallpaper.
+#[derive(Debug)]
+struct Copy {
+    of: ContentId,
+    from: (CommitCounter, Rect, (i32, i32), Plan),
+    blurred: Rc<Blurred>,
+    used: Time,
 }
 
 /// GLES on one device, the pictures there, and what was drawn before.
 #[derive(Debug)]
 pub struct Renderer {
     gles: GlesRenderer,
-    pictures: BTreeMap<ContentId, Entry>,
-    seen: BTreeMap<(NodeId, u8), Seen>,
+    tools: Rc<Tools>,
+    pictures: BTreeMap<ContentId, Kept>,
+    copies: Vec<Copy>,
+    seen: BTreeMap<(OutputId, NodeId, u8), Seen>,
+    frames: u64,
 }
 
 impl Renderer {
-    /// Draws with a renderer that a backend made.
-    pub fn new(gles: GlesRenderer) -> Self {
-        Self { gles, pictures: BTreeMap::new(), seen: BTreeMap::new() }
+    /// Draws with a renderer that a backend made. Compiles all shaders there are.
+    pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
+        let tools = Rc::new(Tools::new(&mut gles)?);
+        Ok(Self { gles, tools, pictures: BTreeMap::new(), copies: Vec::new(), seen: BTreeMap::new(), frames: 0 })
     }
 
     /// Draws with Mesa's software renderer, which needs no display and no GPU.
@@ -118,7 +160,7 @@ impl Renderer {
         let display = unsafe { EGLDisplay::new(software) }.map_err(|e| device(&e))?;
         let context = EGLContext::new(&display).map_err(|e| device(&e))?;
         // SAFETY: the context is new, so it is current on no other thread, and `Renderer` is not `Send`.
-        Ok(Self::new(unsafe { GlesRenderer::new(context) }?))
+        Self::new(unsafe { GlesRenderer::new(context) }?)
     }
 
     /// The GLES renderer, for importing clients' buffers and for the display's compositor.
@@ -126,15 +168,28 @@ impl Renderer {
         &mut self.gles
     }
 
+    /// Everything counted since the renderer was made. A backend that draws the elements itself takes the difference
+    /// over a frame, and adds its own pass and damage.
+    pub fn counters(&self) -> Counters {
+        self.tools.counts.get()
+    }
+
     /// Gives a content its pixels, or new ones. What shows it is damaged.
     pub fn set_picture(&mut self, id: ContentId, picture: Picture) {
+        self.change_picture(id, picture, None);
+    }
+
+    /// Gives a content new pixels that are different from the last ones in these rectangles only, in pixels of the
+    /// buffer. Without any, nothing is drawn for it.
+    pub fn update_picture(&mut self, id: ContentId, picture: Picture, damage: &[Rectangle<i32, Pixels>]) {
+        self.change_picture(id, picture, Some(damage));
+    }
+
+    fn change_picture(&mut self, id: ContentId, picture: Picture, damage: Option<&[Rectangle<i32, Pixels>]>) {
         match self.pictures.get_mut(&id) {
-            Some(entry) => {
-                entry.picture = picture;
-                entry.commit.increment();
-            }
+            Some(kept) => kept.update(picture, damage),
             None => {
-                self.pictures.insert(id, Entry { picture, commit: CommitCounter::default() });
+                self.pictures.insert(id, Kept::new(picture));
             }
         }
     }
@@ -142,78 +197,203 @@ impl Renderer {
     /// Lets go of a content's pixels. What shows it shows nothing.
     pub fn remove_picture(&mut self, id: ContentId) {
         self.pictures.remove(&id);
+        self.copies.retain(|copy| copy.of != id);
     }
 
     /// The pixels of a content.
     pub fn picture(&self, id: ContentId) -> Option<&Picture> {
-        self.pictures.get(&id).map(|entry| &entry.picture)
+        self.pictures.get(&id).map(|kept| &kept.picture)
     }
 
-    /// One element for each quad of the frame, the one in front first. A quad of a content without a picture has none.
-    /// The colour behind them is [`clear_color`](Self::clear_color).
-    pub fn elements(&mut self, frame: &Frame) -> Vec<Element> {
-        frame.quads.iter().filter_map(|quad| self.element(quad)).collect()
+    /// The elements of a frame, the one in front first. What cannot be seen has none, and neither has a content
+    /// without a picture. The colour behind them is [`clear_color`](Self::clear_color).
+    ///
+    /// Everything an output shows has to be in each of its frames: what was left out is forgotten. No frame may be open,
+    /// since this draws the small copies of windows and the blurred one of the wallpaper.
+    pub fn elements(&mut self, frame: &Frame) -> Result<Vec<Element>, Error> {
+        self.frames += 1;
+        self.trim(frame.time, KEEP)?;
+        let mut elements = Vec::with_capacity(frame.quads.len());
+        for quads in frame.quads.chunk_by(|a, b| a.group.is_some() && a.group == b.group) {
+            let group = quads.first().and_then(|quad| quad.group).and_then(|group| frame.groups.get(group));
+            match (group, quads) {
+                (Some(group), [_, _, ..]) => {
+                    let mut children = Vec::with_capacity(quads.len());
+                    for quad in quads {
+                        children.extend(self.element(frame, quad)?);
+                    }
+                    elements.extend(self.group(frame, group, children));
+                }
+                // One alone needs no picture of its own.
+                (Some(group), [quad]) => {
+                    let quad = Quad { opacity: quad.opacity * group.opacity, ..quad.clone() };
+                    elements.extend(self.element(frame, &quad)?);
+                }
+                (_, quads) => {
+                    for quad in quads {
+                        elements.extend(self.element(frame, quad)?);
+                    }
+                }
+            }
+        }
+        let now = self.frames;
+        self.seen.retain(|(output, ..), seen| *output != frame.output || seen.frame == now);
+        look_behind(&mut elements);
+        Ok(elements)
+    }
+
+    /// Frees what was not used for so long. Each frame does that with ten seconds, and nothing does while there is none.
+    pub fn trim(&mut self, now: Time, keep: Duration) -> Result<(), Error> {
+        self.copies.retain(|copy| now < copy.used + keep);
+        for kept in self.pictures.values_mut() {
+            kept.small.take_if(|small| now >= small.used + keep);
+        }
+        Ok(self.tools.pool.trim(&mut self.gles, now, keep)?)
     }
 
     /// The colour of a frame where no element is.
     pub fn clear_color(frame: &Frame) -> Color32F {
-        color32(frame.background, 1.)
+        let (r, g, b, a) = blended(frame.background);
+        Color32F::new(r, g, b, a)
     }
 
-    fn element(&mut self, quad: &Quad) -> Option<Element> {
-        let (kind, picture, entry) = match quad.paint {
-            Paint::Shadow(_) => return None,
-            Paint::Material(_) => (1, CommitCounter::default(), None),
-            Paint::Color(_) => (2, CommitCounter::default(), None),
-            Paint::Picture { id, .. } => {
-                let entry = self.pictures.get(&id)?;
-                (3, entry.commit, Some(entry))
+    fn element(&mut self, frame: &Frame, quad: &Quad) -> Result<Option<Element>, Error> {
+        let content = match quad.paint {
+            Paint::Picture { id, .. } | Paint::Wallpaper { id, .. } => Some(id),
+            _ => None,
+        };
+        let kept = content.map(|id| self.pictures.get(&id));
+        if kept.is_some_and(|kept| kept.is_none()) {
+            return Ok(None);
+        }
+        let kept = kept.flatten();
+        let Some(mut look) = Look::new(quad, kept.map(|kept| &kept.picture)) else { return Ok(None) };
+        let commit = kept.map(Kept::commit);
+        let key = (frame.output, quad.node, quad.part);
+        let seen = match self.seen.entry(key) {
+            Entry::Vacant(entry) => entry.insert(Seen::new(State::Quad(quad.clone()), commit)),
+            Entry::Occupied(entry) => entry.into_mut(),
+        };
+        if !matches!(&seen.state, State::Quad(old) if old == quad) {
+            seen.state = State::Quad(quad.clone());
+            seen.damage.reset();
+        } else if seen.picture != commit {
+            let since = seen.picture.and_then(|commit| kept?.since(commit));
+            match (since, &look.what) {
+                (Some(rects), What::Picture { picture, map, .. }) => {
+                    let flipped = picture.texture.is_y_inverted();
+                    let whole = Rectangle::from_size(look.shape.geometry.size);
+                    let on_element = |r| map.on_element(r, flipped).intersection(whole);
+                    seen.damage.add(rects.into_iter().filter_map(on_element));
+                }
+                _ => seen.damage.reset(),
+            }
+        }
+        seen.picture = commit;
+        seen.frame = self.frames;
+        let (id, damage, made) = (seen.id.clone(), seen.damage.snapshot(), seen.made.clone());
+        if let (Some(content), What::Picture { map, second, .. }) = (content, &mut look.what) {
+            *second = match quad.paint {
+                Paint::Wallpaper { source, blur, blurred, .. } => {
+                    let plan = Plan::new(blur.radius);
+                    let copy = self.copy(content, source, frame, plan)?;
+                    copy.map(|copy| Second::Blurred { copy, light: blur.brightness, share: blurred })
+                }
+                // As large as the picture or larger there is nothing to leave out.
+                _ if map.texels() < 1.001 => None,
+                _ => self.small(content, map.texels(), frame.time)?,
+            };
+        }
+        Ok(Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Vec::new() }))
+    }
+
+    fn group(&mut self, frame: &Frame, group: &Group, children: Vec<Element>) -> Option<Element> {
+        let keys = children.iter().map(Element::key).collect();
+        let look = Look::group(children, group.opacity, frame.size)?;
+        let state = State::Group(group.opacity, look.shape.geometry, keys);
+        let seen = match self.seen.entry((frame.output, group.node, GROUP)) {
+            Entry::Vacant(entry) => entry.insert(Seen::new(state, None)),
+            Entry::Occupied(entry) => {
+                let seen = entry.into_mut();
+                if seen.state != state {
+                    seen.state = state;
+                    seen.damage.reset();
+                }
+                seen
             }
         };
-        let seen = self.seen.entry((quad.node, kind)).or_insert_with(|| Seen {
-            id: Id::new(),
-            commit: CommitCounter::default(),
-            quad: quad.clone(),
-            picture,
-        });
-        if seen.quad != *quad || seen.picture != picture {
-            seen.quad = quad.clone();
-            seen.picture = picture;
-            seen.commit.increment();
+        seen.frame = self.frames;
+        let (id, damage, made) = (seen.id.clone(), seen.damage.snapshot(), seen.made.clone());
+        Some(Element { id, damage, look, tools: self.tools.clone(), made, behind: Vec::new() })
+    }
+
+    /// The mipmaps of a picture of which `texels` fall on a pixel of the screen.
+    fn small(&mut self, id: ContentId, texels: f64, now: Time) -> Result<Option<Second>, Error> {
+        let Some(kept) = self.pictures.get_mut(&id) else { return Ok(None) };
+        let commit = kept.commit();
+        Small::update(&mut kept.small, &mut self.gles, &self.tools, &kept.picture, commit, now)?;
+        // Between full and half size both show, so that nothing changes at once on the way.
+        let share = texels.log2().clamp(0., 1.) as f32;
+        Ok(kept.small.as_ref().map(|small| Second::Small { texture: small.texture.clone(), share }))
+    }
+
+    /// The blurred copy of a wallpaper, made for the size of the output and not for that of the quad, which can move.
+    fn copy(&mut self, id: ContentId, source: Rect, frame: &Frame, plan: Plan) -> Result<Option<Rc<Blurred>>, Error> {
+        let Some(kept) = self.pictures.get(&id) else { return Ok(None) };
+        let from = (kept.commit(), source, frame.size, plan);
+        if let Some(copy) = self.copies.iter_mut().find(|copy| copy.of == id && copy.from == from) {
+            copy.used = frame.time;
+            return Ok(Some(copy.blurred.clone()));
         }
-        let color = match quad.paint {
-            Paint::Material(material) => color32(material.color, quad.opacity),
-            Paint::Color(color) => color32(color, quad.opacity),
-            _ => Color32F::TRANSPARENT,
-        };
-        Some(Element::new(seen.id.clone(), seen.commit, quad, entry.map(|e| e.picture.clone()), color))
+        // An older version of the picture is of no use to anybody.
+        self.copies.retain(|copy| copy.of != id || copy.from.0 == from.0);
+        let size = (half(frame.size.0), half(frame.size.1));
+        let whole = Rectangle::from_size(size.into());
+        let lease = self.tools.pool.take(&mut self.gles, Format::Fine, size)?;
+        let mut texture = lease.texture().clone();
+        let mut target = self.gles.bind(&mut texture)?;
+        let mut open = self.gles.render(&mut target, whole.size, Transform::Normal)?;
+        let piece = buffer_rect(source, &kept.picture);
+        let (texture, transform) = (&kept.picture.texture, kept.picture.transform);
+        open.render_texture_from_to(texture, piece, whole, &[whole], &[], transform, 1., None, &[])?;
+        // What draws with it does so in the same context, and so after it.
+        let _ = open.finish()?;
+        drop(target);
+        self.tools.counts.pass(size);
+        let blurred = Rc::new(self.tools.blur.finish(&mut self.gles, lease, size, plan)?);
+        self.copies.push(Copy { of: id, from, blurred: blurred.clone(), used: frame.time });
+        Ok(Some(blurred))
     }
 
     /// A picture in memory to draw into.
     pub fn offscreen(&mut self, size: (i32, i32)) -> Result<Offscreen, Error> {
         let texture = self.gles.create_buffer(Fourcc::Abgr8888, size.into())?;
-        Ok(Offscreen { texture, tracker: OutputDamageTracker::new(size, 1.0, Transform::Normal), drawn: false })
+        Ok(Offscreen { texture, tracker: OutputDamageTracker::new(size, 1.0, Transform::Normal), shows: None })
     }
 
-    /// Draws what is different from the last frame into the target.
+    /// Draws what is different from the last frame into the target. A frame that shows the same costs nothing.
     pub fn draw(&mut self, frame: &Frame, target: &mut Offscreen) -> Result<Drawn, Error> {
-        let elements = self.elements(frame);
-        let age = usize::from(target.drawn);
+        let before = self.counters();
+        let elements = self.elements(frame)?;
+        let clear = Self::clear_color(frame);
+        let shows = Shows { clear, elements: elements.iter().map(Element::key).collect() };
+        if target.shows.as_ref() == Some(&shows) {
+            return Ok(Drawn::default());
+        }
+        let age = usize::from(target.shows.take().is_some());
         let mut framebuffer = self.gles.bind(&mut target.texture)?;
         let result = target
             .tracker
-            .render_output(&mut self.gles, &mut framebuffer, age, &elements, Self::clear_color(frame))
+            .render_output(&mut self.gles, &mut framebuffer, age, &elements, clear)
             .map_err(|e| Error::Damage(e.to_string()))?;
+        target.shows = Some(shows);
         let Some(damage) = result.damage.cloned() else { return Ok(Drawn::default()) };
-        target.drawn = true;
         self.gles.wait(&result.sync)?;
-        let counters = Counters {
-            passes: 1,
-            draws: elements.len() as u32,
-            damaged: damage.iter().map(|r| r.size.w as u64 * r.size.h as u64).sum(),
-            shaders: 0,
-        };
-        Ok(Drawn { damage, counters })
+        self.tools.counts.add(|c| {
+            c.passes += 1;
+            c.damaged += area(&damage);
+        });
+        Ok(Drawn { damage, counters: self.counters() - before })
     }
 
     /// Reads a target back.
@@ -226,7 +406,30 @@ impl Renderer {
     }
 }
 
-fn color32(color: Color, opacity: f32) -> Color32F {
-    let a = color.a * opacity;
-    Color32F::new(color.r * a, color.g * a, color.b * a, a)
+impl Seen {
+    fn new(state: State, picture: Option<CommitCounter>) -> Self {
+        Self { id: Id::new(), damage: DamageBag::default(), state, picture, made: Rc::default(), frame: 0 }
+    }
+}
+
+/// Tells each blur what it sees, from the back, since one can see another.
+fn look_behind(elements: &mut [Element]) {
+    for i in (0..elements.len()).rev() {
+        let (front, behind) = elements.split_at_mut(i + 1);
+        let Some(element) = front.last_mut() else { continue };
+        let see = |reads: Rectangle<i32, Physical>| -> Vec<Key> {
+            let seen = behind.iter().filter(|other| other.look.shape.geometry.overlaps(reads));
+            seen.flat_map(|other| std::iter::once(other.key()).chain(other.behind.iter().cloned())).collect()
+        };
+        if let Some(reads) = element.look.reads() {
+            element.behind = see(reads);
+        }
+        if let What::Group(children) = &mut element.look.what {
+            for child in children {
+                if let Some(reads) = child.look.reads() {
+                    child.behind = see(reads);
+                }
+            }
+        }
+    }
 }

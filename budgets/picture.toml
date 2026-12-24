@@ -7,3 +7,23 @@ unit = "after the first frame"
 [wallpaper-blurs]
 limit = 1
 unit = "in 100 frames of the overview"
+
+[objects-in-a-motion]
+limit = 0
+unit = "textures and framebuffers after its first frames"
+
+[overview-passes]
+limit = 1
+unit = "in a frame of the overview's motion"
+
+[overview-shaded]
+limit = 2
+unit = "times each pixel of the output, in a frame of the overview's motion"
+
+[drag-under-popup-passes]
+limit = 7
+unit = "in a frame of a window dragged under a popup with a blur"
+
+[drag-under-popup-shaded]
+limit = 2.5
+unit = "times each pixel of the damage, in the same frame"

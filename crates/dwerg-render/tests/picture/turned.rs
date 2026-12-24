@@ -1,0 +1,153 @@
+//! Buffers that a client turned, and textures that are upside down.
+
+use dwerg_render::{ContentId, Picture};
+use dwerg_scene::{Content, Node, NodeId, Rect};
+use dwerg_test::Image;
+use smithay::{
+    backend::{allocator::Fourcc, renderer::ImportMem},
+    utils::{Rectangle, Transform},
+};
+
+use crate::stage::Stage;
+
+const ALL: [Transform; 8] = [
+    Transform::Normal,
+    Transform::_90,
+    Transform::_180,
+    Transform::_270,
+    Transform::Flipped,
+    Transform::Flipped90,
+    Transform::Flipped180,
+    Transform::Flipped270,
+];
+
+/// The size of the buffer, which is the picture's or that turned by a quarter.
+const BUFFER: (i32, i32) = (64, 40);
+const TURNED: ContentId = ContentId(1);
+const UPRIGHT: ContentId = ContentId(2);
+
+/// Soft, so that a filter's rounding is small, and different in each corner.
+fn soft(x: i32, y: i32) -> u32 {
+    let (x, y) = (x * 255 / BUFFER.0, y * 255 / BUFFER.1);
+    0xff00_0000 | (x << 16 | y << 8 | (x * y / 255)) as u32
+}
+
+fn picture(
+    stage: &mut Stage,
+    buffer: (i32, i32),
+    transform: Transform,
+    flipped: bool,
+    pixel: impl Fn(i32, i32) -> u32,
+) -> Picture {
+    // An upside down texture has the last row first.
+    let row = |y: i32| if flipped { buffer.1 - 1 - y } else { y };
+    let pixels: Vec<u8> =
+        (0..buffer.0 * buffer.1).flat_map(|i| pixel(i % buffer.0, row(i / buffer.0)).to_le_bytes()).collect();
+    let texture = stage.renderer.gles().import_memory(&pixels, Fourcc::Argb8888, buffer.into(), flipped).unwrap();
+    let size = transform.invert().transform_size(smithay::utils::Size::from(buffer));
+    Picture { texture, size, transform, opaque: vec![Rectangle::from_size(size)], buffer: None }
+}
+
+fn show(stage: &mut Stage, node: Option<NodeId>, content: ContentId, source: Rect, rect: Rect, radius: f64) -> NodeId {
+    if let Some(node) = node {
+        stage.scene.remove(node);
+    }
+    let content = Content::Picture { id: content, source: source.into() };
+    let node = Node { radius: radius.into(), snap: false, ..Node::new(rect, content) };
+    stage.insert(stage.root, node)
+}
+
+fn apart(a: &Image, b: &Image) -> u8 {
+    a.pixels.iter().zip(&b.pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap()
+}
+
+/// By the protocol the buffer holds the picture as the transform leaves it, and 90 is a quarter counter clockwise.
+#[test]
+fn a_quarter_turn_is_counter_clockwise() {
+    let mut stage = Stage::new((100, 100), 1., 0xff00_0000);
+    let turned = picture(&mut stage, BUFFER, Transform::_90, false, soft);
+    let (w, h) = (turned.size.w, turned.size.h);
+    stage.renderer.set_picture(TURNED, turned);
+    let all = Rect::new(0., 0., f64::from(w), f64::from(h));
+    // Corners take it through the shader.
+    show(&mut stage, None, TURNED, all, all, 3.);
+    let image = stage.image();
+    for (x, y) in [(5, 6), (30, 6), (5, 50), (33, 58)] {
+        let [r, g, b, _] = image.at(x as u32, y as u32).map(u32::from);
+        assert_eq!(0xff00_0000 | r << 16 | g << 8 | b, soft(y, w - 1 - x), "at {x},{y}");
+    }
+}
+
+#[test]
+fn a_turned_buffer_looks_like_an_upright_one() {
+    let mut stage = Stage::new((100, 100), 1., 0xff00_0000);
+    let mut node = None;
+    for transform in ALL {
+        for flipped in [false, true] {
+            let what = format!("{transform:?}, flipped {flipped}");
+            let turned = picture(&mut stage, BUFFER, transform, flipped, soft);
+            let (w, h) = (turned.size.w, turned.size.h);
+            let (width, height) = (f64::from(w), f64::from(h));
+            stage.renderer.set_picture(TURNED, turned);
+            let all = Rect::new(0., 0., width, height);
+
+            // In its own size without corners, Smithay draws it without a shader of ours.
+            node = Some(show(&mut stage, node, TURNED, all, Rect::new(0., 0., width, height), 0.));
+            let plain = stage.image();
+            let pixel = |x: i32, y: i32| {
+                let [r, g, b, _] = plain.at(x as u32, y as u32).map(u32::from);
+                0xff00_0000 | r << 16 | g << 8 | b
+            };
+            let upright = picture(&mut stage, (w, h), Transform::Normal, false, pixel);
+            stage.renderer.set_picture(UPRIGHT, upright);
+
+            let piece = Rect::new(8., 4., width - 20., height - 14.);
+            let looks = [
+                (all, Rect::new(10., 12., width, height), 9.),
+                (all, Rect::new(3.3, 5.7, width * 1.3, height * 1.3), 9.),
+                (all, Rect::new(10., 12., width * 0.4, height * 0.4), 4.),
+                (piece, Rect::new(10., 12., piece.width, piece.height), 0.),
+                (piece, Rect::new(3.5, 5.5, piece.width * 1.2, piece.height * 1.2), 6.),
+            ];
+            for (source, rect, radius) in looks {
+                node = Some(show(&mut stage, node, TURNED, source, rect, radius));
+                let ours = stage.image();
+                node = Some(show(&mut stage, node, UPRIGHT, source, rect, radius));
+                let expected = stage.image();
+                let apart = apart(&ours, &expected);
+                assert!(apart <= 3, "{what}, {source:?} in {rect:?}: {apart} levels apart");
+            }
+        }
+    }
+}
+
+#[test]
+fn damage_of_a_turned_buffer_is_where_its_pixels_are() {
+    let damage = (10, 5, 7, 9);
+    let mut stage = Stage::new((100, 100), 1., 0xff00_0000);
+    let mut node = None;
+    for transform in ALL {
+        for flipped in [false, true] {
+            for (scale, radius) in [(1., 0.), (1.3, 8.), (0.4, 0.)] {
+                let before = picture(&mut stage, BUFFER, transform, flipped, soft);
+                let size = before.size.to_f64();
+                stage.renderer.set_picture(TURNED, before);
+                let all = Rect::new(0., 0., size.w, size.h);
+                let rect = Rect::new(6., 7., size.w * scale, size.h * scale);
+                node = Some(show(&mut stage, node, TURNED, all, rect, radius));
+                stage.draw();
+                let (x, y, w, h) = damage;
+                let inside = |px: i32, py: i32| px >= x && py >= y && px < x + w && py < y + h;
+                let changed = |px: i32, py: i32| if inside(px, py) { !0 } else { soft(px, py) };
+                let after = picture(&mut stage, BUFFER, transform, flipped, changed);
+                stage.renderer.update_picture(TURNED, after, &[Rectangle::new((x, y).into(), (w, h).into())]);
+                let damaged = stage.draw().counters.damaged;
+                let what = format!("{transform:?}, flipped {flipped}, scale {scale}");
+                assert!(stage.shown() == stage.afresh(), "{what}");
+                if scale == 1. {
+                    assert_eq!(damaged, (w * h) as u64, "{what}");
+                }
+            }
+        }
+    }
+}

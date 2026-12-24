@@ -1,0 +1,158 @@
+use std::collections::BTreeMap;
+
+use dwerg_render::{ContentId, Drawn, Frame, Offscreen, OutputId, Picture, Rect, Renderer, Time};
+use dwerg_scene::{Color, Content, Node, NodeId, RectValue, Scene, Shadow};
+use dwerg_test::Image;
+use smithay::{
+    backend::{allocator::Fourcc, renderer::ImportMem},
+    utils::{Rectangle, Transform},
+};
+
+/// A scene with one output and a renderer for it.
+pub struct Stage {
+    pub renderer: Renderer,
+    pub scene: Scene,
+    pub output: OutputId,
+    pub root: NodeId,
+    pub target: Offscreen,
+    pub now: Time,
+    size: (i32, i32),
+    last: u64,
+    painted: BTreeMap<ContentId, Vec<u32>>,
+}
+
+pub fn color(argb: u32) -> Color {
+    Color::from_argb(argb)
+}
+
+pub fn fill(argb: u32) -> Content {
+    Content::Color(color(argb).into())
+}
+
+/// The frame libadwaita draws around a focused window, by `docs/research/gnome/windows.md`: the line outside the edge and
+/// two shadows.
+pub fn window_shadows() -> [Shadow; 3] {
+    let shadow =
+        |blur, spread, alpha| Shadow { offset: 0., blur, spread, color: Color { a: alpha, ..Color::default() } };
+    [shadow(0., 1., 0.05), shadow(5., 2., 0.1), shadow(14., 5., 0.15)]
+}
+
+impl Stage {
+    /// An output of this size in logical pixels.
+    pub fn new(size: (i32, i32), scale: f64, background: u32) -> Self {
+        // The software renderer's rounding depends on how wide the processor's vectors are.
+        // SAFETY: nextest runs each test in a process of its own, and no other thread is running yet.
+        unsafe { std::env::set_var("LP_NATIVE_VECTOR_WIDTH", "128") };
+        let size = ((f64::from(size.0) * scale) as i32, (f64::from(size.1) * scale) as i32);
+        let mut renderer = Renderer::software().unwrap();
+        let mut scene = Scene::new();
+        let output = OutputId::new(1).unwrap();
+        let root = scene.set_output(output, size, scale, color(background));
+        let target = renderer.offscreen(size).unwrap();
+        Self { renderer, scene, output, root, target, now: Time::ZERO, size, last: 0, painted: BTreeMap::new() }
+    }
+
+    pub fn frame(&self) -> Frame {
+        self.scene.sample(self.output, self.now).unwrap()
+    }
+
+    /// Draws what is different into the target.
+    pub fn draw(&mut self) -> Drawn {
+        self.renderer.draw(&self.frame(), &mut self.target).unwrap()
+    }
+
+    /// What is in the target now.
+    pub fn shown(&mut self) -> Image {
+        self.renderer.read(&mut self.target).unwrap().into()
+    }
+
+    /// Draws and reads.
+    pub fn image(&mut self) -> Image {
+        self.draw();
+        self.shown()
+    }
+
+    /// The same frame drawn into an empty target.
+    pub fn afresh(&mut self) -> Image {
+        let mut target = self.renderer.offscreen(self.size).unwrap();
+        self.renderer.draw(&self.frame(), &mut target).unwrap();
+        self.renderer.read(&mut target).unwrap().into()
+    }
+
+    pub fn insert(&mut self, parent: NodeId, node: Node) -> NodeId {
+        self.scene.insert(parent, node).unwrap()
+    }
+
+    /// Makes a picture of `size` logical pixels with `scale` device pixels in each.
+    pub fn picture(&mut self, size: (i32, i32), scale: i32, pixel: impl Fn(i32, i32) -> u32) -> ContentId {
+        self.last += 1;
+        let id = ContentId(self.last);
+        self.repaint(id, size, scale, None, pixel);
+        id
+    }
+
+    /// The pixels a picture has now.
+    pub fn picture_of(&self, id: ContentId) -> Vec<u32> {
+        self.painted[&id].clone()
+    }
+
+    /// Gives a picture other pixels, with the damage it says.
+    pub fn repaint(
+        &mut self,
+        id: ContentId,
+        size: (i32, i32),
+        scale: i32,
+        damage: Option<(i32, i32, i32, i32)>,
+        pixel: impl Fn(i32, i32) -> u32,
+    ) {
+        let (w, h) = (size.0 * scale, size.1 * scale);
+        let painted: Vec<u32> = (0..w * h).map(|i| pixel(i % w, i / w)).collect();
+        let pixels: Vec<u8> = painted.iter().flat_map(|pixel| pixel.to_le_bytes()).collect();
+        let solid = painted.iter().all(|pixel| pixel >> 24 == 255);
+        self.painted.insert(id, painted);
+        let texture = self.renderer.gles().import_memory(&pixels, Fourcc::Argb8888, (w, h).into(), false).unwrap();
+        let opaque = if solid { vec![Rectangle::from_size(size.into())] } else { Vec::new() };
+        let picture = Picture { texture, size: size.into(), transform: Transform::Normal, opaque, buffer: None };
+        match damage {
+            Some((x, y, w, h)) => {
+                self.renderer.update_picture(id, picture, &[Rectangle::new((x, y).into(), (w, h).into())]);
+            }
+            None => self.renderer.set_picture(id, picture),
+        }
+    }
+}
+
+/// A picture that shows all of a content of this size.
+pub fn whole(id: ContentId, size: (i32, i32)) -> Content {
+    Content::Picture { id, source: Rect::new(0., 0., f64::from(size.0), f64::from(size.1)).into() }
+}
+
+pub fn at(x: f64, y: f64, w: f64, h: f64) -> RectValue {
+    Rect::new(x, y, w, h).into()
+}
+
+/// The content of a window, in device pixels: a header, lines of text one pixel high, and a frame of one pixel around it
+/// that shows whether an edge is cut or stretched.
+pub fn document(size: (i32, i32), dark: bool) -> impl Fn(i32, i32) -> u32 {
+    let (page, header, ink, edge) = if dark {
+        (0xff1e_1e1e, 0xff30_3030, 0xffc8_c8c8, 0xff62_a0ea)
+    } else {
+        (0xffff_ffff, 0xffeb_ebed, 0xff50_5050, 0xff1c_71d8)
+    };
+    move |x, y| {
+        let (w, h) = size;
+        if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+            return edge;
+        }
+        if y < 24 {
+            return header;
+        }
+        let word = (x * 7 + (y / 6) * 13) % 31 > 5;
+        if y % 6 < 1 && x > 12 && x < w - 12 - (y * 5) % 40 && y < h - 8 && word { ink } else { page }
+    }
+}
+
+/// Of a golden image in one of the two looks at one scale.
+pub fn name(what: &str, dark: bool, scale: f64) -> String {
+    format!("{what}-{}-{scale}", if dark { "dark" } else { "light" })
+}

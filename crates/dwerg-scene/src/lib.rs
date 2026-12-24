@@ -8,20 +8,20 @@
 //!
 //! Damage is not here. `dwerg-render` hands Smithay one render element for each quad, and Smithay finds the damage for
 //! a texture as well as for a display's planes.
-//!
-//! Until WP 1B lands, `sample` leaves out shadows.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod carried;
 mod frame;
 mod node;
 mod scene;
 
+pub use carried::Carried;
 pub use dwerg_anim::{Motion, Time};
-pub use dwerg_layout::{OutputId, Point, Rect, Size};
-pub use frame::{Clip, Frame, Paint, Quad};
+pub use dwerg_layout::{Level, OutputId, Point, Rect, Size};
+pub use frame::{Clip, Frame, Group, Paint, Quad};
 pub use node::{
-    Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, Transform,
-    Value,
+    Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, ShadowValue,
+    Transform, Value,
 };
 pub use scene::{NodeId, Scene};

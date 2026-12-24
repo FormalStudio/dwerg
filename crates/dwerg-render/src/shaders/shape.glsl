@@ -1,0 +1,56 @@
+precision highp float;
+
+uniform vec4 turn;
+uniform vec2 shift;
+uniform vec4 box;
+uniform vec4 radius;
+uniform vec4 inner;
+uniform vec4 inner_radius;
+uniform vec2 fade;
+uniform float clips;
+uniform vec4 clip_0;
+uniform vec4 clip_0_radius;
+uniform vec4 clip_1;
+uniform vec4 clip_1_radius;
+uniform vec4 clip_2;
+uniform vec4 clip_2_radius;
+
+// The middle of this pixel, from the upper left corner of the element. It comes from gl_FragCoord and not from a
+// varying: a varying differs in its last bits with the rectangle that is drawn, and a partial redraw has to give the
+// bytes of a full one.
+vec2 here() {
+    return vec2(dot(turn.xy, gl_FragCoord.xy), dot(turn.zw, gl_FragCoord.xy)) + shift;
+}
+
+// How much of the pixel around p is in a rectangle (left, top, right, bottom) with round corners (from the upper left
+// one, clockwise).
+float covered(vec2 p, vec4 rect, vec4 radii) {
+    vec2 sides = clamp(min(p + 0.5, rect.zw) - max(p - 0.5, rect.xy), 0.0, 1.0);
+    vec2 middle = (rect.xy + rect.zw) * 0.5;
+    vec2 q = p - middle;
+    float r = q.x < 0.0 ? (q.y < 0.0 ? radii.x : radii.w) : (q.y < 0.0 ? radii.y : radii.z);
+    vec2 d = abs(q) - (rect.zw - rect.xy) * 0.5 + r;
+    if (d.x <= 0.0 || d.y <= 0.0) {
+        return sides.x * sides.y;
+    }
+    // The area of a pixel that a straight edge along the circle leaves. By the distance alone, as it is mostly done, a
+    // ring is a tenth wider on the diagonal.
+    float away = length(d);
+    vec2 n = d / away;
+    float a = max(n.x, n.y), b = max(min(n.x, n.y), 0.001);
+    float t = r - away + 0.5 * (a + b);
+    float left = a + b - t;
+    float area = t < b ? t * t / (2.0 * a * b) : t < a ? (t - 0.5 * b) / a : 1.0 - left * left / (2.0 * a * b);
+    area = t <= 0.0 ? 0.0 : left <= 0.0 ? 1.0 : area;
+    return min(sides.x * sides.y, area);
+}
+
+// The least of all shapes and not their product, which would make an edge that two of them share too thin.
+float coverage(vec2 p) {
+    float c = covered(p, box, radius) - covered(p, inner, inner_radius);
+    if (clips > 0.5) c = min(c, covered(p, clip_0, clip_0_radius));
+    if (clips > 1.5) c = min(c, covered(p, clip_1, clip_1_radius));
+    if (clips > 2.5) c = min(c, covered(p, clip_2, clip_2_radius));
+    vec2 faded = clamp(vec2(p.x - box.x, box.z - p.x) * fade, 0.0, 1.0);
+    return max(c, 0.0) * faded.x * faded.y;
+}
