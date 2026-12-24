@@ -135,8 +135,7 @@ impl Stage {
     /// Points at something and waits until a popup of it has been drawn.
     pub fn point_for_popup(&self, x: f64, y: f64) {
         self.desk.control(&Command::Pointer { x, y });
-        let popup = |commit: &(Option<u32>, String)| commit.0.is_none() && commit.1.is_empty();
-        self.rest(|report| report.frames.iter().any(|frame| frame.commits.iter().any(popup)));
+        self.rest(has_popup);
     }
 
     pub fn click(&self, code: u32) {
@@ -188,6 +187,12 @@ impl Stage {
     pub fn bar(&self, output: u32, height: u32) -> Image {
         crop(&self.desk.capture(output), 0, height)
     }
+}
+
+/// Whether a popup of a surface of the shell has been drawn since the last reset.
+pub fn has_popup(report: &Report) -> bool {
+    let popup = |commit: &(Option<u32>, String)| commit.0.is_none() && commit.1.is_empty();
+    report.frames.iter().any(|frame| frame.commits.iter().any(popup))
 }
 
 /// These rows of a picture.

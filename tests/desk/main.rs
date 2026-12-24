@@ -8,7 +8,7 @@
 //! | `binary`, `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
 //! | `overview` | 1F |
-//! | `dash`, `panel`, `previews`, `search`, `stage` | 1D |
+//! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `roles`, `windows` | 1C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
@@ -16,6 +16,7 @@
 mod access;
 mod bench;
 mod binary;
+mod costs;
 mod dash;
 mod frames;
 mod guests;

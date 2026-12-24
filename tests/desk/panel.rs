@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Image, Role, golden};
+use dwerg_test::{Image, Role, budget, golden};
 
 use crate::stage::{ENTER, ESCAPE, LEFT, RIGHT, Scene, Stage, TAB, around, changed, gnome, near};
 
@@ -102,6 +102,7 @@ fn on_the_way(stage: &Stage, part: (u32, u32, u32, u32), hold: impl Fn(f64) -> C
             pictures.push(stage.desk.capture(1).part(part));
         }
     });
+    budget!("shell", "motion-commits", cost.commits());
     assert_eq!(cost.commits(), 0, "the shell draws nothing for it, not {:?}", cost.commits);
     Image::row(&pictures)
 }
