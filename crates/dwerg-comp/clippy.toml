@@ -1,0 +1,26 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+[[disallowed-methods]]
+path = "std::process::Command::spawn"
+replacement = "crate::process::start"
+
+[[disallowed-methods]]
+path = "std::process::Command::output"
+reason = "`crate::process::start` starts every program"
+
+[[disallowed-methods]]
+path = "std::process::Command::status"
+reason = "`crate::process::start` starts every program"
+
+[[disallowed-methods]]
+path = "smithay::xwayland::XWayland::spawn"
+reason = "call it in `crate::process::as_the_system_has_it`"
+allow-invalid = true
+
+[[disallowed-methods]]
+path = "smithay::xwayland::XWayland::spawn_with_inherited_env"
+reason = "call it in `crate::process::as_the_system_has_it`"
+allow-invalid = true

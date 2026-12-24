@@ -42,8 +42,8 @@ pub fn root() -> &'static Path {
 }
 
 /// Compares an [`Image`] with the golden one of this package and name, and ends the test when a single byte is
-/// different. `DWERG_BLESS=1` writes it instead. Either way `artifacts/golden/` gets the new picture and one that marks
-/// what is different.
+/// different. `artifacts/golden/` gets the new picture, and one that marks what is different. `just bless` with the name of
+/// the test takes the new one instead, once the whole test has passed.
 #[macro_export]
 macro_rules! golden {
     ($package:expr, $name:expr, $image:expr $(,)?) => {

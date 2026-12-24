@@ -9,8 +9,8 @@ on:
   workflow_dispatch:
     inputs:
       bless:
-        description: Take what the tests draw as the golden images, and offer them as an artifact
-        type: boolean
+        description: The tests whose pictures are taken as golden images and offered as an artifact, like `roles::`
+        type: string
 
 # A newer push makes the run of the one before it worthless.
 concurrency:
@@ -54,7 +54,10 @@ jobs:
           key: ${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'dev/Dockerfile') }}
           restore-keys: ${{ matrix.arch }}-
       - name: just ci
-        run: dev/box just ${{ inputs.bless && 'bless' || 'ci' }}
+        env:
+          BLESS: ${{ inputs.bless }}
+        # More than one word is a filter with arguments.
+        run: if [ -n "$BLESS" ]; then dev/box just bless $BLESS; else dev/box just ci; fi
       - uses: actions/upload-artifact@v7
         if: failure() || inputs.bless
         with:

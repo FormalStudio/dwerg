@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Sub};
 
 use dwerg_scene::{Color, ContentId, Frame, NodeId, Paint, Quad};
 use smithay::{
@@ -65,8 +65,21 @@ pub struct Counters {
     pub draws: u32,
     /// Pixels in the damage.
     pub damaged: u64,
-    /// Shaders compiled since the renderer was made.
+    /// Shaders compiled.
     pub shaders: u32,
+}
+
+impl Sub for Counters {
+    type Output = Self;
+
+    fn sub(self, before: Self) -> Self {
+        Self {
+            passes: self.passes - before.passes,
+            draws: self.draws - before.draws,
+            damaged: self.damaged - before.damaged,
+            shaders: self.shaders - before.shaders,
+        }
+    }
 }
 
 /// What came of a [`Renderer::draw`].
@@ -99,12 +112,13 @@ pub struct Renderer {
     gles: GlesRenderer,
     pictures: BTreeMap<ContentId, Entry>,
     seen: BTreeMap<(NodeId, u8), Seen>,
+    counters: Counters,
 }
 
 impl Renderer {
     /// Draws with a renderer that a backend made.
     pub fn new(gles: GlesRenderer) -> Self {
-        Self { gles, pictures: BTreeMap::new(), seen: BTreeMap::new() }
+        Self { gles, pictures: BTreeMap::new(), seen: BTreeMap::new(), counters: Counters::default() }
     }
 
     /// Draws with Mesa's software renderer, which needs no display and no GPU.
@@ -124,6 +138,11 @@ impl Renderer {
     /// The GLES renderer, for importing clients' buffers and for the display's compositor.
     pub fn gles(&mut self) -> &mut GlesRenderer {
         &mut self.gles
+    }
+
+    /// What was drawn so far, whoever asked for it.
+    pub fn counters(&self) -> Counters {
+        self.counters
     }
 
     /// Gives a content its pixels, or new ones. What shows it is damaged.
@@ -197,6 +216,7 @@ impl Renderer {
 
     /// Draws what is different from the last frame into the target.
     pub fn draw(&mut self, frame: &Frame, target: &mut Offscreen) -> Result<Drawn, Error> {
+        let before = self.counters();
         let elements = self.elements(frame);
         let age = usize::from(target.drawn);
         let mut framebuffer = self.gles.bind(&mut target.texture)?;
@@ -207,13 +227,10 @@ impl Renderer {
         let Some(damage) = result.damage.cloned() else { return Ok(Drawn::default()) };
         target.drawn = true;
         self.gles.wait(&result.sync)?;
-        let counters = Counters {
-            passes: 1,
-            draws: elements.len() as u32,
-            damaged: damage.iter().map(|r| r.size.w as u64 * r.size.h as u64).sum(),
-            shaders: 0,
-        };
-        Ok(Drawn { damage, counters })
+        self.counters.passes += 1;
+        self.counters.draws += elements.len() as u32;
+        self.counters.damaged += damage.iter().map(|r| r.size.w as u64 * r.size.h as u64).sum::<u64>();
+        Ok(Drawn { damage, counters: self.counters() - before })
     }
 
     /// Reads a target back.

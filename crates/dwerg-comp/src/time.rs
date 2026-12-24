@@ -110,15 +110,19 @@ impl State {
         }
     }
 
-    /// Moves a virtual clock on, and does on the way what is due, each at its own time. A real clock ignores it.
+    /// Moves a virtual clock on to the next moment something is due at, by this much at most, and does all that is due then.
+    /// Says how much is left. Clients are to answer before the clock goes on, or they would seem slower than they are. A
+    /// real clock ignores it.
     #[cfg_attr(not(feature = "test-control"), allow(dead_code))]
-    pub(crate) fn advance(&mut self, by: Duration) {
-        let Some(clock) = self.timers.by_hand.clone() else { return };
+    pub(crate) fn advance(&mut self, by: Duration) -> Duration {
+        let Some(clock) = self.timers.by_hand.clone() else { return Duration::ZERO };
         let end = clock.now() + by;
-        while let Some(key) = self.timers.waiting.keys().next().copied().filter(|(when, _)| *when <= end) {
-            clock.advance_to(key.0);
+        let next = |state: &Self| state.timers.waiting.keys().next().copied();
+        let stop = next(self).map_or(end, |(when, _)| when.clamp(clock.now(), end));
+        clock.advance_to(stop);
+        while let Some(key) = next(self).filter(|(when, _)| *when <= stop) {
             self.fire(key);
         }
-        clock.advance_to(end);
+        end - stop
     }
 }

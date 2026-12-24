@@ -8,34 +8,56 @@ use std::{
 
 use crate::Image;
 
-/// Compares a picture with its golden one. `golden!` calls this.
+const GOLDEN: &str = "tests/golden";
+/// Pictures wait here until all tests of a `just bless` have passed.
+const BLESSED: &str = "artifacts/blessed";
+
+/// Compares a picture with its golden one, or keeps it for `just bless`. `golden!` calls this.
 pub fn check(package: &str, name: &str, image: &Image) -> Result<(), String> {
     let bless = std::env::var_os("DWERG_BLESS").is_some_and(|v| v == "1");
-    check_in(&crate::root().join("tests/golden"), &crate::root().join("artifacts/golden"), package, name, image, bless)
+    check_in(crate::root(), package, name, image, bless)
 }
 
-fn check_in(
-    golden: &Path,
-    artifacts: &Path,
-    package: &str,
-    name: &str,
-    image: &Image,
-    bless: bool,
-) -> Result<(), String> {
+fn check_in(root: &Path, package: &str, name: &str, image: &Image, bless: bool) -> Result<(), String> {
     let file = format!("{package}/{}/{name}.png", std::env::consts::ARCH);
-    let golden = golden.join(&file);
-    write(&artifacts.join(&file), image)?;
     if bless {
-        return write(&golden, image);
+        return write(&root.join(BLESSED).join(&file), image);
     }
-    let advice = "Look at artifacts/golden/, and if it is right, run the test again with DWERG_BLESS=1";
-    let expected = read(&golden).map_err(|e| format!("no golden image {file}: {e}. {advice}"))?;
-    if expected == *image {
+    let artifact = root.join("artifacts/golden").join(&file);
+    let different = artifact.with_extension("different.png");
+    write(&artifact, image)?;
+    if different.exists() {
+        fs::remove_file(&different).map_err(|e| e.to_string())?;
+    }
+    let advice = "Look at artifacts/golden/, and if it is right, take it with `just bless` and the name of the test";
+    let expected =
+        read(&root.join(GOLDEN).join(&file)).map_err(|e| format!("no golden image {file}: {e}. {advice}"))?;
+    compare(&expected, image).map_err(|Different { what, marked }| {
+        match marked.map(|marked| write(&different, &marked)) {
+            Some(Err(error)) => format!("{file}: {what}. {error}"),
+            _ => format!("{file}: {what}. {advice}"),
+        }
+    })
+}
+
+/// How two pictures are different.
+#[derive(Clone, Debug)]
+pub struct Different {
+    /// In words.
+    pub what: String,
+    /// The first one, pale, with the pixels that are different in red. None when the sizes are.
+    pub marked: Option<Image>,
+}
+
+/// Compares two pictures. A single byte is a difference.
+pub fn compare(expected: &Image, image: &Image) -> Result<(), Different> {
+    if expected == image {
         return Ok(());
     }
     if (expected.width, expected.height) != (image.width, image.height) {
         let Image { width, height, .. } = expected;
-        return Err(format!("{file} is {width}x{height}, the picture {}x{}", image.width, image.height));
+        let what = format!("it is {width}x{height}, the picture {}x{}", image.width, image.height);
+        return Err(Different { what, marked: None });
     }
     let mut marked = expected.clone();
     let (mut different, mut most) = (0, 0);
@@ -51,9 +73,37 @@ fn check_in(
             first.get_or_insert((i as u32 % image.width, i as u32 / image.width));
         }
     }
-    write(&artifacts.join(&file).with_extension("different.png"), &marked)?;
     let (x, y) = first.unwrap_or_default();
-    Err(format!("{file}: {different} pixels are different, by {most} at most, the first at {x},{y}. {advice}"))
+    let what = format!("{different} pixels are different, by {most} at most, the first at {x},{y}");
+    Err(Different { what, marked: Some(marked) })
+}
+
+/// Takes the pictures that the tests of a `just bless` drew as the golden ones, and says which are new and which are
+/// different from before.
+pub fn take_blessed(root: &Path) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    let mut dirs = vec![root.join(BLESSED)];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let file = path.strip_prefix(root.join(BLESSED)).map_err(|e| e.to_string())?;
+            let golden = root.join(GOLDEN).join(file);
+            let image = read(&path)?;
+            let what = match read(&golden).map(|before| compare(&before, &image)) {
+                Ok(Ok(())) => continue,
+                Ok(Err(different)) => format!("changed  {}: {}", file.display(), different.what),
+                Err(_) => format!("new      {}", file.display()),
+            };
+            write(&golden, &image)?;
+            said.push(what);
+        }
+    }
+    said.sort();
+    Ok(said)
 }
 
 /// Writes a PNG.
@@ -88,19 +138,46 @@ pub fn read(path: &Path) -> Result<Image, String> {
 mod tests {
     use super::*;
 
+    fn picture() -> Image {
+        Image { width: 4, height: 3, pixels: vec![200; 48] }
+    }
+
     #[test]
-    fn one_wrong_byte_fails_and_is_marked() {
+    fn one_wrong_byte_fails_and_is_marked_until_it_is_right() {
         let dir = tempfile::tempdir().unwrap();
-        let (golden, artifacts) = (dir.path().join("golden"), dir.path().join("artifacts"));
-        let mut image = Image { width: 4, height: 3, pixels: vec![200; 48] };
-        let check = |image: &Image, bless| check_in(&golden, &artifacts, "p", "n", image, bless);
+        let mut image = picture();
+        let check = |image: &Image, bless| check_in(dir.path(), "p", "n", image, bless);
         assert!(check(&image, false).unwrap_err().contains("no golden image"));
         check(&image, true).unwrap();
+        assert!(check(&image, false).unwrap_err().contains("no golden image"), "it is taken before all tests passed");
+        take_blessed(dir.path()).unwrap();
         check(&image, false).unwrap();
         image.pixels[4 * 6 + 1] = 201;
         let error = check(&image, false).unwrap_err();
         assert!(error.contains("1 pixels are different, by 1 at most, the first at 2,1"), "{error}");
-        let marked = artifacts.join(format!("p/{}/n.different.png", std::env::consts::ARCH));
+        let marked = dir.path().join(format!("artifacts/golden/p/{}/n.different.png", std::env::consts::ARCH));
         assert_eq!(read(&marked).unwrap().at(2, 1), [255, 0, 80, 255]);
+        check(&picture(), false).unwrap();
+        assert!(!marked.exists());
+    }
+
+    #[test]
+    fn what_is_blessed_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let bless = |name: &str, image: &Image| check_in(dir.path(), "p", name, image, true).unwrap();
+        bless("a", &picture());
+        bless("b", &picture());
+        let file = |name| format!("p/{}/{name}.png", std::env::consts::ARCH);
+        assert_eq!(
+            take_blessed(dir.path()).unwrap(),
+            [format!("new      {}", file("a")), format!("new      {}", file("b"))]
+        );
+        let mut image = picture();
+        image.pixels[0] = 100;
+        bless("b", &image);
+        let said = take_blessed(dir.path()).unwrap();
+        let changed = format!("changed  {}: 1 pixels are different, by 100 at most, the first at 0,0", file("b"));
+        assert_eq!(said, [changed]);
+        assert_eq!(read(&dir.path().join(GOLDEN).join(file("b"))).unwrap(), image);
     }
 }

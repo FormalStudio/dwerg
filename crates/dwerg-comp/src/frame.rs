@@ -52,6 +52,18 @@ pub struct FrameRecord {
     pub stale: u32,
 }
 
+/// What happened since the control socket forgot what was before.
+#[derive(Default)]
+#[cfg_attr(not(feature = "test-control"), allow(dead_code))]
+pub(crate) struct Log {
+    /// The frames of all outputs.
+    pub frames: Vec<FrameRecord>,
+    /// Each commit of a surface of the shell: its role, its name and the output it was on.
+    pub commits: Vec<(u32, String, OutputId)>,
+    /// How many updates the shell was sent.
+    pub updates: u32,
+}
+
 /// What an output's next frame is doing.
 #[derive(Clone, Copy, Default)]
 enum Stage {
@@ -87,7 +99,7 @@ pub(crate) struct Frames {
     /// When a tree of surfaces that is in no frame may draw all the same.
     unseen: HashMap<WlSurface, (Time, TimerId)>,
     /// Kept only while the control socket is open.
-    pub(crate) log: Option<Vec<FrameRecord>>,
+    pub(crate) log: Option<Log>,
 }
 
 /// How long an output rests after a frame that could not be drawn, when memory ran out for example.
@@ -183,7 +195,7 @@ impl State {
         if self.frames.log.is_some() {
             let stale = self.stale(output);
             let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale };
-            self.frames.log.iter_mut().for_each(|log| log.push(record));
+            self.frames.log.iter_mut().for_each(|log| log.frames.push(record));
         }
         if changed {
             self.take_feedback(output);
@@ -196,6 +208,13 @@ impl State {
             let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
+    }
+
+    /// The shell is sent an update. Without this a test cannot tell a run without a stale picture from one in which no
+    /// picture was asked for.
+    #[allow(dead_code, reason = "no update is sent before WP 1C")]
+    pub(crate) fn note_update(&mut self) {
+        self.frames.log.iter_mut().for_each(|log| log.updates += 1);
     }
 
     /// The shell's surfaces that an output shows although they owe a newer picture.

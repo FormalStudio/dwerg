@@ -17,7 +17,8 @@ use crate::{
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
 /// of its upper edge, in device pixels. `+vrr` gives it a variable rate, up to the one it names. `+takes=0.5x2` says that a
 /// frame costs the thread half a millisecond and the GPU two; nothing costs that here, but frames are planned as if it did.
-/// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out.
+/// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out. `+passes=2` draws each frame
+/// twice, the second time into a picture nobody sees, as a mistake in the renderer would.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeadlessOutput {
     /// Width and height in device pixels.
@@ -34,6 +35,8 @@ pub struct HeadlessOutput {
     pub takes: (Duration, Duration),
     /// The first frame that cannot be drawn, counted from 1, and how many cannot.
     pub fails: Option<(i32, i32)>,
+    /// How often a frame is drawn.
+    pub passes: u32,
 }
 
 impl FromStr for HeadlessOutput {
@@ -53,10 +56,12 @@ impl FromStr for HeadlessOutput {
         let mut parts = text.split('+');
         let rest = parts.next().unwrap_or_default();
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
+        let mut passes = 1;
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
                 Some(("fails", frames)) => fails = Some(pair(frames).ok_or_else(wrong)?),
+                Some(("passes", times)) => passes = times.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?,
                 Some(("takes", costs)) => takes = cost(costs).ok_or_else(wrong)?,
                 None if part == "vrr" => vrr = true,
                 _ => return Err(wrong()),
@@ -72,6 +77,7 @@ impl FromStr for HeadlessOutput {
             vrr,
             takes,
             fails,
+            passes,
         })
     }
 }
@@ -83,6 +89,8 @@ struct Screen {
     takes: (Duration, Duration),
     /// The first frame that cannot be drawn, and how many cannot.
     fails: Option<(i32, i32)>,
+    /// How often a frame is drawn.
+    passes: u32,
     /// Frames it was given.
     given: i32,
     /// When its next frame begins, by the last plan.
@@ -162,8 +170,9 @@ impl Headless {
         };
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
-        let (vrr, takes, fails) = (output.vrr, output.takes, output.fails);
-        self.screens.insert(id, Screen { info: info.clone(), target, vrr, takes, fails, given: 0, draw_at, shown_at });
+        let HeadlessOutput { vrr, takes, fails, passes, .. } = *output;
+        let screen = Screen { info: info.clone(), target, vrr, takes, fails, passes, given: 0, draw_at, shown_at };
+        self.screens.insert(id, screen);
         Ok(info)
     }
 
@@ -221,14 +230,23 @@ impl Backend for Headless {
         if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
             return Err(BackendError::Unavailable("this frame was to fail".into()));
         }
+        // From the renderer's own count, which has every pass and not only those that `draw` knows of.
+        let before = renderer.counters();
         let drawn = renderer.draw(frame, &mut screen.target)?;
+        if !drawn.damage.is_empty() {
+            for _ in 1..screen.passes {
+                let mut unseen = renderer.offscreen(screen.info.size)?;
+                renderer.draw(frame, &mut unseen)?;
+            }
+        }
+        let counters = renderer.counters() - before;
         screen.shown_at = frame.time;
         let thread = screen.draw_at + screen.takes.0;
         let (device, gpu) = (screen.info.device, thread + screen.takes.1);
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
         let submission = if drawn.damage.is_empty() { Submission::Unchanged } else { Submission::Timed };
-        Ok((submission, drawn.counters))
+        Ok((submission, counters))
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
@@ -252,13 +270,14 @@ mod tests {
         let output: HeadlessOutput = "3024x1964@120*2+notch=400x64".parse().unwrap();
         let takes = (Duration::ZERO, Duration::ZERO);
         let notch = Some((400, 64));
-        let expected =
-            HeadlessOutput { size: (3024, 1964), refresh: 120, scale: 2., notch, vrr: false, takes, fails: None };
+        let (size, vrr, fails, passes) = ((3024, 1964), false, None, 1);
+        let expected = HeadlessOutput { size, refresh: 120, scale: 2., notch, vrr, takes, fails, passes };
         assert_eq!(output, expected);
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
         assert_eq!("640x480+fails=2x3".parse::<HeadlessOutput>().unwrap().fails, Some((2, 3)));
+        assert_eq!("640x480+passes=2".parse::<HeadlessOutput>().unwrap().passes, 2);
         for wrong in
             ["", "800", "0x600", "800x600@0", "800x600*0", "800x600+notch=1", "800x600+vr", "800x600+takes=-1x2"]
         {

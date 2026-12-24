@@ -33,9 +33,12 @@ test *arguments: build
 # The tests of the whole desktop in one module of tests/desk, like `just desk roles`.
 desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 
-# Takes what the tests drew just now as the golden images of this architecture. Look at them first, in artifacts/golden.
-bless *arguments: build
-    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ arguments }}
+# Takes what some tests draw as the golden images of this architecture, once they have passed, and says which are new or
+# changed: `just bless roles::`, or an argument of nextest's. Look at the pictures first, in artifacts/golden.
+bless filter *arguments: build
+    rm -rf artifacts/blessed
+    DWERG_BLESS=1 {{ box }}cargo nextest run --no-fail-fast --locked --workspace {{ filter }} {{ arguments }}
+    {{ box }}cargo run --quiet --locked --package dwerg-test --bin dwerg-bless
 
 # What the last run of the tests measured, beside its limits.
 budgets:

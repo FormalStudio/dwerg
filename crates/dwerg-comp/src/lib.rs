@@ -34,6 +34,7 @@ mod frame;
 pub mod latch;
 pub mod layers;
 pub mod output;
+mod process;
 pub mod seat;
 pub mod shell;
 pub mod shell_process;

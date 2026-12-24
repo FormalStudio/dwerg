@@ -207,6 +207,9 @@ impl State {
         let picture = surface_size(root);
         let s = &mut self.shell.surfaces[i];
         s.commits += 1;
+        if let Some(log) = &mut self.frames.log {
+            log.commits.push((s.role.into(), s.name.clone(), s.on));
+        }
         if !s.acknowledged && picture.is_some() {
             let message = "a buffer before the first configure was acknowledged";
             s.object.post_error(dwerg_surface_v1::Error::Unconfigured, message);

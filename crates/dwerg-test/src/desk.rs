@@ -4,6 +4,7 @@ use std::{
     ffi::OsString,
     fs::File,
     io::{BufRead, BufReader, Write},
+    ops::Range,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -49,6 +50,18 @@ impl Image {
         Self { width, height, pixels: (top..top + height).flat_map(row).copied().collect() }
     }
 
+    /// Where a colour is: left, top, width and height of the smallest rectangle that has all pixels of it. None when it is
+    /// nowhere.
+    pub fn bounds(&self, color: [u8; 4]) -> Option<[f64; 4]> {
+        let pixels = self.pixels.as_chunks::<4>().0.iter().enumerate();
+        let at = |i: usize| (i as u32 % self.width, i as u32 / self.width);
+        let of = |(x, y)| [x, y, x + 1, y + 1];
+        let all = pixels.filter(|(_, pixel)| **pixel == color).map(|(i, _)| of(at(i)));
+        let [left, top, right, bottom] =
+            all.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+        Some([left, top, right - left, bottom - top].map(f64::from))
+    }
+
     /// Pictures of one height beside each other, with a gap that nothing on a desktop looks like.
     pub fn row(pictures: &[Self]) -> Self {
         const GAP: [u8; 4] = [255, 0, 255, 255];
@@ -71,34 +84,24 @@ impl Image {
 /// What a run cost, from [`Desk::cost`].
 #[derive(Clone, Debug)]
 pub struct Cost {
-    /// Commits of each of the shell's surfaces that is there afterwards: role, name, output. Those without one are not in it.
+    /// Commits of each of the shell's surfaces: role, name, and the output it was on at the time. Those without one are not
+    /// in it, and those that are gone since then are.
     pub commits: BTreeMap<(u32, String, u32), u64>,
     /// The frames of all outputs.
     pub frames: Vec<Frame>,
+    updates: u32,
+    /// When it began, by the clock.
+    begun: u64,
     periods: BTreeMap<u32, u64>,
 }
 
 impl Cost {
-    fn between(before: &Report, after: Report) -> Self {
-        let commits = |report: &Report| {
-            let of = |s: &control::Surface| ((s.role, s.name.clone(), s.output), s.commits);
-            report.surfaces.iter().map(of).collect::<BTreeMap<_, _>>()
-        };
-        let had = commits(before);
-        let mut commits = commits(&after);
-        // One that was made again under its name begins at 0.
-        commits.iter_mut().for_each(|(of, n)| *n = had.get(of).and_then(|had| n.checked_sub(*had)).unwrap_or(*n));
-        commits.retain(|_, n| *n > 0);
-        let periods = after.outputs.iter().map(|output| (output.number, output.period)).collect();
-        Self { commits, frames: after.frames, periods }
-    }
-
     /// Commits of all of the shell's surfaces.
     pub fn commits(&self) -> u32 {
         self.commits.values().sum::<u64>() as u32
     }
 
-    /// Times a framebuffer was bound.
+    /// Times a framebuffer was drawn into.
     pub fn passes(&self) -> u32 {
         self.frames.iter().map(|frame| frame.passes).sum()
     }
@@ -113,18 +116,24 @@ impl Cost {
         self.frames.iter().map(|frame| frame.damaged).sum()
     }
 
-    /// Pictures of the shell that a frame showed although a newer one was asked for, once for every frame.
+    /// Pictures of the shell that a frame showed although a newer one was asked for, once for every frame. Ends the test
+    /// when none was asked for in the run, since then none could have been stale.
     pub fn stale(&self) -> u32 {
+        assert!(self.updates > 0, "the shell was sent no update in this run, so nothing says what is stale");
         self.frames.iter().map(|frame| frame.stale).sum()
     }
 
-    /// Refreshes of an output between the first and the last changed frame of the run that got no new frame. In a run where
-    /// something moves all the time each of them is a late frame.
-    pub fn missed(&self, output: u32) -> u32 {
+    /// Refreshes of an output that got no new frame while something was to move, from and to these moments of the run. Each
+    /// of them is a late frame, and so are those before the first new frame and after the last one. The first refresh that
+    /// counts is the one after `from`, so that is when the motion can be seen for the first time, not when it is asked for.
+    /// For an output with a fixed rate.
+    pub fn missed(&self, output: u32, moving: Range<Duration>) -> u32 {
         let period = self.periods[&output];
-        let seen: Vec<_> = self.frames.iter().filter(|f| f.output == output && f.changed).map(|f| f.shown_at).collect();
-        assert!(seen.len() > 1, "nothing moved on output {output}");
-        seen.windows(2).map(|two| ((two[1] - two[0] + period / 2) / period).saturating_sub(1) as u32).sum()
+        let [from, to] = [moving.start, moving.end].map(|moment| self.begun + moment.as_nanos() as u64);
+        let refreshes = (to / period).saturating_sub(from / period);
+        assert!(refreshes > 0, "output {output} has no refresh in {moving:?}");
+        let new = |f: &&Frame| f.output == output && f.changed && f.shown_at > from && f.shown_at <= to;
+        refreshes.saturating_sub(self.frames.iter().filter(new).count() as u64) as u32
     }
 }
 
@@ -145,6 +154,7 @@ pub struct DeskOptions {
 pub struct Desk {
     dir: TempDir,
     child: Child,
+    clock: ClockKind,
     control: RefCell<(BufReader<UnixStream>, u32)>,
 }
 
@@ -181,7 +191,8 @@ impl Desk {
             .stdout(log)
             .spawn()
             .unwrap();
-        let mut desk = Self { control: RefCell::new((BufReader::new(UnixStream::pair().unwrap().0), 0)), dir, child };
+        let control = RefCell::new((BufReader::new(UnixStream::pair().unwrap().0), 0));
+        let mut desk = Self { control, dir, child, clock: options.clock };
         let begin = Instant::now();
         let stream = loop {
             if let Ok(stream) = UnixStream::connect(desk.dir.path().join("control")) {
@@ -210,9 +221,29 @@ impl Desk {
         }
     }
 
-    /// Moves the clock on, and makes the frames that are due on the way.
+    /// Moves the clock on, and makes the frames that are due on the way. The clock stands still while anybody computes: it
+    /// goes on once the shell, and each client that this process started or runs in a thread, has answered what it was
+    /// told. So what they do takes no time, on a slow machine as on a fast one.
     pub fn advance(&self, by: Duration) {
-        self.control(&control::Command::Advance { nanoseconds: by.as_nanos() as u64 });
+        let mut left = by.as_nanos() as u64;
+        loop {
+            self.settle();
+            left = match self.control(&control::Command::Advance { nanoseconds: left }) {
+                Reply::Advanced { left } => left,
+                other => panic!("{other:?}"),
+            };
+            if left == 0 {
+                return self.settle();
+            }
+        }
+    }
+
+    /// Waits until the compositor and all clients have done what they can do without time going on. With a real clock it
+    /// always goes on.
+    pub fn settle(&self) {
+        if self.clock == ClockKind::Virtual {
+            probe::settle(PATIENCE);
+        }
     }
 
     /// Moves the clock on by a sixtieth of a second and a bit, after which each output has shown what is there now.
@@ -273,10 +304,16 @@ impl Desk {
 
     /// What the compositor and the shell did in a run. Only frames that began in it count.
     pub fn cost(&self, run: impl FnOnce()) -> Cost {
-        let before = self.report();
+        self.settle();
         self.control(&control::Command::Reset);
+        let begun = self.report().now;
         run();
-        Cost::between(&before, self.report())
+        self.settle();
+        let Report { frames, updates, outputs, commits: all, .. } = self.report();
+        let mut commits = BTreeMap::new();
+        all.into_iter().for_each(|of| *commits.entry(of).or_default() += 1);
+        let periods = outputs.iter().map(|output| (output.number, output.period)).collect();
+        Cost { commits, frames, updates, begun, periods }
     }
 
     /// How many refreshes of an output it takes from something that is done just after one until the output shows it: 1 is
@@ -398,5 +435,16 @@ mod tests {
         assert_eq!((row.width, row.height), (2 + 8 + 2, 2));
         let at = |x, y| row.at(x, y)[0];
         assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(9, 1), at(10, 0), at(11, 1)], [11, 15, 255, 255, 21, 25]);
+    }
+
+    #[test]
+    fn the_bounds_have_every_pixel_of_the_colour() {
+        let mut picture = Image { width: 5, height: 4, pixels: vec![0; 80] };
+        assert_eq!(picture.bounds([9; 4]), None);
+        for (x, y) in [(3, 1), (1, 2)] {
+            picture.pixels[(y * 5 + x) * 4..][..4].fill(9);
+        }
+        assert_eq!(picture.bounds([9; 4]), Some([1., 1., 3., 2.]));
+        assert_eq!(picture.bounds([0; 4]), Some([0., 0., 5., 4.]));
     }
 }
