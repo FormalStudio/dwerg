@@ -901,7 +901,8 @@ What makes that rare matters more:
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock.
+again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
 ## Tests

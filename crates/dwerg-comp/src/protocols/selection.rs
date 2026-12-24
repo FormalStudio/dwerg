@@ -3,6 +3,8 @@
 //! What was copied never comes through here: whoever pastes hands in a pipe, and the owner writes into it. So one that
 //! writes without an end, or never, costs the one that reads. Only the names of the types are kept, for as long as their
 //! source is the selection.
+//!
+//! The lock has no part in it: a clipboard pasted into the field of a locked screen could be read there, by anybody.
 
 use std::time::Duration;
 
@@ -10,23 +12,26 @@ use dwerg_anim::Time;
 use smithay::{
     input::Seat,
     reexports::wayland_server::{
-        DisplayHandle, Resource,
+        Client, DataInit, DisplayHandle, New, Resource,
         backend::{ClientId, DisconnectReason},
-        protocol::wl_surface::WlSurface,
+        protocol::{wl_data_device_manager::WlDataDeviceManager, wl_surface::WlSurface},
     },
-    wayland::selection::{
-        SelectionHandler, SelectionSource, SelectionTarget,
-        data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus},
-        ext_data_control,
-        primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
-        wlr_data_control,
+    wayland::{
+        GlobalData, GlobalDispatch2,
+        selection::{
+            SelectionHandler, SelectionSource, SelectionTarget,
+            data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_focus},
+            ext_data_control,
+            primary_selection::{PrimarySelectionHandler, PrimarySelectionState, set_primary_focus},
+            wlr_data_control,
+        },
     },
 };
 
 use crate::{
     State,
-    access::{Access, Restricted},
-    state::MOST_UNREAD,
+    access::{Access, Kind, Restricted},
+    state::{ClientState, MOST_UNREAD},
 };
 
 pub(super) struct Selections {
@@ -51,12 +56,23 @@ struct Told {
 /// read: a busy program that follows the clipboard is not ended for what others do.
 const MOST: usize = MOST_UNREAD / 8;
 
+/// Everybody but the lock.
+fn copies(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_some_and(|data| data.kind != Kind::Lock)
+}
+
+/// In place of Smithay's, which every client sees.
+struct Clipboard;
+
 impl Selections {
     pub fn new(display: &DisplayHandle, access: &Access) -> Self {
-        let primary = PrimarySelectionState::new::<State>(display);
+        let primary = PrimarySelectionState::new_with_filter::<State, _>(display, copies);
+        let clipboard = DataDeviceState::new::<State>(display);
+        display.remove_global::<State>(clipboard.global());
+        display.create_global::<State, WlDataDeviceManager, _>(3, Clipboard);
         let filter = || access.filter(Restricted::DataControl);
         Self {
-            clipboard: DataDeviceState::new::<State>(display),
+            clipboard,
             control: ext_data_control::DataControlState::new::<State, _>(display, Some(&primary), filter()),
             old_control: wlr_data_control::DataControlState::new::<State, _>(display, Some(&primary), filter()),
             primary,
@@ -98,6 +114,23 @@ impl SelectionHandler for State {
                 state.display.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
             });
         }
+    }
+}
+
+impl GlobalDispatch2<WlDataDeviceManager, State> for Clipboard {
+    fn bind(
+        &self,
+        _: &mut State,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlDataDeviceManager>,
+        init: &mut DataInit<'_, State>,
+    ) {
+        init.init(resource, GlobalData);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        copies(client)
     }
 }
 
