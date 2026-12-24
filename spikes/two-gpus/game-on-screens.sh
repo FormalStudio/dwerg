@@ -20,17 +20,19 @@ ssh g815 "bash -s" <<S
 R=~/build/dwerg-feel-runs; O=\$R/$name; I=$dir/runs/$name
 pkill -f "[f]eel.py record"; sudo -n -u fstest1 rm -rf -- $dir/runs/$name; mkdir -p "\$O"
 bash \$R/calm.sh >&2
-sudo -n bash \$R/guard.sh start $change || exit 1
 { p=
   for _ in \$(seq 900); do p=\$(sudo -n -u fstest1 cat \$I/pid 2>/dev/null) && break; sleep 0.5; done
   [[ \$p =~ ^[1-9][0-9]*\$ && \$(stat -c %U /proc/\$p) = fstest1 ]] && sudo -n prlimit --pid "\$p" --rtprio=99 --nice=31
   sudo -n -u fstest1 touch \$I/go
+  # Only now is the machine ours; the game takes half a minute to load, so the change is in place well before it counts.
+  sudo -n bash \$R/guard.sh start $change || touch \$O/no-guard
   (sleep 900 | python3 \$R/feel.py record \$O & echo \$! > \$O/recorder) > /dev/null 2>&1
   for _ in \$(seq 400); do sudo -n -u fstest1 test -e \$I/ended && break; sleep 1; kill -0 \$PPID || break; done
   kill \$(cat \$O/recorder); sleep 2; } | python3 ~/build/dwerg-lab/bin/real.py ~/build/dwerg-lab up -- $cmd
 sudo -n -u fstest1 tar -c -C \$I --exclude=config --exclude=cache --exclude=state . | tar -x -C \$O
 find \$O ! -type f ! -type d -delete
+systemctl is-active -q dwerg-feel-guard && [ ! -e \$O/no-guard ] && echo "in place to the end:${change:- nothing changed}" > \$O/guard.txt || echo "INVALID: the guard was not there to the end" > \$O/guard.txt
 sudo -n bash \$R/guard.sh stop
-journalctl -u dwerg-feel-guard -o cat -n 4 --no-pager | grep -E 'put back|over 95' > \$O/guard.txt; cat \$O/guard.txt
+journalctl -u dwerg-feel-guard -o cat -n 4 --no-pager | grep -E 'put back|over 95' | tail -1 >> \$O/guard.txt; cat \$O/guard.txt
 python3 \$R/feel.py report \$O
 S
