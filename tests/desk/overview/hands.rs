@@ -95,6 +95,24 @@ fn fingers_lifted_the_other_way_than_they_went_last_are_told() {
     assert_eq!(told(&mut shell, &model), [WINDOWS, CLOSED, WINDOWS, &settled(WINDOWS)]);
 }
 
+/// The first 16 pixels only say which way, so these are exactly as many back.
+#[test]
+fn fingers_that_stop_at_a_view_are_not_on_their_way_to_the_next_one() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, model) = follower(&desk);
+    view(&desk, 1);
+    rest(&desk);
+    shell.sync();
+    shell.forget();
+    fingers(&desk);
+    desk.swipe_by((0., 166.), ms(160));
+    desk.swipe_by((0., -150.), ms(160));
+    desk.advance(ms(120));
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [CLOSED.into(), WINDOWS.into(), settled(WINDOWS)]);
+}
+
 #[test]
 fn fingers_go_from_the_windows_to_the_apps_and_never_over_a_view() {
     let desk = Desk::start(&["640x480"]);

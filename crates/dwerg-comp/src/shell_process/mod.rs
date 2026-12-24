@@ -24,6 +24,8 @@ const LIMIT: usize = 3;
 const MINUTE: Duration = Duration::from_secs(60);
 /// When even that does not help it is started again only so often.
 const WAIT: Duration = Duration::from_secs(5);
+/// `systemd-run` has long failed or become the shell by then.
+const REFUSAL: Duration = Duration::from_secs(1);
 /// The shell's last argument then.
 const WITHOUT_PLUGINS: &str = "--no-plugins";
 const WORDS: &str = "The desktop's panel stopped three times within a minute.\nIt runs without its plugins now.";
@@ -34,6 +36,7 @@ pub struct ShellProcess {
     child: Option<Child>,
     command: Vec<OsString>,
     display: String,
+    begun: Time,
     /// When it ended, within the last minute.
     ends: Vec<Time>,
     /// It got no plugins the last time, and gets none any more.
@@ -62,6 +65,12 @@ fn in_a_scope(program: &OsString) -> Command {
 fn has_systemd() -> bool {
     let of = std::env::var_os("XDG_RUNTIME_DIR");
     of.is_some_and(|dir| Path::new(&dir).join("systemd/private").exists())
+}
+
+/// Whether it was `systemd-run` that ended, since there is no scope to be had. A shell that fails may end with the same code,
+/// but later.
+fn is_refusal(code: Option<i32>, after: Duration) -> bool {
+    code == Some(1) && after < REFUSAL
 }
 
 /// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
@@ -112,6 +121,7 @@ impl State {
         if let Err(error) = may_be_killed(child.id()) {
             tracing::warn!(%error, "the shell is as protected from the end of memory as the compositor");
         }
+        self.shell_process.begun = self.now();
         self.shell_process.child = Some(child);
         self.insert_client(ours, Kind::Shell);
         Ok(())
@@ -134,8 +144,8 @@ impl State {
         tracing::error!(?status, "the shell ended");
         let now = self.now();
         let shell = &mut self.shell_process;
-        // That is what systemd-run says when there is no scope to be had, and then no shell has run yet.
-        if !shell.unscoped && has_systemd() && matches!(&status, Some(Ok(status)) if status.code() == Some(1)) {
+        let code = status.and_then(Result::ok).and_then(|status| status.code());
+        if !shell.unscoped && has_systemd() && is_refusal(code, now - shell.begun) {
             shell.unscoped = true;
             self.at(now, State::start_shell_again);
             return;
@@ -159,5 +169,18 @@ impl State {
             tracing::error!(%error, "the shell could not be started again");
             self.at(self.now() + WAIT, State::start_shell_again);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_that_fails_after_a_while_was_not_refused_a_scope() {
+        let soon = Duration::from_millis(50);
+        assert!(is_refusal(Some(1), soon));
+        assert!(!is_refusal(Some(1), Duration::from_secs(3600)));
+        assert!(!is_refusal(Some(2), soon) && !is_refusal(None, soon));
     }
 }

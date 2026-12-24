@@ -169,7 +169,13 @@ impl State {
             Some((_, true, farthest)) => value > farthest - TURNS,
             Some((_, false, farthest)) => value > farthest + TURNS,
         };
-        let to = view(if up { value.floor() + 1. } else { value.ceil() - 1. }.clamp(reach.0, reach.1));
+        let beyond =
+            |to: View| if up { value > f64::from(to as u8) + TURNS } else { value < f64::from(to as u8) - TURNS };
+        let to = match way {
+            // Fingers that stop at a view are not on their way to the next one.
+            Some((to, same, _)) if same == up && !beyond(to) => to,
+            _ => view(if up { value.floor() + 1. } else { value.ceil() - 1. }.clamp(reach.0, reach.1)),
+        };
         let farthest = match way {
             Some((_, same, farthest)) if same == up => {
                 if up {
