@@ -14,7 +14,7 @@ use smithay::{
     utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
-use crate::{State, shell::Holder};
+use crate::{State, desktop::Hand, shell::Holder};
 
 impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
@@ -22,7 +22,7 @@ impl State {
     pub fn touch_down(&mut self, finger: u32, at: Point) {
         self.look_below_pointer();
         let Some(touch) = self.touch() else { return };
-        if !self.press(at) {
+        if !self.press(at, Hand::Finger(finger)) {
             self.seats.swallowed_fingers.insert(finger);
             return;
         }
@@ -42,7 +42,7 @@ impl State {
             return self.drag_moved(to);
         }
         if self.seats.swallowed_fingers.contains(&finger) {
-            return self.overview_dragged(to);
+            return self.overview_dragged(Hand::Finger(finger), to);
         }
         let Some(touch) = self.touch() else { return };
         let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
@@ -56,7 +56,7 @@ impl State {
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
-            return self.overview_released();
+            return self.overview_released(Hand::Finger(finger));
         }
         if self.holds(Holder::Finger(slot(finger))) {
             self.drop_drag();

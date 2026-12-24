@@ -1,5 +1,6 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
+mod grip;
 mod hands;
 mod message;
 mod nodes;
@@ -18,6 +19,8 @@ use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
 use dwerg_scene::{Color, NodeId, ProgressId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
+pub(crate) use grip::Hand;
 
 use crate::{State, TimerId};
 

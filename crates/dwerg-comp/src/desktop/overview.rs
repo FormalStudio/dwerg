@@ -42,8 +42,16 @@ impl State {
 
     /// Sends the overview to a view, on the way that `how` gives its progress.
     pub(super) fn go(&mut self, view: View, how: impl FnOnce(&mut Motion, Time)) {
+        let still = self.settings.appearance.reduced_motion;
+        if self.desktop.view == view && (still || !self.desktop.goes) {
+            // It is there, or a cover is on its way to hide that it goes there.
+            if !self.desktop.goes {
+                self.stay();
+            }
+            return;
+        }
         self.head_for(view);
-        if self.settings.appearance.reduced_motion {
+        if still {
             let outputs = self.outputs.ids();
             return self.cover(&outputs);
         }
@@ -51,7 +59,7 @@ impl State {
     }
 
     /// Gives the progress its way, when the shell knows already where to.
-    pub(super) fn send(&mut self, how: impl FnOnce(&mut Motion, Time)) {
+    fn send(&mut self, how: impl FnOnce(&mut Motion, Time)) {
         let now = self.moment();
         self.scene.turn(self.desktop.overview, now, Some(f64::from(self.desktop.view as u8)));
         if let Some(progress) = self.scene.progress_mut(self.desktop.overview) {
@@ -66,6 +74,9 @@ impl State {
         self.begin_overview();
         if let Some(timer) = self.desktop.rests.take() {
             self.cancel(timer);
+        }
+        if self.desktop.goes && self.desktop.view == view {
+            return;
         }
         (self.desktop.view, self.desktop.goes) = (view, true);
         self.overview_begins();
@@ -120,13 +131,18 @@ impl State {
 
     fn overview_is_there(&mut self) {
         (self.desktop.rests, self.desktop.goes) = (None, false);
+        self.stay();
+        self.overview_rests();
+        self.refresh_focus();
+    }
+
+    /// Tidies up where it is.
+    fn stay(&mut self) {
         self.scene.end_turn(self.desktop.overview);
         self.desktop.rested = self.desktop.view;
         self.desktop.play = self.desktop.view != View::Desktop;
         self.arrange();
         self.place_overview();
-        self.overview_rests();
-        self.refresh_focus();
         self.redraw_all();
     }
 

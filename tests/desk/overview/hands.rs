@@ -161,10 +161,11 @@ fn a_click_on_a_preview_that_moves_opens_that_window() {
     let (mut shell, model) = follower(&desk);
     assert_eq!(active(&desk), 3);
     // What is seen of the lowest one beside the others, which are in front of it.
-    let [x, y, ..] = place(&desk, 1).unwrap();
-    let at = (x + 5., y + 5.);
-    assert_eq!(desk.capture(1).at(at.0 as u32, at.1 as u32), rgba(RED));
-    point(&desk, at.0, at.1);
+    // Well inside of it, since the picture is one of a moment later than the click.
+    let picture = desk.capture(1);
+    let is_red = |x: u32, y: u32| [0, 40].iter().all(|by| picture.at(x + by, y + by) == rgba(RED));
+    let (x, y) = (0..760).flat_map(|y| (0..1240).map(move |x| (x, y))).find(|(x, y)| is_red(*x, *y)).unwrap();
+    point(&desk, f64::from(x + 20), f64::from(y + 20));
     button(&desk, true);
     button(&desk, false);
     assert_eq!(active(&desk), 1);
@@ -302,4 +303,142 @@ fn a_cancelled_swipe_goes_back() {
     desk.swipe(Swipe::End { cancelled: true });
     rest(&desk);
     assert_eq!(told(&mut shell, &model), [WINDOWS.into(), CLOSED.into(), settled(CLOSED)]);
+}
+
+/// The one in front when everything is at rest.
+fn slides_to(desk: &Desk, shell: &mut App, model: &DwergDesktopV1) -> u32 {
+    rest(desk);
+    in_front(shell, model)
+}
+
+/// A red window on the first workspace, none on the second, and what follows them.
+fn two_workspaces() -> (Desk, App, App, DwergDesktopV1) {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    app.window((500, 400), RED);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    rest(&desk);
+    shell.sync();
+    shell.forget();
+    (desk, app, shell, model)
+}
+
+#[test]
+fn a_swipe_during_a_drag_on_the_wallpaper_changes_nothing() {
+    let (desk, _app, mut shell, model) = two_workspaces();
+    view(&desk, 1);
+    rest(&desk);
+    point(&desk, 1000., 795.);
+    button(&desk, true);
+    point(&desk, 960., 795.);
+    desk.advance(ms(16));
+    let held = desk.capture(1);
+    fingers(&desk);
+    desk.swipe_by((0., 200.), ms(80));
+    desk.swipe_by((200., 0.), ms(80));
+    assert!(desk.capture(1) == held, "the pointer has it");
+    // Nor when the pointer has let go, until the fingers have as well.
+    button(&desk, false);
+    rest(&desk);
+    let before = desk.capture(1);
+    desk.swipe_by((-300., 0.), ms(80));
+    button(&desk, true);
+    point(&desk, 300., 795.);
+    assert!(desk.capture(1) == before);
+    button(&desk, false);
+    lift(&desk);
+    rest(&desk);
+    assert!(desk.capture(1) == before);
+    // The switch is nobody's now: the workspace that is active is the one that is seen.
+    super_and(&desk, TWO);
+    assert_eq!(slides_to(&desk, &mut shell, &model), 1);
+    view(&desk, 0);
+    rest(&desk);
+    assert_eq!(desk.capture(1).bounds(rgba(RED)), None);
+}
+
+#[test]
+fn a_drag_during_a_swipe_of_the_overview_leaves_it_to_the_fingers() {
+    let (desk, _app, mut shell, model) = two_workspaces();
+    fingers(&desk);
+    desk.swipe_by((0., -200.), ms(160));
+    point(&desk, 1000., 795.);
+    button(&desk, true);
+    point(&desk, 500., 795.);
+    desk.advance(ms(16));
+    button(&desk, false);
+    lift(&desk);
+    rest(&desk);
+    assert_eq!(told(&mut shell, &model), [WINDOWS.into(), settled(WINDOWS)]);
+    let [x, _, width, _] = desk.capture(1).bounds(rgba(RED)).unwrap();
+    assert!((x + width / 2. - 640.).abs() < 2., "its workspace is still in the middle");
+}
+
+#[test]
+fn an_overview_that_is_caught_stands_still_until_it_is_let_go() {
+    let (desk, _app) = half_open();
+    let (mut shell, model) = follower(&desk);
+    fingers(&desk);
+    desk.swipe_by((0., -20.), ms(16));
+    desk.advance(ms(16));
+    let caught = desk.capture(1);
+    rest(&desk);
+    assert!(desk.capture(1) == caught, "it moves under the fingers");
+    assert!(told(&mut shell, &model).is_empty(), "it is not there yet");
+    lift(&desk);
+    rest(&desk);
+    let last = told(&mut shell, &model);
+    assert_eq!(last.iter().filter(|event| event.contains("Settled")).count(), 1, "{last:?}");
+}
+
+#[test]
+fn of_two_fingers_on_a_screen_the_first_has_the_switch() {
+    let (desk, _app, mut shell, model) = two_workspaces();
+    view(&desk, 1);
+    rest(&desk);
+    let to = |finger: u32, x: f64| desk.touch(Touch::Move { finger, x, y: 795. });
+    desk.touch(Touch::Down { finger: 1, x: 1000., y: 795. });
+    to(1, 900.);
+    desk.advance(ms(16));
+    let held = desk.capture(1);
+    desk.touch(Touch::Down { finger: 2, x: 300., y: 795. });
+    to(2, 310.);
+    point(&desk, 640., 795.);
+    desk.touch(Touch::Up { finger: 2 });
+    desk.advance(ms(16));
+    assert!(desk.capture(1) == held, "only the first finger moves it, and ends it");
+    to(1, 300.);
+    desk.advance(ms(200));
+    desk.touch(Touch::Up { finger: 1 });
+    assert_eq!(slides_to(&desk, &mut shell, &model), 1);
+}
+
+#[test]
+fn a_swipe_that_goes_nowhere_shows_and_tells_nothing() {
+    for still in [false, true] {
+        let desk = Desk::start(&["640x480"]);
+        desk.control(&Command::Settings { toml: format!("[appearance]\nreduced-motion = {still}") });
+        let (mut shell, model) = follower(&desk);
+        for to in [0, 1] {
+            view(&desk, to);
+            rest(&desk);
+            shell.sync();
+            shell.forget();
+            let before = desk.capture(1);
+            fingers(&desk);
+            desk.swipe_by((0., -17.), ms(16));
+            if still {
+                // A part of the way, which is not enough.
+                desk.swipe_by((0., -40.), ms(300));
+                desk.advance(ms(300));
+            }
+            lift(&desk);
+            for _ in 0..20 {
+                desk.advance(ms(16));
+                assert!(desk.capture(1) == before, "from {to}, still: {still}");
+            }
+            assert!(told(&mut shell, &model).is_empty());
+        }
+    }
 }

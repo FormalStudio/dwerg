@@ -26,6 +26,7 @@ use smithay::{
 
 use crate::{
     State,
+    desktop::Hand,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -160,7 +161,7 @@ impl State {
         if self.pointer_holds() {
             self.drag_moved(to);
         }
-        self.overview_dragged(to);
+        self.pointer_drags(to);
         self.seats.sent = None;
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
@@ -223,7 +224,7 @@ impl State {
     }
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
-    fn press(&mut self, at: Point) -> bool {
+    fn press(&mut self, at: Point, hand: Hand) -> bool {
         let under = self.under(at).map(|(surface, _)| surface);
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
@@ -240,7 +241,7 @@ impl State {
             self.redraw_all();
             return false;
         }
-        if self.overview_pressed(root.as_ref(), at) {
+        if self.overview_pressed(root.as_ref(), at, hand) {
             return false;
         }
         self.pressed_on(root.as_ref());
@@ -265,12 +266,12 @@ impl State {
         }
         // What was pressed on before keeps the pointer until all buttons are up.
         let begins = pressed && !pointer.is_grabbed();
-        if begins && !self.press(self.seats.pointer) {
+        if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
-            self.overview_released();
+            self.overview_released(Hand::Button(button));
             return;
         }
         if pressed {
