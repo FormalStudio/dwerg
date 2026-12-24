@@ -120,9 +120,11 @@ list, borrow keys and type. So:
   client. The shell sees them, and so do the portal and programs the user has allowed in the settings. Nobody else is told they exist.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
-  things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. The file and every folder above it have to belong to root and be writable
-  by root only. The portal is the installed file in `xdg-desktop-portal-dwerg.service`. An allowed program is a path, which the
-  settings show in full. A name counts nowhere, so renaming a program gains nothing. If anything cannot be read, the answer is no.
+  things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. The portal is the installed file in
+  `xdg-desktop-portal-dwerg.service`. An allowed program is a full path, and by default the file and every folder above it have to be writable by
+  root only. A name counts nowhere, so renaming a program gains nothing. If anything cannot be read, the answer is no.
+* **A program in the home folder can be allowed too,** by its full path in the settings. What that costs, and what the settings say beside it:
+  any program of the user can replace that file and so gets the same access.
 * **A sandboxed app** is marked by `security-context-v1`, with an app id that its sandbox vouches for. It gets none of the five and goes through the
   portal, which asks.
 * **Layer-shell is not privileged.** Overlays in games, Discord's for one, and small tools use it. Any app may put surfaces on its `top` and
@@ -189,7 +191,7 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, headless and nested backends  all above, smithay
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, cosmic-text
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay
   dwerg            the binary, which picks a backend                      comp, tty
   dwerg-ui         tokens and controls for GNOME's look                   nd-gpui, nd-theme
@@ -241,6 +243,70 @@ next frame will be seen.
   tremble; `dwerg-render` draws quads with float corners. At rest every rectangle is on whole pixels.
 * **Small previews use mipmaps**, made when the overview opens and again when the window commits. Without them text in a
   preview at a quarter of its size flickers while it moves.
+
+## Window frames
+
+Every window is a rounded shape with a shadow and a hairline, whoever drew it. Package 2N owns this.
+
+### Corners of apps that draw themselves
+
+Chromium with its own title bar (Helium) is plain square and looks out of place beside GTK windows. The compositor finishes the picture, and
+**the app never notices**: size, input region, configure and its buffers stay as they are.
+
+**Decided per corner, by what the app drew, never by its name.** Two sources:
+
+1. The buffer has no alpha channel, or the opaque region covers the corner: it is square. An opaque region that leaves the corner out settles
+   nothing, since many apps set none.
+2. Otherwise twelve pixels decide. In each corner of the window geometry, the outermost pixel is compared with one on the diagonal just inside the
+   radius: about as opaque means square, clearly less means that the app rounds it. A fixed limit would be wrong on both sides: a
+   terminal at 80% opacity has square corners without one opaque pixel, and in the notch of a GTK corner lies the
+   app's own shadow. The middle of each edge is read too, for the shadow below.
+
+| | |
+| --- | --- |
+| A square corner | clipped to the radius of GNOME's own windows |
+| A corner the app rounds or cuts | left alone. A GTK 3 window, round at the top and square at the bottom, comes out right |
+| What is clipped | the window geometry with the whole surface tree, so also the subsurface with Chromium's video. The clip is part of the shader that draws the window, so it costs no pass |
+| Shadow and hairline | given to a window whose edges are opaque and whose geometry is its whole surface. The geometry alone does not tell it: xwayland-satellite never declares one, so the shadow of an X11 app looks like part of its window. There the middle of the edge is transparent |
+| Never | fullscreen, maximised, a corner at an edge or a neighbour because of tiling, popups and menus, windows under 100 px, windows with content type `game` |
+| Direct scanout | not touched: it is for fullscreen windows |
+| Sharing one window | sends the app's picture, unclipped |
+
+**Reading does not wait.** An shm buffer is read in memory. For a dmabuf the pixels are drawn into a 12x1 texture and copied out, and the result is
+fetched once its fence has been reached; Smithay's `map_texture` alone would stall. One reading covers a combination of state, format, geometry
+insets and frame mode, and is kept for the window. It is made again when that changes and when a resize **ends**, not on each new size, which would
+be a reading per frame while a window is dragged. At rest there is none.
+
+**No visible change of shape.** The opening motion starts at opacity 0 (`docs/research/gnome/windows.md`), so an answer one frame late is not seen.
+With animations off the window appears with the answer. After 50 ms without one it appears anyway, taken as square. A later change keeps the old
+decision until the new one is there.
+
+**What lies under a clipped window is still culled.** Its opaque region is kept less a square at each clipped corner and the smoothed edge, as
+ShojiWM does it (`clipped_surface.rs`, commits ba4a2695, 5a5f33fd, b799a876; MIT, lifted with its tests).
+
+### The title bar Dwerg draws
+
+For windows that ask for one: over `xdg-decoration`, over KDE's `org_kde_kwin_server_decoration`, and X11 windows that want a frame. Those
+arrive over `xdg-decoration` as well: xwayland-satellite asks for server side unless the Motif hints refuse it (`src/server/mod.rs`), and draws a bar of its own only
+where a compositor does not grant it.
+
+* **The app decides.** Server side asked: Dwerg draws it. Client side asked, or no preference: it does not. The KDE protocol announces client side as
+  its default. A window that asks for no bar gets none, and its corners are finished as above. With a bar, the bar has the top corners and the app's
+  bottom corners are clipped.
+* **The compositor draws it, not the shell.** A window has to stay movable and closable while the shell is gone. The bar has to change its width in the
+  same frame as the window. And a GPUI surface costs 10 to 14 MB today, for each window. So nothing changes when the
+  shell dies. The price is a text library in the compositor: `cosmic-text`, which GPUI uses on Linux too, so both shape text alike.
+  The worker lays the title out into a small texture when the title, scale, style or focus changes. Colours, sizes and the button icons are
+  the shell's tokens, read from `dwerg-settings`.
+* **It looks and behaves like GNOME's header bar:** centred title, buttons by the user's layout (his: close, on the right), dark and light, focused and
+  not, one shape with the window. Double click, right click for the window menu, drag, a resize border of 10 px outside the window, tiled and maximised as
+  in `docs/research/gnome/windows.md`. Without the shell there is no window menu; everything else works.
+* **Switching while open is one step.** The outer rectangle stays, and the app's part shrinks or grows by the height of the bar. The bar belongs to the
+  configure that announced it, so it comes and goes with the app's commit that acknowledges that configure. Apps
+  do not wait for it: Kopuz changes its own drawing as soon as it has asked (`request_decorations` in its `gpui-pre-linux`), so
+  its next picture could have two bars or none. Commits between the request and the acknowledgement are therefore held, for 100 ms at most.
+
+**Settings:** rounding on or off, the radius, an exception per app (also in the window menu), and the button layout.
 
 ## Two built-in features that set requirements
 
@@ -372,6 +438,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
+| Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
 
 **Memory in CI.** Anonymous memory only, on x86-64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
 splits the pages of shared libraries among the processes that happen to run, and it contains the software renderer.

@@ -5,8 +5,8 @@ session. **no** is a decision, with its reason where the row does not say it. A 
 
 ## GNOME Shell
 
-The rows of [`research/gnome/features.md`](research/gnome/features.md), where each has its parity test, and the wallpaper, which that
-list does not have.
+The rows of [`research/gnome/features.md`](research/gnome/features.md), where each has its parity test, and the wallpaper and window frames,
+which that list does not have.
 
 ### Bar and menus
 
@@ -89,6 +89,8 @@ list does not have.
 | Window menu | must | 2C |
 | Attached modal dialogs | must | 2C |
 | Not responding dialog | must | 2C |
+| Round corners and shadow for square windows | must | 2N, clipped by 1B |
+| Title bar for windows that ask for one | must | 2N |
 | Several monitors, mixed scale, hotplug | must | 2A, windows returning 2C |
 | Monitor switcher | must | 2C |
 | Shortcut inhibition | must | 2B |
@@ -230,7 +232,7 @@ list does not have.
 | `org.gnome.Mutter.*` | **no**. `ext-idle-notify-v1` is 2K, output management 2C, casts 3B |
 | `org.gnome.Shell` and its other names, `org.gnome.Shell.Extensions` | **no** |
 | `Xwayland` | 2D |
-| `mutter-x11-frames` | **no**, 2C draws them |
+| `mutter-x11-frames` | **no**, 2N draws them |
 | `gnome-shell-calendar-server`, `glycin-image-rs` | **no** |
 | `gnome-session-*` | 2E; the shell's process is started by the compositor, 1F |
 | `org.gnome.SessionManager` | 2K, the four inhibit calls |
