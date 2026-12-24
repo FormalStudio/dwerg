@@ -10,7 +10,7 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 
 | Role | Output | Shown | Layer, behind it | Keyboard | A press outside |
 | --- | --- | --- | --- | --- | --- |
-| `panel` | one each | always | panel; black | with `set_keyboard` | nothing |
+| `panel` | one each | always | panel; nothing | with `set_keyboard` | nothing |
 | `bar_item` | one each | always | panel; nothing | none | nothing |
 | `dash` | one each | with the overview | overview; dash material | with `set_keyboard` | on empty background it closes the overview |
 | `search` | one each | with the overview | overview; nothing | while it is shown | the same |
@@ -74,6 +74,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | What moves | Driver | Stops |
 | --- | --- | --- |
 | Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
+| The panel's background, and its text where that has another colour in the overview | `overview` | 0 and 1. The second text lies under the first in the picture, and a `frame` part says how high the panel is |
 | A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
 | The bar of an OSD | `track` | empty at 0, full at 1; `set_track` to the volume |
 | The title under a window's preview | `hover` | 0 and 1 |
@@ -112,13 +113,15 @@ preview through every motion.
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
 After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it
-flies back. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
+flies back. Its shadow comes from the compositor when the shell gives the `drag_icon` its corners with `set_radius`; one without a radius has none, since its
+outline is not known. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
 
 ## Typing into an app
 
 Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused
 window without one. From `opened` it borrows the keyboard: the app keeps its focus, its caret and its selection. The shell gets each key with
-its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. `take_back`
+its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. When nothing took it, because
+the keyboard is not at the app any more, the answer is `not_delivered` and the text is nowhere, not on the clipboard either. `take_back`
 removes the last commit, back to when the popup opened.
 
 ## Changing the colours

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::{Motion, Time};
 use dwerg_layout::{OutputId, Point, Rect};
@@ -156,12 +156,27 @@ impl Scene {
         self.stack(id, parent, behind);
     }
 
+    /// Puts some children of a node in front of its others, in this order, as far as their levels let them. At once, since
+    /// one at a time would look through all the others for each.
+    pub fn restack_all(&mut self, parent: NodeId, order: &[NodeId]) {
+        let hangs = |id: &NodeId| self.nodes.get(id).is_some_and(|entry| entry.parent == Some(parent));
+        let front: BTreeSet<_> = order.iter().copied().filter(hangs).collect();
+        let Some(entry) = self.nodes.get(&parent) else { return };
+        let behind = entry.children.iter().filter(|child| !front.contains(child));
+        let mut children: Vec<_> = behind.chain(order.iter().filter(|id| front.contains(id))).copied().collect();
+        children.sort_by_key(|id| self.nodes.get(id).map(|entry| entry.node.level));
+        if let Some(entry) = self.nodes.get_mut(&parent) {
+            entry.children = children;
+        }
+    }
+
     /// Puts a node that is in no list of children into its parent's.
     fn stack(&mut self, id: NodeId, parent: NodeId, behind: Option<NodeId>) {
         let level = |id: &NodeId| self.nodes.get(id).map(|entry| entry.node.level);
         let Some(children) = self.nodes.get(&parent).map(|entry| &entry.children) else { return };
-        let first = children.iter().position(|c| level(c) >= level(&id)).unwrap_or(children.len());
-        let last = children.iter().position(|c| level(c) > level(&id)).unwrap_or(children.len());
+        let own = level(&id);
+        let first = children.partition_point(|c| level(c) < own);
+        let last = children.partition_point(|c| level(c) <= own).max(first);
         let wanted = behind.and_then(|sibling| children.iter().position(|c| *c == sibling)).unwrap_or(last);
         let at = wanted.clamp(first, last);
         if let Some(parent) = self.nodes.get_mut(&parent) {

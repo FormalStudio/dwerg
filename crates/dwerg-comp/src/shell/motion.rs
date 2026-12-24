@@ -1,0 +1,398 @@
+//! How the shell's surfaces come and go: what opens them, what an opening waits for, and how it moves. The measures are
+//! GNOME's (`docs/research/gnome`).
+
+use std::time::Duration;
+
+use dwerg_anim::{Curve, Motion, Style, Time};
+use dwerg_layout::{OutputId, Point, Rect};
+use dwerg_protocol::server::{
+    dwerg_shell_v1::Role,
+    dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
+};
+use dwerg_scene::{Color, Content, Node, Value};
+use smithay::{reexports::wayland_server::Resource, utils::SERIAL_COUNTER};
+
+use super::{RoleSurface, opens, place::Spot};
+use crate::{State, TimerId, desktop::Layer};
+
+/// How long the OSD of a key waits for the picture that answers it.
+const OSD_WAITS: Duration = Duration::from_millis(100);
+/// How long after its key the switcher appears at the soonest.
+const SWITCHER_WAITS: Duration = Duration::from_millis(150);
+/// How long the shell can take to make a surface that a key asked for.
+const WANTED_FOR: Duration = Duration::from_secs(1);
+
+/// A surface is to open, and something is not there yet: its first picture, the answer to an update, or the time.
+pub(super) struct Opening {
+    reason: Reason,
+    timer: Option<TimerId>,
+}
+
+/// A name a key asked for before there was a surface of it.
+pub(super) struct Wanted {
+    pub name: String,
+    pub reason: Reason,
+    since: Time,
+}
+
+/// What a surface looks like before it opens and after it closed, and how it gets from there.
+struct Entrance {
+    fade: Style,
+    travel: Style,
+    /// Of its size.
+    scale: f64,
+    /// How far up it is.
+    up: f64,
+    /// The point it grows from, as a share of its rectangle.
+    origin: Point,
+}
+
+impl Entrance {
+    fn of(s: &RoleSurface, rect: Rect, opening: bool) -> Self {
+        let style = |ms| Style::new(ms, Curve::EaseOutQuad);
+        let plain = |ms| Self { fade: style(ms), travel: style(ms), scale: 1., up: 0., origin: Point::new(0.5, 0.5) };
+        let share = |x: f64| ((x - rect.x) / rect.width.max(1.)).clamp(0., 1.);
+        match (s.role, s.spot) {
+            (Role::Popup, _) if s.placement == Placement::Caret => plain(0),
+            (Role::Popup, Some(Spot::Under(anchor))) => {
+                Self { scale: 0.96, up: 6., origin: Point::new(share(anchor.x + anchor.width / 2.), 0.), ..plain(150) }
+            }
+            (Role::Popup, Some(Spot::At(point))) => {
+                Self { scale: 0.96, up: 6., origin: Point::new(share(point.x), 0.), ..plain(150) }
+            }
+            (Role::Popup, _) => Self { scale: 0.96, ..plain(150) },
+            (Role::Banner, _) => {
+                let travel = Style::new(200, Curve::EaseOutBack);
+                Self { travel, scale: 0.9, up: rect.y + rect.height, ..plain(200) }
+            }
+            (Role::Switcher, _) if opening => plain(0),
+            _ => plain(100),
+        }
+    }
+}
+
+/// The first moment from `now` on at which something that comes to rest is at rest.
+pub(super) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
+    let after = |ms: u64| now + Duration::from_millis(ms);
+    let (mut moving, mut resting) = (0_u64, 1_u64);
+    if rests(now) {
+        return now;
+    }
+    // A track of the shell can take as many milliseconds as fit into 32 bits, and a spring somewhat longer.
+    while resting < 1 << 34 && !rests(after(resting)) {
+        (moving, resting) = (resting, 2 * resting);
+    }
+    while resting - moving > 1 {
+        let middle = moving.midpoint(resting);
+        if rests(after(middle)) { resting = middle } else { moving = middle }
+    }
+    after(resting)
+}
+
+impl State {
+    /// The output a surface opens on: after a key the focused window's, else the pointer's.
+    fn output_for(&self, reason: Reason) -> Option<OutputId> {
+        let focused = self.desktop.layout().focus().filter(|_| reason == Reason::Key);
+        focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
+    }
+
+    /// The output a popup at the caret opens on, which is where the caret is, however it was asked for.
+    fn output_of_caret(&self, i: usize) -> Option<OutputId> {
+        let s = &self.shell.surfaces[i];
+        let window = self.desktop.layout().focus().filter(|_| s.placement == Placement::Caret);
+        window.and_then(|window| self.window_output(window))
+    }
+
+    /// Opens or closes a surface now, or opens it with its first picture when it has none yet.
+    pub(super) fn set_open(&mut self, i: usize, open: bool, reason: Reason) {
+        self.forget_opening(i);
+        let s = &mut self.shell.surfaces[i];
+        if s.open == open || !opens(s.role) {
+            return;
+        }
+        // Under a lock or a dialog it would have the keys of what is over it.
+        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.shell_modal().is_some() {
+            return;
+        }
+        let s = &mut self.shell.surfaces[i];
+        if open && s.node.is_none() {
+            s.opening = Some(Opening { reason, timer: None });
+            return;
+        }
+        if open {
+            self.prepare(i, reason);
+        }
+        let s = &mut self.shell.surfaces[i];
+        s.open = open;
+        let object = s.object.clone();
+        if open {
+            self.start_typing(i);
+            object.opened(reason);
+            self.tell_visibility(i, true);
+        } else {
+            object.closed(reason);
+            let root = self.shell.surfaces[i].surface.clone();
+            self.dismiss_popups_of(&root);
+            self.stop_typing(i);
+        }
+        let rests = self.start_motion(i, open);
+        if self.shell.surfaces[i].role == Role::Dialog {
+            self.dim();
+        }
+        if rests <= self.now() {
+            self.settle(&object);
+        } else {
+            let timer = self.at(rests, move |state| state.settle(&object));
+            self.shell.surfaces[i].motion = Some(timer);
+        }
+        self.refresh_focus();
+        self.redraw_all();
+    }
+
+    /// Makes room for a surface that opens, and finds its place.
+    fn prepare(&mut self, i: usize, reason: Reason) {
+        let role = self.shell.surfaces[i].role;
+        if matches!(role, Role::Popup | Role::Dialog) {
+            let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
+            self.close_popups(Some(i), why);
+        }
+        let to = self.output_of_caret(i).or_else(|| self.output_for(reason));
+        let s = &self.shell.surfaces[i];
+        if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
+            // What is left of a motion on the other output is not carried over.
+            if let Some(timer) = self.shell.surfaces[i].motion.take() {
+                self.cancel(timer);
+            }
+            self.move_to(i, output);
+        }
+        self.shell.surfaces[i].spot = self.spot(i);
+        self.place_again(i);
+    }
+
+    /// Closes the popup that is open or about to open, and leaves out one.
+    pub(super) fn close_popups(&mut self, but: Option<usize>, reason: Reason) {
+        for i in (0..self.shell.surfaces.len()).filter(|i| Some(*i) != but) {
+            if self.shell.surfaces[i].role == Role::Popup {
+                self.set_open(i, false, reason);
+            }
+        }
+    }
+
+    /// Sets the values of a surface moving in or out, and says when they are there.
+    fn start_motion(&mut self, i: usize, open: bool) -> Time {
+        let now = self.now();
+        let s = &mut self.shell.surfaces[i];
+        let before = s.motion.take();
+        let Some(id) = s.node else { return now };
+        let rect = self.scene.node(id).map(|node| node.rect.at_rest()).unwrap_or_default();
+        let Entrance { fade, travel, scale, up, origin } = Entrance::of(s, rect, open);
+        let still = self.settings.appearance.reduced_motion;
+        let (scale, up) = if still { (1., 0.) } else { (scale, up) };
+        if let Some(timer) = before {
+            self.cancel(timer);
+        }
+        if open {
+            self.scene.restack(id, None);
+        }
+        let Some(node) = self.scene.node_mut(id) else { return now };
+        node.visible = true;
+        node.transform.origin = origin;
+        let ends = [(0., 1.), (scale, 1.), (-up, 0.)];
+        let values = [&mut node.opacity, &mut node.transform.scale, &mut node.transform.y];
+        let mut motions = [Motion::default(); 3];
+        for (k, (value, (closed, opened))) in values.into_iter().zip(ends).enumerate() {
+            let (from, to) = if open { (closed, opened) } else { (opened, closed) };
+            let mut motion = match value {
+                Value::Own(motion) if before.is_some() => *motion,
+                _ => Motion::at(from),
+            };
+            motion.to(now, to, if k == 0 { fade } else { travel });
+            *value = Value::Own(motion);
+            motions[k] = motion;
+        }
+        rests_at(now, |time| motions.iter().all(|motion| motion.is_settled(time)))
+    }
+
+    /// The motion of a surface is over.
+    pub(super) fn settle(&mut self, object: &DwergSurfaceV1) {
+        let Some(i) = self.shell.surfaces.iter().position(|s| s.object == *object) else { return };
+        let s = &mut self.shell.surfaces[i];
+        s.motion = None;
+        if s.open {
+            s.object.settled(dwerg_surface_v1::State::Open);
+            self.tell_position(i);
+            return self.refresh_pointer();
+        }
+        s.spot = None;
+        s.object.settled(dwerg_surface_v1::State::Closed);
+        if let Some(node) = s.node.and_then(|node| self.scene.node_mut(node)) {
+            node.visible = false;
+        }
+        self.tell_visibility(i, false);
+        self.follow(i);
+        self.redraw_all();
+    }
+
+    /// Darkens every output behind an open dialog.
+    pub(crate) fn dim(&mut self) {
+        let dialogs = self.shell.surfaces.iter().filter(|s| s.role == Role::Dialog && s.open);
+        let to = if dialogs.count() > 0 { 0.5 } else { 0. };
+        let (now, style) = (self.now(), Style::new(100, Curve::EaseOutQuad));
+        for output in self.outputs.ids() {
+            let (Some(layer), Some(size)) = (self.desktop.layer(output, Layer::Dialog), self.outputs.rect(output))
+            else {
+                continue;
+            };
+            let known = self.shell.dims.get(&output).copied();
+            if known.is_none() && to == 0. {
+                continue;
+            }
+            let id = known.or_else(|| {
+                let black = Content::Color(Color { a: 1., ..Color::default() }.into());
+                let rect = Rect::new(0., 0., size.width, size.height);
+                let id = self.scene.insert(layer, Node { opacity: 0.0.into(), ..Node::new(rect, black) })?;
+                self.shell.dims.insert(output, id);
+                Some(id)
+            });
+            let Some(id) = id else { continue };
+            let on = |s: &&RoleSurface| s.role == Role::Dialog && s.on == output;
+            let dialog = self.shell.surfaces.iter().filter(on).find_map(|s| s.node);
+            self.scene.restack(id, dialog);
+            if let Some(Value::Own(opacity)) = self.scene.node_mut(id).map(|node| &mut node.opacity) {
+                opacity.to(now, to, style);
+            }
+        }
+    }
+
+    /// Opens or closes the surface of a name, as its key does.
+    pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        let Some(output) = self.output_for(reason) else { return };
+        // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
+        let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
+        let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && there(s));
+        let Some(i) = found else {
+            self.shell.wanted = Some(Wanted { name: name.to_owned(), reason, since: self.now() });
+            return self.shell.desktops.iter().for_each(|d| d.wanted(name.to_owned(), output.raw()));
+        };
+        let s = &self.shell.surfaces[i];
+        let open = !s.open && s.opening.is_none();
+        match s.role {
+            Role::Osd => self.show_osd(name),
+            Role::Switcher if open => self.show_switcher(),
+            _ => self.set_open(i, open, reason),
+        }
+    }
+
+    /// Opens a surface that has just been made with its first picture, when a key asked for it a moment ago.
+    pub(super) fn open_if_wanted(&mut self, i: usize) {
+        let now = self.now();
+        let s = &mut self.shell.surfaces[i];
+        let wanted = self.shell.wanted.take_if(|wanted| opens(s.role) && wanted.name == s.name);
+        if let Some(wanted) = wanted.filter(|wanted| now - wanted.since < WANTED_FOR) {
+            s.opening = Some(Opening { reason: wanted.reason, timer: None });
+        }
+    }
+
+    /// Opens the OSD of a name on every output, for a key: with the picture that answers it, or after a while with the
+    /// last one.
+    pub(crate) fn show_osd(&mut self, name: &str) {
+        for i in 0..self.shell.surfaces.len() {
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Osd && s.name == name {
+                self.ask(i);
+                self.open_later(i, OSD_WAITS);
+            }
+        }
+    }
+
+    /// Has the switcher open for a key, or show what that key selected.
+    pub(crate) fn show_switcher(&mut self) {
+        let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) else { return };
+        self.ask(i);
+        self.open_later(i, SWITCHER_WAITS);
+    }
+
+    /// Asks for a picture of what the shell knows now.
+    fn ask(&mut self, i: usize) {
+        let serial = SERIAL_COUNTER.next_serial();
+        let s = &mut self.shell.surfaces[i];
+        let first = s.updates.map_or(serial, |(first, _)| first);
+        (s.updates, s.update) = (Some((first, serial)), Some(serial));
+        s.object.update(serial.into());
+        let root = s.surface.clone();
+        self.note_update();
+        self.frame_soon(&root);
+    }
+
+    fn open_later(&mut self, i: usize, wait: Duration) {
+        let s = &self.shell.surfaces[i];
+        if s.open || s.opening.is_some() {
+            return;
+        }
+        let object = s.object.clone();
+        let timer = self.after(wait, move |state| {
+            let Some(i) = state.shell.surfaces.iter().position(|s| s.object == object) else { return };
+            if let Some(opening) = &mut state.shell.surfaces[i].opening {
+                opening.timer = None;
+            }
+            state.open_if_ready(i);
+        });
+        self.shell.surfaces[i].opening = Some(Opening { reason: Reason::Key, timer: Some(timer) });
+    }
+
+    /// Opens a surface when what its role waits for is there.
+    pub(super) fn open_if_ready(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let Some(Opening { reason, timer }) = &s.opening else { return };
+        let ready = match s.role {
+            Role::Osd => s.update.is_none() || timer.is_none(),
+            Role::Switcher => s.update.is_none() && timer.is_none(),
+            _ => true,
+        };
+        if ready && s.node.is_some() {
+            self.set_open(i, true, *reason);
+        }
+    }
+
+    pub(super) fn forget_opening(&mut self, i: usize) {
+        if let Some(timer) = self.shell.surfaces[i].opening.take().and_then(|opening| opening.timer) {
+            self.cancel(timer);
+        }
+    }
+
+    /// Where a popup goes that opens now, on the output it is on.
+    pub(super) fn spot(&self, i: usize) -> Option<Spot> {
+        let s = &self.shell.surfaces[i];
+        let output = self.outputs.rect(s.on)?;
+        let local = |rect: Rect| Rect::new(rect.x - output.x, rect.y - output.y, rect.width, rect.height);
+        let all = Rect::new(0., 0., output.width, output.height);
+        match s.placement {
+            _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
+            Placement::Pointer => {
+                let at = self.pointer();
+                Some(Spot::At(Point::new(at.x - output.x, at.y - output.y)))
+            }
+            Placement::Center => Some(Spot::Middle(all)),
+            Placement::Caret => {
+                let caret = self.text_field().and_then(|field| field.caret).map(local);
+                let window = self.desktop.layout().focus().and_then(|id| self.desktop.layout().window(id));
+                let window = || Some(Spot::Middle(window.map_or(all, |window| local(window.rect))));
+                let height = crate::surface::surface_size(&s.surface).unwrap_or_default().height;
+                let beside = |caret| Spot::beside(caret, height, output.size());
+                caret.filter(|caret| all.contains(Point::new(caret.x, caret.y))).map(beside).or_else(window)
+            }
+            _ => self.anchor(i).map(Spot::Under),
+        }
+    }
+
+    /// The rectangle on its output that a surface belongs to.
+    pub(super) fn anchor(&self, i: usize) -> Option<Rect> {
+        let s = &self.shell.surfaces[i];
+        s.anchors.iter().filter(|(object, _)| object.is_alive()).find_map(|(object, rect)| {
+            let parent = self.shell.surfaces.iter().position(|p| p.object == *object && p.on == s.on)?;
+            let frame = self.scene.node(self.shell.surfaces[parent].node?)?.rect.at_rest();
+            let rect = self.in_frame(parent, *rect);
+            Some(Rect::new(frame.x + rect.x, frame.y + rect.y, rect.width, rect.height))
+        })
+    }
+}

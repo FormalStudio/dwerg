@@ -29,6 +29,69 @@ fn threads(pids: &[u32]) -> BTreeMap<String, Ran> {
     all
 }
 
+/// The processes that a process started.
+pub fn children(pid: u32) -> Vec<u32> {
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten();
+    // A thread may end between the reads.
+    let of = |thread: fs::DirEntry| fs::read_to_string(thread.path().join("children")).unwrap_or_default();
+    threads
+        .flat_map(|thread| of(thread).split_whitespace().map(|pid| pid.parse().unwrap()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Every thread that a test's result can depend on, with its state and how often it was given a processor: those of this
+/// process but for the one that asks, and those of each process it started, and of those they started.
+fn everybody() -> BTreeMap<String, (char, String)> {
+    let me = fs::read_link("/proc/thread-self").unwrap();
+    let mut pids = vec![std::process::id()];
+    let mut all = BTreeMap::new();
+    while let Some(pid) = pids.pop() {
+        pids.extend(children(pid));
+        for thread in fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten().flatten() {
+            if thread.path().ends_with(&me) {
+                continue;
+            }
+            let read = |file: &str| fs::read_to_string(thread.path().join(file)).ok();
+            // The count first: one that was woken after it is seen by its state, or by the count of the next look.
+            let (Some(ran), Some(stat)) = (read("schedstat"), read("stat")) else { continue };
+            let (name, rest) = stat.rsplit_once(") ").unwrap();
+            let times = ran.split_whitespace().nth(2).unwrap().to_owned();
+            all.insert(name.to_owned(), (rest.chars().next().unwrap(), times));
+        }
+    }
+    all
+}
+
+/// Waits until everything has been said and done: no thread of this process but the caller's runs, and none of any process
+/// it started. Each waits for something that only the caller, or time, can bring.
+///
+/// Who sends something to another thread runs until that one is awake. So when all sleep in two looks and none ran in
+/// between, all slept at one moment, and nothing was on its way.
+pub fn settle(patience: Duration) {
+    let begin = Instant::now();
+    let mut before = everybody();
+    loop {
+        let now = everybody();
+        let awake = |state: char| matches!(state, 'R' | 'D');
+        if now == before && !now.values().any(|(state, _)| awake(*state)) {
+            return;
+        }
+        if begin.elapsed() > patience {
+            let busy = now.iter().filter(|(thread, now)| awake(now.0) || before.get(*thread) != Some(now));
+            panic!("these threads never rest (number, name, state, times): {:#?}", busy.collect::<Vec<_>>());
+        }
+        before = now;
+        std::thread::sleep(Duration::from_micros(100));
+    }
+}
+
+/// Whether the kernel gives a process pages of 2 MB, where it does so at all.
+pub fn has_huge_pages(pid: u32) -> bool {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("THP_enabled:")).expect("a kernel without THP_enabled");
+    line.trim() == "1"
+}
+
 /// How long rest is measured, since the budgets are for this long: a slower timer is not seen in less.
 const REST: Duration = Duration::from_secs(20);
 
@@ -82,6 +145,53 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         woken.values().sum()
+    }
+
+    /// One that computes, one that answers in its own time, and a process.
+    #[test]
+    fn nothing_is_settled_while_a_thread_or_a_process_runs() {
+        let (say, hear) = std::sync::mpsc::channel::<()>();
+        let (answer, answers) = std::sync::mpsc::channel();
+        let compute = |ms| {
+            let begin = Instant::now();
+            while begin.elapsed() < Duration::from_millis(ms) {}
+        };
+        let answering = std::thread::spawn(move || {
+            while hear.recv().is_ok() {
+                compute(100);
+                answer.send(()).unwrap();
+            }
+        });
+        for _ in 0..3 {
+            say.send(()).unwrap();
+            settle(Duration::from_secs(20));
+            answers.try_recv().expect("it had not answered");
+        }
+        drop(say);
+        answering.join().unwrap();
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let script =
+            format!("(for i in {{1..20000}}; do :; done; echo done > {}; exec sleep 60)", file.path().display());
+        let mut child = Command::new("bash").args(["-c", &script]).spawn().unwrap();
+        settle(Duration::from_secs(20));
+        assert_eq!(fs::read_to_string(file.path()).unwrap(), "done\n");
+        for grandchild in children(child.id()) {
+            Command::new("kill").arg(grandchild.to_string()).status().unwrap();
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "these threads never rest")]
+    fn a_thread_that_never_rests_is_named() {
+        std::thread::spawn(|| {
+            loop {
+                std::hint::spin_loop();
+            }
+        });
+        settle(Duration::from_millis(300));
     }
 
     #[test]

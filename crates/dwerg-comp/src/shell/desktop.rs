@@ -39,12 +39,18 @@ impl State {
     }
 
     /// What is different, for a shell that follows.
-    pub(crate) fn tell_shell(&self, changes: &[Change]) {
-        // It is told nothing of places, which change with every step of a drag.
-        if changes.iter().all(|change| matches!(change, Change::Place(_) | Change::Stacking(_))) {
-            return;
+    pub(crate) fn tell_shell(&mut self, changes: &[Change]) {
+        let mut gone = Vec::new();
+        for change in changes {
+            match change {
+                Change::Window(id) if self.listed(Some(*id)) != 0 => _ = self.shell.listed.insert(*id),
+                Change::WindowRemoved(id) if self.shell.listed.remove(id) => gone.push(*id),
+                _ => {}
+            }
         }
-        for to in &self.shell.desktops {
+        // It is told nothing of places, which change with every step of a drag.
+        let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
+        for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
             for change in changes {
                 match change {
                     Change::Output(id) => self.send_output(to, *id),
@@ -52,12 +58,23 @@ impl State {
                     Change::Workspace(id) => self.send_workspace(to, *id),
                     Change::WorkspaceRemoved(id) => to.workspace_removed(id.raw()),
                     Change::Window(id) => self.send_window(to, *id),
-                    Change::WindowRemoved(id) => to.window_removed(id.raw()),
+                    Change::WindowRemoved(id) if gone.contains(id) => to.window_removed(id.raw()),
                     Change::Focus(id) => to.focus(self.listed(*id)),
-                    Change::Place(_) | Change::Stacking(_) => {}
+                    Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
             to.done();
+        }
+        self.take_numbers();
+        let moves = |change: &Change| matches!(change, Change::Window(_) | Change::WindowRemoved(_) | Change::Place(_));
+        let moved = changes.iter().any(moves);
+        if moved && self.desktop.view() != View::Desktop {
+            self.lay_labels();
+        }
+        for change in changes {
+            if let Change::WindowRemoved(id) = change {
+                self.drop_hover(*id);
+            }
         }
     }
 
@@ -68,7 +85,7 @@ impl State {
     }
 
     /// A window calls itself something else.
-    pub(crate) fn window_changed(&self, surface: &WlSurface) {
+    pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
         let known = self.xdg.window(surface).filter(|id| self.desktop.layout().window(*id).is_some());
         if let Some(id) = known {
             self.tell_shell(&[Change::Window(id)]);
@@ -89,7 +106,7 @@ impl State {
         flags.set(OutputFlags::Builtin, info.builtin);
         flags.set(OutputFlags::Primary, self.desktop.layout().primary_output() == Some(id));
         let (x, y, width, height) = (rect.x as i32, rect.y as i32, rect.width as i32, rect.height as i32);
-        to.output(id.raw(), info.name.clone(), info.description.clone(), x, y, width, height, info.scale, flags);
+        to.output(id.raw(), info.name.clone(), info.identity.label(), x, y, width, height, info.scale, flags);
     }
 
     fn send_workspace(&self, to: &DwergDesktopV1, id: WorkspaceId) {
@@ -111,8 +128,7 @@ impl State {
         state.set(WindowState::Fullscreen, window.state.fullscreen);
         state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
-        let parent = window.parent.map_or(0, WindowId::raw);
-        to.window(id.raw(), window.workspace.raw(), parent, info.app_id, info.title, state);
+        to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
 

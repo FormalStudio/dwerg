@@ -9,7 +9,7 @@ use std::{
 
 use rustix::io::FdFlags;
 
-use crate::{State, access::Kind};
+use crate::{State, access::Kind, process};
 
 /// The shell's process. WP 1F adds the restarts, the limit of three and the scope; until then it is started once.
 #[derive(Debug, Default)]
@@ -34,11 +34,9 @@ impl State {
         // it is closed here again.
         rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
         let socket = std::os::fd::AsRawFd::as_raw_fd(&theirs).to_string();
-        let child = Command::new(program)
-            .args(arguments)
-            .env("WAYLAND_DISPLAY", display)
-            .env("WAYLAND_SOCKET", socket)
-            .spawn()?;
+        let mut command = Command::new(program);
+        command.args(arguments).env("WAYLAND_DISPLAY", display).env("WAYLAND_SOCKET", socket);
+        let child = process::start(&mut command)?;
         self.shell_process.child = Some(child);
         self.insert_client(ours, Kind::Shell);
         Ok(())

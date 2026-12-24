@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `2e20cd6957c925c5cb16dbbd6e5b8081a7e23276`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `777bc4153e9acdc16a6f8cb6d3ac0325005ed372`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
@@ -39,6 +39,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `b9feb6dd` | A new subsurface and the order of subsurfaces wait for the parent's commit, like the position since `714adde9` | It was shown at 0,0 until the parent committed | No |
 | `3eae2724` | A viewport or a crop on a turned buffer draws the right part, and the damage and opaque parts of memory and texture elements follow the transform | Whatever is drawn with an element of Smithay; `picture.rs` inverts itself and does not change | No |
 | `2e20cd69` | A drag by touch that is cancelled ends the touch for the client | It went on getting motion and up | No |
+| `777bc415` | `CompositorHandler::subsurface_destroyed` | A video stayed on the page after its subsurface was destroyed, until the window committed | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium

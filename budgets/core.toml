@@ -12,7 +12,11 @@ unit = "wakeups of any thread at rest, a panel for each output and a popup"
 limit = 45
 unit = "MB, anonymous, without clients"
 slack = 5
-only = "x86_64"
+
+[shipped-compositor-memory]
+limit = 45
+unit = "MB, anonymous, of `dwerg` itself, with one window"
+slack = 5
 
 # For the test of the macro itself.
 [example]

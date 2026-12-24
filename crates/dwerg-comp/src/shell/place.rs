@@ -1,9 +1,30 @@
 //! Where each role goes on its output.
 
-use dwerg_layout::{Rect, Size};
+use dwerg_layout::{Point, Rect, Size};
 use dwerg_protocol::server::dwerg_shell_v1::Role;
+use dwerg_scene::{Color, Shadow};
 
 use crate::desktop::Layer;
+
+/// What a popup or an item of the bar belongs to, in its output's coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// A button of the bar.
+    Under(Rect),
+    /// The caret of the focused app.
+    Caret { caret: Rect, above: bool },
+    /// The pointer.
+    At(Point),
+    /// The middle of this.
+    Middle(Rect),
+}
+
+impl Spot {
+    /// Beside a caret: under it, or above it when there is no room for this height.
+    pub fn beside(caret: Rect, height: f64, output: Size) -> Self {
+        Self::Caret { caret, above: caret.y + caret.height + 8. + height > output.height - 8. }
+    }
+}
 
 /// The layer of a role.
 pub fn layer(role: Role) -> Layer {
@@ -34,32 +55,68 @@ pub fn radius(role: Role) -> f64 {
 pub fn bounds(role: Role, output: Size) -> (i32, i32) {
     let (w, h) = (output.width as i32, output.height as i32);
     match role {
-        Role::Panel | Role::BarItem => (w, 64.min(h)),
+        // With its picture there twice, for its two inks.
+        Role::Panel => (w, 192.min(h)),
+        Role::BarItem => (w, 64.min(h)),
         Role::Labels | Role::Lock => (w, h),
         Role::GridPage | Role::Search => (w, h - 200),
         _ => ((w - 24).max(1), (h - 80).max(1)),
     }
 }
 
-/// Where a role is, in its output's coordinates. `anchor` is what it belongs to, in the same.
-pub fn rect(role: Role, size: Size, output: Size, reserved: f64, anchor: Option<Rect>) -> Rect {
+/// The shadow of a role, for a dark theme.
+pub fn shadow(role: Role) -> Option<Shadow> {
+    let shadow = |offset, blur, spread, alpha| {
+        Some(Shadow { offset, blur, spread, color: Color { a: alpha, ..Color::default() } })
+    };
+    match role {
+        Role::Popup => shadow(2., 4., 0., 0.2),
+        Role::Banner => shadow(2., 4., 2., 0.2),
+        Role::Switcher => shadow(8., 8., 0., 0.2),
+        Role::Dialog => shadow(12., 8., 12., 0.03),
+        _ => None,
+    }
+}
+
+/// Where a role is, in its output's coordinates.
+pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> Rect {
     let across = (output.width - size.width) / 2.;
     let (x, y) = match role {
         Role::Panel | Role::Labels | Role::Lock | Role::DragIcon => (0., 0.),
-        Role::BarItem => anchor.map_or((0., 0.), |a| (a.x, a.y)),
+        Role::BarItem => match spot {
+            Some(Spot::Under(anchor)) => (anchor.x, anchor.y),
+            _ => (0., 0.),
+        },
         Role::Dash => (across, output.height - size.height - 12.),
         Role::Banner => (across, reserved + 12.),
-        Role::Search => (across, reserved + 24.),
+        Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
         Role::Osd => (across, output.height * 0.75),
         Role::Switcher | Role::Dialog => (across, (output.height - size.height) / 2.),
-        _ => {
-            let under = anchor.map_or(output.width / 2., |a| a.x + a.width / 2.);
-            let widest = (output.width - size.width - 12.).max(12.);
-            ((under - size.width / 2.).clamp(12., widest), reserved + 8.)
-        }
+        _ => popup(size, output, reserved, spot),
     };
     Rect::new(x.round(), y.round(), size.width, size.height)
+}
+
+/// The corner of a popup, which is all on the output and under the bar.
+fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f64) {
+    let within = |x: f64, y: f64, margin: f64| {
+        let right = (output.width - size.width - margin).max(margin);
+        let top = reserved + 8.;
+        (x.clamp(margin, right), y.clamp(top, (output.height - size.height - 8.).max(top)))
+    };
+    match spot {
+        None => within((output.width - size.width) / 2., 0., 12.),
+        Some(Spot::Under(anchor)) => within(anchor.x + (anchor.width - size.width) / 2., 0., 12.),
+        Some(Spot::At(point)) => within(point.x, point.y, 8.),
+        Some(Spot::Middle(of)) => {
+            within(of.x + (of.width - size.width) / 2., of.y + (of.height - size.height) / 2., 8.)
+        }
+        Some(Spot::Caret { caret, above }) => {
+            let y = if above { caret.y - 8. - size.height } else { caret.y + caret.height + 8. };
+            within(caret.x - 20., y, 8.)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -69,9 +126,33 @@ mod tests {
     #[test]
     fn a_popup_is_centred_under_its_anchor_and_stays_on_the_output() {
         let output = Size::new(1920., 1080.);
-        let at = |x: f64| rect(Role::Popup, Size::new(400., 300.), output, 32., Some(Rect::new(x, 0., 60., 32.)));
+        let at = |x: f64| {
+            let button = Spot::Under(Rect::new(x, 0., 60., 32.));
+            rect(Role::Popup, Size::new(400., 300.), output, 32., Some(button))
+        };
         assert_eq!(at(930.), Rect::new(760., 40., 400., 300.));
         assert_eq!(at(1860.).x, 1508.);
         assert_eq!(at(0.).x, 12.);
+    }
+
+    #[test]
+    fn the_search_stands_where_gnome_has_it() {
+        let at = rect(Role::Search, Size::new(370., 37.), Size::new(1920., 1080.), 32., None);
+        assert_eq!(at, Rect::new(775., 44., 370., 37.));
+    }
+
+    #[test]
+    fn a_popup_at_the_caret_leaves_the_line_and_the_bar_free() {
+        let (output, size) = (Size::new(1920., 1080.), Size::new(400., 300.));
+        let at = |x: f64, y: f64| {
+            let spot = Spot::beside(Rect::new(x, y, 2., 20.), size.height, output);
+            let rect = rect(Role::Popup, size, output, 32., Some(spot));
+            (rect.x, rect.y)
+        };
+        assert_eq!(at(500., 400.), (480., 428.));
+        assert_eq!(at(500., 900.), (480., 592.), "above without room below");
+        assert_eq!(at(3., 400.).0, 8.);
+        assert_eq!(at(1900., 400.).0, 1512.);
+        assert_eq!(at(500., 5.).1, 40.);
     }
 }

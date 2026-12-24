@@ -1,0 +1,23 @@
+[package]
+name = "dwerg-wlcs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+dwerg-comp = { workspace = true, features = ["test-control"] }
+dwerg-layout.workspace = true
+smithay.workspace = true
+tracing-subscriber.workspace = true
+wayland-sys = { version = "0.31", features = ["client"] }
+wlcs = "0.1"
+
+[lints]
+workspace = true

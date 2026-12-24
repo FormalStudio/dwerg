@@ -9,6 +9,8 @@ use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::Frame;
 use smithay::wayland::presentation::Refresh;
 
+use crate::output::Identity;
+
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
@@ -26,14 +28,15 @@ pub enum BackendError {
 /// A display, as its backend found it. Its place and its scale are choices, not facts, so the settings may differ.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputInfo {
-    /// Given out by the backend, and not used twice in a session.
+    /// Given out by the backend. A monitor has the same one for as long as the session lasts, also when it was gone
+    /// ([`recognise`](crate::output::recognise)).
     pub id: OutputId,
     /// What it is drawn with: the GPU it is connected to.
     pub device: DeviceId,
     /// The connector, `eDP-1`.
     pub name: String,
-    /// Maker and model, for people.
-    pub description: String,
+    /// Which monitor it is.
+    pub identity: Identity,
     /// Width and height in device pixels.
     pub size: (i32, i32),
     /// Width and height in millimetres, or zero.
@@ -72,10 +75,9 @@ pub enum Submission {
 
 /// Draws and shows frames. Made before the [`State`](crate::State) and given a handle of the event loop, in which it
 /// puts its own sources; those reach it through [`State::backend`](crate::State::backend) and tell the compositor
-/// with [`State::add_output`](crate::State::add_output), [`State::remove_output`](crate::State::remove_output) and
-/// [`State::presented`](crate::State::presented).
+/// with [`State::set_outputs`](crate::State::set_outputs) and [`State::presented`](crate::State::presented).
 pub trait Backend: std::any::Any {
-    /// The displays there are when the compositor starts.
+    /// The displays there are.
     fn outputs(&self) -> Vec<OutputInfo>;
 
     /// What outputs are drawn with. The first one is what clients are offered.

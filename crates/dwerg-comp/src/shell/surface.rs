@@ -1,57 +1,23 @@
-//! Requests of `dwerg_surface_v1`, and of the drag and the input method that are made from it.
+//! Requests of `dwerg_surface_v1`.
 
-use dwerg_layout::Rect;
+use dwerg_layout::{Point, Rect};
 use dwerg_protocol::server::{
-    dwerg_drag_v1::{self, DwergDragV1},
-    dwerg_input_method_v1::{self, DwergInputMethodV1},
     dwerg_shell_v1::Role,
-    dwerg_surface_v1::{Attach, Curve, Driver, DwergSurfaceV1, Error, Kind, Placement, Reason, Request},
+    dwerg_surface_v1::{Attach, DwergSurfaceV1, Error, Placement, Reason, Request},
 };
 use dwerg_scene::Color;
 use smithay::{
     reexports::wayland_server::{Client, DataInit, DisplayHandle, Resource, WEnum, backend::ClientId},
+    utils::Serial,
     wayland::Dispatch2,
 };
 
+use super::{
+    drag::{self, Target},
+    parts::{Part, SetTrack, Stop, curve},
+    typing::{self, Typing},
+};
 use crate::State;
-
-/// A piece of a surface that the compositor places.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Part {
-    /// What it shows.
-    pub kind: Kind,
-    /// The point its rectangles count from.
-    pub attach: Attach,
-    /// The window it belongs to, or 0.
-    pub target: u32,
-    /// The number that takes it from stop to stop.
-    pub driver: Driver,
-    /// Which of the shell's own numbers, for [`Driver::Track`].
-    pub track: u32,
-    /// How much of the picture it shows.
-    pub size: (f64, f64),
-    /// By rising position, and never empty once it is committed.
-    pub stops: Vec<Stop>,
-}
-
-/// How a part looks when its driver is at a number.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Stop {
-    /// The number.
-    pub at: u32,
-    /// Where in the picture the piece begins.
-    pub source: (f64, f64),
-    /// Where it is drawn.
-    pub rect: Rect,
-    /// Of its corners.
-    pub radius: f64,
-    /// How far in from the left and the right edge it goes from nothing to all.
-    pub fade: (f64, f64),
-    /// 0 to 1.
-    pub opacity: f64,
-    /// For [`Kind::Solid`].
-    pub color: Color,
-}
 
 pub struct Object;
 
@@ -72,22 +38,25 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
         let request = match request {
             Request::Destroy => return state.remove_surface(object),
             Request::GetInputMethod { id } => {
-                init.init(id, InputMethodObject);
+                let method = init.init(id, typing::Object);
                 let Some(s) = state.shell.of(object) else { return };
                 if s.role != Role::Popup {
                     return wrong_role(object, "get_input_method", s.role);
                 }
-                if std::mem::replace(&mut s.has_input_method, true) {
-                    object.post_error(Error::AlreadyConstructed, "it has an input method");
+                if s.typing.is_some() {
+                    return object.post_error(Error::AlreadyConstructed, "it has an input method");
                 }
-                return;
+                s.typing = Some(Typing::new(method));
+                return state.refresh_focus();
             }
-            Request::StartDrag { id, icon, .. } => {
-                let drag = init.init(id, DragObject);
-                if state.shell.of(&icon).is_some_and(|icon| icon.role != Role::DragIcon) {
+            Request::StartDrag { id, icon, hotspot_x, hotspot_y, serial } => {
+                let drag = init.init(id, drag::Object);
+                let Some(icon) = state.shell.of(&icon) else { return drag.cancelled() };
+                if icon.role != Role::DragIcon {
                     return object.post_error(Error::WrongRole, "the icon is not a drag_icon");
                 }
-                return drag.cancelled();
+                let icon = icon.surface.clone();
+                return state.start_drag(drag, icon, Point::new(hotspot_x, hotspot_y), Serial::from(serial));
             }
             other => other,
         };
@@ -106,13 +75,16 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if radius < 0. {
                     return object.post_error(Error::InvalidSize, "a negative radius");
                 }
-                s.radius = Some(radius);
+                s.pending.radius = Some(radius);
             }
             Request::SetPlacement { placement } => match placement {
-                WEnum::Value(Placement::Anchor | Placement::Caret | Placement::Pointer | Placement::Center) => {
+                WEnum::Value(
+                    placement @ (Placement::Anchor | Placement::Caret | Placement::Pointer | Placement::Center),
+                ) => {
                     if s.role != Role::Popup {
-                        wrong_role(object, "set_placement", s.role);
+                        return wrong_role(object, "set_placement", s.role);
                     }
+                    s.placement = placement;
                 }
                 _ => invalid("placement"),
             },
@@ -120,9 +92,12 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 if !matches!(s.role, Role::Popup | Role::BarItem) {
                     return wrong_role(object, "set_anchor", s.role);
                 }
+                if width < 0. || height < 0. {
+                    return object.post_error(Error::InvalidSize, "a negative length");
+                }
                 s.anchors.retain(|(p, _)| *p != parent && p.is_alive());
                 s.anchors.push((parent, Rect::new(x, y, width, height)));
-                state.place_again(i);
+                state.follow_anchor(i);
                 state.redraw_all();
             }
             Request::SetKeyboard { on } => {
@@ -139,6 +114,9 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 };
                 if !attaches(s.role, attach) {
                     return object.post_error(Error::InvalidPart, format!("{attach:?} is not for {:?}", s.role));
+                }
+                if width < 0. || height < 0. {
+                    return object.post_error(Error::InvalidSize, "a negative length");
                 }
                 let part = Part { kind, attach, target, driver, track, size: (width, height), stops: Vec::new() };
                 s.pending.parts.get_or_insert_with(|| s.parts.clone()).push(part);
@@ -174,11 +152,9 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     color: Color::from_argb(color),
                 });
             }
-            Request::SetTrack { track, duration, curve, .. } => {
-                let WEnum::Value(Curve::Linear | _) = curve else { return invalid("curve") };
-                if duration > 0 {
-                    object.arrived(track);
-                }
+            Request::SetTrack { track, value, duration, curve: shape } => {
+                let WEnum::Value(shape) = shape else { return invalid("curve") };
+                s.pending.tracks.push(SetTrack { track, value, duration, curve: curve(shape) });
             }
             Request::Open => {
                 if !super::opens(s.role) || s.role == Role::Switcher {
@@ -192,11 +168,35 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                 }
                 state.set_open(i, false, Reason::Request);
             }
-            Request::Ready { serial } => s.pending.ready = Some(serial),
-            Request::GetPopup { .. }
-            | Request::AckConfigure { .. }
-            | Request::ClearDropTargets
-            | Request::AddDropTarget { .. } => {}
+            Request::Ready { serial } => {
+                let serial = Serial::from(serial);
+                let sent =
+                    |(first, last): (Serial, Serial)| serial.is_no_older_than(&first) && last.is_no_older_than(&serial);
+                if !s.updates.is_some_and(sent) {
+                    return object.post_error(Error::InvalidSerial, "no update had this serial");
+                }
+                s.pending.ready = Some(serial);
+            }
+            Request::GetPopup { popup } => {
+                let root = s.surface.clone();
+                if !state.adopt_popup(&popup, &root) {
+                    object.post_error(Error::InvalidPopup, "it has a parent, or was committed already");
+                }
+            }
+            Request::AckConfigure { serial } => {
+                if s.sent.as_ref().is_none_or(|sent| !sent.has(serial)) {
+                    return object.post_error(Error::InvalidSerial, "no configure had this serial");
+                }
+                s.acknowledged = true;
+            }
+            Request::ClearDropTargets => s.pending.targets = Some(Vec::new()),
+            Request::AddDropTarget { target, x, y, width, height } => {
+                if width < 0. || height < 0. {
+                    return object.post_error(Error::InvalidSize, "a negative length");
+                }
+                let target = Target { id: target, rect: Rect::new(x, y, width, height) };
+                s.pending.targets.get_or_insert_with(|| s.targets.clone()).push(target);
+            }
             _ => {}
         }
     }
@@ -214,38 +214,5 @@ fn attaches(role: Role, attach: Attach) -> bool {
         Attach::Surface => role != Role::Labels,
         Attach::NotchLeft | Attach::NotchRight | Attach::NotchBottom => role == Role::BarItem,
         _ => role == Role::Labels,
-    }
-}
-
-struct DragObject;
-
-impl Dispatch2<DwergDragV1, State> for DragObject {
-    fn request(
-        &self,
-        _: &mut State,
-        _: &Client,
-        _: &DwergDragV1,
-        _: dwerg_drag_v1::Request,
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, State>,
-    ) {
-    }
-}
-
-struct InputMethodObject;
-
-impl Dispatch2<DwergInputMethodV1, State> for InputMethodObject {
-    fn request(
-        &self,
-        _: &mut State,
-        _: &Client,
-        object: &DwergInputMethodV1,
-        request: dwerg_input_method_v1::Request,
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, State>,
-    ) {
-        if let dwerg_input_method_v1::Request::Commit { .. } = request {
-            object.committed(dwerg_input_method_v1::Way::Copied);
-        }
     }
 }

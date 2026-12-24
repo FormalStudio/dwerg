@@ -1,10 +1,10 @@
 //! A client whose every object is at hand and whose every event is kept as text, for protocols that `ScriptedClient`
 //! does not speak.
-#![expect(dead_code, reason = "the tests of windows and popups use the rest")]
 
 use std::{fs::File, io::Write, os::fd::AsFd};
 
 use dwerg_protocol::client::{
+    dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
     dwerg_shell_v1::{DwergShellV1, Role},
@@ -18,7 +18,7 @@ use wayland_client::{
         wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_keyboard::WlKeyboard,
         wl_output::WlOutput, wl_pointer::WlPointer, wl_region::WlRegion, wl_registry, wl_registry::WlRegistry,
         wl_seat::WlSeat, wl_shm, wl_shm::WlShm, wl_shm_pool::WlShmPool, wl_subcompositor::WlSubcompositor,
-        wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+        wl_subsurface::WlSubsurface, wl_surface::WlSurface, wl_touch::WlTouch,
     },
 };
 use wayland_protocols::{
@@ -29,6 +29,7 @@ use wayland_protocols::{
         text_input::zv3::client::{
             zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
         },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::{
         decoration::zv1::client::{
@@ -48,6 +49,8 @@ use wayland_protocols::{
 #[derive(Default)]
 pub struct Heard {
     globals: Vec<(u32, String, u32)>,
+    /// Those that are gone, by the same numbers.
+    pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
     serials: Vec<(ObjectId, u32)>,
 }
@@ -62,12 +65,12 @@ pub struct App {
     pub seat: WlSeat,
     pub pointer: WlPointer,
     pub keyboard: WlKeyboard,
+    pub touch: WlTouch,
     pub outputs: Vec<WlOutput>,
     pub shell: Option<DwergShellV1>,
     registry: WlRegistry,
-    connection: Connection,
     queue: EventQueue<Heard>,
-    heard: Heard,
+    pub heard: Heard,
 }
 
 /// A window with all its objects.
@@ -112,11 +115,11 @@ impl App {
             wm: registry.bind(find("xdg_wm_base").unwrap().0, 5, &handle, ()),
             pointer: seat.get_pointer(&handle, ()),
             keyboard: seat.get_keyboard(&handle, ()),
+            touch: seat.get_touch(&handle, ()),
             outputs: outputs.map(|g| registry.bind(g.0, 4, &handle, ())).collect(),
             seat,
             shell,
             registry,
-            connection,
             handle,
             queue,
             heard,
@@ -134,9 +137,20 @@ impl App {
         self.registry.bind(global.0, global.2.min(I::interface().version), &self.handle, ())
     }
 
+    /// Binds the output with this number in the order they were announced in, whether it is still there or not.
+    pub fn output(&self, index: usize) -> WlOutput {
+        let global = self.heard.globals.iter().filter(|g| g.1 == "wl_output").nth(index).unwrap();
+        self.registry.bind(global.0, 4, &self.handle, ())
+    }
+
     /// Sends everything and waits until the compositor has done it.
     pub fn sync(&mut self) {
         self.queue.roundtrip(&mut self.heard).unwrap();
+    }
+
+    /// Sends everything and does not wait.
+    pub fn flush(&self) {
+        self.queue.flush().unwrap();
     }
 
     /// The interface and code of the protocol error that the requests so far have to lead to.
@@ -163,6 +177,12 @@ impl App {
         self.told(object).into_iter().rfind(|told| told.starts_with(event))
     }
 
+    /// The names of the events of some objects, in the order they came in.
+    pub fn order(&self, objects: &[ObjectId]) -> Vec<&str> {
+        let events = self.heard.events.iter().filter(|(of, _)| objects.contains(of));
+        events.filter_map(|(_, event)| event.split([' ', '(']).next()).collect()
+    }
+
     /// Forgets the events so far.
     pub fn forget(&mut self) {
         self.heard.events.clear();
@@ -183,10 +203,11 @@ impl App {
         self.compositor.create_surface(&self.handle, ())
     }
 
-    /// A buffer of one colour, 0xAARRGGBB, not multiplied by alpha.
-    pub fn buffer(&self, (width, height): (i32, i32), color: u32) -> WlBuffer {
+    /// A buffer with a colour for each pixel, 0xAARRGGBB, multiplied by alpha.
+    pub fn buffer(&self, (width, height): (i32, i32), color: impl Fn(i32, i32) -> u32) -> WlBuffer {
         let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
-        file.write_all(&color.to_le_bytes().repeat((width * height) as usize)).unwrap();
+        let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
+        file.write_all(&pixels.flat_map(|(x, y)| color(x, y).to_le_bytes()).collect::<Vec<_>>()).unwrap();
         let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
         pool.destroy();
@@ -195,6 +216,11 @@ impl App {
 
     /// Attaches a picture of one colour, which the next commit shows.
     pub fn paint(&self, surface: &WlSurface, size: (i32, i32), color: u32) {
+        self.paint_with(surface, size, |_, _| color);
+    }
+
+    /// Attaches a picture with a colour for each pixel.
+    pub fn paint_with(&self, surface: &WlSurface, size: (i32, i32), color: impl Fn(i32, i32) -> u32) {
         surface.attach(Some(&self.buffer(size, color)), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
     }
@@ -276,8 +302,10 @@ impl Dispatch<WlRegistry, ()> for Heard {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, version } = event {
-            heard.globals.push((name, interface, version));
+        match event {
+            wl_registry::Event::Global { name, interface, version } => heard.globals.push((name, interface, version)),
+            wl_registry::Event::GlobalRemove { name } => heard.removed.push(name),
+            _ => {}
         }
     }
 }
@@ -317,6 +345,7 @@ impl Dispatch<DwergSurfaceV1, ()> for Heard {
     ) {
         if let dwerg_surface_v1::Event::Configure { serial, .. } = event {
             role.ack_configure(serial);
+            heard.serials.push((role.id(), serial));
         }
         if let dwerg_surface_v1::Event::Update { serial, .. } = event {
             heard.serials.push((role.id(), serial));
@@ -347,7 +376,7 @@ macro_rules! keep {
     )+};
 }
 
-use wayland_client::protocol::{wl_keyboard, wl_pointer};
+use wayland_client::protocol::{wl_keyboard, wl_pointer, wl_touch};
 
 keep! {
     WlBuffer,
@@ -363,8 +392,11 @@ keep! {
     WlSubcompositor,
     WlSubsurface,
     WlSurface,
+    WlTouch [wl_touch::Event::Down],
     WpFractionalScaleManagerV1,
     WpFractionalScaleV1,
+    WpViewport,
+    WpViewporter,
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
@@ -375,4 +407,5 @@ keep! {
     DwergShellV1,
     DwergDragV1,
     DwergInputMethodV1,
+    DwergDesktopV1,
 }

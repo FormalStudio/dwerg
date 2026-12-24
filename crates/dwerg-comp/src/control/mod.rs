@@ -10,16 +10,24 @@ use std::{
 
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_settings::{Origin, Settings};
 use serde::{Deserialize, Serialize};
-use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+use smithay::{
+    backend::input::{Axis, AxisSource},
+    input::pointer::AxisFrame,
+    reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
+};
 
-use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless};
+use crate::{Error, FrameRecord, State, access::Kind, backend::headless::Headless, frame::Log, xdg::Wish};
+
+/// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
+const CLICK: f64 = 10.;
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Command {
-    /// Move a virtual clock on, and make the frames that are due on the way.
+    /// Move a virtual clock on, but only to the next moment something is due at, and answer with what is left.
     Advance {
         /// By how much.
         nanoseconds: u64,
@@ -52,6 +60,17 @@ pub enum Command {
         /// Whether it goes down.
         pressed: bool,
     },
+    /// Turn the wheel. Both ways at once are two events, as from libinput.
+    Wheel {
+        /// To the right, in 120ths of a click.
+        x: i32,
+        /// Down, in 120ths of a click.
+        y: i32,
+    },
+    /// Do something with a finger on a screen.
+    Touch(Touch),
+    /// Do something with three or more fingers on the touchpad.
+    Swipe(Swipe),
     /// Press or let go of a key.
     Key {
         /// From `linux/input-event-codes.h`.
@@ -69,6 +88,31 @@ pub enum Command {
         /// 0 closed, 1 windows, 2 apps.
         view: u32,
     },
+    /// Hold what the shell's parts follow between two places of rest, until the desktop changes again. Nothing else moves.
+    Hold {
+        /// Between closed at 0, windows at 1 and apps at 2.
+        overview: Option<f64>,
+        /// An output, and between which of its workspaces.
+        workspace: Option<(u32, f64)>,
+    },
+    /// Say what the next window of an app asks for, as a window of X11 does by itself.
+    Wish {
+        /// Its app id.
+        app: String,
+        /// Where on the desktop its upper left corner goes.
+        place: Option<(f64, f64)>,
+        /// Which windows it is over.
+        level: Level,
+        /// Whether the dash, the switcher and the overview have it.
+        listed: bool,
+        /// Whether it may take the focus.
+        focus: bool,
+    },
+    /// Put other settings in place of the ones in use.
+    Settings {
+        /// As in the user's file. What it leaves out is at its default.
+        toml: String,
+    },
     /// Connect another display.
     Connect {
         /// Like those the compositor starts with, `1920x1080@120*2`.
@@ -79,12 +123,69 @@ pub enum Command {
         /// Its number.
         output: u32,
     },
+    /// Take a display away and connect another one at the same moment.
+    Swap {
+        /// The number of the one that goes.
+        output: u32,
+        /// The one that comes, as in `Connect`.
+        by: String,
+    },
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
     Reset,
     /// End the compositor.
     Quit,
+}
+
+/// Which windows a window is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Level {
+    /// The ones behind it.
+    Normal,
+    /// All normal ones.
+    Above,
+    /// Fullscreen ones as well.
+    OverFullscreen,
+}
+
+impl From<Level> for dwerg_layout::Level {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Normal => Self::Normal,
+            Level::Above => Self::Above,
+            Level::OverFullscreen => Self::OverFullscreen,
+        }
+    }
+}
+
+/// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Touch {
+    /// It is put down.
+    Down { finger: u32, x: f64, y: f64 },
+    /// It moves to another place.
+    Move { finger: u32, x: f64, y: f64 },
+    /// It is lifted.
+    Up { finger: u32 },
+    /// What all fingers did so far was not meant for a surface.
+    Cancel,
+}
+
+/// What three or more fingers do together on the touchpad.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Swipe {
+    /// They begin to move, this many.
+    Begin { fingers: u32 },
+    /// They move on by this much, in logical pixels.
+    Move { x: f64, y: f64 },
+    /// They are lifted. A cancelled swipe is one that turned into something else.
+    End { cancelled: bool },
 }
 
 /// Who connects to a socket of [`Command::Listen`].
@@ -105,6 +206,11 @@ pub enum Client {
 pub enum Reply {
     /// Done.
     Done,
+    /// The answer to [`Command::Advance`].
+    Advanced {
+        /// By how much the clock has yet to move, in nanoseconds.
+        left: u64,
+    },
     /// The size of the picture that was written.
     Captured {
         /// Pixels in a row.
@@ -125,14 +231,31 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
-    /// The outputs' numbers and scales.
-    pub outputs: Vec<(u32, f64)>,
+    /// The outputs.
+    pub outputs: Vec<Output>,
     /// The shell's surfaces.
     pub surfaces: Vec<Surface>,
     /// The windows the layout knows, the one in use last at the end: number, app id, title.
     pub windows: Vec<(u32, String, String)>,
+    /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
+    pub limits: Vec<(u32, [f64; 4])>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
+    pub commits: Vec<(u32, String, u32)>,
+    /// How many updates the shell was sent since the last reset.
+    pub updates: u32,
+}
+
+/// One output.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Output {
+    /// Its number.
+    pub number: u32,
+    /// Its scale.
+    pub scale: f64,
+    /// From one frame to the next at its highest rate, in nanoseconds.
+    pub period: u64,
 }
 
 /// One of the shell's surfaces.
@@ -146,6 +269,8 @@ pub struct Surface {
     pub output: u32,
     /// The pixels of its picture, once it has one.
     pub picture: Option<(u32, u32)>,
+    /// Where it is on its output at rest, once it has a picture: left, top, width and height in logical pixels.
+    pub rect: Option<[f64; 4]>,
     /// Whether it is open.
     pub open: bool,
     /// Commits since it was made.
@@ -153,7 +278,7 @@ pub struct Surface {
 }
 
 /// One frame.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Frame {
     /// Its output.
     pub output: u32,
@@ -163,12 +288,17 @@ pub struct Frame {
     pub shown_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
-    /// Times a framebuffer was bound.
+    /// Times a framebuffer was drawn into.
     pub passes: u64,
     /// Quads drawn.
     pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// The shell's surfaces in it whose picture is older than an update they were sent.
+    pub stale: u32,
+    /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
+    /// id of a window, neither of anything else.
+    pub commits: Vec<(Option<u32>, String)>,
 }
 
 impl From<&FrameRecord> for Frame {
@@ -181,13 +311,15 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            stale: record.stale,
+            commits: record.commits.clone(),
         }
     }
 }
 
 impl State {
     pub(crate) fn open_control(&mut self, path: &Path) -> Result<(), Error> {
-        self.frames.log = Some(Vec::new());
+        self.frames.log = Some(Log::default());
         self.listen(path, |state, stream| {
             let mut reader = BufReader::new(stream.try_clone()?);
             let source = Generic::new(stream, Interest::READ, Mode::Level);
@@ -227,7 +359,10 @@ impl State {
 
     fn command(&mut self, command: Command) -> Result<Reply, Box<dyn std::error::Error>> {
         match command {
-            Command::Advance { nanoseconds } => self.advance(Duration::from_nanos(nanoseconds)),
+            Command::Advance { nanoseconds } => {
+                let left = self.advance(Duration::from_nanos(nanoseconds));
+                return Ok(Reply::Advanced { left: left.as_nanos() as u64 });
+            }
             Command::Capture { output, path } => {
                 let output = OutputId::new(output).ok_or("0 is no output")?;
                 let image = self.backend.capture(output)?;
@@ -247,6 +382,26 @@ impl State {
             }
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
+            Command::Wheel { x, y } => {
+                for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
+                    if turned != 0 {
+                        let event = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
+                        let value = f64::from(turned) / 120. * CLICK;
+                        self.pointer_axis(event.v120(axis, turned).value(axis, value));
+                    }
+                }
+            }
+            Command::Touch(touch) => match touch {
+                Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
+                Touch::Move { finger, x, y } => self.touch_moved(finger, Point::new(x, y)),
+                Touch::Up { finger } => self.touch_up(finger),
+                Touch::Cancel => self.touch_cancelled(),
+            },
+            Command::Swipe(swipe) => match swipe {
+                Swipe::Begin { fingers } => self.swipe_begun(fingers),
+                Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
+                Swipe::End { cancelled } => self.swipe_ended(cancelled),
+            },
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
@@ -254,44 +409,79 @@ impl State {
                 1 => View::Windows,
                 _ => View::Apps,
             }),
+            Command::Hold { overview, workspace } => {
+                if let Some(at) = overview {
+                    self.hold_number(crate::shell::Number::Overview, at);
+                }
+                if let Some((output, at)) = workspace {
+                    let output = OutputId::new(output).ok_or("0 is no output")?;
+                    self.hold_number(crate::shell::Number::Workspace(output), at);
+                }
+            }
+            Command::Wish { app, place, level, listed, focus } => {
+                let place = place.map(|(x, y)| Point::new(x, y));
+                self.wish(app, Wish { place, level: level.into(), listed, focus });
+            }
+            Command::Settings { toml } => self.set_settings(Settings::from_layers([(Origin::User, toml)])?),
             Command::Connect { output } => {
                 let output = output.parse()?;
-                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
-                self.add_output(info);
+                self.backend::<Headless>().ok_or("not a headless compositor")?.connect(&output)?;
+                self.set_outputs(self.backend.outputs());
             }
             Command::Disconnect { output } => {
                 let output = OutputId::new(output).ok_or("0 is no output")?;
-                self.remove_output(output);
                 self.backend::<Headless>().ok_or("not a headless compositor")?.disconnect(output);
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Swap { output, by } => {
+                let (output, by) = (OutputId::new(output).ok_or("0 is no output")?, by.parse()?);
+                let backend = self.backend::<Headless>().ok_or("not a headless compositor")?;
+                backend.disconnect(output);
+                backend.connect(&by)?;
+                self.set_outputs(self.backend.outputs());
             }
             Command::Report => return Ok(Reply::Report(self.report())),
-            Command::Reset => self.frames.log = Some(Vec::new()),
+            Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),
         }
         Ok(Reply::Done)
     }
 
     fn report(&self) -> Report {
+        let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
             name: s.name,
             output: s.output.raw(),
             picture: s.picture,
+            rect: s.rect.map(|rect| [rect.x, rect.y, rect.width, rect.height]),
             open: s.open,
             commits: s.commits,
         };
-        let scale = |id: OutputId| (id.raw(), self.outputs.info(id).map_or(1., |info| info.scale));
+        let output = |id: OutputId| {
+            let info = self.outputs.info(id)?;
+            let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
+            Some(Output { number: id.raw(), scale: info.scale, period })
+        };
         let window = |id| {
             let info = self.xdg.info(id);
             (id.raw(), info.app_id, info.title)
         };
+        let limits = |w: &dwerg_layout::Window| {
+            let most = |side: f64| if side.is_finite() { side } else { 0. };
+            let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
+            (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
+        };
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
-            outputs: self.outputs.ids().into_iter().map(scale).collect(),
-            surfaces: self.shell.surfaces().into_iter().map(surface).collect(),
+            outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
+            surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
-            frames: self.frames.log.iter().flatten().map(Frame::from).collect(),
+            limits: self.desktop.layout().windows().map(limits).collect(),
+            frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
+            commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
+            updates: log.map_or(0, |log| log.updates),
         }
     }
 }

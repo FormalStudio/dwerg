@@ -1,11 +1,21 @@
 //! What tests of the whole desktop are written with: a compositor with a clock they move by hand, scripted Wayland
 //! clients, golden images and budgets. Must never be a dependency of anything but tests.
 //!
-//! ```no_run use dwerg_test::{Client, Desk, Role, budget, golden};
+//! ```no_run
+//! use std::time::Duration;
 //!
-//! let desk = Desk::start(&["1920x1080@120", "2560x1600@120*2"]); let mut shell = desk.connect_as(Client::Shell); let
-//! panel = shell.surface(Role::Panel, "", Some(0), (0, 32)); shell.fill(&panel, 0xff00_0000); desk.frame();
-//! golden!("core", "panel", desk.capture(1)); budget!("core", "compositor-memory", desk.memory()); ```
+//! use dwerg_test::{Client, Desk, Role, budget, golden};
+//!
+//! let desk = Desk::start(&["1920x1080@120", "2560x1600@120*2"]);
+//! let mut shell = desk.connect_as(Client::Shell);
+//! let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
+//! let cost = desk.cost(|| {
+//!     shell.fill(&panel, 0xff00_0000);
+//!     desk.advance(Duration::from_millis(100));
+//! });
+//! golden!("core", "panel", desk.capture(1));
+//! budget!("core", "passes", cost.passes());
+//! ```
 //!
 //! The first argument of both macros is the work package: its pictures are in `tests/golden/<package>/<architecture>/`,
 //! its limits in `budgets/<package>.toml`.
@@ -15,14 +25,15 @@
 pub mod budget;
 mod client;
 mod desk;
+pub mod gnome;
 pub mod golden;
 pub mod probe;
 
 use std::path::Path;
 
 pub use client::{RoleSurface, ScriptedClient, Window};
-pub use desk::{Desk, DeskOptions, Image, program};
-pub use dwerg_comp::control::{Client, Report};
+pub use desk::{Cost, Desk, DeskOptions, Image, Motion, program};
+pub use dwerg_comp::control::{Client, Report, Swipe, Touch};
 pub use dwerg_protocol::client::dwerg_shell_v1::Role;
 
 /// The root of the repository.
@@ -31,8 +42,8 @@ pub fn root() -> &'static Path {
 }
 
 /// Compares an [`Image`] with the golden one of this package and name, and ends the test when a single byte is
-/// different. `DWERG_BLESS=1` writes it instead. Either way `artifacts/golden/` gets the new picture and one that marks
-/// what is different.
+/// different. `artifacts/golden/` gets the new picture, and one that marks what is different. `just bless` with the name of
+/// the test takes the new one instead, once the whole test has passed.
 #[macro_export]
 macro_rules! golden {
     ($package:expr, $name:expr, $image:expr $(,)?) => {
