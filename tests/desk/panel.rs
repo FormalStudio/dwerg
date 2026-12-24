@@ -1,8 +1,11 @@
 //! The top bar.
 
-use dwerg_test::golden;
+use std::time::Duration;
 
-use crate::stage::{ENTER, ESCAPE, LEFT, RIGHT, Scene, TAB, around, changed, gnome, near};
+use dwerg_comp::control::Command;
+use dwerg_test::{Image, Role, golden};
+
+use crate::stage::{ENTER, ESCAPE, LEFT, RIGHT, Scene, Stage, TAB, around, changed, gnome, near};
 
 #[test]
 fn the_bar_is_where_gnomes_is() {
@@ -84,4 +87,68 @@ fn keys_go_through_the_bar_and_open_what_they_are_on() {
     let rest = stage.bar(1, 32);
     stage.key(RIGHT);
     assert!(first != rest && rest == stage.bar(1, 32), "the bar has let go of the keyboard");
+}
+
+/// The bar's beginning, or its whole width, while something is held at five places of its way.
+fn on_the_way(stage: &Stage, part: (u32, u32, u32, u32), hold: impl Fn(f64) -> Command) -> Image {
+    // It says that it begins to move, which the shell may answer once.
+    stage.desk.control(&hold(0.));
+    stage.rest(|_| true);
+    let mut pictures = Vec::new();
+    let cost = stage.desk.cost(|| {
+        for at in [0., 0.25, 0.5, 0.75, 1.] {
+            stage.desk.control(&hold(at));
+            stage.desk.frame();
+            pictures.push(stage.desk.capture(1).part(part));
+        }
+    });
+    assert_eq!(cost.commits(), 0, "the shell draws nothing for it");
+    Image::row(&pictures)
+}
+
+#[test]
+fn the_dots_go_along_with_a_swipe() {
+    let between = |at| Command::Hold { overview: None, workspace: Some((1, at)) };
+    let dark = Scene { outputs: &["1280x720@60*2"], ..Scene::default() }.open();
+    golden!("shell", "bar-swipe", on_the_way(&dark, (0, 0, 176, 64), between));
+    let settings = "appearance.dark = false\nfonts.scale = 2.0";
+    let arabic = Scene { outputs: &["1280x720"], language: "ar_EG.UTF-8", settings, ..Scene::default() }.open();
+    golden!("shell", "bar-swipe-rtl-large", on_the_way(&arabic, (1104, 0, 176, 64), between));
+}
+
+#[test]
+fn the_bar_goes_along_with_the_overview() {
+    let way = |at| Command::Hold { overview: Some(at), workspace: None };
+    for (name, dark) in [("dark", true), ("light", false)] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x960@60*2"], settings: &settings, ..Scene::default() }.open();
+        golden!("shell", &format!("bar-overview-{name}"), on_the_way(&stage, (0, 0, 1280, 64), way));
+    }
+}
+
+#[test]
+fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
+    for dark in [true, false] {
+        let settings = format!("appearance.dark = {dark}");
+        let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
+        for command in [Command::Overview { view: 1 }, Command::Overview { view: 0 }] {
+            let cost = stage.desk.cost(|| {
+                stage.desk.control(&command);
+                stage.desk.advance(Duration::from_millis(500));
+            });
+            let bar = cost.commits.iter().filter(|((role, ..), _)| *role == u32::from(Role::Panel));
+            assert_eq!(bar.map(|(_, commits)| commits).sum::<u64>(), 1, "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn the_bar_stays_as_it_was_when_the_shell_is_killed() {
+    let stage = Scene { outputs: &["1280x720"], settings: "appearance.dark = false", ..Scene::default() }.open();
+    let before = stage.bar(1, 32);
+    let shell = stage.desk.report().shell.unwrap();
+    std::process::Command::new("kill").args(["-9", &shell.to_string()]).status().unwrap();
+    stage.desk.until("the shell is gone", |report| report.surfaces.is_empty());
+    stage.desk.frame();
+    assert!(stage.bar(1, 32) == before);
 }

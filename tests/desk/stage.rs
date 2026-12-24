@@ -79,6 +79,10 @@ impl Scene<'_> {
         shell.extend(self.focus.map(Into::into));
         let outputs = self.outputs.iter().map(ToString::to_string).collect();
         let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
+        // Where a window opens depends on the room that the bars leave.
+        let panels = self.outputs.len();
+        let drawn = move |report: &Report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() >= panels;
+        desk.until("the bars are there", drawn);
         let mut app = desk.connect();
         let mut windows = Vec::new();
         for name in self.windows {
@@ -91,8 +95,7 @@ impl Scene<'_> {
         // Not on the bar, which is under where it begins.
         desk.control(&Command::Pointer { x: 320., y: 300. });
         let stage = Stage { desk, app, windows, folder };
-        let panels = self.outputs.len();
-        stage.rest(|report| report.surfaces.iter().filter(|s| s.picture.is_some()).count() >= panels);
+        stage.rest(drawn);
         stage
     }
 }
