@@ -30,6 +30,9 @@ def click(path, count, gap):
         os.write(fd, b"".join(struct.pack("qqHHi", 0, 0, *e) for e in (*events, (EV_SYN, 0, 0))))
 
     time.sleep(1.5)  # The compositor has to find the device first.
+    for step in (20, -19):  # A pointer that never moved is over no window in some compositors.
+        send((EV_REL, 0, step), (EV_REL, 1, step))
+        time.sleep(0.05)
     with open(path, "w") as log:
         for _ in range(count):
             # An uneven pause, so that the clicks do not lock onto the refresh.

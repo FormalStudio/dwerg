@@ -149,7 +149,7 @@ int main(int c, char **a) {
   for (uint32_t i = 0; i < ni; i++) VK(vkCreateSemaphore(v.dev, &si, NULL, &done[i]));
   static double ft[MAX];
   int n = 0;
-  double start = now_ms(), last = 0, next = start;
+  double start = now_ms(), last = 0, next = start, lit = 0;
   for (int i = 0; now_ms() - start < secs * 1000 && i < MAX; i++) {
     int k = i % F;
     if (cap) {
@@ -160,7 +160,9 @@ int main(int c, char **a) {
     }
     VK(vkWaitForFences(v.dev, 1, &fence[k], 1, ~0ull));
     SDL_Event e;
-    while (SDL_PollEvent(&e)) flash[i] |= e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+    // The answer stays for 30 ms, or an uncapped game would replace it before it is shown.
+    while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) lit = now_ms() + 30;
+    flash[i] = now_ms() < lit;
     uint32_t im;
     VkResult r = vkAcquireNextImageKHR(v.dev, sc, 2000000000, got[k], 0, &im);
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
