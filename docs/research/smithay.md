@@ -180,8 +180,9 @@ Run on 2026-12-24 in the `dwerg-dev` image on the skaibox.
 * `cargo test --features test_all_features`: 104 unit tests and 98 doc tests pass, 11 doc tests are marked ignored upstream.
 * Clippy with `-D warnings` passes for smithay, anvil, smallvil and smithay-drm-extras. anvil and `wlcs_anvil` build.
 * These feature sets check: Dwerg's four (`wayland_frontend, renderer_gl, use_system_lib, desktop`), `backend_drm` alone, `backend_drm, backend_gbm`.
-* wlcs against anvil, run before the review's fixes: the same result for each of 1,237 tests on upstream `907cdaa7` and on the branch (196 pass, 701 fail, 340 skipped). The four
-  filters upstream's CI runs have no failure. Most of the 701 stop early: 341 test windows attach a buffer before the first
+* wlcs against anvil, 1,225 tests: 196 pass, 695 fail, 334 skipped, on upstream `907cdaa7` and on the branch. Before the review's fixes each test had the same result on
+  both; after them the three counts are the same. The four
+  filters upstream's CI runs have no failure. Most of the 695 stop early: 341 test windows attach a buffer before the first
   configure, which Smithay refuses, and 266 time out. What such a test would have checked after that point is not compared.
 * Nothing here ran on a display: tearing, the VRR retry, the cursor moves and the overlay cursor compile and, where noted, have tests of
   their bookkeeping. The NVIDIA framebuffer stall was found and fixed on `formal`; this version of the patch has not run on NVIDIA.
