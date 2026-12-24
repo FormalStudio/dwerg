@@ -314,7 +314,8 @@ impl State {
             node.transform.scale = (sheet.scale * fit).into();
             node.opacity = opacity.into();
             let color = Color { a: (0.55 * sheet.height) as f32, ..Color::default() };
-            node.shadow = Some(Shadow { offset: 18. * sheet.height, blur: 30. * sheet.height, spread: 0., color });
+            let shadow = Shadow { offset: 18. * sheet.height, blur: 30. * sheet.height, spread: 0., color };
+            node.shadows = vec![shadow.into()];
             node.visible = true;
         }
         !still

@@ -130,6 +130,34 @@ fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i
     window
 }
 
+/// It is on the workspace that is seen, but no pixel of it is.
+#[test]
+fn a_window_beside_its_output_draws_once_a_second_until_it_comes_in() {
+    let desk = Desk::start(&["640x480@60"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (-100., 100.), (100, 50), GREEN);
+    desk.advance(ms(500));
+    let mut answers_in = |width: i32, time: u64| {
+        let mut answers = 0;
+        let mut callback = window.surface.frame(&app.handle, ());
+        app.paint(&window.surface, (width, 50), GREEN);
+        window.surface.commit();
+        for _ in 0..time / 10 {
+            desk.advance(ms(10));
+            app.sync();
+            if !app.told(&callback).is_empty() {
+                answers += 1;
+                callback = window.surface.frame(&app.handle, ());
+                app.paint(&window.surface, (width, 50), GREEN);
+                window.surface.commit();
+            }
+        }
+        answers
+    };
+    assert_eq!(answers_in(100, 3_050), 3);
+    assert!(answers_in(150, 1_000) > 25, "one that is seen draws in each frame");
+}
+
 fn click(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
     desk.control(&Command::Button { code: LEFT, pressed: true });

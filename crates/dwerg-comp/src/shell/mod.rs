@@ -20,7 +20,7 @@ use dwerg_protocol::server::{
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
-use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene};
+use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene, Snap};
 use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
@@ -338,7 +338,8 @@ impl State {
             let Some(layer) = self.desktop.layer(on, place::layer(role)) else { return };
             let node = Node {
                 material: material(role),
-                shadow: place::shadow(role),
+                shadows: place::shadow(role).into_iter().map(Into::into).collect(),
+                snap: if role == Role::DragIcon { Snap::Off } else { Snap::Edges },
                 clip: !matches!(role, Role::BarItem | Role::Labels | Role::DragIcon),
                 visible: false,
                 ..Node::new(Rect::default(), Content::None)

@@ -58,9 +58,9 @@ fn a_picker_opens_at_the_caret_and_types_while_the_app_keeps_the_focus() {
     let (mut shell, picker, method) = picker(&desk);
     toggle(&desk, "emoji-picker");
     desk.frame();
-    // Its left edge is 20 left of the caret, and it is 8 under the line.
+    // Its left edge is 20 left of the caret, and it is 8 under the line. Its shadow reaches 6 to the side and 4 up.
     let at = |x, y| desk.capture(1).at(x, y);
-    assert_eq!([at(180, 220 + 8 + 50), at(180, 226), at(78, 270)], [rgba(BLUE), rgba(GREEN), rgba(GREEN)]);
+    assert_eq!([at(180, 220 + 8 + 50), at(180, 223), at(73, 270)], [rgba(BLUE), rgba(GREEN), rgba(GREEN)]);
     shell.sync();
     assert_eq!(shell.told(&method), ["Field { active: 1, purpose: Value(Url) }"]);
 

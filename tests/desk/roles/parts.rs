@@ -20,11 +20,12 @@ fn stop(part: &DwergSurfaceV1, at: u32, source: (f64, f64), rect: (f64, f64, f64
     part.add_stop(at, source.0, source.1, rect.0, rect.1, rect.2, rect.3, 0., 0., 0., 1., 0);
 }
 
-/// An open popup whose picture is red on the left and blue on the right half, with parts.
+/// An open popup with square corners whose picture is red on the left and blue on the right half, with parts.
 fn popup(desk: &Desk, shell: &mut App, parts: impl Fn(&DwergSurfaceV1)) -> Part {
     let popup = shell.part(Role::Popup, "calendar", None, (200, 100));
     shell.paint_with(&popup.surface, (200, 100), |x, _| if x < 100 { RED } else { BLUE });
     parts(&popup.role);
+    popup.role.set_radius(0.);
     popup.role.open();
     popup.surface.commit();
     shell.sync();
