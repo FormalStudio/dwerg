@@ -171,6 +171,49 @@ fn what_nothing_takes_flies_home() {
 }
 
 #[test]
+fn what_was_carried_lands_once_whatever_happens_on_its_way() {
+    let escape = |desk: &Desk, scene: &mut Scene, drag: &DwergDragV1| {
+        let landed = |scene: &mut Scene| scene.told(drag).last().is_some_and(|last| last == "Landed");
+        let steps = (0..100).take_while(|_| !landed(scene)).inspect(|_| desk.advance(ms(10))).count();
+        assert!(steps < 100 && is_red(desk, CORNER.0 + 50., CORNER.1 + 50.), "it waits for the next picture");
+        key(desk, ESCAPE, true);
+        key(desk, ESCAPE, false);
+        scene.popup.surface.commit();
+    };
+    let gone = |_: &Desk, scene: &mut Scene, _: &DwergDragV1| {
+        scene.popup.role.destroy();
+        scene.popup.surface.destroy();
+    };
+    type Way<'a> = &'a dyn Fn(&Desk, &mut Scene, &DwergDragV1);
+    let ways: [(&str, Way<'_>); 2] = [("Escape", &escape), ("without the surface", &gone)];
+    for (name, way) in ways {
+        for accepted in [false, true] {
+            let desk = Desk::start(&["640x480"]);
+            let mut scene = scene(&desk);
+            let drag = scene.lift(&desk);
+            point(&desk, CORNER.0 + 250., CORNER.1 + 150.);
+            button(&desk, false);
+            // Accepted, it goes to the same place as home.
+            drag.finish(accepted.into(), 30., 30., 40., 40.);
+            scene.shell.sync();
+            desk.advance(ms(50));
+            way(&desk, &mut scene, &drag);
+            scene.shell.sync();
+            desk.advance(ms(1500));
+            let told = scene.told(&drag);
+            let count = |what: &str| told.iter().filter(|event| *event == what).count();
+            assert_eq!(
+                [count("Dropped"), count("Landed"), count("Cancelled")],
+                [1, 1, 0],
+                "{name}, {accepted}: {told:?}"
+            );
+            assert_eq!(told.last().unwrap(), "Landed");
+            assert!(!is_red(&desk, CORNER.0 + 50., CORNER.1 + 50.), "{name}, {accepted}: nothing is left");
+        }
+    }
+}
+
+#[test]
 fn a_drag_whose_press_is_over_is_cancelled() {
     let desk = Desk::start(&["640x480"]);
     let mut scene = scene(&desk);
