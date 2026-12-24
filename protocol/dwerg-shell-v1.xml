@@ -401,7 +401,7 @@
       <description summary="have the pointer carry something">
         The icon is a surface with the drag_icon role, on any output, and is shown with its last commit. From here on
         the surfaces get wl_pointer.leave and no release; the drag object tells the rest. When the press is over
-        already, cancelled follows.
+        already, cancelled and landed follow.
       </description>
       <arg name="id" type="new_id" interface="dwerg_drag_v1"/>
       <arg name="icon" type="object" interface="dwerg_surface_v1"/>
@@ -559,7 +559,15 @@
 
     <event name="cancelled">
       <description summary="the drag is over without a drop">
-        Escape, a lock, or no button held any more. The shell destroys the object.
+        Escape, a lock, or no button held any more. The icon flies back to where it came from.
+      </description>
+    </event>
+
+    <event name="landed">
+      <description summary="the icon is where it belongs">
+        In the rectangle that finish named, or back where it came from. There it stays until the surface it lies on
+        commits the picture that has the thing itself, or for 100 ms. Sent once in every drag, also when the icon went
+        in another way. The shell destroys the object.
       </description>
     </event>
   </interface>

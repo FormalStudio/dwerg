@@ -114,6 +114,7 @@ fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
     assert!(steps < 30, "it took {steps} steps of 20 ms");
     // The rest of its way is less than a pixel and takes 150 ms.
     desk.advance(ms(180));
+    assert_eq!(scene.told(&drag).last().unwrap(), "Landed");
     assert!(arrived(), "it waits for the picture that has it");
     scene.popup.surface.commit();
     scene.shell.sync();
@@ -157,9 +158,14 @@ fn what_nothing_takes_flies_home() {
         end(&mut scene, &drag);
         desk.advance(ms(150));
         assert!(!is_red(&desk, 600., 400.) && !is_red(&desk, home.0 + 15., home.1 + 15.), "end {i}: on its way");
-        desk.advance(ms(1000));
-        assert!(!is_red(&desk, home.0, home.1), "end {i}: it is gone, and the original is there");
+        let landed = |scene: &mut Scene| scene.told(&drag).last().is_some_and(|last| last == "Landed");
+        assert!(!landed(&mut scene), "end {i}: on its way");
+        let steps = (0..50).take_while(|_| !landed(&mut scene)).inspect(|_| desk.advance(ms(20))).count();
+        assert!(steps < 50 && is_red(&desk, home.0, home.1), "end {i}: it lies there until the original is whole");
+        scene.popup.surface.commit();
         scene.shell.sync();
+        desk.frame();
+        assert!(!is_red(&desk, home.0, home.1), "end {i}: it is gone, and the original is there");
         scene.shell.forget();
     }
 }
@@ -174,7 +180,7 @@ fn a_drag_whose_press_is_over_is_cancelled() {
     let serial = scene.shell.serial(&scene.shell.pointer);
     button(&desk, false);
     let drag = scene.popup.role.start_drag(&scene.icon.role, 0., 0., serial, &scene.shell.handle, ());
-    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    assert_eq!(scene.told(&drag), ["Cancelled", "Landed"]);
     desk.frame();
     assert!(!is_red(&desk, CORNER.0 + 60., CORNER.1 + 60.));
 }
@@ -359,7 +365,7 @@ fn with_reduced_motion_what_was_let_go_fades_out_here_and_in_there() {
         assert!(half(red(to)) && red(hand) == 0., "and comes where it belongs: {} and {}", red(to), red(hand));
         assert_eq!(red(middle(to)), 0., "it is never on the way");
         desk.advance(ms(70));
-        assert_eq!(red(to), if accepted == 1 { 1. } else { 0. }, "until the picture there has it, or is seen again");
+        assert_eq!(red(to), 1., "until the picture there has it");
         rest(&desk);
         assert_eq!(red(to), 0.);
     }

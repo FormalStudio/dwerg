@@ -51,12 +51,16 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
             }
             Request::StartDrag { id, icon, hotspot_x, hotspot_y, serial } => {
                 let drag = init.init(id, drag::Object);
-                let Some(icon) = state.shell.of(&icon) else { return drag.cancelled() };
+                let from = state.shell.of(object).map(|from| from.surface.clone());
+                let (Some(icon), Some(from)) = (state.shell.of(&icon), from) else {
+                    drag.cancelled();
+                    return drag.landed();
+                };
                 if icon.role != Role::DragIcon {
                     return object.post_error(Error::WrongRole, "the icon is not a drag_icon");
                 }
                 let icon = icon.surface.clone();
-                return state.start_drag(drag, icon, Point::new(hotspot_x, hotspot_y), Serial::from(serial));
+                return state.start_drag(drag, icon, from, Point::new(hotspot_x, hotspot_y), Serial::from(serial));
             }
             other => other,
         };

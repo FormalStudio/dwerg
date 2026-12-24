@@ -65,6 +65,8 @@ pub(super) struct Drag {
     carry: Carry,
     /// The middle of the place where it lay.
     home: (f64, f64),
+    /// The surface whose next picture has it once it has landed: first the one it came from.
+    to: WlSurface,
     /// Its size as a share of what the hand gives it, so that it fits where it is set down.
     fit: Motion,
     opacity: Motion,
@@ -75,15 +77,26 @@ pub(super) struct Drag {
 }
 
 impl State {
-    pub(super) fn start_drag(&mut self, object: DwergDragV1, icon: WlSurface, hotspot: Point, serial: Serial) {
-        let Some(pointer) = self.seats.pointer_handle() else { return object.cancelled() };
-        let held = if pointer.has_grab(serial) {
-            let start = pointer.grab_start_data();
-            start.map(|start| (Holder::Button(start.button), start.location, self.pointer()))
-        } else {
-            self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), (at.x, at.y).into(), at))
+    pub(super) fn start_drag(
+        &mut self,
+        object: DwergDragV1,
+        icon: WlSurface,
+        from: WlSurface,
+        hotspot: Point,
+        serial: Serial,
+    ) {
+        let pointer = self.seats.pointer_handle();
+        let held = match pointer.as_ref().filter(|pointer| pointer.has_grab(serial)) {
+            Some(pointer) => {
+                let start = pointer.grab_start_data();
+                start.map(|start| (Holder::Button(start.button), start.location, self.pointer()))
+            }
+            None => self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), (at.x, at.y).into(), at)),
         };
-        let Some((holder, pressed, at)) = held else { return object.cancelled() };
+        let (Some(pointer), Some((holder, pressed, at))) = (pointer, held) else {
+            object.cancelled();
+            return object.landed();
+        };
         self.end_drag();
         let now = self.now();
         let size = crate::surface::surface_size(&icon).unwrap_or_default();
@@ -97,6 +110,7 @@ impl State {
             holder,
             carry,
             home,
+            to: from,
             fit: Motion::at(1.),
             opacity: Motion::at(1.),
             over: None,
@@ -197,11 +211,11 @@ impl State {
         let Some(drag) = &mut self.shell.drag else { return };
         if still {
             let home = drag.home;
-            return self.fade_over(home, 1., Self::end_drag);
+            return self.fade_over(home, 1., Self::land);
         }
         drag.carry.release(now, Way::Home, &[drag.home]);
         let carry = drag.carry;
-        self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::end_drag);
+        self.fly(rests_at(now, |time| carry.has_landed(0, time)), Self::land);
     }
 
     /// Lets it go. `then` is done at `until`.
@@ -249,12 +263,13 @@ impl State {
         let now = self.now();
         let place = drag.over.as_ref().filter(|_| rect.width > 0. && rect.height > 0.).and_then(|over| {
             let (corner, inside) = (self.shell_rect(&over.root)?, self.in_frame(self.shell.index(&over.root)?, rect));
-            Some(Rect::new(corner.x + inside.x, corner.y + inside.y, rect.width, rect.height))
+            let place = Rect::new(corner.x + inside.x, corner.y + inside.y, rect.width, rect.height);
+            Some((over.root.clone(), place))
         });
         let size = crate::surface::surface_size(&drag.icon).unwrap_or(rect.size());
         let still = self.settings.appearance.reduced_motion;
         let Some(drag) = &mut self.shell.drag else { return };
-        let Some(place) = place else {
+        let Some((root, place)) = place else {
             if still {
                 let gone = self.fade(0.);
                 return self.fly(gone, Self::end_drag);
@@ -264,6 +279,7 @@ impl State {
             drag.fit.to(now, 0.3, style);
             return self.fly(now + style.duration, Self::end_drag);
         };
+        drag.to = root;
         let fits = (place.width / size.width.max(1.)).min(place.height / size.height.max(1.));
         let middle = (place.x + place.width / 2., place.y + place.height / 2.);
         if still {
@@ -279,14 +295,15 @@ impl State {
     fn land(&mut self) {
         let timer = self.after(HANDOVER, Self::end_drag);
         if let Some(drag) = &mut self.shell.drag {
+            drag.object.landed();
             drag.phase = Phase::Landed(timer);
         }
     }
 
     /// A surface has another picture. One that a thing has just arrived in has it in that picture.
     pub(super) fn handed_over(&mut self, root: &WlSurface) {
-        let landed = self.shell.drag.as_ref().filter(|drag| matches!(drag.phase, Phase::Landed(_)));
-        if landed.and_then(|drag| drag.over.as_ref()).is_some_and(|over| over.root == *root) {
+        let landed = |drag: &Drag| matches!(drag.phase, Phase::Landed(_)) && drag.to == *root;
+        if self.shell.drag.as_ref().is_some_and(landed) {
             self.end_drag();
         }
     }
@@ -294,6 +311,9 @@ impl State {
     fn end_drag(&mut self) {
         let node = self.carried_node();
         let Some(drag) = self.shell.drag.take() else { return };
+        if !matches!(drag.phase, Phase::Landed(_)) {
+            drag.object.landed();
+        }
         if let Phase::Dropped(timer) | Phase::Flying(timer) | Phase::Landed(timer) = drag.phase {
             self.cancel(timer);
         }
