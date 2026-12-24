@@ -708,8 +708,8 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 | --- | --- | --- |
 | Nothing, or a surface with nothing in it (no buffer, or one transparent pixel) | an overlay that hides itself gives scanout back | no |
 | The cursor | its own plane. Where there is none, the overlay plane | only without either |
-| An overlay (Discord, MangoHud), a toast of Steam's, the volume OSD, a call, a critical banner | drawn into a small buffer of the screen's GPU and offered to the overlay plane. That drawing may wait for the game, the game's flips do not wait for it. No blur, since that reads the game's picture | only if the plane is refused or taken. Then until the frame after it has gone |
-| Other banners | held back by [Games](#games) | no |
+| An overlay (Discord, MangoHud), a toast of Steam's, the volume OSD, a call, a critical banner, the [game panel](design/games.md#what-it-costs) | drawn into a small buffer of the screen's GPU and offered to the overlay plane. That drawing may wait for the game, the game's flips do not wait for it. No blur, since that reads the game's picture | only if the plane is refused or taken. Then until the frame after it has gone |
+| Other banners | held back by [Games](#games) and given [afterwards as one](design/games.md#notifications-while-playing) | no |
 | Bar, dash, dock, plugins' desktop layer | under a fullscreen window, and not drawn | no |
 | Round corners, shadow, hairline | a fullscreen window has none, whatever it has in a window, and nothing is drawn over it for a corner | no |
 | Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |

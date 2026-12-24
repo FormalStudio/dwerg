@@ -260,7 +260,7 @@ What each allows, read on 24 December 2026:
 
 ### macOS in detail
 
-**From macOS 27.3 a Mac app starts its own.** ActivityKit, `ActivityConfiguration` and `DynamicIsland` name that version ([ActivityKit](https://developer.apple.com/documentation/activitykit), [`Activity`](https://developer.apple.com/documentation/activitykit/activity), [`ActivityConfiguration`](https://developer.apple.com/documentation/widgetkit/activityconfiguration)). 27.3 came out on 14 December 2026.
+**From macOS 27.3 a Mac app starts its own.** ActivityKit, `ActivityConfiguration` and `DynamicIsland` name that version ([ActivityKit](https://developer.apple.com/documentation/activitykit), [`Activity`](https://developer.apple.com/documentation/activitykit/activity), [`ActivityConfiguration`](https://developer.apple.com/documentation/widgetkit/activityconfiguration)). 27.3 came out on 14 December 2026 ([releases](https://developer.apple.com/news/releases/)).
 
 | | An iPhone's, on the Mac | The Mac app's own |
 | --- | --- | --- |
