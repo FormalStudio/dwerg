@@ -41,6 +41,10 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
+    // The C library asks for huge ones on ARM, and they take three times the memory.
+    if let Err(error) = dwerg_services::use_small_pages() {
+        tracing::warn!("keeps huge pages: {error}");
+    }
     let arguments = Arguments::parse();
     if arguments.no_plugins {
         tracing::info!("starts without plugins");

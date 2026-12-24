@@ -1,13 +1,17 @@
 use std::{
     collections::HashMap,
     hash::{BuildHasher, RandomState},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, PoisonError},
     time::Duration,
 };
 
-use rustix::fs::{Access, access};
+use rustix::{
+    fs::{Access, access},
+    thread::disable_transparent_huge_pages,
+};
 use zbus::{
     Connection,
     connection::Builder,
@@ -204,6 +208,9 @@ impl Run<'_> {
         if let Some(folder) = &self.folder {
             command.current_dir(folder);
         }
+        // The shell goes without huge pages, which a program inherits.
+        // SAFETY: this is one system call, and nothing else runs between the fork and the program.
+        unsafe { command.pre_exec(|| Ok(disable_transparent_huge_pages(false)?)) };
         let ended = command.status()?;
         if ended.success() { Ok(()) } else { Err(std::io::Error::other(format!("setsid: {ended}"))) }
     }
@@ -394,5 +401,26 @@ mod tests {
         let gone = App { exec: vec!["no-such-program".into()], ..app(false, &mark) };
         let failed = async_io::block_on(start_on(Err(zbus::Error::InvalidReply), &gone, &Start::Open, None));
         assert!(matches!(failed, Err(Failed::NoProgram(name)) if name == "no-such-program"));
+    }
+
+    #[test]
+    fn an_app_has_huge_pages_when_the_shell_has_none() {
+        let mark = mark("pages");
+        let status = mark.join("status");
+        disable_transparent_huge_pages(true).unwrap();
+        let exec = ["cp", "/proc/self/status", &status.display().to_string()].map(str::to_owned).to_vec();
+        let app = App { exec, ..app(false, &mark) };
+        async_io::block_on(start_on(Err(zbus::Error::InvalidReply), &app, &Start::Open, None)).unwrap();
+        let begin = std::time::Instant::now();
+        let pages = loop {
+            let text = std::fs::read_to_string(&status).unwrap_or_default();
+            if let Some(line) = text.lines().find(|line| line.starts_with("THP_enabled:")) {
+                break line.to_owned();
+            }
+            assert!(begin.elapsed() < Duration::from_secs(10), "the app did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(pages, "THP_enabled:\t1");
+        std::fs::remove_dir_all(&mark).unwrap();
     }
 }
