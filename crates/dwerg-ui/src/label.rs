@@ -11,9 +11,9 @@ const WIDEST: f32 = 400.;
 
 impl Style {
     /// The pill of a label, for its text. One that is wider than it may be needs an element that cuts it short.
-    pub fn label(&self) -> Div {
+    pub fn label(&self, step: Type) -> Div {
         let tip = Tip { fill: black().opacity(0.9), ink: white(), radius: self.label_height() / 2. };
-        tip.apply(self.text(div(), Type::Body), self.shell.look.grid).px(BESIDE)
+        tip.apply(self.text(div(), step), self.shell.look.grid).px(BESIDE)
     }
 
     /// How high a label is.
@@ -22,9 +22,9 @@ impl Style {
     }
 
     /// How wide the label with this text is.
-    pub fn label_width(&self, text: &SharedString, window: &Window) -> Pixels {
+    pub fn label_width(&self, text: &SharedString, step: Type, window: &Window) -> Pixels {
         let beside = (BESIDE + self.shell.look.grid.hair()) * 2.;
-        (self.text_width(text, window).ceil() + beside).min(self.widest_label())
+        (self.text_width(text, step, window).ceil() + beside).min(self.widest_label())
     }
 
     /// The most that a label is wide.

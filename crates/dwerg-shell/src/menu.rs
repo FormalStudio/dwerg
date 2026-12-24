@@ -81,7 +81,8 @@ pub fn open(
         lines.extend((!lines.is_empty()).then_some(None));
         lines.extend(section.into_iter().map(Some));
     }
-    let widest = lines.iter().flatten().map(|row| style.text_width(&row.label, window)).fold(px(0.), Pixels::max);
+    let widest =
+        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
     let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2.;
     let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
     let height = height(&heights(&lines, &style), place.room - around(&style)) + around(&style);

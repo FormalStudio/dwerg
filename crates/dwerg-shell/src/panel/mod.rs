@@ -32,7 +32,7 @@ pub use time::Clock;
 use crate::{
     focus,
     look::Look,
-    model::{Desktop, Overview},
+    model::{Desktop, Overview, Seen},
     parts::{self, Part},
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
@@ -71,6 +71,7 @@ pub struct Shown {
 pub struct Panel {
     shown: Shown,
     display: DisplayId,
+    seen: Seen,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -127,8 +128,13 @@ pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App)
 impl Panel {
     fn new(shown: Shown, display: DisplayId, items: Items, cx: &mut Context<Self>) -> Self {
         cx.observe(&shown.desktop, |panel, desktop, cx| {
+            let seen = desktop.read(cx).seen(panel.display, cx);
+            if seen == panel.seen {
+                return;
+            }
+            panel.see(seen);
             // In the overview the search entry goes before it.
-            if panel.keyboard && desktop.read(cx).overview != Overview::Closed {
+            if panel.keyboard && panel.seen.overview != Overview::Closed {
                 panel.set_keyboard(false, cx);
             }
             cx.notify();
@@ -137,9 +143,11 @@ impl Panel {
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
-        Self {
+        let seen = shown.desktop.read(cx).seen(display, cx);
+        let mut panel = Self {
             shown,
             display,
+            seen: Seen::default(),
             items,
             fades: Fades::default(),
             focus,
@@ -149,12 +157,19 @@ impl Panel {
             views: [0; 2],
             places: Places::default(),
             parts: Vec::new(),
-        }
+        };
+        panel.see(seen);
+        panel
     }
 
-    /// The compositor's number of its display, once that is known.
-    fn output(&self, desktop: &Desktop, cx: &App) -> Option<u32> {
-        desktop.output(self.display, cx).map(|(id, _)| id)
+    fn see(&mut self, seen: Seen) {
+        // The end that the overview left keeps the workspace that was in view there.
+        if seen.moving {
+            self.views[usize::from(seen.overview != Overview::Closed)] = seen.at;
+        } else {
+            self.views = [seen.at; 2];
+        }
+        self.seen = seen;
     }
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
@@ -198,10 +213,9 @@ impl Panel {
             ScrollDelta::Pixels(pixels) => (pixels.y + pixels.x).as_f32(),
         };
         let waits = self.stepped.is_some_and(|last| last.elapsed() < STEP);
-        let desktop = self.shown.desktop.read(cx);
-        let Some(output) = self.output(desktop, cx).filter(|_| by != 0. && !waits) else { return };
+        let Some(output) = self.seen.output.filter(|_| by != 0. && !waits) else { return };
         self.stepped = Some(Instant::now());
-        desktop.step(output, if by < 0. { 1 } else { -1 });
+        self.shown.desktop.read(cx).step(output, if by < 0. { 1 } else { -1 });
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -215,14 +229,13 @@ impl Panel {
 
     /// An item with its name, or nothing while it has nothing to show.
     fn item(&self, item: Item, drawn: Ink, style: &Style, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
-        let desktop = self.shown.desktop.read(cx);
         let ink = match drawn {
             Ink::Desktop => style.bar.ink,
             Ink::Overview => Look::of(cx).overview.bar.ink,
         };
         let (name, content): (SharedString, AnyElement) = match item {
             Item::Workspaces => {
-                let (count, at) = self.output(desktop, cx).map_or((0, 0), |output| desktop.view(output));
+                let Seen { workspaces: count, at, .. } = self.seen;
                 if count == 0 {
                     return None;
                 }
@@ -239,7 +252,7 @@ impl Panel {
                 (clock.spoken.clone(), style.bar_clock(clock.text.clone()).into_any_element())
             }
             Item::Input => {
-                let layout = desktop.layout().filter(|_| desktop.layouts.len() > 1)?;
+                let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
             }
             Item::Status => {
@@ -247,7 +260,7 @@ impl Panel {
                 (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
             }
         };
-        let open = item == Item::Workspaces && desktop.overview != Overview::Closed;
+        let open = item == Item::Workspaces && self.seen.overview != Overview::Closed;
         // GPUI takes the pointer for where it was last, also when it has left the window.
         let held = if window.is_window_hovered() { self.held(item) } else { Held::default() };
         let time = style.time();
@@ -306,19 +319,17 @@ impl Panel {
 
     /// What the compositor draws of it, now that everything has its place.
     fn pieces(&self, style: &Style, cx: &App) -> Pieces {
-        let desktop = self.shown.desktop.read(cx);
-        let count = self.output(desktop, cx).map_or(0, |output| desktop.view(output).0);
         Pieces {
             desktop: style.bar,
             overview: Look::of(cx).overview.bar.ink,
             // Half a pixel, as far as the display has one.
             hairline: px(1. / style.shell.look.grid.scale().round().max(1.)),
             lit: self.places.lit.get().map(|pill| (pill, OPEN)),
-            dots: self.places.dots.get().map(|row| (Dots::new(style, count), row)),
+            dots: self.places.dots.get().map(|row| (Dots::new(style, self.seen.workspaces), row)),
             rtl: style.is_rtl(),
             views: self.views,
-            overview_is: match desktop.overview {
-                _ if desktop.moving => Is::Moving,
+            overview_is: match self.seen.overview {
+                _ if self.seen.moving => Is::Moving,
                 Overview::Closed => Is::Closed,
                 _ => Is::Open,
             },
@@ -339,14 +350,6 @@ impl Render for Panel {
         let look = Look::of(cx);
         let style = look.desktop.on(window);
         let two = Pieces::two_inks(style.bar.ink, look.overview.bar.ink);
-        let desktop = self.shown.desktop.read(cx);
-        let at = self.output(desktop, cx).map_or(0, |output| desktop.view(output).1);
-        // The end that the overview left keeps the workspace that was in view there.
-        if desktop.moving {
-            self.views[usize::from(desktop.overview != Overview::Closed)] = at;
-        } else {
-            self.views = [at; 2];
-        }
         self.places = Places::default();
         let rtl = style.is_rtl();
         let panel = cx.entity();

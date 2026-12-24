@@ -1,21 +1,32 @@
 //! Pieces of a surface that the compositor places and moves by itself. `docs/PROTOCOL.md`, "Parts", has the rules.
 
-use dwerg_protocol::client::dwerg_surface_v1::{Attach, DwergSurfaceV1};
+use dwerg_protocol::client::dwerg_surface_v1::DwergSurfaceV1;
 use dwerg_ui::gpui::{Bounds, Hsla, Pixels, Point, Rgba, Size, transparent_black};
 
-pub use dwerg_protocol::client::dwerg_surface_v1::{Driver, Kind};
+pub use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, Kind};
 
 /// A piece, and the number that takes it from stop to stop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
     /// What it shows.
     pub kind: Kind,
+    /// The point its rectangles count from.
+    pub attach: Attach,
+    /// The window whose preview that is a point of, or 0.
+    pub target: u32,
     /// The number.
     pub driver: Driver,
     /// How much of the picture it shows. Nothing for one that shows none of it.
     pub size: Size<Pixels>,
     /// How it looks when the number is at the first of each pair, rising.
     pub stops: Vec<(u32, Stop)>,
+}
+
+impl Part {
+    /// A piece that is placed on the surface.
+    pub fn new(kind: Kind, driver: Driver, size: Size<Pixels>, stops: Vec<(u32, Stop)>) -> Self {
+        Self { kind, attach: Attach::Surface, target: 0, driver, size, stops }
+    }
 }
 
 /// How a piece looks at one place of its number.
@@ -62,7 +73,7 @@ pub fn set(role: &DwergSurfaceV1, parts: &[Part]) {
     role.clear_parts();
     for part in parts {
         let [width, height] = [part.size.width, part.size.height].map(f64::from);
-        role.add_part(part.kind, Attach::Surface, 0, part.driver, 0, width, height);
+        role.add_part(part.kind, part.attach, part.target, part.driver, 0, width, height);
         for (at, stop) in &part.stops {
             let Bounds { origin, size } = stop.rect;
             let lengths = [stop.source.x, stop.source.y, origin.x, origin.y, size.width, size.height, stop.radius];

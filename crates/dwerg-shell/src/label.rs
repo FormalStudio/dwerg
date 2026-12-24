@@ -8,7 +8,7 @@ use dwerg_ui::{
         popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
         px, size,
     },
-    style::Style,
+    style::{Style, Type},
 };
 use nd_adwaita::{Fades, ease::OUT_QUAD};
 
@@ -89,10 +89,10 @@ impl Render for Labels {
         }
         let whole = window.viewport_size().width;
         let label = self.last.clone().map(|(text, middle)| {
-            let wide = style.label_width(&text, window);
+            let wide = style.label_width(&text, Type::Body, window);
             let left = (whole - self.parent.width) / 2. + middle - wide / 2.;
             let left = style.shell.look.grid.round(left.min(whole - wide).max(px(0.)));
-            let pill = style.label().id("label").role(Name::Tooltip).aria_label(text.clone());
+            let pill = style.label(Type::Body).id("label").role(Name::Tooltip).aria_label(text.clone());
             pill.absolute().left(left).top(px(0.)).w(wide).opacity(share.a).child(div().truncate().child(text))
         });
         div().relative().size_full().children(label)

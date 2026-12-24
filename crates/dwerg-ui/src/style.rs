@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, time::Instant};
 
 use nd_adwaita::{Grid, shell::Shell};
-use nd_gpui::gpui::{Div, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
+use nd_gpui::gpui::{Div, Font, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
 use nd_theme::{
     Metrics, OsTheme, Preset, Scheme, SystemFonts, TextStyle, TextStyles, ThemeRefinement, ThemeRegistry,
     color::{parse_hex, with_alpha},
@@ -213,31 +213,39 @@ impl Style {
         self.font.clone()
     }
 
-    /// How wide a line of [`Type::Body`] is.
-    pub fn text_width(&self, text: &SharedString, window: &Window) -> Pixels {
+    /// How wide a line of this step is.
+    pub fn text_width(&self, text: &SharedString, step: Type, window: &Window) -> Pixels {
+        let (size, _, weight) = step.measures();
         let run = TextRun {
             len: text.len(),
-            font: font(self.font()),
+            font: Font { weight, ..font(self.font()) },
             color: self.shell.text,
             background_color: None,
             underline: None,
             strikethrough: None,
         };
-        window.text_system().layout_line(text, self.shell.look.text_size, &[run], None).width
+        window.text_system().layout_line(text, px(size * self.scale), &[run], None).width
     }
 
     /// An element with the font, size and weight of this step.
     pub fn text<E: Styled>(&self, element: E, step: Type) -> E {
-        let (size, line, weight) = match step {
-            Type::Title => (BODY, 19., FontWeight::BOLD),
-            Type::Body => (BODY, 19., FontWeight::NORMAL),
-            Type::Caption => (12., 15., FontWeight::NORMAL),
-        };
+        let (size, line, weight) = step.measures();
         element
             .font_family(self.font.clone())
             .text_size(px(size * self.scale))
             .line_height(self.em(line))
             .font_weight(weight)
+    }
+}
+
+impl Type {
+    /// Its size, the height of its line and its weight.
+    fn measures(self) -> (f32, f32, FontWeight) {
+        match self {
+            Self::Title => (BODY, 19., FontWeight::BOLD),
+            Self::Body => (BODY, 19., FontWeight::NORMAL),
+            Self::Caption => (12., 15., FontWeight::NORMAL),
+        }
     }
 }
 

@@ -67,6 +67,28 @@ pub struct Layout {
     pub name: SharedString,
 }
 
+/// What a surface on a display shows of the desktop.
+///
+/// A view keeps one and is drawn again when it has become another. One that reads the [`Desktop`] while it draws is drawn
+/// for every title that changes, since GPUI remembers what was read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The compositor's number of the output, once it has told of it.
+    pub output: Option<u32>,
+    /// The output's size in logical pixels.
+    pub size: (i32, i32),
+    /// How many workspaces it has.
+    pub workspaces: usize,
+    /// Which of them it shows.
+    pub at: usize,
+    /// Where the overview is or is going.
+    pub overview: Overview,
+    /// Whether it is on its way there.
+    pub moving: bool,
+    /// The keyboard layout, when there are several.
+    pub layout: Option<Layout>,
+}
+
 /// All of it, by the compositor's numbers.
 #[derive(Default)]
 pub struct Desktop {
@@ -76,6 +98,8 @@ pub struct Desktop {
     pub workspaces: BTreeMap<u32, Workspace>,
     /// The windows that belong in a list.
     pub windows: BTreeMap<u32, Window>,
+    /// How large the previews of windows are in the overview.
+    pub previews: BTreeMap<u32, (i32, i32)>,
     /// The windows, the one focused last at the end.
     recent: Vec<u32>,
     /// The focused window.
@@ -157,8 +181,10 @@ impl Desktop {
             }
             DesktopEvent::WindowRemoved { window } => {
                 self.windows.remove(&window);
+                self.previews.remove(&window);
                 self.recent.retain(|known| *known != window);
             }
+            DesktopEvent::Preview { window, width, height } => drop(self.previews.insert(window, (width, height))),
             DesktopEvent::Focus { window } => {
                 self.focus = (window != 0).then_some(window);
                 if self.recent.contains(&window) {
@@ -197,6 +223,21 @@ impl Desktop {
     pub fn output(&self, display: DisplayId, cx: &App) -> Option<(u32, &Output)> {
         let uuid = cx.find_display(display)?.uuid().ok()?;
         self.outputs.iter().find(|(_, output)| output.uuid() == uuid).map(|(id, output)| (*id, output))
+    }
+
+    /// What there is to see of it on a display.
+    pub fn seen(&self, display: DisplayId, cx: &App) -> Seen {
+        let (output, size) = self.output(display, cx).map(|(id, output)| (id, output.size)).unzip();
+        let (workspaces, at) = output.map_or((0, 0), |output| self.view(output));
+        Seen {
+            output,
+            size: size.unwrap_or_default(),
+            workspaces,
+            at,
+            overview: self.overview,
+            moving: self.moving,
+            layout: self.layout().filter(|_| self.layouts.len() > 1).cloned(),
+        }
     }
 
     /// GPUI's display of the primary output.

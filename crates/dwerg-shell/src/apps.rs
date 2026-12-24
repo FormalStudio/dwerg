@@ -96,6 +96,11 @@ impl Apps {
         &self.entries
     }
 
+    /// The app that a window belongs to.
+    pub fn of_window(&self, window: u32) -> Option<&Entry> {
+        self.entries.iter().find(|entry| entry.windows.contains(&window))
+    }
+
     /// How many are pinned, and how many are not.
     pub fn counts(&self) -> [usize; 2] {
         let pinned = self.entries.iter().filter(|entry| entry.pinned).count();

@@ -27,6 +27,11 @@ pub fn keyboard(layout: &str) -> SharedString {
     format!("Keyboard, {layout}").into()
 }
 
+/// The button that closes a window.
+pub fn close(title: &str) -> SharedString {
+    format!("Close {title}").into()
+}
+
 pub fn app(name: &SharedString, windows: usize) -> SharedString {
     match windows {
         0 => name.clone(),

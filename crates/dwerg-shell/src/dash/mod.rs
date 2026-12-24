@@ -27,7 +27,7 @@ use crate::{
     label::{self, Labels},
     look::Look,
     menu::{self, Menu, Place, Row},
-    model::{Desktop, Overview},
+    model::{Desktop, Overview, Seen},
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
@@ -117,6 +117,7 @@ impl EventEmitter<Typed> for Dash {}
 /// The dash of a display.
 pub struct Dash {
     display: DisplayId,
+    seen: Seen,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
     /// The largest size of an icon the user wants.
@@ -176,10 +177,18 @@ impl Dash {
         largest: Option<u32>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&desktop, |dash, _, cx| dash.refresh(cx)).detach();
+        cx.observe(&desktop, |dash: &mut Self, desktop, cx| {
+            let seen = desktop.read(cx).seen(dash.display, cx);
+            if seen != dash.seen {
+                dash.seen = seen;
+                dash.refresh(cx);
+            }
+        })
+        .detach();
         cx.observe(&apps, |dash, _, cx| dash.refresh(cx)).detach();
         let mut dash = Self {
             display,
+            seen: desktop.read(cx).seen(display, cx),
             desktop,
             apps,
             largest,
@@ -239,9 +248,7 @@ impl Dash {
     }
 
     fn shape(&self, grid: Grid, cx: &App) -> Shape {
-        let output = self.desktop.read(cx).output(self.display, cx).map(|(_, output)| output.size);
-        // It is told before the dash is made, and the dash goes with it.
-        let (width, height) = output.unwrap_or_default();
+        let (width, height) = self.seen.size;
         Shape::new(grid, self.apps.read(cx).counts(), size(px(width as f32), px(height as f32)), self.largest)
     }
 
@@ -260,7 +267,7 @@ impl Dash {
         self.know(cx);
         cx.notify();
         // The compositor takes the keyboard from it when the overview closes.
-        if self.desktop.read(cx).overview == Overview::Closed {
+        if self.seen.overview == Overview::Closed {
             self.forget_names(cx);
             if self.keyboard {
                 self.set_keyboard(false, cx);
@@ -343,11 +350,10 @@ impl Dash {
 
     /// Opens the menu of an app over its tile.
     fn open_menu(&mut self, id: &SharedString, by_key: bool, window: &Window, cx: &mut Context<Self>) {
-        let output = self.desktop.read(cx).output(self.display, cx).map(|(_, output)| output.size.1);
         let shape = self.shape(Grid::of(window), cx);
         let sections = self.apps.read(cx).offers(id, cx);
         let index = self.apps.read(cx).entries().iter().position(|entry| entry.id == *id);
-        let (Some(output), Some(index)) = (output, index) else { return };
+        let Some(index) = index else { return };
         let row = |(label, offer): (SharedString, Offer)| {
             let (apps, id) = (self.apps.clone(), id.clone());
             Row { label, run: Rc::new(move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx))) }
@@ -359,7 +365,7 @@ impl Dash {
             parent: window.window_handle(),
             over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
             // Between the dash and the bar, with as much free at both ends.
-            room: px(output as f32) - style.bar_height() - shape.size().height - MENU_FREE * 3.,
+            room: px(self.seen.size.1 as f32) - style.bar_height() - shape.size().height - MENU_FREE * 3.,
         };
         let name = self.apps.read(cx).entries()[index].name.clone();
         match menu::open(place, name, sections, &style, by_key, window, cx) {
@@ -396,7 +402,7 @@ impl Dash {
 
     /// Sees to it that the name of the item in use is over it, after a while.
     fn name_item(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let open = self.menu.is_none() && self.desktop.read(cx).overview != Overview::Closed;
+        let open = self.menu.is_none() && self.seen.overview != Overview::Closed;
         let of = self.in_use(window).filter(|_| open).map(|item| (item, self.scrolled));
         let names = &mut self.names;
         if names.of == of {
@@ -457,9 +463,9 @@ impl Dash {
         if !now || self.names.popup.is_some() {
             return;
         }
-        let width = self.desktop.read(cx).output(self.display, cx).map(|(_, output)| px(output.size.0 as f32));
+        let width = px(self.seen.size.0 as f32);
         let style = Look::of(cx).overview.on(window);
-        match label::open(window.window_handle(), self.asked, width.unwrap_or_default(), style, cx) {
+        match label::open(window.window_handle(), self.asked, width, style, cx) {
             Ok(popup) => {
                 shown(&popup, cx);
                 self.names.popup = Some(popup);
@@ -627,7 +633,7 @@ impl Render for Dash {
             let place = div().absolute().left(layout.in_list(start, long)).top((tile - high) / 2.);
             place.child(soft(fades, move || style.dash_line(&shape).into_any_element()))
         });
-        let open = self.desktop.read(cx).overview == Overview::Apps;
+        let open = self.seen.overview == Overview::Apps;
         let (side, ink) = (shape.icon(), style.shell.text);
         let icon =
             move || glyph(Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"), side, ink, nd_adwaita::button::STROKE);

@@ -9,6 +9,7 @@ use crate::{
     look::Look,
     model::{Action, Desktop},
     panel::{self, Panel, Shown},
+    previews::{self, Previews},
     search::{self, Leaves, Search},
 };
 
@@ -18,6 +19,8 @@ pub struct Shell {
     shown: Shown,
     apps: Entity<Apps>,
     bars: HashMap<DisplayId, Entity<Panel>>,
+    /// The labels of the windows in the overview.
+    previews: HashMap<DisplayId, Entity<Previews>>,
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
@@ -30,7 +33,15 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
-        let shell = cx.new(|_| Self { settings, shown, apps, bars: HashMap::new(), dash: None, search: None });
+        let shell = cx.new(|_| Self {
+            settings,
+            shown,
+            apps,
+            bars: HashMap::new(),
+            previews: HashMap::new(),
+            dash: None,
+            search: None,
+        });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
@@ -102,6 +113,7 @@ impl Shell {
     fn cover(&mut self, cx: &mut App) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
+        self.previews.retain(|display, _| displays.contains(display));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -112,6 +124,10 @@ impl Shell {
                     tracing::error!("no panel: {error:#}");
                     cx.quit();
                 }
+            }
+            match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(previews) => drop(self.previews.insert(display, previews)),
+                Err(error) => tracing::error!("no labels for windows: {error:#}"),
             }
         }
     }

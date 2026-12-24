@@ -54,7 +54,7 @@ impl Pieces {
         let mut parts = Vec::new();
         let by_overview = |kind, size, closed: Stop, open: Stop| {
             let stops = if closed == open { vec![(0, closed)] } else { vec![(0, closed), (1, open)] };
-            Part { kind, driver: Driver::Overview, size, stops }
+            Part::new(kind, Driver::Overview, size, stops)
         };
         let two = Self::two_inks(self.desktop.ink, self.overview);
         if two {
@@ -101,7 +101,7 @@ impl Pieces {
             let ink = inks[usize::from(self.overview_is == Is::Open)];
             (Driver::Workspace, (0..dots.count()).map(|at| (at as u32, seen(at, ink))).collect())
         };
-        Part { kind: Kind::Solid, driver, size: Size::default(), stops }
+        Part::new(Kind::Solid, driver, Size::default(), stops)
     }
 }
 
