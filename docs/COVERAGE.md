@@ -15,6 +15,7 @@ which that list does not have.
 | Top bar with clock and status icons | must | 1D, his layout 2M |
 | Workspace indicator in Activities | must | 1D |
 | Desktop wallpaper, light and dark | must | 1B draws it, 1F loads it, 2G has the setting |
+| Bar at the bottom, on every display, hiding |  | 2M |
 | Hot corner | must | 2B |
 | Menu open, close, switch by sliding | must | 2F |
 | Quick settings grid and submenus | must | 2F |
@@ -54,8 +55,8 @@ which that list does not have.
 | Close, activate, drag windows there | must | 1D for the buttons, 2C |
 | Drag a window to a workspace or monitor | must | 2C |
 | Dynamic workspaces | must | 1A, as a setting: he uses nine fixed ones |
-| Workspaces on the primary monitor only | must | 1A, as a setting: he uses workspaces per output |
-| Dash with pin, reorder, running dots | must | 1D |
+| Workspaces on the primary monitor only | must | 1A, as a setting: together, or separate per output as he uses them |
+| Dash with pin, reorder, running dots | must | 1D, one part with the dock in 3H |
 | App grid with pages | must | 3C |
 | Folders | must | 3C |
 | Drag reorder over pages | must | 3C |
@@ -69,6 +70,7 @@ which that list does not have.
 | --- | --- | --- |
 | Three-finger overview and workspace swipes | must | 2B, the rules 1A |
 | Interrupt any animation with a swipe | must | 1A |
+| Scroll speed for touchpad and mouse, per device and per app |  | 2B |
 | Touch screen gestures | should | M5; touch itself 2B |
 | All default keybindings | must | 2B |
 | User changes to keybindings | must | 2B |
@@ -158,7 +160,7 @@ which that list does not have.
 | aurora-shell | the table below |
 | now-playing | 2H |
 | aurora-topbar | 2M |
-| user-theme | 2G, tokens 1D |
+| user-theme | 2P, tokens 1D |
 | dash-to-dock | 3H |
 | clipboard-indicator | 4C |
 | appindicatorsupport | 2M |
@@ -210,12 +212,21 @@ which that list does not have.
 | Accessibility tree on | 2E keeps the bus, 4D for the shell |
 | Dock favourites | 1D for the dash, 3H |
 | Fonts, icons, cursor | 2G, to apps through 2L and 2D |
-| Flexoki theme | 2G, tokens 1D |
+| Flexoki theme | 2P, to every app; tokens 1D |
+| Colours from the wallpaper, as he had them in FormalShell | 2P |
 | Displays: mixed scale and rate, reference white, removable card | 2A |
 | Backlight in perceived steps | 3E |
 | H.264 encoder for recordings | 3F |
 | Touch ID in lock and greeter | 2K, 3A |
 | Touch ID for polkit | 2L |
+
+## GNOME's apps for settings
+
+| App | Package |
+| --- | --- |
+| Settings | 3G |
+| Tweaks | 3G, switch by switch in [`design/settings.md`](design/settings.md) |
+| Extensions, Extension Manager | 4A, as the Plugins page of Settings |
 
 ## Session services
 

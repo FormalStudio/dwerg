@@ -104,6 +104,9 @@ The rules per role (focus, modality, what a click outside does, input region, ch
   The OSD appears with its commit. After 100 ms without one it appears with its last picture, and the new value moves in when it comes.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
+* **Authentication stands alone.** The role of the authentication dialog closes every popup and takes the whole picture, the bar and every plugin's part
+  included, so nothing can sit beside it and pretend to belong to it.
+* **A plugin's part has no role of its own.** The shell draws it, in the role of the part it replaces, and the compositor cannot tell the difference.
 * **Typing without focus.** One popup at a time may borrow the keyboard: it gets keys while the app keeps its focus, and
   it can commit text into that app. See [the emoji picker](#the-emoji-picker).
 * **Shown or not.** The compositor says when a surface cannot be seen: covered, output off, locked, or closed. Frame
@@ -197,7 +200,8 @@ crates/
   dwerg-ui         tokens and controls for GNOME's look                   nd-gpui, nd-theme
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates
-  dwerg-settings   the typed settings file, watched by both processes     serde
+  dwerg-settings   records, layers, the files, watched by both processes  serde
+  dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-session    the systemd session, its end, restore, report          zbus
   dwerg-portal     the portal backend                                     protocol, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
@@ -216,10 +220,13 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 One async stack: async-io, with a calloop executor in the compositor and GPUI's in the shell. No tokio.
 
-**Settings** are one typed TOML file in `~/.config/dwerg`, with defaults in code. Both processes watch it and swap
-the whole value; an invalid file leaves the last good one in place. Settings of an output (scale, rate, brightness, white
-point, HDR gain, safe area, workspace pins) are one record, because the owner's four extensions for them are one
-subject.
+**Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
+the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
+value whole. A mistake in the user's file leaves the last good version in place; a wrong value in a plugin's layer is dropped alone. A plugin that
+is turned off takes its layer with it. **One record per setting** in `dwerg-settings` (key, type, range, default, label, search words, what a plugin may do) is
+the source of the file's checks, the controls and search of the Settings app, and the permission dialog. The keys are in
+[`design/settings.md`](design/settings.md). Settings of an output (scale, rate, brightness, white point, HDR gain, safe area, workspace pins) are one
+record, because the owner's four extensions for them are one subject.
 
 ## The scene and its motion
 
@@ -235,8 +242,13 @@ next frame will be seen.
   spring. Both are closed formulas of time: no steps are added up, so a missed frame changes nothing about the next one,
   and there is no jump at any moment.
 * **Gestures set the value.** While fingers are down, the progress is the finger's, with no filter behind it: filtering
-  is lag. On release the speed comes from the last 150 ms, as in GNOME, the target from where that speed would end, and
-  the spring starts with it.
+  is lag. On release the speed comes from the events of the last 150 ms, the target from where that speed would end, and
+  the spring starts with it. **A rest before the release is no speed:** with no event in those 150 ms the nearest step wins. GNOME keeps the
+  speed from before the rest there, so a finger that has stopped still flings (`docs/research/gnome/gestures.md`).
+* **A swipe catches everything,** also a workspace switch started by a key, which GNOME does not allow. The workspace becomes the active one
+  on release and not when the motion ends, so what is typed next goes to the right window.
+* **Speed and curves are data.** `motion.speed` divides times and stiffens springs alike, and a curve is a checked table, never a function
+  that somebody else's code answers per frame. Neither touches a gesture under the finger, and reduced motion wins over both.
 * **One progress for the overview.** Windows, workspaces, dash, search, panel corners and blur all read the same value. A
   finger, a key and a click on the hot corner drive the same thing and can take it from each other.
 * **Moving pictures are not snapped to pixels.** Smithay's rescale element rounds its rectangle, which makes slow zooms
@@ -307,6 +319,77 @@ where a compositor does not grant it.
   its next picture could have two bars or none. Commits between the request and the acknowledgement are therefore held, for 100 ms at most.
 
 **Settings:** rounding on or off, the radius, an exception per app (also in the window menu), and the button layout.
+
+## Colours
+
+The desktop has GNOME's own colours with an accent (the default), a fixed theme such as Flexoki, or colours made from the wallpaper. In each case
+the shell, NativeDesktop apps, GTK, Qt and the terminals get the same palette at once. Package 2P owns this.
+
+### Where a palette comes from
+
+**`dwerg-theme` makes it itself:** a function from a picture of 128 px, a scheme and a contrast level to one palette, dark and light. It links
+`material-colors` 0.5 (MIT or Apache-2.0), a port of Google's Material colour library.
+
+| Considered | Why not |
+| --- | --- |
+| Linking `matugen` | GPL-2.0-or-later, and Dwerg is MIT |
+| Running `matugen` | A process and a config file written for each change. The ranking of the picture's colours is only in its debug output, which FormalShell parses (`fs-theme/src/matugen.rs`). It renders templates before anybody has checked the contrast |
+
+Of the two copies that exist, **FormalShell's `matugen.rs` is not taken**: it writes config files for the external program. Its Flexoki roles
+(`flexoki.rs`) are, with the notice. **nd-theme's `matugen.rs` stays** where it is. It only reads a finished `theme.json`, and that is
+the file Dwerg writes for NativeDesktop apps.
+
+**The user's own templates keep working.** If `matugen` is installed and `~/.config/matugen/config.toml` exists, the shell runs it afterwards
+with the colour that was picked (`matugen color hex`). Its result is matugen's own palette, without the correction below, and nothing waits for it.
+
+**Contrast is checked, not assumed.** Material promises 4.5:1 for a tone difference of 50; by its own formula the least is 4.48 (tones 100 and 50). So `dwerg-theme`
+has the list of all pairs of text and surface that the tokens allow, computes each ratio from the final 8-bit colours, and moves the text's
+tone away from the surface until it is 4.5:1, or 3:1 for icons and outlines that carry meaning. Fixed themes go through the same step: Flexoki's second text
+`#878580` is 4.0:1 on its popup colour `#282726`. This holds for what is drawn with our tokens. An app's own style sheet can still pair them badly.
+
+### How it reaches a running app
+
+Tested on 2026-12-24 in a container with GTK 4.24.2, GTK 3.24.52, libadwaita 1.10.0, Qt 6.12.1 and Qt 5.15.19, by changing the files under an open window. For GTK the setting was changed inside the
+app, to the value the portal's signal gives it; Qt got the signal itself. The whole way through the portal is the test of 2P.
+
+| | Gets | What makes it read again | Seen |
+| --- | --- | --- | --- |
+| Shell, title bars | the palette as tokens | the shell swaps it and tells the compositor | not built |
+| NativeDesktop | `~/.local/state/dwerg/theme.json` | `nd-theme` watches the file. It looks for an app's own file and FormalShell's today; Dwerg's path is one more | its own live test does this for an app's file |
+| **GTK 4, libadwaita** | `~/.config/gtk-4.0/dwerg.css`, imported by `gtk.css` | GTK reads `gtk.css` once, but parses it again, imports included, when a media feature changes. The portal's `contrast` therefore goes from 0 to 2 and back at once. GTK takes 2 as "less", which no style sheet asks for, and libadwaita turns high contrast on for 1 only. 2 is not a value the portal defines, so it does not stay | new colours within 12 ms of the change; high contrast stays off |
+| **GTK 3** | a theme of ours, on top of `adw-gtk3` if that is installed | GTK 3 reads a theme when its **name** changes, so there are two, `dwerg-a` and `dwerg-b`, used in turn | yes |
+| **Qt 6** | a `kdeglobals` in a folder of ours, added to `XDG_CONFIG_DIRS` | Qt's own KDE theme, built into it, reads it again after the portal's signal for `org.kde.kdeglobals.General`, `ColorScheme`. The session sets `QT_QPA_PLATFORMTHEME=kde` and `KDE_SESSION_VERSION=6` | new colours after 99 ms. No package is needed. `qt6ct` waits 3 s after a change of its file (`qt6ctplatformtheme.cpp`), so it is not used |
+| Ghostty, kitty, Alacritty | a colour file that their config imports | `SIGUSR2`, `SIGUSR1`, and Alacritty watches its files | read in their documents and source, not run |
+| Everything else | dark or light, and the accent, through the Settings portal | its signal | libadwaita takes the nearest of its nine accents from it |
+
+**What cannot follow while it runs,** and gets the colours when it is started again:
+
+* An app with GTK 4 older than 4.20, whose style sheets have no media features, and one that was started before `gtk.css` had the import.
+* Qt 5. It reads the file at its start and has no listener.
+* Terminals not named above, and programs inside a terminal with colours of their own.
+
+**What gets dark, light and at most the accent:** Flatpak apps, which cannot see these files unless the user opens the folders to them, Firefox, Chromium and Electron.
+
+**The user's files stay the user's.** Everything Dwerg writes is in files of its own, and the only change to a file of the user is one line: the import at the
+top of `gtk.css` or of a terminal's config. What follows that line in the file wins over ours. When the file cannot be written, or
+defines the same colours itself as the owner's `gtk.css` does today, Settings says so and shows the line. Going back to GNOME's
+colours removes the files, the line and the theme's name, and puts back the theme that was set before. A running GTK 4 app then shows its
+defaults (tested). Qt 6 is the exception: without the file its KDE theme would be light on a dark desktop, so the file stays and holds GNOME's colours.
+
+### One change on the screen
+
+Each toolkit needs its own time, so without help the windows would change one after the other. The compositor hides that, as GNOME does for its dark
+style (`js/ui/layout.js`, `ScreenTransition`: the old picture for 250 ms, then 500 ms of fading):
+
+1. The compositor's worker decodes the wallpaper and sends the shell a copy of 128 px. The desktop still shows the old one.
+2. The shell's worker makes the palette and says `recolour`. The compositor keeps the last picture of each output and draws it on top, under the pointer. Input
+   goes on.
+3. The shell writes the files, each by renaming a finished one into place, and then has the portal send its signals. The compositor changes wallpaper and title bars beneath.
+4. When every visible window has committed, or after 250 ms, the old picture fades out over 500 ms and is dropped.
+
+An output with a fullscreen window is not held. An app that is later than 250 ms changes during the fade or after it, which is the one case where a
+change can be seen on its own. With no answer from the shell for 500 ms the wallpaper changes alone. The files are written again only if
+the palette differs.
 
 ## Two built-in features that set requirements
 
@@ -438,6 +521,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
 | Pointer motion over a still desktop | 1 composited frame an event at most, two cursor rectangles of damage | no cursor in the spike |
 | Shader compilations after the first frame | 0 | not counted |
+| A change of colours | 1 full-screen quad a frame more until the fade ends, then none, and the held pictures are freed | not in the spike |
 | Readings of window corners | 1 per window, state and format; 0 while it is resized or at rest | not in the spike |
 
 **Memory in CI.** Anonymous memory only, on x86-64 with 4 KB pages, with 5% of slack. PSS is reported and not judged there: it
@@ -529,6 +613,7 @@ again. Nothing the user's other programs send can end the lock.
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
+| Colours | Every pair of text and surface at 4.5:1 in dark and light, for each scheme, over a set of difficult wallpapers: one grey, black, white, one pure red, yellow and blue, a photo of snow, one of a night, and a picture of 1x1. Then a GTK 3, a GTK 4, a Qt 6 and a NativeDesktop window open while the wallpaper changes | `dwerg-theme`, `tests/desk` |
 | Buffers that are not ready | In the container, a blocker the test holds and lets go: the logic, without a device. The real `linux-drm-syncobj` protocol needs a DRM device, so it runs in the VM. A missing device is a failure there, and `just ci` prints the test as not run | `dwerg-comp/tests`, `dev/vm` |
 | Whole desktop | `Desk`: compositor, real shell and clients in one container, driven by keys and finger traces | `tests/desk` |
 | Against GNOME | Both desktops in one VM, the same scripted input; pictures, latency and memory after each milestone | `dev/lab` |

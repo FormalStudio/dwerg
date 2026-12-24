@@ -168,7 +168,9 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `windows.attach-dialogs` | switch | false | a | T | |
 | `windows.modifier` | `"super"`, `"alt"`, `"none"` | `"super"` | s | T G | |
 | `windows.modifier-resizes` | switch: right button resizes | false | s | T G | |
-| `windows.corner-radius` | `"app"`, or 0 to 24 px | `"app"` | a | X | |
+| `windows.round-corners` | switch | true **new** | s | O X | |
+| `windows.corner-radius` | `"gnome"`, or 0 to 24 px | `"gnome"` | a | X | |
+| `apps."<id>".round-corners` | switch | as `windows.round-corners` | a, also in the window menu | O | |
 | `tiling.edges` | `"halves"`, `"quarters"`, `"off"` | `"quarters"` **new** | s | S X I | |
 | `tiling.together` | switch: neighbours resize together | true **new** | s | X | |
 | `tiling.gap`, `tiling.outer-gap` | 0 to 64 px | 0, 0 | s | X | |
@@ -182,15 +184,18 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
-* `windows.corner-radius = "app"` leaves a window's own corners. A number clips all of them alike.
+* The corners are for windows that drew square ones. What an app has rounded itself stays, so a radius of another size does not change GTK's windows.
 
 ### Appearance and motion
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
 | `appearance.style` | `"light"`, `"dark"`, `"sun"`, or two times | `"light"`: GNOME's dark shell and light apps | s | S X I | |
-| `appearance.accent` | one of GNOME's nine, a colour, `"wallpaper"` | `"blue"` | s | S X | |
-| `appearance.theme` | a theme's name | `"dwerg"` | s | T X O | |
+| `appearance.theme` | `"gnome"`, `"wallpaper"`, or the name of a fixed theme such as `"flexoki"` | `"gnome"` | s | T X O | |
+| `appearance.accent` | one of GNOME's nine, a colour, `"wallpaper"`, `"theme"` | `"blue"`; `"theme"` when the theme is not GNOME's | s | S X | |
+| `appearance.wallpaper-scheme` | `"tonal"`, `"content"`, `"vibrant"`, `"expressive"`, `"neutral"`, `"monochrome"` | `"tonal"` | s, with the theme `"wallpaper"` | O | |
+| `appearance.wallpaper-colour` | 1 to 4, the picture's strongest colours in order, or a colour | 1 | s, as swatches | O | |
+| `appearance.recolour` | list of `"gtk"`, `"qt"`, `"terminals"`, `"matugen"` | all | s | O | never |
 | `appearance.colours.<token>` | colour | the theme's | f | X O | |
 | `appearance.radius` | 0 to 2, a factor | 1 | a | X | |
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
@@ -198,13 +203,20 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
-| `appearance.gtk3-theme` | name | `"adw-gtk3"`, if installed | a | T | |
+| `appearance.gtk3-theme` | name | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
 | `fonts.interface`, `.document`, `.monospace` | font and size | GNOME's | s | T O | |
 | `fonts.scale` | 0.5 to 3 | 1 | s | S T | |
 | `fonts.hinting`, `.antialiasing` | as in Tweaks | `"slight"`, `"greyscale"` | a | T | |
 | `motion.speed` | 0.25 to 4, or `"off"` | 1 | s | X I | |
 | `motion.reduced` | switch | false | s | S | read |
 | `motion.curves` | a set of curves by name | `"gnome"` | a | X | |
+
+* **Three kinds of colours.** `"gnome"` is GNOME's greys with the accent. `"wallpaper"` makes all colours from the picture, for dark and light. A fixed theme
+  brings its own. `appearance.accent = "wallpaper"` with GNOME's theme takes only the accent from the picture.
+* **`appearance.recolour`** says which apps get the palette besides the shell and NativeDesktop's apps. What is taken off the list has its files and its import line
+  removed at once. `"matugen"` runs the user's own templates, if there are any. How each gets it, and which apps have to be started
+  again, is in [ARCHITECTURE.md](../ARCHITECTURE.md#colours); the page shows that list too.
+* **Contrast has no key.** Text is 4.5:1 in every palette, and high contrast in Accessibility raises it for all three kinds.
 
 `motion.speed` divides times and stiffens springs alike. It does not touch a gesture under the finger. Reduced motion wins over both.
 
@@ -401,9 +413,10 @@ By downloads on 2026-12-24. **D** default, **S** setting, **P** plugin, **no** n
 Fifteen are covered without a plugin or with one we ship. Three are possible for others to write. **Two are not possible**: Desktop Icons NG inside the shell, and Coverflow's
 motion. Parts of three more are not: running scripts (Argos), style sheets (User Themes), blur for any app (Blur my Shell).
 
-## Proposed changes to other files
+## Changes to other files
 
-To paste, package by package. Nothing here has been written into those files.
+As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and `COVERAGE.md` now, except: the layout answer and the gesture action are not in
+0 but in 4A, after its spike; `dock.click` is in 3H alone; the Plugins page is 4A's, since 3G ends a milestone earlier.
 
 | Where | Change |
 | --- | --- |
