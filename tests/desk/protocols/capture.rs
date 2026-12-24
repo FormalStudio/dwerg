@@ -16,7 +16,10 @@ use drm::{
 use dwerg_comp::control::{Command, Gpu};
 use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
-use wayland_client::protocol::{wl_buffer::WlBuffer, wl_shm::Format};
+use wayland_client::{
+    Proxy,
+    protocol::{wl_buffer::WlBuffer, wl_shm::Format},
+};
 use wayland_protocols::{
     ext::{
         foreign_toplevel_list::v1::client::ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
@@ -346,6 +349,10 @@ fn a_window_of_another_size_is_asked_for_with_another_buffer() {
     assert_eq!(stream.next(&desk).bounds(rgba(BLUE)), Some([0., 0., 120., 60.]));
 }
 
+fn is_answered(app: &App, frame: &impl Proxy) -> bool {
+    app.last(frame, "Failed").or(app.last(frame, "Ready")).is_some()
+}
+
 #[test]
 fn a_locked_screen_gives_nothing_away() {
     let desk = with_pointer(&["640x480"]);
@@ -369,29 +376,41 @@ fn a_locked_screen_gives_nothing_away() {
     window.surface.commit();
     other.sync();
     point(&desk, 40., 10.);
-    let refused = |stream: &Stream| stream.app.last(stream.frame.as_ref().unwrap(), "Failed").is_some();
-    for stream in &mut streams {
-        stream.ask(None);
-        assert!(refused(stream), "at once, and nothing waits for the end of the lock");
-    }
-    let [display, _] = &mut streams;
-    let frame = old_frame(&display.app, 0);
-    frame.copy(&display.buffer.buffer);
-    display.app.sync();
-    assert!(display.app.last(&frame, "Failed").is_some());
-    desk.frame();
-    display.app.sync();
-    assert_eq!(display.app.told(&pointer), [""; 0]);
+    let frame = old_frame(&streams[0].app, 0);
+    frame.copy(&streams[0].buffer.buffer);
+    let drawn = desk.cost(|| {
+        for stream in &mut streams {
+            stream.ask(None);
+            desk.frame();
+            stream.app.sync();
+            assert!(!is_answered(&stream.app, stream.frame.as_ref().unwrap()), "a recorder that is refused asks again");
+        }
+    });
+    assert_eq!(drawn.frames.iter().map(|frame| frame.captured).sum::<u64>(), 0);
+    assert!(!is_answered(&streams[0].app, &frame));
+    assert_eq!(streams[0].app.told(&pointer), [""; 0]);
 
+    // Those that wait have the first picture after it, without asking again.
     desk.control(&Command::Lock(false));
-    for stream in &mut streams {
-        stream.next(&desk);
-    }
-    // One that waits already.
-    streams[0].ask(Some((0, 0, 1, 1)));
+    assert!(streams.iter_mut().all(|stream| stream.comes(&desk)));
+    assert!(streams[1].buffer.image().bounds(rgba(GREEN)).is_some());
+    assert!(streams[0].app.last(&frame, "Ready").is_some());
+}
+
+/// On a display so large that the software renderer is still at it when the lock comes.
+#[test]
+fn a_picture_that_is_being_copied_when_the_lock_comes_is_not_given() {
+    let desk = Desk::start(&["7680x4320"]);
+    let mut stream = Stream::output(&desk, Options::empty());
+    desk.control(&Command::Reset);
+    stream.ask(None);
+    assert!((0..20).any(|_| {
+        desk.frame();
+        desk.report().frames.iter().any(|frame| frame.captured > 0)
+    }));
     desk.control(&Command::Lock(true));
-    streams[0].app.sync();
-    assert!(refused(&streams[0]));
+    stream.app.sync();
+    assert!(is_answered(&stream.app, stream.frame.as_ref().unwrap()));
 }
 
 #[test]

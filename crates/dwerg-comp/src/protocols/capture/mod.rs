@@ -237,13 +237,14 @@ fn pixels(size: f64) -> i32 {
 }
 
 impl State {
-    /// Nothing of the screen or a window is given to anybody while it is locked, and every request for it fails.
+    /// Nothing of the screen or a window is given to anybody while it is locked. Copies that are under way fail. Who asks
+    /// waits for the end of the lock: a recorder that is refused asks again at once, or ends.
     pub fn lock_captures(&mut self, locked: bool) {
         self.protocols.captures.locked = locked;
         if locked {
             for stream in &mut self.protocols.captures.streams {
                 stream.owner.point(None);
-                stream.fail_all();
+                stream.fail_copies();
             }
         }
         self.redraw_all();
@@ -304,13 +305,14 @@ impl State {
     fn want(&mut self, is: impl Fn(&Stream) -> bool, wanted: Wanted) {
         let captures = &mut self.protocols.captures;
         let waits = captures.streams.iter().map(|stream| stream.waits(&wanted.client)).sum::<usize>();
-        let refused = captures.locked || waits >= MOST_WANTED;
-        let Some(stream) = captures.streams.iter_mut().find(|stream| !refused && is(stream)) else {
+        let has_room = waits < MOST_WANTED;
+        let locked = captures.locked;
+        let Some(stream) = captures.streams.iter_mut().find(|stream| has_room && is(stream)) else {
             return wanted.answer.fail();
         };
         stream.wanted.push(wanted);
         let of = stream.of;
-        if let Some(output) = self.captured_with(of) {
+        if !locked && let Some(output) = self.captured_with(of) {
             self.redraw(output);
         }
     }
@@ -697,6 +699,10 @@ impl Stream {
     /// Whoever waits for a picture gets none.
     fn fail_all(&mut self) {
         self.wanted.drain(..).for_each(|wanted| wanted.answer.fail());
+        self.fail_copies();
+    }
+
+    fn fail_copies(&mut self) {
         for copy in self.copies.drain(..) {
             self.changes.end(copy.number, false);
             copy.answer.fail();
