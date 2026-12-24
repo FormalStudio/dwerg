@@ -314,8 +314,8 @@ fn the_name_of_an_app_that_is_long_and_of_the_one_with_the_keyboard() {
 }
 
 /// Four that are pinned and one that runs, each with a tile of 60 every 64, from 293 with the first of them.
-fn row() -> Stage {
-    let settings = pinned(4, "");
+fn row(more: &str) -> Stage {
+    let settings = pinned(4, more);
     let stage = Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, ..Scene::default() }.open();
     stage.overview(1);
     stage.point(20., 500.);
@@ -360,7 +360,7 @@ fn let_go(stage: &Stage, moments: &[u64]) -> Vec<Image> {
 
 #[test]
 fn an_app_is_carried_to_another_place() {
-    let stage = row();
+    let stage = row("");
     let rest = stage.desk.capture(1);
     stage.point(ROW[0], ACROSS);
     stage.desk.control(&Command::Button { code: LEFT, pressed: true });
@@ -397,8 +397,31 @@ fn an_app_is_carried_to_another_place() {
 }
 
 #[test]
+fn with_reduced_motion_the_dash_makes_room_at_once() {
+    let more = "appearance.reduced-motion = true";
+    let stage = row(more);
+    stage.desk.control(&Command::Settings { toml: more.into() });
+    stage.carry((ROW[0], ACROSS), (ROW[0] + 10., ACROSS - 20.));
+    let mut pictures = vec![stage.desk.capture(1).part(FILM)];
+    // The hand has to rest for a moment, in the shell's time, before there is room.
+    let room = |x: f64| {
+        let cost = stage.desk.cost(|| {
+            stage.desk.control(&Command::Pointer { x, y: ACROSS - 30. });
+            std::thread::sleep(Duration::from_millis(300));
+            stage.desk.advance(Duration::from_secs(1));
+        });
+        assert_eq!(cost.commits(), 1, "{:?}", cost.commits);
+        stage.desk.capture(1).part(FILM)
+    };
+    pictures.extend([room(ROW[1] + 40.), room(ROW[2] + 40.)]);
+    pictures.extend(let_go(&stage, &[70, 110]));
+    golden!("shell", "dash-moved-still", Image::row(&pictures));
+    assert_eq!(pins(&stage), ["Videos", "Music", "Browser", "Files"]);
+}
+
+#[test]
 fn an_app_that_is_let_go_elsewhere_flies_back() {
-    let stage = row();
+    let stage = row("");
     let rest = stage.desk.capture(1);
     stage.carry((ROW[1], ACROSS), (700., 480.));
     let mut pictures = vec![stage.desk.capture(1).part(FILM)];
@@ -420,7 +443,7 @@ fn an_app_that_is_let_go_elsewhere_flies_back() {
 
 #[test]
 fn the_button_takes_an_app_from_the_pinned_ones() {
-    let stage = row();
+    let stage = row("");
     stage.carry((ROW[2], ACROSS), (ROW[5], ACROSS));
     golden!("shell", "dash-unpin", stage.foot(1, 160));
     let_go(&stage, &[]);
@@ -476,7 +499,20 @@ fn apps_that_do_not_fit_scroll_under_a_carried_one() {
     let scene = Scene { outputs: &["800x600"], settings: &settings, apps: &apps, windows: &[], ..Scene::default() };
     let stage = scene.open();
     stage.overview(1);
-    stage.carry((46., 554.), (720., 554.));
+    // Two points over the same place, of which the second is near enough to the end.
+    stage.carry((46., 554.), (678., 554.));
+    let first = |stage: &Stage| stage.desk.capture(1).part((20, 520, 100, 60));
+    let rest = first(&stage);
+    let later = |stage: &Stage| {
+        std::thread::sleep(Duration::from_millis(500));
+        stage.settle();
+        first(stage)
+    };
+    assert!(later(&stage) == rest, "they wait");
+    stage.point(700., 554.);
+    assert!(later(&stage) != rest, "they scroll");
+    stage.point(720., 554.);
+    stage.settle();
     golden!("shell", "dash-carried-far", stage.foot(1, 120));
     let_go(&stage, &[]);
     let pins = pins(&stage);

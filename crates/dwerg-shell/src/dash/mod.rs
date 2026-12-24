@@ -634,7 +634,10 @@ impl Dash {
                     true => dash.hovered = Some(hovered.clone()),
                     false => drop(dash.hovered.take_if(|item| *item == hovered)),
                 }
-                cx.notify();
+                // Items also go from under the pointer while it carries one, which shows nothing.
+                if dash.carry.is_none() {
+                    cx.notify();
+                }
             }))
             .on_click(click)
             .when_some(self.app_of(&item), |button, id| {

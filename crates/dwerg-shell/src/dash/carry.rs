@@ -210,6 +210,10 @@ impl Dash {
                 let here = surface.is_some() && surface.as_ref() == self.surface.as_ref().map(Surface::role);
                 carry.hand = here.then_some((target, px(x as f32)));
                 self.look_below_hand(window, cx);
+                // Only a frame finds that the hand is near an end.
+                if self.layout(window, cx).shape.overflow() > px(0.) {
+                    cx.notify();
+                }
             }
             DragEvent::Dropped => self.set_down(window, cx),
             DragEvent::Cancelled => {
@@ -228,13 +232,16 @@ impl Dash {
         if over == carry.over {
             return;
         }
-        carry.over = over;
+        let before = std::mem::replace(&mut carry.over, over);
         carry.opens = None;
-        cx.notify();
         let Over::Place(place) = over else {
             carry.gap = None;
+            cx.notify();
             return;
         };
+        if before == Over::Button {
+            cx.notify();
+        }
         carry.opens = Some(cx.spawn(async move |dash, cx| {
             cx.background_executor().timer(RESTS).await;
             let opened = dash.update(cx, |dash, cx| {
