@@ -1510,6 +1510,7 @@ dependencies = [
 name = "dwerg-test"
 version = "0.1.0"
 dependencies = [
+ "drm",
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",

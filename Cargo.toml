@@ -39,6 +39,7 @@ anyhow = "1"
 bitflags = "2"
 calloop-wayland-source = "0.4"
 clap = { version = "4", features = ["derive"] }
+drm = "0.14"
 libc = "0.2"
 material-colors = "0.5"
 png = "0.18"
@@ -110,7 +111,7 @@ dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
-  "dwerg-comp", "dwerg-render", "dwerg-protocol", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
+  "dwerg-comp", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
   "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
 ]
 
