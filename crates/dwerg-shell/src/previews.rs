@@ -14,7 +14,7 @@ use nd_adwaita::{Fades, Glyph, ease::OUT_QUAD, fade::Held};
 use nd_icons::Icon;
 
 use crate::{
-    apps::Apps,
+    apps::{Apps, one_line},
     icon::AppIcon,
     look::Look,
     model::{Desktop, Overview},
@@ -122,7 +122,7 @@ impl Previews {
             let done = surface.window().update(cx, |_, window, cx| {
                 let wanted = previews.read_with(cx, |previews, cx| {
                     let style = Look::of(cx).overview.on(window);
-                    previews.sheet(&previews.windows, &style, window).size()
+                    previews.sheet(&previews.windows, &style, window).0.size()
                 })?;
                 if window.viewport_size() != wanted {
                     window.resize(wanted);
@@ -135,10 +135,12 @@ impl Previews {
         });
     }
 
-    fn sheet(&self, windows: &[Labelled], style: &Style, window: &Window) -> Sheet {
-        let wide = |of: &Labelled| style.caption_width(&of.title, of.preview, window);
-        let titles: Vec<_> = windows.iter().map(wide).collect();
-        Sheet::new(style, &titles, self.room)
+    /// The picture for these windows, and what it says of their titles.
+    fn sheet(&self, windows: &[Labelled], style: &Style, window: &Window) -> (Sheet, Vec<SharedString>) {
+        let most = Sheet::widest(style, windows.len(), self.room);
+        let text = |of: &Labelled| style.caption_text(&of.title, of.preview, most, window);
+        let (titles, widths): (Vec<_>, Vec<_>) = windows.iter().map(text).unzip();
+        (Sheet::new(style, &widths, self.room), titles)
     }
 
     /// Has the compositor show the picture in these pieces, from the commit on that this frame ends with.
@@ -148,11 +150,6 @@ impl Previews {
             self.parts = parts;
         }
     }
-}
-
-/// A title without what would begin another line.
-fn one_line(title: &str) -> SharedString {
-    title.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
 /// The pieces of one window, for the compositor.
@@ -192,18 +189,18 @@ impl Render for Previews {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).overview.on(window);
         // A picture of the old size has no room for the new ones yet.
-        let sheet = self.sheet(&self.windows, &style, window);
+        let (sheet, titles) = self.sheet(&self.windows, &style, window);
         let fits = window.viewport_size() == sheet.size();
-        let sheet = if fits {
+        let (sheet, titles) = if fits {
             self.drawn = self.windows.clone();
-            sheet
+            (sheet, titles)
         } else {
             self.sheet(&self.drawn, &style, window)
         };
         let time = style.time();
         let mut all = Vec::new();
         let mut parts = Vec::new();
-        for (of, cell) in self.drawn.iter().zip(sheet.cells()) {
+        for ((of, title), cell) in self.drawn.iter().zip(titles).zip(sheet.cells()) {
             let id = of.window;
             parts.extend(pieces(id, cell, &style));
             let place = |at: Bounds<Pixels>| div().absolute().left(at.left()).top(at.top());
@@ -221,7 +218,7 @@ impl Render for Previews {
             let icon = AppIcon::new(&of.icon, cell.icon.size.width, window, cx).draw();
             let icon = div().id(("icon", id)).role(Name::Button).aria_label(of.title.clone()).on_click(go).child(icon);
             let go = cx.listener(move |previews, _, _, cx| previews.desktop.read(cx).activate(id));
-            let title = style.caption_pill(of.title.clone()).w(cell.title.size.width).id(("title", id)).on_click(go);
+            let title = style.caption_pill(title).w(cell.title.size.width).id(("title", id)).on_click(go);
             let press = |pressed| {
                 cx.listener(move |previews: &mut Self, _: &_, _, cx: &mut Context<Self>| {
                     previews.fades.set_pointer(id, |held| held.pressed = pressed);

@@ -2,6 +2,7 @@
 
 use nd_adwaita::surface::Tip;
 use nd_gpui::gpui::{Div, Pixels, SharedString, Styled, Window, black, div, px, white};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::style::{Style, Type};
 
@@ -10,10 +11,10 @@ const BESIDE: Pixels = px(12.);
 const WIDEST: f32 = 400.;
 
 impl Style {
-    /// The pill of a label, for its text. One that is wider than it may be needs an element that cuts it short.
+    /// The pill of a label, for the text that [`Style::label_text`] makes for it.
     pub fn label(&self, step: Type) -> Div {
         let tip = Tip { fill: black().opacity(0.9), ink: white(), radius: self.label_height() / 2. };
-        tip.apply(self.text(div(), step), self.shell.look.grid).px(BESIDE)
+        tip.apply(self.text(div(), step), self.shell.look.grid).px(BESIDE).whitespace_nowrap()
     }
 
     /// How high a label is.
@@ -21,10 +22,21 @@ impl Style {
         self.shell.look.line_height + (px(6.) + self.shell.look.grid.hair()) * 2.
     }
 
-    /// How wide the label with this text is.
-    pub fn label_width(&self, text: &SharedString, step: Type, window: &Window) -> Pixels {
+    /// What a label that may be this wide says of a text, and how wide it is with that. One that is cut short closes
+    /// round what is left.
+    pub fn label_text(&self, text: &SharedString, step: Type, most: Pixels, window: &Window) -> (SharedString, Pixels) {
         let beside = (BESIDE + self.shell.look.grid.hair()) * 2.;
-        (self.text_width(text, step, window).ceil() + beside).min(self.widest_label())
+        let wide = |text: &SharedString| self.text_width(text, step, window).ceil() + beside;
+        let whole = wide(text);
+        if whole <= most {
+            return (text.clone(), whole);
+        }
+        let ends: Vec<_> = text.grapheme_indices(true).map(|(end, _)| end).collect();
+        let short = |end: usize| SharedString::from(format!("{}\u{2026}", text[..end].trim_end()));
+        let fits = ends.partition_point(|end| wide(&short(*end)) <= most);
+        let text = short(fits.checked_sub(1).map_or(0, |last| ends[last]));
+        let whole = wide(&text);
+        (text, whole)
     }
 
     /// The most that a label is wide.

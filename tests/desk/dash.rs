@@ -476,12 +476,23 @@ fn the_keyboard_moves_an_app_too() {
         stage.key(code);
         stage.desk.control(&Command::Key { code: ALT, pressed: false });
     };
+    stage.point(20., 300.);
+    // The name over the item is darker than all that is behind it.
+    let name = || {
+        let over = crop(&stage.desk.capture(1), 500, 40);
+        let dark = (0..40).flat_map(|y| (0..960).map(move |x| (x, y))).filter(|(x, y)| over.at(*x, *y)[0] < 20);
+        let [x, _, width, _] = around(dark);
+        x + width / 2
+    };
+    let first = name();
     with_alt(LEFT_KEY);
     assert_eq!(stage.settings(), settings, "the first can not go further back");
     with_alt(RIGHT);
     assert_eq!(pins(&stage), ["Videos", "Browser", "Music"]);
+    assert_eq!(name() - first, 64, "its name goes along");
     with_alt(RIGHT);
     with_alt(RIGHT);
+    assert_eq!(name() - first, 128);
     assert_eq!(pins(&stage), ["Videos", "Music", "Browser"]);
     stage.key(RIGHT);
     with_alt(LEFT_KEY);

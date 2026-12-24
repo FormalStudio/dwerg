@@ -29,7 +29,7 @@ use crate::{
     apps::{Apps, Entry, Offer},
     focus,
     icon::AppIcon,
-    label::{self, Labels},
+    label::{self, Label},
     look::Look,
     menu::{self, Menu, Place, Row},
     model::{Desktop, Overview, Seen},
@@ -191,11 +191,10 @@ pub struct Dash {
 /// The name of the item in use, over it.
 #[derive(Default)]
 struct Names {
-    popup: Option<WindowHandle<Labels>>,
-    /// The item whose name is there or comes, and how far the apps were scrolled.
-    of: Option<(Item, Pixels)>,
+    popup: Option<WindowHandle<Label>>,
+    /// The item whose name is there or comes, where that is, and how far the apps were scrolled.
+    of: Option<(Item, Pixels, Pixels)>,
     comes: Option<Task<()>>,
-    shown: bool,
     /// When the last one went.
     went: Option<Instant>,
 }
@@ -481,19 +480,21 @@ impl Dash {
     /// Sees to it that the name of the item in use is over it, after a while.
     fn name_item(&mut self, window: &Window, cx: &mut Context<Self>) {
         let open = self.menu.is_none() && self.seen.overview != Overview::Closed;
-        let of = self.in_use(window).filter(|_| open).map(|item| (item, self.scrolled));
+        let layout = self.layout(window, cx);
+        let of = self.in_use(window).filter(|_| open);
+        let of = of.and_then(|item| self.left(&item, &layout, cx).map(|left| (item, left, self.scrolled)));
         let names = &mut self.names;
         if names.of == of {
             return;
         }
         let stays = match (&names.of, &of) {
-            (Some((_, before)), Some((_, now))) => before == now,
+            (Some((.., before)), Some((.., now))) => before == now,
             _ => true,
         };
-        let near = names.shown || names.went.is_some_and(|went| went.elapsed() < LABEL_WAITS);
+        let near = names.popup.is_some() || names.went.is_some_and(|went| went.elapsed() < LABEL_WAITS);
         let waits = !(self.keyboard || self.carry.is_some() || of.is_none() || near && stays);
         names.of = of;
-        if waits && names.shown {
+        if waits && names.popup.is_some() {
             self.show_name(None, window, cx);
         }
         self.names.comes = Some(cx.spawn_in(window, async move |dash, cx| {
@@ -510,55 +511,50 @@ impl Dash {
         }));
     }
 
-    /// The name of the item in use and where its middle is.
-    fn said(&self, window: &Window, cx: &App) -> Option<label::Said> {
-        let (item, _) = self.names.of.as_ref()?;
-        let layout = self.layout(window, cx);
-        let (name, left) = match item {
-            Item::Grid if self.carry.is_some() => (words::UNPIN.into(), layout.button()),
-            Item::Grid => (words::APPS.into(), layout.button()),
+    /// The left edge of an item.
+    fn left(&self, item: &Item, layout: &Layout, cx: &App) -> Option<Pixels> {
+        match item {
+            Item::Grid => Some(layout.button()),
             Item::App(id) => {
-                let entries = self.apps.read(cx).entries();
-                let index = entries.iter().position(|entry| entry.id == *id)?;
-                (entries[index].name.clone(), layout.app(index))
+                let index = self.apps.read(cx).entries().iter().position(|entry| entry.id == *id)?;
+                Some(layout.app(index))
             }
+        }
+    }
+
+    /// The name of the item in use and where the item is.
+    fn said(&self, window: &Window, cx: &App) -> Option<label::Said> {
+        let (item, ..) = self.names.of.as_ref()?;
+        let layout = self.layout(window, cx);
+        let left = self.left(item, &layout, cx)?;
+        let name = match item {
+            Item::Grid if self.carry.is_some() => words::UNPIN.into(),
+            Item::Grid => words::APPS.into(),
+            Item::App(id) => self.apps.read(cx).entries().iter().find(|entry| entry.id == *id)?.name.clone(),
         };
-        Some((name, left + layout.shape.tile() / 2.))
+        Some((name, Bounds::new(point(left, px(0.)), size(layout.shape.tile(), layout.shape.size().height))))
     }
 
     fn show_name(&mut self, said: Option<label::Said>, window: &Window, cx: &mut Context<Self>) {
-        let now = said.is_some();
-        if self.names.shown && !now {
-            self.names.went = Some(Instant::now());
-        }
-        self.names.shown = now;
-        let shown = |popup: &WindowHandle<Labels>, cx: &mut Context<Self>| {
-            popup.update(cx, |labels, _, cx| labels.say(said.clone(), cx)).is_ok()
-        };
-        // It is made again when the compositor closed it.
-        self.names.popup.take_if(|popup| !shown(popup, cx));
-        if !now || self.names.popup.is_some() {
-            return;
-        }
-        let width = px(self.seen.size.0 as f32);
-        let style = Look::of(cx).overview.on(window);
-        match label::open(window.window_handle(), self.asked, width, style, cx) {
-            Ok(popup) => {
-                shown(&popup, cx);
-                self.names.popup = Some(popup);
+        let before = self.names.popup.take();
+        let Some(said) = said else {
+            if let Some(popup) = before {
+                self.names.went = Some(Instant::now());
+                cx.defer(move |cx| close(&popup, cx));
             }
-            Err(error) => tracing::error!("no labels: {error:#}"),
+            return;
+        };
+        let style = Look::of(cx).overview.on(window);
+        let drawn = move |cx: &mut App| before.iter().for_each(|popup| close(popup, cx));
+        match label::open(window.window_handle(), said, style, window, cx, drawn) {
+            Ok(popup) => self.names.popup = Some(popup),
+            Err(error) => tracing::error!("no name: {error:#}"),
         }
     }
 
     fn forget_names(&mut self, cx: &mut Context<Self>) {
-        let names = std::mem::take(&mut self.names);
-        if let Some(popup) = names.popup {
-            cx.defer(move |cx| {
-                if let Err(error) = popup.update(cx, |_, window, _| window.remove_window()) {
-                    tracing::debug!("the labels went before: {error}");
-                }
-            });
+        if let Some(popup) = std::mem::take(&mut self.names).popup {
+            cx.defer(move |cx| close(&popup, cx));
         }
         cx.notify();
     }
@@ -680,6 +676,12 @@ impl Dash {
 fn one_more(shape: Shape) -> Shape {
     let [pinned, running] = shape.counts();
     shape.with([pinned + 1, running])
+}
+
+fn close(label: &WindowHandle<Label>, cx: &mut App) {
+    if let Err(error) = label.update(cx, |_, window, _| window.remove_window()) {
+        tracing::debug!("the name went before: {error}");
+    }
 }
 
 /// Whether a key moves the item with the focus, and then whether onwards.

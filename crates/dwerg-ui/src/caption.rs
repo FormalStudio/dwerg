@@ -5,7 +5,7 @@
 
 use nd_adwaita::{Glyph, button::STROKE, glyph};
 use nd_gpui::gpui::{
-    Bounds, Div, Hsla, ParentElement, Pixels, SharedString, Size, Stateful, Styled, Window, div, point, px, size,
+    Bounds, Div, Hsla, ParentElement, Pixels, SharedString, Size, Stateful, Styled, Window, point, px, size,
 };
 
 use crate::style::{Style, Type};
@@ -38,21 +38,46 @@ pub struct Cell {
     pub close: Bounds<Pixels>,
 }
 
+/// How the captions share the room there is.
+struct Rows {
+    icon: Pixels,
+    apart: Pixels,
+    close: Pixels,
+    /// From one row to the next.
+    high: Pixels,
+    rows: usize,
+    columns: usize,
+    /// The most that a title is wide.
+    most: Pixels,
+}
+
+impl Rows {
+    fn new(style: &Style, titles: usize, room: Size<Pixels>) -> Self {
+        let grid = style.shell.look.grid;
+        let [icon, apart, close] = [ICON, APART, style.caption_close()].map(|length| grid.snap(length));
+        let high = icon.max(close + apart + style.label_height()) + apart;
+        let rows = ((room.height / high) as usize).max(1);
+        let beside = icon + apart * 2.;
+        let columns = titles.div_ceil(rows).clamp(1, ((room.width / (beside + close)) as usize).max(1));
+        // Many titles are cut short earlier.
+        let most = room.width / columns as f32 - beside;
+        let most = ((most * grid.scale()).floor() / grid.scale()).max(close);
+        Self { icon, apart, close, high, rows, columns, most }
+    }
+}
+
 impl Sheet {
+    /// How wide each of so many titles can be in a picture that may have this size.
+    pub fn widest(style: &Style, titles: usize, room: Size<Pixels>) -> Pixels {
+        Rows::new(style, titles, room).most
+    }
+
     /// For titles that would be this wide, in a picture that may have this size. The last ones get no caption where there
     /// are more than it has room for.
     pub fn new(style: &Style, titles: &[Pixels], room: Size<Pixels>) -> Self {
-        let grid = style.shell.look.grid;
-        let [icon, apart, close] = [ICON, APART, style.caption_close()].map(|length| grid.snap(length));
+        let Rows { icon, apart, close, high, rows, columns, most } = Rows::new(style, titles.len(), room);
         let beside = icon + apart;
-        let high = icon.max(close + apart + style.label_height()) + apart;
-        let rows = ((room.height / high) as usize).max(1);
-        let narrowest = beside + close + apart;
-        let titles = &titles[..titles.len().min(rows * ((room.width / narrowest) as usize).max(1))];
-        let columns = titles.len().div_ceil(rows).max(1);
-        // Many titles are cut short earlier.
-        let most = room.width / columns as f32 - beside - apart;
-        let most = ((most * grid.scale()).floor() / grid.scale()).max(close);
+        let titles = &titles[..titles.len().min(rows * columns)];
         let widest = titles.iter().fold(close, |widest, title| widest.max((*title).min(most)));
         let cell = |(i, title): (usize, &Pixels)| {
             let corner = point((beside + widest + apart) * (i / rows) as f32, high * (i % rows) as f32);
@@ -80,10 +105,18 @@ impl Sheet {
 }
 
 impl Style {
-    /// The width of a title under a preview that is this wide, or whose width is not known.
-    pub fn caption_width(&self, title: &SharedString, preview: Option<Pixels>, window: &Window) -> Pixels {
-        let most = preview.map_or(self.widest_label(), |wide| wide.clamp(self.em(NARROW), self.widest_label()));
-        self.shell.look.grid.snap(self.label_width(title, Type::Title, window).min(most))
+    /// What is said of a title under a preview that is this wide, or whose width is not known, and how wide that is.
+    /// `most` is what [`Sheet::widest`] has room for.
+    pub fn caption_text(
+        &self,
+        title: &SharedString,
+        preview: Option<Pixels>,
+        most: Pixels,
+        window: &Window,
+    ) -> (SharedString, Pixels) {
+        let widest = preview.map_or(self.widest_label(), |wide| wide.clamp(self.em(NARROW), self.widest_label()));
+        let (title, wide) = self.label_text(title, Type::Title, widest.min(most), window);
+        (title, self.shell.look.grid.snap(wide))
     }
 
     /// The side of the button that closes a window.
@@ -114,7 +147,7 @@ impl Style {
 
     /// The pill of a title.
     pub fn caption_pill(&self, title: SharedString) -> Div {
-        self.label(Type::Title).child(div().truncate().child(title))
+        self.label(Type::Title).child(title)
     }
 }
 

@@ -255,15 +255,15 @@ fn offers(entry: &Entry, app: Option<&Installed>, desktop: &Desktop) -> Vec<Vec<
     vec![windows.collect(), more, quit.into_iter().collect()]
 }
 
-/// GPUI can not measure a text that has several.
-fn one_line(text: &str) -> SharedString {
+/// A text that an app gave. GPUI can not measure one that has several lines.
+pub fn one_line(text: &str) -> SharedString {
     text.split_whitespace().collect::<Vec<_>>().join(" ").into()
 }
 
 fn entries(installed: &AllApps, dock: &Dock, desktop: &Desktop) -> Vec<Entry> {
     let entry = |app: &Installed, pinned| Entry {
         id: app.id.clone().into(),
-        name: app.name.clone().into(),
+        name: one_line(&app.name),
         icon: app.icon.clone().into(),
         pinned,
         windows: Vec::new(),
@@ -299,8 +299,11 @@ fn unknown(number: u32, app_id: &str, title: &str) -> Entry {
         "" => (format!("window {number}"), title),
         _ => (app_id.to_owned(), app_id.rsplit('.').next().unwrap_or(app_id)),
     };
-    let name = if name.is_empty() { words::UNKNOWN_APP } else { name };
-    Entry { id: id.into(), name: name.to_owned().into(), icon: "".into(), pinned: false, windows: Vec::new() }
+    let name = match one_line(name) {
+        name if name.is_empty() => words::UNKNOWN_APP.into(),
+        name => name,
+    };
+    Entry { id: id.into(), name, icon: "".into(), pinned: false, windows: Vec::new() }
 }
 
 #[cfg(test)]
@@ -334,6 +337,13 @@ mod tests {
         assert_eq!(shown(&pins, true, &windows), [std::slice::from_ref(&files), &others].concat());
         assert_eq!(shown(&pins, false, &windows), [files]);
         assert_eq!(shown(&[], true, &[]), []);
+    }
+
+    #[test]
+    fn a_window_of_no_known_app_has_a_name_of_one_line() {
+        let name = |app_id, title| unknown(5, app_id, title).name;
+        assert_eq!(name("org.other.Paint", "A picture"), "Paint");
+        assert_eq!([name("", "Two\nlines"), name("", "\n")], ["Two lines", words::UNKNOWN_APP]);
     }
 
     #[test]
