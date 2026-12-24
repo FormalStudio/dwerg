@@ -273,7 +273,7 @@ impl Sampler<'_> {
         At { now: self.between(stops, at), end }
     }
 
-    fn between(&mut self, stops: &[(f64, Motion)], at: f64) -> f64 {
+    fn between(&mut self, stops: &[Stop], at: f64) -> f64 {
         match gap(stops, at) {
             Some(((_, a), (_, b), share)) => {
                 let (a, b) = (self.motion(a).now, self.motion(b).now);
@@ -437,15 +437,18 @@ struct Axis<'a> {
     move_by: &'a Value,
 }
 
+/// Where a progress has a value, and the value.
+type Stop = (f64, Motion);
+
 /// The two stops a progress is between, and how much of the way it has gone from the first.
-fn gap(stops: &[(f64, Motion)], at: f64) -> Option<(&(f64, Motion), &(f64, Motion), f64)> {
+fn gap(stops: &[Stop], at: f64) -> Option<(&Stop, &Stop, f64)> {
     let next = stops.iter().position(|(position, _)| *position > at)?;
     let (from, to) = (stops.get(next.checked_sub(1)?)?, &stops[next]);
     Some((from, to, (at - from.0) / (to.0 - from.0)))
 }
 
 /// What holds below the first stop or from the last one on.
-fn outer(stops: &[(f64, Motion)], at: f64) -> Option<&Motion> {
+fn outer(stops: &[Stop], at: f64) -> Option<&Motion> {
     let stop = if stops.first().is_some_and(|(first, _)| at < *first) { stops.first() } else { stops.last() };
     stop.map(|(_, motion)| motion)
 }
