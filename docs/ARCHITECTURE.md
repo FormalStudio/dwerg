@@ -146,7 +146,8 @@ list, borrow keys and type. So:
   `overlay` layers. They are always below the lock and the authentication dialogs, and cannot take the keyboard from either. A
   sandboxed app may do so after the user has allowed it once.
   A surface that names no output is on that of the focused window, and closes when that output goes. One that asks for the keyboard always has it
-  before any window does, one that takes it on demand from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
+  before any window does, one that takes it on demand when it appears on `top` or `overlay`, unless the lock, the
+  shell or a menu has it, and from a press on it to the next one beside it, and none that a fullscreen window covers. What bars keep
   free begins below the panel and is at most half of the output each way, or one program could leave no room for windows.
 * The test control interface, which can inject input, is behind a cargo feature that release builds do not have.
 

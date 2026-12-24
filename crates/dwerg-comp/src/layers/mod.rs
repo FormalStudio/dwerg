@@ -44,7 +44,7 @@ pub struct Layers {
     state: WlrLayerShellState,
     /// In the order in which they were made or came into their layer, so the last one of a layer is in front.
     all: Vec<Entry>,
-    /// The one that was pressed on last and may have the keyboard for that.
+    /// The one that has the keyboard on demand, since it appeared or was pressed on last.
     pressed: Option<WlSurface>,
 }
 
@@ -115,11 +115,26 @@ impl State {
                 self.layers.all[i].shown = Some((size, node));
                 self.put_in_layer(i, on, wish.layer);
                 self.show_tree(root, node);
+                self.layer_appeared(root, on, wish);
             }
         }
         self.arrange_layers(on);
         self.refresh_focus();
         true
+    }
+
+    /// A launcher asks for the keyboard on demand and has it at once. It does not get it later when somebody else has it
+    /// now: the lock, the shell, a menu or a surface that wants it always.
+    fn layer_appeared(&mut self, root: &WlSurface, on: OutputId, wish: Wish) {
+        let taken = self.shell_focus().is_some() || self.menu().is_some() || self.exclusive_layer().is_some();
+        if wish.keyboard == KeyboardInteractivity::OnDemand && self.is_over_windows(on, wish.layer) && !taken {
+            self.layers.pressed = Some(root.clone());
+        }
+    }
+
+    /// Whether a layer is in front of the windows of an output, a fullscreen one included.
+    fn is_over_windows(&self, on: OutputId, layer: Layer) -> bool {
+        layer == Layer::Overlay || layer == Layer::Top && !self.is_covered(on)
     }
 
     /// Puts a surface in front of the others of a layer.
@@ -206,19 +221,22 @@ impl State {
     }
 
     /// The layer surface that has the keyboard, when neither the lock nor a surface of the shell wants it: the frontmost one
-    /// that asks for it always, else the one that was pressed on. One that a fullscreen window covers does not count.
+    /// that asks for it always, else the one that has it on demand.
     pub(crate) fn layer_focus(&self) -> Option<WlSurface> {
-        let wanting = |entry: &&Entry| {
-            let Entry { on: Some(on), wish: Some(wish), shown: Some(_), .. } = entry else { return false };
-            let over = wish.layer == Layer::Overlay || wish.layer == Layer::Top && !self.is_covered(*on);
-            over && wish.keyboard == KeyboardInteractivity::Exclusive
-        };
-        let front = self.layers.all.iter().filter(wanting).max_by_key(|entry| entry.wish.map(|wish| wish.layer as u8));
         let pressed = || {
             let entry = &self.layers.all[self.layers.index(self.layers.pressed.as_ref()?)?];
             entry.wish.filter(|wish| wish.keyboard != KeyboardInteractivity::None).map(|_| entry)
         };
-        front.or_else(pressed).map(|entry| entry.layer.wl_surface().clone())
+        self.exclusive_layer().or_else(pressed).map(|entry| entry.layer.wl_surface().clone())
+    }
+
+    /// The frontmost surface that wants the keyboard always. One that a fullscreen window covers does not count.
+    fn exclusive_layer(&self) -> Option<&Entry> {
+        let wanting = |entry: &&Entry| {
+            let Entry { on: Some(on), wish: Some(wish), shown: Some(_), .. } = entry else { return false };
+            wish.keyboard == KeyboardInteractivity::Exclusive && self.is_over_windows(*on, wish.layer)
+        };
+        self.layers.all.iter().filter(wanting).max_by_key(|entry| entry.wish.map(|wish| wish.layer as u8))
     }
 
     /// Whether a fullscreen window is over the panel and the `top` layer of an output.
