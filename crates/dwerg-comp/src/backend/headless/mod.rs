@@ -8,7 +8,7 @@ use dwerg_render::{DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, Gpu, OutputInfo, Scanout, Schedule, Submission, Submitted, Way};
+use super::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Way};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
@@ -143,7 +143,7 @@ pub struct Headless {
     clock: ClockKind,
     busy: Busy,
     gpus: Vec<Gpu>,
-    scanout: Option<Scanout>,
+    plane: Option<Plane>,
 }
 
 impl Headless {
@@ -159,7 +159,7 @@ impl Headless {
             clock,
             busy: Busy::default(),
             gpus: Vec::new(),
-            scanout: None,
+            plane: None,
         };
         for output in outputs {
             headless.connect(output)?;
@@ -206,8 +206,8 @@ impl Headless {
 
 impl Headless {
     /// Tells of GPUs that are not there, and of a plane on every output. The outputs hang on the first one.
-    pub fn pretend(&mut self, gpus: Vec<Gpu>, scanout: Option<Scanout>) {
-        (self.gpus, self.scanout) = (gpus, scanout);
+    pub fn pretend(&mut self, gpus: Vec<Gpu>, plane: Option<Plane>) {
+        (self.gpus, self.plane) = (gpus, plane);
     }
 }
 
@@ -216,8 +216,8 @@ impl Backend for Headless {
         self.gpus.clone()
     }
 
-    fn scanout(&self, _: OutputId) -> Option<Scanout> {
-        self.scanout.clone()
+    fn plane(&self, _: OutputId) -> Option<Plane> {
+        self.plane.clone()
     }
 
     fn outputs(&self) -> Vec<OutputInfo> {
@@ -286,7 +286,7 @@ impl Backend for Headless {
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
         let submission = if drawn.damage.is_empty() { Submission::Unchanged } else { Submission::Timed };
-        Ok(Submitted { submission, counters, way: Way::Drawn })
+        Ok(Submitted { submission, counters, way: Way::without_planes(frame) })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

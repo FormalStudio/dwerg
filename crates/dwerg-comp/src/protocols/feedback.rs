@@ -1,7 +1,7 @@
 //! What apps are told about the buffers they can share: which GPU to draw with, and in which layouts. On a machine with
 //! two, ordinary apps are offered the integrated one and games the other. Nothing here opens a GPU: what each can read
 //! comes from [`Backend::gpus`](crate::backend::Backend::gpus), and what a display's plane takes from
-//! [`Backend::scanout`](crate::backend::Backend::scanout).
+//! [`Backend::plane`](crate::backend::Backend::plane).
 
 use std::collections::HashMap;
 
@@ -29,7 +29,7 @@ use smithay::{
 use crate::{
     State,
     access::Kind,
-    backend::{Gpu, Scanout},
+    backend::{Gpu, Plane},
     state::ClientState,
     surface::root_of,
 };
@@ -57,7 +57,7 @@ fn own(gpus: &[Gpu], game: bool) -> Option<&Gpu> {
 }
 
 /// The layouts for what is drawn on one GPU and shown by another, and those of them that a plane of that one takes.
-fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> (FormatSet, Option<(Dev, FormatSet)>) {
+fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> (FormatSet, Option<(Dev, FormatSet)>) {
     let both = |a: &FormatSet, b: &FormatSet| a.intersection(b).copied().collect::<FormatSet>();
     let is_some = |formats: &FormatSet| formats.iter().next().is_some();
     if let Some(other) = shows.filter(|shows| shows.device != own.device) {
@@ -69,7 +69,7 @@ fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> (FormatSe
     (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
 }
 
-fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> std::io::Result<DmabufFeedback> {
+fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> std::io::Result<DmabufFeedback> {
     let (formats, direct) = layouts(own, shows, plane);
     let mut feedback = DmabufFeedbackBuilder::new(own.node, formats);
     if let Some((node, formats)) = direct {
@@ -191,7 +191,7 @@ impl State {
         if let Some(made) = buffers.made.get(&key) {
             return Some(made.clone());
         }
-        let plane = fills.and_then(|output| self.backend.scanout(output));
+        let plane = fills.and_then(|output| self.backend.plane(output));
         let made = feedback(own, shows, plane.as_ref())
             .inspect_err(|error| tracing::warn!(%error, "an app is not told which buffers suit its window"));
         let made = made.ok()?;
@@ -268,7 +268,7 @@ mod tests {
     fn a_window_on_the_screen_of_the_other_gpu_gets_the_layouts_that_both_read() {
         let apps = gpu(0, true, &[TILED, Modifier::Linear]);
         let other = gpu(1, false, &[BLOCKS, Modifier::Linear]);
-        let plane = Scanout { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
+        let plane = Plane { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
         let (here, direct) = layouts(&apps, Some(&apps), Some(&plane));
         assert_eq!(modifiers(&here), [TILED, Modifier::Linear]);
         assert_eq!(direct.map(|(node, formats)| (node, modifiers(&formats))), Some((226 << 8, vec![TILED])));

@@ -15,6 +15,7 @@ mod planes;
 mod priority;
 mod screen;
 mod signals;
+mod vrr;
 mod work;
 
 use std::{
@@ -25,18 +26,18 @@ use std::{
 
 use dwerg_comp::{
     Presented, State,
-    backend::{Backend, BackendError, OutputInfo, Schedule, Submission, Submitted},
+    backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted},
     latch::{self, Busy},
     output::{Identity, recognise},
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
-use rustix::fs::OFlags;
+use rustix::fs::{Dev, OFlags};
 use smithay::{
     backend::{
-        allocator::{Format, gbm::GbmDevice},
+        allocator::{Format, format::FormatSet, gbm::GbmDevice},
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
-        egl::{EGLContext, EGLDisplay, context::ContextPriority},
-        renderer::gles::GlesRenderer,
+        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        renderer::{ImportDma as _, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{self, UdevBackend, UdevEvent},
     },
@@ -45,6 +46,7 @@ use smithay::{
             self, Interest, LoopHandle, PostAction, Readiness,
             channel::{Event as Message, Sender, channel},
             generic::{Generic, NoIoDrop},
+            timer::{TimeoutAction, Timer},
         },
         drm::control::{Device as _, Mode, connector, crtc},
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
@@ -87,6 +89,9 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let formats = context.dmabuf_render_formats().iter().copied().collect();
     // SAFETY: the context is new, so it is current on no other thread, and `Renderer` is not `Send`.
     let gles = unsafe { GlesRenderer::new(context) }.map_err(|e| failed("GLES", &e))?;
+    let readable = gles.dmabuf_formats();
+    let render_node =
+        EGLDevice::device_for_display(&display).ok().and_then(|it| it.try_get_render_node().ok().flatten());
     let renderer = Renderer::new(gles)?;
     let watch = UdevBackend::new(&seat).map_err(|e| failed("udev", &e))?;
     tracing::info!(path = %path.display(), "the GPU is open");
@@ -137,8 +142,18 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         }
     }
 
-    let card =
-        Card { fd, device: Some(device), gbm, formats, renderer, found: BTreeMap::new(), places: BTreeMap::new() };
+    let card = Card {
+        fd,
+        id,
+        device: Some(device),
+        gbm,
+        formats,
+        node: render_node.map_or(id, |node| node.dev_id()),
+        readable,
+        renderer,
+        found: BTreeMap::new(),
+        places: BTreeMap::new(),
+    };
     let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
     let mut tty = Tty {
         card,
@@ -226,10 +241,15 @@ enum Place {
 /// The GPU and what hangs on it.
 struct Card {
     fd: DrmDeviceFd,
+    id: Dev,
     /// Away while the `display` thread makes a display ready.
     device: Option<DrmDevice>,
     gbm: GbmDevice<DrmDeviceFd>,
     formats: Vec<Format>,
+    /// What clients draw with: its render node, or the card where there is none.
+    node: Dev,
+    /// What the renderer reads.
+    readable: FormatSet,
     renderer: Renderer,
     /// What the kernel says of the connectors, or `None` for one without a monitor.
     found: BTreeMap<u32, (connector::Handle, Option<Monitor>)>,
@@ -345,11 +365,11 @@ impl Tty {
                 if let Some(Place::Preparing(monitor, crtc, id)) = self.card.places.remove(&connector.into()) {
                     let place = match compositor {
                         Ok(ready) => {
-                            let (compositor, mode) = *ready;
+                            let (compositor, mode, vrr) = *ready;
                             let info = self.describe(&monitor, id, &mode);
                             let planes = compositor.surface().planes();
                             let planes = Planes::new(&self.card.gbm, planes, &self.card.formats);
-                            let screen = Screen::new(info, connector, crtc, mode, compositor, planes);
+                            let screen = Screen::new(info, connector, crtc, mode, compositor, planes, vrr);
                             Place::Screen(Box::new(screen), monitor)
                         }
                         Err(error) => {
@@ -466,6 +486,8 @@ impl Tty {
                         device,
                         gbm: self.card.gbm.clone(),
                         formats: self.card.formats.clone(),
+                        name: monitor.name.clone(),
+                        builtin: monitor.builtin,
                     };
                     self.card.places.insert(key, Place::Preparing(monitor, crtc, id));
                     self.enqueue(Work::Prepare(Box::new(preparation)));
@@ -521,6 +543,7 @@ impl Tty {
         if flight.asked_for {
             let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
             let kind = if refused { Kind::empty() } else { clock };
+            let kind = if flight.tears { kind - Kind::Vsync } else { kind };
             news.presented.push((output, Presented { at, sequence, kind }));
         }
         news.replan = true;
@@ -588,6 +611,15 @@ impl Backend for Tty {
         Some(self.card.fd.clone())
     }
 
+    fn gpus(&self) -> Vec<Gpu> {
+        vec![Gpu { device: GPU, node: self.card.node, integrated: true, formats: self.card.readable.clone() }]
+    }
+
+    fn plane(&self, output: OutputId) -> Option<Plane> {
+        let screen = self.card.screens().find(|screen| screen.info.id == output)?;
+        Some(Plane { node: self.card.id, formats: screen.scanout.clone() })
+    }
+
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
         if self.paused {
             return Vec::new();
@@ -601,7 +633,7 @@ impl Backend for Tty {
 
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let began = now();
-        let away = self.sets_modes();
+        let (away, asking) = (self.sets_modes(), self.at_work.is_some());
         let tell = self.tell.clone();
         let Card { renderer, places, .. } = &mut self.card;
         let screen = places.values_mut().find_map(|place| match place {
@@ -609,7 +641,8 @@ impl Backend for Tty {
             _ => None,
         });
         let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
-        let Drawn { different, counters, fence, later, way } = screen.draw(renderer, frame, away)?;
+        let Drawn { different, counters, fence, later, way, tears, held } =
+            screen.draw(renderer, frame, away, asking)?;
         screen.last = Some(frame.clone());
         let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
         let output = frame.output;
@@ -620,6 +653,18 @@ impl Backend for Tty {
             };
             let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
             self.handle.insert_source(source, reached).map_err(|error| failed(&error))?;
+        }
+        if let Some(until) = held {
+            if screen.held != held {
+                screen.held = held;
+                let timer = Timer::from_duration(until.since_start().saturating_sub(began.since_start()));
+                let over = move |_, _: &mut (), state: &mut State| {
+                    state.redraw(output);
+                    TimeoutAction::Drop
+                };
+                self.handle.insert_source(timer, over).map_err(|error| failed(&error))?;
+            }
+            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
         if !different {
             screen.shown_at = frame.time;
@@ -639,11 +684,8 @@ impl Backend for Tty {
             if let Some(compositor) = screen.compositor.take() {
                 work::flip(screen.connector, compositor, number, tell).map_err(|error| failed(&error))?;
             }
-        } else if let Some(compositor) = &mut screen.compositor
-            && let Err(error) = compositor.queue_frame(number)
-        {
-            screen.flight = None;
-            return Err(failed(&error));
+        } else {
+            screen.queue(tears)?;
         }
         Ok(Submitted { submission: Submission::Queued, counters, way })
     }
@@ -662,6 +704,10 @@ impl Backend for Tty {
 
     fn refresh(&self, output: OutputId) -> Refresh {
         let screen = self.card.screens().find(|screen| screen.info.id == output);
-        screen.map_or(Refresh::Unknown, |screen| Refresh::fixed(screen.clock.period()))
+        let refresh = |screen: &Screen| {
+            let period = screen.clock.period();
+            if screen.varies() { Refresh::variable(period) } else { Refresh::fixed(period) }
+        };
+        screen.map_or(Refresh::Unknown, refresh)
     }
 }

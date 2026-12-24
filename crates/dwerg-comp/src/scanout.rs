@@ -1,12 +1,12 @@
 //! What keeps a fullscreen window's own buffer from the screen: the closed list of `docs/ARCHITECTURE.md`, "What ends scanout
 //! of a game", with a value for each row that can. The backend knows nodes only, so what they are is found here.
 
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
 
 use dwerg_layout::{OutputId, View};
-use dwerg_scene::{Frame, NodeId, Quad};
+use dwerg_scene::{Frame, Fullscreen, NodeId, Quad};
 
-use crate::{State, backend::Way, desktop::Layer};
+use crate::{State, backend::Way, desktop::Layer, fifo::may_tear};
 
 /// Whether a frame is a client's own buffer, or why it was drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,14 +46,17 @@ impl State {
         all
     }
 
-    /// Which quads of a frame are the fullscreen window's, if there is one.
-    pub(crate) fn fullscreen_in(&self, output: OutputId, frame: &Frame) -> Option<Range<usize>> {
+    /// The fullscreen window of a frame, if there is one.
+    pub(crate) fn fullscreen_in(&self, output: OutputId, frame: &Frame) -> Option<Fullscreen> {
         let windows = self.scene.children(self.desktop.layer(output, Layer::Fullscreen)?);
         // The lowest one. Over it are its dialogs.
         let window = windows.iter().find(|window| self.scene.node(**window).is_some_and(|node| node.visible))?;
         let own = self.below(*window);
         let is_own = |quad: &Quad| own.contains(&quad.node);
-        Some(frame.quads.iter().position(is_own)?..frame.quads.iter().rposition(is_own)? + 1)
+        let quads = frame.quads.iter().position(is_own)?..frame.quads.iter().rposition(is_own)? + 1;
+        let id = self.desktop.layout().windows().map(|it| it.id).find(|id| self.window_node(*id) == Some(*window));
+        let root = id.and_then(|id| self.xdg.surface(id));
+        Some(Fullscreen { quads, game: root.is_some_and(|root| self.is_game(root)), tears: root.is_some_and(may_tear) })
     }
 
     /// Which row of the list a frame is.

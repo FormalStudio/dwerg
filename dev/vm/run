@@ -26,6 +26,7 @@ tar -c --exclude=usr/include/boost --exclude='usr/include/c++' --exclude='usr/in
 def lab():
     loader = importlib.machinery.SourceFileLoader("lab", str(REPO / "dev/lab/lab"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("lab", loader))
+    sys.dont_write_bytecode = True
     loader.exec_module(module)
     return module
 

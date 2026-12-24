@@ -514,7 +514,7 @@ impl State {
                     formats: formats(modifiers),
                 };
                 let gpus = (0..).zip(gpus).map(gpu).collect();
-                let plane = plane.map(|(node, modifiers)| backend::Scanout { node, formats: formats(modifiers) });
+                let plane = plane.map(|(node, modifiers)| backend::Plane { node, formats: formats(modifiers) });
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }

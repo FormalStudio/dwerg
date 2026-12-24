@@ -19,7 +19,7 @@ mod scene;
 pub use carried::Carried;
 pub use dwerg_anim::{Motion, Time};
 pub use dwerg_layout::{Level, OutputId, Point, Rect, Size};
-pub use frame::{Clip, Frame, Group, Paint, Quad};
+pub use frame::{Clip, Frame, Fullscreen, Group, Paint, Quad};
 pub use node::{
     Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, ShadowValue,
     Snap, Transform, Value,

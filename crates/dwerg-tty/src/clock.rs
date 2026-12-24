@@ -73,6 +73,12 @@ impl FlipClock {
         *self = Self::new(self.nominal);
     }
 
+    /// Notes when a frame was seen that waited for no refresh. The next ones, if there are any, are counted from it.
+    pub fn restarted(&mut self, at: Time) {
+        self.forget();
+        self.flipped(at);
+    }
+
     /// The refresh a flip belongs to. No stamp is earlier than its refresh, but one can be late, so the phase is that of
     /// the flip which the others follow most closely.
     fn on_grid(&self, at: Duration) -> Duration {

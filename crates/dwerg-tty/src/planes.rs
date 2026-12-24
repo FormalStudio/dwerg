@@ -433,7 +433,7 @@ impl Planes {
     /// Makes the pieces of a frame.
     pub fn arrange(&mut self, renderer: &mut Renderer, frame: &Frame) -> Result<Arranged, dwerg_render::Error> {
         let pointer = frame.quads.first().filter(|quad| Some(quad.node) == frame.cursor);
-        let window = frame.fullscreen.clone().unwrap_or_default();
+        let window = frame.fullscreen.as_ref().map(|window| window.quads.clone()).unwrap_or_default();
         let has_over = window.start > usize::from(pointer.is_some());
         if !has_over {
             self.refused = false;
@@ -545,6 +545,16 @@ impl Planes {
         self.stuck = first.node().map(|node| (node, fit(first, renderer)));
         let source = first.src().size;
         if (source.w, source.h) == (f64::from(size.0), f64::from(size.1)) { Way::Buffer } else { Way::Size }
+    }
+}
+
+impl Arranged {
+    /// Which picture of a fullscreen window this is, when nothing but the pointer is over it.
+    pub fn picture(&self) -> Option<(Id, CommitCounter)> {
+        let own = self.window.clone()?;
+        let picture = self.pieces.get(own.start)?;
+        let alone = self.pieces[..own.start].iter().all(Piece::is_pointer);
+        alone.then(|| (picture.id().clone(), picture.current_commit()))
     }
 }
 

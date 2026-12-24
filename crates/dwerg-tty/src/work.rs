@@ -27,7 +27,10 @@ use smithay::{
     utils::{Clock, Monotonic, Rectangle, Size, Transform},
 };
 
-use crate::monitor::{self, Monitor, Wish};
+use crate::{
+    monitor::{self, Monitor, Wish},
+    vrr::{Display, Vrr},
+};
 
 /// What puts the pictures of one display on its planes. Each frame carries its number.
 pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, u64, DrmDeviceFd>;
@@ -55,6 +58,9 @@ pub struct Preparation {
     pub device: DrmDevice,
     pub gbm: GbmDevice<DrmDeviceFd>,
     pub formats: Vec<Format>,
+    pub name: String,
+    /// Its rate is variable all the time, if it can be.
+    pub builtin: bool,
 }
 
 /// What became of it.
@@ -63,7 +69,7 @@ pub enum Done {
     Prepared {
         connector: connector::Handle,
         device: Box<DrmDevice>,
-        compositor: Result<Box<(Compositor, Mode)>, String>,
+        compositor: Result<Box<(Compositor, Mode, Vrr)>, String>,
     },
     /// The mode is set, or the driver has refused it. The time is what the kernel took.
     Lit {
@@ -203,15 +209,17 @@ fn look(
 }
 
 fn prepare(what: Preparation) -> Done {
-    let Preparation { connector, crtc, modes, mut device, gbm, formats } = what;
+    let Preparation { connector, crtc, modes, mut device, gbm, formats, name, builtin } = what;
     let mut refused = String::from("it has no mode");
     for mode in modes {
         match compositor(&mut device, &gbm, &formats, connector, crtc, mode) {
-            Ok(compositor) => {
+            Ok(mut compositor) => {
+                let mut vrr = Vrr::new(builtin);
+                vrr.sync(&name, &mut Display(&mut compositor, connector));
                 return Done::Prepared {
                     connector,
                     device: Box::new(device),
-                    compositor: Ok(Box::new((compositor, mode))),
+                    compositor: Ok(Box::new((compositor, mode, vrr))),
                 };
             }
             Err(error) => {

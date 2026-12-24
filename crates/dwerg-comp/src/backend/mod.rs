@@ -70,7 +70,7 @@ pub struct Gpu {
 
 /// What the lowest plane of an output shows without anything being drawn.
 #[derive(Clone, Debug)]
-pub struct Scanout {
+pub struct Plane {
     /// The number of the card's node.
     pub node: Dev,
     /// What the plane takes.
@@ -121,6 +121,13 @@ pub enum Way {
     Busy,
 }
 
+impl Way {
+    /// On a display that has none.
+    pub fn without_planes(frame: &Frame) -> Self {
+        if frame.fullscreen.is_some() { Self::Buffer } else { Self::Drawn }
+    }
+}
+
 /// What came of a frame.
 #[derive(Clone, Copy, Debug)]
 pub struct Submitted {
@@ -167,7 +174,7 @@ pub trait Backend: std::any::Any {
     }
 
     /// What an output shows without drawing, for a window that fills it. The same until the outputs change.
-    fn scanout(&self, _output: OutputId) -> Option<Scanout> {
+    fn plane(&self, _output: OutputId) -> Option<Plane> {
         None
     }
 

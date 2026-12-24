@@ -125,7 +125,7 @@ impl Backend for Nested {
             shown.map_err(|error| BackendError::Unavailable(format!("no buffer for a window: {error}")))?;
             Submission::Queued
         };
-        Ok(Submitted { submission, counters: self.renderer.counters() - before, way: Way::Drawn })
+        Ok(Submitted { submission, counters: self.renderer.counters() - before, way: Way::without_planes(frame) })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
