@@ -118,6 +118,10 @@ fn a_callback_outlives_the_output_of_its_window() {
 #[test]
 fn a_callback_outlives_all_outputs() {
     let (desk, mut app) = unplugged_with_a_callback_owed();
+    let mut shell = desk.connect_as(Client::Shell);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    model.set_window_state(1, WindowState::Minimized, 1);
+    shell.sync();
     desk.advance(ms(100));
     desk.control(&Command::Disconnect { output: 2 });
     desk.advance(ms(2000));

@@ -40,6 +40,10 @@ impl State {
 
     /// What is different, for a shell that follows.
     pub(crate) fn tell_shell(&self, changes: &[Change]) {
+        // It is told nothing of places, which change with every step of a drag.
+        if changes.iter().all(|change| matches!(change, Change::Place(_) | Change::Stacking(_))) {
+            return;
+        }
         for to in &self.shell.desktops {
             for change in changes {
                 match change {
@@ -50,7 +54,7 @@ impl State {
                     Change::Window(id) => self.send_window(to, *id),
                     Change::WindowRemoved(id) => to.window_removed(id.raw()),
                     Change::Focus(id) => to.focus(self.listed(*id)),
-                    Change::Stacking(_) => {}
+                    Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
             to.done();

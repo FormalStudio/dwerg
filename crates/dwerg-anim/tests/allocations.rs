@@ -49,7 +49,7 @@ fn a_second_of_forty_windows_at_240_hz_allocates_nothing() {
     let hand = Hand::at(at(0), 10., 10.);
     let mut carry = Carry::lift(at(0), hand, (10., 10.), &[(0., 0.), (200., 0.), (0., 200.)], Pace::default());
     let mut place = Place::at(0., 0.);
-    let config = TrackerConfig { stops: 0..=8, distance: 400., fling: 600., long: false };
+    let config = TrackerConfig { stops: (0..=8).map(f64::from).collect(), distance: 400., fling: 600., long: false };
     let mut tracker = Tracker::new(config, at(0), 0.);
 
     let count = allocations(|| {

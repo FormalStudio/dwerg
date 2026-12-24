@@ -32,14 +32,16 @@ impl Desktop {
         self.raised = order;
     }
 
-    /// Puts a new window into the order: in front, or, when it may not cover the window that has the focus, in front of
-    /// its own family or behind that window's.
+    /// Puts a new window into the order: in front, or, when it may not cover what is in use, in front of its own family
+    /// or behind that of the focus and that of a fullscreen window on its workspace.
     pub(crate) fn insert_raised(&mut self, id: WindowId, in_front: bool) {
         let is_of = |other: &WindowId, family| self.family(*other) == family;
         let own = self.raised.iter().rposition(|other| is_of(other, self.family(id))).map(|last| last + 1);
-        let focused =
-            self.focus.and_then(|focus| self.raised.iter().position(|other| is_of(other, self.family(focus))));
-        let at = own.or(focused).filter(|_| !in_front);
+        let fullscreen = self.windows.get(&id).and_then(|window| self.fullscreen_in_use(window.workspace));
+        let in_use = [self.focus, fullscreen].into_iter().flatten();
+        let behind =
+            in_use.filter_map(|used| self.raised.iter().position(|other| is_of(other, self.family(used)))).min();
+        let at = own.or(behind).filter(|_| !in_front);
         self.raised.insert(at.unwrap_or(self.raised.len()), id);
     }
 
@@ -61,22 +63,32 @@ impl Desktop {
 
     /// The fullscreen window of a workspace that nothing else was used after, but its own dialogs.
     fn fullscreen_in_use(&self, workspace: WorkspaceId) -> Option<WindowId> {
+        self.fullscreen_among(|window| window.workspace == workspace)
+    }
+
+    fn fullscreen_among(&self, on: impl Fn(&Window) -> bool) -> Option<WindowId> {
         let counts = |window: &&Window| {
-            let on = window.workspace == workspace && window.listed && self.is_shown(window.id);
-            on && self.level(window.id) < Level::OverFullscreen
+            let used = window.listed && self.is_shown(window.id) && self.level(window.id) < Level::OverFullscreen;
+            used && on(window)
         };
         let last = self.raised.iter().rev().filter_map(|id| self.windows.get(id)).find(counts)?;
-        self.lineage(last.id).find(|window| window.state.fullscreen).map(|window| window.id)
+        // A parent can be on another workspace: a dialog moved to another output, or a sticky one.
+        self.lineage(last.id).find(|window| window.state.fullscreen && on(window)).map(|window| window.id)
     }
 
     /// The windows of a workspace, the lowest first.
+    pub(crate) fn stacked(&self, workspace: WorkspaceId) -> Vec<WindowId> {
+        self.stacked_among(|window| window.workspace == workspace)
+    }
+
+    /// The windows that are together on a workspace, the lowest first.
     ///
     /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. A fullscreen
     /// window is over those that stay on top as long as nothing else was used after it.
-    pub(crate) fn stacked(&self, workspace: WorkspaceId) -> Vec<WindowId> {
-        let on = |id: &WindowId| self.windows.get(id).is_some_and(|w| w.workspace == workspace);
-        let mut order: Vec<WindowId> = self.raised.iter().copied().filter(on).collect();
-        let fullscreen = self.fullscreen_in_use(workspace);
+    pub(crate) fn stacked_among(&self, on: impl Fn(&Window) -> bool) -> Vec<WindowId> {
+        let mut order: Vec<WindowId> =
+            self.raised.iter().copied().filter(|id| self.windows.get(id).is_some_and(&on)).collect();
+        let fullscreen = self.fullscreen_among(on);
         order.sort_by_key(|id| match self.level(*id) {
             Level::OverFullscreen => 3,
             _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 2,

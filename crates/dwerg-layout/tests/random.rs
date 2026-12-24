@@ -71,7 +71,7 @@ fn command(random: &mut Random, desktop: &Desktop) -> Command {
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(24) {
+    match random.below(26) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -106,6 +106,7 @@ fn command(random: &mut Random, desktop: &Desktop) -> Command {
         22 => {
             Command::SetLimits { window: id, min_size: random.rect().size(), max_size: Some(Size::new(3000., 3000.)) }
         }
+        23 | 24 => Command::SetSize { window: id, size: random.rect().size() },
         _ => Command::SetParent { window: id, parent },
     }
 }
@@ -216,7 +217,11 @@ fn hold(desktop: &Desktop, rules: &Rules, known: &BTreeSet<WindowId>) {
             }
             hold_layers(desktop, workspace);
             // With the sticky windows, whose parent can be on another workspace.
-            let windows = desktop.placement_at(*output, View::Desktop, workspace.id).windows;
+            let mut windows = desktop.placement_at(*output, View::Desktop, workspace.id).windows;
+            windows.retain(|(id, _)| {
+                desktop.window(*id).unwrap().workspace == workspace.id
+                    || lineage(desktop, *id).any(|window| window.state.sticky)
+            });
             for (i, (id, _)) in windows.iter().enumerate() {
                 let parent = desktop.window(*id).unwrap().parent;
                 assert!(windows[i..].iter().all(|(other, _)| Some(*other) != parent), "a dialog is under its parent");
@@ -287,6 +292,10 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command) {
         }
         let home = |window: &Window| window.restore.unwrap_or(window.rect);
         let (old, new) = (home(was), home(is));
+        if matches!(command, Command::SetSize { window, .. } if *window == is.id) {
+            assert_eq!((old.x, old.y, was.workspace), (new.x, new.y, is.workspace));
+            continue;
+        }
         assert_eq!(old.size(), new.size(), "{:?}", is.id);
         match (output_of(before, was), output_of(after, is)) {
             (Some(a), Some(b)) if a.rect != b.rect => assert_eq!(new, new.moved_into(b.work_area()), "{:?}", is.id),
@@ -304,7 +313,10 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
     let ids: BTreeSet<_> = before.all_windows().chain(after.all_windows()).map(|w| w.id).collect();
     for id in ids {
         let (was, is) = (before.window(id), after.window(id));
-        assert_eq!(changes.contains(&Change::Window(id)), is.is_some() && was != is, "{id:?}");
+        let beside = |w: &Window| Window { rect: Rect::default(), restore: None, ..w.clone() };
+        let place = was.is_some() && was.map(beside) == is.map(beside);
+        assert_eq!(changes.contains(&Change::Window(id)), is.is_some() && !place, "{id:?}");
+        assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
         assert_eq!(changes.contains(&Change::WindowRemoved(id)), is.is_none());
     }
     for raw in 1..=4 {

@@ -81,8 +81,12 @@ impl Desktop {
         }
     }
 
+    /// Where the output is the same, so is the place, also of a window that is partly outside.
     fn shift(&mut self, windows: &[WindowId], from: &Output, to: OutputId) {
         let to = &self.screens[&to].output;
+        if from.rect == to.rect {
+            return;
+        }
         for id in windows {
             if let Some(window) = self.windows.get_mut(id) {
                 let rect = window.restore.as_mut().unwrap_or(&mut window.rect);
@@ -138,10 +142,8 @@ impl Desktop {
         let id = output.id;
         if let Some(screen) = self.screens.get_mut(&id) {
             let old = std::mem::replace(&mut screen.output, output);
-            if old.rect != self.screens[&id].output.rect {
-                let windows: Vec<_> = self.row(id).into_iter().flat_map(|w| self.on(w)).collect();
-                self.shift(&windows, &old, id);
-            }
+            let windows: Vec<_> = self.row(id).into_iter().flat_map(|w| self.on(w)).collect();
+            self.shift(&windows, &old, id);
             return;
         }
         let unseen = self.screens.get(&OutputId::UNSEEN).map(|screen| screen.active);

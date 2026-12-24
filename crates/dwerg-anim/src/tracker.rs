@@ -1,13 +1,14 @@
-use std::{collections::VecDeque, ops::RangeInclusive, time::Duration};
+use std::{collections::VecDeque, time::Duration};
 
 use crate::{Pace, Spring, Time};
 
 /// What a gesture moves through.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrackerConfig {
-    /// The first and last whole number it can rest at: 0 to 2 for the overview, the workspaces' indices for a switch.
-    pub stops: RangeInclusive<i32>,
-    /// How far a finger goes for one step, in the unit of [`Tracker::update`]'s delta.
+    /// Where it can rest, ascending and never empty: 0, 1 and 2 for the overview, the workspaces' indices for a switch.
+    /// They need not be equally far apart.
+    pub stops: Vec<f64>,
+    /// How far a finger goes for a progress of 1, in the unit of [`Tracker::update`]'s delta.
     pub distance: f64,
     /// The slowest release, in deltas per second, that goes on in its direction. A slower one goes to the nearest stop.
     pub fling: f64,
@@ -40,7 +41,7 @@ const MEMORY: Duration = Duration::from_millis(150);
 const EVENTS: usize = 64;
 /// How long a flick goes on at its speed, in seconds: it slows down to 0.997 each millisecond.
 const GLIDE: f64 = 0.997 / 0.003 / 1000.;
-/// How far past the last stop the progress can be pulled, in steps. It never gets there.
+/// How far past the last stop the progress can be pulled. It never gets there.
 const GIVE: f64 = 0.15;
 
 /// Fingers on the touchpad or the screen, as a progress value.
@@ -62,11 +63,17 @@ pub struct Tracker {
 impl Tracker {
     /// Fingers went down while the progress was at `value`, which may be between two stops.
     pub fn new(config: TrackerConfig, now: Time, value: f64) -> Self {
-        let (mut first, mut last) = (f64::from(*config.stops.start()), f64::from(*config.stops.end()));
-        if !config.long {
-            first = first.max(value.floor() - 1.).min(last);
-            last = last.min(value.ceil() + 1.).max(first);
-        }
+        let stops = &config.stops;
+        let end = stops.len().saturating_sub(1);
+        let (first, last) = if config.long {
+            (0, end)
+        } else {
+            let below = stops.partition_point(|stop| *stop <= value).saturating_sub(1);
+            let above = stops.partition_point(|stop| *stop < value);
+            (below.saturating_sub(1), (above + 1).min(end))
+        };
+        let stop = |i: usize| stops.get(i).copied().unwrap_or(value);
+        let (first, last) = (stop(first), stop(last));
         let over = value - value.clamp(first, last);
         let pulled = over.abs().min(GIVE * 0.99);
         let way = value - over + (pulled / (1. - pulled / GIVE)).copysign(over);
@@ -109,13 +116,14 @@ impl Tracker {
         let speed = self.speed(now);
         let at = self.way.clamp(self.first, self.last);
         let steps = speed / self.config.distance;
-        let carried = if self.config.long { (at + steps * GLIDE).round() } else { at };
+        let stops = &self.config.stops;
+        let carried = if self.config.long { self.nearest(at + steps * GLIDE) } else { at };
         let target = if speed.abs() < self.config.fling {
-            at.round()
+            self.nearest(at)
         } else if steps > 0. {
-            carried.max(at.floor() + 1.)
+            carried.max(stops.iter().copied().find(|stop| *stop > at).unwrap_or(self.last))
         } else {
-            carried.min(at.ceil() - 1.)
+            carried.min(stops.iter().copied().rfind(|stop| *stop < at).unwrap_or(self.first))
         };
         self.go(target.clamp(self.first, self.last), steps)
     }
@@ -123,7 +131,27 @@ impl Tracker {
     /// The gesture was taken away. Goes back to where it began, or to the stop nearest to that.
     pub fn cancel(self, now: Time) -> Release {
         let steps = self.speed(now) / self.config.distance;
-        self.go(self.start.round().clamp(self.first, self.last), steps)
+        self.go(self.nearest(self.start).clamp(self.first, self.last), steps)
+    }
+
+    /// The stop nearest to a value, the higher one of two.
+    fn nearest(&self, value: f64) -> f64 {
+        let stops = self.config.stops.iter().copied();
+        stops
+            .reduce(|near, stop| if (stop - value).abs() <= (near - value).abs() { stop } else { near })
+            .unwrap_or(value)
+    }
+
+    /// How many stops are before a value, with the part of the way to the next one.
+    fn count(&self, value: f64) -> f64 {
+        let stops = &self.config.stops;
+        let next = stops.partition_point(|stop| *stop <= value);
+        let before = next.checked_sub(1).and_then(|i| stops.get(i));
+        match (before, stops.get(next)) {
+            (Some(before), Some(after)) => next as f64 + (value - before) / (after - before),
+            (Some(end), None) | (None, Some(end)) => next as f64 + value - end,
+            (None, None) => value,
+        }
     }
 
     fn go(&self, target: f64, steps: f64) -> Release {
@@ -135,7 +163,7 @@ impl Tracker {
         // several stops are crossed. A spring of that length starts at the finger's speed without going past the
         // target. That fails below 55 ms, the shortest one here.
         let toward = if speed * left > 0. { speed.abs() } else { 2. };
-        let most = 0.4 * (1. + (target - self.start).abs().max(1.)).log2();
+        let most = 0.4 * (1. + (self.count(target) - self.count(self.start)).abs().max(1.)).log2();
         let seconds = (3. * left.abs() / toward).clamp(0.055, most);
         Release { target, speed, spring: Spring::lasting(seconds) }
     }
