@@ -434,6 +434,7 @@ impl Renderer {
         }
         let age = usize::from(target.shows.take().is_some());
         let mut framebuffer = self.gles.bind(&mut target.texture)?;
+        #[expect(clippy::disallowed_methods, reason = "counted below")]
         let result = target
             .tracker
             .render_output(&mut self.gles, &mut framebuffer, age, &elements, clear)

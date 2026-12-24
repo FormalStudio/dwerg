@@ -4,6 +4,7 @@
 mod damage;
 mod look;
 mod outputs;
+#[allow(clippy::disallowed_methods, reason = "it draws as a window does, and counts nothing")]
 mod screen;
 mod shapes;
 mod stage;
