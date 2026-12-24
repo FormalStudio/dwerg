@@ -12,6 +12,7 @@ publish.workspace = true
 test-control = ["dep:serde", "dep:serde_json", "dwerg-protocol/test"]
 
 [dependencies]
+calloop-wayland-source.workspace = true
 dwerg-anim.workspace = true
 dwerg-layout.workspace = true
 dwerg-protocol = { workspace = true, features = ["server"] }
@@ -25,6 +26,9 @@ serde_json = { workspace = true, optional = true }
 smithay.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The nested backend is a client of another compositor.
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging"] }
 
 [lints]
 workspace = true

@@ -40,6 +40,13 @@ pub struct HeadlessOutput {
     pub passes: u32,
 }
 
+impl HeadlessOutput {
+    /// Where the notch is, in device pixels.
+    pub(super) fn notch_rect(&self) -> Option<Rect> {
+        self.notch.map(|(w, h)| Rect::new(f64::from((self.size.0 - w) / 2), 0., f64::from(w), f64::from(h)))
+    }
+}
+
 impl FromStr for HeadlessOutput {
     type Err = String;
 
@@ -155,8 +162,6 @@ impl Headless {
         self.last += 1;
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
-        let notch =
-            output.notch.map(|(w, h)| Rect::new(f64::from((output.size.0 - w) / 2), 0., f64::from(w), f64::from(h)));
         let name = format!("HEADLESS-{number}");
         let info = OutputInfo {
             id,
@@ -167,8 +172,8 @@ impl Headless {
             millimetres: (0, 0),
             scale: output.scale,
             refresh: output.refresh * 1000,
-            builtin: notch.is_some(),
-            notch,
+            builtin: output.notch.is_some(),
+            notch: output.notch_rect(),
         };
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);

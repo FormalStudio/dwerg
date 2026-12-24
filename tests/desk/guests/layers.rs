@@ -19,7 +19,7 @@ use crate::windows::{
 const LEFT: u32 = 0x110;
 const KEY_A: u32 = 30;
 
-struct Overlay {
+pub struct Overlay {
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
 }
@@ -43,7 +43,7 @@ fn show(app: &mut App, overlay: &Overlay, size: (i32, i32), color: u32) {
     app.sync();
 }
 
-fn overlay(app: &mut App, layer: Layer, size: (i32, i32), color: u32) -> Overlay {
+pub fn overlay(app: &mut App, layer: Layer, size: (i32, i32), color: u32) -> Overlay {
     let overlay = bare(app, None, layer);
     show(app, &overlay, size, color);
     overlay

@@ -1404,6 +1404,7 @@ version = "0.1.0"
 name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
+ "calloop-wayland-source",
  "dwerg-anim",
  "dwerg-layout",
  "dwerg-protocol",
@@ -1417,6 +1418,8 @@ dependencies = [
  "smithay",
  "thiserror 2.0.24",
  "tracing",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
