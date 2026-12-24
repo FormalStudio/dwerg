@@ -1403,12 +1403,14 @@ version = "0.1.0"
 name = "dwerg-comp"
 version = "0.1.0"
 dependencies = [
+ "cosmic-text",
  "dwerg-anim",
  "dwerg-layout",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-scene",
  "dwerg-settings",
+ "image",
  "rustix 1.1.7",
  "serde",
  "serde_json",

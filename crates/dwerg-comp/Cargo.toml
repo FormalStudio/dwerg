@@ -12,12 +12,14 @@ publish.workspace = true
 test-control = ["dep:serde", "dep:serde_json", "dwerg-protocol/test"]
 
 [dependencies]
+cosmic-text.workspace = true
 dwerg-anim.workspace = true
 dwerg-layout.workspace = true
 dwerg-protocol = { workspace = true, features = ["server"] }
 dwerg-render.workspace = true
 dwerg-scene.workspace = true
 dwerg-settings.workspace = true
+image.workspace = true
 rustix.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

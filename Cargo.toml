@@ -38,6 +38,8 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "9caad
 anyhow = "1"
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
+cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 material-colors = "0.5"
 png = "0.18"
 rustix = { version = "1", features = ["fs", "mm", "net", "process", "thread", "time"] }
@@ -84,7 +86,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "cosmic-text", "rustix", "serde", "serde_json", "thiserror", "tracing",
+  "smithay", "cosmic-text", "image", "rustix", "serde", "serde_json", "thiserror", "tracing",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
