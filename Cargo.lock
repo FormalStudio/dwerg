@@ -1553,6 +1553,7 @@ dependencies = [
  "nd-gesture",
  "nd-gpui",
  "nd-theme",
+ "unicode-segmentation",
 ]
 
 [[package]]

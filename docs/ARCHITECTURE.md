@@ -225,7 +225,7 @@ crates/
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, cosmic-text
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay
   dwerg            the binary, which picks a backend                      comp, tty
-  dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture
+  dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
   dwerg-settings   records, layers, the files, watched by both processes  serde
