@@ -241,3 +241,26 @@ fn an_app_that_copies_without_an_end_is_the_one_that_is_ended() {
     follower.sync();
     assert!(!follower.made(&all).is_empty());
 }
+
+/// Two that take turns are no way around it.
+#[test]
+fn programs_that_copy_in_turns_without_an_end_are_ended_too() {
+    let desk = Desk::start(&["640x480"]);
+    let [mut follower, one, other] = [shell(&desk), shell(&desk), shell(&desk)];
+    let control = follower.bind::<ExtDataControlManagerV1>();
+    let all = control.get_data_device(&follower.seat, &follower.handle, ());
+    follower.sync();
+    let copies = [one, other].map(|app| {
+        let manager = app.bind::<ExtDataControlManagerV1>();
+        let device = manager.get_data_device(&app.seat, &app.handle, ());
+        move || {
+            let source = manager.create_data_source(&app.handle, ());
+            (0..60).for_each(|i| source.offer(format!("application/x-{i:0>200}")));
+            device.set_selection(Some(&source));
+            app.push()
+        }
+    });
+    assert!((0..4000).any(|i| !copies[i % 2]()));
+    follower.sync();
+    assert!(!follower.made(&all).is_empty());
+}

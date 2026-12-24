@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_layout::{Change, Command, View, WindowId};
 use smithay::{
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
@@ -30,8 +31,12 @@ impl Activation {
     }
 }
 
-/// What a token of a client that the user had just used knows: the last press there was.
-struct Wish(Option<Serial>);
+/// What is known of a token.
+struct Wish {
+    made: Time,
+    /// The last press there was, when the user had just used the client that asked.
+    after: Option<Option<Serial>>,
+}
 
 impl State {
     /// Whether a window asks for attention.
@@ -57,14 +62,16 @@ impl State {
     /// Whether the one that asked for a token may still give the focus away: it has the keyboard, or the user has used
     /// nothing else since.
     fn may_give(&self, data: &XdgActivationTokenData) -> bool {
+        let Some(wish) = data.user_data.get::<Wish>().filter(|wish| self.now() < wish.made + KEPT) else {
+            return false;
+        };
         let of = data.client_id.as_ref();
         let focus = self.keyboard_focus().and_then(|surface| surface.client()).map(|client| client.id());
         let pressed = self.pressed();
-        let still = |wish: &Wish| {
-            pressed.map(|pressed| pressed.last) == wish.0
-                || pressed.is_some_and(|pressed| pressed.client.as_ref() == of)
+        let still = |after: Option<Serial>| {
+            pressed.map(|pressed| pressed.last) == after || pressed.is_some_and(|pressed| pressed.client.as_ref() == of)
         };
-        focus.as_ref().is_some_and(|focus| Some(focus) == of) || data.user_data.get::<Wish>().is_some_and(still)
+        focus.as_ref().is_some_and(|focus| Some(focus) == of) || wish.after.is_some_and(still)
     }
 }
 
@@ -75,12 +82,11 @@ impl XdgActivationHandler for State {
 
     fn token_created(&mut self, _: XdgActivationToken, data: XdgActivationTokenData) -> bool {
         let serial = data.serial.as_ref().map(|(serial, _)| *serial);
-        if data.client_id.as_ref().is_some_and(|client| self.was_used(client, serial)) {
-            let last = self.pressed().map(|pressed| pressed.last);
-            data.user_data.insert_if_missing_threadsafe(|| Wish(last));
-        }
+        let used = data.client_id.as_ref().is_some_and(|client| self.was_used(client, serial));
+        let (made, after) = (self.now(), used.then(|| self.pressed().map(|pressed| pressed.last)));
+        data.user_data.insert_if_missing_threadsafe(|| Wish { made, after });
         let state = &mut self.protocols.activation.state;
-        state.retain_tokens(|_, known| known.timestamp.elapsed() < KEPT);
+        state.retain_tokens(|_, known| known.user_data.get::<Wish>().is_none_or(|wish| made < wish.made + KEPT));
         let own = state.tokens().filter(|(_, known)| known.client_id == data.client_id);
         let mut own: Vec<_> = own.map(|(token, known)| (known.timestamp, token.clone())).collect();
         own.sort_by_key(|(made, _)| *made);

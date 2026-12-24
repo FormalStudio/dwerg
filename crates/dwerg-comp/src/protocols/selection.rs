@@ -35,7 +35,8 @@ pub(super) struct Selections {
     control: ext_data_control::DataControlState,
     /// The same under its older name, the only one that `wl-clipboard` before 2.3 knows.
     old_control: wlr_data_control::DataControlState,
-    told: Option<Told>,
+    /// One for each client that copied in the last second.
+    told: Vec<Told>,
 }
 
 /// What a client has had others told since a moment.
@@ -45,7 +46,7 @@ struct Told {
     bytes: usize,
 }
 
-/// How many bytes of the names of types a client can have others told in a second. It is less than what is kept for one that
+/// How many bytes of the names of types all clients together can have others told in a second. It is less than what is kept for one that
 /// does not read, so a busy program that follows the clipboard is not ended for what another one does.
 const MOST: usize = MOST_UNREAD / 2;
 
@@ -58,7 +59,7 @@ impl Selections {
             control: ext_data_control::DataControlState::new::<State, _>(display, Some(&primary), filter()),
             old_control: wlr_data_control::DataControlState::new::<State, _>(display, Some(&primary), filter()),
             primary,
-            told: None,
+            told: Vec::new(),
         }
     }
 }
@@ -80,19 +81,23 @@ impl SelectionHandler for State {
         let now = self.now();
         // The names, and a header for each of them.
         let bytes: usize = source.mime_types().iter().map(|name| name.len() + 16).sum();
-        let before = self.protocols.selections.told.take();
-        let going_on = |told: &Told| told.client == client.id() && now < told.since + Duration::from_secs(1);
-        let mut told = before.filter(going_on).unwrap_or(Told { client: client.id(), since: now, bytes: 0 });
-        told.bytes += bytes;
-        if told.bytes > MOST {
+        let told = &mut self.protocols.selections.told;
+        told.retain(|told| now < told.since + Duration::from_secs(1));
+        match told.iter_mut().find(|told| told.client == client.id()) {
+            Some(told) => told.bytes += bytes,
+            None => told.push(Told { client: client.id(), since: now, bytes }),
+        }
+        // Several can take turns, so it is the one that had the most of it.
+        if told.iter().map(|told| told.bytes).sum::<usize>() > MOST
+            && let Some(most) = (0..told.len()).max_by_key(|i| told[*i].bytes)
+        {
             tracing::warn!("a client that copies without an end is ended");
             // Not at once: libwayland is in the middle of one of its requests and would go on with a client it has freed.
-            let id = client.id();
+            let id = told.swap_remove(most).client;
             self.handle.insert_idle(move |state| {
                 state.display.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
             });
         }
-        self.protocols.selections.told = Some(told);
     }
 }
 

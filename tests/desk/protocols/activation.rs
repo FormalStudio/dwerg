@@ -6,7 +6,7 @@ use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
-use crate::windows::{BLUE, GREEN, LEFT, app, click, client::App, shell, window_at};
+use crate::windows::{BLUE, GREEN, LEFT, app, click, client::App, ms, shell, window_at};
 
 /// A press on the first of two apps, and the second one has the keyboard: the state in which somebody could steal it.
 struct Two {
@@ -145,6 +145,20 @@ fn the_word_of_the_shell_is_enough_until_something_else_is_used() {
     click(&two.desk, 50., 150.);
     let surface = two.windows[1].clone();
     activate(&mut two.second, &chosen, &surface);
+    assert_eq!(two.state(), (1, vec![2]));
+}
+
+#[test]
+fn a_token_is_good_for_a_minute() {
+    let mut two = two();
+    let [early, late] = [0; 2].map(|_| token(&mut two.shell, None));
+    let surface = two.windows[0].clone();
+    two.desk.advance(ms(59_000));
+    activate(&mut two.first, &early, &surface);
+    assert_eq!(two.state(), (1, vec![]));
+    let surface = two.windows[1].clone();
+    two.desk.advance(ms(1000));
+    activate(&mut two.second, &late, &surface);
     assert_eq!(two.state(), (1, vec![2]));
 }
 
