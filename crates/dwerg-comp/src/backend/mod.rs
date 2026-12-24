@@ -7,7 +7,11 @@ use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::{Frame, NodeId};
-use smithay::{backend::drm::DrmDeviceFd, wayland::presentation::Refresh};
+use rustix::fs::Dev;
+use smithay::{
+    backend::{allocator::format::FormatSet, drm::DrmDeviceFd},
+    wayland::presentation::Refresh,
+};
 
 use crate::output::Identity;
 
@@ -49,6 +53,28 @@ pub struct OutputInfo {
     pub builtin: bool,
     /// What of it cannot be seen, in device pixels.
     pub notch: Option<Rect>,
+}
+
+/// A GPU that clients can draw with, as the backend found it. Knowing it does not open it.
+#[derive(Clone, Debug)]
+pub struct Gpu {
+    /// What the compositor draws with on it. One that is not open is opened when [`Backend::renderer`] is asked for it.
+    pub device: DeviceId,
+    /// The number of its render node.
+    pub node: Dev,
+    /// Whether it is part of the processor, and not a card of its own.
+    pub integrated: bool,
+    /// What it can read, from its renderer or from a table that was made once and kept.
+    pub formats: FormatSet,
+}
+
+/// What the lowest plane of an output shows without anything being drawn.
+#[derive(Clone, Debug)]
+pub struct Scanout {
+    /// The number of the card's node.
+    pub node: Dev,
+    /// What the plane takes.
+    pub formats: FormatSet,
 }
 
 /// When the next frame of an output has to be made, and when it is seen.
@@ -133,6 +159,17 @@ pub trait Backend: std::any::Any {
 
     /// Draws a frame and hands it to the display.
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError>;
+
+    /// The GPUs clients can draw with, or none when there is only software. When that changes the backend calls
+    /// [`State::set_outputs`](crate::State::set_outputs).
+    fn gpus(&self) -> Vec<Gpu> {
+        Vec::new()
+    }
+
+    /// What an output shows without drawing, for a window that fills it. The same until the outputs change.
+    fn scanout(&self, _output: OutputId) -> Option<Scanout> {
+        None
+    }
 
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;

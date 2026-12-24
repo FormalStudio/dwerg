@@ -77,6 +77,8 @@ pub(crate) struct Look {
     pub(crate) opacity: f32,
     pub(crate) what: What,
     opaque: Vec<Rectangle<i32, Physical>>,
+    /// The pixels that are drawn, when it is not all of them.
+    region: Option<Vec<Rectangle<i32, Physical>>>,
 }
 
 #[derive(Debug)]
@@ -141,7 +143,8 @@ impl Look {
             What::Shadow { caster, sigma, color } => What::Shadow { caster, sigma, color: darker(color, quad.shade) },
             other => other,
         };
-        let opaque = match (&what, quad.opacity >= 1.) {
+        let region = quad.region.as_ref().map(|region| shape.parts(region));
+        let opaque = match (&what, quad.opacity >= 1. && region.is_none()) {
             (What::Fill(color), true) if color.a >= 1. => shape.inside(),
             (What::Picture { picture, map, .. }, true) => match quad.paint {
                 Paint::Picture { source, .. } | Paint::Wallpaper { source, .. } => {
@@ -151,14 +154,14 @@ impl Look {
             },
             _ => Vec::new(),
         };
-        Some(Self { shape, opacity: quad.opacity, what, opaque })
+        Some(Self { shape, opacity: quad.opacity, what, opaque, region })
     }
 
     /// Several elements as one, or none when they are nowhere on the output.
     pub(crate) fn group(children: Vec<Element>, opacity: f32, output: (i32, i32)) -> Option<Self> {
         let all = children.iter().map(|child| child.look.shape.geometry).reduce(Rectangle::merge)?;
         let shape = Shape::pixels(all.intersection(Rectangle::from_size(output.into()))?);
-        Some(Self { shape, opacity, what: What::Group(children), opaque: Vec::new() })
+        Some(Self { shape, opacity, what: What::Group(children), opaque: Vec::new(), region: None })
     }
 
     /// What it hides, in pixels of the output.
@@ -275,7 +278,15 @@ impl RenderElement<GlesRenderer> for Element {
         opaque: &[Rectangle<i32, Physical>],
         _: Option<&UserDataMap>,
     ) -> Result<(), GlesError> {
-        let Look { shape, opacity, what, .. } = &self.look;
+        let Look { shape, opacity, what, region, .. } = &self.look;
+        let parts: Vec<_>;
+        let damage = match region {
+            None => damage,
+            Some(region) => {
+                parts = region.iter().flat_map(|part| damage.iter().filter_map(|d| d.intersection(*part))).collect();
+                &parts
+            }
+        };
         match what {
             What::Fill(color) if shape.is_plain() => {
                 self.tools.counts.drew(damage);

@@ -56,6 +56,7 @@ impl State {
         let focused = changes.iter().find_map(|change| if let Change::Focus(id) = change { *id } else { None });
         let answered = focused.filter(|id| self.stop_asking(*id));
         self.list_windows(changes);
+        self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
         for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {

@@ -1,0 +1,618 @@
+//! Pictures of a display or of one window, for the shell, the portal and the programs that the user has allowed. The two
+//! protocols are in [`ext`] and [`wlr`], and what both need is here.
+//!
+//! What is captured is drawn once more from the scene, into a picture that belongs to the stream, and from there copied
+//! into the client's buffer. So the pointer can be left out, a window needs to be on no screen, and one that nothing
+//! changed on costs nothing. It happens after the frame of the display it belongs to and never holds that up.
+
+mod ext;
+mod wlr;
+
+use std::os::fd::OwnedFd;
+
+use dwerg_anim::Time;
+use dwerg_layout::{OutputId, Point, Rect, WindowId};
+use dwerg_render::{Counters, DeviceId, Offscreen, Reading};
+use dwerg_scene::{Color, Corners, Frame, NodeId, Paint, Quad};
+use rustix::fs::Dev;
+use smithay::{
+    backend::{
+        allocator::{Buffer as _, Fourcc, Modifier, dmabuf::Dmabuf},
+        renderer::sync::SyncPoint,
+    },
+    reexports::{
+        calloop::{Interest, Mode, PostAction, generic::Generic},
+        wayland_protocols_wlr::screencopy::v1::server::zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+        wayland_server::{
+            DisplayHandle, Resource,
+            protocol::{wl_buffer::WlBuffer, wl_shm::Format, wl_surface::WlSurface},
+        },
+    },
+    utils::{Buffer as Pixels, Rectangle, Size},
+    wayland::{
+        dmabuf::get_dmabuf,
+        shm::{shm_format_to_fourcc, with_buffer_contents, with_buffer_contents_mut},
+    },
+};
+
+use crate::{State, access::Access, surface::geometry};
+
+/// How many streams there can be. Each has a picture of its own.
+const MOST: usize = 64;
+
+/// The orders of colours that a buffer in shared memory can have.
+const ORDERS: [Format; 2] = [Format::Xrgb8888, Format::Argb8888];
+
+pub(super) struct Captures {
+    ext: ext::Globals,
+    streams: Vec<Stream>,
+    /// Counts down, since the renderer keeps what it drew for a stream apart by the number of an output.
+    next: u32,
+    /// Nothing is handed out while the screen is locked.
+    locked: bool,
+}
+
+impl Captures {
+    pub fn new(display: &DisplayHandle, access: &Access) -> Self {
+        wlr::offer(display, access);
+        Self { ext: ext::Globals::new(display, access), streams: Vec::new(), next: u32::MAX, locked: false }
+    }
+}
+
+/// What a stream is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Of {
+    Output(OutputId),
+    Window(WindowId),
+}
+
+/// What of it is shown.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    All,
+    WithoutPointer,
+    PointerOnly,
+}
+
+struct Stream {
+    /// What the renderer knows it by, which is no output's number.
+    number: OutputId,
+    of: Of,
+    shows: Shows,
+    owner: Owner,
+    size: Size<i32, Pixels>,
+    picture: Option<(DeviceId, Offscreen)>,
+    /// What is different since the client was last given a picture.
+    changed: Option<Rectangle<i32, Pixels>>,
+    wanted: Vec<Wanted>,
+}
+
+/// Whose stream it is. It ends with that.
+enum Owner {
+    Session(ext::Session),
+    Pointer(ext::PointerSession),
+    Manager(ZwlrScreencopyManagerV1),
+}
+
+/// A picture that a client waits for.
+struct Wanted {
+    answer: Answer,
+    buffer: WlBuffer,
+    /// The piece, for one that does not want the whole.
+    part: Option<Rectangle<i32, Pixels>>,
+    /// What the client says is old in its buffer beside what changed, or none when all of it is.
+    old: Option<Rectangle<i32, Pixels>>,
+    /// It wants none before something is different.
+    waits: bool,
+}
+
+enum Answer {
+    Ext(ext::Asked),
+    Wlr(wlr::Asked),
+}
+
+/// Pixels that a GPU reads back, and the place in shared memory that they go to.
+struct Reads {
+    device: DeviceId,
+    reading: Reading,
+    to: Rectangle<i32, Pixels>,
+    buffer: WlBuffer,
+}
+
+impl Answer {
+    fn give(self, changed: Rectangle<i32, Pixels>, at: Time) {
+        match self {
+            Self::Ext(asked) => asked.give(changed, at),
+            Self::Wlr(asked) => asked.give(changed, at),
+        }
+    }
+
+    /// The buffer is not one for this picture.
+    fn refuse(self) {
+        match self {
+            Self::Ext(asked) => asked.refuse(),
+            Self::Wlr(asked) => asked.fail(),
+        }
+    }
+
+    fn fail(self) {
+        match self {
+            Self::Ext(asked) => asked.fail(),
+            Self::Wlr(asked) => asked.fail(),
+        }
+    }
+}
+
+/// Where the pixels go.
+enum Place {
+    Dmabuf(Dmabuf),
+    /// Shared memory, with colours in this order.
+    Memory(Fourcc),
+}
+
+/// What a buffer is, if it has the size of a picture and one of the formats there are.
+fn kind(buffer: &WlBuffer, size: Size<i32, Pixels>) -> Option<Place> {
+    if let Ok(dmabuf) = get_dmabuf(buffer) {
+        return (dmabuf.size() == size).then(|| Place::Dmabuf(dmabuf.clone()));
+    }
+    let order = with_buffer_contents(buffer, |_, _, data| {
+        let fits = (data.width, data.height) == (size.w, size.h) && data.stride >= size.w.saturating_mul(4);
+        (fits && ORDERS.contains(&data.format)).then(|| shm_format_to_fourcc(data.format))
+    });
+    order.ok()??.map(Place::Memory)
+}
+
+/// Writes rows of pixels to a place in a buffer.
+fn write(buffer: &WlBuffer, to: Rectangle<i32, Pixels>, pixels: &[u8]) -> bool {
+    let written = with_buffer_contents_mut(buffer, |start, len, data| {
+        let row = to.size.w as usize * 4;
+        for (y, pixels) in pixels.chunks_exact(row).take(to.size.h as usize).enumerate() {
+            let at = data.offset as usize + (to.loc.y as usize + y) * data.stride as usize + to.loc.x as usize * 4;
+            if at + row > len {
+                return false;
+            }
+            // SAFETY: the row is inside the pool, which was just looked at, and nothing of ours is in there. That the client
+            // can write to it at the same time costs only its own picture.
+            unsafe { start.add(at).copy_from_nonoverlapping(pixels.as_ptr(), row) };
+        }
+        true
+    });
+    written.unwrap_or(false)
+}
+
+fn pixels(size: f64) -> i32 {
+    size.round().max(1.) as i32
+}
+
+impl State {
+    /// Nothing of the screen or a window is given to anybody while it is locked, and what was asked for waits.
+    pub fn lock_captures(&mut self, locked: bool) {
+        self.protocols.captures.locked = locked;
+        if locked {
+            self.protocols.captures.streams.iter().for_each(|stream| stream.owner.point(None));
+        }
+        self.redraw_all();
+    }
+
+    /// The size of what is captured, or none when it is not there.
+    fn captured_size(&self, of: Of) -> Option<Size<i32, Pixels>> {
+        match of {
+            Of::Output(output) => self.outputs.info(output).map(|info| info.size.into()),
+            Of::Window(window) => {
+                let part = geometry(self.xdg.surface(window)?)?;
+                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                Some((pixels(part.width * scale), pixels(part.height * scale)).into())
+            }
+        }
+    }
+
+    /// The display that a stream is drawn after.
+    fn captured_with(&self, of: Of) -> Option<OutputId> {
+        match of {
+            Of::Output(output) => Some(output),
+            Of::Window(window) => self.window_output(window),
+        }
+    }
+
+    /// The formats and layouts of a dmabuf that something can be copied into, and the GPU to make it on.
+    fn captured_into(&mut self, of: Of) -> Option<Dmabufs> {
+        let output = self.captured_with(of)?;
+        let device = self.outputs.info(output)?.device;
+        let node = self.backend.gpus().into_iter().find(|gpu| gpu.device == device)?.node;
+        let drawn = self.backend.renderer(device)?.gles().egl_context().dmabuf_render_formats().clone();
+        let layouts = |code: Fourcc| {
+            (code, drawn.iter().filter(|format| format.code == code).map(|format| format.modifier).collect::<Vec<_>>())
+        };
+        let formats = [Fourcc::Xrgb8888, Fourcc::Argb8888].map(layouts);
+        Some((node, formats.into_iter().filter(|(_, modifiers)| !modifiers.is_empty()).collect()))
+    }
+
+    /// Whether there is room for another one.
+    fn has_room(&self) -> bool {
+        self.protocols.captures.streams.len() < MOST
+    }
+
+    fn add_stream(&mut self, of: Of, shows: Shows, size: Size<i32, Pixels>, owner: Owner) {
+        let captures = &mut self.protocols.captures;
+        let Some(number) = OutputId::new(captures.next) else { return };
+        captures.next -= 1;
+        let changed = Some(Rectangle::from_size(size));
+        captures.streams.push(Stream { number, of, shows, owner, size, picture: None, changed, wanted: Vec::new() });
+        // A pointer has a place to tell before anybody asks for its picture.
+        if let Some(output) = self.captured_with(of) {
+            self.redraw(output);
+        }
+    }
+
+    /// Notes that a client wants a picture. Its display is drawn again: something may have changed since the last one.
+    fn want(&mut self, is: impl Fn(&Stream) -> bool, wanted: Wanted) {
+        let Some(stream) = self.protocols.captures.streams.iter_mut().find(|stream| is(stream)) else {
+            return wanted.answer.fail();
+        };
+        stream.wanted.push(wanted);
+        let of = stream.of;
+        if let Some(output) = self.captured_with(of) {
+            self.redraw(output);
+        }
+    }
+
+    /// A client does not want a picture any more.
+    fn forget_wanted(&mut self, which: impl Fn(&Answer) -> bool) {
+        for stream in &mut self.protocols.captures.streams {
+            stream.wanted.retain(|wanted| !which(&wanted.answer));
+        }
+    }
+
+    /// Ends the streams of something that is gone.
+    pub(crate) fn end_captures(&mut self, of: Of) {
+        self.end_streams(|stream| stream.of == of);
+    }
+
+    fn end_streams(&mut self, ends: impl Fn(&Stream) -> bool) {
+        let ended: Vec<_> = self.protocols.captures.streams.extract_if(.., |stream| ends(stream)).collect();
+        for stream in ended {
+            stream.wanted.into_iter().for_each(|wanted| wanted.answer.fail());
+            for device in self.backend.devices() {
+                if let Some(renderer) = self.backend.renderer(device) {
+                    renderer.forget_output(stream.number);
+                }
+            }
+        }
+    }
+
+    /// Whether somebody follows a window, which then goes on drawing when no screen shows it.
+    pub(crate) fn is_captured(&self, root: &WlSurface) -> bool {
+        let captures = &self.protocols.captures;
+        !captures.streams.is_empty()
+            && self.xdg.window(root).is_some_and(|id| captures.streams.iter().any(|stream| stream.of == Of::Window(id)))
+    }
+
+    /// Draws what is asked for of an output and of the windows on it, after a frame of that output, and says what that
+    /// cost.
+    pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) -> Counters {
+        if self.protocols.captures.locked || self.protocols.captures.streams.is_empty() {
+            return Counters::default();
+        }
+        let before = self.drawn_for(output);
+        let mut streams = std::mem::take(&mut self.protocols.captures.streams);
+        for stream in &mut streams {
+            if self.captured_with(stream.of) == Some(output) {
+                self.draw_stream(stream, frame);
+            }
+        }
+        self.protocols.captures.streams = streams;
+        self.end_streams(Stream::is_over);
+        self.drawn_for(output) - before
+    }
+
+    /// What everything cost so far that was drawn with the GPU of an output.
+    fn drawn_for(&mut self, output: OutputId) -> Counters {
+        let device = self.outputs.info(output).map(|info| info.device);
+        let renderer = device.and_then(|device| self.backend.renderer(device));
+        renderer.map(|renderer| renderer.counters()).unwrap_or_default()
+    }
+
+    /// Keeps the clients' buffers in a picture until the GPU has read them. The display can be done with them before.
+    fn keep_read(&mut self, device: DeviceId, picture: &Frame) {
+        let Some(renderer) = self.backend.renderer(device) else { return };
+        let buffers = picture.quads.iter().filter_map(|quad| match quad.paint {
+            Paint::Picture { id, .. } => renderer.picture(id)?.buffer.clone(),
+            _ => None,
+        });
+        let buffers: Vec<_> = buffers.filter(|buffer| get_dmabuf(buffer).is_ok()).collect();
+        if !buffers.is_empty() {
+            match renderer.done() {
+                Ok(done) => self.when_reached(&done, move |_| drop(buffers)),
+                Err(error) => complain(&error),
+            }
+        }
+    }
+
+    fn draw_stream(&mut self, stream: &mut Stream, frame: &Frame) {
+        let Some(mut picture) = self.stream_frame(stream, frame) else { return };
+        picture.output = stream.number;
+        let size = picture.size.into();
+        let whole = Rectangle::from_size(size);
+        if stream.size != size {
+            (stream.size, stream.picture) = (size, None);
+            let into = self.captured_into(stream.of);
+            stream.owner.resize(size, into);
+        }
+        if stream.wanted.is_empty() {
+            return;
+        }
+        let device = self.captured_with(stream.of).and_then(|output| self.outputs.info(output)).map(|info| info.device);
+        let Some((device, renderer)) = device.and_then(|device| Some((device, self.backend.renderer(device)?))) else {
+            return;
+        };
+        if stream.picture.as_ref().is_none_or(|(on, _)| *on != device) {
+            stream.picture = renderer.offscreen(picture.size).map(|new| (device, new)).inspect_err(complain).ok();
+            stream.changed = Some(whole);
+        }
+        let drawn = stream.picture.as_mut().and_then(|(_, target)| {
+            let drawn = renderer.draw(&picture, target).inspect_err(complain).ok()?;
+            Some((drawn, target))
+        });
+        let Some((drawn, target)) = drawn else {
+            stream.picture = None;
+            return stream.wanted.drain(..).for_each(|wanted| wanted.answer.fail());
+        };
+        let new = drawn
+            .damage
+            .iter()
+            .map(|part| Rectangle::new((part.loc.x, part.loc.y).into(), (part.size.w, part.size.h).into()));
+        let changed = new.chain(stream.changed).reduce(Rectangle::merge);
+        stream.changed = changed;
+        let due = |wanted: &mut Wanted| {
+            !wanted.waits || changed.is_some_and(|changed| changed.overlaps(wanted.part.unwrap_or(whole)))
+        };
+        for wanted in stream.wanted.extract_if(.., due).collect::<Vec<_>>() {
+            let waits = wanted.waits;
+            if self.copy(device, target, whole, changed, wanted, picture.time) && waits {
+                stream.changed = None;
+            }
+        }
+        self.keep_read(device, &picture);
+    }
+
+    /// Begins to copy what a client wants into its buffer, and says whether it is one for that.
+    fn copy(
+        &mut self,
+        device: DeviceId,
+        from: &mut Offscreen,
+        whole: Rectangle<i32, Pixels>,
+        changed: Option<Rectangle<i32, Pixels>>,
+        Wanted { answer, buffer, part, old, waits }: Wanted,
+        at: Time,
+    ) -> bool {
+        let part = part.unwrap_or(whole);
+        let Some(kind) = kind(&buffer, part.size).filter(|_| whole.contains_rect(part)) else {
+            answer.refuse();
+            return false;
+        };
+        let changed = changed.filter(|_| waits).and_then(|changed| changed.intersection(part)).unwrap_or(part);
+        let piece = old.and_then(|old| old.merge(changed).intersection(part)).unwrap_or(part);
+        let to = Rectangle::new(piece.loc - part.loc, piece.size);
+        let changed = Rectangle::new(changed.loc - part.loc, changed.size);
+        let Some(renderer) = self.backend.renderer(device) else {
+            answer.fail();
+            return false;
+        };
+        let begun = match kind {
+            Place::Dmabuf(mut dmabuf) => {
+                renderer.copy_into(from, piece, &mut dmabuf, (to.loc.x, to.loc.y).into()).map(|ready| (ready, None))
+            }
+            Place::Memory(order) => renderer
+                .begin_read(from, piece, order)
+                .map(|reading| (reading.ready.clone(), Some(Reads { device, reading, to, buffer }))),
+        };
+        match begun {
+            Ok((ready, reads)) => {
+                self.when_reached(&ready, move |state| {
+                    if reads.is_none_or(|reads| state.finish(&reads)) {
+                        answer.give(changed, at)
+                    } else {
+                        answer.fail()
+                    }
+                });
+                true
+            }
+            Err(error) => {
+                complain(&error);
+                answer.fail();
+                false
+            }
+        }
+    }
+
+    /// Hands the pixels that were read back to the client.
+    fn finish(&mut self, Reads { device, reading, to, buffer }: &Reads) -> bool {
+        let Some(renderer) = self.backend.renderer(*device) else { return false };
+        renderer.pixels(reading).inspect_err(complain).is_ok_and(|pixels| write(buffer, *to, pixels))
+    }
+
+    /// Goes on when the GPU has come so far, without waiting for it. At once on one that cannot tell.
+    fn when_reached(&mut self, point: &SyncPoint, action: impl FnOnce(&mut Self) + 'static) {
+        let fd = if point.is_reached() { None } else { point.export() };
+        let Some(fd) = fd else { return action(self) };
+        let mut action = Some(action);
+        let source = Generic::<OwnedFd>::new(fd, Interest::READ, Mode::Level);
+        let added = self.handle.insert_source(source, move |_, _, state| {
+            if let Some(action) = action.take() {
+                action(state);
+            }
+            Ok(PostAction::Remove)
+        });
+        if let Err(error) = added {
+            // What it was to do is gone with it, and a client whose picture is dropped hears that it failed.
+            tracing::warn!(%error, "a picture that a program wants is not finished");
+        }
+    }
+
+    /// What a stream shows at the time of a frame of its display, or none when that is nothing. Tells where the pointer is
+    /// in it.
+    fn stream_frame(&self, stream: &Stream, frame: &Frame) -> Option<Frame> {
+        let pointer = self.pointer_picture(frame);
+        let at = pointer.as_ref().and_then(|_| self.pointer_in(stream.of));
+        let mut picture = match stream.of {
+            _ if stream.shows == Shows::PointerOnly => {
+                stream.owner.point(at.zip(pointer.as_ref().map(|pointer| pointer.hotspot)));
+                let Pointer { quads, size, .. } = pointer.filter(|_| at.is_some())?;
+                return Some(Frame { quads, size, background: Color::default(), groups: Vec::new(), ..frame.clone() });
+            }
+            Of::Output(_) if stream.shows == Shows::All => return Some(frame.clone()),
+            Of::Output(_) => {
+                let nodes = frame.cursor.map(|root| self.family(root)).unwrap_or_default();
+                let mut picture = frame.clone();
+                picture.quads.retain(|quad| !nodes.contains(&quad.node));
+                return Some(picture);
+            }
+            Of::Window(window) => self.window_frame(window, frame)?,
+        };
+        if stream.shows == Shows::All
+            && let Some((Pointer { quads, hotspot, .. }, at)) = pointer.zip(at)
+        {
+            let by = Point::new((at.x - hotspot.x).round(), (at.y - hotspot.y).round());
+            let before = std::mem::take(&mut picture.quads);
+            picture.quads = quads.into_iter().map(|quad| moved(quad, by)).chain(before).collect();
+        }
+        Some(picture)
+    }
+
+    /// A window by itself, with its menus as far as they are over it, whatever is in front of it or wherever it is.
+    fn window_frame(&self, window: WindowId, frame: &Frame) -> Option<Frame> {
+        let root = self.xdg.surface(window)?;
+        let size = self.captured_size(Of::Window(window))?;
+        let scale = self.outputs.info(self.window_output(window)?)?.scale;
+        let corner = self.geometry_corner(root)?;
+        let mut quads = Vec::new();
+        let trees = self.surfaces.trees().map(|(tree, _)| tree);
+        for tree in trees.filter(|tree| !self.is_cursor(tree) && self.xdg.base(tree) == *root) {
+            let Some(origin) = self.tree_origin(tree) else { continue };
+            for laid in self.surfaces.laid(tree).0 {
+                let edge = |at: f64| (at * scale).round();
+                let (x, y) = (origin.x - corner.x + laid.rect.x, origin.y - corner.y + laid.rect.y);
+                let (left, top) = (edge(x), edge(y));
+                let (right, bottom) = (edge(x + laid.rect.width), edge(y + laid.rect.height));
+                quads.push(Quad {
+                    node: laid.node,
+                    part: 0,
+                    group: None,
+                    rect: Rect::new(left, top, right - left, bottom - top),
+                    zoom: 1.,
+                    radius: Corners::default(),
+                    fade: (0., 0.),
+                    opacity: 1.,
+                    shade: 0.,
+                    clips: Vec::new(),
+                    region: None,
+                    paint: Paint::Picture { id: laid.content, source: laid.source },
+                });
+            }
+        }
+        quads.reverse();
+        let (size, background) = ((size.w, size.h), Color::default());
+        Some(Frame { size, scale, background, quads, groups: Vec::new(), ..frame.clone() })
+    }
+
+    /// Where the pointer is in what is captured, in its pixels, or none while it is somewhere else.
+    fn pointer_in(&self, of: Of) -> Option<Point> {
+        let at = self.pointer();
+        let scaled = |x: f64, y: f64, scale: f64| Point::new(x * scale, y * scale);
+        match of {
+            Of::Output(output) => {
+                let rect = self.outputs.rect(output).filter(|rect| rect.contains(at))?;
+                Some(scaled(at.x - rect.x, at.y - rect.y, self.outputs.info(output)?.scale))
+            }
+            Of::Window(window) => {
+                let root = self.xdg.surface(window)?;
+                let (surface, point) = self.under(at)?;
+                let (tree, point) = self.surfaces.in_root(&surface, point)?;
+                if self.xdg.base(&tree) != *root {
+                    return None;
+                }
+                let (origin, corner) = (self.tree_origin(&tree)?, self.geometry_corner(root)?);
+                let scale = self.outputs.info(self.window_output(window)?)?.scale;
+                Some(scaled(origin.x + point.x - corner.x, origin.y + point.y - corner.y, scale))
+            }
+        }
+    }
+
+    /// Where a tree of surfaces is on the desktop at rest: the point that its surfaces are placed from.
+    fn tree_origin(&self, root: &WlSurface) -> Option<Point> {
+        let corner = self.surface_corner(root)?;
+        let (laid, own) = self.surfaces.laid(root);
+        let own = laid.get(own?)?.rect;
+        Some(Point::new(corner.x - own.x, corner.y - own.y))
+    }
+
+    /// The pointer of a frame by itself, with its corner at zero.
+    fn pointer_picture(&self, frame: &Frame) -> Option<Pointer> {
+        let root = frame.cursor?;
+        let own = frame.quads.iter().find(|quad| quad.node == root)?.rect;
+        let (at, origin) = (self.pointer(), self.outputs.rect(frame.output)?);
+        let hotspot = Point::new((at.x - origin.x) * frame.scale - own.x, (at.y - origin.y) * frame.scale - own.y);
+        let (nodes, by) = (self.family(root), Point::new(-own.x, -own.y));
+        let quads = frame.quads.iter().filter(|quad| nodes.contains(&quad.node));
+        let quads = quads.map(|quad| moved(Quad { clips: Vec::new(), ..quad.clone() }, by)).collect();
+        Some(Pointer { quads, size: (pixels(own.width), pixels(own.height)), hotspot })
+    }
+
+    /// A node and all below it.
+    fn family(&self, root: NodeId) -> Vec<NodeId> {
+        let mut all = vec![root];
+        let mut next = 0;
+        while let Some(node) = all.get(next) {
+            all.extend_from_slice(self.scene.children(*node));
+            next += 1;
+        }
+        all
+    }
+}
+
+/// What the pointer looks like in a frame.
+struct Pointer {
+    quads: Vec<Quad>,
+    size: (i32, i32),
+    hotspot: Point,
+}
+
+fn moved(mut quad: Quad, by: Point) -> Quad {
+    (quad.rect.x, quad.rect.y) = (quad.rect.x + by.x, quad.rect.y + by.y);
+    quad
+}
+
+fn complain(error: &dwerg_render::Error) {
+    tracing::warn!(%error, "a picture that a program wants was not made");
+}
+
+impl Stream {
+    /// Nobody waits for more of it. Its frames can outlast the object that a client made them with.
+    fn is_over(&self) -> bool {
+        matches!(&self.owner, Owner::Manager(manager) if !manager.is_alive()) && self.wanted.is_empty()
+    }
+}
+
+/// The GPU that such a buffer has to be on, and its formats with the layouts of each.
+type Dmabufs = (Dev, Vec<(Fourcc, Vec<Modifier>)>);
+
+impl Owner {
+    /// Tells of another size. One that takes a picture at a time hears it with the next one.
+    fn resize(&self, size: Size<i32, Pixels>, into: Option<Dmabufs>) {
+        match self {
+            Self::Session(session) => session.update_constraints(ext::constraints(size, into)),
+            Self::Pointer(session) => session.update_constraints(ext::constraints(size, into)),
+            Self::Manager(_) => {}
+        }
+    }
+
+    /// Tells where the pointer is and where in its picture that is, or that it left.
+    fn point(&self, at: Option<(Point, Point)>) {
+        let Self::Pointer(session) = self else { return };
+        let pixel = |at: Point| (at.x.round() as i32, at.y.round() as i32);
+        if let Some((_, hotspot)) = at {
+            session.set_cursor_hotspot(pixel(hotspot));
+        }
+        session.set_cursor_pos(at.map(|(at, _)| pixel(at).into()));
+    }
+}

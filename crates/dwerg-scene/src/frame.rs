@@ -64,6 +64,8 @@ pub struct Quad {
     pub shade: f32,
     /// What it is cut off by, the outermost first.
     pub clips: Vec<Clip>,
+    /// The parts of it that are drawn, in device pixels, or none when all of it is.
+    pub region: Option<Vec<Rect>>,
     /// What to draw.
     pub paint: Paint,
 }

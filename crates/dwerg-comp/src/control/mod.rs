@@ -10,10 +10,14 @@ use std::{
 
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_render::DeviceId;
 use dwerg_settings::{Origin, Settings};
 use serde::{Deserialize, Serialize};
 use smithay::{
-    backend::input::{Axis, AxisSource},
+    backend::{
+        allocator::{Format, Fourcc, format::FormatSet},
+        input::{Axis, AxisSource},
+    },
     input::pointer::AxisFrame,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
@@ -22,7 +26,12 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, scanout::Scanout,
+    Error, FrameRecord, State,
+    access::Kind,
+    backend::{self, headless::Headless},
+    fifo::may_tear,
+    frame::Log,
+    scanout::Scanout,
     xdg::Wish,
 };
 
@@ -61,6 +70,10 @@ pub enum Command {
     },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
+    /// Give programs no picture of the screen, or give them pictures again.
+    Lock(bool),
+    /// Use little power, or as much as there is again.
+    SavePower(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -145,6 +158,13 @@ pub enum Command {
         /// The one that comes, as in `Connect`.
         by: String,
     },
+    /// Speak of GPUs that are not there, the one that all displays hang on first.
+    Gpus {
+        /// What each is.
+        gpus: Vec<Gpu>,
+        /// The number of the display's node, and the layouts it shows without drawing.
+        plane: Option<(u64, Vec<u64>)>,
+    },
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -173,6 +193,17 @@ impl From<Level> for dwerg_layout::Level {
             Level::OverFullscreen => Self::OverFullscreen,
         }
     }
+}
+
+/// A GPU for [`Command::Gpus`]. It reads one kind of pixel, `ARGB8888`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Gpu {
+    /// The number of its node.
+    pub node: u64,
+    /// Whether it is part of the processor.
+    pub integrated: bool,
+    /// The modifiers it reads.
+    pub modifiers: Vec<u64>,
 }
 
 /// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
@@ -317,6 +348,8 @@ pub struct Frame {
     pub damaged: u64,
     /// Whether it is a window's own buffer that is shown, and what kept it from that.
     pub scanout: Scanout,
+    /// Times a framebuffer was drawn into for programs that capture.
+    pub captured: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -335,6 +368,7 @@ impl From<&FrameRecord> for Frame {
             draws: record.counters.draws,
             damaged: record.counters.damaged,
             scanout: record.scanout,
+            captured: record.captured.passes,
             stale: record.stale,
             commits: record.commits.clone(),
         }
@@ -427,6 +461,8 @@ impl State {
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
             Command::ShowPointer => self.show_cursor(true),
+            Command::Lock(locked) => self.lock_captures(locked),
+            Command::SavePower(saving) => self.save_power(saving),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Toggle { name } => self.toggle_surface(&name, Reason::Key),
             Command::Overview { view } => self.show(match view {
@@ -464,6 +500,22 @@ impl State {
                 let backend = self.backend::<Headless>().ok_or("not a headless compositor")?;
                 backend.disconnect(output);
                 backend.connect(&by)?;
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Gpus { gpus, plane } => {
+                let formats = |modifiers: Vec<u64>| -> FormatSet {
+                    let format = |modifier: u64| Format { code: Fourcc::Argb8888, modifier: modifier.into() };
+                    modifiers.into_iter().map(format).collect()
+                };
+                let gpu = |(number, Gpu { node, integrated, modifiers }): (u32, Gpu)| backend::Gpu {
+                    device: DeviceId(number),
+                    node,
+                    integrated,
+                    formats: formats(modifiers),
+                };
+                let gpus = (0..).zip(gpus).map(gpu).collect();
+                let plane = plane.map(|(node, modifiers)| backend::Scanout { node, formats: formats(modifiers) });
+                self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
             Command::Report => return Ok(Reply::Report(self.report())),

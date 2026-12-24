@@ -4,7 +4,7 @@
 use std::{
     fs::File,
     io::{ErrorKind, Write},
-    os::fd::AsFd,
+    os::{fd::AsFd, unix::fs::FileExt},
 };
 
 use dwerg_protocol::client::{
@@ -29,6 +29,10 @@ use wayland_client::{
 };
 use wayland_protocols::{
     ext::{
+        background_effect::v1::client::{
+            ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+            ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+        },
         data_control::v1::client::{
             ext_data_control_device_v1::ExtDataControlDeviceV1, ext_data_control_manager_v1::ExtDataControlManagerV1,
             ext_data_control_offer_v1::ExtDataControlOfferV1, ext_data_control_source_v1::ExtDataControlSourceV1,
@@ -36,6 +40,17 @@ use wayland_protocols::{
         foreign_toplevel_list::v1::client::{
             ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
             ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
+        },
+        image_capture_source::v1::client::{
+            ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+            ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+            ext_output_image_capture_source_manager_v1::ExtOutputImageCaptureSourceManagerV1,
+        },
+        image_copy_capture::v1::client::{
+            ext_image_copy_capture_cursor_session_v1::ExtImageCopyCaptureCursorSessionV1,
+            ext_image_copy_capture_frame_v1::ExtImageCopyCaptureFrameV1,
+            ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1,
+            ext_image_copy_capture_session_v1::ExtImageCopyCaptureSessionV1,
         },
     },
     wp::{
@@ -51,6 +66,10 @@ use wayland_protocols::{
         fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        linux_dmabuf::zv1::client::{
+            zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
+            zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
@@ -92,6 +111,9 @@ use wayland_protocols_wlr::{
         zwlr_layer_shell_v1::ZwlrLayerShellV1,
         zwlr_layer_surface_v1::{self, ZwlrLayerSurfaceV1},
     },
+    screencopy::v1::client::{
+        zwlr_screencopy_frame_v1::ZwlrScreencopyFrameV1, zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
+    },
 };
 
 /// What the compositor said, in order.
@@ -108,6 +130,19 @@ pub struct Heard {
     pub copied: Vec<(ObjectId, Vec<u8>)>,
     /// The windows in the lists that were asked for.
     pub listed: Vec<ZwlrForeignToplevelHandleV1>,
+    /// What each object said of buffers, all of it that came before a `done`.
+    pub offers: Vec<(ObjectId, Offer)>,
+    /// What came since then, with the modifiers of the table.
+    offer: (Offer, Vec<u64>),
+}
+
+/// Which buffers suit a client or one of its surfaces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Offer {
+    /// The number of the GPU to draw with, which only the tranches have since version 6.
+    pub main: u64,
+    /// The best one first: for which device, whether for its display, and the modifiers.
+    pub tranches: Vec<(u64, bool, Vec<u64>)>,
 }
 
 /// An object that came with an event.
@@ -197,8 +232,16 @@ impl App {
     where
         Heard: Dispatch<I, ()>,
     {
+        self.bind_as(I::interface().version)
+    }
+
+    /// The same as a client that knows no version after this one.
+    pub fn bind_as<I: Proxy + 'static>(&self, version: u32) -> I
+    where
+        Heard: Dispatch<I, ()>,
+    {
         let global = self.heard.globals.iter().find(|g| g.1 == I::interface().name).unwrap();
-        self.registry.bind(global.0, global.2.min(I::interface().version), &self.handle, ())
+        self.registry.bind(global.0, global.2.min(version), &self.handle, ())
     }
 
     /// Whether a global is announced to it.
@@ -441,6 +484,40 @@ impl Dispatch<DwergSurfaceV1, ()> for Heard {
     }
 }
 
+impl Dispatch<ZwpLinuxDmabufFeedbackV1, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        object: &ZwpLinuxDmabufFeedbackV1,
+        event: zwp_linux_dmabuf_feedback_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use zwp_linux_dmabuf_feedback_v1::{Event, TrancheFlags};
+        let number = |bytes: Vec<u8>| u64::from_ne_bytes(bytes.try_into().unwrap());
+        let (offer, table) = &mut heard.offer;
+        match event {
+            Event::MainDevice { device } => offer.main = number(device),
+            Event::FormatTable { fd, size } => {
+                let mut entries = vec![0; size as usize];
+                File::from(fd).read_exact_at(&mut entries, 0).unwrap();
+                *table = entries.chunks(16).map(|entry| number(entry[8..].into())).collect();
+            }
+            Event::TrancheTargetDevice { device } => offer.tranches.push((number(device), false, Vec::new())),
+            Event::TrancheFlags { flags } => {
+                let scanout = flags.into_result().unwrap().contains(TrancheFlags::Scanout);
+                offer.tranches.last_mut().unwrap().1 = scanout;
+            }
+            Event::TrancheFormats { indices } => {
+                let modifiers = indices.chunks(2).map(|i| table[usize::from(u16::from_ne_bytes([i[0], i[1]]))]);
+                offer.tranches.last_mut().unwrap().2 = modifiers.collect();
+            }
+            Event::Done => heard.offers.push((object.id(), std::mem::take(offer))),
+            _ => {}
+        }
+    }
+}
+
 /// Keeps the events of an interface that brings objects.
 macro_rules! makes {
     ($($interface:ty, $event:pat => $made:expr, $opcode:path => $child:ty;)+) => {$(
@@ -558,6 +635,15 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
 };
 
 keep! {
+    ExtBackgroundEffectManagerV1,
+    ExtBackgroundEffectSurfaceV1,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    ExtImageCaptureSourceV1,
+    ExtImageCopyCaptureCursorSessionV1,
+    ExtImageCopyCaptureFrameV1,
+    ExtImageCopyCaptureManagerV1,
+    ExtImageCopyCaptureSessionV1,
+    ExtOutputImageCaptureSourceManagerV1,
     WlBuffer,
     WlCallback,
     WlCompositor,
@@ -598,9 +684,13 @@ keep! {
     ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
+    ZwpLinuxBufferParamsV1,
+    ZwpLinuxDmabufV1,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
+    ZwlrScreencopyFrameV1,
+    ZwlrScreencopyManagerV1,
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,
     ZxdgToplevelDecorationV1,

@@ -40,6 +40,8 @@ pub struct Invalid {
 pub struct Appearance {
     /// Dark instead of light.
     pub dark: bool,
+    /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
+    pub blur: f64,
     /// No motion that is only for show.
     pub reduced_motion: bool,
     /// The cursor theme by its name, or the system's own.
@@ -50,7 +52,7 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { dark: false, reduced_motion: false, cursor: None, cursor_size: 24 }
+        Self { dark: false, blur: 1., reduced_motion: false, cursor: None, cursor_size: 24 }
     }
 }
 

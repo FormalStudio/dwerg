@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use dwerg_anim::Motion;
 use dwerg_layout::{Level, Point, Rect};
 
@@ -284,6 +286,8 @@ pub struct Node {
     pub material: Option<Material>,
     /// How much of the material's blur shows, from 0 for what is behind it as it is to 1.
     pub blurred: Value,
+    /// The parts of it that have the material, in its own coordinates, or none when all of it has.
+    pub region: Option<Arc<[Rect]>>,
     /// In it.
     pub content: Content,
     /// A line inside the edge, over content and children: its colour and width.
@@ -328,6 +332,7 @@ impl Node {
             shadows: Vec::new(),
             material: None,
             blurred: 1.0.into(),
+            region: None,
             content,
             hairline: None,
             group: false,

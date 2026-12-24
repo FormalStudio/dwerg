@@ -1,6 +1,9 @@
 //! What apps use beside windows and input.
 
 mod activation;
+mod blur;
+mod buffers;
+mod capture;
 mod clipboard;
 mod cursor;
 mod list;

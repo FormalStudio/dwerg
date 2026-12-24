@@ -52,6 +52,8 @@ pub struct FrameRecord {
     pub counters: Counters,
     /// Whether it is a window's own buffer that is shown, and what kept it from that.
     pub scanout: Scanout,
+    /// What the pictures cost that programs took of it.
+    pub captured: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -216,10 +218,12 @@ impl State {
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
+        let captured = self.capture(output, &frame);
         if self.frames.log.is_some() {
             let (stale, commits) = (self.stale(output), self.new_in(output));
             let scanout = self.scanout(output, &frame, way);
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, scanout, stale, commits };
+            let record =
+                FrameRecord { output, drawn_at, shown_at, changed, counters, scanout, captured, stale, commits };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }
