@@ -92,6 +92,43 @@ impl Color {
     }
 }
 
+/// One of something for each corner of a rectangle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Corners<T> {
+    /// Upper left.
+    pub top_left: T,
+    /// Upper right.
+    pub top_right: T,
+    /// Lower right.
+    pub bottom_right: T,
+    /// Lower left.
+    pub bottom_left: T,
+}
+
+impl<T> Corners<T> {
+    /// Something else for each corner, made from what is there.
+    pub fn map<U>(&self, mut to: impl FnMut(&T) -> U) -> Corners<U> {
+        Corners {
+            top_left: to(&self.top_left),
+            top_right: to(&self.top_right),
+            bottom_right: to(&self.bottom_right),
+            bottom_left: to(&self.bottom_left),
+        }
+    }
+}
+
+impl From<f64> for Corners<f64> {
+    fn from(all: f64) -> Self {
+        Self { top_left: all, top_right: all, bottom_right: all, bottom_left: all }
+    }
+}
+
+impl From<f64> for Corners<Value> {
+    fn from(all: f64) -> Self {
+        Corners::<f64>::from(all).map(|radius| Value::from(*radius))
+    }
+}
+
 /// A colour whose four numbers move.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColorValue {
@@ -192,8 +229,8 @@ pub struct Node {
     pub opacity: Value,
     /// How dark it and its children are, from 0 to 1 for black. A window under a modal dialog.
     pub shade: Value,
-    /// Of its corners.
-    pub radius: Value,
+    /// Of each corner. A window that is clipped has 0 where the app drew its own.
+    pub radius: Corners<Value>,
     /// How far in from the left and the right edge its content goes from nothing to all.
     pub fade: (Value, Value),
     /// Whether its children end at its rectangle and corners.

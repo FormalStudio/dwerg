@@ -19,4 +19,4 @@ mod renderer;
 pub use dwerg_scene::{ContentId, Frame, OutputId, Rect, Time};
 pub use element::Element;
 pub use offscreen::{Image, Offscreen};
-pub use renderer::{Counters, Drawn, Error, Picture, Renderer};
+pub use renderer::{Counters, DeviceId, Drawn, Error, Picture, Renderer};

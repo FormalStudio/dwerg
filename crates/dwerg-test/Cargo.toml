@@ -13,6 +13,7 @@ path = "../../tests/desk/main.rs"
 [dependencies]
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol = { workspace = true, features = ["client"] }
+dwerg-render.workspace = true
 png.workspace = true
 rustix.workspace = true
 serde.workspace = true

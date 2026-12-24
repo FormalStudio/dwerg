@@ -246,7 +246,7 @@ impl Sampler<'_> {
             own.width * scale,
             own.height * scale,
         );
-        let radius = self.value(&node.radius) * scale;
+        let radius = node.radius.map(|radius| self.value(radius) * scale);
         let fade = (self.value(&node.fade.0) * scale, self.value(&node.fade.1) * scale);
         let quad = |paint| Quad {
             node: id,
@@ -286,7 +286,7 @@ impl Sampler<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ContentId;
+    use crate::{ContentId, Corners};
 
     fn scene() -> (Scene, OutputId, NodeId) {
         let mut scene = Scene::new();
@@ -317,6 +317,18 @@ mod tests {
         let id = scene.insert(root, part).unwrap();
         assert_eq!(scene.hit(output, Time::ZERO, Point::new(50., 20.)), Some((id, Point::new(110., 55.))));
         assert_eq!(scene.hit(output, Time::ZERO, Point::new(5., 5.)), None);
+    }
+
+    #[test]
+    fn each_corner_keeps_its_own_radius_on_the_way_to_the_screen() {
+        let (mut scene, output, root) = scene();
+        let radius = Corners { bottom_left: 12.0.into(), bottom_right: 6.0.into(), ..Corners::from(0.) };
+        let window = Node { radius, clip: true, ..Node::new(Rect::new(0., 0., 40., 40.), Content::None) };
+        let window = scene.insert(root, window).unwrap();
+        let content = Content::Color(Color::from_argb(0xffff0000).into());
+        scene.insert(window, Node::new(Rect::new(0., 0., 40., 40.), content));
+        let clip = scene.sample(output, Time::ZERO).unwrap().quads[0].clips[0];
+        assert_eq!(clip.radius, Corners { bottom_left: 24., bottom_right: 12., ..Corners::from(0.) });
     }
 
     #[test]

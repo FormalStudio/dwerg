@@ -3,12 +3,11 @@
 pub mod headless;
 pub mod nested;
 
-use std::time::Duration;
-
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
-use dwerg_render::{Counters, Image, Renderer};
+use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::Frame;
+use smithay::wayland::presentation::Refresh;
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -29,6 +28,8 @@ pub enum BackendError {
 pub struct OutputInfo {
     /// Given out by the backend, and not used twice in a session.
     pub id: OutputId,
+    /// What it is drawn with: the GPU it is connected to.
+    pub device: DeviceId,
     /// The connector, `eDP-1`.
     pub name: String,
     /// Maker and model, for people.
@@ -39,7 +40,7 @@ pub struct OutputInfo {
     pub millimetres: (i32, i32),
     /// The scale that suits it.
     pub scale: f64,
-    /// Frames in a thousand seconds.
+    /// Frames in a thousand seconds, at most.
     pub refresh: i32,
     /// Whether it is the laptop's own.
     pub builtin: bool,
@@ -50,6 +51,8 @@ pub struct OutputInfo {
 /// When the next frame of an output has to be made, and when it is seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Schedule {
+    /// Where.
+    pub output: OutputId,
     /// The latest safe moment to begin with it. Everything that is committed before is in it.
     pub draw_at: Time,
     /// What the frame has to show: the scene at this time.
@@ -75,11 +78,17 @@ pub trait Backend: std::any::Any {
     /// The displays there are when the compositor starts.
     fn outputs(&self) -> Vec<OutputInfo>;
 
-    /// What draws, and holds the clients' pictures.
-    fn renderer(&mut self) -> &mut Renderer;
+    /// What outputs are drawn with. The first one is what clients are offered.
+    fn devices(&self) -> Vec<DeviceId>;
 
-    /// When the next frame of an output is made and seen.
-    fn schedule(&self, output: OutputId, now: Time) -> Schedule;
+    /// What draws on a device, and holds the pictures there.
+    fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer>;
+
+    /// When the next frames of these outputs are made and seen, planned together ([`latch::plan`](crate::latch::plan)).
+    /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer
+    /// now, but room is left for it. An earlier answer for a frame that has not begun is void. One without an answer waits
+    /// until the backend calls [`State::replan`](crate::State::replan).
+    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule>;
 
     /// Draws a frame and hands it to the display.
     fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError>;
@@ -87,6 +96,6 @@ pub trait Backend: std::any::Any {
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;
 
-    /// The time between two frames of an output.
-    fn period(&self, output: OutputId) -> Duration;
+    /// The time between two frames of an output, or the shortest one, as `wp_presentation` tells it.
+    fn refresh(&self, output: OutputId) -> Refresh;
 }

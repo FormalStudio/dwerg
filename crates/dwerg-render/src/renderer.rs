@@ -36,6 +36,11 @@ pub enum Error {
     Damage(String),
 }
 
+/// What frames are drawn with, a GPU or Mesa's software renderer. Given out by the backend. Each has a [`Renderer`] of its
+/// own, and a [`Picture`] belongs to the one it was made with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceId(pub u32);
+
 /// What a [`ContentId`] looks like at the moment.
 #[derive(Clone, Debug)]
 pub struct Picture {
@@ -88,7 +93,7 @@ struct Seen {
     picture: CommitCounter,
 }
 
-/// GLES, the pictures, and what was drawn before.
+/// GLES on one device, the pictures there, and what was drawn before.
 #[derive(Debug)]
 pub struct Renderer {
     gles: GlesRenderer,

@@ -21,6 +21,7 @@ pub use dwerg_anim::{Motion, Time};
 pub use dwerg_layout::{OutputId, Point, Rect, Size};
 pub use frame::{Clip, Frame, Paint, Quad};
 pub use node::{
-    Blur, Color, ColorValue, Content, ContentId, Material, Node, ProgressId, RectValue, Shadow, Transform, Value,
+    Blur, Color, ColorValue, Content, ContentId, Corners, Material, Node, ProgressId, RectValue, Shadow, Transform,
+    Value,
 };
 pub use scene::{NodeId, Scene};

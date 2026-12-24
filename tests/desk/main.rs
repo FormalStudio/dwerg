@@ -1,6 +1,23 @@
-//! Tests of the whole desktop: the compositor in a process of its own with scripted clients or the real shell. A package
-//! adds a module here and keeps its tests in that file.
+//! Tests of the whole desktop: the compositor in a process of its own with scripted clients or the real shell. Each package
+//! has its own file here, and this list belongs to the core owner.
+//!
+//! | File | Package |
+//! | --- | --- |
+//! | `access`, `guests` | 1H |
+//! | `bench` | 1E |
+//! | `latch`, `shell` | the core owner |
+//! | `memory` | 1G |
+//! | `overview` | 1F |
+//! | `panel` | 1D |
+//! | `roles`, `windows` | 1C |
 
 mod access;
+mod bench;
+mod guests;
+mod latch;
+mod memory;
+mod overview;
+mod panel;
 mod roles;
 mod shell;
+mod windows;

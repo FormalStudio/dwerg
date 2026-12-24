@@ -3,7 +3,7 @@
 
 use smithay::reexports::wayland_server::DisplayHandle;
 
-/// What holds commits back. WP 1C fills it in; until then only shm buffers are taken, which are always ready.
+/// What holds commits back. WP 1H fills it in; until then only shm buffers are taken, which are always ready.
 #[derive(Debug)]
 pub struct Sync {}
 

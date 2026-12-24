@@ -17,7 +17,9 @@ use crate::{
     access::{Access, Grants, Kind, Program},
     backend::{Backend, BackendError},
     desktop::DesktopState,
+    fifo::Fifo,
     frame::Frames,
+    layers::Layers,
     output::Outputs,
     seat::Seats,
     shell::Shell,
@@ -91,8 +93,12 @@ pub struct State {
     pub(crate) scene: Scene,
     pub(crate) access: Access,
     pub(crate) surfaces: Surfaces,
-    #[allow(dead_code, reason = "nothing waits for a buffer before WP 1C")]
+    #[allow(dead_code, reason = "nothing waits for a buffer before WP 1H")]
     pub(crate) sync: Sync,
+    #[allow(dead_code, reason = "nothing waits for its turn before WP 1H")]
+    pub(crate) fifo: Fifo,
+    #[allow(dead_code, reason = "there is no layer-shell before WP 1H")]
+    pub(crate) layers: Layers,
     pub(crate) outputs: Outputs,
     pub(crate) xdg: Xdg,
     pub(crate) shell: Shell,
@@ -188,6 +194,8 @@ impl Compositor {
             scene: Scene::new(),
             surfaces: Surfaces::new(&dh),
             sync: Sync::new(&dh),
+            fifo: Fifo::new(&dh),
+            layers: Layers::new(&dh),
             outputs: Outputs::new(&dh),
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),

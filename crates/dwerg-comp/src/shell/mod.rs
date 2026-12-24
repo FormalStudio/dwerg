@@ -478,7 +478,7 @@ impl State {
         let same = |g: &mut Ghost| g.role == s.role && g.name == s.name && g.on == s.on;
         for ghost in self.shell.ghosts.extract_if(.., same).collect::<Vec<_>>() {
             self.scene.remove(ghost.node);
-            ghost.pictures.into_iter().for_each(|id| self.backend.renderer().remove_picture(id));
+            ghost.pictures.into_iter().for_each(|id| self.remove_picture(id));
         }
     }
 }

@@ -111,7 +111,8 @@ preview through every motion.
 | The shell and an app, or two apps | `wl_data_device` |
 
 During a drag the shell gets no pointer events but those of `dwerg_drag_v1`. Drop targets are in the picture and move with their part.
-After `dropped` the shell has to answer with `finish`; a refused icon flies back.
+After `dropped` the shell has to answer with `finish`: accepted with the rectangle where the thing now lies, into which the icon flies, or refused, and then it
+flies back. How a carried thing looks and moves is in [`design/drag-and-drop.md`](design/drag-and-drop.md), the same for the shell and for apps.
 
 ## Typing into an app
 

@@ -6,16 +6,19 @@
 //!
 //! | Module | What it does | Package |
 //! | --- | --- | --- |
-//! | [`access`] | Which client may see which global | 1C |
+//! | [`access`] | Which client may see which global | 1H |
 //! | [`surface`] | `wl_surface` trees as pictures and nodes | 1C |
 //! | [`shell`] | The compositor's side of the role protocol | 1C |
 //! | [`xdg`] | Windows and their popups | 1C |
-//! | [`seat`] | Keyboard, pointer, focus | 1C |
-//! | [`sync`] | Commits that wait for their buffer | 1C |
+//! | [`seat`] | Keyboard, pointer, focus, the caret | 1C |
+//! | [`sync`] | Commits that wait for their buffer | 1H |
+//! | [`fifo`] | Commits that wait for their turn | 1H |
+//! | [`layers`] | Layer-shell, for every app | 1H |
 //! | [`output`] | Displays as clients see them | 1C, then 2C |
 //! | [`desktop`] | The layout as scene nodes, the overview, workspace motions | 1F |
 //! | [`shell_process`] | Starting the shell and starting it again | 1F |
-//! | [`backend`] | What draws and shows frames | the core owner; `headless` and `nested` 1C |
+//! | [`latch`] | When each output's next frame is begun | the core owner, then 2A |
+//! | [`backend`] | What draws and shows frames | the core owner; `headless` 1C, `nested` 1H |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
 
 #[cfg(all(feature = "test-control", not(debug_assertions)))]
@@ -26,7 +29,10 @@ pub mod backend;
 #[cfg(feature = "test-control")]
 pub mod control;
 pub mod desktop;
+pub mod fifo;
 mod frame;
+pub mod latch;
+pub mod layers;
 pub mod output;
 pub mod seat;
 pub mod shell;

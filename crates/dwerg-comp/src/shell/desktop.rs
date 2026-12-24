@@ -1,6 +1,6 @@
 //! `dwerg_desktop_v1`: the layout told to the shell, and the shell's commands.
 
-use dwerg_layout::{Change, Command, OutputId, View, WindowId, WorkspaceId};
+use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_surface_v1::Reason,
@@ -33,7 +33,7 @@ impl State {
             layout.workspaces(output.id).for_each(|workspace| self.send_workspace(to, workspace.id));
         }
         layout.windows().for_each(|window| self.send_window(to, window.id));
-        to.focus(layout.focus().map_or(0, WindowId::raw));
+        to.focus(self.listed(layout.focus()));
         to.overview_settled(overview_state(self.desktop.view()));
         to.done();
     }
@@ -49,12 +49,18 @@ impl State {
                     Change::WorkspaceRemoved(id) => to.workspace_removed(id.raw()),
                     Change::Window(id) => self.send_window(to, *id),
                     Change::WindowRemoved(id) => to.window_removed(id.raw()),
-                    Change::Focus(id) => to.focus(id.map_or(0, WindowId::raw)),
+                    Change::Focus(id) => to.focus(self.listed(*id)),
                     Change::Stacking(_) => {}
                 }
             }
             to.done();
         }
+    }
+
+    /// The number of a window the shell knows, or 0 for one that is in no list.
+    fn listed(&self, window: Option<WindowId>) -> u32 {
+        let window = window.and_then(|id| self.desktop.layout().window(id));
+        window.filter(|window| window.listed).map_or(0, |window| window.id.raw())
     }
 
     /// A window calls itself something else.
@@ -93,13 +99,13 @@ impl State {
     }
 
     fn send_window(&self, to: &DwergDesktopV1, id: WindowId) {
-        let Some(window) = self.desktop.layout().window(id) else { return };
+        let Some(window) = self.desktop.layout().window(id).filter(|window| window.listed) else { return };
         let info = self.xdg.info(id);
         let mut state = WindowState::empty();
         state.set(WindowState::Minimized, window.state.minimized);
         state.set(WindowState::Maximized, window.state.maximized);
         state.set(WindowState::Fullscreen, window.state.fullscreen);
-        state.set(WindowState::Above, window.state.above);
+        state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
         let parent = window.parent.map_or(0, WindowId::raw);
         to.window(id.raw(), window.workspace.raw(), parent, info.app_id, info.title, state);
@@ -131,15 +137,15 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
             Request::SetWindowState { window, state: which, on } => {
                 let window = WindowId::new(window).and_then(|id| state.desktop.layout().window(id));
                 let Some((id, mut now)) = window.map(|window| (window.id, window.state)) else { return };
-                let field = match which {
-                    WEnum::Value(WindowState::Minimized) => &mut now.minimized,
-                    WEnum::Value(WindowState::Maximized) => &mut now.maximized,
-                    WEnum::Value(WindowState::Fullscreen) => &mut now.fullscreen,
-                    WEnum::Value(WindowState::Above) => &mut now.above,
-                    WEnum::Value(WindowState::Sticky) => &mut now.sticky,
+                let on = on != 0;
+                match which {
+                    WEnum::Value(WindowState::Minimized) => now.minimized = on,
+                    WEnum::Value(WindowState::Maximized) => now.maximized = on,
+                    WEnum::Value(WindowState::Fullscreen) => now.fullscreen = on,
+                    WEnum::Value(WindowState::Above) => now.level = if on { Level::Above } else { Level::Normal },
+                    WEnum::Value(WindowState::Sticky) => now.sticky = on,
                     _ => return object.post_error(Error::InvalidState, "not one state the shell can set"),
-                };
-                *field = on != 0;
+                }
                 state.apply(Command::SetState { window: id, state: now });
             }
             Request::MoveWindow { window, workspace } => {

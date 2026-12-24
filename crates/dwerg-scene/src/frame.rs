@@ -1,7 +1,7 @@
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 
-use crate::{Color, ContentId, Material, NodeId, Shadow};
+use crate::{Color, ContentId, Corners, Material, NodeId, Shadow};
 
 /// All there is to draw on an output at one moment. Two equal frames look the same, unless a picture in them changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +30,7 @@ pub struct Quad {
     /// Where, in device pixels. On whole pixels at rest, anywhere during a motion.
     pub rect: Rect,
     /// Of its corners, in device pixels.
-    pub radius: f64,
+    pub radius: Corners<f64>,
     /// How far in from the left and the right edge it goes from nothing to all, in device pixels.
     pub fade: (f64, f64),
     /// 0 to 1, with that of all its parents.
@@ -49,7 +49,7 @@ pub struct Clip {
     /// The rectangle.
     pub rect: Rect,
     /// Of its corners.
-    pub radius: f64,
+    pub radius: Corners<f64>,
 }
 
 /// What a quad shows.

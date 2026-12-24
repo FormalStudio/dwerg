@@ -180,10 +180,14 @@ impl Desktop {
                 workspace,
                 parent: new.parent,
                 state: new.state,
-                rect: area.centered(new.size),
+                rect: new.place.map_or_else(
+                    || area.centered(new.size),
+                    |at| Rect::new(at.x, at.y, new.size.width, new.size.height),
+                ),
                 restore: None,
                 min_size: new.min_size,
                 max_size: new.max_size,
+                listed: new.listed,
             },
         );
         if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == workspace) {
@@ -234,7 +238,7 @@ impl Desktop {
         self.windows.get(&id)
     }
 
-    /// All windows, the one in use last at the end. The switcher shows them from there.
+    /// All windows, also those in no list, the one in use last at the end. The switcher shows them from there.
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
         self.history.iter().filter_map(|id| self.windows.get(id))
     }
@@ -272,31 +276,49 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Size;
+    use crate::{Point, Size};
 
-    #[test]
-    fn a_new_window_opens_in_the_middle_of_the_work_area_with_the_focus() {
+    fn screen() -> (Desktop, WindowId) {
         let mut desktop = Desktop::new();
-        let output = OutputId::new(1).unwrap();
-        let window = WindowId::new(1).unwrap();
         desktop.apply(Command::SetOutput(Output {
-            id: output,
+            id: OutputId::new(1).unwrap(),
             rect: Rect::new(0., 0., 1920., 1080.),
             reserved: Insets { top: 32., ..Default::default() },
             notch: None,
         }));
-        let changes = desktop.apply(Command::AddWindow(NewWindow {
-            id: window,
+        (desktop, WindowId::new(1).unwrap())
+    }
+
+    fn window(id: WindowId) -> NewWindow {
+        NewWindow {
+            id,
             output: None,
+            place: None,
             parent: None,
             size: Size::new(800., 600.),
             min_size: Size::default(),
             max_size: None,
             state: WindowState::default(),
             focus: true,
-        }));
-        assert!(changes.contains(&Change::Focus(Some(window))));
-        assert_eq!(desktop.window(window).unwrap().rect, Rect::new(560., 256., 800., 600.));
+            listed: true,
+        }
+    }
+
+    #[test]
+    fn a_new_window_opens_in_the_middle_of_the_work_area_with_the_focus() {
+        let (mut desktop, id) = screen();
+        let changes = desktop.apply(Command::AddWindow(window(id)));
+        assert!(changes.contains(&Change::Focus(Some(id))));
+        assert_eq!(desktop.window(id).unwrap().rect, Rect::new(560., 256., 800., 600.));
         assert!(desktop.apply(Command::ActivateWindow(WindowId::new(7).unwrap())).is_empty());
+    }
+
+    #[test]
+    fn a_window_that_asks_for_a_place_gets_it() {
+        let (mut desktop, id) = screen();
+        let place = Some(Point::new(1600., 1000.));
+        desktop.apply(Command::AddWindow(NewWindow { place, listed: false, ..window(id) }));
+        let window = desktop.window(id).unwrap();
+        assert_eq!((window.rect, window.listed), (Rect::new(1600., 1000., 800., 600.), false));
     }
 }

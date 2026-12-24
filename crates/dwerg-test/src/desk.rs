@@ -28,6 +28,12 @@ pub struct Image {
     pub pixels: Vec<u8>,
 }
 
+impl From<dwerg_render::Image> for Image {
+    fn from(dwerg_render::Image { width, height, pixels }: dwerg_render::Image) -> Self {
+        Self { width, height, pixels }
+    }
+}
+
 impl Image {
     /// The colour of a pixel.
     pub fn at(&self, x: u32, y: u32) -> [u8; 4] {

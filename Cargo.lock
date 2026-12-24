@@ -1423,6 +1423,7 @@ name = "dwerg-render"
 version = "0.1.0"
 dependencies = [
  "dwerg-scene",
+ "dwerg-test",
  "smithay",
  "thiserror 2.0.24",
 ]
@@ -1473,6 +1474,7 @@ version = "0.1.0"
 dependencies = [
  "dwerg-comp",
  "dwerg-protocol",
+ "dwerg-render",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",

@@ -119,12 +119,14 @@ impl State {
         self.apply(Command::AddWindow(NewWindow {
             id,
             output: None,
+            place: None,
             parent: None,
             size,
             min_size: Size::default(),
             max_size: None,
             state: WindowState::default(),
             focus: true,
+            listed: true,
         }));
         if let Some(node) = self.window_node(id) {
             self.show_tree(root, node);

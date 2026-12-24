@@ -24,6 +24,8 @@ dwerg-services = { path = "crates/dwerg-services" }
 dwerg-settings = { path = "crates/dwerg-settings" }
 dwerg-theme = { path = "crates/dwerg-theme" }
 dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
+# For the tests of other crates only.
+dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
 smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "2507dfec98b404d1b8660047f10014026a600449", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop"] }

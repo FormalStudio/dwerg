@@ -147,6 +147,8 @@ pub struct Surface {
 pub struct Frame {
     /// Its output.
     pub output: u32,
+    /// When it was begun, in nanoseconds.
+    pub drawn_at: u64,
     /// The time it shows, in nanoseconds.
     pub shown_at: u64,
     /// Whether it was different from the one before.
@@ -163,6 +165,7 @@ impl From<&FrameRecord> for Frame {
     fn from(record: &FrameRecord) -> Self {
         Self {
             output: record.output.raw(),
+            drawn_at: record.drawn_at.since_start().as_nanos() as u64,
             shown_at: record.shown_at.since_start().as_nanos() as u64,
             changed: record.changed,
             passes: record.counters.passes,

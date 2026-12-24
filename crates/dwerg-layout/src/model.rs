@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use crate::{Insets, Rect, Size};
+use crate::{Insets, Point, Rect, Size};
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -69,12 +69,24 @@ pub struct WindowState {
     pub maximized: bool,
     /// As large as the output.
     pub fullscreen: bool,
-    /// Over the others.
-    pub above: bool,
+    /// Which windows it is over.
+    pub level: Level,
     /// On every workspace of its output.
     pub sticky: bool,
     /// At an edge of the work area.
     pub tile: Option<Tile>,
+}
+
+/// What a window is over. Within a level the one used last is in front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// The windows behind it.
+    #[default]
+    Normal,
+    /// All normal windows, by the user's choice or the app's.
+    Above,
+    /// A fullscreen window as well: a notification an app draws itself.
+    OverFullscreen,
 }
 
 /// The half of the work area a window fills.
@@ -105,6 +117,8 @@ pub struct Window {
     pub min_size: Size,
     /// The largest size it takes, when it has one.
     pub max_size: Option<Size>,
+    /// Whether the dash, the switcher and the overview have it.
+    pub listed: bool,
 }
 
 /// What is known of a window before it has a place.
@@ -114,6 +128,9 @@ pub struct NewWindow {
     pub id: WindowId,
     /// Where it asked to be, or none for the output in use.
     pub output: Option<OutputId>,
+    /// The point of the desktop its upper left corner asked for, or none for a place the layout chooses. Kept to the
+    /// pixel, except for a state that has a place of its own.
+    pub place: Option<Point>,
     /// The window this is a dialog of.
     pub parent: Option<WindowId>,
     /// The size it came with.
@@ -126,4 +143,6 @@ pub struct NewWindow {
     pub state: WindowState,
     /// Whether it may take the focus.
     pub focus: bool,
+    /// Whether the dash, the switcher and the overview have it. An app's own notification or a tool palette asks for none of them.
+    pub listed: bool,
 }

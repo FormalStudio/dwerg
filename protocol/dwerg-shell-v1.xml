@@ -515,15 +515,22 @@
 
     <request name="destroy" type="destructor">
       <description summary="end the drag">
-        Before finish it counts as finish(0).
+        Before finish it counts as a refusal.
       </description>
     </request>
 
     <request name="finish">
       <description summary="answer dropped">
-        When it was accepted the icon goes at once, otherwise it flies back to where it came from.
+        When it was accepted the icon flies into the rectangle, which is in the picture of the surface the last over
+        named, and goes with the commit that shows the thing there, or 100 ms after it has arrived. With an empty
+        rectangle, and on a workspace, it shrinks into the pointer's place. Otherwise it flies back to where it came
+        from, and the rectangle means nothing.
       </description>
       <arg name="accepted" type="uint" summary="0 or 1"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
     </request>
 
     <event name="over">
@@ -800,7 +807,9 @@
 
     <event name="window">
       <description summary="a window, new or changed">
-        When the model is sent for the first time, the window focused longest ago comes first.
+        When the model is sent for the first time, the window focused longest ago comes first. A window that is to be in
+        no list, such as a notification an app draws itself, is never told. While one of those has the focus, focus
+        names none.
       </description>
       <arg name="window" type="uint"/>
       <arg name="workspace" type="uint"/>
@@ -811,7 +820,9 @@
     </event>
 
     <event name="window_removed">
-      <description summary="a window is gone"/>
+      <description summary="a window is gone">
+        It can also be one that was never told.
+      </description>
       <arg name="window" type="uint"/>
     </event>
 

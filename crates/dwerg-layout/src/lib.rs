@@ -18,4 +18,4 @@ mod model;
 
 pub use desktop::{Change, Command, Desktop, Placement, View};
 pub use geometry::{Insets, Point, Rect, Size};
-pub use model::{NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId};
+pub use model::{Level, NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId};

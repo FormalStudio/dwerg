@@ -13,10 +13,12 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::Monotonic,
-    wayland::presentation::Refresh,
 };
 
-use crate::{State, backend::Submission};
+use crate::{
+    State, TimerId,
+    backend::{Schedule, Submission},
+};
 
 /// A frame that was seen.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +36,8 @@ pub struct Presented {
 pub struct FrameRecord {
     /// Where.
     pub output: OutputId,
+    /// When it was begun.
+    pub drawn_at: Time,
     /// The time it shows.
     pub shown_at: Time,
     /// Whether it was different from the one before.
@@ -42,10 +46,21 @@ pub struct FrameRecord {
     pub counters: Counters,
 }
 
+/// What an output's next frame is doing.
+#[derive(Clone, Copy, Default)]
+enum Stage {
+    /// There is none, or the backend cannot say yet when.
+    #[default]
+    None,
+    /// It waits for its time to be drawn, which can still change.
+    Planned(Schedule, TimerId),
+    /// It waits to be seen.
+    Drawn,
+}
+
 #[derive(Default)]
-struct Schedule {
-    /// A frame is on its way: it waits for its time to be drawn, or to be seen.
-    busy: bool,
+struct Progress {
+    stage: Stage,
     /// Something is different since the last frame was drawn.
     dirty: bool,
     /// The last frame said that the next one looks different.
@@ -58,7 +73,7 @@ struct Schedule {
 /// The frames of all outputs.
 #[derive(Default)]
 pub(crate) struct Frames {
-    outputs: BTreeMap<OutputId, Schedule>,
+    outputs: BTreeMap<OutputId, Progress>,
     /// Kept only while the control socket is open.
     pub(crate) log: Option<Vec<FrameRecord>>,
 }
@@ -69,43 +84,76 @@ impl Frames {
     }
 
     fn shows(&self, node: NodeId) -> bool {
-        self.outputs.values().any(|schedule| schedule.shown.contains(&node))
+        self.outputs.values().any(|progress| progress.shown.contains(&node))
     }
 }
 
 /// How often a surface that is not seen may draw.
 const HIDDEN: std::time::Duration = std::time::Duration::from_millis(100);
 
+impl Progress {
+    fn wants(&self) -> bool {
+        self.dirty || self.moving
+    }
+}
+
 impl State {
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
-        let schedule = self.frames.outputs.entry(output).or_default();
-        schedule.dirty = true;
-        if !schedule.busy {
-            self.schedule(output);
+        if self.mark(output) {
+            self.replan();
         }
     }
 
     /// Has all outputs drawn again.
     pub fn redraw_all(&mut self) {
-        self.outputs.ids().into_iter().for_each(|output| self.redraw(output));
+        let marked = self.outputs.ids().into_iter().filter(|output| self.mark(*output)).count();
+        if marked > 0 {
+            self.replan();
+        }
     }
 
-    fn schedule(&mut self, output: OutputId) {
+    /// Notes that an output is different, and says whether that is news.
+    fn mark(&mut self, output: OutputId) -> bool {
+        let progress = self.frames.outputs.entry(output).or_default();
+        !std::mem::replace(&mut progress.dirty, true) && !progress.moving
+    }
+
+    /// Plans the next frame of every output that has something new to show, together, and moves the ones that have not
+    /// begun. For the backend, when it can say more than at the last plan: a GPU is free again, or frames cost something
+    /// else.
+    pub fn replan(&mut self) {
         let now = self.now();
-        let next = self.backend.schedule(output, now);
-        let Some(schedule) = self.frames.outputs.get_mut(&output) else { return };
-        schedule.busy = true;
-        // Always through a timer: what asked for the frame may be in the middle of a change.
-        self.at(next.draw_at, move |state| state.draw(output, next.shown_at));
+        let wanted: Vec<_> = self.frames.outputs.iter().filter(|(_, p)| p.wants()).map(|(output, _)| *output).collect();
+        let plans = self.backend.plan(&wanted, now);
+        for output in wanted {
+            let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
+            let plan = plans.iter().find(|plan| plan.output == output).copied();
+            let next = match (stage, plan) {
+                (Stage::Drawn, _) => continue,
+                (Stage::Planned(old, _), Some(new)) if old == new => continue,
+                (_, None) => Stage::None,
+                // Always through a timer: what asked for the frame may be in the middle of a change.
+                (_, Some(new)) => Stage::Planned(new, self.at(new.draw_at, move |state| state.draw(new))),
+            };
+            if let Stage::Planned(_, timer) = stage {
+                self.cancel(timer);
+            }
+            if let Some(progress) = self.frames.outputs.get_mut(&output) {
+                progress.stage = next;
+            }
+        }
     }
 
-    fn draw(&mut self, output: OutputId, shown_at: Time) {
-        let Some(schedule) = self.frames.outputs.get_mut(&output) else { return };
-        schedule.dirty = false;
+    fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
+        let drawn_at = self.now();
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.stage = Stage::None;
+        progress.dirty = false;
         let Some(frame) = self.scene.sample(output, shown_at) else { return };
-        schedule.moving = frame.moving;
-        schedule.shown = frame.quads.iter().map(|quad| quad.node).collect();
+        progress.stage = Stage::Drawn;
+        progress.moving = frame.moving;
+        progress.shown = frame.quads.iter().map(|quad| quad.node).collect();
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
             Err(error) => {
@@ -115,7 +163,7 @@ impl State {
         };
         let changed = submission != Submission::Unchanged;
         if let Some(log) = &mut self.frames.log {
-            log.push(FrameRecord { output, shown_at, changed, counters });
+            log.push(FrameRecord { output, drawn_at, shown_at, changed, counters });
         }
         if changed {
             self.take_feedback(output);
@@ -127,11 +175,11 @@ impl State {
     }
 
     fn take_feedback(&mut self, output: OutputId) {
-        let (Some(on), Some(schedule)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
+        let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
         let mut feedback = OutputPresentationFeedback::new(on);
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| schedule.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
@@ -139,26 +187,26 @@ impl State {
                 |_, _| Kind::Vsync,
             );
         }
-        schedule.feedback = Some(feedback);
+        progress.feedback = Some(feedback);
     }
 
     /// The last submitted frame of an output is seen now. For the backend, when it answered
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
-        let period = self.backend.period(output);
-        let (Some(on), Some(schedule)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
+        let refresh = self.backend.refresh(output);
+        let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
-        schedule.busy = false;
+        progress.stage = Stage::None;
         let at = presented.at.since_start();
-        if let Some(mut feedback) = schedule.feedback.take() {
-            feedback.presented::<_, Monotonic>(at, Refresh::fixed(period), presented.sequence, presented.kind);
+        if let Some(mut feedback) = progress.feedback.take() {
+            feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
-        for (surface, _) in self.surfaces.trees().filter(|(_, node)| schedule.shown.contains(node)) {
+        for (surface, _) in self.surfaces.trees().filter(|(_, node)| progress.shown.contains(node)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
-        if schedule.dirty || schedule.moving {
-            self.schedule(output);
+        if progress.wants() {
+            self.replan();
         }
     }
 

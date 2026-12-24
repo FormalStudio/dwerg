@@ -35,7 +35,7 @@ pub enum Kind {
     },
 }
 
-/// What is known of a program that connected by itself. Nothing here is a name it can choose: WP 1C reads both through a
+/// What is known of a program that connected by itself. Nothing here is a name it can choose: WP 1H reads both through a
 /// pidfd of the peer. While they are not read, or cannot be, they are none, and the program is not a known one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {

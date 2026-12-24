@@ -1,7 +1,7 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
 use dwerg_layout::{Rect, Size};
-use dwerg_render::Picture;
+use dwerg_render::{DeviceId, Picture};
 use dwerg_scene::{Content, ContentId, Node, NodeId};
 use smithay::{
     backend::renderer::{
@@ -95,6 +95,16 @@ pub fn surface_size(surface: &WlSurface) -> Option<Size> {
     Some(Size::new(f64::from(size.w), f64::from(size.h)))
 }
 
+/// What a surface shows.
+struct Imported {
+    /// Its picture on each device that could read the buffer.
+    pictures: Vec<(DeviceId, Picture)>,
+    /// The piece of the picture to show.
+    source: Rect,
+    /// How large on the screen.
+    size: Size,
+}
+
 impl State {
     /// Lays a tree of surfaces into a node, which it follows from then on: every commit updates pictures and places.
     pub(crate) fn show_tree(&mut self, root: &WlSurface, parent: NodeId) {
@@ -114,7 +124,7 @@ impl State {
         let Some(index) = self.surfaces.trees.iter().position(|tree| tree.root == *root) else { return };
         for (_, node, content) in self.surfaces.trees.remove(index).surfaces {
             self.scene.remove(node);
-            self.backend.renderer().remove_picture(content);
+            self.remove_picture(content);
         }
     }
 
@@ -149,9 +159,11 @@ impl State {
                 },
                 |(_, content)| content,
             );
-            let Some((picture, source, size)) = self.import(&surface) else { continue };
-            if let Some(picture) = picture {
-                self.backend.renderer().set_picture(content, picture);
+            let Some(Imported { pictures, source, size }) = self.import(&surface) else { continue };
+            for (device, picture) in pictures {
+                if let Some(renderer) = self.backend.renderer(device) {
+                    renderer.set_picture(content, picture);
+                }
             }
             let rect = Rect::new(f64::from(at.x), f64::from(at.y), size.width, size.height);
             let content_of_node = Content::Picture { id: content, source: source.into() };
@@ -169,32 +181,44 @@ impl State {
         }
         for (_, node, content) in old.iter().filter(|(s, ..)| !surfaces.iter().any(|(new, ..)| new == s)) {
             self.scene.remove(*node);
-            self.backend.renderer().remove_picture(*content);
+            self.remove_picture(*content);
         }
         self.surfaces.trees[index].surfaces = surfaces;
     }
 
-    /// The picture of a surface when it has a new one, the piece of it to show, and how large.
-    fn import(&mut self, surface: &WlSurface) -> Option<(Option<Picture>, Rect, Size)> {
-        let gles = self.backend.renderer().gles();
-        if let Err(error) = with_states(surface, |states| import_surface(gles, states)) {
-            tracing::warn!(%error, "a buffer could not be read");
+    /// Lets go of a picture on every device.
+    pub(crate) fn remove_picture(&mut self, content: ContentId) {
+        for device in self.backend.devices() {
+            if let Some(renderer) = self.backend.renderer(device) {
+                renderer.remove_picture(content);
+            }
         }
-        let context = gles.context_id();
-        with_renderer_surface_state(surface, |state| {
-            let view = state.view()?;
-            let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
-            let size = Size::new(f64::from(view.dst.w), f64::from(view.dst.h));
-            let picture = state.texture(context).cloned().map(|texture| Picture {
-                texture,
-                size: state.buffer_size().unwrap_or(view.dst),
-                transform: state.buffer_transform(),
-                opaque: state.opaque_regions().map(<[_]>::to_vec).unwrap_or_default(),
-                buffer: state.buffer().cloned(),
+    }
+
+    fn import(&mut self, surface: &WlSurface) -> Option<Imported> {
+        let mut pictures = Vec::new();
+        for device in self.backend.devices() {
+            let Some(renderer) = self.backend.renderer(device) else { continue };
+            let gles = renderer.gles();
+            if let Err(error) = with_states(surface, |states| import_surface(gles, states)) {
+                tracing::warn!(%error, ?device, "a buffer could not be read");
+            }
+            let context = gles.context_id();
+            let picture = with_renderer_surface_state(surface, |state| {
+                let texture = state.texture(context).cloned()?;
+                Some(Picture {
+                    texture,
+                    size: state.buffer_size().or(state.view().map(|view| view.dst))?,
+                    transform: state.buffer_transform(),
+                    opaque: state.opaque_regions().map(<[_]>::to_vec).unwrap_or_default(),
+                    buffer: state.buffer().cloned(),
+                })
             });
-            Some((picture, source, size))
-        })
-        .flatten()
+            pictures.extend(picture.flatten().map(|picture| (device, picture)));
+        }
+        let view = with_renderer_surface_state(surface, |state| state.view()).flatten()?;
+        let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
+        Some(Imported { pictures, source, size: Size::new(f64::from(view.dst.w), f64::from(view.dst.h)) })
     }
 
     /// Tells a tree of surfaces the scale to draw at.
