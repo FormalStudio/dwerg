@@ -43,13 +43,7 @@ impl Dots {
             3..=5 => 3.25,
             _ => 2.75,
         };
-        Self {
-            count,
-            high,
-            small: grid.centred(high * 0.75, high),
-            long: grid.snap(high * long),
-            gap: grid.snap(px(5.)),
-        }
+        Self { count, high, small: grid.centred(high * 0.75, high), long: grid.snap(high * long), gap: style.em(5.) }
     }
 
     /// How many there are.

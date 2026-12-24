@@ -1,6 +1,6 @@
 //! The dash: the pinned apps, those that run, and the button of the app grid.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use dwerg_ui::{
     dash::Dash as Shape,
@@ -10,6 +10,7 @@ use dwerg_ui::{
         ScrollEvent, SharedString, Size, StatefulInteractiveElement, Styled, Window, div, point,
         prelude::FluentBuilder, px, size,
     },
+    soft::soft,
     style::Style,
 };
 use nd_adwaita::{Fades, Glyph, Grid, ease::OUT_QUAD, glyph, selection::Slide};
@@ -18,7 +19,7 @@ use nd_icons::Icon;
 use crate::{
     apps::{Apps, Entry},
     focus,
-    icon::app_icon,
+    icon::AppIcon,
     look::Look,
     model::{Desktop, Overview},
     surface::{Role, Surface, SurfaceOptions, open_surface},
@@ -26,6 +27,9 @@ use crate::{
 
 /// How long the fill under an item takes to come and go.
 const FADE: f64 = 0.15;
+
+/// The group of an item and its face.
+const PRESSED: &str = "item";
 
 /// Something of the dash.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -40,7 +44,7 @@ enum Item {
 struct Face {
     /// For a screen reader.
     name: SharedString,
-    icon: AnyElement,
+    icon: Rc<dyn Fn() -> AnyElement>,
     /// Whether it has the dot of an app that runs.
     runs: bool,
 }
@@ -173,6 +177,10 @@ impl Dash {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.know(cx);
         cx.notify();
+        // The compositor takes the keyboard from it when the overview closes.
+        if self.keyboard && self.desktop.read(cx).overview == Overview::Closed {
+            self.set_keyboard(false, cx);
+        }
         let Some(surface) = self.surface.clone() else { return };
         // The scale is the window's, which can not be read while a window is what called this.
         let dash = cx.weak_entity();
@@ -249,13 +257,13 @@ impl Dash {
     fn highlight(
         &mut self,
         style: &Style,
-        place: impl Fn(&Item) -> Option<(Bounds<Pixels>, f32)>,
+        place: impl Fn(&Item) -> Option<Bounds<Pixels>>,
         window: &Window,
-    ) -> Option<AnyElement> {
+    ) -> Option<(Bounds<Pixels>, f32)> {
         let now = self.in_use(window);
         let before = self.under.take();
         self.under = now.clone().or_else(|| before.clone());
-        let (bounds, shown) = place(self.under.as_ref()?)?;
+        let bounds = place(self.under.as_ref()?)?;
         let time = style.time();
         let full = Hsla { a: 1., ..Hsla::default() };
         let to = if now.is_some() { full } else { Hsla { a: 0., ..full } };
@@ -267,8 +275,7 @@ impl Dash {
         } else if now.is_none() {
             (self.under, self.slide) = (None, Slide::default());
         }
-        let highlight = style.dash_highlight(fill.a * shown).absolute().left(bounds.left()).top(bounds.top());
-        Some(highlight.w(bounds.size.width).h(bounds.size.height).into_any_element())
+        Some((bounds, fill.a))
     }
 
     fn item(
@@ -276,7 +283,7 @@ impl Dash {
         item: Item,
         face: Face,
         style: &Style,
-        shape: &Shape,
+        (shape, fades): (&Shape, [Pixels; 2]),
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -301,7 +308,9 @@ impl Dash {
             .role(Name::Button)
             .aria_label(face.name)
             .when_some(self.focus.get(&item), |button, handle| button.track_focus(handle))
+            .size(shape.tile())
             .cursor_default()
+            .group(PRESSED)
             .on_hover(cx.listener(move |dash, on: &bool, _, cx| {
                 match on {
                     true => dash.hovered = Some(hovered.clone()),
@@ -314,16 +323,19 @@ impl Dash {
                 if event.is_middle_click() {
                     middle(event, window, cx);
                 }
-            })
-            .active(move |button| button.bg(ink.opacity(0.05)));
-        style.dash_item(button, shape, face.icon, face.runs, ring)
+            });
+        let (style, shape) = (style.clone(), *shape);
+        button.child(soft(fades, move || {
+            let item = style.dash_item(div().id("face"), &shape, (face.icon)(), face.runs, ring);
+            item.group_active(PRESSED, move |item| item.bg(ink.opacity(0.05))).into_any_element()
+        }))
     }
 
     fn app(
         &self,
         entry: &Entry,
         style: &Style,
-        shape: &Shape,
+        (shape, fades): (&Shape, [Pixels; 2]),
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -332,9 +344,10 @@ impl Dash {
             1 => format!("{}, 1 window", entry.name).into(),
             more => format!("{}, {more} windows", entry.name).into(),
         };
-        let icon = app_icon(&entry.icon, shape.icon(), window, cx).into_any_element();
+        let icon = AppIcon::new(&entry.icon, shape.icon(), window, cx);
+        let icon = Rc::new(move || icon.draw().into_any_element());
         let face = Face { name, icon, runs: !entry.windows.is_empty() };
-        self.item(Item::App(entry.id.clone()), face, style, shape, window, cx)
+        self.item(Item::App(entry.id.clone()), face, style, (shape, fades), window, cx)
     }
 }
 
@@ -356,34 +369,40 @@ impl Render for Dash {
 
         let entries = self.apps.read(cx).entries().to_vec();
         let place = |item: &Item| {
-            let (x, shown) = match item {
-                Item::Grid => (button, 1.),
-                Item::App(id) => {
-                    let index = entries.iter().position(|entry| entry.id == *id)?;
-                    (list + app_left(index), shape.shown(index, scrolled))
-                }
+            let x = match item {
+                Item::Grid => button,
+                Item::App(id) => list + app_left(entries.iter().position(|entry| entry.id == *id)?),
             };
-            Some((Bounds::new(point(x, top), size(tile, tile)), shown))
+            Some(Bounds::new(point(x, top), size(tile, tile)))
         };
         let highlight = self.highlight(&style, place, window);
+        let on_button = self.under == Some(Item::Grid);
+        let [start, end] = shape.fades(scrolled).map(|fade| grid.round(fade));
+        let fades = if rtl { [end, start] } else { [start, end] };
+        let highlight = highlight.map(|(bounds, share)| {
+            let (style, corner) = (style.clone(), if on_button { point(px(0.), px(0.)) } else { point(list, top) });
+            let fades = if on_button { [px(0.); 2] } else { fades };
+            let at = bounds.origin - corner;
+            let fill = move || style.dash_highlight(share).size_full().into_any_element();
+            let place = div().absolute().left(at.x).top(at.y).w(bounds.size.width).h(bounds.size.height);
+            place.child(soft(fades, fill))
+        });
+        let (behind, among) = if on_button { (highlight, None) } else { (None, highlight) };
         let tiles = entries.iter().enumerate().map(|(index, entry)| {
-            let app = self.app(entry, &style, &shape, window, cx);
-            div().absolute().left(app_left(index)).opacity(shape.shown(index, scrolled)).child(app)
+            let app = self.app(entry, &style, (&shape, fades), window, cx);
+            div().absolute().left(app_left(index)).child(app)
         });
         let line = shape.line().map(|start| {
-            let line = style.dash_line(&shape);
-            let long = grid.hair();
-            line.left(from(grid.round(start - scrolled), long, room)).top((tile - shape.icon() * 0.75) / 2.)
+            let (style, long, high) = (style.clone(), grid.hair(), shape.icon() * 0.75);
+            let place = div().absolute().left(from(grid.round(start - scrolled), long, room)).top((tile - high) / 2.);
+            place.child(soft(fades, move || style.dash_line(&shape).into_any_element()))
         });
         let open = self.desktop.read(cx).overview == Overview::Apps;
-        let icon = glyph(
-            Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"),
-            shape.icon(),
-            style.shell.text,
-            nd_adwaita::button::STROKE,
-        );
-        let face = Face { name: "Apps".into(), icon, runs: false };
-        let apps = self.item(Item::Grid, face, &style, &shape, window, cx);
+        let (side, ink) = (shape.icon(), style.shell.text);
+        let icon =
+            move || glyph(Glyph::symbolic(Icon::Menu, "view-app-grid-symbolic"), side, ink, nd_adwaita::button::STROKE);
+        let face = Face { name: "Apps".into(), icon: Rc::new(icon), runs: false };
+        let apps = self.item(Item::Grid, face, &style, (&shape, [px(0.); 2]), window, cx);
         div()
             .id("dash")
             .role(Name::Toolbar)
@@ -392,9 +411,18 @@ impl Render for Dash {
             .size_full()
             .on_key_down(cx.listener(move |dash, event, window, cx| dash.key(event, rtl, window, cx)))
             .on_scroll(cx.listener(move |dash, event, window, cx| dash.scroll(event, rtl, window, cx)))
-            .children(highlight)
+            .children(behind)
             .child(
-                div().absolute().left(list).top(top).w(room).h(tile).overflow_hidden().children(tiles).children(line),
+                div()
+                    .absolute()
+                    .left(list)
+                    .top(top)
+                    .w(room)
+                    .h(tile)
+                    .overflow_hidden()
+                    .children(among)
+                    .children(tiles)
+                    .children(line),
             )
             .child(
                 div()

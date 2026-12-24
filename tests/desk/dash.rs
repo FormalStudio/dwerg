@@ -8,7 +8,7 @@ use crate::stage::{ENTER, LEFT, MIDDLE, RIGHT, Rect, Scene, Stage, TAB, around, 
 /// Colour icons of the theme that is in the container.
 const APPS: [(&str, &str); 7] = [
     ("Browser", "text-html"),
-    ("Calendar", "x-office-calendar"),
+    ("Videos", "video-x-generic"),
     ("Music", "audio-x-generic"),
     ("Files", "folder"),
     ("Software", "package-x-generic"),
@@ -88,13 +88,21 @@ fn a_dash_with_very_many_apps_and_one_with_none() {
     let apps: Vec<_> = names.iter().enumerate().map(|(i, name)| (name.as_str(), icon(i))).collect();
     let ids: Vec<_> = names.iter().map(|name| format!("org.example.{name}")).collect();
     let settings = format!("dock.pinned = {ids:?}");
-    let many = |output| Scene { outputs: &[output], settings: &settings, apps: &apps, ..Scene::default() }.open();
+    let many = |output| {
+        let scene = Scene { outputs: &[output], settings: &settings, apps: &apps, ..Scene::default() };
+        Scene { focus: Some("focus-dash"), ..scene }.open()
+    };
     let wide = many("1920x1080");
     wide.overview(1);
-    golden!("shell", "dash-many", wide.foot(1, 100));
+    golden!("shell", "dash-many", wide.foot(1, 90));
     let narrow = many("800x600");
     narrow.overview(1);
-    golden!("shell", "dash-scrolls", narrow.foot(1, 70));
+    golden!("shell", "dash-scrolls", narrow.foot(1, 90));
+    for _ in 0..19 {
+        narrow.press(RIGHT);
+    }
+    narrow.key(RIGHT);
+    golden!("shell", "dash-scrolled", narrow.foot(1, 90));
 
     let settings = "dock.pinned = [\"org.example.Gone\"]";
     let none = Scene { outputs: &["800x600"], settings, windows: &[], ..Scene::default() }.open();
@@ -121,6 +129,11 @@ fn the_dash_from_the_right_and_with_the_keyboard() {
     // The button is last, so this is the app before it, which has a window.
     stage.key(ENTER);
     assert!(stage.in_front("Notes"));
+    stage.overview(1);
+    let again = stage.foot(1, 100);
+    assert_eq!(changed(&first, &again)[2], 60, "nothing is left of the ring");
+    stage.key(RIGHT);
+    assert!(stage.foot(1, 100) == again, "and the dash has let go of the keyboard");
 }
 
 #[test]
@@ -141,7 +154,7 @@ fn a_click_goes_to_the_window_or_starts_the_app() {
     stage.overview(1);
     stage.point(middle(1), 1010.);
     stage.click(LEFT);
-    assert!(stage.started("Calendar") && stage.foot(1, 120) == closed);
+    assert!(stage.started("Videos") && stage.foot(1, 120) == closed);
 
     stage.overview(1);
     stage.point(middle(4), 1010.);

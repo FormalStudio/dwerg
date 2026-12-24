@@ -56,26 +56,26 @@ impl Style {
 
     /// The time in a button of the bar. The room at its sides is GNOME's for a dot that says that there is news.
     pub fn bar_clock(&self, text: impl IntoElement) -> Div {
-        self.bar_text(text).px(px(22.))
+        self.bar_text(text).px(self.em(22.))
     }
 
     /// Text in a button of the bar, its digits all as wide.
     pub fn bar_text(&self, text: impl IntoElement) -> Div {
-        div().px(px(13.)).font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into())).child(text)
+        div().px(self.em(13.)).font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into())).child(text)
     }
 
     /// The icons of a button of the bar, in the line's direction.
     pub fn bar_icons(&self, icons: impl IntoIterator<Item = Glyph>, ink: Hsla) -> Div {
-        let side = self.em(16.);
+        let (side, space) = (self.em(16.), self.em(4.));
         let icon = |icon| -> AnyElement {
-            div().px(px(4.)).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
+            div().px(space).child(glyph(icon, side, ink, nd_adwaita::button::STROKE)).into_any_element()
         };
-        self.row().gap(px(4.)).px(px(9.)).children(icons.into_iter().map(icon))
+        self.row().gap(space).px(self.em(9.)).children(icons.into_iter().map(icon))
     }
 
     /// The dots of the workspaces, drawn for a view at `at`.
     pub fn bar_dots(&self, dots: &crate::dots::Dots, at: f32, ink: Hsla) -> Div {
-        let row = div().relative().mx(px(12.)).w(dots.width()).h(dots.height());
+        let row = div().relative().mx(self.em(12.)).w(dots.width()).h(dots.height());
         row.children((0..dots.count()).map(|index| {
             let dot = dots.dot(index, at);
             let x = if self.is_rtl() { dots.width() - dot.x - dot.width } else { dot.x };

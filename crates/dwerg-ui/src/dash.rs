@@ -1,7 +1,7 @@
 //! The shape of the dash: how large its icons are and where each is.
 //!
 //! In the reading direction: the pinned apps, a line, the other running apps, and the button of the app grid. The apps
-//! are a list of their own that scrolls when even the smallest icons do not fit. The button stays where it is.
+//! are a list of their own that scrolls when they do not fit at the smallest size. The button stays where it is.
 
 use nd_adwaita::{Grid, Pointer};
 use nd_gpui::gpui::{Div, Hsla, IntoElement, ParentElement, Pixels, Size, Stateful, Styled, div, px, size};
@@ -9,8 +9,8 @@ use nd_theme::color::with_alpha;
 
 use crate::style::Style;
 
-/// The sizes that icons are drawn for.
-const SIZES: [f32; 6] = [64., 48., 32., 24., 22., 16.];
+/// The sizes of icons. GNOME goes on down to 16, where one can hardly be told from another. Ours scroll instead.
+const SIZES: [f32; 3] = [64., 48., 32.];
 /// Between the dash's edge and a tile.
 const PADDING: f32 = 12.;
 /// Between an icon and its tile's edge.
@@ -58,7 +58,8 @@ impl Dash {
             dash.size().height + px(FREE) <= output.height * SHARE && dash.edges() + dash.apps_width() <= width
         };
         let sizes = SIZES.into_iter().filter(|size| *size < largest);
-        let dash = std::iter::once(largest).chain(sizes).map(whole).find(fits).unwrap_or_else(|| whole(SIZES[5]));
+        let dash = std::iter::once(largest).chain(sizes).map(whole).find(fits);
+        let dash = dash.unwrap_or_else(|| whole(largest.min(SIZES[2])));
         Self { room: dash.apps_width().min((width - dash.edges()).max(px(0.))), ..dash }
     }
 
@@ -128,18 +129,21 @@ impl Dash {
         self.size().width - self.padding - self.tile
     }
 
-    /// How much of an app's tile is to be seen after scrolling this far: less and less of one that goes over the end.
-    pub fn shown(&self, index: usize, scrolled: Pixels) -> f32 {
-        let start = self.app(index) - scrolled;
-        let over = (-start).max(start + self.tile - self.room).max(px(0.));
-        (1. - over / (self.tile * 0.75)).max(0.)
+    /// Over how much of both ends of the list the apps fade out after scrolling this far: over as much as is out of sight
+    /// there, up to most of a tile.
+    pub fn fades(&self, scrolled: Pixels) -> [Pixels; 2] {
+        [scrolled, self.overflow() - scrolled].map(|hidden| hidden.min(self.fade()))
     }
 
-    /// The scroll position nearest to this one that shows an app, with a piece of the next one.
+    fn fade(&self) -> Pixels {
+        self.tile * 0.75
+    }
+
+    /// The scroll position nearest to this one that shows all of an app, beside the fade.
     pub fn reveal(&self, index: usize, scrolled: Pixels) -> Pixels {
-        let (start, more) = (self.app(index), self.tile / 2.);
-        let last = start + self.tile + more - self.room;
-        scrolled.min(start - more).max(last).clamp(px(0.), self.overflow())
+        let start = self.app(index);
+        let last = start + self.tile + self.fade() - self.room;
+        scrolled.min(start - self.fade()).max(last).clamp(px(0.), self.overflow())
     }
 }
 
@@ -165,7 +169,7 @@ impl Style {
     /// The line between the pinned apps and the others.
     pub fn dash_line(&self, dash: &Dash) -> Div {
         let ink: Hsla = self.shell.text;
-        div().absolute().w(dash.line).h(dash.icon * 0.75).bg(with_alpha(ink, ink.a * 0.25))
+        div().w(dash.line).h(dash.icon * 0.75).bg(with_alpha(ink, ink.a * 0.25))
     }
 }
 
@@ -185,9 +189,10 @@ mod tests {
             ([6, 0], FULL_HD, None, 64.),
             ([21, 0], FULL_HD, None, 64.),
             ([24, 4], FULL_HD, None, 48.),
-            ([40, 0], FULL_HD, None, 24.),
+            ([36, 0], FULL_HD, None, 32.),
             ([6, 0], [1280., 690.], None, 48.),
-            ([6, 0], [640., 480.], None, 24.),
+            ([6, 0], [640., 480.], None, 32.),
+            ([6, 0], FULL_HD, Some(24), 24.),
             ([6, 0], FULL_HD, Some(40), 40.),
             ([24, 4], FULL_HD, Some(50), 48.),
         ] {
@@ -216,16 +221,20 @@ mod tests {
     #[test]
     fn what_does_not_fit_scrolls_and_the_button_stays() {
         let long = dash([40, 0], [800., 1080.], None);
-        assert_eq!((long.icon(), long.size().width), (px(16.), px(776.)));
-        assert_eq!(long.button(), px(776. - 12. - 28.));
-        assert_eq!((long.shown(0, px(0.)), long.shown(39, px(0.))), (1., 0.));
-        let end = long.reveal(39, px(0.));
-        assert_eq!((end, long.shown(39, end), long.shown(0, end)), (long.overflow(), 1., 0.));
-        assert_eq!(long.reveal(38, end), end, "it is there already");
-        let back = long.reveal(5, end);
-        assert!(
-            long.shown(5, back) == 1. && long.shown(4, back) > 0.,
-            "a piece of the next one says that there is more"
-        );
+        assert_eq!((long.icon(), long.size().width), (px(32.), px(776.)));
+        assert_eq!(long.button(), px(776. - 12. - 44.));
+        // Nothing fades where nothing is out of sight, and little where little is.
+        let (fade, all) = (px(33.), long.overflow());
+        assert_eq!(long.fades(px(0.)), [px(0.), fade]);
+        assert_eq!(long.fades(px(5.)), [px(5.), fade]);
+        assert_eq!(long.fades(all), [fade, px(0.)]);
+        // An app that is shown is beside the fade, except for the first and the last, where there is none.
+        assert_eq!((long.reveal(39, px(0.)), long.reveal(0, all)), (all, px(0.)));
+        for (index, from) in [(20, px(0.)), (20, all)] {
+            let to = long.reveal(index, from);
+            let [start, end] = [long.app(index) - to, long.app(index) - to + long.tile()];
+            assert!(start >= fade && end <= long.room() - fade);
+            assert_eq!(long.reveal(index, to), to, "it is there already");
+        }
     }
 }

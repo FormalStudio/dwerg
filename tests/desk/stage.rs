@@ -112,10 +112,14 @@ impl Stage {
         self.rest(|_| true);
     }
 
-    pub fn key(&self, code: u32) {
+    pub fn press(&self, code: u32) {
         for pressed in [true, false] {
             self.desk.control(&Command::Key { code, pressed });
         }
+    }
+
+    pub fn key(&self, code: u32) {
+        self.press(code);
         self.rest(|_| true);
     }
 

@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use dwerg_ui::gpui::{
-    App, Asset, DevicePixels, Image, ImageCacheError, ImageFormat, IntoElement, Pixels, RenderImage, SharedString,
+    App, Asset, DevicePixels, Hsla, Image, ImageCacheError, ImageFormat, Img, Pixels, RenderImage, SharedString,
     Styled, StyledImage, SvgSize, Window, img, size,
 };
 use nd_adwaita::{Glyph, glyph};
@@ -11,15 +11,29 @@ use nd_icons::Icon;
 
 use crate::look::Look;
 
-/// The icon of an app, by its name in the icon theme or its path. One that is not there is the theme's icon for a
-/// program.
-pub fn app_icon(name: &SharedString, side: Pixels, window: &Window, cx: &App) -> impl IntoElement + use<> {
-    let device = (side.as_f32() * window.scale_factor()).round() as u32;
-    let wanted = Wanted { name: name.clone(), theme: nd_icons::theme_name().into(), side: device };
-    let ink = Look::of(cx).overview.shell.text;
-    img(move |window: &mut Window, cx: &mut App| window.use_asset::<AppIcon>(&wanted, cx)).size(side).with_fallback(
-        move || glyph(Glyph::of(Icon::AppWindow), side, ink, nd_adwaita::button::STROKE).into_any_element(),
-    )
+/// The icon of an app, which can be drawn any number of times. One that is not there is the theme's icon for a program.
+#[derive(Clone)]
+pub struct AppIcon {
+    wanted: Wanted,
+    side: Pixels,
+    ink: Hsla,
+}
+
+impl AppIcon {
+    /// By its name in the icon theme or its path.
+    pub fn new(name: &SharedString, side: Pixels, window: &Window, cx: &App) -> Self {
+        let device = (side.as_f32() * window.scale_factor()).round() as u32;
+        let wanted = Wanted { name: name.clone(), theme: nd_icons::theme_name().into(), side: device };
+        Self { wanted, side, ink: Look::of(cx).overview.shell.text }
+    }
+
+    /// Draws it.
+    pub fn draw(&self) -> Img {
+        let Self { wanted, side, ink } = self.clone();
+        img(move |window: &mut Window, cx: &mut App| window.use_asset::<File>(&wanted, cx))
+            .size(side)
+            .with_fallback(move || glyph(Glyph::of(Icon::AppWindow), side, ink, nd_adwaita::button::STROKE))
+    }
 }
 
 #[derive(Clone, Hash)]
@@ -30,9 +44,9 @@ struct Wanted {
     side: u32,
 }
 
-enum AppIcon {}
+enum File {}
 
-impl Asset for AppIcon {
+impl Asset for File {
     type Source = Wanted;
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 

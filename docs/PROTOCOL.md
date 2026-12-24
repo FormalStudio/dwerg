@@ -30,6 +30,8 @@ that moves.
 
 **The highest one with a claim has the keyboard,** in the order lock, dialog, popup, search, dash, banner, panel, then the
 focused window. Letting go or closing gives it back to where it was. The app hears `wl_keyboard.leave`, unless the popup borrows.
+A dash that asked for it with `set_keyboard` goes before the search entry until it lets go or the overview closes, so that
+Tab leads from the entry to the dash.
 
 **Input region.** A surface takes the pointer inside its frame and corners, cut to its `wl_surface.set_input_region`. With parts, only
 picture parts take it. A `solid` part and an area no part covers let it through to what is below.
