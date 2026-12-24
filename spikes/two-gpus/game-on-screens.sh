@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # One run of desktop-game.sh on the g815's screens through the lab's session, with feel.py recording
 # beside it. Results land in ~/build/dwerg-feel-runs/<name> there.
-# CPUW=<watts> and SCHED=<off or a scheduler> change those for this run through guard.sh.
+# CPUW=<watts>, PEAK=<watts> and SCHED=<off or a scheduler> change those for this run through guard.sh.
 # game-on-screens.sh [VAR=value...] <name>-<n> <bare|sway|formalwm|gnome>; on the skaibox
 set -euo pipefail
 cd "$(dirname "$0")"
 env=()
 change=
-while [[ $1 == *=* ]]; do case $1 in CPUW=*) change+=" cpuw=${1#*=}" ;; SCHED=*) change+=" sched=${1#*=}" ;; *) env+=("$1") ;; esac; shift; done
+while [[ $1 == *=* ]]; do case $1 in CPUW=*) change+=" cpuw=${1#*=}" ;; PEAK=*) change+=" peak=${1#*=}" ;; SCHED=*) change+=" sched=${1#*=}" ;; *) env+=("$1") ;; esac; shift; done
 [[ $change =~ ^[a-z0-9=\ ]*$ ]] || { echo "bad change:$change" >&2; exit 1; }
 name=$1 desk=$2 dir=/home/fstest1/dwerg-two-gpus
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]] || { echo "bad run name: $name" >&2; exit 1; }
