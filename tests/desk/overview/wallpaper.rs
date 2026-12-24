@@ -14,7 +14,7 @@ use crate::windows::ms;
 const PLAIN: [u8; 4] = [36, 36, 41, 255];
 
 /// Writes a picture, and has the desktop show it.
-fn hang(desk: &Desk, name: &str, (width, height): (u32, u32), color: impl Fn(u32, u32) -> [u8; 4]) -> PathBuf {
+pub fn hang(desk: &Desk, name: &str, (width, height): (u32, u32), color: impl Fn(u32, u32) -> [u8; 4]) -> PathBuf {
     let path = desk.dir().join(name);
     let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).flat_map(|(x, y)| color(x, y)).collect();
     golden::write(&path, &Image { width, height, pixels }).unwrap();
@@ -23,7 +23,7 @@ fn hang(desk: &Desk, name: &str, (width, height): (u32, u32), color: impl Fn(u32
 }
 
 /// Moves time on in small steps, and gives the middle of an output in each, until it is the colour or time is up.
-fn becomes(desk: &Desk, output: u32, at: (u32, u32), color: [u8; 4]) -> Vec<[u8; 4]> {
+pub fn becomes(desk: &Desk, output: u32, at: (u32, u32), color: [u8; 4]) -> Vec<[u8; 4]> {
     let begin = Instant::now();
     let mut seen = Vec::new();
     while seen.last() != Some(&color) {

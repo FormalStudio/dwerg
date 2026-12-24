@@ -101,7 +101,7 @@ fn a_hidden_surface_that_commits_all_the_time_gets_one_callback_for_each_wait() 
 }
 
 /// Opens a window whose place on the desktop is known.
-fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i32, i32), color: u32) -> Window {
+pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size: (i32, i32), color: u32) -> Window {
     desk.control(&Command::Wish {
         app: name.into(),
         place: Some(place),

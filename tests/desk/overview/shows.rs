@@ -1,10 +1,10 @@
 //! What the overview shows, with which places, and who may draw.
 
-use dwerg_test::{Role, golden};
+use dwerg_test::{Role, gnome, golden};
 use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::*;
-use crate::windows::{app, rgba};
+use crate::windows::{app, rgba, window_at};
 
 fn reduce_motion(desk: &Desk) {
     desk.control(&Command::Settings { toml: "[appearance]\nreduced-motion = true".into() });
@@ -204,4 +204,88 @@ fn the_dash_the_search_and_the_grid_come_with_the_windows() {
     view(&desk, 0);
     rest(&desk);
     assert_eq!(desk.capture(1).bounds(rgba(0xff38_383b)), None);
+}
+
+/// Red with a blue menu at its upper left corner, which sticks out to the left.
+#[test]
+fn a_menu_of_a_window_goes_with_it() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (600, 400), RED);
+    let menu = app.bare_popup(Some(&window.xdg), &app.below((100, 80), (100, 40, 100, 10)));
+    app.show_popup(&menu, (100, 80), BLUE);
+    rest(&desk);
+    let within = || {
+        let picture = desk.capture(1);
+        let (window, menu) = (picture.bounds(rgba(RED)).unwrap(), picture.bounds(rgba(BLUE)).unwrap());
+        let scale = window[2] / 600.;
+        [(menu[0] - window[0]) / scale, (menu[1] - window[1]) / scale, menu[2] / scale, menu[3] / scale]
+    };
+    let there = within();
+    assert_eq!(there, [100., 50., 100., 80.]);
+    view(&desk, 1);
+    for _ in 0..30 {
+        desk.advance(ms(16));
+        let now = within();
+        assert!(now.iter().zip(there).all(|(now, there)| (now - there).abs() < 4.), "{now:?}");
+    }
+}
+
+#[test]
+fn a_fullscreen_window_becomes_a_preview_and_fills_the_output_again() {
+    let desk = Desk::start(&["640x400"]);
+    let mut shell = shell(&desk);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (640, 32), GREEN);
+    let mut app = app(&desk);
+    let window = app.window((300, 200), RED);
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    app.paint(&window.surface, (640, 400), RED);
+    window.surface.commit();
+    app.sync();
+    rest(&desk);
+    let covers = |picture: &dwerg_test::Image| picture.bounds(rgba(RED)) == Some([0., 0., 640., 400.]);
+    let full = desk.capture(1);
+    assert!(covers(&full) && full.bounds(rgba(GREEN)).is_none());
+    // The panel is there and the window beneath it, in every picture from the first one that moves.
+    view(&desk, 1);
+    let mut widths = Vec::new();
+    for _ in 0..40 {
+        desk.advance(ms(16));
+        widths.push(desk.capture(1).bounds(rgba(RED)).unwrap()[2]);
+    }
+    assert!(widths.is_sorted_by(|a, b| a >= b) && widths[39] < 560., "{widths:?}");
+    assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some([0., 0., 640., 32.]));
+    view(&desk, 0);
+    rest(&desk);
+    assert!(desk.capture(1) == full);
+}
+
+/// The scene of GNOME's shot with three windows, with the previews where GNOME has them.
+#[test]
+fn three_windows_go_where_gnome_puts_them() {
+    let desk = Desk::start(&["1920x1080"]);
+    let mut shell = shell(&desk);
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (1920, 32), 0xff00_0000);
+    let mut app = app(&desk);
+    let before = gnome::scene("overview-3-desktop");
+    let names = ["#window-1", "#window-2", "#window-3"];
+    let _windows = names.map(|name| {
+        let [x, y, width, height] = before.all(name)[0];
+        window_at(&desk, &mut app, name, (x, y), (width as i32, height as i32), RED)
+    });
+    rest(&desk);
+    desk.control(&Command::Reset);
+    view(&desk, 1);
+    rest(&desk);
+    let report = desk.report();
+    let last = report.frames.iter().rfind(|frame| !frame.places.is_empty()).unwrap();
+    let theirs = gnome::scene("overview-3");
+    for name in names {
+        let number = report.windows.iter().find(|window| window.1 == name).unwrap().0;
+        let ours = last.places.iter().find(|place| place.0 == number).unwrap().1;
+        theirs.check(name, &[ours], 2.).unwrap();
+    }
 }

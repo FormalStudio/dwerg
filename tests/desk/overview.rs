@@ -1,5 +1,7 @@
 //! `just desk overview`, with which M1 ends.
 
+mod closing;
+mod growth;
 mod hands;
 mod motion;
 mod restart;
