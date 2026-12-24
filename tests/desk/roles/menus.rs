@@ -109,6 +109,55 @@ fn a_menu_grows_from_its_item_and_turns_round_where_it_is() {
 }
 
 #[test]
+fn a_menu_that_hangs_from_something_else_now_closes_towards_that_and_never_jumps() {
+    let desk = Desk::start(&["640x480@1000"]);
+    let mut shell = shell(&desk);
+    let part = parent(&desk, &mut shell);
+    let size = (200, 100);
+    // Both are from 180, 38 to 380, 138: one from an item at the left end, one from an item at the right end.
+    let left = shell.below(size, (10, 10, 20, 20));
+    let right = shell.below(size, (190, 10, 20, 20));
+    right.set_anchor(Anchor::BottomRight);
+    right.set_gravity(Gravity::BottomLeft);
+    let repositioned = |shell: &mut App, menu: &Popup, place: &XdgPositioner| {
+        menu.popup.reposition(place, 1);
+        shell.sync();
+        assert!(shell.last(&menu.popup, "Repositioned").is_some());
+        shell.ack(&menu.xdg);
+        menu.surface.commit();
+        shell.sync();
+    };
+    let looks = |count| (0..count).map(|_| look(&desk, (280, 88))).collect::<Vec<_>>();
+    let edge = |seen: &[[i32; 4]]| seen.last().unwrap()[3];
+
+    // At rest.
+    let menu = hang(&mut shell, &part, &left, size, WHITE, true);
+    desk.advance(ms(300));
+    repositioned(&mut shell, &menu, &right);
+    close(&mut shell, &menu);
+    let seen = looks(30);
+    assert!(seen.iter().all(|seen| seen[1] == 38 && seen[3] == 379), "the edge at its item stays: {seen:?}");
+    assert!(seen[29][2] <= 135, "{seen:?}");
+    desk.advance(ms(300));
+
+    // Half way in, and turned round twice after that.
+    let menu = hang(&mut shell, &part, &left, size, WHITE, true);
+    let mut seen = looks(18);
+    assert!(edge(&seen) < 377, "{seen:?}");
+    repositioned(&mut shell, &menu, &right);
+    seen.extend(looks(6));
+    close(&mut shell, &menu);
+    seen.extend(looks(6));
+    let menu = hang(&mut shell, &part, &right, size, WHITE, true);
+    seen.extend(looks(40));
+    assert!((1..4).all(|edge| jump(&seen[8..], edge) <= 1) && jump(&seen, 0) <= 7, "{seen:?}");
+    desk.advance(ms(300));
+    close(&mut shell, &menu);
+    let seen = looks(30);
+    assert!(seen.iter().all(|seen| seen[3] == 379), "{seen:?}");
+}
+
+#[test]
 fn with_reduced_motion_a_menu_only_fades() {
     let desk = Desk::start(&["640x480@1000"]);
     reduce_motion(&desk);

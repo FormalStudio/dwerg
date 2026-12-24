@@ -42,6 +42,8 @@ pub struct Popup {
     /// At its place, and holds its tree. There while it is shown.
     node: Option<NodeId>,
     look: unfold::Look,
+    /// The middle of what it hangs from, as a share of its rectangle.
+    anchor: Point,
     /// It is a menu: it gets the keys, and a press beside it closes it.
     grabs: bool,
     /// It was told to go. It stays here until the client destroys it.
@@ -140,6 +142,7 @@ impl State {
             positioner,
             node: None,
             look: Default::default(),
+            anchor: Point::default(),
             grabs: false,
             dismissed,
         });
@@ -266,9 +269,11 @@ impl State {
         if self.xdg.popups[i].dismissed {
             return true;
         }
-        let place = popup.with_committed_state(|state| state.map(|state| state.geometry.loc)).unwrap_or_default();
-        let rect = Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height);
-        let hangs = of(self.xdg.popups[i].positioner.anchor_rect);
+        let (place, hangs) = popup
+            .with_committed_state(|state| state.map(|state| (state.geometry.loc, state.positioner.anchor_rect)))
+            .unwrap_or_default();
+        let (rect, hangs) = (Rect::new(place.x.into(), place.y.into(), geometry.width, geometry.height), of(hangs));
+        self.xdg.popups[i].anchor = unfold::anchor(rect, hangs);
         if self.xdg.popups[i].node.is_none() {
             let Some((above, at)) = self.popup_layer(&parent, hangs) else {
                 self.dismiss(i);
@@ -278,7 +283,7 @@ impl State {
             let Some(node) = self.scene.insert(above, Node::new(laid, Content::None)) else { return true };
             self.xdg.popups[i].node = Some(node);
             self.show_tree(root, node);
-            self.unfold(i, rect);
+            self.unfold(i);
             self.refresh_focus();
         } else if let Some((_, at)) = self.popup_layer(&parent, hangs)
             && let Some(node) = self.xdg.popups[i].node.and_then(|node| self.scene.node_mut(node))

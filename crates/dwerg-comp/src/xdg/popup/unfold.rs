@@ -1,6 +1,6 @@
 //! How the menus of the shell, and the names of what the pointer is on, come and go. The menus of apps have no motion.
 
-use dwerg_anim::{Motion, Spring};
+use dwerg_anim::{Motion, Spring, Time};
 use dwerg_layout::{Point, Rect};
 use dwerg_scene::{ContentId, NodeId, Value};
 use smithay::{
@@ -8,7 +8,7 @@ use smithay::{
     utils::{Logical, Rectangle},
 };
 
-use super::{Popup, of};
+use super::Popup;
 use crate::{State, shell::rests_at};
 
 /// How much of a popup there is to see, on its way.
@@ -16,6 +16,24 @@ use crate::{State, shell::rests_at};
 pub(super) struct Look {
     opacity: Motion,
     scale: Motion,
+    /// The point it grows from, as a share of its rectangle. Another one would make it jump while it is not at its size.
+    origin: Point,
+}
+
+impl Look {
+    /// It grows from here if it is at its size now.
+    fn hang(&mut self, anchor: Point, now: Time) {
+        if self.scale.is_settled(now) {
+            self.origin = anchor;
+        }
+    }
+}
+
+/// The middle of what a popup hangs from, as a share of the rectangle of the popup.
+pub(super) fn anchor(popup: Rect, hangs: Rect) -> Point {
+    let share = |at: f64, from: f64, length: f64| ((at - from) / length.max(1.)).clamp(0., 1.);
+    let middle = (hangs.x + hangs.width / 2., hangs.y + hangs.height / 2.);
+    Point::new(share(middle.0, popup.x, popup.width), share(middle.1, popup.y, popup.height))
 }
 
 /// One popup takes the place of another of its kind.
@@ -50,13 +68,12 @@ impl State {
         if self.settings.appearance.reduced_motion { 1. } else { 0.96 }
     }
 
-    /// A popup is in the picture now, with its rectangle from the corner of what it hangs from. It grows from there, or goes
-    /// on from how the one that it replaces looks.
-    pub(super) fn unfold(&mut self, i: usize, rect: Rect) {
+    /// A popup is in the picture now. It grows from what it hangs from, or goes on from how the one that it replaces looks.
+    pub(super) fn unfold(&mut self, i: usize) {
         let popup = &self.xdg.popups[i];
         let Some(node) = popup.node.filter(|_| self.is_shells(popup)) else { return };
-        let (kind, hangs) = (Kind::of(popup), of(popup.positioner.anchor_rect));
-        let mut look = Look { opacity: Motion::at(0.), scale: Motion::at(self.folded()) };
+        let (kind, anchor) = (Kind::of(popup), popup.anchor);
+        let mut look = Look { opacity: Motion::at(0.), scale: Motion::at(self.folded()), origin: anchor };
         for left in self.xdg.leaving.iter().filter(|left| left.kind == kind) {
             look = left.look;
             self.scene.remove(left.node);
@@ -65,13 +82,7 @@ impl State {
         if let Some(shown) = self.xdg.popups.iter().find(|p| p.node.is_some_and(|n| n != node) && Kind::of(p) == kind) {
             look = shown.look;
         }
-        let share = |at: f64, from: f64, length: f64| ((at - from) / length.max(1.)).clamp(0., 1.);
-        if let Some(node) = self.scene.node_mut(node) {
-            node.transform.origin = Point::new(
-                share(hangs.x + hangs.width / 2., rect.x, rect.width),
-                share(hangs.y + hangs.height / 2., rect.y, rect.height),
-            );
-        }
+        look.hang(anchor, self.now());
         self.pull(node, &mut look, (1., 1.), Spring::OPEN);
         self.xdg.popups[i].look = look;
     }
@@ -80,6 +91,7 @@ impl State {
     pub(super) fn fold(&mut self, i: usize, node: NodeId) {
         let popup = &self.xdg.popups[i];
         let (root, kind, mut look) = (popup.popup.wl_surface().clone(), Kind::of(popup), popup.look);
+        look.hang(popup.anchor, self.now());
         let replaced = || self.xdg.popups.iter().any(|other| other.node.is_some() && Kind::of(other) == kind);
         if !self.is_shells(popup) || replaced() {
             self.drop_tree(&root);
@@ -103,6 +115,7 @@ impl State {
         look.scale.pull(now, scale, spring);
         if let Some(node) = self.scene.node_mut(node) {
             (node.opacity, node.transform.scale) = (Value::Own(look.opacity), Value::Own(look.scale));
+            node.transform.origin = look.origin;
         }
     }
 
