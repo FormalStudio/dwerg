@@ -32,6 +32,13 @@ impl Stage {
         letters.iter().for_each(|code| self.press(*code));
         self.rest(|_| true);
     }
+
+    /// Writes as an input method does: what it is done with, and what it is not.
+    fn compose(&self, done: Option<&str>, open: Option<&str>) -> Image {
+        self.desk.control(&Command::Compose { done: done.map(Into::into), open: open.map(Into::into) });
+        self.rest(|_| true);
+        self.head()
+    }
 }
 
 #[test]
@@ -117,4 +124,32 @@ fn a_text_that_is_longer_than_the_entry_and_one_from_the_right() {
     golden!("shell", "search-large-rtl", crop(&large.desk.capture(1), 0, 200));
     large.write(&[N, O, T, E]);
     golden!("shell", "search-written-large-rtl", crop(&large.desk.capture(1), 0, 200));
+}
+
+#[test]
+fn what_an_input_method_is_not_done_with_is_underlined_and_changes_in_its_place() {
+    let stage = scene().open();
+    let caret = || stage.desk.report().caret.unwrap();
+    stage.overview(1);
+    stage.write(&[N, O, T, E]);
+    let written = stage.head();
+    stage.key(ESCAPE);
+    let empty = caret();
+    stage.write(&[N, O]);
+    let (before, start) = (stage.head(), caret());
+    assert!(start[0] > empty[0] + 10. && start[1..] == empty[1..], "from {empty:?} to {start:?}");
+    let first = stage.compose(None, Some("tie"));
+    assert_eq!(caret(), start, "a list of choices stays where the word begins");
+    let second = stage.compose(None, Some("ti\u{1ebf}ng"));
+    golden!("shell", "search-composed", Image::row(&[first, second]));
+    assert!(stage.compose(None, None) == before, "it is taken back");
+
+    stage.compose(None, Some("te"));
+    assert!(stage.compose(Some("te"), None) == written);
+    stage.key(ESCAPE);
+    stage.write(&[N]);
+    stage.compose(None, Some("o"));
+    // One word is done and the next has begun.
+    stage.compose(Some("ot"), Some("i"));
+    assert!(stage.compose(Some("e"), None) == written);
 }

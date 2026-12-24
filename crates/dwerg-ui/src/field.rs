@@ -421,6 +421,10 @@ fn paint(
     cx: &mut App,
 ) {
     window.handle_input(focus, ElementInputHandler::new(bounds, field.clone()), cx);
+    if focus.is_focused(window) {
+        // An input method and the emoji picker open at the caret.
+        window.invalidate_character_coordinates();
+    }
     let written = !field.read(cx).edit.text.is_empty();
     window.with_content_mask(Some(nd_gpui::gpui::ContentMask { bounds }), |window| {
         window.paint_quad(fill(drawn.selection, ink.opacity(0.25)));
