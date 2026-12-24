@@ -195,3 +195,19 @@ fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way
     stage.click(LEFT);
     assert_eq!(front(&stage), "org.example.Notes");
 }
+
+#[test]
+fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
+    let pictures = [true, false].map(|running| {
+        let settings = format!("appearance.dark = true\ndock.pinned = []\ndock.running = {running}");
+        let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &["Notes: "], ..Scene::default() };
+        let stage = Scene { settings: &settings, ..scene }.open();
+        stage.overview(1);
+        let [x, y, ..] = WINDOW;
+        hover(&stage, (x + 40) as f64, (y + 40) as f64);
+        (around_it(&stage), stage.desk.capture(1).part((400, 860, 480, 90)))
+    });
+    let [(with, dash), (without, shorter)] = &pictures;
+    assert!(dash != shorter, "the dash has one app less");
+    assert!(with == without, "and the window is as it was");
+}

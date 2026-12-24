@@ -118,14 +118,22 @@ impl Ticks {
 
     /// Returns when the next minute begins, or the next second.
     pub async fn next(&self, seconds: bool) -> io::Result<()> {
+        self.next_with(seconds, |timer, flags, once| timerfd_settime(timer, flags, once).map(drop)).await
+    }
+
+    async fn next_with(
+        &self,
+        seconds: bool,
+        set: impl FnOnce(&OwnedFd, TimerfdTimerFlags, &Itimerspec) -> rustix::io::Result<()>,
+    ) -> io::Result<()> {
         let now = Local::now().timestamp();
         let step = if seconds { 1 } else { 60 };
         let next = Timespec { tv_sec: (now.div_euclid(step) + 1) * step, tv_nsec: 0 };
         let once = Itimerspec { it_interval: Timespec { tv_sec: 0, tv_nsec: 0 }, it_value: next };
         let flags = TimerfdTimerFlags::ABSTIME | TimerfdTimerFlags::CANCEL_ON_SET;
-        match timerfd_settime(self.0.get_ref(), flags, &once) {
+        match set(self.0.get_ref(), flags, &once) {
             // Somebody set the clock just now. The timer runs all the same.
-            Ok(_) | Err(Errno::CANCELED) => {}
+            Ok(()) | Err(Errno::CANCELED) => {}
             Err(error) => return Err(error.into()),
         }
         let read = |timer: &OwnedFd| match rustix::io::read(timer, &mut [0; 8]) {
@@ -184,5 +192,19 @@ mod tests {
         let ticks = Ticks::new().unwrap();
         async_io::block_on(ticks.next(true)).unwrap();
         assert!(Local::now().timestamp_subsec_millis() < 500);
+    }
+
+    #[test]
+    fn a_clock_that_is_set_while_the_timer_is_does_not_end_it() {
+        let ticks = Ticks::new().unwrap();
+        // As the kernel does it: the timer is set, and the answer is that the clock was too.
+        let set = |timer: &OwnedFd, flags, once: &Itimerspec| {
+            timerfd_settime(timer, flags, once)?;
+            Err(Errno::CANCELED)
+        };
+        async_io::block_on(ticks.next_with(true, set)).unwrap();
+        assert!(Local::now().timestamp_subsec_millis() < 500);
+        let broken = async_io::block_on(ticks.next_with(true, |_, _, _| Err(Errno::INVAL)));
+        assert!(broken.is_err(), "another mistake is one");
     }
 }

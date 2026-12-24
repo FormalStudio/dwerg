@@ -64,9 +64,10 @@ impl Letters {
 
         let mut letters: Vec<Letter> = Vec::new();
         let starts: Vec<_> = text.grapheme_indices(true).map(|(at, letter)| at..at + letter.len()).collect();
-        let ends = shown.keys().skip(1).copied().chain([text.len()]);
-        for ((from, [left, right]), to) in shown.iter().zip(ends) {
-            let own: Vec<_> = starts.iter().filter(|letter| (*from..to).contains(&letter.start)).collect();
+        let first: Vec<_> = starts.iter().map(|letter| letter.start).collect();
+        let glyphs: Vec<_> = shown.keys().copied().collect();
+        for ([left, right], own) in shown.values().zip(shared(&first, &glyphs)) {
+            let own = &starts[own];
             if own.is_empty()
                 && let Some(before) = letters.last_mut()
             {
@@ -78,7 +79,7 @@ impl Letters {
                 let rtl = rtl(at.start);
                 let place = if rtl { own.len() - 1 - i } else { i };
                 let left = *left + share * place as f32;
-                letters.push(Letter { at: (*at).clone(), left, right: left + share, rtl });
+                letters.push(Letter { at: at.clone(), left, right: left + share, rtl });
             }
         }
         Self { letters, rtl: line.is_some_and(|line| line.level.is_rtl()), width }
@@ -164,6 +165,19 @@ impl Letters {
     }
 }
 
+/// Which letters each glyph stands for: those that begin from its place on and before that of the next one. Both are in
+/// the order of the text, and one walk goes through them, since a long line is laid out again for every frame.
+fn shared<T: Ord>(letters: &[T], glyphs: &[T]) -> Vec<Range<usize>> {
+    let mut at = letters.iter().take_while(|letter| glyphs.first().is_some_and(|first| *letter < first)).count();
+    let ends = glyphs.iter().skip(1).map(Some).chain([None]);
+    let shares = ends.take(glyphs.len()).map(|end| {
+        let from = at;
+        at += letters[from..].iter().take_while(|letter| end.is_none_or(|end| *letter < end)).count();
+        from..at
+    });
+    shares.collect()
+}
+
 /// Whether a text runs from right to left, or nothing when it has no letter that says so.
 pub(crate) fn runs_left(text: &str) -> Option<bool> {
     match get_base_direction(text) {
@@ -175,6 +189,8 @@ pub(crate) fn runs_left(text: &str) -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, cmp::Ordering};
+
     use super::*;
 
     /// A line whose glyphs are 10 wide, given from left to right by where they begin in the text.
@@ -247,6 +263,47 @@ mod tests {
         assert_eq!(carets(&latin, &[0, 1, 2, 4, 6]), [0., 10., 20., 30., 40.]);
         assert_eq!(walk(&latin, 0, true), [0, 1, 2, 4, 6]);
         assert_eq!(latin.letter(px(39.)), 2);
+    }
+
+    #[test]
+    fn a_long_line_is_walked_through_once() {
+        /// A place that counts how often it is compared.
+        #[derive(Debug)]
+        struct Counted<'a>(usize, &'a Cell<usize>);
+        impl PartialEq for Counted<'_> {
+            fn eq(&self, other: &Self) -> bool {
+                self.cmp(other) == Ordering::Equal
+            }
+        }
+        impl Eq for Counted<'_> {}
+        impl PartialOrd for Counted<'_> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for Counted<'_> {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.1.set(self.1.get() + 1);
+                self.0.cmp(&other.0)
+            }
+        }
+        let steps = Cell::new(0);
+        let places = |every: usize| -> Vec<_> { (0..1000).step_by(every).map(|at| Counted(at, &steps)).collect() };
+        for (letters, glyphs) in [(1, 1), (1, 4), (4, 1)] {
+            let (letters, glyphs) = (places(letters), places(glyphs));
+            steps.set(0);
+            let shares = shared(&letters, &glyphs);
+            assert!(steps.get() <= letters.len() + glyphs.len() + 1, "{} steps", steps.get());
+            assert_eq!(shares.len(), glyphs.len());
+            for (i, share) in shares.iter().enumerate() {
+                let to = glyphs.get(i + 1).map_or(1000, |next| next.0);
+                let own: Vec<_> =
+                    letters.iter().map(|letter| letter.0).filter(|at| (glyphs[i].0..to).contains(at)).collect();
+                assert_eq!(letters[share.clone()].iter().map(|letter| letter.0).collect::<Vec<_>>(), own);
+            }
+        }
+        assert_eq!(shared(&[0, 1, 2, 3], &[1, 3]), [1..3, 3..4], "what no glyph shows has no place");
+        assert!(shared(&[0, 1], &[]).is_empty());
     }
 
     #[test]
