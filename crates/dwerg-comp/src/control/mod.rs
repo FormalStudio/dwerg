@@ -174,6 +174,8 @@ pub enum Command {
     },
     /// Read large pictures in a thread, as with a real display.
     Apart,
+    /// That thread ends in the middle of the next one, as by a fault of a driver.
+    BreakUploads,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -547,6 +549,7 @@ impl State {
                 self.set_outputs(self.backend.outputs());
             }
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
+            Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),

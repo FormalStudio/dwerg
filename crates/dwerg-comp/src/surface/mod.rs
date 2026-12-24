@@ -1,6 +1,6 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
-mod upload;
+pub(crate) mod upload;
 
 use std::{collections::HashMap, ffi::CString, time::Duration};
 
@@ -123,7 +123,7 @@ pub struct Surfaces {
     last_content: u64,
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
-    uploads: upload::Uploads,
+    pub(crate) uploads: upload::Uploads,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,

@@ -102,14 +102,31 @@ struct Job {
     texture: Option<GlesTexture>,
     pieces: Vec<Piece>,
     cell: Cell,
+    #[cfg(feature = "test-control")]
+    breaks: bool,
 }
 
 /// The way to the thread, which is there from the first large picture on.
 #[derive(Default)]
-pub(super) struct Uploads {
+pub(crate) struct Uploads {
     thread: Option<mpsc::Sender<Job>>,
+    /// The numbers of the commits it has not told of yet.
+    under_way: Vec<u64>,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
+    /// The thread ends in the middle of its next picture.
+    #[cfg(feature = "test-control")]
+    pub(crate) breaks: bool,
+}
+
+/// The surface shows something that the thread does not read, so its textures say nothing about the next large picture.
+pub(crate) fn forget(surface: &WlSurface) {
+    with_states(surface, |states| {
+        if let Some(own) = states.data_map.get::<Mutex<Textures>>() {
+            own.lock().unwrap_or_else(PoisonError::into_inner).all.clear();
+            states.cached_state.get::<Uploaded>().pending().0 = None;
+        }
+    });
 }
 
 /// What a commit says is different, in pixels of its buffer.
@@ -140,25 +157,34 @@ impl State {
             return None;
         }
         let data = with_buffer_contents(buffer, |_, _, data| data).ok().filter(large);
-        let job = data.and_then(|data| Some((data, self.upload_thread()?))).map(|(data, thread)| {
-            let number = number(self);
-            let cell = Cell::default();
-            let (texture, pieces) = with_states(surface, |states| {
-                let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-                let damage = damage(attributes.pending(), (data.width, data.height).into());
-                let own = states.data_map.get_or_insert_threadsafe(Mutex::<Textures>::default);
-                let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
-                let taken = own.take((data.width, data.height, data.format), &damage);
-                own.all.push(Texture { cell: cell.clone(), stale: Vec::new() });
-                taken
-            });
-            (thread, Job { number, buffer: buffer.clone(), texture, pieces, cell })
+        let Some((data, thread)) = data.and_then(|data| Some((data, self.upload_thread()?))) else {
+            forget(surface);
+            return None;
+        };
+        let number = number(self);
+        let cell = Cell::default();
+        let (texture, pieces) = with_states(surface, |states| {
+            states.cached_state.get::<Uploaded>().pending().0 = Some(cell.clone());
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let damage = damage(attributes.pending(), (data.width, data.height).into());
+            let own = states.data_map.get_or_insert_threadsafe(Mutex::<Textures>::default);
+            let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
+            let taken = own.take((data.width, data.height, data.format), &damage);
+            own.all.push(Texture { cell: cell.clone(), stale: Vec::new() });
+            taken
         });
-        let cell = job.as_ref().map(|(_, job)| job.cell.clone());
-        with_states(surface, |states| states.cached_state.get::<Uploaded>().pending().0 = cell);
-        let (thread, job) = job?;
-        let number = job.number;
-        thread.send(job).is_ok().then_some(number)
+        let job = Job {
+            number,
+            buffer: buffer.clone(),
+            texture,
+            pieces,
+            cell,
+            #[cfg(feature = "test-control")]
+            breaks: self.surfaces.uploads.breaks,
+        };
+        thread.send(job).ok()?;
+        self.surfaces.uploads.under_way.push(number);
+        Some(number)
     }
 
     /// The texture of what a surface shows, when the thread made it.
@@ -190,9 +216,17 @@ impl State {
         let context = context.map_err(|error| error.to_string())?;
         let (jobs, work) = mpsc::channel();
         let (tell, done) = channel();
-        let ready = |event, (): &mut (), state: &mut Self| {
-            if let Event::Msg(number) = event {
+        let ready = |event, (): &mut (), state: &mut Self| match event {
+            Event::Msg(number) => {
+                state.surfaces.uploads.under_way.retain(|other| *other != number);
                 state.buffer_ready(number);
+            }
+            // What it still had is read on the main thread, when each commit counts.
+            Event::Closed => {
+                tracing::error!("the thread for large pictures has ended, and the main thread reads them");
+                let uploads = &mut state.surfaces.uploads;
+                (uploads.thread, uploads.failed) = (None, true);
+                std::mem::take(&mut uploads.under_way).into_iter().for_each(|number| state.buffer_ready(number));
             }
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
@@ -207,7 +241,10 @@ fn read_all(context: EGLContext, work: &Receiver<Job>, tell: &Sender<u64>) {
     let mut gles = unsafe { GlesRenderer::new(context) }
         .inspect_err(|error| tracing::warn!(%error, "large pictures are read on the main thread"))
         .ok();
-    for Job { number, buffer, texture, pieces, cell } in work {
+    for job in work {
+        #[cfg(feature = "test-control")]
+        assert!(!job.breaks, "a test wants to see this");
+        let Job { number, buffer, texture, pieces, cell, .. } = job;
         if let Some(gles) = &mut gles {
             match read(gles, &buffer, texture, &pieces) {
                 Ok(texture) => drop(cell.set(texture)),

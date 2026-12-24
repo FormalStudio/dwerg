@@ -40,6 +40,16 @@ fn shown(image: &Image) -> Option<i32> {
     (0..=SIZE.0 / COLUMN).find(all)
 }
 
+/// A picture that is new everywhere, of which only one column is said to be. The rest is as new to a surface that showed
+/// something else in between.
+fn all_new(client: &mut ScriptedClient, window: &Window) {
+    let buffer = client.pixels(SIZE, |x, _| color(x, SIZE.0 / COLUMN));
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, COLUMN, SIZE.1);
+    window.surface.commit();
+    client.sync();
+}
+
 fn until_shown(desk: &Desk, commits: i32) {
     let mut last = None;
     for _ in 0..150 {
@@ -74,4 +84,60 @@ fn a_large_picture_is_whole_after_every_commit() {
     }
     client.sync();
     until_shown(&desk, 10);
+}
+
+#[test]
+fn nothing_old_is_seen_after_a_small_picture() {
+    let desk = Desk::start(&["1280x800@60"]);
+    desk.control(&Command::Apart);
+    let mut client = desk.connect();
+    let window = client.window("large", SIZE, color(0, 0));
+    until_shown(&desk, 0);
+    client.commit(&window.surface, (100, 100), 0xff00_00ff);
+    client.sync();
+    desk.advance(Duration::from_millis(100));
+    // The second one could be written into a texture from before.
+    for _ in 0..2 {
+        all_new(&mut client, &window);
+        until_shown(&desk, SIZE.0 / COLUMN);
+    }
+}
+
+#[test]
+fn nothing_old_is_seen_after_no_picture() {
+    let desk = Desk::start(&["1280x800@60"]);
+    desk.control(&Command::Apart);
+    let mut client = desk.connect();
+    let window = client.window("large", SIZE, color(0, 0));
+    until_shown(&desk, 0);
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    client.sync();
+    desk.advance(Duration::from_millis(500));
+    window.surface.commit();
+    client.sync();
+    client.acknowledge(&window);
+    // The second one could be written into a texture from before.
+    for _ in 0..2 {
+        all_new(&mut client, &window);
+        until_shown(&desk, SIZE.0 / COLUMN);
+    }
+}
+
+#[test]
+fn a_thread_that_breaks_leaves_no_window_standing_still() {
+    let desk = Desk::start(&["1280x800@60"]);
+    desk.control(&Command::Apart);
+    let mut client = desk.connect();
+    let window = client.window("large", SIZE, color(0, 0));
+    until_shown(&desk, 0);
+    desk.control(&Command::BreakUploads);
+    for commits in 1..=3 {
+        commit(&mut client, &window, commits);
+    }
+    client.sync();
+    until_shown(&desk, 3);
+    commit(&mut client, &window, 4);
+    client.sync();
+    until_shown(&desk, 4);
 }

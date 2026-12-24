@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use crate::{State, state::ClientState};
+use crate::{State, state::ClientState, surface::upload};
 
 /// How many commits of a client can wait, for whatever they wait. Each further one looks through all of them, and the time
 /// is everybody's.
@@ -118,11 +118,12 @@ impl Sync {
     }
 }
 
-/// The buffer that the next commit of a surface attaches.
-fn attached(surface: &WlSurface) -> Option<WlBuffer> {
+/// The buffer that the next commit of a surface attaches, or `Some(None)` when it takes the one away that is there.
+fn attached(surface: &WlSurface) -> Option<Option<WlBuffer>> {
     with_states(surface, |states| match &states.cached_state.get::<SurfaceAttributes>().pending().buffer {
-        Some(BufferAssignment::NewBuffer(buffer)) => Some(buffer.clone()),
-        _ => None,
+        Some(BufferAssignment::NewBuffer(buffer)) => Some(Some(buffer.clone())),
+        Some(BufferAssignment::Removed) => Some(None),
+        None => None,
     })
 }
 
@@ -189,7 +190,8 @@ impl State {
             return;
         }
         self.hold_until_due(surface, &client);
-        let Some(buffer) = attached(surface) else { return };
+        let Some(attached) = attached(surface) else { return };
+        let Some(buffer) = attached else { return upload::forget(surface) };
         if let Some(number) = self.upload(surface, &buffer, |state| state.sync.number()) {
             return self.hold(number, surface, client, None);
         }
