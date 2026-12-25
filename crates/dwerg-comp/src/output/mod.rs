@@ -177,6 +177,8 @@ impl State {
         // An open dialog darkens the new ones as well.
         self.dim();
         self.outputs_changed(held);
+        // One that goes over all of them is another one now.
+        self.want_wallpaper();
         self.place_cursor();
         left.into_iter().for_each(|(output, global)| self.retire(output, global));
         if !self.outputs.entries.is_empty() {

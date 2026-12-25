@@ -2,7 +2,12 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+#[path = "gnome/program.rs"]
+mod program;
+
+use std::{fs, path::Path, process::Command};
+
+use program::program;
 
 fn import(dir: &Path, arguments: &[&str]) -> (String, String) {
     let ran = Command::new(env!("CARGO_BIN_EXE_dwerg-import"))
@@ -18,10 +23,9 @@ fn import(dir: &Path, arguments: &[&str]) -> (String, String) {
 #[test]
 fn it_prints_and_writes_only_when_told_to() {
     let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("dconf");
     let dump = "[org/gnome/desktop/interface]\\nclock-show-seconds=true\\nlocate-pointer=true\\n";
-    fs::write(&program, format!("#!/bin/sh\n[ \"$*\" = 'dump /' ] || exit 1\nprintf \"{dump}\"\n")).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let text = format!("#!/bin/sh\n[ \"$*\" = 'dump /' ] || exit 1\nprintf \"{dump}\"\n");
+    program(&dir.path().join("dconf"), &text);
     let file = dir.path().join("config/dwerg/settings.toml");
 
     let (printed, left) = import(dir.path(), &[]);
@@ -31,6 +35,16 @@ fn it_prints_and_writes_only_when_told_to() {
     assert_eq!(import(dir.path(), &["--write"]).0, "clock.seconds = true\n");
     assert_eq!(fs::read_to_string(&file).unwrap(), printed);
     assert_eq!(import(dir.path(), &["--write"]).0, "");
+}
+
+/// As another test's process has, between its fork and its start.
+#[test]
+fn a_program_starts_while_somebody_has_its_text_open_to_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("says");
+    program(&path, "echo \"$1\"");
+    let _open = fs::File::options().write(true).open(path.with_extension("text")).unwrap();
+    assert_eq!(Command::new(&path).arg("it runs").output().unwrap().stdout, b"it runs\n");
 }
 
 /// `just gnome` has the schemas for this.

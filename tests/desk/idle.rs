@@ -8,7 +8,7 @@ use dwerg_comp::{
     control::{Command, Pen, Touch},
 };
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_test::{Desk, DeskOptions};
+use dwerg_test::{Desk, DeskOptions, Role};
 use wayland_protocols::{
     ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1,
     wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
@@ -569,4 +569,86 @@ fn a_display_that_is_only_dimmed_hears_everything() {
     app.forget();
     press(&desk, &[ENTER]);
     assert_eq!(typed(&mut app), ["28 down", "28 up"]);
+}
+
+/// The OLED is on the left and black, and the other display is lit.
+#[test]
+fn a_press_on_a_lit_display_counts_while_another_one_is_black() {
+    let toml = OLED.to_owned() + "[power]\nscreen-off = 0";
+    for (at, counts) in [(100., false), (740., true)] {
+        let desk = start(&["640x480", "640x480"], &toml);
+        let mut app = app(&desk);
+        let seat = tablets(&mut app);
+        // The one that was opened last has the keyboard.
+        let places = if counts { [100., 740.] } else { [740., 100.] };
+        for x in places {
+            // It opens on the display with the pointer.
+            desk.control(&Command::Pointer { x, y: 50. });
+            window_at(&desk, &mut app, "app", (x, 100.), (200, 200), RED);
+        }
+        let point = |x| drop(desk.control(&Command::Pointer { x, y: 150. }));
+        let darkens = |app: &mut App| {
+            wait(&desk, 182);
+            assert!(is_black(&desk, 1) && !is_black(&desk, 2) && on(&desk) == [true, true]);
+            app.sync();
+            app.forget();
+        };
+        let comes = |heard: Vec<String>, names: [&str; 2]| {
+            let presses = heard.iter().filter(|told| names.iter().any(|name| told.starts_with(name))).count();
+            assert_eq!(presses, if counts { 2 } else { 0 }, "{names:?} at {at}: {heard:?}");
+            wait(&desk, 1);
+            assert!(!is_black(&desk, 1), "all of them wake");
+        };
+        point(at + 50.);
+        darkens(&mut app);
+        press(&desk, &[ENTER]);
+        comes(typed(&mut app), ["28 down", "28 up"]);
+
+        darkens(&mut app);
+        desk.control(&Command::Button { code: LEFT, pressed: true });
+        desk.control(&Command::Button { code: LEFT, pressed: false });
+        let pointer = app.pointer.clone();
+        comes(told(&mut app, &pointer), ["Button", "Button"]);
+
+        darkens(&mut app);
+        desk.control(&Command::Touch(Touch::Down { finger: 0, x: at + 50., y: 150. }));
+        desk.control(&Command::Touch(Touch::Up { finger: 0 }));
+        let touch = app.touch.clone();
+        comes(told(&mut app, &touch), ["Down", "Up"]);
+
+        desk.control(&Command::Pen(Pen::Near { x: at + 50., y: 150. }));
+        let tool = tool(&mut app, &seat);
+        darkens(&mut app);
+        desk.control(&Command::Pen(Pen::Tip { down: true }));
+        desk.control(&Command::Pen(Pen::Tip { down: false }));
+        comes(told(&mut app, &tool), ["Down", "Up"]);
+    }
+}
+
+/// The focused window is on the lit display, and the keyboard with a dialog on the black one.
+#[test]
+fn a_key_goes_by_the_display_of_the_dialog_that_has_the_keyboard() {
+    for (output, counts) in [(0, false), (1, true)] {
+        let desk = start(&["640x480", "640x480"], &(OLED.to_owned() + "[power]\nscreen-off = 0"));
+        let mut app = app(&desk);
+        let mut shell = shell(&desk);
+        desk.control(&Command::Pointer { x: 740., y: 50. });
+        window_at(&desk, &mut app, "app", (740., 100.), (200, 200), RED);
+        desk.control(&Command::Pointer { x: 640. * output as f64 + 100., y: 50. });
+        let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
+        shell.fill(&dialog, (200, 100), RED);
+        dialog.role.open();
+        dialog.surface.commit();
+        shell.sync();
+        wait(&desk, 182);
+        assert!(is_black(&desk, 1) && !is_black(&desk, 2));
+        shell.sync();
+        assert!(shell.last(&shell.keyboard, "Enter").is_some(), "the dialog has the keyboard");
+        shell.forget();
+        typed(&mut app);
+        press(&desk, &[ENTER]);
+        let presses = typed(&mut shell).iter().filter(|told| told.starts_with("28 ")).count();
+        assert_eq!(presses, if counts { 2 } else { 0 }, "on display {output}");
+        assert!(typed(&mut app).is_empty());
+    }
 }

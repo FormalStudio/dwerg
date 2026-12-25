@@ -5,9 +5,9 @@ use std::{cell::Cell, rc::Rc};
 
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Bounds, Context, DisplayId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-        KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, Size, StatefulInteractiveElement,
-        Styled, Window, canvas, div, point, prelude::FluentBuilder, px, relative, white,
+        App, AppContext, Bounds, Context, DisplayId, Entity, FocusHandle, FontFeatures, FontWeight, InteractiveElement,
+        IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, Role as Name, Size,
+        StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px, relative, white,
     },
     style::{Style, Type},
 };
@@ -71,8 +71,10 @@ impl Screen {
             .flex_col()
             .items_center()
             .child(
+                // The letters are the bar's, since the one becomes the other: the compositor has these sizes as well.
                 line(96., 118.)
-                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .font_weight(FontWeight::BOLD)
+                    .font_features(FontFeatures(vec![("tnum".to_owned(), 1)].into()))
                     .relative()
                     .child(lock.format.text(&now))
                     .child(place(&self.clock)),

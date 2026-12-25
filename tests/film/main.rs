@@ -272,14 +272,24 @@ impl Set {
         self.desk.swipe(Swipe::End { cancelled: false });
     }
 
-    /// The lock that is shipped, which takes any password.
+    /// The lock that is shipped, which takes any password, with a clock that stands still.
     fn has_lock(&self) {
         let service = "auth required pam_exec.so quiet expose_authtok /usr/bin/true\naccount required pam_permit.so\n";
         fs::write("/etc/pam.d/dwerg", service).unwrap();
+        let users = fs::read_to_string("/etc/passwd").unwrap();
+        let named =
+            |line: &str| if line.starts_with("root:") { "root:x:0:0:Robin:/root:/bin/sh" } else { line }.to_owned();
+        fs::write("/etc/passwd", users.lines().map(|line| named(line) + "\n").collect::<String>()).unwrap();
         let home = self.home.path();
+        let still = home.join("still.so");
+        let mut compiler = Command::new("cc");
+        compiler.args(["-shared", "-fPIC", "-o"]).arg(&still).arg(root().join("tests/film/still.c"));
+        assert!(compiler.status().unwrap().success());
         let of = |name: &str, folder: &str| format!("{name}={}", home.join(folder).display());
         self.desk.control(&Do::LockProgram(vec![
             "env".into(),
+            format!("LD_PRELOAD={}", still.display()),
+            "TZ=UTC".into(),
             "LANG=en_US.UTF-8".into(),
             of("XDG_CONFIG_HOME", "config"),
             of("XDG_DATA_HOME", "data"),

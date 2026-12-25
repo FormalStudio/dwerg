@@ -40,10 +40,10 @@ fn layouts(style: &str) {
     choose(&mut set);
     set.still(&format!("dwindle-{style}"));
     choose(&mut set);
-    set.swipe(3, &[(420., 0., 420)]);
+    set.swipe(3, &[(195., 0., 380)]);
     set.hold(900);
     set.still(&format!("strip-{style}"));
-    set.swipe(3, &[(-420., 0., 420)]);
+    set.swipe(3, &[(-195., 0., 380)]);
     set.hold(900);
     choose(&mut set);
     set.cut();
@@ -68,8 +68,7 @@ fn switcher(style: &str) {
 
 /// Locked by its key, and unlocked with a password.
 fn lock(style: &str) {
-    // The lock has the real time, so the bar does as well.
-    let mut set = Set::at(style == "dark", "[keyboard]\nrepeat = false", "");
+    let mut set = Set::at(style == "dark", "[keyboard]\nrepeat = false", "Dec 25\u{2002}10:10 AM");
     set.has_lock();
     set.furnish();
     set.roll(&format!("lock-{style}"));

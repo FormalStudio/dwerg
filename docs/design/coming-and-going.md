@@ -21,10 +21,10 @@ Begins when the password or the finger is accepted.
 | --- | --- | --- | --- |
 | Prompt (picture, name, field) | as it is | 1.06 times as large, gone | 140 ms, eased out, at once |
 | Wallpaper | out of focus, 1.08 times as large | sharp, 1 | spring, response 0.55 s, no overshoot |
-| Clock and date | their place on the lock | the clock in the bar | spring, response 0.50 s, no overshoot; the two sizes of the time change over in the middle third, and the date in the bar comes with the bar |
+| Clock and date | their place on the lock | the clock in the bar | spring, response 0.50 s, no overshoot; it is one picture, the large one, until the bar's own takes its place at 0.98 of the way, and both have the same letters; the date in the bar comes with the bar |
 | Bar | its height above the edge | its place | spring, response 0.42 s, from 80 ms on; its clock is the one that arrives |
 | Dock, where there is one | its size beyond its edge | its place | the same |
-| Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, no overshoot; 30 ms between two, 150 ms for all of them at most; opaque from 0.6 of the way on, or those behind would shine through |
+| Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, no overshoot; 30 ms between two, 150 ms for all of them at most; they fade as one picture, since those behind would shine through |
 
 The scale of everything is about the middle of its display, so it moves towards the user as one picture. All is at rest after about 650 ms.
 
