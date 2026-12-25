@@ -49,12 +49,18 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
+    /// logind has the machine sleep when the lid is closed.
+    lid_is_loginds: AtomicBool,
     /// How often the machine was about to sleep, over all connections.
     nights: AtomicU64,
     /// The one of them that nothing of the session is seen in, so that the machine need not wait any longer.
     may_sleep: AtomicU64,
+    /// The one of them that the compositor wants to know of whether it still comes.
+    asked: AtomicU64,
     /// Wakes the thread.
     changed: Async<OwnedFd>,
+    /// The compositor has asked.
+    asks: Async<OwnedFd>,
     /// The machine is to sleep.
     suspend: Async<OwnedFd>,
     /// It is to be turned off.
@@ -72,6 +78,16 @@ impl Bus for Told {
     fn may_sleep(&mut self, night: u64) {
         self.0.may_sleep.store(night, Ordering::Release);
         wake(&self.0.changed);
+    }
+
+    fn lid_is_yours(&mut self, yours: bool) {
+        self.0.lid_is_loginds.store(yours, Ordering::Release);
+        wake(&self.0.changed);
+    }
+
+    fn is_asleep(&mut self, night: u64) {
+        self.0.asked.store(night, Ordering::Release);
+        wake(&self.0.asks);
     }
 
     fn suspend(&mut self) {
@@ -97,11 +113,16 @@ fn event() -> io::Result<Async<OwnedFd>> {
     Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?)
 }
 
+/// Forgets what was woken with this. The user wanted it of the machine then, and it would come out of nowhere later.
+fn forget(event: &Async<OwnedFd>) {
+    rustix::io::read(event, &mut [0; 8]).ok();
+}
+
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
-    let (locked, nights, may_sleep) = Default::default();
-    let [changed, suspend, power_off] = [event()?, event()?, event()?];
-    let facts = Arc::new(Facts { locked, nights, may_sleep, changed, suspend, power_off });
+    let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
+    let [changed, asks, suspend, power_off] = [event()?, event()?, event()?, event()?];
+    let facts = Arc::new(Facts { locked, lid_is_loginds, nights, may_sleep, asked, changed, asks, suspend, power_off });
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
     Ok(Box::new(told))
@@ -116,7 +137,12 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
         };
         let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
         stay("logind", system, async |bus, wait| {
-            logind::serve(bus, session, facts, teller, || wait.set(AGAIN[0])).await
+            let ended = logind::serve(bus, session, facts, teller, || wait.set(AGAIN[0])).await;
+            if ended.is_err() {
+                // Nobody else will say so.
+                teller.tell(News::Woke);
+            }
+            ended
         })
         .await;
     };

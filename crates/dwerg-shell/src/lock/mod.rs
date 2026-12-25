@@ -22,7 +22,6 @@ use dwerg_settings::{Hours, Settings};
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
 };
-use rustix::time::{ClockId, clock_gettime};
 
 pub use self::pam::{Proof, keep_private, serve};
 use self::{
@@ -53,8 +52,6 @@ const GOES: Duration = Duration::from_secs(10);
 const WAIT: &str = "DWERG_LOCK_WAIT";
 /// The reader of a lock that was ended just now can still be taken, so it is asked once more after this.
 const READER: Duration = Duration::from_secs(2);
-/// The two clocks are read one after the other, so they differ by a little without a sleep.
-const AWAKE: Duration = Duration::from_millis(100);
 
 /// How far the conversation about the password is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,10 +197,12 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
         return;
     }
     let hears = lock.clone();
-    let way = surface::lock(cx, move |event, cx| {
-        if let LockEvent::Wait { milliseconds } = event {
+    let way = surface::lock(cx, move |event, cx| match event {
+        LockEvent::Wait { milliseconds } => {
             hears.update(cx, |lock, cx| lock.wait(Duration::from_millis(milliseconds.into()), cx));
         }
+        LockEvent::Woke => hears.update(cx, Lock::read_finger_anew),
+        _ => {}
     });
     match way {
         Ok(way) => lock.update(cx, |lock, _| lock.way = Some(way)),
@@ -214,12 +213,6 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
     }
 }
 
-/// How long the machine has slept since it was started.
-fn slept() -> Duration {
-    let at = |clock| Duration::try_from(clock_gettime(clock)).unwrap_or_default();
-    at(ClockId::Boottime).saturating_sub(at(ClockId::Monotonic))
-}
-
 impl Lock {
     /// Draws the time when it is another one.
     fn tick(&self, cx: &mut Context<Self>) {
@@ -228,21 +221,11 @@ impl Lock {
                 Ok(ticks) => ticks,
                 Err(error) => return tracing::error!("the clock stands still: {error}"),
             };
-            let mut before = slept();
             loop {
                 if let Err(error) = ticks.next(false).await {
                     return tracing::error!("the clock stands still: {error}");
                 }
-                let now = slept();
-                let has_slept = now > before + AWAKE;
-                before = now;
-                let ticks = lock.update(cx, |lock, cx| {
-                    if has_slept {
-                        lock.read_finger_anew(cx);
-                    }
-                    cx.notify();
-                });
-                if ticks.is_err() {
+                if lock.update(cx, |_, cx| cx.notify()).is_err() {
                     return;
                 }
             }

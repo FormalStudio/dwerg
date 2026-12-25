@@ -15,9 +15,10 @@ const WAIT: usize = 16;
 pub enum News {
     /// The session has to be locked.
     Lock,
-    /// The machine is about to sleep, and waits for [`Bus::may_sleep`] with this number for a few seconds.
+    /// The machine is about to sleep, and waits for [`Bus::may_sleep`] with this number for a few seconds. Also the answer to
+    /// [`Bus::is_asleep`] while that is so.
     Sleeps(u64),
-    /// It is awake again, or did not sleep after all.
+    /// It is awake again, or did not sleep after all. Also when there is nobody any more who could say so.
     Woke,
     /// These are all the programs that ask for something on the buses now.
     Asked(Vec<Asked>),
@@ -42,6 +43,14 @@ pub trait Bus {
     /// Nothing of the session is seen any more, so the machine may sleep. The answer to the [`News::Sleeps`] of that number,
     /// and to no other: one that comes late must not have the next sleep begin before the lock is seen.
     fn may_sleep(&mut self, night: u64);
+
+    /// Whether the machine is to sleep whenever its lid is closed. Until this is said nothing comes of that but what the
+    /// compositor does.
+    fn lid_is_yours(&mut self, yours: bool);
+
+    /// Whether the machine is still about to begin the sleep of this number. [`News::Sleeps`] or [`News::Woke`] is the answer,
+    /// if there is one.
+    fn is_asleep(&mut self, night: u64);
 
     /// The machine is to sleep.
     fn suspend(&mut self);

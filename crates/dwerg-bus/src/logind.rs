@@ -11,7 +11,7 @@ use zbus::{
     zvariant::{OwnedFd, OwnedObjectPath},
 };
 
-use crate::{Facts, first, woken};
+use crate::{Facts, first, forget, woken};
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -28,6 +28,10 @@ trait Manager {
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
 
     fn power_off(&self, interactive: bool) -> zbus::Result<()>;
+
+    /// Whether it is between the two signals of [`Self::prepare_for_sleep`].
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn preparing_for_sleep(&self) -> zbus::Result<bool>;
 
     /// True before the machine sleeps, and false when it is awake again or did not sleep after all.
     #[zbus(signal)]
@@ -64,9 +68,11 @@ pub async fn serve(
     let mut asked = session.receive_lock().await?;
     let mut sleeps = manager.receive_prepare_for_sleep().await?;
     works();
+    forget(&facts.suspend);
+    forget(&facts.power_off);
     let delay = || inhibit(&manager, "sleep", "the lock has to be seen first", "delay");
-    let why = "the desktop's settings say what the lid and the power button do";
-    let _hands = inhibit(&manager, "handle-lid-switch:handle-power-key", why, "block").await;
+    let ours = |what| inhibit(&manager, what, "the desktop's settings say what it does", "block");
+    let _button = ours("handle-power-key").await;
     let holds = Cell::new(delay().await);
     // The sleep that is about to begin, while there is one.
     let night = Cell::new(None);
@@ -97,7 +103,14 @@ pub async fn serve(
     let tells = async {
         // One that ran in this session before, and ended while it was locked, may have left it so.
         let mut told = None;
+        let mut lid = None;
         loop {
+            // logind looks at a closed lid at once when the inhibitor goes.
+            if facts.lid_is_loginds.load(Ordering::Acquire) {
+                lid = None;
+            } else if lid.is_none() {
+                lid = ours("handle-lid-switch").await;
+            }
             if night.get() == Some(facts.may_sleep.load(Ordering::Acquire)) {
                 holds.set(None);
             }
@@ -112,13 +125,31 @@ pub async fn serve(
             woken(&facts.changed).await?;
         }
     };
-    // The answer can come after the sleep, and until then others wait to be told something.
+    let tells_of_sleep = async {
+        loop {
+            woken(&facts.asks).await?;
+            let asked = facts.asked.load(Ordering::Acquire);
+            match manager.preparing_for_sleep().await {
+                // What was so before a signal that was heard meanwhile is so no more.
+                _ if night.get() != Some(asked) => {}
+                Ok(still) => {
+                    if !teller.tell(if still { News::Sleeps(asked) } else { News::Woke }) {
+                        return Ok(());
+                    }
+                }
+                Err(error) => tracing::warn!("logind does not say whether the machine sleeps: {error}"),
+            }
+        }
+    };
+    // The answer can come after the sleep. Until then others wait to be told something, and whoever has just woken the machine
+    // does not want another one.
     let sends_to_sleep = async {
         loop {
             woken(&facts.suspend).await?;
             if let Err(error) = manager.suspend(false).await {
                 tracing::warn!("the machine does not sleep: {error}");
             }
+            forget(&facts.suspend);
         }
     };
     let turns_off = async {
@@ -129,5 +160,6 @@ pub async fn serve(
             }
         }
     };
-    first(first(locks, nights), first(tells, first(sends_to_sleep, turns_off))).await
+    let hears = first(locks, first(nights, tells_of_sleep));
+    first(hears, first(tells, first(sends_to_sleep, turns_off))).await
 }

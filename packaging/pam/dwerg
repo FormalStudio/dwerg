@@ -1,5 +1,10 @@
 #%PAM-1.0
 # The password at the lock, for Arch Linux and Arch Linux ARM. The session is there already, so there is no `session`, and no
 # pam_nologin: it would keep the user out of it while a shutdown is planned.
-auth       include   system-auth
+# The `auth` lines are those of system-auth without pam_faillock: after three wrong passwords, a wrong one of sudo among them,
+# that refuses the right one for ten minutes. The compositor counts what is wrong at the lock, and has the next try wait.
+-auth      [success=1 default=ignore]  pam_systemd_home.so
+auth       required  pam_unix.so try_first_pass nullok
+auth       optional  pam_permit.so
+auth       required  pam_env.so
 account    include   system-auth

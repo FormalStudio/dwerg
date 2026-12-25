@@ -25,7 +25,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-pub(crate) use self::sleep::Sleep;
+pub(crate) use self::sleep::{LidSwitch, Night};
 use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
@@ -139,7 +139,7 @@ impl State {
     pub(crate) fn end_lock(&mut self) {
         let Some(covers) = self.lock.covers.take() else { return };
         covers.late.into_values().for_each(|timer| self.cancel(timer));
-        covers.put_out.into_iter().for_each(|output| self.power(output, true));
+        covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
         self.finish_lock_surfaces();
         self.lock_captures();
@@ -178,11 +178,18 @@ impl State {
         covers.shown.remove(&output);
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
-                let put_out = state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output));
-                if put_out && !state.is_dark(output) {
-                    state.power(output, true);
+                if state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output)) {
+                    state.light_again(output);
                 }
             });
+        }
+    }
+
+    /// Lights a display that the lock had put out. A panel whose lid was closed since then is none now, and is lit when that
+    /// opens. One that is dark because nobody is there is lit when somebody is.
+    fn light_again(&mut self, output: OutputId) {
+        if self.outputs.info(output).is_some() && !self.is_dark(output) {
+            self.power(output, true);
         }
     }
 
@@ -293,7 +300,7 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 object.wait(wait.as_millis() as u32);
             }
             dwerg_lock_v1::Request::Unlock => {
-                if state.sleep != Sleep::Awake {
+                if state.sleep.is_some() {
                     tracing::info!("the machine falls asleep, so the lock is asked for again when it wakes");
                     state.lock_tries(Duration::ZERO, false);
                     // It ends this connection, which libwayland cannot do in the middle of a request on it.

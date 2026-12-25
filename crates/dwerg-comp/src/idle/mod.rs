@@ -206,7 +206,7 @@ impl State {
         if let Some((_, timer)) = self.idle.timer.take() {
             self.cancel(timer);
         }
-        if self.sleep != lock::Sleep::Awake {
+        if self.sleep.is_some() {
             // Where this clock goes on in a sleep, every wait would be over at the wake. That begins them anew.
             return;
         }

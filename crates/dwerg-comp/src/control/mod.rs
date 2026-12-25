@@ -35,7 +35,6 @@ use crate::{
     fifo::may_tear,
     frame::Log,
     input::{HandEvent, Scroll},
-    lock::Sleep,
     scanout::Scanout,
     xdg::Wish,
 };
@@ -111,6 +110,8 @@ pub enum Command {
     Sleeps(bool),
     /// Close or open the lid.
     Lid(bool),
+    /// The session begins with the lid closed or open.
+    LidBegan(bool),
     /// Have this program show the lock from now on.
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
@@ -383,6 +384,8 @@ pub struct Report {
     pub locked: (bool, bool),
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
+    /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
+    pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -635,6 +638,7 @@ impl State {
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
             Command::Lid(closed) => self.lid_moved(closed),
+            Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),
             Command::Sleeps(false) => self.woke(),
             Command::Lock(true) => _ = self.begin_lock(),
@@ -772,7 +776,8 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
-            asleep: self.sleep != Sleep::Awake,
+            asleep: self.sleep.is_some(),
+            lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),

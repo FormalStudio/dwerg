@@ -180,6 +180,7 @@ impl State {
         }
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
+        self.share_lid();
         self.look_at_idle();
     }
 

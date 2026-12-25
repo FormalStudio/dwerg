@@ -29,7 +29,7 @@ use crate::{
     idle::Idle,
     input::Input,
     layers::Layers,
-    lock::{Lock, Sleep},
+    lock::{LidSwitch, Lock, Night},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -133,8 +133,9 @@ pub struct State {
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
     pub(crate) lock: Lock,
-    pub(crate) sleep: Sleep,
-    pub(crate) lid_closed: bool,
+    /// The sleep that has begun and is not over.
+    pub(crate) sleep: Option<Night>,
+    pub(crate) lid: LidSwitch,
     pub(crate) idle: Idle,
     pub(crate) buses: Buses,
     pub(crate) seats: Seats,
@@ -180,6 +181,7 @@ impl State {
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.share_lid();
         self.show_wallpaper();
         self.blur_changed();
         self.look_at_idle();
@@ -265,8 +267,8 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
-            sleep: Sleep::default(),
-            lid_closed: false,
+            sleep: None,
+            lid: LidSwitch::default(),
             idle: Idle::new(&dh),
             buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
