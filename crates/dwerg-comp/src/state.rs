@@ -23,6 +23,7 @@ use crate::{
     output::Outputs,
     process,
     protocols::Protocols,
+    ready::Ready,
     seat::Seats,
     shell::Shell,
     shell_process::ShellProcess,
@@ -113,6 +114,7 @@ pub struct State {
     pub(crate) seats: Seats,
     pub(crate) desktop: DesktopState,
     pub(crate) protocols: Protocols,
+    pub(crate) ready: Ready,
 }
 
 impl State {
@@ -226,6 +228,7 @@ impl Compositor {
             desktop,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
+            ready: Ready::of_this_unit(),
             backend,
             signal: event_loop.get_signal(),
             handle,
@@ -238,6 +241,7 @@ impl Compositor {
             state.open_control(path)?;
         }
         state.start_shell(&options.shell, &name)?;
+        state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name })
     }
 
