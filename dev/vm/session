@@ -11,6 +11,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import re
 import shlex
 import subprocess
 import sys
@@ -347,11 +348,15 @@ def a_report_says_nothing_of_the_user(m):
     # Its title is "Window Marked", and its app id ends in the word as well.
     opened = m.guest("app", program=m.guest.program, send={"open": "Marked"})["t"]
     m.guest("wait-app", event={"event": "focus", "window": "Marked"}, after=opened)
+    # A start on a machine without a GPU can take the compositor so long that it is an ordinary program for some seconds.
+    m.until("it goes before other programs", "dwerg-session report | grep -q 'before all ordinary programs'")
     said = m.user("dwerg-session report")
     (OUT / "report").write_text(said + "\n")
     assert "before all ordinary programs" in said and " frames, " in said and "shell: " in said, said
     assert "compositor: this driver does not tell" in said, said
     assert "where the time of the last" in said and "Dwerg's thread: " in said and "the longest times with an old picture" in said, said
+    stages = [float(took) for took in re.findall(r"^    (?:before it was begun|Dwerg's thread|the GPU|the display): .*, ([\d.]+) ms$", said, re.M)]
+    assert stages and max(stages) < 5000, said
     host = m.guest.root("cat /etc/hostname /etc/machine-id").split()
     assert m.guest.root("uname -r").strip() not in said, said
     for word in ["lab", "/home", "Marked", *host]:
