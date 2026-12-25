@@ -394,10 +394,9 @@ impl DesktopState {
     }
 
     /// Whether something else gives a window its size than the last time it was laid out, or an arrangement no longer does.
-    /// One that is minimized, or was, goes to the corner or comes from there instead.
+    /// One that is minimized goes to the corner instead.
     pub(crate) fn is_reshaped(&self, id: WindowId) -> bool {
-        let is_seen = |shown: &&Shown| !shown.minimized && self.layout.is_shown(id);
-        let Some(shown) = self.windows.get(&id).filter(is_seen) else { return false };
+        let Some(shown) = self.windows.get(&id).filter(|_| self.layout.is_shown(id)) else { return false };
         shown.shape != shape_of(&self.layout, id) || shown.part != Part::None && part(&self.layout, id) == Part::None
     }
 
