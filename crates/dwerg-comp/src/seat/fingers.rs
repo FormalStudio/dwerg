@@ -30,7 +30,7 @@ impl State {
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let serial = SERIAL_COUNTER.next_serial();
-        self.seats.fingers.insert(finger, (serial, at));
+        self.seats.fingers.insert(finger, (serial, at, focus.as_ref().map(|(surface, _)| surface.clone())));
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
         self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
@@ -76,8 +76,7 @@ impl State {
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub fn touch_cancelled(&mut self) {
-        self.cancel_drag();
-        self.return_window();
+        self.empty_hands();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled();
         self.lose_fingers();
@@ -91,10 +90,10 @@ impl State {
         }
     }
 
-    /// The finger that was put down with a serial, and where.
-    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point)> {
+    /// The finger that was put down with a serial, where, and on what.
+    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
-        fingers.find(|(_, (of, _))| *of == serial).map(|(finger, (_, at))| (slot(*finger), *at))
+        fingers.find(|(_, (of, ..))| *of == serial).map(|(finger, (_, at, on))| (slot(*finger), *at, on.as_ref()))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.

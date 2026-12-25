@@ -64,8 +64,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
-    /// The fingers that are down, with the serial of that and the place on the desktop.
-    fingers: BTreeMap<u32, (Serial, Point)>,
+    /// The fingers that are down, with the serial of that, the place on the desktop and the surface there.
+    fingers: BTreeMap<u32, (Serial, Point, Option<WlSurface>)>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -375,7 +375,7 @@ impl State {
         if !pressed {
             self.desktop_key_up(key);
         }
-        let ended = pressed && (key == ESCAPE && (self.cancel_drag() || self.return_window()) || self.desktop_key(key));
+        let ended = pressed && (key == ESCAPE && self.empty_hands() || self.desktop_key(key));
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {

@@ -12,7 +12,9 @@ use dwerg_protocol::server::{
 use dwerg_scene::{Color, ContentId, Corners, NodeId, Shadow};
 use smithay::{
     backend::input::TouchSlot,
-    reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{
+        Client, DataInit, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface,
+    },
     utils::{SERIAL_COUNTER, Serial},
     wayland::Dispatch2,
 };
@@ -101,7 +103,7 @@ impl State {
         hotspot: Point,
         serial: Serial,
     ) {
-        let Some((holder, pressed, at)) = self.holder_of(serial) else {
+        let Some((holder, pressed, at)) = self.holder_of(serial, &from) else {
             object.cancelled();
             return object.landed();
         };
@@ -130,17 +132,22 @@ impl State {
         self.redraw_all();
     }
 
-    /// The button or the finger that went down with a serial, where that was, and where it is now.
-    pub(crate) fn holder_of(&self, serial: Serial) -> Option<(Holder, Point, Point)> {
+    /// The button or the finger that went down with a serial, where that was, and where it is now. None when it did not go
+    /// down on a surface of the client that `asks`.
+    pub(crate) fn holder_of(&self, serial: Serial, asks: &WlSurface) -> Option<(Holder, Point, Point)> {
+        let own = |on: Option<&WlSurface>| on.is_some_and(|on| on.id().same_client_as(&asks.id()));
         let pointer = self.seats.pointer_handle().filter(|pointer| pointer.has_grab(serial));
         if let Some(start) = pointer.and_then(|pointer| pointer.grab_start_data()) {
+            if !own(start.focus.as_ref().map(|(surface, _)| surface)) {
+                return None;
+            }
             return Some((
                 Holder::Button(start.button),
                 Point::new(start.location.x, start.location.y),
                 self.pointer(),
             ));
         }
-        self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), at, at))
+        self.finger_of(serial).filter(|(_, _, on)| own(*on)).map(|(finger, at, _)| (Holder::Finger(finger), at, at))
     }
 
     /// The surfaces hear no more of a hand that holds something from now on. What that is has to be known before.
@@ -233,6 +240,11 @@ impl State {
         drag.object.cancelled();
         self.fly_home();
         true
+    }
+
+    /// Whatever is held goes back, a window as well. False when nothing is.
+    pub(crate) fn empty_hands(&mut self) -> bool {
+        self.cancel_drag() | self.return_window()
     }
 
     fn fly_home(&mut self) {

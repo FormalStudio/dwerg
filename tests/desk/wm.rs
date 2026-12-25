@@ -2,14 +2,14 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use dwerg_comp::control::Command;
-use dwerg_test::Desk;
+use dwerg_comp::control::{Command, Touch};
+use dwerg_test::{Client, Desk, Role};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::windows::{
     BLUE, GREEN, LEFT, app,
     client::{App, Window},
-    ms, window_at,
+    ms, shell, window_at,
 };
 
 const ESCAPE: u32 = 1;
@@ -116,6 +116,86 @@ fn a_window_goes_with_the_hand_and_back_with_escape() {
         "{:?}",
         app.told(&window.toplevel)
     );
+}
+
+#[test]
+fn a_hand_on_one_app_carries_nothing_of_another() {
+    let desk = Desk::start(&["1280x800"]);
+    let (mut one, mut two) = (app(&desk), app(&desk));
+    let left = window_at(&desk, &mut one, "one", (100., 100.), (300, 200), BLUE);
+    let right = window_at(&desk, &mut two, "two", (600., 100.), (300, 200), GREEN);
+    let finger = |x: f64, y: f64| desk.touch(Touch::Down { finger: 1, x, y });
+    // The pointer holds the first, and a finger is on the second, which guesses what the pointer's press was.
+    pointer(&desk, 150., 120.);
+    button(&desk, true);
+    finger(650., 120.);
+    one.sync();
+    two.sync();
+    let pressed = one.serial(&one.pointer);
+    right.toplevel._move(&two.seat, pressed);
+    two.sync();
+    pointer(&desk, 250., 220.);
+    assert_eq!((place(&desk, 1)[0], place(&desk, 2)[0]), (100., 600.));
+    desk.touch(Touch::Up { finger: 1 });
+    button(&desk, false);
+    // The other way about.
+    finger(150., 120.);
+    pointer(&desk, 650., 120.);
+    button(&desk, true);
+    one.sync();
+    two.sync();
+    let put_down = one.serial(&one.touch);
+    right.toplevel._move(&two.seat, put_down);
+    two.sync();
+    desk.touch(Touch::Move { finger: 1, x: 250., y: 220. });
+    assert_eq!((place(&desk, 1)[0], place(&desk, 2)[0]), (100., 600.));
+    // Its own it carries.
+    left.toplevel._move(&one.seat, put_down);
+    one.sync();
+    desk.touch(Touch::Move { finger: 1, x: 350., y: 320. });
+    assert_eq!((place(&desk, 1)[0], place(&desk, 2)[0]), (300., 600.));
+}
+
+#[test]
+fn a_window_goes_back_when_a_dialog_or_the_lock_comes() {
+    for role in [Role::Dialog, Role::Lock] {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
+        grab(&desk, &mut app, &window, 150., 120.);
+        pointer(&desk, 250., 320.);
+        assert_eq!(place(&desk, 1)[0], 200.);
+        let lock = role == Role::Lock;
+        let mut other = if lock { App::new(desk.connect_as(Client::Lock).connection.clone()) } else { shell(&desk) };
+        let part = other.part(role, "", lock.then_some(0), (1280, 800));
+        other.fill(&part, (1280, 800), GREEN);
+        if !lock {
+            part.role.open();
+            part.surface.commit();
+            other.sync();
+        }
+        assert_eq!(place(&desk, 1)[0], 100., "{role:?}");
+    }
+}
+
+#[test]
+fn a_press_from_before_a_dialog_takes_no_window() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
+    desk.touch(Touch::Down { finger: 1, x: 150., y: 120. });
+    app.sync();
+    let press = app.serial(&app.touch);
+    let mut shell = shell(&desk);
+    let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
+    shell.fill(&dialog, (200, 100), GREEN);
+    dialog.role.open();
+    dialog.surface.commit();
+    shell.sync();
+    window.toplevel._move(&app.seat, press);
+    app.sync();
+    desk.touch(Touch::Move { finger: 1, x: 250., y: 320. });
+    assert_eq!(place(&desk, 1)[0], 100.);
 }
 
 #[test]

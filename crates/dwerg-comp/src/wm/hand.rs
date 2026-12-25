@@ -3,7 +3,6 @@
 use dwerg_layout::{Command, Edges, Point, Rect, Spot, View, WindowId, WindowState, WorkspaceId};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
-    reexports::wayland_server::Resource,
     utils::Serial,
     wayland::shell::xdg::ToplevelSurface,
 };
@@ -66,10 +65,8 @@ fn near(rect: Rect, at: Point) -> Edges {
 impl State {
     /// An app gives a window to the hand that pressed on it, or its border at these sides.
     pub(crate) fn window_taken(&mut self, toplevel: &ToplevelSurface, serial: Serial, sides: Option<Edges>) {
-        let client = toplevel.wl_surface().client().map(|client| client.id());
-        let pressed_there = client.is_some() && self.pressed().is_some_and(|pressed| pressed.client == client);
-        let window = self.xdg.window(toplevel.wl_surface()).filter(|_| pressed_there);
-        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial)) {
+        let window = self.xdg.window(toplevel.wl_surface());
+        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial, toplevel.wl_surface())) {
             self.take_window(window, sides, holder, from);
             self.window_dragged(at);
         }
@@ -91,7 +88,8 @@ impl State {
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
-        if self.wm.hold.is_some() || self.desktop.view() != View::Desktop || fullscreen {
+        let busy = self.wm.hold.is_some() || self.shell_modal().is_some();
+        if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
