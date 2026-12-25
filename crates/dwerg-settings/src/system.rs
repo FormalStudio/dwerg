@@ -83,12 +83,12 @@ table! {
     pub struct Lock {
         /// Whether the screen is locked after it went off.
         pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" {
-            words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never,
+            words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never, opens: true,
         },
         /// How many seconds after that.
         pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" {
             range: DAY, unit: "s", words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
-            plugin: Plugin::Never,
+            plugin: Plugin::Never, opens: true,
         },
     }
 

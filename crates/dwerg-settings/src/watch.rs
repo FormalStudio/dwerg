@@ -19,8 +19,9 @@ use rustix::{
 };
 
 use crate::{
-    Mistake, Settings,
+    Mistake, Origin, Settings,
     read::{Unread, keep, read_settings, settings, text},
+    write::tidy,
 };
 
 /// How long nothing has to happen before the file is read, since many programs write in steps, and how long at most.
@@ -56,15 +57,20 @@ impl Watch {
     /// that: `kept` is the file of [`kept_file`](crate::kept_file), and the thread writes it. A file that is not there is
     /// one that says nothing. The file may be a link, or in a folder that is one, and need not be there yet, nor its
     /// folder. While it can not be read or watched that is tried again, at longer and longer steps up to a minute. The
-    /// error is that of the thread, without which nothing is told.
+    /// error is that of the thread, without which nothing is told. A [`write`](fn@crate::write) that a crash cut off is
+    /// tidied up here.
     pub fn start(
         file: &Path,
         kept: Option<PathBuf>,
         mut changed: impl FnMut(Settings, Vec<Mistake>) + Send + 'static,
     ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
+        let found = tidy(file).unwrap_or_else(|error| {
+            tracing::warn!("{}: {error}", file.display());
+            Vec::new()
+        });
         // The file is watched first and read then, so that no change is between the two.
         let files = Files::new(file);
-        let (settings, mistakes) = read_settings(file, kept.as_deref());
+        let (settings, mut mistakes) = read_settings(file, kept.as_deref());
         let mut told = (settings.clone(), mistakes.clone());
         let start = || {
             let mut files = files?;
@@ -89,7 +95,14 @@ impl Watch {
             thread::Builder::new().name("settings".into()).spawn(run)?;
             Ok(watch)
         };
-        (settings, mistakes, start())
+        let watch = start();
+        mistakes.extend(found.into_iter().map(|found| Mistake {
+            origin: Origin::User,
+            key: String::new(),
+            line: None,
+            error: format!("a crash cut off a change, and what another program had saved is in {}", found.display()),
+        }));
+        (settings, mistakes, watch)
     }
 }
 
@@ -426,7 +439,7 @@ mod tests {
         assert_eq!((value, mistakes[0].line, &*mistakes[0].key), (0.1, Some(2), "appearance.blur"));
         fs::write(&file, "[appearance]\nblur = 0.5\n[dock").unwrap();
         let (value, mistakes) = next(&told);
-        assert_eq!((value, mistakes[0].line, &*mistakes[0].key), (0.5, Some(3), ""), "what can be read counts");
+        assert_eq!((value, mistakes[0].line, &*mistakes[0].key), (0.1, Some(3), ""), "all of it stays");
         fs::write(&file, blur(0.2)).unwrap();
         assert_eq!(next(&told), (0.2, vec![]));
     }

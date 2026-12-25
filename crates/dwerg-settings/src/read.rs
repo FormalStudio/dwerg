@@ -9,11 +9,11 @@ use std::{
 
 use rustix::fs::OFlags;
 
-use crate::{Mistake, Origin, Settings, parse::Lines};
+use crate::{Mistake, Origin, Settings, parse::Lines, record};
 
 /// More than anybody writes by hand: thousands of lines. A login waits for the parser, which takes up to 200 ms for a
 /// megabyte of keys.
-const LARGEST: u64 = 1 << 18;
+pub(crate) const LARGEST: u64 = 1 << 18;
 
 /// Why a file was not read, with the line where that is known.
 #[derive(Debug)]
@@ -83,9 +83,13 @@ pub fn read_settings(file: &Path, kept: Option<&Path>) -> (Settings, Vec<Mistake
     }
 }
 
-/// The settings that were kept, as far as they are still any.
+/// The settings that were kept, as far as they are still any, without those that can give somebody a right.
 fn last(kept: &Path) -> Settings {
     let (settings, mistakes) = settings(text(kept), &Settings::default());
+    let mut table = settings.layer(&Origin::User).cloned().unwrap_or_default();
+    record::close(&mut table, record::root());
+    let (settings, _) =
+        self::settings(toml::to_string(&table).map_err(|error| io::Error::other(error).into()), &Settings::default());
     mistakes.iter().for_each(|mistake| tracing::warn!("{}: {mistake}", kept.display()));
     settings
 }
@@ -143,13 +147,26 @@ mod tests {
         assert_eq!(kept.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         for (text, wanted) in [
             (&b"[appearance]\nblur = 7"[..], ((0.1, 1.), 1)),
-            (b"[appearance]\nblur = 0.2\n[fonts", ((0.2, 1.1), 1)),
+            (b"[appearance]\nblur = 0.2\n[fonts", ((0.1, 1.1), 1)),
             (b"[fonts]\nscale = \n", ((0.1, 1.1), 1)),
             (b"\xff", ((0.1, 1.1), 1)),
             (b"", ((1., 1.), 0)),
         ] {
             fs::write(&file, text).unwrap();
             assert_eq!(load(), wanted, "{}", String::from_utf8_lossy(text));
+        }
+        let programs = |text: &str| {
+            fs::write(&file, text).unwrap();
+            read_settings(&file, Some(&kept)).0.privacy.allowed_programs.len()
+        };
+        let allowed = "[privacy]\nallowed-programs = [\"/bin/a\"]\nallowed-overlays = [\"b\"]\n";
+        assert_eq!(programs(allowed), 1);
+        keep(&kept, &read_settings(&file, None).0).unwrap();
+        for text in ["[privacy]\nallowed-programs = 3", "[privacy]\nallowed-programs = []\n[dock", "x"] {
+            assert_eq!(programs(text), 0, "a right that was taken away does not come back");
+        }
+        for (record, more) in crate::records().iter().map(|record| (record, record.about.more)) {
+            assert!(more.opens || !record.key.starts_with("privacy."), "{}", record.key);
         }
         fs::write(&kept, "blur = [").unwrap();
         fs::write(&file, "[fonts").unwrap();

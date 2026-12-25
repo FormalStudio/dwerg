@@ -1,7 +1,8 @@
 //! Changes one key of the user's file.
 
 use std::{
-    fs::{self, File, Metadata},
+    fs::{self, File, Metadata, TryLockError},
+    hash::{DefaultHasher, Hasher},
     io::{self, ErrorKind, Write},
     os::unix::fs::{MetadataExt, fchown},
     path::{Path, PathBuf},
@@ -13,13 +14,12 @@ use rustix::{
     fs::{Access, CWD, RenameFlags, access, renameat_with},
     io::Errno,
 };
-use tempfile::NamedTempFile;
+use tempfile::TempPath;
 use toml::{Table, Value};
 
 use crate::{
     Origin, check, edit, get,
-    parse::parse,
-    read::{Unread, read},
+    read::{LARGEST, Unread, read},
     record,
     watch::GONE,
 };
@@ -57,8 +57,9 @@ impl From<Unread> for NotWritten {
 /// Changes one key of the user's file and nothing else in it, and returns what the file says of that key then.
 ///
 /// `change` gets what the file says now, or nothing, and returns what it has to say. With nothing the key goes from the
-/// file, and the default is back. A wrong value counts as nothing and is replaced; what is wrong elsewhere stays. The
-/// key is written as in the file: `apps."org.example.Notes".game`.
+/// file, and the default is back. A wrong value counts as nothing and is replaced; what is wrong elsewhere stays, and
+/// a key under something that is no table is refused. The key is written as in the file:
+/// `apps."org.example.Notes".game`.
 ///
 /// Who else writes with this function waits, and if a program that does not wait writes in between, `change` is asked
 /// again with what is there then. This reads and writes a disk, so it is not for a thread that draws.
@@ -74,17 +75,19 @@ pub fn write(
     // The file is another one after each change, so the lock is on what it is in.
     let folder = File::open(folder)?;
     folder.lock()?;
+    let mut was = false;
     loop {
-        let before = settled(&file)?;
-        // The administrator may write everything, so the file is asked as well.
-        let is_locked =
-            before.is_some() && (file.metadata()?.permissions().readonly() || access(&file, Access::WRITE_OK).is_err());
+        let before = settled(&file, was)?;
+        was |= before.is_some();
         let text = before.as_deref().unwrap_or_default();
         let (value, new) = with(text, &path, &mut change)?;
         if new == text {
             return Ok(value);
         }
-        if is_locked {
+        if new.len() as u64 > LARGEST {
+            return Err(io::Error::other("the file would be too large to be read").into());
+        }
+        if before.is_some() && is_locked(&file)? {
             return Err(NotWritten::ReadOnly(file));
         }
         if replace(&file, &new, before.as_deref())? {
@@ -94,16 +97,34 @@ pub fn write(
     }
 }
 
-/// The text of the file, if it is there. Many programs make a file empty before they write it, so an empty one is
-/// looked at for a while.
-fn settled(file: &Path) -> Result<Option<String>, Unread> {
+/// Whether it is not to be written. One that is not there is not: an editor can have moved it away for a moment.
+fn is_locked(file: &Path) -> io::Result<bool> {
+    match file.metadata() {
+        // The administrator may write everything, so the file is asked as well.
+        Ok(is) if is.permissions().readonly() => return Ok(true),
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    match access(file, Access::WRITE_OK) {
+        Ok(()) | Err(Errno::NOENT) => Ok(false),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// The text of the file, if it is there. Many programs make a file empty before they write it, or move it away, so an
+/// empty one, and one that is gone and `was` there, is looked at for a while.
+fn settled(file: &Path, was: bool) -> Result<Option<String>, Unread> {
     let end = Instant::now() + GONE;
     loop {
-        match read(file) {
-            Err(Unread { error, .. }) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Ok(text) if text.is_empty() && Instant::now() < end => thread::sleep(Duration::from_millis(10)),
-            read => return read.map(Some),
+        let read = match read(file) {
+            Err(Unread { error, .. }) if error.kind() == ErrorKind::NotFound => None,
+            read => Some(read?),
+        };
+        if Instant::now() > end || read.as_ref().map_or(!was, |text| !text.is_empty()) {
+            return Ok(read);
         }
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -113,9 +134,7 @@ fn with(
     path: &[String],
     change: impl FnOnce(Option<Value>) -> Option<Value>,
 ) -> Result<(Option<Value>, String), NotWritten> {
-    if let Some(mistake) = check::broken(text) {
-        return Err(NotWritten::Mistake(mistake.to_string()));
-    }
+    check::way(text, path).map_err(|mistake| NotWritten::Mistake(mistake.to_string()))?;
     let good = check::layer(&Origin::User, text, None).0;
     let old = get(&good, path);
     let new = change(old.cloned());
@@ -138,27 +157,27 @@ fn with(
 /// Whether a text says this of a key, and of all others what the one before says. The user's file is not replaced on the
 /// word of the code that edits it.
 fn is_right(before: &str, after: &str, path: &[String], new: Option<&Value>) -> bool {
-    let rest = |text| {
-        let mut all = edit::loose_table(text, &parse(text).root);
-        take(&mut all, path);
-        Value::Table(all)
+    let apart = |text| {
+        let mut all = edit::loose_table(text, &check::way(text, path).ok()?);
+        let own = take(&mut all, path);
+        Some((own, Value::Table(all)))
     };
+    let (Some((_, before)), Some((own, rest))) = (apart(before), apart(after)) else { return false };
     let good = check::layer(&Origin::User, after, None).0;
     let none = Value::Table(Table::new());
-    check::broken(after).is_none()
-        && same(get(&good, path).unwrap_or(&none), new.unwrap_or(&none))
-        && same(&rest(before), &rest(after))
+    let is_new = match new {
+        Some(new) => same(get(&good, path).unwrap_or(&none), new),
+        None => same(&own.unwrap_or_else(|| none.clone()), &none),
+    };
+    is_new && same(&before, &rest)
 }
 
-/// Takes a value away. What has to be a table on the way to it and is none goes as well.
-fn take(table: &mut Table, path: &[String]) {
+/// Takes a value away and returns it.
+fn take(table: &mut Table, path: &[String]) -> Option<Value> {
     match path {
-        [first, rest @ ..] if !rest.is_empty() => match table.get_mut(first) {
-            Some(Value::Table(below)) => take(below, rest),
-            _ => drop(table.remove(first)),
-        },
-        [last, ..] => drop(table.remove(last)),
-        [] => {}
+        [last] => table.remove(last),
+        [first, rest @ ..] => take(table.get_mut(first)?.as_table_mut()?, rest),
+        [] => None,
     }
 }
 
@@ -179,15 +198,33 @@ fn same(a: &Value, b: &Value) -> bool {
 
 /// The file that is meant, which may be linked to from here, as from a folder of dotfiles.
 fn target(file: &Path) -> io::Result<PathBuf> {
-    match file.canonicalize() {
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            if file.is_symlink() {
-                return Err(io::Error::new(error.kind(), "it is a link to a file that is not there"));
+    let end = Instant::now() + GONE;
+    loop {
+        match file.canonicalize() {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                if !file.is_symlink() {
+                    return std::path::absolute(file);
+                }
+                if Instant::now() > end {
+                    return Err(io::Error::new(error.kind(), "it is a link to a file that is not there"));
+                }
+                thread::sleep(Duration::from_millis(10));
             }
-            std::path::absolute(file)
+            found => return found,
         }
-        found => found,
     }
+}
+
+/// How the names of the files begin that a write leaves behind when it is cut off. One is not whole yet, and the other
+/// one is or was in the place of the settings file. Its name goes on with what our two texts are, so that a third is known.
+const PART: &str = ".settings.toml.new.";
+const WHOLE: &str = ".settings.toml.old.";
+
+/// A text in a few letters.
+fn mark(text: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(text);
+    format!("{:016x}", hasher.finish())
 }
 
 /// Puts a file with this text in the place of one, which is whole at every moment. Not if that is another one than was
@@ -195,7 +232,7 @@ fn target(file: &Path) -> io::Result<PathBuf> {
 fn replace(file: &Path, text: &str, read: Option<&str>) -> io::Result<bool> {
     let folder = file.parent().ok_or_else(|| io::Error::other("it is in no folder"))?;
     // Only the user can read it, also while it is not yet as open as the one before.
-    let mut new = tempfile::Builder::new().prefix(".settings.toml.").tempfile_in(folder)?;
+    let mut new = tempfile::Builder::new().prefix(PART).tempfile_in(folder)?;
     new.write_all(text.as_bytes())?;
     let Some(read) = read else {
         new.as_file().sync_all()?;
@@ -214,40 +251,114 @@ fn replace(file: &Path, text: &str, read: Option<&str>) -> io::Result<bool> {
     }
     new.as_file().set_permissions(before.permissions())?;
     new.as_file().sync_all()?;
-    match exchange(&new, file, read, LINGER) {
-        Err(Errno::NOENT) => Ok(false),
-        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => late(new, file, read),
-        done => Ok(done?),
+    // Whoever has the lock on the folder is the only one with this name.
+    let whole = folder.join(format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(text.as_bytes())));
+    new.persist(&whole)?;
+    let new = TempPath::try_from_path(whole)?;
+    match exchange(new, file, read, LINGER)? {
+        Swapped::Done => Ok(true),
+        Swapped::Other => Ok(false),
+        Swapped::Never(new) => late(new, file, read),
     }
 }
 
+/// What became of two files that had to change places.
+enum Swapped {
+    Done,
+    /// Somebody else's is there.
+    Other,
+    /// This file system can not do it.
+    Never(TempPath),
+}
+
 /// Lets the two change places and looks at the one that comes out. If that is not what was read, somebody has saved the
-/// file since, and it goes back. A program that opened it before writes to it still, so it is looked at twice. By then there can be a later one in its place, so this ends when what comes out is
-/// what was put in last.
-fn exchange(new: &NamedTempFile, file: &Path, read: &str, linger: Duration) -> Result<bool, Errno> {
-    let swap = || renameat_with(CWD, new.path(), CWD, file, RenameFlags::EXCHANGE);
-    let out = || new.path().symlink_metadata().ok().map(|is| state(&is));
+/// file since, and it goes back. A program that opened it before writes to it still, so it is looked at twice.
+///
+/// When it goes back there can be a later one in its place, so this ends when what comes out is what was put in last.
+fn exchange(new: TempPath, file: &Path, read: &str, linger: Duration) -> io::Result<Swapped> {
+    let swap = |flags| renameat_with(CWD, &*new, CWD, file, flags);
+    let out = || new.symlink_metadata().ok().map(|is| state(&is));
     let mut put = out();
-    swap()?;
-    let is_old = || self::read(new.path()).is_ok_and(|text| text == read);
+    match swap(RenameFlags::EXCHANGE) {
+        Err(Errno::NOENT) => return Ok(Swapped::Other),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => return Ok(Swapped::Never(new)),
+        done => done?,
+    }
+    let is_old = || self::read(&new).is_ok_and(|text| text == read);
     if is_old() {
         thread::sleep(linger);
     }
     if is_old() {
-        return Ok(true);
+        return Ok(Swapped::Done);
     }
     loop {
         let next = out();
-        match swap() {
-            // Somebody has taken the file away, and wants none.
-            Err(Errno::NOENT) => return Ok(false),
-            done => done?,
+        match swap(RenameFlags::EXCHANGE) {
+            // Somebody has moved ours away, so it has no place to change.
+            Err(Errno::NOENT) => match swap(RenameFlags::NOREPLACE) {
+                Err(Errno::EXIST) => continue,
+                Ok(()) => return Ok(Swapped::Other),
+                Err(error) => {
+                    // It can be the only one there is of what was saved.
+                    new.keep()?;
+                    return Err(error.into());
+                }
+            },
+            Err(error) => {
+                new.keep()?;
+                return Err(error.into());
+            }
+            Ok(()) => {}
         }
         if out() == put {
-            return Ok(false);
+            return Ok(Swapped::Other);
         }
         put = next;
     }
+}
+
+/// Looks after what was left by writes that were cut off, as by a crash. What is ours goes. What another program had
+/// saved is moved to a name that the user can find, and that name is returned.
+pub(crate) fn tidy(file: &Path) -> io::Result<Vec<PathBuf>> {
+    let file = target(file)?;
+    let Some(folder) = file.parent().filter(|folder| folder.is_dir()) else { return Ok(Vec::new()) };
+    let lock = File::open(folder)?;
+    match lock.try_lock() {
+        Err(TryLockError::WouldBlock) => return Ok(Vec::new()),
+        done => done.map_err(io::Error::from)?,
+    }
+    let mut found = Vec::new();
+    for left in fs::read_dir(folder)? {
+        let left = left?;
+        let name = left.file_name();
+        let Some(name) = name.to_str().filter(|_| left.file_type().is_ok_and(|is| is.is_file())) else { continue };
+        let is_ours = match name.strip_prefix(WHOLE) {
+            Some(marks) => {
+                let text = fs::read(left.path())?;
+                let own = mark(&text);
+                marks.split('.').any(|mark| mark == own) || fs::read(&file).is_ok_and(|now| now == text)
+            }
+            None if name.starts_with(PART) => true,
+            None => continue,
+        };
+        if is_ours {
+            fs::remove_file(left.path())?;
+            continue;
+        }
+        let mut number = 1;
+        loop {
+            let to = folder.join(format!("settings-recovered-{number}.toml"));
+            match renameat_with(CWD, left.path(), CWD, &to, RenameFlags::NOREPLACE) {
+                Err(Errno::EXIST) => number += 1,
+                done => {
+                    done?;
+                    found.push(to);
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// What is another one when somebody has written the file.
@@ -257,7 +368,7 @@ fn state(is: &Metadata) -> (u64, u64, i64, i64) {
 
 /// The same where two files can not change places, as on some network drives. What is saved between the last look and
 /// the rename is lost: nothing here can tell of it.
-fn late(new: NamedTempFile, file: &Path, read: &str) -> io::Result<bool> {
+fn late(new: TempPath, file: &Path, read: &str) -> io::Result<bool> {
     if !self::read(file).is_ok_and(|text| text == read) {
         return Ok(false);
     }
@@ -343,7 +454,6 @@ mod tests {
             let none = "[appearance]\nicons = 3\nnew = 88888888888888888888\n";
             assert_eq!(set(&text, "appearance.blur", None).unwrap(), none);
         }
-        assert_eq!(set("appearance = 3\n", "appearance.blur", Some("0.5")).unwrap(), "appearance = { blur = 0.5 }\n");
         let map = "[appearance.colours]\nbar = 3\ncard = \"#111111\"\n";
         let new = set(map, "appearance.colours", Some("{ track = '#222222' }")).unwrap();
         assert_eq!(new, "[appearance.colours]\nbar = 3\ntrack = \"#222222\"\n", "nobody was told of the wrong one");
@@ -525,15 +635,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         let new = || {
-            let mut new = NamedTempFile::new_in(dir.path()).unwrap();
+            let mut new = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
             new.write_all(b"new").unwrap();
-            new
+            new.into_temp_path()
         };
         let is = |text: &str| assert_eq!(fs::read_to_string(&file).unwrap(), text);
         fs::write(&file, "old").unwrap();
-        assert!(!exchange(&new(), &file, "read", LINGER).unwrap());
+        assert!(matches!(exchange(new(), &file, "read", LINGER), Ok(Swapped::Other)));
         is("old");
-        assert!(exchange(&new(), &file, "old", LINGER).unwrap());
+        assert!(matches!(exchange(new(), &file, "old", LINGER), Ok(Swapped::Done)));
         is("new");
         // Somebody has it open and writes when another one is in its place.
         let mut open = File::options().write(true).open(&file).unwrap();
@@ -542,9 +652,10 @@ mod tests {
                 while fs::read_to_string(&file).is_ok_and(|text| text == "new") {}
                 open.write_all(b"saved").unwrap();
             });
-            let mut other = NamedTempFile::new_in(dir.path()).unwrap();
-            other.write_all(b"other").unwrap();
-            assert!(!exchange(&other, &file, "new", Duration::from_secs(1)).unwrap());
+            let other = dir.path().join("other");
+            fs::write(&other, "other").unwrap();
+            let other = TempPath::try_from_path(other).unwrap();
+            assert!(matches!(exchange(other, &file, "new", Duration::from_secs(1)), Ok(Swapped::Other)));
         });
         is("saved");
         fs::write(&file, "old").unwrap();
@@ -554,6 +665,104 @@ mod tests {
         is("new");
         assert!(!replace(&file, "other", None).unwrap(), "there was none when it was read");
         is("new");
+    }
+
+    #[test]
+    fn one_key_does_not_cost_what_is_wrong_above_it() {
+        for text in ["[[dock]]\n# mine\npinned = ['a']\n", "dock = 3\n", "dock = [{ pinned = ['a'] }]\n"] {
+            for new in [Some("'focus'"), None] {
+                let error = set(text, "dock.click", new).unwrap_err().to_string();
+                assert!(error.contains("line 1: dock: it has to be a table"), "{error}");
+            }
+        }
+        let error = set("[bar]\nleft = []\n[[apps]]\nx = 1\n", "apps.a.game", Some("true")).unwrap_err().to_string();
+        assert!(error.contains("line 3: apps:"), "{error}");
+    }
+
+    #[test]
+    fn it_writes_no_file_that_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let text = "# A line that stays.\n".repeat(LARGEST as usize / 21 - 1);
+        fs::write(&file, &text).unwrap();
+        let long = Value::from("x".repeat(100));
+        let error = write(&file, "appearance.icons", |_| Some(long.clone())).unwrap_err();
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
+    #[test]
+    fn a_file_that_is_moved_away_during_a_write_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, away) = (dir.path().join("settings.toml"), dir.path().join("away"));
+        for (path, text) in [(file.clone(), "# Mine\n"), (dir.path().join("link.toml"), "# Linked\n")] {
+            fs::write(&file, text).unwrap();
+            if path != file {
+                symlink(&file, &path).unwrap();
+            }
+            let mut asked = 0;
+            thread::scope(|scope| {
+                write(&path, "clock.date", |_| {
+                    asked += 1;
+                    if asked == 1 {
+                        fs::rename(&file, &away).unwrap();
+                        scope.spawn(|| {
+                            thread::sleep(GONE / 3);
+                            fs::rename(&away, &file).unwrap();
+                        });
+                    }
+                    Some(false.into())
+                })
+                .unwrap();
+            });
+            assert_eq!(fs::read_to_string(&file).unwrap(), format!("{text}\n[clock]\ndate = false\n"));
+            // It can be away before that as well.
+            fs::rename(&file, &away).unwrap();
+            if path != file {
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        thread::sleep(GONE / 3);
+                        fs::rename(&away, &file).unwrap();
+                    });
+                    write(&path, "clock.date", |_| Some(true.into())).unwrap();
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_crash_left_goes_and_what_another_program_saved_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        let file = path("settings.toml");
+        assert_eq!(tidy(&path("none/settings.toml")).unwrap(), [""; 0].map(PathBuf::from));
+        fs::write(&file, "now").unwrap();
+        let old = |read: &str, new: &str| format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(new.as_bytes()));
+        for (name, text) in [
+            (format!("{PART}abc"), "no"),
+            (old("before", "ours"), "before"),
+            (old("now", "ours"), "ours"),
+            (old("a", "b"), "now"),
+            (old("a", "c"), "saved"),
+            (old("a", "d"), "also saved"),
+            (".settings.toml.swp".into(), "vim's"),
+            ("settings-recovered-1.toml".into(), "earlier"),
+        ] {
+            fs::write(path(&name), text).unwrap();
+        }
+        let lock = File::open(dir.path()).unwrap();
+        lock.lock().unwrap();
+        assert!(tidy(&file).unwrap().is_empty(), "somebody is writing");
+        drop(lock);
+        let mut found: Vec<_> = tidy(&file).unwrap().iter().map(|file| fs::read_to_string(file).unwrap()).collect();
+        found.sort();
+        assert_eq!(found, ["also saved", "saved"]);
+        let mut left: Vec<_> =
+            fs::read_dir(dir.path()).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        let recovered = [1, 2, 3].map(|number| format!("settings-recovered-{number}.toml"));
+        assert_eq!(left, [&[".settings.toml.swp".into()], &recovered[..], &["settings.toml".into()]].concat());
+        assert!(tidy(&file).unwrap().is_empty());
     }
 
     #[test]

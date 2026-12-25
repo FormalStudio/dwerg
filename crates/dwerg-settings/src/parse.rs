@@ -1,4 +1,4 @@
-//! A settings file as it is written: each value with its place, and what of it is no TOML.
+//! A settings file as it is written: each value with its place.
 
 use serde::{Deserialize, de::IntoDeserializer};
 use toml::{
@@ -6,24 +6,10 @@ use toml::{
     de::{DeTable, DeValue},
 };
 
-/// A place in a text where it is no TOML. The place is missing where the parser gave up.
+/// The first place where a text is no TOML, if that is known, and why.
 pub(crate) struct Broken {
     pub at: Option<usize>,
-    error: toml::de::Error,
-}
-
-impl Broken {
-    /// Why it is none.
-    pub(crate) fn why(&self) -> String {
-        self.error.message().into()
-    }
-}
-
-/// What a text says. All of it that could be understood is there, with values that stand for the broken ones.
-pub(crate) struct Parsed<'a> {
-    pub root: DeTable<'a>,
-    /// In the order of the text.
-    pub broken: Vec<Broken>,
+    pub error: String,
 }
 
 #[cfg(test)]
@@ -32,14 +18,16 @@ thread_local! {
     pub(crate) static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn parse(text: &str) -> Parsed<'_> {
+/// What a text says, if all of it is TOML. The parser can go on after a mistake, but what it reads then is a guess.
+pub(crate) fn parse(text: &str) -> Result<DeTable<'_>, Broken> {
     #[cfg(test)]
     PARSED.set(PARSED.get() + 1);
     let (root, errors) = DeTable::parse_recoverable(text);
-    let broken = |error: toml::de::Error| Broken { at: error.span().map(|at| at.start), error };
-    let mut broken: Vec<_> = errors.into_iter().map(broken).collect();
-    broken.sort_by_key(|broken| broken.at);
-    Parsed { root: root.into_inner(), broken }
+    let place = |error: &toml::de::Error| error.span().map(|at| at.start);
+    match errors.iter().min_by_key(|error| place(error).unwrap_or(usize::MAX)) {
+        Some(first) => Err(Broken { at: place(first), error: first.message().into() }),
+        None => Ok(root.into_inner()),
+    }
 }
 
 /// A value by itself. Nothing for a number that is too large for any setting.
@@ -74,12 +62,5 @@ impl Lines {
     /// The number of the line that a place is on, from 1.
     pub(crate) fn number(&self, at: usize) -> usize {
         self.0.partition_point(|end| *end < at) + 1
-    }
-
-    /// Where the line that a place is on begins and ends, without its end.
-    pub(crate) fn around(&self, at: usize) -> (usize, usize) {
-        let next = self.0.partition_point(|end| *end < at);
-        let start = next.checked_sub(1).map_or(0, |before| self.0[before] + 1);
-        (start, self.0.get(next).copied().unwrap_or(usize::MAX))
     }
 }

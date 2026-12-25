@@ -120,6 +120,64 @@ fn every_record_says_what_the_settings_app_needs() {
     }
 }
 
+#[test]
+fn a_wrong_value_of_any_form_is_written_over_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    for record in records() {
+        let key = record.key.replace('*', "plain");
+        let (above, last) = key.rsplit_once('.').unwrap();
+        for wrong in [
+            format!("{key}.x = 1"),
+            format!("{key} = {{ x = 1 }} # why"),
+            format!("{above} = {{ {last}.x = 1, {last}.y.z = 2 }}"),
+            format!("{above} = {{ {last} = {{ x.y = 1 }} }}"),
+            format!("[{above}]\n{last}.x = 1\n{last}.y = 2"),
+            format!("[{key}]\n# why\nx = 1\ny.z = 2"),
+            format!("[{key}.x]\ny = 1"),
+            format!("[[{key}]]\nx = 1\n[[{key}]]"),
+            format!("{key} = [[1], 'a']"),
+            format!("{key} = 1979-05-27"),
+        ] {
+            let text = format!("# Mine\n{wrong}\n[unknown]\nx = 1\n");
+            for new in [Some(some(record, &mut random)), None] {
+                fs::write(&file, &text).unwrap();
+                write(&file, &key, |_| new.clone())
+                    .unwrap_or_else(|error| panic!("{key} = {new:?}: {error} in\n{text}"));
+                let after = fs::read_to_string(&file).unwrap();
+                let wanted = new.clone().or_else(|| record.default.clone());
+                assert_eq!(read(&file).value(&key), wanted, "{key} = {new:?} in\n{text}\nis\n{after}");
+                assert_eq!(others(&text, &key), others(&after, &key), "{key} = {new:?}");
+                assert!(after.starts_with("# Mine\n"), "{after}");
+                assert!(new.is_some() || !after.contains(last), "{after}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_no_table_above_a_key_is_never_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    for record in records() {
+        let key = record.key.replace('*', "plain");
+        let (above, last) = key.rsplit_once('.').unwrap();
+        for wrong in
+            [format!("{above} = 3"), format!("[[{above}]]\n{last} = 'mine'\n[[{above}]]"), format!("{above} = [{{}}]")]
+        {
+            let text = format!("# Mine\n{wrong}\n");
+            fs::write(&file, &text).unwrap();
+            for new in [Some(some(record, &mut random)), None] {
+                let error = write(&file, &key, |_| new.clone()).unwrap_err().to_string();
+                assert!(error.contains("line 2") && error.contains("it has to be a table"), "{key}: {error}");
+                assert_eq!(fs::read_to_string(&file).unwrap(), text);
+            }
+        }
+    }
+}
+
 /// Files as people have them, with mistakes that are not the writer's to put right.
 const FILES: [&str; 5] = [
     "\n",

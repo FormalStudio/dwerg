@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::{
-    Value,
+    Table, Value,
     de::{DeTable, DeValue},
 };
 
@@ -150,6 +150,9 @@ pub struct More {
     pub import: Option<Import>,
     /// What a plugin may do with it.
     pub plugin: Plugin,
+    /// Whether it can give somebody a right. After a login at which the file can not be read it is its default, and not
+    /// what it was: the user may just have taken that right away.
+    pub opens: bool,
     /// What a number counts, as it is written behind one: `px`. Nothing for a mere number.
     pub unit: &'static str,
     /// When a change is seen.
@@ -167,6 +170,7 @@ impl More {
         gnome: &[],
         import: None,
         plugin: Plugin::Set,
+        opens: false,
         unit: "",
         applies: Applies::AtOnce,
     };
@@ -284,6 +288,25 @@ pub(crate) fn at(path: &[String]) -> Option<&'static Form> {
         Kind::Map(form) => Some(&**form),
         _ => None,
     })
+}
+
+/// Takes away what can give somebody a right.
+pub(crate) fn close(table: &mut Table, form: &Form) {
+    match &form.kind {
+        Kind::Table(fields) => {
+            for field in fields {
+                if field.about.is_some_and(|about| about.more.opens) {
+                    table.remove(&field.name);
+                } else if let Some(Value::Table(below)) = table.get_mut(&field.name) {
+                    close(below, &field.form);
+                }
+            }
+        }
+        Kind::Map(form) => {
+            table.iter_mut().filter_map(|(_, value)| value.as_table_mut()).for_each(|one| close(one, form))
+        }
+        _ => {}
+    }
 }
 
 /// Whether a place has a list of tables.

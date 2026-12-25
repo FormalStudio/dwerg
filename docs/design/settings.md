@@ -49,21 +49,28 @@ new bar, other gaps) is a normal animated change. Every value is checked against
 | --- | --- |
 | A wrong value | Its key stays as it was, and the line is named |
 | A key nobody knows, or one that a plugin may not set | It counts for nothing, and the line is named |
-| Text that is no TOML | The rest of the file counts. A key that is nowhere in the rest stays as it was, since it can be in the broken part |
+| Text that is no TOML | All stays as it was, and the line is named |
 | More than 256 KB, or no text in UTF-8 | All stays as it was |
 
-* **"As it was" also holds at login.** What was in effect last is kept in `~/.local/state/dwerg/last-settings.toml`, which nobody edits.
+* **"As it was" also holds at login.** What was in effect last is kept in `~/.local/state/dwerg/last-settings.toml`, which nobody edits. A setting that opens
+  something up, such as `privacy.allowed-programs`, is never taken from there: a right that the user has taken back does not return with an old file.
 * A hundred mistakes are told for each file, and then how many more there are. In a plugin's layer a mistake is the plugin's.
 * **What can not be read or watched is tried again**, after a quarter of a second and then at longer steps up to a minute, only while it is broken.
 
 **Writing one key replaces one part of the file**: the value, its lines when the setting is reset, or a new line where there was none. All else stays byte for byte, with
-its order, its comments and its line ends. A map or a list of tables takes one such step for each value in it that changes. The value may have been wrong before; mistakes
-elsewhere stay. Not written are a file that is no TOML, since what is broken could be the key, and one that is read-only: something else makes that one, so Settings shows its keys
-as locked.
+its order, its comments and its line ends. A map or a list of tables takes one such step for each value in it that changes. The value may have been wrong before, in any
+form; mistakes elsewhere stay. Not written are:
+
+* a file that is no TOML, since what is broken could be the key;
+* a key under something that is no table, such as `dock.click` under `[[dock]]`: the line in the way is named, and nothing of it is removed;
+* a file that would be too large to be read;
+* a file that is read-only: something else makes that one, so Settings shows its keys as locked.
 
 **Two that write at once lose nothing.** Dwerg's own programs wait for each other. An editor does not, so the new file and the old one change places in one step, and if the old one is not
 what was read it goes back and the change is made again on top of it. Two gaps are left: file systems that can not do this, where the last look is just before the
 rename, and an editor that opened the file before ours took its place and writes more than ten milliseconds after.
+What a crash in the middle leaves is tidied up at the next login: files of ours go, and one that another program had saved is kept beside the settings as
+`settings-recovered-1.toml`, which is told.
 
 ## The settings
 

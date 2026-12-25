@@ -18,7 +18,9 @@ use crate::{
 const MARK: &str = "\u{feff}";
 
 /// The text with another value at a place, or with none there. `old` is what whoever wants it knows to be there: what
-/// is wrong in a map or in a list of tables is not in it, and stays. Nothing for a text that is no TOML.
+/// is wrong in a map or in a list of tables is not in it, and stays.
+///
+/// Nothing for a text that is no TOML, or where something other than a table is on the way there.
 pub(crate) fn with(text: &str, path: &[String], old: Option<&Value>, new: Option<&Value>) -> Option<String> {
     let (mark, text) = text.strip_prefix(MARK).map_or(("", text), |text| (MARK, text));
     let mut path = path.iter().cloned().map(Step::Name).collect();
@@ -116,39 +118,39 @@ fn replaced(text: &str, part: Range<usize>, by: &str) -> String {
 }
 
 fn change(text: &str, path: &mut Vec<Step>, old: Option<&Value>, new: Option<&Value>) -> Option<String> {
-    let parsed = parse(text);
-    if !parsed.broken.is_empty() {
-        return None;
-    }
-    let way = walk(text, &parsed.root, path);
+    let root = parse(text).ok()?;
+    let way = walk(text, &root, path);
     let Some(value) = way.value.filter(|_| way.there == path.len()) else {
         return match new {
             None => Some(text.to_owned()),
             Some(Value::Table(new)) if !new.is_empty() && way.braces.is_none() => names(text, path, &Table::new(), new),
-            Some(new) => insert(text, &parsed.root, path, new),
+            Some(new) => insert(text, &root, path, new),
         };
     };
     let now = loose(text, value);
     if Some(&now) == new {
         return Some(text.to_owned());
     }
-    let none = Value::Array(Vec::new());
     match (value.get_ref(), new) {
-        (DeValue::Table(_), None) if is_spread(text, value) => {
-            names(text, path, old.and_then(Value::as_table).unwrap_or(&Table::new()), &Table::new())
-        }
         (DeValue::Table(_), Some(Value::Table(new))) => {
             names(text, path, old.and_then(Value::as_table).unwrap_or(&Table::new()), new)
         }
-        (DeValue::Array(_), None | Some(Value::Array(_))) if is_sections(text, value) => {
-            let old = old.or(Some(&now)).and_then(Value::as_array)?;
-            entries(text, path, old, new.unwrap_or(&none).as_array()?)
+        (DeValue::Array(_), Some(Value::Array(new))) if is_sections(text, value) && new.iter().all(Value::is_table) => {
+            entries(text, path, old.unwrap_or(&now).as_array()?, new)
         }
         _ if is_spread(text, value) => {
-            let text = without(text, &parts(text, &parsed.root), path);
-            change(&text, path, None, new)
+            let cleared = match (way.braces, value.get_ref()) {
+                (Some(_), DeValue::Table(below)) => clear(text, path, &loose_table(text, below))?,
+                _ => parts(text, &root)
+                    .iter()
+                    .rev()
+                    .filter(|part| part.path.starts_with(path))
+                    .fold(text.to_owned(), |text, part| without(&text, std::slice::from_ref(part), path)),
+            };
+            // With nothing gone this would go on for ever.
+            if cleared.len() < text.len() { change(&cleared, path, None, new) } else { None }
         }
-        (_, None) => Some(remove(text, &parsed.root, &way, path)),
+        (_, None) => Some(remove(text, &root, &way, path)),
         (DeValue::Array(all), Some(Value::Array(new))) => {
             let list = List::new(text, value.span(), all.iter().map(Spanned::span))?;
             let old = old.and_then(Value::as_array).or(now.as_array())?;
@@ -156,6 +158,16 @@ fn change(text: &str, path: &mut Vec<Step>, old: Option<&Value>, new: Option<&Va
         }
         (_, Some(new)) => Some(replaced(text, value.span(), &on_one_line(new))),
     }
+}
+
+/// Takes away each value of a table that is written in the keys: `{ a.b = 1 }`.
+fn clear(text: &str, path: &mut Vec<Step>, table: &Table) -> Option<String> {
+    table.keys().try_fold(text.to_owned(), |text, name| {
+        path.push(Step::Name(name.clone()));
+        let text = change(&text, path, None, None);
+        path.pop();
+        text
+    })
 }
 
 /// Changes what differs between two tables.
@@ -176,7 +188,7 @@ fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Op
     if old.len() > new.len() {
         let gone = (0..old.len()).find(|at| new.get(*at) != Some(&old[*at]))?;
         path.push(Step::At(gone));
-        let text = without(text, &parts(text, &parse(text).root), path);
+        let text = without(text, &parts(text, &parse(text).ok()?), path);
         path.pop();
         return entries(&text, path, &[&old[..gone], &old[gone + 1..]].concat(), new);
     }
@@ -187,7 +199,7 @@ fn entries(text: &str, path: &mut Vec<Step>, old: &[Value], new: &[Value]) -> Op
         path.pop();
     }
     if new.len() > old.len() {
-        text = append(&text, &parse(&text).root, path, &new[old.len()..])?;
+        text = append(&text, &parse(&text).ok()?, path, &new[old.len()..])?;
     }
     Some(text)
 }
@@ -283,13 +295,8 @@ fn insert(text: &str, root: &DeTable<'_>, path: &[Step], new: &Value) -> Option<
         let new = nested(&named(&path[way.there + 1..])?, new);
         return Some(in_braces(text, table, &named(&path[to..=way.there])?, &new));
     }
-    if let Some(value) = way.value.filter(|value| !value.get_ref().is_table()) {
-        // It has to be a table and is none.
-        if is_sections(text, value) {
-            let text = without(text, &parts(text, root), &path[..way.there]);
-            return change(&text, &mut path.to_vec(), None, Some(new));
-        }
-        return Some(replaced(text, value.span(), &on_one_line(&nested(&named(&path[way.there..])?, new))));
+    if way.value.is_some_and(|value| !value.get_ref().is_table()) {
+        return None;
     }
     let parts = parts(text, root);
     let there = &path[..way.there];
@@ -558,13 +565,21 @@ mod tests {
     }
 
     #[test]
-    fn what_has_to_be_a_table_and_is_none_becomes_one() {
-        for (text, after) in [
-            ("dock = 3 # x\n", "dock = { click = 1 } # x\n"),
-            ("[[dock]]\na = 1\n[bar]\n", "[bar]\n\n[dock]\nclick = 1\n"),
-            ("[dock.click]\na = 1\n[bar]\n", "[bar]\n\n[dock]\nclick = 1\n"),
+    fn a_table_goes_for_a_value_however_it_is_written() {
+        for (text, after, none) in [
+            ("dock = { click.x = 1, a = 2 } # x\n", "dock = { a = 2, click = 1 } # x\n", "dock = { a = 2 } # x\n"),
+            ("dock = { click.x.y = 1, click.z = 1 }\n", "dock = { click = 1 }\n", "dock = {  }\n"),
+            ("dock.click.x = 1\n[bar]\n", "[bar]\n\n[dock]\nclick = 1\n", "[bar]\n"),
+            ("[dock]\nclick.x = 1\na = 2\nclick.y = 1\n", "[dock]\na = 2\nclick = 1\n", "[dock]\na = 2\n"),
+            (
+                "[dock.click]\n# why\na = 1\n[[dock.click.b]]\n[bar]\n",
+                "# why\n[bar]\n\n[dock]\nclick = 1\n",
+                "# why\n[bar]\n",
+            ),
+            ("[[dock.click]]\na = 1\n[bar]\n", "[bar]\n\n[dock]\nclick = 1\n", "[bar]\n"),
         ] {
             assert_eq!(set(text, "dock.click", Some(&1.into())), after);
+            assert_eq!(set(text, "dock.click", None), none);
         }
     }
 
