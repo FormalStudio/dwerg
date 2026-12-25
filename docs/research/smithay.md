@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `157203c42793c6bf1f72e2549f43ef7121eae819`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `d27ef0e43ad2db5086e04f0432429f9c0b7f32cc`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `a7bbd722`. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has none of the fork's three fixes. So no `dwerg` branch there.
@@ -60,6 +60,7 @@ which ShojiWM keeps using and which nothing here touches.
 | `4e094435` | Damage of a surface is cut to the surface before it is turned and scaled | Toolkits say "everything" with the largest numbers there are. On a buffer that is turned or has a scale the far corner went over what 32 bits hold, and the damage was lost | No |
 | `198116ea` | `TextInputActivation::input_method_may_use`: a field that is withheld tells an input method nothing and gets nothing from it | A password dialog, the lock, and fields of the shell's for a password. Smithay forwarded the text around the caret whatever the compositor said | No |
 | `157203c4` | The grab of an input method gets no keys while a field is withheld from it | It would read the password from the keys | No |
+| `d27ef0e4` | An export of xdg-foreign remembers all children that were made of it | It remembered the last one, so that the other dialogs of an app kept a parent that was taken back | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium

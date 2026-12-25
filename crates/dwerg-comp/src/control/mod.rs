@@ -414,6 +414,8 @@ pub struct Report {
     pub waiting: usize,
     /// The windows that are taken for games.
     pub games: Vec<u32>,
+    /// The windows that are fullscreen, whether or not they asked.
+    pub fullscreen: Vec<u32>,
     /// The windows that asked for frames that may tear.
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
@@ -803,6 +805,7 @@ impl State {
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
+            fullscreen: self.desktop.layout().windows().filter(|w| w.state.fullscreen).map(|w| w.id.raw()).collect(),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),

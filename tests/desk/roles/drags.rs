@@ -528,6 +528,7 @@ fn a_shell_that_dies_or_forgets_its_icon_leaves_nothing_in_the_hand() {
     assert!(!is_red(&desk, 500., 400.));
     let mut app = app(&desk);
     app.window((640, 480), BLUE);
+    desk.advance(ms(200));
     button(&desk, false);
     button(&desk, true);
     app.sync();

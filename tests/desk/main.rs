@@ -46,5 +46,6 @@ mod shell;
 mod stage;
 mod tiling;
 mod uploads;
+mod window_menu;
 mod windows;
 mod wm;

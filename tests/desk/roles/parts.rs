@@ -240,7 +240,7 @@ fn a_preview_shows_what_its_window_draws_now() {
     window.xdg.destroy();
     window.surface.destroy();
     app.sync();
-    desk.frame();
+    desk.advance(ms(200));
     assert_ne!(at(&desk, 50, 50), rgba(RED));
 }
 
@@ -414,7 +414,7 @@ fn a_panel_with_a_frame_takes_only_its_room_and_nothing_is_behind_it() {
     app.paint(&window.surface, (640, 448), GREEN);
     window.surface.commit();
     app.sync();
-    desk.frame();
+    desk.advance(ms(200));
     let picture = desk.capture(1);
     assert_eq!([picture.at(50, 10), picture.at(300, 10)], [rgba(BLUE), empty]);
 

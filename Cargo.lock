@@ -5804,7 +5804,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=157203c42793c6bf1f72e2549f43ef7121eae819#157203c42793c6bf1f72e2549f43ef7121eae819"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=d27ef0e43ad2db5086e04f0432429f9c0b7f32cc#d27ef0e43ad2db5086e04f0432429f9c0b7f32cc"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
