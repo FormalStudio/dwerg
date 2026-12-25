@@ -133,6 +133,29 @@ fn an_open_menu_changes_with_the_rest() {
 }
 
 #[test]
+fn an_open_menu_closes_when_its_app_goes_elsewhere() {
+    let settings = "appearance.style = \"dark\"\ndock.pinned = [\"org.example.Notes\"]\n";
+    for other in [
+        format!("{settings}dock.icon-size = 32\n"),
+        settings.replace("[\"", "[\"org.example.Files\", \""),
+        settings.replace("[\"org.example.Notes\"]", "[]"),
+    ] {
+        let apps = [("Notes", "text-editor"), ("Files", "system-file-manager")];
+        let stage = Scene { outputs: &["1280x720"], settings, apps: &apps, ..Scene::default() }.open();
+        stage.overview(1);
+        stage.point(600., 670.);
+        stage.click(RIGHT_BUTTON);
+        stage.point(20., 400.);
+        stage.follow(&other);
+        let after = stage.desk.capture(1);
+        let fresh = Scene { outputs: &["1280x720"], settings: &other, apps: &apps, ..Scene::default() }.open();
+        fresh.overview(1);
+        fresh.point(20., 400.);
+        assert!(after == fresh.desk.capture(1), "{other}");
+    }
+}
+
+#[test]
 fn the_clock_follows_the_file() {
     let settings = "bar = { left = [], right = [] }\nclock = { date = true, weekday = true, seconds = true }\n";
     let stage = Scene { settings, clock: "", ..Scene::default() }.open();
