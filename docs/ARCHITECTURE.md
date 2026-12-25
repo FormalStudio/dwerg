@@ -174,6 +174,8 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
   when it arrives. The size on the screen is the same, so nothing moves.
 * **Kept:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, and the OSD once per output, since it shows on
   all of them at once. With his two displays that is seven surfaces, budgeted together [below](#budgets).
+* **Opened once there is a display.** The compositor sends `finished` to a surface that follows the output in use while there is none, and on a
+  real card the shell starts before the first display is lit. A popup that was made then never shows.
 * **Made when asked:** the headphones panel, dialogs, window menus and tray menus, which are a click away and may take the
   33 ms a new window took in the spike. App grid pages and search results are made when the overview starts to open, which leaves the
   length of its motion to draw them, and are dropped 10 s after it closes.
@@ -766,8 +768,24 @@ splits the pages of shared libraries among the processes that happen to run, and
 **Huge pages.** Every process of Dwerg's own turns them off for itself (`PR_SET_THP_DISABLE`), and one that starts an app turns them
 back on for the app only. The switch covers each size the kernel has, also 2 MB on a kernel with pages of 16 KB. Without it the shell
 of M1 takes 159 MB on aarch64 instead of 45: from version 2.43 on glibc asks for huge pages there, and on x86-64 it does not. With
-pages of 16 KB the shell is expected to take 5 to 15 MB more, since each mapping, thread stack and arena ends in a page that is
-partly empty. That is an estimate, to be measured on the first such machine.
+pages of 16 KB the same binaries take 8 to 11 MB more, 65 to 67 MB where 4 KB pages take 56 to 57, drawn in software on four processors,
+since each mapping, thread stack and arena ends in a page that is partly empty.
+
+**On an M4 laptop with 16 KB pages,** single runs of 25 December 2026, with the shell of the release profile on its own panel, 3024x1964 at
+120 Hz. The surfaces are those of `crates/dwerg-shell/examples/kept.rs`, and GPU memory is what the driver says in `fdinfo`:
+
+| The shell with bar and dash and | Anonymous | PSS | GPU | Anonymous, huge pages left on |
+| --- | --- | --- | --- | --- |
+| nothing else | 43 MB | 71 MB | 81 MB | 73 MB |
+| one kept popup | 43 MB | 70 MB | 90 MB | 70 MB |
+| seven kept popups | 44 MB | 72 MB | 152 MB | 84 MB |
+
+* **A kept popup costs GPU memory and nothing else.** All seven take 70 MB there and 1 MB of the process's own.
+* **Its first frame** was drawn 0.2 to 0.4 ms after the command and planned for the next refresh, 6 to 9 ms after it, in all 30 openings. The displays'
+  report counted 5 missed refreshes among 456 while four of the seven were opened and closed three times each, and does not say which ones.
+* **The switch for huge pages is needed there too.** That kernel gives everybody pages of 2 MB, whether a program asks or not.
+* **GPUI draws with OpenGL there.** `wgpu` hides the Vulkan driver, which names no conformance version. With that check taken out and two displays
+  without a screen, the seven popups took 214 MB on the GPU with Vulkan and 108 with OpenGL, and as much of the process's own.
 
 **Now Playing.** Set by what the extension shows, see [above](#now-playing). "Holds still" is each case where the extension does.
 
