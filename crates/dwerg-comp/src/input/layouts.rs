@@ -1,6 +1,7 @@
 //! The layouts of the keyboard: which there are, which one is in use, and that of each window.
 
 use dwerg_protocol::server::dwerg_desktop_v1::DwergDesktopV1;
+use dwerg_settings::keys::{KeyboardLayout, KeyboardOption};
 use smithay::input::keyboard::{KeyboardHandle, Layout, ModifiersState, XkbConfig, xkb};
 
 use crate::State;
@@ -9,6 +10,8 @@ use crate::State;
 const SYSTEM: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
 /// The bar has room for so many letters.
 const SHORT: usize = 3;
+/// As many as XKB takes.
+const MOST_LAYOUTS: usize = 4;
 
 /// A keymap in XKB's words. Nothing in it is XKB's own default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -87,9 +90,16 @@ impl State {
         if keyboard.repeat_info() != repeats {
             keyboard.change_repeat_info(repeats.0, repeats.1);
         }
-        let options = (!settings.options.is_empty()).then(|| settings.options.join(","));
+        let options: Vec<_> = settings.options.iter().map(KeyboardOption::as_str).collect();
+        let options = (!options.is_empty()).then(|| options.join(","));
         let with_options = |names: Names| Names { options: options.clone().or(names.options), ..names };
-        let layouts = settings.layouts.iter().map(|of| (of.layout.clone(), of.variant.clone())).collect();
+        let mut layouts = Vec::new();
+        for KeyboardLayout { layout, variant } in &settings.layouts {
+            let layout = (layout.clone(), variant.clone());
+            if layouts.len() < MOST_LAYOUTS && !layouts.contains(&layout) {
+                layouts.push(layout);
+            }
+        }
         let asked = Names { layouts, options: None };
         let asked = with_options(if asked.layouts.is_empty() { Names::of_system() } else { asked });
         if self.input.names.as_ref() == Some(&asked) {

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dwerg_settings::{
     Action, Keys,
-    keys::{Bound, KeyCommand, Modifiers, Scope, Shortcut},
+    keys::{Bound, Command, Modifiers, Scope, Shortcut},
 };
 use smithay::input::keyboard::{Keysym, xkb};
 
@@ -21,7 +21,7 @@ const ABOVE_TAB: u32 = 41;
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Does {
     Action(Action),
-    Command(KeyCommand),
+    Command(Command),
 }
 
 impl Does {

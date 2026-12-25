@@ -239,7 +239,7 @@ crates/
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
-  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml_edit, tempfile
+  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          zbus
@@ -247,7 +247,7 @@ crates/
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
-  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, wlcs
+  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and
@@ -265,7 +265,7 @@ One async stack: async-io, with a calloop executor in the compositor and GPUI's 
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
-value whole. A file that is not TOML leaves the last good version in place. In one that is, each key stands on its own: an unknown one is a line in the log, and a wrong value leaves that key as it was, in the user's file as in a plugin's layer. Who writes one key changes nothing else in the file, also no comment, and refuses when the old value of that key cannot be read. A plugin that
+value whole. A file that is not TOML leaves the last good version in place. In one that is, each key stands on its own: an unknown one is a line in the log, and a wrong value leaves that key as it was, in the user's file as in a plugin's layer. Who writes one key changes nothing else in the file, also no comment, and refuses when the file is not TOML or something that is no table is in the way. A plugin that
 is turned off takes its layer with it. **One record per setting** in `dwerg-settings` (key, type, range, default, label, search words, what a plugin may do) is
 the source of the file's checks, the controls and search of the Settings app, and the permission dialog. The keys are in
 [`design/settings.md`](design/settings.md). Settings of an output (scale, rate, brightness, white point, HDR gain, safe area, workspace pins) are one

@@ -117,7 +117,7 @@ impl State {
         let now = self.now();
         let size = crate::surface::surface_size(&icon).unwrap_or_default();
         let home = (pressed.x - hotspot.x + size.width / 2., pressed.y - hotspot.y + size.height / 2.);
-        let pace = if self.settings.appearance.reduced_motion { Pace::OFF } else { Pace::default() };
+        let pace = if self.settings.motion.reduced { Pace::OFF } else { Pace::default() };
         let carry = Carry::lift(now, Hand::at(now, at.x, at.y), (pressed.x, pressed.y), &[home], pace);
         self.shell.drag = Some(Drag {
             object,
@@ -224,7 +224,7 @@ impl State {
 
     fn fly_home(&mut self) {
         let now = self.now();
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         let Some(drag) = &self.shell.drag else { return };
         let told = drag.moved_home.and_then(|rect| self.on_desktop(&drag.to, rect));
         let home = told.map_or(drag.home, middle);
@@ -304,7 +304,7 @@ impl State {
             .filter(|_| rect.width > 0. && rect.height > 0.)
             .and_then(|over| Some((over.root.clone(), self.on_desktop(&over.root, rect)?)));
         let size = crate::surface::surface_size(&drag.icon).unwrap_or(rect.size());
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         let Some(drag) = &mut self.shell.drag else { return };
         let Some((root, place)) = place else {
             if still {

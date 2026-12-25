@@ -37,7 +37,7 @@ impl State {
     pub(super) fn pinch_begun(&mut self, fingers: u32) {
         // The end of the last one may never have come.
         self.pinch_ended(true);
-        let gestures = self.settings.gestures;
+        let gestures = &self.settings.gestures;
         let gesture = if fingers == 3 { gestures.three_pinch } else { gestures.four_pinch };
         self.input.pinch = match gesture {
             _ if !self.has_gestures(fingers) => None,
@@ -88,7 +88,7 @@ impl State {
 
     /// This many fingers rest on the touchpad.
     pub(super) fn hold_begun(&mut self, fingers: u32) {
-        let gestures = self.settings.gestures;
+        let gestures = &self.settings.gestures;
         let gesture = if fingers == 3 { gestures.three_hold } else { gestures.four_hold };
         if let Gesture::Run(action) = gesture
             && self.has_gestures(fingers)

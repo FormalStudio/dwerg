@@ -1,6 +1,6 @@
 //! Carries out what a key, a gesture, the corner or a click on a title bar stands for. The one place that does.
 
-use dwerg_layout::{Command, OutputId, Tile, View, WindowId, WindowState, WorkspaceId};
+use dwerg_layout::{Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{
     Action,
@@ -40,7 +40,7 @@ impl State {
             Action::Maximise => self.change_window(|state| state.maximized = true),
             Action::Unmaximise => self.change_window(|state| state.maximized = false),
             Action::ToggleMaximised => self.change_window(|state| state.maximized = !state.maximized),
-            Action::Restore => self.change_window(|state| (state.maximized, state.tile) = (false, None)),
+            Action::Restore => self.restore(),
             Action::Fullscreen => self.change_window(|state| state.fullscreen = !state.fullscreen),
             Action::Tile(Side::Left) => self.tile(Tile::Left),
             Action::Tile(Side::Right) => self.tile(Tile::Right),
@@ -100,9 +100,24 @@ impl State {
 
     /// At an edge, and from there back to its own size.
     fn tile(&mut self, to: Tile) {
-        let window = self.window_in_use().and_then(|id| self.desktop.layout().window(id));
-        let Some((id, now)) = window.map(|window| (window.id, window.state.tile)) else { return };
-        self.apply(Command::Tile { window: id, tile: Some(to).filter(|to| now != Some(*to)) });
+        let Some(window) = self.window_in_use() else { return };
+        let is_there = self.desktop.layout().tile(window) == Some(to);
+        self.put(window, if is_there { Spot::Own } else { Spot::Edge(to) });
+    }
+
+    fn restore(&mut self) {
+        let layout = self.desktop.layout();
+        let Some(window) = self.window_in_use().and_then(|id| layout.window(id)) else { return };
+        if layout.tile(window.id).is_some() || window.state.maximized && !window.state.fullscreen {
+            self.put(window.id, Spot::Own);
+        }
+    }
+
+    fn put(&mut self, window: WindowId, spot: Spot) {
+        let on = self.desktop.layout().window(window).map(|window| window.workspace);
+        if let Some(on) = on {
+            self.apply(Command::Put { window, on, spot });
+        }
     }
 
     /// The output whose workspaces keys go through: that of the window in use, or the primary one when it has only one.

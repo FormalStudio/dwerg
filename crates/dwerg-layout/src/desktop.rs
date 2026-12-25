@@ -1,8 +1,9 @@
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use crate::{
-    Displays, Edges, NewWindow, Output, OutputId, Rect, Rules, Size, Tile, Window, WindowId, WindowState, Workspace,
-    WorkspaceId,
+    Arrangement, Ask, Displays, Edges, Given, Layout, NewWindow, Output, OutputId, Over, Place, Point, Rect, Rules,
+    Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    laid::{Held, Laid, Pulling},
 };
 
 /// Everything that can happen to the desktop.
@@ -69,12 +70,85 @@ pub enum Command {
         /// All of what it is from now on.
         state: WindowState,
     },
-    /// Put a window at an edge of the work area. It is maximized no longer.
-    Tile {
+    /// Take a window in the hand, or let go of it.
+    ///
+    /// One in the hand has its own size and lies over the others, and [`Command::SetRect`] moves it wherever it was and
+    /// without another workspace. The room it had stays open. [`Command::Put`] sets it down. Letting go without that puts
+    /// everything back.
+    Hold(Option<WindowId>),
+    /// Put a window with its parent and dialogs somewhere, from the hand or not. It is neither maximized nor fullscreen
+    /// any longer.
+    Put {
         /// The window.
         window: WindowId,
-        /// Which one, or none to give it its own size back.
-        tile: Option<Tile>,
+        /// The workspace.
+        on: WorkspaceId,
+        /// Where on it.
+        spot: Spot,
+    },
+    /// Give a workspace a layout, or none for that of the settings. Windows go where they were when it was in use here
+    /// last.
+    SetLayout {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// The user's choice.
+        layout: Option<&'static dyn Layout>,
+    },
+    /// Let another layout go on where that of a workspace stops, as when a plugin is gone, with the arrangement that is
+    /// on the screen. No window moves. It lasts until the workspace is to have another layout, or its own takes over
+    /// again in the same way. Changes nothing between free windows and those that are laid out.
+    TakeOver {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// Who goes on.
+        layout: &'static dyn Layout,
+    },
+    /// The late answer of a layout that was asked before. Changes nothing when anything happened since then that it does
+    /// not know of.
+    Arrange {
+        /// The workspace, [`Field::workspace`](crate::Field::workspace).
+        workspace: WorkspaceId,
+        /// What it answers, [`Field::question`](crate::Field::question).
+        question: u32,
+        /// The windows' places. Made usable like any answer of a layout.
+        arrangement: Arrangement,
+        /// The window that gets the focus. It does not while the focus is on another workspace.
+        focus: Option<WindowId>,
+    },
+    /// Say whether a window floats where windows are laid out. While it does its leaf stays, so it can go back.
+    SetFloating {
+        /// The window.
+        window: WindowId,
+        /// Whether it does.
+        floats: bool,
+    },
+    /// Ask the layout for something. Changes nothing for a window that floats or lies free.
+    Ask {
+        /// The window.
+        window: WindowId,
+        /// What.
+        ask: Ask,
+    },
+    /// Move borders of a window that has a place in an arrangement. [`Desktop::pulled`] says who else changes its size.
+    /// Until [`Command::EndPull`] the same place of the pointer always gives the same sizes, whatever was between, and the
+    /// edge of a column that is not pulled stays where it is, also where its strip could not rest.
+    Pull {
+        /// The window.
+        window: WindowId,
+        /// One of its sides, or two that meet.
+        sides: Edges,
+        /// Where they are to be on the desktop.
+        to: Point,
+    },
+    /// The user let go of the border. A strip that stands where it cannot rest goes back.
+    EndPull,
+    /// Move a strip to the resting place nearest to a [`Scroll::view`](crate::Scroll::view). The focus stays with its
+    /// window if that is still whole in the picture, and else goes to the nearest column that is.
+    Scroll {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// Where to.
+        to: f64,
     },
     /// A window has other limits. Its size stays: they are kept for whoever resizes it next.
     SetLimits {
@@ -98,6 +172,17 @@ pub enum Command {
     },
 }
 
+/// Where a window is put.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    /// Where it lies in the hand, or the place of its own that it had. Where windows are laid out it floats there.
+    Own,
+    /// At an edge or in a corner, among free windows only.
+    Edge(Tile),
+    /// Into the arrangement. Among free windows only those beside a tile and in the place of one mean something.
+    At(Place),
+}
+
 /// What a [`Command`] changed. The new state is read from the [`Desktop`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
@@ -105,11 +190,12 @@ pub enum Change {
     Output(OutputId),
     /// An output is gone.
     OutputRemoved(OutputId),
-    /// A workspace is new, or has another place, or came to the front or left it.
+    /// A workspace is new, or has another place or layout, or came to the front or left it.
     Workspace(WorkspaceId),
     /// A workspace is gone.
     WorkspaceRemoved(WorkspaceId),
-    /// A window is new, or its state, workspace, parent or limits are different, and maybe its place.
+    /// A window is new, or its state, workspace, parent, limits, [`Desktop::tiled`] or [`Desktop::tile`] are different, and
+    /// maybe its place.
     Window(WindowId),
     /// Nothing but a window's place or size is different, as with every step of a drag.
     Place(WindowId),
@@ -142,7 +228,7 @@ pub struct Desktop {
     /// The window raised last comes last.
     pub(crate) raised: Vec<WindowId>,
     /// Windows in lists only, the one in use last at the end.
-    history: Vec<WindowId>,
+    pub(crate) history: Vec<WindowId>,
     pub(crate) focus: Option<WindowId>,
     /// The output in use.
     pub(crate) current: OutputId,
@@ -150,6 +236,16 @@ pub struct Desktop {
     pub(crate) led: OutputId,
     pub(crate) rules: Rules,
     pub(crate) next_workspace: NonZeroU32,
+    /// How each workspace is laid out, as of the last command.
+    pub(crate) laid: BTreeMap<WorkspaceId, Arc<Laid>>,
+    pub(crate) held: Option<Held>,
+    pub(crate) pulling: Option<Pulling>,
+    /// The output that [`OutputId::UNSEEN`] stands for.
+    pub(crate) unseen: OutputId,
+    /// Whether nothing happens in truth, and somebody only wants to know what would be.
+    pub(crate) imagined: bool,
+    /// How many windows were opened.
+    opened: u32,
 }
 
 impl Default for Desktop {
@@ -178,9 +274,15 @@ impl Desktop {
             led: unseen,
             rules: Rules::default(),
             next_workspace: first.saturating_add(1),
+            laid: BTreeMap::new(),
+            held: None,
+            pulling: None,
+            unseen,
+            imagined: false,
+            opened: 0,
         };
         desktop.share_out();
-        desktop.settle();
+        desktop.settle(&desktop.clone());
         desktop
     }
 
@@ -188,11 +290,18 @@ impl Desktop {
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
         if let Some((window, rect)) = self.only_place(&command) {
-            let moved = self.windows.get_mut(&window).filter(|w| w.restore.is_none() && w.rect != rect);
-            return moved.map(|w| w.rect = rect).map(|()| Change::Place(window)).into_iter().collect();
+            let moved = self.windows.get(&window).is_some_and(|w| w.restore.is_none() && w.rect != rect);
+            let given = self.given_after(&command, window);
+            let change = moved.then(|| self.move_to(window, rect, given)).map(|()| Change::Place(window));
+            return change.into_iter().collect();
         }
         let before = self.clone();
-        let by_hand = matches!(command, Command::SetRect { .. });
+        // The place that the user gave it is on the desktop, and not in the output it was on.
+        let by_hand = match command {
+            Command::SetRect { window, .. } => Some(window),
+            Command::Put { window, spot: Spot::Own, .. } => Some(window).filter(|id| self.is_held(*id)),
+            _ => None,
+        };
         match command {
             Command::SetRules(rules) => self.rules = rules,
             Command::SetOutputs(outputs) => self.set_outputs(outputs),
@@ -206,6 +315,7 @@ impl Desktop {
                 self.windows.remove(&id);
                 self.raised.retain(|w| *w != id);
                 self.history.retain(|w| *w != id);
+                self.held = self.held.take().filter(|held| held.window != id);
                 for dialog in self.windows.values_mut().filter(|w| w.parent == Some(id)) {
                     dialog.parent = None;
                 }
@@ -222,19 +332,27 @@ impl Desktop {
                 }
             }
             Command::SetRect { window, rect } => self.move_to_output(window, rect),
-            // Of a window that is gone. All others were done above.
-            Command::SetSize { .. } => {}
-            Command::SetState { window, state } => {
-                if let Some(w) = self.windows.get_mut(&window) {
-                    w.state = state;
+            Command::SetSize { window, size } => {
+                if let Some(w) = self.windows.get(&window).filter(|w| w.restore.is_none()) {
+                    let rect = Rect { width: size.width.max(0.), height: size.height.max(0.), ..w.rect };
+                    self.move_to(window, rect, self.given_after(&command, window));
                 }
             }
-            Command::Tile { window, tile } => {
-                if let Some(w) = self.windows.get_mut(&window) {
-                    w.state.maximized &= tile.is_none();
-                    w.state.tile = tile;
-                }
+            Command::SetState { window, state } => drop(self.windows.entry(window).and_modify(|w| w.state = state)),
+            Command::Hold(window) => self.hold(window),
+            Command::Put { window, on, spot } => self.put(window, on, spot),
+            Command::SetLayout { workspace, layout } => self.choose_layout(workspace, layout),
+            Command::TakeOver { workspace, layout } => self.take_over(workspace, layout),
+            Command::Arrange { workspace, question, arrangement, focus } => {
+                self.answer(workspace, question, arrangement, focus);
             }
+            Command::SetFloating { window, floats } => {
+                self.windows.entry(window).and_modify(|w| w.floats = Some(floats));
+            }
+            Command::Ask { window, ask } => self.ask(window, ask),
+            Command::Pull { window, sides, to } => self.pull(window, sides, to),
+            Command::EndPull => self.pulling = None,
+            Command::Scroll { workspace, to } => self.scroll(workspace, to),
             Command::SetLimits { window, min_size, max_size } => {
                 if let Some(w) = self.windows.get_mut(&window) {
                     (w.min_size, w.max_size) = (min_size, max_size);
@@ -243,32 +361,34 @@ impl Desktop {
             Command::SetParent { window, parent } => self.set_parent(window, parent),
         }
         self.share_out();
-        if !by_hand {
-            self.follow_outputs(&before);
-        }
-        self.settle();
+        self.follow_outputs(&before, by_hand);
+        self.settle(&before);
         self.changes_since(&before)
     }
 
     /// The new place of a window when a command changes nothing else. One under the pointer moves with every event, so
     /// that is done without a look at the rest of the desktop.
     fn only_place(&self, command: &Command) -> Option<(WindowId, Rect)> {
-        match *command {
+        let (id, rect, stays) = match *command {
             Command::SetRect { window, rect } => {
                 let on = self.output_of(self.windows.get(&window)?.workspace);
-                let stays = self.output_at(rect).is_none_or(|output| output == on);
-                stays.then_some((window, Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect }))
+                let stays = self.is_held(window) || self.output_at(rect).is_none_or(|output| output == on);
+                (window, rect, stays)
             }
             Command::SetSize { window, size } => {
-                let rect = self.windows.get(&window)?.rect;
-                Some((window, Rect { width: size.width.max(0.), height: size.height.max(0.), ..rect }))
+                (window, Rect { width: size.width, height: size.height, ..self.windows.get(&window)?.rect }, true)
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
+        // A dialog that goes along with a window is not left where nobody sees it.
+        let window = self.windows.get(&id)?;
+        let seen = || self.beside_shown(window, self.laid_out_parent(id), rect) == rect;
+        (stays && (window.over.is_none() || self.is_held(id) || seen())).then_some((id, rect))
     }
 
     /// Makes everything true again that is always true.
-    fn settle(&mut self) {
+    fn settle(&mut self, before: &Self) {
         let follow: Vec<_> = self.windows.keys().copied().filter(|id| self.is_sticky(*id)).collect();
         for id in follow {
             if let Some(output) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) {
@@ -276,9 +396,30 @@ impl Desktop {
                 self.windows.entry(id).and_modify(|w| w.workspace = active);
             }
         }
-        for window in self.windows.values_mut() {
-            let output = self.workspaces.iter().find(|w| w.id == window.workspace).map(|w| w.output);
-            let place = output.and_then(|id| self.screens.get(&id)).and_then(|s| place_of(window.state, &s.output));
+        // Before the arrangements, where a strip follows the use.
+        if self.focus.is_some_and(|focus| !self.is_visible(focus)) {
+            self.focus_last();
+        }
+        if let Some(window) = self.focus.and_then(|focus| self.windows.get(&focus)) {
+            self.current = self.output_of(window.workspace);
+        }
+        self.lay_out(before);
+        let ids: Vec<_> = self.windows.keys().copied().collect();
+        // Before any window has its new place. A dialog whose window has no place any more goes with that one first.
+        for id in &ids {
+            let leaves = |over: Over| self.is_tiled(over.window) && !self.waits(*id, over);
+            if let (Some(parent), Some(dialog)) = (self.laid_out_parent(*id), self.windows.get(id))
+                && dialog.over.is_none_or(|over| over.window != parent.id && leaves(over))
+            {
+                let over = Over::new(parent, dialog.restore.unwrap_or(dialog.rect));
+                self.windows.entry(*id).and_modify(|dialog| dialog.over = Some(over));
+            }
+        }
+        for id in ids.iter().copied() {
+            let place = self.place_of(id);
+            // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
+            let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
+            let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
@@ -287,16 +428,78 @@ impl Desktop {
                 None => window.rect = window.restore.take().unwrap_or(window.rect),
             }
         }
-        if self.focus.is_some_and(|focus| !self.is_visible(focus)) {
-            self.focus_last();
-        }
-        if let Some(window) = self.focus.and_then(|focus| self.windows.get(&focus)) {
-            self.current = self.output_of(window.workspace);
-        }
+        let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();
+        dialogs.sort_by_key(|id| self.lineage(*id).count());
+        dialogs.into_iter().for_each(|id| self.go_along(id));
         let stacked: Vec<_> = self.workspaces.iter().map(|w| self.stacked(w.id)).collect();
         for (workspace, windows) in self.workspaces.iter_mut().zip(stacked) {
             workspace.windows = windows;
         }
+    }
+
+    /// The window that a dialog goes along with.
+    fn laid_out_parent(&self, id: WindowId) -> Option<&Window> {
+        let on = self.windows.get(&id)?.workspace;
+        self.lineage(id).skip(1).find(|over| over.workspace == on && self.is_tiled(over.id))
+    }
+
+    /// Whether a dialog stays as it is for now, since it or the window it goes along with is not shown or in the hand.
+    fn waits(&self, id: WindowId, over: Over) -> bool {
+        !self.is_shown(id) || self.is_held(id) || self.is_held(over.window)
+    }
+
+    /// The place of a dialog by that of the window it goes along with.
+    fn beside(&self, dialog: &Window, over: Over) -> Rect {
+        let own = dialog.restore.unwrap_or(dialog.rect);
+        let parent = self.windows.get(&over.window).filter(|parent| parent.workspace == dialog.workspace);
+        parent.map_or(own, |parent| over.place(parent, own.size()))
+    }
+
+    /// A place for a window of which something is on its output.
+    fn seen_at(&self, window: &Window, place: Rect) -> Rect {
+        let output = &self.screens[&self.output_of(window.workspace)].output;
+        if place.meets(output.rect) { place } else { place.moved_into(output.work_area()) }
+    }
+
+    /// Puts a dialog where it belongs by the place of its parent.
+    fn go_along(&mut self, id: WindowId) {
+        let Some(dialog) = self.windows.get(&id) else { return };
+        let Some(over) = dialog.over.filter(|over| !self.waits(id, *over)) else { return };
+        let place = self.beside(dialog, over);
+        let goes_with = self.laid_out_parent(id);
+        let over = goes_with.map(|with| if with.id == over.window { over } else { Over::new(with, place) });
+        let place = self.beside_shown(dialog, goes_with, place);
+        if let Some(dialog) = self.windows.get_mut(&id) {
+            *dialog.own() = place;
+            (dialog.given, dialog.over) = (None, over);
+        }
+    }
+
+    /// A place for a dialog that has it in the picture whenever its window is, and beside that one while a strip has it
+    /// elsewhere.
+    fn beside_shown(&self, dialog: &Window, goes_with: Option<&Window>, place: Rect) -> Rect {
+        let area = self.screens[&self.output_of(dialog.workspace)].output.work_area();
+        let by = goes_with.map_or(0., |with| with.rect.x - with.rect.moved_into(area).x);
+        let shown = self.seen_at(dialog, Rect { x: place.x - by, ..place });
+        Rect { x: shown.x + by, ..shown }
+    }
+
+    /// Puts a window somewhere else. A dialog then has another distance to the window it goes along with.
+    pub(crate) fn move_to(&mut self, id: WindowId, rect: Rect, given: Option<Given>) {
+        let over = |over: Over| self.windows.get(&over.window).map(|window| Over::new(window, rect));
+        let over = self.windows.get(&id).and_then(|dialog| dialog.over).and_then(over);
+        if let Some(window) = self.windows.get_mut(&id) {
+            (window.rect, window.given, window.over) = (rect, given, over);
+        }
+    }
+
+    /// The place that a window goes back to, after a command that moves it. The user gives it another one, and the window
+    /// itself has only another size there.
+    fn given_after(&self, command: &Command, id: WindowId) -> Option<Given> {
+        let Command::SetSize { size, .. } = *command else { return None };
+        let given = self.windows.get(&id)?.given?;
+        let place = Rect { width: size.width.max(0.), height: size.height.max(0.), ..given.place };
+        Some(Given { place, ..given })
     }
 
     fn changes_since(&self, before: &Self) -> Vec<Change> {
@@ -313,7 +516,8 @@ impl Desktop {
         let place = |desktop: &Self, workspace: &Workspace| {
             let mut row = desktop.workspaces.iter().filter(|w| w.output == workspace.output);
             let active = desktop.screens.get(&workspace.output).map(|s| s.active);
-            (workspace.output, row.position(|w| w.id == workspace.id), active == Some(workspace.id))
+            let layout = desktop.layout(workspace.id);
+            (workspace.output, row.position(|w| w.id == workspace.id), active == Some(workspace.id), layout)
         };
         let old = |id: WorkspaceId| before.workspaces.iter().find(|w| w.id == id);
         for workspace in &self.workspaces {
@@ -322,12 +526,11 @@ impl Desktop {
             }
         }
         for (id, window) in &self.windows {
-            match before.windows.get(id) {
+            let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id));
+            match before.windows.get(id).filter(|old| old.is_like(window) && told(self) == told(before)) {
                 Some(old) if old == window => {}
-                Some(old) if *window == (Window { rect: window.rect, restore: window.restore, ..old.clone() }) => {
-                    changes.push(Change::Place(*id));
-                }
-                _ => changes.push(Change::Window(*id)),
+                Some(_) => changes.push(Change::Place(*id)),
+                None => changes.push(Change::Window(*id)),
             }
         }
         let gone = before.windows.keys().filter(|id| !self.windows.contains_key(id));
@@ -360,8 +563,11 @@ impl Desktop {
         let workspace = parent.map_or(screen.active, |parent| parent.workspace);
         let area = screen.output.work_area();
         let rect = wanted.unwrap_or_else(|| {
-            let rect = parent.map_or(area, |parent| parent.rect).centered(new.size);
-            Rect { x: rect.x.round(), y: rect.y.round(), ..rect }.moved_into(area)
+            let over = parent.map_or(area, |parent| parent.rect);
+            let rect = over.centered(new.size);
+            let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect };
+            // A column that is not whole in the picture comes with its dialog.
+            if over.moved_into(area) == over { rect.moved_into(area) } else { rect }
         });
         let parent = parent.map(|parent| parent.id);
         let window = Window {
@@ -371,10 +577,16 @@ impl Desktop {
             state: new.state,
             rect,
             restore: None,
+            given: None,
+            over: None,
             min_size: new.min_size,
             max_size: new.max_size,
             listed: new.listed,
+            floats: new.floats,
+            loose: is_loose(&new) || parent.is_some(),
+            opened: self.opened,
         };
+        self.opened += 1;
         self.windows.insert(new.id, window);
         let focus = new.focus && new.listed && self.is_visible(new.id);
         self.insert_raised(new.id, focus || !new.listed);
@@ -397,13 +609,23 @@ impl Desktop {
 
     fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
         let parent = parent.filter(|parent| self.windows.contains_key(parent));
-        if !self.windows.contains_key(&id) || parent.is_some_and(|parent| self.descends(parent, id)) {
+        let same = self.windows.get(&id).is_none_or(|window| window.parent == parent);
+        if same || parent.is_some_and(|parent| self.descends(parent, id)) {
             return;
         }
         self.windows.entry(id).and_modify(|w| w.parent = parent);
+        // It lies where it would be shown now, and to its new parent it lies like that.
+        if let Some((window, over)) = self.windows.get(&id).and_then(|w| Some((w, w.over?)))
+            && !self.is_held(id)
+        {
+            let place = self.seen_at(window, self.beside(window, over));
+            self.windows.entry(id).and_modify(|w| (*w.own(), w.given) = (place, None));
+        }
+        self.windows.entry(id).and_modify(|w| w.over = None);
         let Some((parent, workspace)) = parent.and_then(|p| self.windows.get(&p)).map(|p| (p.id, p.workspace)) else {
             return;
         };
+        self.windows.entry(id).and_modify(|w| w.loose = true);
         let (dialogs, mut others): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.raised).into_iter().partition(|other| self.descends(*other, id));
         self.move_windows(&dialogs, workspace);
@@ -415,7 +637,7 @@ impl Desktop {
         self.raised = others;
     }
 
-    fn activate(&mut self, id: WindowId) {
+    pub(crate) fn activate(&mut self, id: WindowId) {
         let Some(workspace) = self.windows.get(&id).filter(|w| w.listed).map(|w| w.workspace) else { return };
         let lineage: Vec<_> = self.lineage(id).map(|w| w.id).collect();
         for id in lineage {
@@ -434,6 +656,16 @@ impl Desktop {
             if !stays {
                 self.focus_last();
             }
+        }
+    }
+
+    /// Counts a window as used right after another one.
+    pub(crate) fn use_after(&mut self, id: WindowId, other: WindowId) {
+        self.history.retain(|w| *w != id);
+        let at = self.history.iter().position(|w| *w == other).map_or(0, |at| at + 1);
+        self.history.insert(at, id);
+        if self.focus == Some(other) {
+            self.focus = Some(id);
         }
     }
 
@@ -466,19 +698,19 @@ impl Desktop {
     }
 
     /// The output the middle of a rectangle is on.
-    fn output_at(&self, rect: Rect) -> Option<OutputId> {
+    pub(crate) fn output_at(&self, rect: Rect) -> Option<OutputId> {
         self.screens.values().find(|screen| screen.output.rect.contains(rect.center())).map(|screen| screen.output.id)
     }
 
     fn move_to_output(&mut self, id: WindowId, rect: Rect) {
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
-        let Some(active) = self.output_at(rect).map(|output| self.screens[&output].active) else { return };
+        let active = self.output_at(rect).map(|output| self.screens[&output].active);
         let visible = self.is_visible(id);
-        if let Some(window) = self.windows.get_mut(&id).filter(|w| w.restore.is_none()) {
-            window.rect = rect;
-            if visible {
-                window.workspace = active;
-            }
+        let Some(window) = self.windows.get_mut(&id).filter(|w| w.restore.is_none()) else { return };
+        let Some(active) = active else { return self.move_to(id, rect, None) };
+        (window.rect, window.given, window.over) = (rect, None, None);
+        if visible {
+            window.workspace = active;
         }
     }
 
@@ -536,15 +768,11 @@ impl Desktop {
         self.windows.get(&id).is_some_and(|window| window.restore.is_some())
     }
 
-    /// The sides of a window that touch an edge or a neighbour because it is tiled.
-    pub fn tiled(&self, id: WindowId) -> Edges {
-        let Some(tile) = self.windows.get(&id).and_then(|window| window.state.tile) else { return Edges::default() };
-        Edges { left: tile == Tile::Left, right: tile == Tile::Right, top: true, bottom: true }
-    }
-
     /// The size a window would be given if it opened now, or none when it may choose its own.
     pub fn first_size(&self, new: &NewWindow) -> Option<Size> {
-        place_of(new.state, &self.screens[&self.opens_on(new)].output).map(Rect::size)
+        let mut desktop = Self { imagined: true, ..self.clone() };
+        desktop.apply(Command::AddWindow(new.clone()));
+        desktop.windows.get(&new.id).filter(|window| window.restore.is_some()).map(|window| window.rect.size())
     }
 
     /// The windows in lists, the one in use last at the end. The switcher shows them from there.
@@ -573,19 +801,10 @@ fn wanted(new: &NewWindow) -> Option<Rect> {
     new.place.map(|at| Rect::new(at.x, at.y, new.size.width, new.size.height))
 }
 
-/// Where a window is because of what it is, or none when it is where the user put it.
-fn place_of(state: WindowState, output: &Output) -> Option<Rect> {
-    let area = output.work_area();
-    let half = (area.width / 2.).floor();
-    match state {
-        WindowState { fullscreen: true, .. } => Some(output.rect),
-        WindowState { maximized: true, .. } => Some(area),
-        WindowState { tile: Some(Tile::Left), .. } => Some(Rect { width: half, ..area }),
-        WindowState { tile: Some(Tile::Right), .. } => {
-            Some(Rect { x: area.x + half, width: area.width - half, ..area })
-        }
-        _ => None,
-    }
+/// Whether a new window floats by what it is: it cannot take another size, or it knows where it belongs.
+fn is_loose(new: &NewWindow) -> bool {
+    let one_size = new.max_size.is_some_and(|max| max.width <= new.min_size.width || max.height <= new.min_size.height);
+    one_size || new.place.is_some() || !new.listed
 }
 
 #[cfg(test)]
@@ -616,6 +835,7 @@ mod tests {
             state: WindowState::default(),
             focus: true,
             listed: true,
+            floats: None,
         }
     }
 

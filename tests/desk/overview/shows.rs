@@ -10,7 +10,7 @@ use crate::{
 };
 
 fn reduce_motion(desk: &Desk) {
-    desk.control(&Command::Settings { toml: "[appearance]\nreduced-motion = true".into() });
+    desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
 }
 
 /// How many callbacks a surface gets while time passes, when it asks for the next one at once.
@@ -320,7 +320,7 @@ fn the_icons_of_the_shell_hang_as_far_out_as_there_is_room_for() {
     let pixels = [0, 255, 0, 255].repeat(64 * 64);
     golden::write(&icon, &dwerg_test::Image { width: 64, height: 64, pixels }).unwrap();
     let apps = [("Green", icon.to_str().unwrap())];
-    let settings = "appearance.dark = true\ndock.pinned = []";
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let stage = Scene { apps: &apps, windows: &["Green"; 5], settings, ..Scene::default() }.open();
     stage.overview(1);
     let edges: Vec<_> = stage.previews().iter().map(|[_, y, _, height]| (y + height) as f64).collect();

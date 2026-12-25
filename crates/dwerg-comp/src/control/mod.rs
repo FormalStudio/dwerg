@@ -544,20 +544,14 @@ impl State {
             Command::ButtonLost { code } => self.hands_did(HandEvent::ButtonLost { button: code }),
             Command::Button { code, pressed } => self.hands_did(HandEvent::Button { button: code, pressed }),
             Command::Wheel { x, y } => {
-                let mouse = self.settings.mouse;
-                let scroll = |turned| Scroll {
-                    source: AxisSource::Wheel,
-                    by: [None; 2],
-                    turned,
-                    speed: mouse.scroll_speed,
-                    natural: mouse.natural_scroll,
-                };
+                let (speed, natural) = (self.settings.mouse.scroll_speed, self.settings.mouse.natural_scroll);
+                let scroll = |turned| Scroll { source: AxisSource::Wheel, by: [None; 2], turned, speed, natural };
                 for turned in [[f64::from(x), 0.], [0., f64::from(y)]].into_iter().filter(|way| *way != [0.; 2]) {
                     self.hands_did(HandEvent::Scroll(scroll(turned)));
                 }
             }
             Command::Fingers { x, y } => {
-                let pad = self.settings.touchpad;
+                let pad = &self.settings.touchpad;
                 let (source, by) = (AxisSource::Finger, [Some(x), Some(y)]);
                 let (speed, natural) = (pad.scroll_speed, pad.natural_scroll);
                 self.hands_did(HandEvent::Scroll(Scroll { source, by, turned: [0.; 2], speed, natural }));

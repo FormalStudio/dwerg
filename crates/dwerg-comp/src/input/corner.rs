@@ -5,7 +5,10 @@ use std::{collections::VecDeque, time::Duration};
 use dwerg_anim::{Curve, Motion, Style, Time};
 use dwerg_layout::{OutputId, Point, Rect, View};
 use dwerg_scene::{Color, Content, Node, NodeId, Transform, Value};
-use dwerg_settings::{Action, keys::Corner};
+use dwerg_settings::{
+    Action,
+    keys::{Corner, HotCorner},
+};
 
 use crate::{State, desktop::Layer};
 
@@ -31,6 +34,16 @@ pub(super) struct Pushed {
     by: VecDeque<(Time, f64)>,
     /// It has done so, and has not left since.
     done: Option<Time>,
+}
+
+fn corner(set: HotCorner) -> Option<Corner> {
+    match set {
+        HotCorner::Off => None,
+        HotCorner::TopLeft => Some(Corner::TopLeft),
+        HotCorner::TopRight => Some(Corner::TopRight),
+        HotCorner::BottomLeft => Some(Corner::BottomLeft),
+        HotCorner::BottomRight => Some(Corner::BottomRight),
+    }
 }
 
 /// How much of a movement went into the edges of a corner, where so much of it was stopped. None when the pointer is not
@@ -71,7 +84,7 @@ impl Pushed {
 impl State {
     /// The pointer is at a place now after it was to move by this much, and so much of that was stopped at an edge.
     pub(crate) fn push_corner(&mut self, at: Point, by: Point, stopped: Point) {
-        let push = self.settings.overview.hot_corner.and_then(|corner| {
+        let push = corner(self.settings.overview.hot_corner).and_then(|corner| {
             let output = self.output_at(at).filter(|output| self.has_corner(*output, corner))?;
             Some((output, corner, pushes(corner, self.outputs.rect(output)?, at, by, stopped)?))
         });
@@ -122,7 +135,7 @@ impl State {
     }
 
     fn ripple(&mut self, output: OutputId, corner: Corner) {
-        if self.settings.appearance.reduced_motion {
+        if self.settings.motion.reduced {
             return;
         }
         for (wait, takes, from, to) in RIPPLES {

@@ -120,7 +120,7 @@ impl State {
     pub(crate) fn desktop_swipe_begun(&mut self, fingers: u32) -> bool {
         // The end of the last one may never have come.
         self.desktop_swipe_ended(true);
-        let gestures = self.settings.gestures;
+        let gestures = &self.settings.gestures;
         let does = match fingers {
             3 => [gestures.three_vertical, gestures.three_horizontal],
             4 => [gestures.four_vertical, gestures.four_horizontal],
@@ -218,7 +218,7 @@ impl State {
         if let Some(progress) = self.scene.progress(self.desktop.overview) {
             value = progress.sample(shown).value;
         }
-        if !self.settings.appearance.reduced_motion {
+        if !self.settings.motion.reduced {
             // It is not there before the fingers have let go.
             if let Some(rests) = self.desktop.rests.take() {
                 self.cancel(rests);
@@ -271,7 +271,7 @@ impl State {
             }
             _ => value,
         };
-        if !self.settings.appearance.reduced_motion {
+        if !self.settings.motion.reduced {
             if let Some(progress) = self.scene.progress_mut(self.desktop.overview) {
                 progress.jump(value);
             }
@@ -297,7 +297,7 @@ impl State {
             self.cancel(rests);
         }
         let tracker = self.switch_tracker(output, distance, shown)?;
-        if !self.settings.appearance.reduced_motion {
+        if !self.settings.motion.reduced {
             self.slide_to(output, tracker.value());
         }
         self.arrange();
@@ -334,7 +334,7 @@ impl State {
             switch.tracker = again;
         }
         let value = switch.tracker.update(self.hand_time(), by);
-        if !self.settings.appearance.reduced_motion {
+        if !self.settings.motion.reduced {
             self.slide_to(output, value);
             self.redraw_all();
         }

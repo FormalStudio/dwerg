@@ -1,6 +1,9 @@
 #![allow(dead_code, reason = "not every test file needs all of it")]
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
+pub mod layouts;
+pub mod tiles;
+
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId,
     WindowState, WorkspaceId,
@@ -33,6 +36,7 @@ pub fn window(raw: u32) -> NewWindow {
         state: WindowState::default(),
         focus: true,
         listed: true,
+        floats: None,
     }
 }
 
@@ -66,4 +70,25 @@ pub fn shape(desktop: &Desktop, raw: u32) -> String {
         if Some(workspace.id) == active { format!("[{windows}]") } else { windows }
     };
     desktop.workspaces(o(raw)).map(one).collect::<Vec<_>>().join("|")
+}
+
+/// SplitMix64, so that a failure is the same failure on every run.
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn below(&mut self, end: u32) -> u32 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) % u64::from(end)) as u32
+    }
+
+    pub fn one_in(&mut self, of: u32) -> bool {
+        self.below(of) == 0
+    }
+
+    pub fn pick<T: Copy>(&mut self, from: &[T]) -> Option<T> {
+        (!from.is_empty()).then(|| from[self.below(from.len() as u32) as usize])
+    }
 }

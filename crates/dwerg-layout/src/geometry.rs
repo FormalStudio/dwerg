@@ -83,6 +83,12 @@ impl Rect {
         point.x >= self.x && point.y >= self.y && point.x < self.x + self.width && point.y < self.y + self.height
     }
 
+    /// Whether the two have a point in common.
+    pub(crate) fn meets(self, other: Self) -> bool {
+        let meet = |at: f64, long: f64, from: f64, room: f64| at < from + room && from < at + long;
+        meet(self.x, self.width, other.x, other.width) && meet(self.y, self.height, other.y, other.height)
+    }
+
     /// Where the rectangle lies when `from` is scaled and moved until it is `to`.
     pub fn mapped(self, from: Self, to: Self) -> Self {
         let (x, y) = (to.width / from.width.max(1.), to.height / from.height.max(1.));

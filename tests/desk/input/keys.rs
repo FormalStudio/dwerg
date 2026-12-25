@@ -138,7 +138,7 @@ fn a_dialog_leaves_the_keys_of_sound_and_light_only_and_a_popup_those_of_other_p
 #[test]
 fn super_alone_does_what_the_settings_say_for_each_of_the_two() {
     let desk = Desk::start(&["640x480"]);
-    settings(&desk, "[keys]\nsuper = { left = \"apps\", right = \"none\" }");
+    settings(&desk, "[keys]\nsuper = \"apps\"\nsuper-right = \"none\"");
     press(&desk, &[SUPER]);
     press(&desk, &[RIGHT_SUPER]);
     assert_eq!(done(&desk), ["apps"]);
@@ -309,7 +309,7 @@ fn a_command_of_the_users_runs_with_the_right_to_the_focus() {
     let first = window_at(&desk, &mut app, "first", (0., 0.), (100, 100), RED);
     window_at(&desk, &mut app, "second", (100., 100.), (100, 100), GREEN);
     press(&desk, &[SUPER, X]);
-    assert_eq!(done(&desk), ["command Say"]);
+    assert_eq!(done(&desk), ["command sh"]);
     desk.until("the command has run", |_| said.exists());
     let said = std::fs::read_to_string(said).unwrap();
     let (display, token) = said.trim().split_once(' ').unwrap();
@@ -326,13 +326,9 @@ fn a_command_of_the_users_runs_with_the_right_to_the_focus() {
 fn no_shell_reads_a_command() {
     let desk = Desk::start(&["640x480"]);
     let made = desk.dir().join("$HOME;x");
-    for text in [format!("\"touch '{}'\"", made.display()), format!("[\"touch\", \"{}\"]", made.display())] {
-        settings(&desk, &command(&text));
-        press(&desk, &[SUPER, X]);
-        desk.until("the program has run", |_| made.exists());
-        std::fs::remove_file(&made).unwrap();
-        desk.until("it has ended", |_| children(&desk).is_empty());
-    }
+    settings(&desk, &command(&format!("\"touch '{}'\"", made.display())));
+    press(&desk, &[SUPER, X]);
+    desk.until("the program has run", |_| made.exists());
 }
 
 #[test]

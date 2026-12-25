@@ -4,14 +4,16 @@
 mod devices;
 mod table;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt,
-    str::FromStr,
-};
+use std::{collections::BTreeMap, fmt, iter, str::FromStr};
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{Error as _, IntoDeserializer},
+    ser::SerializeMap,
+};
 use toml::Value;
+
+use crate::record::{About, Choice, Field, Form, Kind, Level, More, Page, Plugin, Setting, choices, table};
 
 pub use devices::*;
 
@@ -106,8 +108,7 @@ pub enum Side {
 }
 
 /// A corner of a display.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[allow(missing_docs, reason = "they are what they are called")]
 pub enum Corner {
     TopLeft,
@@ -227,6 +228,12 @@ impl Shortcut {
     pub const ABOVE_TAB: &str = "AboveTab";
 }
 
+impl Setting for Shortcut {
+    fn kind() -> Kind {
+        Kind::Shortcut
+    }
+}
+
 /// What is wrong with the text of a [`Shortcut`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoShortcut {
@@ -303,72 +310,126 @@ impl<'de> Deserialize<'de> for Shortcut {
     }
 }
 
-/// A program of the user's with a key: `[[keys.command]]`.
+/// A program and what it is given: a text that is split into words by the rules of a shell. No shell runs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct KeyCommand {
-    /// What the settings call it.
-    #[serde(default)]
-    pub name: String,
-    /// Its key.
-    pub shortcut: Shortcut,
-    /// The program and what it is given. In the file that is one text, which is split into words by the rules of a shell,
-    /// or a list of them. No shell runs.
-    #[serde(deserialize_with = "words")]
-    pub command: Vec<String>,
+#[serde(try_from = "String", into = "String")]
+pub struct Command {
+    text: String,
+    words: Vec<String>,
 }
 
-fn words<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
-    let value = Value::deserialize(from)?;
-    let words = match value.as_str() {
-        Some(text) => {
-            shlex::split(text).ok_or_else(|| D::Error::custom(format!("a quote in \"{text}\" has no end")))?
+impl Command {
+    /// The program, and then what it is given.
+    pub fn words(&self) -> &[String] {
+        &self.words
+    }
+}
+
+impl TryFrom<String> for Command {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        let words = shlex::split(&text).ok_or_else(|| format!("a quote in {text:?} has no end"))?;
+        if words.first().is_none_or(String::is_empty) || text.contains('\0') {
+            return Err(format!("{text:?} names no program"));
         }
-        None => Vec::<String>::deserialize(value).map_err(|error| D::Error::custom(error.message()))?,
-    };
-    if words.first().is_none_or(String::is_empty) || words.iter().any(|word| word.contains('\0')) {
-        return Err(D::Error::custom("a command names a program"));
+        Ok(Self { text, words })
     }
-    Ok(words)
 }
 
-/// What Super does when it is pressed and let go with nothing in between: `keys.super`, an action for both keys or
-/// `{ left = "overview", right = "none" }`.
+impl From<Command> for String {
+    fn from(command: Command) -> Self {
+        command.text
+    }
+}
+
+impl Setting for Command {
+    fn kind() -> Kind {
+        Kind::Command
+    }
+}
+
+table! {
+    /// A program of the user's with a key: `[[keys.command]]`. It does nothing without either.
+    pub struct KeyCommand {
+        /// What the settings call it.
+        pub name: Option<String> = None => Keyboard / Shown: "Name",
+        /// Its key.
+        pub shortcut: Option<Shortcut> = None => Keyboard / Shown: "Shortcut",
+        /// The program and what it is given, in words as for a shell.
+        pub command: Option<Command> = None => Keyboard / Shown: "Command",
+    }
+}
+
+/// What a tap does: an action, or nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SuperTap {
-    /// The left one.
-    pub left: Option<Action>,
-    /// The right one.
-    pub right: Option<Action>,
-}
+pub struct Tap(pub Option<Action>);
 
-impl Default for SuperTap {
-    fn default() -> Self {
-        Self { left: Some(Action::Overview), right: Some(Action::Overview) }
+impl Serialize for Tap {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.0.map_or(NONE, Action::name))
     }
 }
+
+impl<'de> Deserialize<'de> for Tap {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        if name == NONE {
+            Ok(Self(None))
+        } else {
+            Action::deserialize(name.into_deserializer()).map(|to| Self(Some(to)))
+        }
+    }
+}
+
+impl Setting for Tap {
+    fn kind() -> Kind {
+        Kind::Choice(iter::once(NOTHING).chain(actions()).collect())
+    }
+}
+
+fn actions() -> impl Iterator<Item = Choice> {
+    table::ROWS.iter().map(|row| Choice { value: row.name, label: row.label })
+}
+
+const NONE: &str = "none";
+const NOTHING: Choice = Choice { value: NONE, label: "Nothing" };
 
 /// What a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bound<'a> {
     /// Something of the desktop's.
     To(Action),
-    /// Something of the user's.
-    Command(&'a KeyCommand),
+    /// A program of the user's.
+    Command(&'a Command),
 }
 
 /// The key bindings.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Keys {
     /// The shortcuts of the actions that the file names.
     changed: BTreeMap<Action, Vec<Shortcut>>,
-    /// Super alone.
-    pub super_tap: SuperTap,
+    /// What Super does when it is pressed and let go with nothing in between.
+    super_tap: Tap,
+    /// The same for the right one, when that is something else.
+    right_super_tap: Option<Tap>,
     /// Programs with a key.
     pub commands: Vec<KeyCommand>,
 }
 
+impl Default for Keys {
+    fn default() -> Self {
+        let super_tap = Tap(Some(Action::Overview));
+        Self { changed: BTreeMap::new(), super_tap, right_super_tap: None, commands: Vec::new() }
+    }
+}
+
 impl Keys {
+    /// What the left or the right Super does alone.
+    pub fn super_tap(&self, right: bool) -> Option<Action> {
+        self.right_super_tap.filter(|_| right).unwrap_or(self.super_tap).0
+    }
+
     /// The shortcuts of an action, none when it has none.
     pub fn shortcuts(&self, action: Action) -> Vec<Shortcut> {
         self.changed.get(&action).cloned().unwrap_or_else(|| action.default_shortcuts())
@@ -381,48 +442,27 @@ impl Keys {
         let changed = |action: &Action| self.changed.contains_key(action);
         let own = Action::all().filter(move |action| changed(action));
         let others = Action::all().filter(move |action| !changed(action));
-        let commands = self.commands.iter().map(|command| (command.shortcut.clone(), Bound::Command(command)));
+        let commands = self.commands.iter().filter_map(|KeyCommand { shortcut, command, .. }| {
+            Some((shortcut.clone()?, Bound::Command(command.as_ref()?)))
+        });
         own.flat_map(of).chain(commands).chain(others.flat_map(of))
     }
 }
 
 const SUPER: &str = "super";
+const SUPER_RIGHT: &str = "super-right";
 const COMMAND: &str = "command";
-const NONE: &str = "none";
-
-fn or_none(value: &Value) -> Result<Option<Action>, toml::de::Error> {
-    if value.as_str() == Some(NONE) { Ok(None) } else { Action::deserialize(value.clone()).map(Some) }
-}
-
-fn super_tap(value: &Value) -> Result<SuperTap, toml::de::Error> {
-    let Value::Table(sides) = value else {
-        let both = or_none(value)?;
-        return Ok(SuperTap { left: both, right: both });
-    };
-    let mut tap = SuperTap::default();
-    for (side, value) in sides {
-        *match &**side {
-            "left" => &mut tap.left,
-            "right" => &mut tap.right,
-            _ => return Err(toml::de::Error::custom(format!("Super has no side \"{side}\""))),
-        } = or_none(value)?;
-    }
-    Ok(tap)
-}
 
 impl<'de> Deserialize<'de> for Keys {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
         let mut keys = Self::default();
         for (name, value) in BTreeMap::<String, Value>::deserialize(from)? {
-            let read = match &*name {
-                SUPER => super_tap(&value).map(|tap| keys.super_tap = tap),
-                COMMAND => Vec::deserialize(value).map(|commands| keys.commands = commands),
-                _ => {
-                    let Some(action) = Action::named(&name) else {
-                        return Err(D::Error::custom(format!("there is no action \"{name}\"")));
-                    };
-                    Vec::deserialize(value).map(|list| drop(keys.changed.insert(action, list)))
-                }
+            let read = match (&*name, Action::named(&name)) {
+                (SUPER, _) => Tap::deserialize(value).map(|tap| keys.super_tap = tap),
+                (SUPER_RIGHT, _) => Tap::deserialize(value).map(|tap| keys.right_super_tap = Some(tap)),
+                (COMMAND, _) => Vec::deserialize(value).map(|commands| keys.commands = commands),
+                (_, Some(action)) => Vec::deserialize(value).map(|list| drop(keys.changed.insert(action, list))),
+                (_, None) => continue,
             };
             read.map_err(|error| D::Error::custom(error.message()))?;
         }
@@ -432,35 +472,48 @@ impl<'de> Deserialize<'de> for Keys {
 
 impl Serialize for Keys {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let name = |action: Option<Action>| Value::from(action.map_or(NONE, Action::name));
-        let wrong = <S::Error as serde::ser::Error>::custom::<toml::ser::Error>;
-        let mut all = BTreeMap::new();
-        for (action, list) in &self.changed {
-            all.insert(action.name(), Value::try_from(list).map_err(wrong)?);
+        let mut all = to.serialize_map(None)?;
+        for action in Action::all() {
+            all.serialize_entry(action.name(), &self.shortcuts(action))?;
         }
-        if self.super_tap != SuperTap::default() {
-            let SuperTap { left, right } = self.super_tap;
-            let sides = [("left", left), ("right", right)].map(|(side, tap)| (side.to_owned(), name(tap)));
-            all.insert(SUPER, Value::Table(sides.into_iter().collect()));
+        all.serialize_entry(SUPER, &self.super_tap)?;
+        if let Some(tap) = &self.right_super_tap {
+            all.serialize_entry(SUPER_RIGHT, tap)?;
         }
-        if !self.commands.is_empty() {
-            all.insert(COMMAND, Value::try_from(&self.commands).map_err(wrong)?);
-        }
-        all.serialize(to)
+        all.serialize_entry(COMMAND, &self.commands)?;
+        all.end()
     }
 }
 
-/// Whether Num Lock is on when the session begins.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum NumLock {
-    /// As it was when the last one ended.
-    #[default]
-    Remember,
-    /// It is.
-    On,
-    /// It is not.
-    Off,
+impl Setting for Keys {
+    fn kind() -> Kind {
+        fn field<T: Setting>(name: &str, label: &'static str, help: &'static str, plugin: Plugin) -> Field {
+            let more = More { words: "shortcut key binding hotkey", plugin, ..More::NONE };
+            let about = Some(About { page: Page::Keyboard, level: Level::Shown, label, more });
+            Field { name: name.to_owned(), help, form: Form::of::<T>(), about }
+        }
+        let tap = "What Super does when it is pressed and let go with nothing in between.";
+        let right = "The same for the right one, when that is something else.";
+        let own = [
+            field::<Tap>(SUPER, "Super", tap, Plugin::Never),
+            field::<Tap>(SUPER_RIGHT, "Right Super", right, Plugin::Never),
+            field::<Vec<KeyCommand>>(COMMAND, "Commands", "Programs with a key.", Plugin::Never),
+        ];
+        let of = |row: &table::Row| field::<Vec<Shortcut>>(row.name, row.label, "Its shortcuts.", Plugin::Read);
+        Kind::Table(own.into_iter().chain(table::ROWS.iter().map(of)).collect())
+    }
+}
+
+choices! {
+    /// Num Lock when the session begins.
+    pub enum NumLock {
+        /// As it was when the last one ended.
+        Remember = "remember": "As It Was",
+        /// It is on.
+        On = "on": "On",
+        /// It is off.
+        Off = "off": "Off",
+    }
 }
 
 /// A keyboard layout, `es` or with its variant `us(intl)`.
@@ -496,87 +549,75 @@ impl From<KeyboardLayout> for String {
     }
 }
 
-/// Keyboards.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Keyboard {
-    /// The layouts, the first one in use at the start, or none for the system's.
-    #[serde(deserialize_with = "some_layouts")]
-    pub layouts: Vec<KeyboardLayout>,
-    /// Whether each window has its own.
-    pub layout_per_window: bool,
-    /// XKB's options, `caps:escape`.
-    #[serde(deserialize_with = "options")]
-    pub options: Vec<String>,
-    /// Whether a key that is held types again and again.
-    pub repeat: bool,
-    /// After how many milliseconds.
-    #[serde(deserialize_with = "delay")]
-    pub repeat_delay: u32,
-    /// How often in a second.
-    #[serde(deserialize_with = "rate")]
-    pub repeat_rate: u32,
-    /// Num Lock at the start.
-    pub num_lock: NumLock,
-}
-
-impl Default for Keyboard {
-    fn default() -> Self {
-        Self {
-            layouts: Vec::new(),
-            layout_per_window: false,
-            options: Vec::new(),
-            repeat: true,
-            repeat_delay: 500,
-            repeat_rate: 33,
-            num_lock: NumLock::Remember,
-        }
+impl Setting for KeyboardLayout {
+    fn kind() -> Kind {
+        Kind::KeyboardLayout
     }
 }
 
-/// XKB has room for so many.
-const LAYOUTS: usize = 4;
+/// An option of XKB's, `caps:escape`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct KeyboardOption(String);
 
-fn some_layouts<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<KeyboardLayout>, D::Error> {
-    let layouts = Vec::<KeyboardLayout>::deserialize(from)?;
-    let once: BTreeSet<_> = layouts.iter().collect();
-    if layouts.len() > LAYOUTS || once.len() < layouts.len() {
-        return Err(D::Error::custom(format!("at most {LAYOUTS} layouts, each of them once")));
-    }
-    Ok(layouts)
-}
-
-fn options<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
-    let options = Vec::<String>::deserialize(from)?;
-    // A comma would begin another one.
-    match options.iter().find(|option| option.chars().any(|c| c.is_control() || c == ',')) {
-        Some(option) => Err(D::Error::custom(format!("\"{}\" is no option", option.escape_debug()))),
-        None => Ok(options),
+impl KeyboardOption {
+    /// Its name.
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
-fn between<'de, D: Deserializer<'de>, T>(from: D, least: T, most: T) -> Result<T, D::Error>
-where
-    T: Deserialize<'de> + PartialOrd + fmt::Display,
-{
-    let value = T::deserialize(from)?;
-    if value >= least && value <= most {
-        Ok(value)
-    } else {
-        Err(D::Error::custom(format!("{value} is not from {least} to {most}")))
+impl TryFrom<String> for KeyboardOption {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        // A comma would begin another one.
+        let is_option = !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() && c != ',');
+        if is_option { Ok(Self(text)) } else { Err(format!("{text:?} is no option")) }
     }
 }
 
-fn delay<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
-    between(from, 100, 2000)
+impl From<KeyboardOption> for String {
+    fn from(option: KeyboardOption) -> Self {
+        option.0
+    }
 }
 
-fn rate<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
-    between(from, 1, 200)
+impl Setting for KeyboardOption {
+    fn kind() -> Kind {
+        Kind::KeyboardOption
+    }
 }
 
-fn distance<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
-    between(from, 0.5, 2.)
+table! {
+    /// Keyboards.
+    pub struct Keyboard {
+        /// The layouts, the first one in use at the start, or the system's. Four count, which is as many as XKB takes.
+        pub layouts: Vec<KeyboardLayout> = Vec::new() => Keyboard / Shown: "Layouts" {
+            words: "input sources language", plugin: Plugin::Read,
+        },
+        /// Whether each window has its own layout.
+        pub layout_per_window: bool = false => Keyboard / Shown: "Layout for Each Window" {
+            words: "input sources", gnome: &["org.gnome.desktop.input-sources per-window"],
+        },
+        /// Options of XKB's, like `caps:escape`.
+        pub options: Vec<KeyboardOption> = Vec::new() => Keyboard / Shown: "Options" {
+            words: "caps lock compose control swap xkb", plugin: Plugin::Never,
+            gnome: &["org.gnome.desktop.input-sources xkb-options"],
+        },
+        /// Whether a key that is held types again and again.
+        pub repeat: bool = true => Keyboard / Shown: "Repeat Keys" {
+            gnome: &["org.gnome.desktop.peripherals.keyboard repeat"],
+        },
+        /// How long a key is held before that begins.
+        pub repeat_delay: u32 = 500 => Keyboard / Shown: "Repeat Delay" {
+            range: Some((100., 2000.)), unit: "ms", gnome: &["org.gnome.desktop.peripherals.keyboard delay"],
+        },
+        /// How often it types in a second.
+        pub repeat_rate: u32 = 33 => Keyboard / Shown: "Repeat Speed" { range: Some((1., 200.)), unit: "per second" },
+        /// Num Lock when the session begins.
+        pub num_lock: NumLock = NumLock::Remember => Keyboard / Advanced: "Num Lock at Login",
+    }
 }
 
 /// What a gesture does.
@@ -621,64 +662,82 @@ impl<'de> Deserialize<'de> for Gesture {
     }
 }
 
-/// What three and four fingers on a touchpad do.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-#[allow(missing_docs, reason = "each is the gesture that it is called after")]
-pub struct Gestures {
-    pub three_vertical: Gesture,
-    pub three_horizontal: Gesture,
-    pub three_pinch: Gesture,
-    pub three_hold: Gesture,
-    pub four_vertical: Gesture,
-    pub four_horizontal: Gesture,
-    pub four_pinch: Gesture,
-    pub four_hold: Gesture,
-    /// How much farther than GNOME's the fingers go for one step, from 0.5 to 2.
-    #[serde(deserialize_with = "distance")]
-    pub distance: f64,
-}
-
-impl Default for Gestures {
-    fn default() -> Self {
-        Self {
-            three_vertical: Gesture::Overview,
-            three_horizontal: Gesture::Sideways,
-            three_pinch: Gesture::None,
-            three_hold: Gesture::None,
-            four_vertical: Gesture::Overview,
-            four_horizontal: Gesture::Workspaces,
-            four_pinch: Gesture::None,
-            four_hold: Gesture::None,
-            distance: 1.,
-        }
+impl Setting for Gesture {
+    fn kind() -> Kind {
+        let follow = [
+            NOTHING,
+            Choice { value: "overview", label: "Overview" },
+            Choice { value: "workspaces", label: "Switch Workspaces" },
+            Choice { value: "sideways", label: "Move Along the Strip, Then Switch Workspaces" },
+        ];
+        // The overview that follows the fingers has the name of the action.
+        let others = actions().filter(|action| follow.iter().all(|one| one.value != action.value));
+        Kind::Choice(follow.into_iter().chain(others).collect())
     }
 }
 
-/// Which corner opens the overview when the pointer is pushed into it: `overview.hot-corner`, or `"off"`.
-pub(crate) mod corner_or_off {
-    use super::*;
-
-    const OFF: &str = "off";
-
-    pub fn serialize<S: Serializer>(corner: &Option<Corner>, to: S) -> Result<S::Ok, S::Error> {
-        match corner {
-            Some(corner) => corner.serialize(to),
-            None => to.serialize_str(OFF),
-        }
+table! {
+    /// What three and four fingers on a touchpad do.
+    pub struct Gestures {
+        /// Three fingers up or down.
+        pub three_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Three Fingers up or Down" {
+            words: "swipe touchpad", plugin: Plugin::Read,
+        },
+        /// Three fingers to the left or the right.
+        pub three_horizontal: Gesture = Gesture::Sideways => Pointing / Shown: "Three Fingers Sideways" {
+            words: "swipe touchpad left right", plugin: Plugin::Read,
+        },
+        /// Three fingers that come together or go apart.
+        pub three_pinch: Gesture = Gesture::None => Pointing / Advanced: "Three Fingers Together" {
+            words: "pinch spread touchpad", plugin: Plugin::Read,
+        },
+        /// Three fingers that rest.
+        pub three_hold: Gesture = Gesture::None => Pointing / Advanced: "Three Fingers Resting" {
+            words: "hold touchpad", plugin: Plugin::Read,
+        },
+        /// Four fingers up or down.
+        pub four_vertical: Gesture = Gesture::Overview => Pointing / Shown: "Four Fingers up or Down" {
+            words: "swipe touchpad", plugin: Plugin::Read,
+        },
+        /// Four fingers to the left or the right.
+        pub four_horizontal: Gesture = Gesture::Workspaces => Pointing / Shown: "Four Fingers Sideways" {
+            words: "swipe touchpad left right", plugin: Plugin::Read,
+        },
+        /// Four fingers that come together or go apart.
+        pub four_pinch: Gesture = Gesture::None => Pointing / Advanced: "Four Fingers Together" {
+            words: "pinch spread touchpad", plugin: Plugin::Read,
+        },
+        /// Four fingers that rest.
+        pub four_hold: Gesture = Gesture::None => Pointing / Advanced: "Four Fingers Resting" {
+            words: "hold touchpad", plugin: Plugin::Read,
+        },
+        /// How far the fingers go for one step, as a factor on GNOME's way.
+        pub distance: f64 = 1. => Pointing / Shown: "Gesture Distance" {
+            range: Some((0.5, 2.)), words: "swipe sensitivity touchpad",
+        },
     }
+}
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Corner>, D::Error> {
-        let value = Value::deserialize(from)?;
-        if value.as_str() == Some(OFF) {
-            return Ok(None);
-        }
-        Corner::deserialize(value).map(Some).map_err(|error| D::Error::custom(error.message()))
+choices! {
+    /// The corner of a display that opens the overview when the pointer is pushed into it.
+    pub enum HotCorner {
+        /// None.
+        Off = "off": "Off",
+        /// At the top left.
+        TopLeft = "top-left": "Top Left",
+        /// At the top right.
+        TopRight = "top-right": "Top Right",
+        /// At the bottom left.
+        BottomLeft = "bottom-left": "Bottom Left",
+        /// At the bottom right.
+        BottomRight = "bottom-right": "Bottom Right",
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::{Origin, Settings};
 
@@ -718,7 +777,7 @@ mod tests {
 
     #[test]
     fn a_key_of_the_users_is_before_that_of_an_action_nobody_touched() {
-        let text = "[keys]\nemoji = [\"Super+s\", \"Super+e\"]\nclose = []\nsuper = { right = \"none\" }\n\
+        let text = "[keys]\nemoji = [\"Super+s\", \"Super+e\"]\nclose = []\nsuper-right = \"none\"\n\
                     [[keys.command]]\nshortcut = \"Super+v\"\ncommand = \"foot\"";
         let (settings, mistakes) = read(text);
         assert!(mistakes.is_empty(), "{mistakes:?}");
@@ -728,10 +787,10 @@ mod tests {
             keys.bindings().find(|(shortcut, _)| *shortcut == key).map(|(_, bound)| bound)
         };
         assert_eq!(does("Super+s"), Some(Bound::To(Action::Surface("emoji"))));
-        assert!(matches!(does("Super+v"), Some(Bound::Command(command)) if command.command == ["foot"]));
+        assert!(matches!(does("Super+v"), Some(Bound::Command(command)) if command.words() == ["foot"]));
         assert_eq!((does("Alt+F4"), does("Super+period")), (None, None));
         assert_eq!(does("Super+a"), Some(Bound::To(Action::Apps)));
-        assert_eq!(keys.super_tap, SuperTap { left: Some(Action::Overview), right: None });
+        assert_eq!([false, true].map(|right| keys.super_tap(right)), [Some(Action::Overview), None]);
     }
 
     #[test]
@@ -745,18 +804,17 @@ mod tests {
     }
 
     #[test]
-    fn a_command_is_split_as_a_shell_does_or_is_a_list() {
+    fn a_command_is_split_as_a_shell_does() {
         let command = |text: &str| {
             let (settings, mistakes) = read(&format!("[[keys.command]]\nshortcut = \"Super+x\"\ncommand = {text}"));
             let command = settings.keys.commands.first().map(|command| command.command.clone());
-            command.ok_or(mistakes)
+            command.flatten().map(|command| command.words().to_vec()).ok_or(mistakes)
         };
         let words = |of: &[&str]| Ok(of.iter().map(ToString::to_string).collect::<Vec<_>>());
         let text = r#"'''foot -e  "my editor" 'a $HOME "b"' c\ d;e'''"#;
         assert_eq!(command(text), words(&["foot", "-e", "my editor", "a $HOME \"b\"", "c d;e"]));
-        assert_eq!(command(r#"["foot", "-e", "my editor", "'a"]"#), words(&["foot", "-e", "my editor", "'a"]));
-        for wrong in [r#""foot 'a""#, "\"\"", "[]", "[\"\"]", "3", r#""foot \u0000""#] {
-            assert_eq!(command(wrong), Err(vec!["keys.command".to_owned()]), "{wrong}");
+        for wrong in [r#""foot 'a""#, "\"\"", "\"'' a\"", "3", r#""foot \u0000""#] {
+            assert_eq!(command(wrong), Err(vec!["keys.command.command".to_owned()]), "{wrong}");
         }
     }
 
@@ -775,18 +833,6 @@ mod tests {
         assert_eq!(settings.keys.shortcuts(Action::Close), Action::Close.default_shortcuts());
         assert_eq!(settings.keyboard.layouts.iter().map(|of| &*of.variant).collect::<Vec<_>>(), ["", "intl"]);
         assert_eq!(settings.gestures.three_vertical, Gesture::Run(Action::Surface("quick-settings")));
-        assert_eq!(settings.overview.hot_corner, Some(Corner::TopLeft));
-        assert_eq!(read("[overview]\nhot-corner = \"off\"").0.overview.hot_corner, None);
-        assert_eq!(read("[keyboard]\nlayouts = [\"es\", \"es\"]").1, ["keyboard.layouts"]);
-    }
-
-    #[test]
-    fn what_is_written_is_read_as_the_same() {
-        let text = "[keys]\nclose = [\"Super+q\"]\nsuper = \"apps\"\n[[keys.command]]\nshortcut = \"Super+x\"\ncommand = \"x\"";
-        let keys = read(text).0.keys;
-        let again = Keys::deserialize(Value::try_from(&keys).unwrap()).unwrap();
-        assert_eq!(again, keys);
-        let gestures = Gestures { three_hold: Gesture::Run(Action::Close), ..Gestures::default() };
-        assert_eq!(Gestures::deserialize(Value::try_from(gestures).unwrap()).unwrap(), gestures);
+        assert_eq!(settings.overview.hot_corner, HotCorner::TopLeft);
     }
 }

@@ -21,7 +21,7 @@ use std::{
 use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
 use dwerg_settings::{
-    Action, Settings,
+    Action, Mouse, PointingStick, Settings, Touchpad,
     keys::{Modifiers, Works},
 };
 use smithay::reexports::wayland_server::DisplayHandle;
@@ -104,8 +104,7 @@ impl State {
         if keyboard || before.is_none_or(|before| before.keys != self.settings.keys) {
             self.bind_keys();
         }
-        let of = |settings: &Settings| (settings.touchpad, settings.mouse, settings.pointing_stick);
-        if before.is_some_and(|before| of(before) != of(&self.settings) || before.input != self.settings.input) {
+        if before.is_some_and(|before| of_devices(before) != of_devices(&self.settings)) {
             self.set_up_devices();
         }
     }
@@ -221,12 +220,15 @@ impl State {
             self.stop_key();
         }
         let Some((_, side, alone)) = self.input.held.take_if(|(held, ..)| *held == key) else { return };
-        let tap = self.settings.keys.super_tap;
-        let action = if side == Super::Left { tap.left } else { tap.right };
+        let action = self.settings.keys.super_tap(side == Super::Right);
         if let Some(action) = action.filter(|_| alone) {
             self.act_for_hands(action);
         }
     }
+}
+
+fn of_devices(settings: &Settings) -> (&Touchpad, &Mouse, &PointingStick, &dwerg_settings::Input) {
+    (&settings.touchpad, &settings.mouse, &settings.pointing_stick, &settings.input)
 }
 
 /// The virtual terminal of a function key.

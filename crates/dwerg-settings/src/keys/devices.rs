@@ -1,195 +1,186 @@
 //! Touchpads, mice and pointing sticks, and what one of them has of its own.
 
-use super::*;
+use crate::record::{Plugin, choices, table};
 
-/// When a touchpad works.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Enabled {
-    /// Whatever else there is.
-    #[default]
-    Always,
-    /// As long as there is no mouse.
-    NoMouse,
-    /// Not at all.
-    Never,
-}
+const SPEED: Option<(f64, f64)> = Some((-1., 1.));
+/// What a scroll speed can be, as a factor.
+pub(crate) const SCROLL: Option<(f64, f64)> = Some((0.05, 5.));
 
-/// How far the pointer goes when a finger or a mouse moves faster.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Acceleration {
-    /// Farther.
-    #[default]
-    Adaptive,
-    /// As far as when it moves slowly.
-    Flat,
-}
+choices! {
+    /// When a touchpad works.
+    pub enum Enabled {
+        /// Whatever else there is.
+        Always = "always": "Always",
+        /// As long as there is no mouse.
+        NoMouse = "no-mouse": "Without a Mouse",
+        /// Not at all.
+        Never = "never": "Never",
+    }
 
-/// What scrolls on a touchpad.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ScrollMethod {
-    /// Two fingers.
-    #[default]
-    TwoFingers,
-    /// One finger along the edge.
-    Edge,
-}
+    /// How far the pointer goes when a finger or a mouse moves faster.
+    pub enum Acceleration {
+        /// Farther.
+        Adaptive = "adaptive": "Adaptive",
+        /// As far as when it moves slowly.
+        Flat = "flat": "None",
+    }
 
-/// What a secondary click is on a touchpad without buttons.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SecondaryClick {
-    /// One with two fingers.
-    #[default]
-    TwoFingers,
-    /// One in the lower corner.
-    Corner,
-    /// There is none.
-    None,
-}
+    /// What scrolls on a touchpad.
+    pub enum ScrollMethod {
+        /// Two fingers.
+        TwoFingers = "two-fingers": "Two Fingers",
+        /// One finger along the edge.
+        Edge = "edge": "Edge",
+    }
 
-/// A button of a mouse.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-#[allow(missing_docs, reason = "they are what they are called")]
-pub enum Button {
-    #[default]
-    Left,
-    Right,
-}
+    /// What a secondary click is on a touchpad without buttons.
+    pub enum SecondaryClick {
+        /// One with two fingers.
+        TwoFingers = "two-fingers": "Two Fingers",
+        /// One in the lower corner.
+        Corner = "corner": "Corner",
+        /// There is none.
+        None = "none": "None",
+    }
 
-/// Touchpads.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Touchpad {
-    /// When it works.
-    pub enabled: Enabled,
-    /// The speed of the pointer, from -1 to 1.
-    #[serde(deserialize_with = "speed")]
-    pub speed: f64,
-    /// Whether the pointer is faster than the finger when that is fast.
-    pub acceleration: Acceleration,
-    /// How far it scrolls, from 0.05 to 5 times as far as the fingers move.
-    #[serde(deserialize_with = "scroll_speed")]
-    pub scroll_speed: f64,
-    /// Whether the content goes the way of the fingers.
-    pub natural_scroll: bool,
-    /// What scrolls.
-    pub scroll_method: ScrollMethod,
-    /// Whether a tap is a click.
-    pub tap_to_click: bool,
-    /// Whether a tap and a finger that moves right after it drags.
-    pub tap_and_drag: bool,
-    /// Whether such a drag goes on when the finger is lifted for a moment.
-    pub drag_lock: bool,
-    /// Whether three fingers drag. There are no gestures of three fingers then.
-    pub three_finger_drag: bool,
-    /// What a secondary click is.
-    pub secondary_click: SecondaryClick,
-    /// For how many milliseconds after a key it does nothing, up to 5000.
-    #[serde(deserialize_with = "typing")]
-    pub off_while_typing: u32,
-}
-
-impl Default for Touchpad {
-    fn default() -> Self {
-        Self {
-            enabled: Enabled::Always,
-            speed: 0.,
-            acceleration: Acceleration::Adaptive,
-            scroll_speed: 1.,
-            natural_scroll: true,
-            scroll_method: ScrollMethod::TwoFingers,
-            tap_to_click: true,
-            tap_and_drag: true,
-            drag_lock: false,
-            three_finger_drag: false,
-            secondary_click: SecondaryClick::TwoFingers,
-            off_while_typing: 500,
-        }
+    /// A button of a mouse.
+    pub enum Button {
+        /// The left one.
+        Left = "left": "Left",
+        /// The right one.
+        Right = "right": "Right",
     }
 }
 
-/// Mice.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Mouse {
-    /// The speed of the pointer, from -1 to 1.
-    #[serde(deserialize_with = "speed")]
-    pub speed: f64,
-    /// Whether the pointer is faster than the mouse when that is fast.
-    pub acceleration: Acceleration,
-    /// How far a click of the wheel scrolls, from 0.05 to 5 times as far as is usual.
-    #[serde(deserialize_with = "scroll_speed")]
-    pub scroll_speed: f64,
-    /// Whether the content goes the way of the finger on the wheel.
-    pub natural_scroll: bool,
-    /// The button for ordinary clicks.
-    pub primary_button: Button,
-}
-
-impl Default for Mouse {
-    fn default() -> Self {
-        Self {
-            speed: 0.,
-            acceleration: Acceleration::Adaptive,
-            scroll_speed: 1.,
-            natural_scroll: false,
-            primary_button: Button::Left,
-        }
+table! {
+    /// Touchpads.
+    pub struct Touchpad {
+        /// When it works.
+        pub enabled: Enabled = Enabled::Always => Pointing / Shown: "Touchpad" {
+            words: "off disable trackpad", plugin: Plugin::Never,
+        },
+        /// The speed of the pointer.
+        pub speed: f64 = 0. => Pointing / Shown: "Touchpad Speed" {
+            range: SPEED, words: "pointer trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad speed"],
+        },
+        /// Whether the pointer goes farther when the finger is fast.
+        pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Advanced: "Touchpad Acceleration" {
+            words: "flat profile trackpad",
+        },
+        /// How far it scrolls, as a factor on how far the fingers move.
+        pub scroll_speed: f64 = 1. => Pointing / Shown: "Touchpad Scroll Speed" { range: SCROLL, words: "trackpad" },
+        /// Whether the content goes the way of the fingers.
+        pub natural_scroll: bool = true => Pointing / Shown: "Natural Scrolling on the Touchpad" {
+            words: "reverse direction trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad natural-scroll"],
+        },
+        /// What scrolls.
+        pub scroll_method: ScrollMethod = ScrollMethod::TwoFingers => Pointing / Shown: "Scroll Method" {
+            words: "edge touchpad trackpad",
+        },
+        /// Whether a tap is a click.
+        pub tap_to_click: bool = true => Pointing / Shown: "Tap to Click" {
+            words: "touchpad trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad tap-to-click"],
+        },
+        /// Whether a tap and a finger that moves right after it drags.
+        pub tap_and_drag: bool = true => Pointing / Advanced: "Tap and Drag" {
+            words: "touchpad trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad tap-and-drag"],
+        },
+        /// Whether such a drag goes on when the finger is lifted for a moment.
+        pub drag_lock: bool = false => Pointing / Advanced: "Keep Dragging When Lifted" {
+            words: "tap drag lock touchpad trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad tap-and-drag-lock"],
+        },
+        /// Whether three fingers drag. There are no gestures of three fingers then.
+        pub three_finger_drag: bool = false => Pointing / Advanced: "Drag with Three Fingers" {
+            words: "touchpad trackpad",
+        },
+        /// What a secondary click is.
+        pub secondary_click: SecondaryClick = SecondaryClick::TwoFingers => Pointing / Shown: "Secondary Click" {
+            words: "right button touchpad trackpad",
+        },
+        /// How long after a key it does nothing. At 0 it always works.
+        pub off_while_typing: u32 = 500 => Pointing / Shown: "Off While Typing" {
+            range: Some((0., 5000.)), unit: "ms", words: "disable palm touchpad trackpad",
+        },
     }
-}
 
-/// The sticks between the keys of some laptops.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct PointingStick {
-    /// The speed of the pointer, from -1 to 1.
-    #[serde(deserialize_with = "speed")]
-    pub speed: f64,
-    /// Whether the pointer is faster still when the stick is pushed harder.
-    pub acceleration: Acceleration,
-}
+    /// Mice.
+    pub struct Mouse {
+        /// The speed of the pointer.
+        pub speed: f64 = 0. => Pointing / Shown: "Mouse Speed" {
+            range: SPEED, words: "pointer sensitivity", gnome: &["org.gnome.desktop.peripherals.mouse speed"],
+        },
+        /// Whether the pointer goes farther when the mouse is fast.
+        pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Mouse Acceleration" {
+            words: "flat profile",
+        },
+        /// How far a click of the wheel scrolls, as a factor.
+        pub scroll_speed: f64 = 1. => Pointing / Shown: "Mouse Scroll Speed" { range: SCROLL, words: "wheel" },
+        /// Whether the content goes the way of the finger on the wheel.
+        pub natural_scroll: bool = false => Pointing / Shown: "Natural Scrolling with the Mouse" {
+            words: "reverse direction wheel", gnome: &["org.gnome.desktop.peripherals.mouse natural-scroll"],
+        },
+        /// The button for ordinary clicks.
+        pub primary_button: Button = Button::Left => Pointing / Shown: "Primary Button" { words: "left-handed" },
+    }
 
-/// What differs for one device: `[[input.device]]`. What is not there is as for all of its kind.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-#[allow(missing_docs, reason = "each is that of its kind")]
-pub struct Device {
-    /// The name that the kernel has for it.
-    #[serde(deserialize_with = "some_name")]
-    pub name: String,
-    pub enabled: Option<Enabled>,
-    #[serde(deserialize_with = "own_speed")]
-    pub speed: Option<f64>,
-    pub acceleration: Option<Acceleration>,
-    #[serde(deserialize_with = "own_scroll_speed")]
-    pub scroll_speed: Option<f64>,
-    pub natural_scroll: Option<bool>,
-    pub scroll_method: Option<ScrollMethod>,
-    pub tap_to_click: Option<bool>,
-    pub tap_and_drag: Option<bool>,
-    pub drag_lock: Option<bool>,
-    pub three_finger_drag: Option<bool>,
-    pub secondary_click: Option<SecondaryClick>,
-    #[serde(deserialize_with = "own_typing")]
-    pub off_while_typing: Option<u32>,
-    pub primary_button: Option<Button>,
-}
+    /// The sticks between the keys of some laptops.
+    pub struct PointingStick {
+        /// The speed of the pointer.
+        pub speed: f64 = 0. => Pointing / Shown: "Pointing Stick Speed" {
+            range: SPEED, words: "trackpoint", gnome: &["org.gnome.desktop.peripherals.pointingstick speed"],
+        },
+        /// Whether the pointer goes farther still when the stick is pushed harder.
+        pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Pointing Stick Acceleration" {
+            words: "flat profile trackpoint",
+        },
+    }
 
-/// Single devices.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Input {
-    /// What differs for each of them.
-    pub device: Vec<Device>,
+    /// Single devices.
+    pub struct Input {
+        /// What differs for one device, by the name that the kernel has for it. The rest is as for all of its kind.
+        pub device: Vec<Device> = Vec::new() => Pointing / Shown: "Devices" {
+            words: "mouse touchpad trackpad", plugin: Plugin::Never,
+        },
+    }
+
+    /// What differs for one device: `[[input.device]]`.
+    pub struct Device {
+        /// The name that the kernel has for it.
+        pub name: Option<String> = None => Pointing / Shown: "Name",
+        /// When it works.
+        pub enabled: Option<Enabled> = None => Pointing / Shown: "Touchpad",
+        /// The speed of the pointer.
+        pub speed: Option<f64> = None => Pointing / Shown: "Speed" { range: SPEED },
+        /// Whether the pointer goes farther when it is fast.
+        pub acceleration: Option<Acceleration> = None => Pointing / Shown: "Acceleration",
+        /// How far it scrolls, as a factor.
+        pub scroll_speed: Option<f64> = None => Pointing / Shown: "Scroll Speed" { range: SCROLL },
+        /// Whether the content goes the way of the fingers.
+        pub natural_scroll: Option<bool> = None => Pointing / Shown: "Natural Scrolling",
+        /// What scrolls.
+        pub scroll_method: Option<ScrollMethod> = None => Pointing / Shown: "Scroll Method",
+        /// Whether a tap is a click.
+        pub tap_to_click: Option<bool> = None => Pointing / Shown: "Tap to Click",
+        /// Whether a tap and a finger that moves right after it drags.
+        pub tap_and_drag: Option<bool> = None => Pointing / Advanced: "Tap and Drag",
+        /// Whether such a drag goes on when the finger is lifted for a moment.
+        pub drag_lock: Option<bool> = None => Pointing / Advanced: "Keep Dragging When Lifted",
+        /// Whether three fingers drag.
+        pub three_finger_drag: Option<bool> = None => Pointing / Advanced: "Drag with Three Fingers",
+        /// What a secondary click is.
+        pub secondary_click: Option<SecondaryClick> = None => Pointing / Shown: "Secondary Click",
+        /// How long after a key it does nothing.
+        pub off_while_typing: Option<u32> = None => Pointing / Shown: "Off While Typing" {
+            range: Some((0., 5000.)), unit: "ms",
+        },
+        /// The button for ordinary clicks.
+        pub primary_button: Option<Button> = None => Pointing / Shown: "Primary Button",
+    }
 }
 
 impl Input {
     fn own(&self, name: &str) -> Device {
-        self.device.iter().find(|device| device.name == name).cloned().unwrap_or_default()
+        self.device.iter().find(|device| device.name.as_deref() == Some(name)).cloned().unwrap_or_default()
     }
 
     /// The settings of the touchpad with this name.
@@ -231,35 +222,6 @@ impl Input {
             acceleration: own.acceleration.unwrap_or(all.acceleration),
         }
     }
-}
-
-fn speed<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
-    between(from, -1., 1.)
-}
-
-pub(crate) fn scroll_speed<'de, D: Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
-    between(from, 0.05, 5.)
-}
-
-fn typing<'de, D: Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
-    between(from, 0, 5000)
-}
-
-fn own_speed<'de, D: Deserializer<'de>>(from: D) -> Result<Option<f64>, D::Error> {
-    speed(from).map(Some)
-}
-
-pub(crate) fn own_scroll_speed<'de, D: Deserializer<'de>>(from: D) -> Result<Option<f64>, D::Error> {
-    scroll_speed(from).map(Some)
-}
-
-fn own_typing<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
-    typing(from).map(Some)
-}
-
-fn some_name<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
-    let name = String::deserialize(from)?;
-    if name.is_empty() { Err(D::Error::custom("a device has a name")) } else { Ok(name) }
 }
 
 #[cfg(test)]

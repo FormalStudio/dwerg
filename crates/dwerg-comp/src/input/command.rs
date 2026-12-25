@@ -7,7 +7,7 @@ use std::{
     rc::Rc,
 };
 
-use dwerg_settings::keys::KeyCommand;
+use dwerg_settings::keys;
 
 use crate::{
     State, process,
@@ -25,11 +25,11 @@ struct Start {
 
 impl State {
     /// Runs one, with a token that lets its window have the focus.
-    pub(super) fn run_command(&mut self, command: &KeyCommand) {
+    pub(super) fn run_command(&mut self, command: &keys::Command) {
         #[cfg(feature = "test-control")]
-        self.input.done.push(format!("command {}", command.name));
+        self.input.done.push(format!("command {}", command.words()[0]));
         let token = self.token_of_a_key();
-        self.start_command(Start { words: command.command.clone(), token });
+        self.start_command(Start { words: command.words().to_vec(), token });
     }
 
     fn start_command(&mut self, start: Start) {

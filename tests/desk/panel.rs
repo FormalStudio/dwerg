@@ -31,7 +31,7 @@ fn the_bar_is_where_gnomes_is() {
 fn the_bar_in_dark_and_light() {
     let outputs = ["1280x720", "1600x900@60*1.25", "1920x1080@60*1.5", "2560x1440@60*2"];
     for (name, dark) in [("dark", true), ("light", false)] {
-        let settings = format!("appearance.dark = {dark}");
+        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
         let stage = Scene { outputs: &outputs, settings: &settings, ..Scene::default() }.open();
         for (i, (scale, height)) in [("1", 32), ("1.25", 40), ("1.5", 48), ("2", 64)].into_iter().enumerate() {
             golden!("shell", &format!("bar-{name}-{scale}x"), stage.bar(i as u32 + 1, height));
@@ -41,15 +41,15 @@ fn the_bar_in_dark_and_light() {
 
 #[test]
 fn a_theme_a_large_text_and_a_line_from_the_right() {
-    let theme = "[appearance]\ndark = true\ncolours = { bar = \"#100f0f\", on-bar = \"#fffcf0\" }";
+    let theme = "[appearance]\nstyle = \"dark\"\ncolours = { bar = \"#100f0f\", on-bar = \"#fffcf0\" }";
     golden!("shell", "bar-theme", Scene { settings: theme, ..Scene::default() }.open().bar(1, 32));
-    let large = "appearance.dark = true\nfonts.scale = 2.0";
+    let large = "appearance.style = \"dark\"\nfonts.scale = 2.0";
     golden!("shell", "bar-large", Scene { settings: large, ..Scene::default() }.open().bar(1, 64));
     let arabic = Scene { language: "ar_EG.UTF-8", clock: "10:10\u{2002}24/12", ..Scene::default() };
     golden!("shell", "bar-rtl", arabic.open().bar(1, 32));
     // Lists of its own, a clock that is long and at the edge, and more workspaces than two.
     let settings =
-        "appearance.dark = true\nbar = { left = [\"status\"], center = [], right = [\"workspaces\", \"clock\"] }";
+        "appearance.style = \"dark\"\nbar = { left = [\"status\"], center = [], right = [\"workspaces\", \"clock\"] }";
     let clock = "miércoles, 24 de septiembre\u{2002}10:10:10";
     let other = Scene { outputs: &["640x480"], settings, clock, ..Scene::default() }.open();
     golden!("shell", "bar-lists", other.bar(1, 32));
@@ -141,7 +141,7 @@ fn the_dots_go_along_with_a_swipe() {
     let between = |at| Command::Hold { overview: None, workspace: Some((1, at)) };
     let dark = Scene { outputs: &["1280x720@60*2"], ..Scene::default() }.open();
     golden!("shell", "bar-swipe", on_the_way(&dark, (0, 0, 176, 64), between));
-    let settings = "appearance.dark = false\nfonts.scale = 2.0";
+    let settings = "appearance.style = \"light\"\nfonts.scale = 2.0";
     let arabic = Scene { outputs: &["1280x720"], language: "ar_EG.UTF-8", settings, ..Scene::default() }.open();
     golden!("shell", "bar-swipe-rtl-large", on_the_way(&arabic, (1104, 0, 176, 64), between));
 }
@@ -150,7 +150,7 @@ fn the_dots_go_along_with_a_swipe() {
 fn the_bar_goes_along_with_the_overview() {
     let way = |at| Command::Hold { overview: Some(at), workspace: None };
     for (name, dark) in [("dark", true), ("light", false)] {
-        let settings = format!("appearance.dark = {dark}");
+        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
         let stage = Scene { outputs: &["1280x960@60*2"], settings: &settings, ..Scene::default() }.open();
         golden!("shell", &format!("bar-overview-{name}"), on_the_way(&stage, (0, 0, 1280, 64), way));
     }
@@ -160,7 +160,7 @@ fn the_bar_goes_along_with_the_overview() {
 fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
     // The light look has a second one for the overview that has come to rest.
     for (dark, times) in [(true, 1), (false, 2)] {
-        let settings = format!("appearance.dark = {dark}");
+        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
         let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
         for command in [Command::Overview { view: 1 }, Command::Overview { view: 0 }] {
             let cost = stage.desk.cost(|| {
@@ -178,7 +178,7 @@ fn a_switch_of_the_workspace_and_an_overview_cost_one_commit_each() {
 fn nothing_is_drawn_again_when_the_overview_has_come_to_rest() {
     // In the light look the dots are cut in other pieces for the way, as they change their ink, and once more after it.
     for (dark, times) in [(true, 1), (false, 2)] {
-        let settings = format!("appearance.dark = {dark}");
+        let settings = format!("appearance.style = {:?}", if dark { "dark" } else { "light" });
         let stage = Scene { outputs: &["1280x720"], settings: &settings, ..Scene::default() }.open();
         stage.overview(1);
         stage.overview(0);
@@ -216,7 +216,7 @@ fn the_bar_answers_in_the_next_frame_also_right_after_another_answer() {
 
 #[test]
 fn the_bar_stays_as_it_was_when_the_shell_is_killed() {
-    let stage = Scene { outputs: &["1280x720"], settings: "appearance.dark = false", ..Scene::default() }.open();
+    let stage = Scene { outputs: &["1280x720"], settings: "appearance.style = \"light\"", ..Scene::default() }.open();
     let before = stage.bar(1, 32);
     let shell = stage.desk.report().shell.unwrap();
     std::process::Command::new("kill").args(["-9", &shell.to_string()]).status().unwrap();

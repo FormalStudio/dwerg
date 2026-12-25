@@ -201,7 +201,7 @@ impl State {
             };
         }
         let now = self.moment();
-        self.desktop.still = self.settings.appearance.reduced_motion;
+        self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
@@ -262,7 +262,7 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Tile, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
     use dwerg_scene::{Content, Node, Snap};
 
     use super::*;
@@ -339,6 +339,7 @@ mod tests {
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
                 listed: true,
+                floats: None,
             }));
             let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());
@@ -391,11 +392,13 @@ mod tests {
         shown.open(1, None, false);
         let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].node).unwrap().snap;
         assert_eq!(snap(&shown), Snap::Size);
-        for (maximized, tile) in [(true, None), (false, Some(Tile::Left))] {
-            let state = WindowState { maximized, tile, ..WindowState::default() };
-            shown.apply(Command::SetState { window: id(1), state });
+        let on = shown.desktop.layout.window(id(1)).unwrap().workspace;
+        let put = |spot| Command::Put { window: id(1), on, spot };
+        let maximized = WindowState { maximized: true, ..WindowState::default() };
+        for command in [Command::SetState { window: id(1), state: maximized }, put(Spot::Edge(Tile::Left))] {
+            shown.apply(command);
             assert_eq!(snap(&shown), Snap::Edges);
-            shown.apply(Command::SetState { window: id(1), state: WindowState::default() });
+            shown.apply(put(Spot::Own));
             assert_eq!(snap(&shown), Snap::Size);
         }
     }

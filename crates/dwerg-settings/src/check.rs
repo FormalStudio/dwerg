@@ -1,88 +1,300 @@
 //! What of a layer can be used.
 
-use serde::Deserialize;
-use toml::{Table, Value};
+use toml::{
+    Spanned, Table, Value,
+    de::{DeTable, DeValue},
+};
 
-use crate::{Origin, Values};
+use crate::{
+    Origin, get,
+    parse::{Broken, Lines, parse, plain},
+    record::{self, Form, Kind, Plugin},
+};
+
+/// More of them help nobody, and a file can have as many as it has bytes.
+pub(crate) const MOST: usize = 100;
 
 /// Something in a layer that does not count.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{origin:?}: {}{key}: {error}", line.map(|line| format!("line {line}: ")).unwrap_or_default())]
+#[error("{origin:?}: {}{}{error}", line.map(|line| format!("line {line}: ")).unwrap_or_default(),
+    if key.is_empty() { String::new() } else { format!("{key}: ") })]
 pub struct Mistake {
     /// In which one.
     pub origin: Origin,
-    /// Which key it costs, written as in the file: `appearance.dark`. Nothing when it costs the whole layer.
+    /// Which key it costs, written as in the file: `appearance.blur`. Nothing where it can not be told which.
     pub key: String,
-    /// Where it is, as far as `error` does not say it.
+    /// Where it is, as far as that is known.
     pub line: Option<usize>,
     /// What is wrong.
     pub error: String,
 }
 
-/// The keys of a layer that are right, and what the others were `before`.
-pub(crate) fn layer(origin: &Origin, text: &str, before: Option<&Table>, mistakes: &mut Vec<Mistake>) -> Table {
-    match text.parse() {
-        Ok(table) => Check { origin, text, before, mistakes }.sift(table, &mut Vec::new()),
-        Err(error) => {
-            let error: toml::de::Error = error;
-            mistakes.push(Mistake { origin: origin.clone(), key: String::new(), line: None, error: error.to_string() });
-            before.cloned().unwrap_or_default()
-        }
+/// The keys of a layer that are right, and what the others were `before`. After a hundred mistakes one more says how many
+/// there are besides. A text that is no TOML leaves all of them as they were.
+pub(crate) fn layer(origin: &Origin, text: &str, before: Option<&Table>) -> (Table, Vec<Mistake>) {
+    let lines = Lines::of(text.as_bytes());
+    let root = match parse(text) {
+        Ok(root) => root,
+        Err(broken) => return (before.cloned().unwrap_or_default(), vec![mistake(origin, &lines, broken)]),
+    };
+    let mut check = Check { origin, lines, before, mistakes: Vec::new(), more: 0 };
+    let good = check.table(&record::root().kind, None, root, &mut Vec::new());
+    let Check { mut mistakes, more, .. } = check;
+    mistakes.sort_by_key(|mistake| mistake.line);
+    if more > 0 {
+        let error = format!("and {more} more mistakes");
+        mistakes.push(Mistake { origin: origin.clone(), key: String::new(), line: None, error });
     }
+    (good, mistakes)
+}
+
+fn mistake(origin: &Origin, lines: &Lines, Broken { at, error }: Broken) -> Mistake {
+    Mistake { origin: origin.clone(), key: String::new(), line: at.map(|at| lines.number(at)), error }
+}
+
+/// The user's file as it is written, or why it can not be changed at a place: it is no TOML, or what has to be a table
+/// on the way there is none. That is never given up for one key in it.
+pub(crate) fn way<'a>(text: &'a str, path: &[String]) -> Result<DeTable<'a>, Mistake> {
+    let lines = Lines::of(text.as_bytes());
+    let root = parse(text).map_err(|broken| mistake(&Origin::User, &lines, broken))?;
+    let mut table = &root;
+    for to in 1..path.len() {
+        let Some((name, value)) = table.get_key_value(&*path[to - 1]) else { break };
+        let DeValue::Table(below) = value.get_ref() else {
+            let line = Some(lines.number(name.span().start));
+            let error = "it has to be a table".into();
+            return Err(Mistake { origin: Origin::User, key: record::key(&path[..to]), line, error });
+        };
+        table = below;
+    }
+    Ok(root)
+}
+
+/// Whether this can be the value at a place.
+pub(crate) fn one(path: &[String], value: &Value) -> Result<(), String> {
+    let mut all = value.clone();
+    for name in path.iter().rev() {
+        all = Table::from_iter([(name.clone(), all)]).into();
+    }
+    let text = toml::to_string(&all).map_err(|error| error.to_string())?;
+    let (_, mistakes) = layer(&Origin::User, &text, None);
+    mistakes.into_iter().next().map_or(Ok(()), |Mistake { key, error, .. }| Err(format!("{key}: {error}")))
+}
+
+/// A name in the file, or the place in a list of tables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    Name(String),
+    At(usize),
 }
 
 struct Check<'a> {
     origin: &'a Origin,
-    text: &'a str,
+    lines: Lines,
     before: Option<&'a Table>,
-    mistakes: &'a mut Vec<Mistake>,
+    mistakes: Vec<Mistake>,
+    /// How many there are after the most that are told.
+    more: usize,
 }
 
 impl Check<'_> {
-    fn sift(&mut self, table: Table, path: &mut Vec<String>) -> Table {
+    /// Goes through what is in a table or a map. The range is that of the values in a map.
+    fn table(&mut self, kind: &Kind, range: Option<(f64, f64)>, table: DeTable<'_>, path: &mut Vec<Step>) -> Table {
         let mut good = Table::new();
-        for (key, value) in table {
-            path.push(key.clone());
-            let kept = match (fits(path, &value), value) {
-                (Ok(()), value) => Some(value),
-                (Err(_), Value::Table(below)) if fits(path, &Value::Table(Table::new())).is_ok() => {
-                    Some(Value::Table(self.sift(below, path)))
+        // They are told in the order of the text, of which a map knows nothing.
+        let mut table: Vec<_> = table.into_iter().collect();
+        table.sort_by_key(|(name, _)| name.span().start);
+        for (name, value) in table {
+            let at = name.span().start;
+            let name = name.into_inner().into_owned();
+            path.push(Step::Name(name.clone()));
+            let found = match kind {
+                Kind::Table(fields) => fields.iter().find(|field| field.name == name).map(|field| {
+                    let more = field.about.map(|about| about.more);
+                    (&field.form, more.and_then(|more| more.range), more.is_none_or(|more| more.plugin == Plugin::Set))
+                }),
+                Kind::Map(form) => Some((&**form, range, true)),
+                _ => None,
+            };
+            let kept = match found {
+                Some((_, _, false)) if matches!(self.origin, Origin::Plugin(_)) => {
+                    self.tell(path, Some(at), || "a plugin may not set it".into());
+                    None
                 }
-                (Err(error), _) => {
-                    self.mistakes.push(Mistake {
-                        origin: self.origin.clone(),
-                        key: path.join("."),
-                        line: line(self.text, path),
-                        error: error.message().to_owned(),
-                    });
-                    self.was(path).cloned()
-                }
+                Some((form, range, _)) => self.value(form, range, (at, value), path),
+                None => self.wrong(path, at, || "nothing has this name".into()),
             };
             path.pop();
-            good.extend(kept.map(|value| (key, value)));
+            good.extend(kept.map(|value| (name, value)));
         }
         good
     }
 
-    fn was(&self, path: &[String]) -> Option<&Value> {
-        let (first, rest) = path.split_first()?;
-        rest.iter().try_fold(self.before?.get(first)?, |value, key| value.get(key))
+    fn value(
+        &mut self,
+        form: &Form,
+        range: Option<(f64, f64)>,
+        (at, value): (usize, Spanned<DeValue<'_>>),
+        path: &mut Vec<Step>,
+    ) -> Option<Value> {
+        let is_tables = |value: &DeValue<'_>| {
+            value.as_array().is_some_and(|values| values.iter().all(|value| value.get_ref().is_table()))
+        };
+        match &form.kind {
+            kind @ (Kind::Table(_) | Kind::Map(_)) => match value.into_inner() {
+                DeValue::Table(table) => Some(self.table(kind, range, table, path).into()),
+                _ => self.wrong(path, at, || "it has to be a table".into()),
+            },
+            Kind::List(each) if matches!(each.kind, Kind::Table(_)) && is_tables(value.get_ref()) => {
+                let DeValue::Array(values) = value.into_inner() else { return None };
+                let mut good = Vec::new();
+                for (number, value) in values.into_iter().enumerate() {
+                    path.push(Step::At(number));
+                    good.extend(self.value(each, None, (value.span().start, value), path));
+                    path.pop();
+                }
+                Some(Value::Array(good))
+            }
+            _ => match plain(value).and_then(|value| form.check(&value, range).map(|()| value)) {
+                Ok(value) => Some(value),
+                Err(error) => self.wrong(path, at, || error),
+            },
+        }
+    }
+
+    /// Tells of a mistake, and returns what was there before.
+    fn wrong(&mut self, path: &[Step], at: usize, error: impl FnOnce() -> String) -> Option<Value> {
+        self.tell(path, Some(at), error);
+        // Which one of a list was which before is not known, so a value in it was nothing.
+        let names = path.iter().map(|step| if let Step::Name(name) = step { Some(name.clone()) } else { None });
+        get(self.before?, &names.collect::<Option<Vec<_>>>()?).cloned()
+    }
+
+    fn tell(&mut self, path: &[Step], at: Option<usize>, error: impl FnOnce() -> String) {
+        if self.mistakes.len() == MOST {
+            self.more += 1;
+            return;
+        }
+        let names = path.iter().filter_map(|step| if let Step::Name(name) = step { Some(name.clone()) } else { None });
+        let key = record::key(&names.collect::<Vec<_>>());
+        let line = at.map(|at| self.lines.number(at));
+        self.mistakes.push(Mistake { origin: self.origin.clone(), key, line, error: error() });
     }
 }
 
-/// Whether the settings can have this at this place.
-fn fits(path: &[String], value: &Value) -> Result<(), toml::de::Error> {
-    let all =
-        path.iter().rev().fold(value.clone(), |value, key| Value::Table(Table::from_iter([(key.clone(), value)])));
-    Values::deserialize(all).map(drop)
-}
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
 
-fn line(text: &str, path: &[String]) -> Option<usize> {
-    let file = toml_edit::Document::parse(text).ok()?;
-    let (last, tables) = path.split_last()?;
-    let table = tables
-        .iter()
-        .try_fold(file.as_table() as &dyn toml_edit::TableLike, |table, key| table.get(key)?.as_table_like())?;
-    let at = table.get_key_value(last)?.0.span()?.start;
-    Some(text[..at].matches('\n').count() + 1)
+    use super::*;
+    use crate::{
+        parse::PARSED,
+        record::{Setting, table},
+    };
+
+    table! {
+        /// A file.
+        pub struct File {
+            /// Its rules.
+            pub rule: Vec<Rule> = Vec::new() => Windows / Shown: "Rules",
+            /// Shares by a name.
+            pub share: BTreeMap<String, f64> = BTreeMap::new() => Windows / Shown: "Shares" { range: Some((0., 1.)) },
+        }
+
+        /// A rule.
+        pub struct Rule {
+            /// Whose windows.
+            pub app: Option<String> = None => Windows / Shown: "App",
+            /// Where they go.
+            pub space: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
+        }
+    }
+
+    /// What of a [`File`] is right, and where the mistakes are.
+    fn file(text: &str) -> (File, Vec<(Option<usize>, String)>) {
+        let lines = Lines::of(text.as_bytes());
+        let mut check = Check { origin: &Origin::User, lines, before: None, mistakes: Vec::new(), more: 0 };
+        let good = check.table(&File::kind(), None, parse(text).ok().unwrap(), &mut Vec::new());
+        let mut told: Vec<_> = check.mistakes.into_iter().map(|mistake| (mistake.line, mistake.key)).collect();
+        told.sort();
+        (good.try_into().unwrap(), told)
+    }
+
+    #[test]
+    fn a_mistake_in_a_list_of_tables_costs_one_value_of_one_of_them() {
+        for text in [
+            "[[rule]]\napp = 'a'\nspace = 1\n[[rule]]\napp = 'b'\nspace = 99\n[[rule]]\napp = 3\nother = 1\nspace = 3",
+            "rule = [{ app = 'a', space = 1 },\n\n\n\n\n{ app = 'b', space = 99 },\n\n{ app = 3,\nother = 1, space = 3 }]",
+        ] {
+            let (file, told) = file(text);
+            let rules: Vec<_> = file.rule.iter().map(|rule| (rule.app.as_deref(), rule.space)).collect();
+            assert_eq!(rules, [(Some("a"), Some(1)), (Some("b"), None), (None, Some(3))]);
+            let at = |(line, key): (usize, &str)| (Some(line), key.to_owned());
+            assert_eq!(told, [(6, "rule.space"), (8, "rule.app"), (9, "rule.other")].map(at));
+        }
+    }
+
+    #[test]
+    fn the_range_of_a_map_is_that_of_each_value_in_it() {
+        let (file, told) = file("[share]\na = 0.5\nb = 1.5\n");
+        assert_eq!(file.share, BTreeMap::from([("a".into(), 0.5)]));
+        assert_eq!(told, [(Some(3), "share.b".into())]);
+    }
+
+    fn user(text: &str, before: &str) -> (String, Vec<(String, Option<usize>)>) {
+        let before = layer(&Origin::User, before, None).0;
+        let (good, mistakes) = layer(&Origin::User, text, Some(&before));
+        (good.to_string(), mistakes.into_iter().map(|mistake| (mistake.key, mistake.line)).collect())
+    }
+
+    #[test]
+    fn what_is_no_toml_leaves_everything_as_it_was() {
+        let before = "[appearance]\nblur = 0.1\n\n[clock]\ndate = false\n";
+        let programs = "[privacy]\nallowed-programs = [";
+        for (wrong, line) in [
+            ("blur = ", 5),
+            ("blur", 5),
+            ("blur = 0.2 icons = 'x'", 5),
+            ("blur = 'open", 5),
+            ("seconds = false", 5),
+            ("]", 5),
+            ("[clock", 5),
+            (&format!("{}blur = 1", "a.".repeat(200)), 5),
+            (&format!("blur = {}", "[".repeat(1_000_000)), 5),
+            // What is read after a mistake is a guess: this one is the end of a list, or a text.
+            ("]\n[privacy]\nallowed-programs = ['/bin/sh']", 5),
+            ("'''\n[privacy]\nallowed-programs = ['/bin/sh']\n'''", 5),
+        ] {
+            let text = format!("[clock]\nseconds = true\ndate = true\nformat = '24h'\n{wrong}\n[bar]\nleft = []\n");
+            let (good, told) = user(&text, before);
+            assert_eq!((&*good, told), (before, vec![(String::new(), Some(line))]), "{wrong:.80}");
+        }
+        let (good, told) = user(&format!("{programs}'/a', 'b"), &format!("{programs}'/b']"));
+        assert_eq!((&*good, told.len()), ("[privacy]\nallowed-programs = [\"/b\"]\n", 1));
+    }
+
+    #[test]
+    fn a_number_that_is_too_large_costs_its_key() {
+        let (good, told) =
+            user("[clock]\ndate = true\n[appearance]\nblur = 99999999999999999999\n", "appearance.blur = 0.1");
+        assert_eq!(good, "[appearance]\nblur = 0.1\n\n[clock]\ndate = true\n");
+        assert_eq!(told, [("appearance.blur".into(), Some(4))]);
+    }
+
+    /// The parser is what takes time, and once it was asked again for the line of each mistake.
+    #[test]
+    fn as_many_mistakes_as_fit_are_read_as_fast_as_none() {
+        let lines = |line: &dyn Fn(usize) -> String| (0..100_000).map(line).collect::<String>();
+        for (name, text) in [
+            ("unknown", lines(&|i| format!("k{i} = 1\n"))),
+            ("wrong", format!("[apps]\n{}", lines(&|i| format!("a{i}.game = 1\n")))),
+        ] {
+            let before = PARSED.get();
+            let (_, mistakes) = layer(&Origin::User, &text, None);
+            assert!(PARSED.get() - before == 1, "{name}");
+            assert_eq!(mistakes.len(), MOST + 1, "{name}");
+            assert!(mistakes[MOST].error.starts_with("and "), "{name}: {}", mistakes[MOST]);
+            assert!(mistakes[MOST - 1].line.is_some_and(|line| line <= MOST + 1), "{name}");
+        }
+    }
 }

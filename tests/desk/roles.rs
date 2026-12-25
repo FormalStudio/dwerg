@@ -45,7 +45,7 @@ fn point(desk: &Desk, x: f64, y: f64) {
 }
 
 fn reduce_motion(desk: &Desk) {
-    desk.control(&Command::Settings { toml: "[appearance]\nreduced-motion = true".into() });
+    desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
 }
 
 #[test]
