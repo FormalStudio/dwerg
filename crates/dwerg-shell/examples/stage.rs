@@ -3,13 +3,16 @@
 //! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
 //! key has done is shown for so many seconds. With `focus-bar` among the icons the bar has the keyboard, and with
 //! `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a
-//! user is.
+//! user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it.
 
 use std::{cell::RefCell, path::PathBuf, time::Duration};
 
-use dwerg_services::audio::{AudioState, Command, Defaults, Event, Node, Visual};
+use dwerg_services::{
+    agents::polkit::Places,
+    audio::{AudioState, Command, Defaults, Event, Node, Visual},
+};
 use dwerg_shell::{
-    Shell,
+    Shell, dialogs,
     light::Light,
     model::{Desktop, Overview},
     osd,
@@ -114,6 +117,10 @@ fn main() {
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
+        if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
+            let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
+            dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");
+        }
         if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
         }

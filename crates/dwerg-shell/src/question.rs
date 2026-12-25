@@ -75,7 +75,7 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
 impl Ask {
     /// Opens for a question and closes when there is none any more.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let open = self.desktop.read(cx).question.clone();
+        let open = self.desktop.read(cx).asks().cloned();
         let Some(surface) = self.surface.clone().filter(|_| open.as_ref() != self.shown.as_ref().map(|of| &of.0))
         else {
             return;
@@ -97,7 +97,7 @@ impl Ask {
                 dialog::open(height, &all, window, cx, move |cx| {
                     // It can be gone since.
                     let opens = |ask: &mut Self, cx: &mut Context<Self>| {
-                        if ask.desktop.read(cx).question.as_ref().is_some_and(|open| open.serial == serial) {
+                        if ask.desktop.read(cx).asks().is_some_and(|open| open.serial == serial) {
                             ask.since = Some(Instant::now());
                             surface.open();
                         }

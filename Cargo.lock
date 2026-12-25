@@ -1710,6 +1710,7 @@ dependencies = [
 name = "dwerg-test"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "drm",
  "dwerg-comp",
  "dwerg-protocol",
@@ -1729,6 +1730,7 @@ dependencies = [
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
  "x11rb 0.14.0",
+ "zbus 5.19.0",
 ]
 
 [[package]]
