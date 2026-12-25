@@ -1,5 +1,6 @@
 //! What holds the displays or the machine: one list, whatever name somebody asked by. A hold counts for as long as whoever
-//! has it is there, and for the displays only while the session is not locked: nobody watches a film behind the lock.
+//! has it is there, and for the displays only while the session is not locked: nobody watches a film behind the lock. What
+//! holds the displays holds the machine as well, and behind the lock only what asks for the machine does.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -68,10 +69,14 @@ impl State {
                 held.machine |= asked.machine;
             }
         }
-        held.others |= holds.awake.is_some();
-        held.machine |= held.others || held.games;
+        let awake = holds.awake.is_some();
+        held.others |= awake;
+        // What is only seen holds nothing behind the lock, or a film that was left open would empty the battery.
         if self.is_locked() {
             (held.others, held.games) = (false, false);
+            held.machine |= awake;
+        } else {
+            held.machine |= held.others || held.games;
         }
         held
     }

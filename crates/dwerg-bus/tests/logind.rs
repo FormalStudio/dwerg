@@ -8,14 +8,14 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use dwerg_bus::Places;
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, bus::Bus, input::HandEvent};
 use dwerg_settings::{Origin, Settings};
-use dwerg_test::program;
+use dwerg_test::{ScriptedClient, program};
 use tempfile::TempDir;
 use zbus::{
     Connection,
@@ -28,6 +28,8 @@ use zbus::{
 const ENTER: u32 = 28;
 /// `KEY_POWER` of `linux/input-event-codes.h`.
 const POWER: u32 = 116;
+/// What a program asks for that the machine is to stay awake for.
+const SUSPEND: u32 = 4;
 const MANAGER: &str = "/org/freedesktop/login1";
 const SESSION: &str = "/org/freedesktop/login1/session/_37";
 
@@ -585,4 +587,54 @@ fn a_lid_that_closes_beside_a_monitor_has_the_machine_sleep_when_the_settings_sa
     machine.compositor.state().lid_moved(false);
     machine.unlock();
     assert_eq!(*logind.asked.suspends.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awake() {
+    for asks in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let logind = Logind::start(dir.path());
+        let mut machine = Machine::start(dir, Some("7"));
+        machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+        let suspends = || *logind.asked.suspends.lock().unwrap();
+        let toml = "[power]\nsuspend-plugged = 2\nsuspend-battery = 2";
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, toml.to_owned())], &Settings::default());
+        assert!(mistakes.is_empty());
+        let socket = machine.dir.path().join(machine.compositor.socket());
+        let (is_there, there) = mpsc::channel();
+        let (_ends, end) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut app = ScriptedClient::connect(&socket);
+            let window = app.window("org.example.Film", (640, 480), 0xff80_8080);
+            window.toplevel.set_fullscreen(None);
+            app.sync();
+            app.acknowledge(&window);
+            app.commit(&window.surface, (640, 480), 0xff80_8080);
+            app.sync();
+            is_there.send(()).unwrap();
+            end.recv().ok();
+        });
+        machine.until("the window is there", |_| there.try_recv().is_ok());
+        machine.compositor.state().set_settings(settings);
+        let begin = Instant::now();
+        machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_secs(4));
+        assert_eq!(suspends(), 0, "it is looked at");
+
+        let bus = async_io::block_on(Builder::address(&*address(machine.dir.path())).unwrap().build()).unwrap();
+        if asks {
+            let name = "org.gnome.SessionManager";
+            let body = ("download", 0u32, "a file", SUSPEND);
+            let call = bus.call_method(Some(name), "/org/gnome/SessionManager", Some(name), "Inhibit", &body);
+            async_io::block_on(call).unwrap();
+        }
+        machine.compositor.state().lock();
+        if asks {
+            let begin = Instant::now();
+            machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_secs(4));
+            assert_eq!(suspends(), 0, "somebody asked for the machine");
+            drop(bus);
+        }
+        machine.until("it is to sleep", |_| suspends() > 0);
+    }
 }
