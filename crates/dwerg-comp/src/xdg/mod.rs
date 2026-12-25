@@ -195,6 +195,11 @@ impl Xdg {
         self.windows.get(&window).is_some_and(|entry| entry.sizeless)
     }
 
+    /// Whether a window is a game that is as large as its output without having asked for that.
+    pub(crate) fn is_borderless(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.borderless)
+    }
+
     /// Whether a window was asked for a size and no picture of that is seen yet.
     pub(crate) fn owes_size(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|entry| entry.resize.is_some())
@@ -351,7 +356,11 @@ impl State {
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             let answered = entry.has_answered();
             let chooses = !self.desktop.layout().is_placed(id) && self.pulled_size(id).is_none();
-            self.desktop.still_stretched(&mut self.scene, id, (!answered).then(|| geometry.size()));
+            if answered {
+                self.size_seen(id, root, geometry.size());
+            }
+            let (now, picture) = (self.moment(), (!answered).then(|| geometry.size()));
+            self.desktop.still_stretched(&mut self.scene, id, picture, now);
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             if answered {
                 entry.resize = None;
