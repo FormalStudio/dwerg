@@ -9,6 +9,7 @@ use std::{
 use crate::{
     Arrangement, Ask, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets, Layout,
     Level, Node, Occupant, Output, OutputId, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
+    tiles::nearest,
 };
 
 /// The windows of a workspace, laid out.
@@ -270,6 +271,30 @@ impl Desktop {
         let laid = self.laid.get(&self.windows.get(&id)?.workspace)?;
         let there = laid.places.contains_key(&id) && !self.is_held(id) && self.cover(id).is_none();
         laid.tile(id).filter(|_| there).map(|(tile, _)| tile)
+    }
+
+    /// The tile that the focus or a window goes to in a direction: the nearest one that shares a part of that side, and
+    /// among several the one used last. From a window that floats it is the nearest one from its middle, or the one under
+    /// that. None at the end of a tree or a strip, and among free windows.
+    pub fn toward(&self, id: WindowId, side: Side) -> Option<WindowId> {
+        let window = self.windows.get(&id)?;
+        let laid = self.laid.get(&window.workspace).filter(|laid| !is_free(laid.layout))?;
+        let field = self.field(window.workspace, laid, self.occupants(window.workspace, laid, &[]));
+        let mut tiles = field.tiles(&laid.now.arrangement);
+        let used = |id| self.history.iter().position(|other| *other == id);
+        if self.is_tiled(id)
+            && let Some(from) = tiles.get(&id)
+        {
+            return nearest(&tiles, *from, side, used);
+        }
+        let view = laid.now.strip.as_ref().map_or(0., |strip| strip.view);
+        tiles.remove(&id);
+        tiles.values_mut().for_each(|rect| rect.x -= view);
+        let middle = window.rect.center();
+        // Every point is in a tile or beside one, also when it lies on a border.
+        let from = Rect::new(middle.x - 0.5, middle.y - 0.5, 1., 1.);
+        let under = || tiles.iter().find(|(_, rect)| rect.contains(middle)).map(|(id, _)| *id);
+        nearest(&tiles, from, side, used).or_else(under)
     }
 
     /// The windows that change their size when these sides of a window are pulled ([`Command::Pull`](crate::Command::Pull)),

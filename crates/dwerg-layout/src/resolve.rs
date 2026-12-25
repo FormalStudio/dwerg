@@ -106,8 +106,12 @@ fn sized(axis: Axis, along: f64, across: f64) -> Size {
     if axis == Axis::Horizontal { Size::new(along, across) } else { Size::new(across, along) }
 }
 
-fn across(axis: Axis) -> Axis {
-    if axis == Axis::Horizontal { Axis::Vertical } else { Axis::Horizontal }
+impl Occupant {
+    /// The least room it takes in whole pixels.
+    pub(crate) fn least(&self) -> Size {
+        let min = self.min_size;
+        Size::new(min.width.max(LEAST.width).ceil(), min.height.max(LEAST.height).ceil())
+    }
 }
 
 impl Field<'_> {
@@ -310,15 +314,15 @@ impl<'a> Tree<'a> {
             let open = (self.kind == Kind::Group).then_some(Size::default());
             let (least, taken) = match self.parts[at].what {
                 What::Window(id) if self.counts(id) => {
-                    let Occupant { min_size: min, away, .. } = self.occupant(id);
-                    (Some(Size::new(min.width.max(LEAST.width).ceil(), min.height.max(LEAST.height).ceil())), !away)
+                    let occupant = self.occupant(id);
+                    (Some(occupant.least()), !occupant.away)
                 }
                 What::Window(_) | What::Hole => (open, false),
                 What::Split(axis) => {
                     let add = |sum: Option<Size>, least: Size| {
                         let Some(sum) = sum else { return Some(least) };
                         let long = along(sum, axis) + self.field.tiling.gap + along(least, axis);
-                        Some(sized(axis, long, along(sum, across(axis)).max(along(least, across(axis)))))
+                        Some(sized(axis, long, along(sum, axis.across()).max(along(least, axis.across()))))
                     };
                     let least = self.split(at).filter_map(|part| self.parts[part].least).fold(None, add);
                     (least, self.split(at).any(|part| self.parts[part].taken))

@@ -15,7 +15,9 @@ use common::{
     tiles::*,
     w,
 };
-use dwerg_layout::{Command, Desktop, Free, Layout, Output, Point, Rect, Rules, Spot, Tile, Tiling};
+use dwerg_layout::{
+    Command, Desktop, Dwindle, Free, Layout, Output, Point, Rect, Rules, Scrolling, Spot, Tile, Tiling,
+};
 
 struct Counting;
 
@@ -47,7 +49,7 @@ fn cost(desktop: &Desktop, command: Command) -> usize {
     cost
 }
 
-const LAYOUTS: [&dyn Layout; 3] = [&Free, &Halves, &Row];
+const LAYOUTS: [&dyn Layout; 5] = [&Free, &Halves, &Row, &Dwindle, &Scrolling];
 
 /// `count` windows on an area that has room for all of them.
 fn many(layout: &'static dyn Layout, count: u32) -> Desktop {
@@ -68,7 +70,7 @@ fn many(layout: &'static dyn Layout, count: u32) -> Desktop {
 }
 
 /// What activating, a pull, an opening and a change to each layout cost.
-fn costs(layout: &'static dyn Layout, count: u32) -> [usize; 6] {
+fn costs(layout: &'static dyn Layout, count: u32) -> [usize; 8] {
     let desktop = many(layout, count);
     let sides = LEFT;
     let window = (1..=count).rev().map(w).find(|id| !desktop.pulled(*id, sides).is_empty()).unwrap();
@@ -85,6 +87,8 @@ fn costs(layout: &'static dyn Layout, count: u32) -> [usize; 6] {
         change(&Free),
         change(&Halves),
         change(&Row),
+        change(&Dwindle),
+        change(&Scrolling),
     ]
 }
 
@@ -93,7 +97,7 @@ fn what_a_command_costs_grows_no_faster_than_the_windows() {
     for layout in LAYOUTS {
         let (some, all) = (costs(layout, 50), costs(layout, 100));
         println!("{layout:?}: {some:?} with 50, {all:?} with 100");
-        for ((some, all), most) in some.into_iter().zip(all).zip([500, 1000, 1000, 1000, 1000, 1000]) {
+        for ((some, all), most) in some.into_iter().zip(all).zip([500, 1000, 1000, 1000, 1000, 1000, 1100, 1000]) {
             assert!(all <= most, "{layout:?}: {all} of {most}");
             assert!(all <= some * 21 / 10, "{layout:?}: {some} with 50 and {all} with 100");
         }
