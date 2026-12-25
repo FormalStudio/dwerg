@@ -359,7 +359,13 @@ fn with_room(desktop: &Desktop, rules: &Rules, workspace: WorkspaceId) -> BTreeS
                 has.remove(&id);
             }
         }
-        all.extend(has);
+        // Who has none in a column has one of its own.
+        let strip = matches!(arrangement, Arrangement::Strip(_));
+        let alone =
+            |id: &WindowId| strip && desktop.window(*id).unwrap().min_size.height.max(120.).ceil() <= area.height;
+        let mut windows = node.windows();
+        windows.retain(|id| has.contains(id) || is_shown(desktop, *id) && !desktop.floats(*id) && alone(id));
+        all.extend(windows);
     }
     all
 }

@@ -1,24 +1,10 @@
 //! What the layouts that arrange every window have in common.
 
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
-use crate::{Arrangement, Axis, Field, Node, Rect, Side, Size, WindowId};
+use crate::{Arrangement, Axis, Field, Node, Rect, Side, Size, WindowId, resolve::Seen};
 
 impl<'a> Field<'a> {
-    /// The same with every window in its place: none covers more than that, and one of them is not away. So what a layout
-    /// decides does not depend on what is maximized or minimized at the moment.
-    pub(crate) fn bare(&self, there: Option<WindowId>) -> Cow<'_, Self> {
-        if !self.windows.iter().any(|(id, window)| window.cover.is_some() || window.away && Some(*id) == there) {
-            return Cow::Borrowed(self);
-        }
-        let mut bare = self.clone();
-        for (id, window) in &mut bare.windows {
-            window.cover = None;
-            window.away &= Some(*id) != there;
-        }
-        Cow::Owned(bare)
-    }
-
     /// The least room that a window takes.
     pub(crate) fn least(&self, id: WindowId) -> Size {
         self.windows.get(&id).copied().unwrap_or_default().least()
@@ -26,8 +12,7 @@ impl<'a> Field<'a> {
 
     /// Where each window is that has a tile, by its own place and not by what it covers.
     pub(crate) fn tiles(&self, arrangement: &Arrangement) -> BTreeMap<WindowId, Rect> {
-        let places = self.bare(None).resolve(arrangement).places;
-        places.into_iter().map(|(id, (rect, _))| (id, rect)).collect()
+        self.tree(Seen::Bare(None), arrangement).tiles().collect()
     }
 
     /// Whether a window that has a tile would have none.
@@ -36,10 +21,22 @@ impl<'a> Field<'a> {
         !self.resolve(was).places.keys().all(|id| next.contains_key(id))
     }
 
-    /// The nearest tile on a side of a window. Among several, the one raised last.
+    /// The nearest tile on a side of a window. Among several, the one used last.
     pub(crate) fn toward(&self, arrangement: &Arrangement, id: WindowId, side: Side) -> Option<WindowId> {
         let tiles = self.tiles(arrangement);
-        nearest(&tiles, *tiles.get(&id)?, side, |id| self.windows.get(&id)?.front)
+        nearest(&tiles, *tiles.get(&id)?, side, |id| self.windows.get(&id)?.used)
+    }
+
+    /// The arrangement after a window moved one step to a side, or none where no tile lies there. Where all are at their
+    /// smallest sizes the near half of a place may be where the window is already: that is no step.
+    pub(crate) fn moved(&self, last: &Arrangement, id: WindowId, side: Side) -> Option<Arrangement> {
+        let mut next = last.clone();
+        step(&mut next, id, self.toward(last, id, side)?, side);
+        if self.tiles(&next) == self.tiles(last) {
+            let other = self.toward(&next, id, side)?;
+            step(&mut next, id, other, side);
+        }
+        Some(next)
     }
 
     /// The first of these arrangements in which a window has another size than now.
@@ -49,14 +46,14 @@ impl<'a> Field<'a> {
         id: WindowId,
         mut all: impl Iterator<Item = Arrangement>,
     ) -> Option<Arrangement> {
-        let bare = self.bare(None);
-        let size = |arrangement: &Arrangement| bare.place(arrangement, id).map(Rect::size);
+        let size = |arrangement: &Arrangement| self.tree(Seen::Bare(None), arrangement).place(id).map(Rect::size);
         let now = size(last)?;
         all.find(|next| size(next).is_some_and(|size| size != now))
     }
 }
 
-/// The nearest tile that lies on a side of a place and shares a part of that side. Among several, the one used last.
+/// The nearest tile that lies on a side of a place and shares a part of that side that can be seen: 8 pixels, or half of
+/// the shorter side. Among several, the one used last.
 pub(crate) fn nearest(
     tiles: &BTreeMap<WindowId, Rect>,
     from: Rect,
@@ -69,9 +66,12 @@ pub(crate) fn nearest(
         Side::Top => from.y - to.y - to.height,
         Side::Bottom => to.y - from.y - from.height,
     };
+    let shares = |from: f64, length: f64, to: f64, other: f64| {
+        (from + length).min(to + other) - from.max(to) >= (length.min(other) / 2.).min(8.) - 1e-6
+    };
     let beside = |to: &Rect| match side.axis() {
-        Axis::Horizontal => to.y < from.y + from.height && from.y < to.y + to.height,
-        Axis::Vertical => to.x < from.x + from.width && from.x < to.x + to.width,
+        Axis::Horizontal => shares(from.y, from.height, to.y, to.height),
+        Axis::Vertical => shares(from.x, from.width, to.x, to.width),
     };
     let there = tiles.iter().filter(|(_, rect)| beside(rect) && far(rect) > -1e-6);
     let first = there.min_by(|(a, x), (b, y)| far(x).total_cmp(&far(y)).then_with(|| used(**b).cmp(&used(**a))));
@@ -91,9 +91,9 @@ pub(crate) fn round(widths: &[f64], now: f64, back: bool) -> Vec<f64> {
     widths
 }
 
-/// Moves the leaf of a window past the one that lies on that side of it. Two that share a split keep their sizes, else it
-/// takes half the place of the other one.
-pub(crate) fn pass(arrangement: &mut Arrangement, id: WindowId, other: WindowId, side: Side) {
+/// Moves a window one step to a side, where another one is the next. It takes the near half of that one's place, and from
+/// there it goes past it: two that share a split keep their sizes.
+fn step(arrangement: &mut Arrangement, id: WindowId, other: WindowId, side: Side) {
     let parent = arrangement.nodes_mut().into_iter().find_map(|node| node.parent_mut(id));
     if let Some((axis, parts, from)) = parent
         && axis == side.axis()
@@ -104,5 +104,5 @@ pub(crate) fn pass(arrangement: &mut Arrangement, id: WindowId, other: WindowId,
         return;
     }
     arrangement.remove(id);
-    arrangement.split(other, side, id);
+    arrangement.split(other, side.opposite(), id);
 }

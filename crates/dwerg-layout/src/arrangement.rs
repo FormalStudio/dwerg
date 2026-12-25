@@ -85,6 +85,16 @@ impl Side {
         if matches!(self, Self::Left | Self::Right) { Axis::Horizontal } else { Axis::Vertical }
     }
 
+    /// The one across from it.
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+
     /// Whether what lies there comes later in a split.
     pub fn is_after(self) -> bool {
         matches!(self, Self::Right | Self::Bottom)

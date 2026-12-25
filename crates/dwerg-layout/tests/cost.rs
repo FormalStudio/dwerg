@@ -16,7 +16,7 @@ use common::{
     w,
 };
 use dwerg_layout::{
-    Command, Desktop, Dwindle, Free, Layout, Output, Point, Rect, Rules, Scrolling, Spot, Tile, Tiling,
+    Command, Desktop, Dwindle, Free, Layout, Output, Point, Rect, Rules, Scrolling, Spot, Tile, Tiling, WindowState,
 };
 
 struct Counting;
@@ -100,6 +100,29 @@ fn what_a_command_costs_grows_no_faster_than_the_windows() {
         for ((some, all), most) in some.into_iter().zip(all).zip([500, 1000, 1000, 1000, 1000, 1000, 1100, 1000]) {
             assert!(all <= most, "{layout:?}: {all} of {most}");
             assert!(all <= some * 21 / 10, "{layout:?}: {some} with 50 and {all} with 100");
+        }
+    }
+}
+
+/// What it costs to lay out windows that have not all room on a display, and to open one more there.
+fn full(layout: &'static dyn Layout, count: u32, maximized: bool) -> [usize; 2] {
+    let mut desktop = laid(&Free, count);
+    if maximized {
+        state(&mut desktop, 1, WindowState { maximized, ..WindowState::default() });
+    }
+    let change = Command::SetLayout { workspace: first(&desktop), layout: Some(layout) };
+    let costs = cost(&desktop, change.clone());
+    desktop.apply(change);
+    [costs, cost(&desktop, Command::AddWindow(common::window(count + 1)))]
+}
+
+#[test]
+fn windows_without_room_cost_no_more_than_others() {
+    for (layout, maximized) in [&Dwindle as &dyn Layout, &Scrolling].into_iter().flat_map(|l| [(l, false), (l, true)]) {
+        let (some, all) = (full(layout, 50, maximized), full(layout, 100, maximized));
+        println!("{layout:?}, maximized: {maximized}: {some:?} with 50, {all:?} with 100");
+        for (some, all) in some.into_iter().zip(all) {
+            assert!(all <= 1100 && all <= some * 21 / 10, "{layout:?}: {some} with 50 and {all} with 100");
         }
     }
 }

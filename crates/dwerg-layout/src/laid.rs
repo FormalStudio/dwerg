@@ -7,9 +7,9 @@ use std::{
 };
 
 use crate::{
-    Arrangement, Ask, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets, Layout,
-    Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
-    tiles::nearest,
+    Arrangement, Ask, Axis, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets,
+    Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Scroll, Side, Size, Spot, Step, Tile,
+    WindowId, WorkspaceId, tiles::nearest,
 };
 
 /// The windows of a workspace, laid out.
@@ -32,6 +32,8 @@ pub(crate) struct Laid {
     question: u32,
     /// Where the user moved the strip in this command.
     moved: Option<Anchor>,
+    /// The arrangement before the layout was asked first in this command.
+    saved: Option<Arrangement>,
 }
 
 /// An arrangement, and what it was made for.
@@ -134,6 +136,7 @@ impl Default for Laid {
             places: BTreeMap::new(),
             question: 0,
             moved: None,
+            saved: None,
         }
     }
 }
@@ -148,6 +151,7 @@ impl Laid {
         let kept = self.kept.iter().position(|(other, _)| *other == layout).map(|at| self.kept.swap_remove(at).1);
         let now = std::mem::replace(&mut self.now, kept.unwrap_or_default());
         self.kept.push((self.layout, Shelf { order: self.order.clone(), ..now }));
+        self.saved = None;
         self.layout = layout;
     }
 
@@ -167,6 +171,14 @@ impl Laid {
             self.order.retain(|other| *other != id);
             self.order.insert(to, id);
         }
+    }
+
+    /// Brings the windows with a leaf in the order in which they are read, in the places that they have in it together.
+    fn follow(&mut self) {
+        let read = self.now.arrangement.windows();
+        let there: BTreeSet<_> = read.iter().copied().collect();
+        let places = self.order.iter_mut().filter(|id| there.contains(id));
+        places.zip(read).for_each(|(place, id)| *place = id);
     }
 
     /// The nearest window before one in the order that has a leaf, or the first that has one.
@@ -297,6 +309,23 @@ impl Desktop {
         nearest(&tiles, from, side, used).or_else(under)
     }
 
+    /// What [`Ask::Move`] would do with a window.
+    pub fn step(&self, id: WindowId, side: Side) -> Step {
+        let arranged = |desktop: &Self| Some(desktop.arrangement(desktop.windows.get(&id)?.workspace)?.clone());
+        let Some(was) = arranged(self).filter(|_| self.is_laid_out(id)) else { return Step::End };
+        let mut next = self.clone();
+        next.imagined = true;
+        next.ask(id, Ask::Move(side));
+        let shares = |column: &Extent| side.axis() == Axis::Horizontal && column.windows.len() > 1;
+        let out = self.windows.get(&id).and_then(|window| self.strip(window.workspace)?.column(id)).is_some_and(shares);
+        match (arranged(&next).is_some_and(|next| next != was), self.toward(id, side)) {
+            (true, Some(other)) if !out => Step::To(other),
+            (true, _) => Step::Out,
+            (false, None) if !out => Step::End,
+            (false, _) => Step::Refused,
+        }
+    }
+
     /// The windows that change their size when these sides of a window are pulled ([`Command::Pull`](crate::Command::Pull)),
     /// or none when there is no border.
     pub fn pulled(&self, id: WindowId, sides: Edges) -> Vec<WindowId> {
@@ -407,11 +436,16 @@ impl Desktop {
                 away: !shown || !free && self.floats(*id),
                 cover: self.cover(*id),
                 front: front.get(id).copied().filter(|_| shown),
+                used: None,
                 tile: along.iter().find(|luggage| luggage.window == *id).and_then(|luggage| luggage.tile),
             };
             Some((*id, occupant))
         };
-        laid.order.iter().filter_map(occupant).collect()
+        let mut occupants: BTreeMap<_, _> = laid.order.iter().filter_map(occupant).collect();
+        for (at, id) in self.history.iter().enumerate() {
+            occupants.entry(*id).and_modify(|occupant| occupant.used = Some(at));
+        }
+        occupants
     }
 
     /// The window used last among some.
@@ -439,8 +473,15 @@ impl Desktop {
         laid.question = laid.question.wrapping_add(1);
         let question = (!self.imagined).then_some(laid.question);
         let last = std::mem::take(&mut laid.now.arrangement);
+        laid.saved.get_or_insert_with(|| last.clone());
         let field = Field { beside, question, ..self.field(on, laid, std::mem::take(windows)) };
         let mut next = laid.layout.next(last, &event, &field);
+        if matches!(next, Arrangement::Free { .. })
+            && !is_free(laid.layout)
+            && let Some(saved) = &laid.saved
+        {
+            next = saved.clone();
+        }
         next.keep(&mut |id| field.windows.contains_key(&id));
         *windows = field.windows;
         if let (Arrangement::Strip(columns), Event::Opened(id) | Event::Put(id, _)) = (&mut next, event) {
@@ -532,7 +573,11 @@ impl Desktop {
         new.retain(|id| !known(id) && !arrived.contains(id));
         new.sort_by_key(|id| self.windows[id].opened);
         arrived.extend(new);
-        let used = self.used_among(|id| known(id) && laid.now.arrangement.contains(*id));
+        let placed = |id: &WindowId| {
+            let mut lineage = self.lineage(*id).map(|window| window.id);
+            lineage.find(|id| known(id) && laid.now.arrangement.contains(*id))
+        };
+        let used = self.history.iter().rev().find_map(placed);
         let used = used.or_else(|| self.used_among(known)).and_then(|id| laid.order.iter().position(|w| *w == id));
         let at = used.map_or(laid.order.len(), |at| at + 1);
         laid.order.splice(at..at, arrived.iter().copied());
@@ -575,6 +620,7 @@ impl Desktop {
                 laid.reorder(id);
             }
         }
+        laid.saved = None;
         self.leave_out(laid);
         let told = laid.now.arrangement.windows().into_iter();
         laid.now.told = told.filter_map(|id| Some((id, self.told(id, &windows)?))).collect();
@@ -681,9 +727,9 @@ impl Desktop {
 
     /// Takes the answer of a layout that was asked before, if nothing happened since that it does not know of.
     pub(crate) fn answer(&mut self, on: WorkspaceId, question: u32, arrangement: Arrangement, focus: Option<WindowId>) {
-        let Some(laid) = self.laid.get(&on).filter(|laid| laid.question == question && !is_free(laid.layout)) else {
-            return;
-        };
+        let asked = |laid: &&Arc<Laid>| laid.question == question && !is_free(laid.layout);
+        let usable = !matches!(arrangement, Arrangement::Free { .. });
+        let Some(laid) = self.laid.get(&on).filter(asked).filter(|_| usable) else { return };
         let mut laid = Laid::clone(laid);
         laid.now.arrangement = arrangement;
         laid.now.arrangement.keep(&mut |id| laid.order.contains(&id));
@@ -744,6 +790,7 @@ impl Desktop {
             Spot::Own | Spot::Edge(_) => {}
             Spot::At(place) => {
                 if !free && self.floats(id) {
+                    self.comes_last(id);
                     self.set_floats(id, false);
                 }
                 if free || !self.floats(id) {
@@ -784,11 +831,18 @@ impl Desktop {
         if !laid.order.contains(&id) {
             laid.order.push(id);
         }
-        let was = laid.now.arrangement.windows();
-        let beside = laid.before(id);
-        let mut windows = self.occupants(on, laid, &[luggage]);
+        let (was, beside) = (laid.now.arrangement.windows(), laid.before(id));
+        let field = self.field(on, laid, self.occupants(on, laid, &[luggage]));
+        // A layout is asked about the columns that the user sees.
+        let spread = field.spread(&laid.now.arrangement);
+        let mut windows = field.windows;
+        let whole = spread.map(|spread| (std::mem::replace(&mut laid.now.arrangement, spread.clone()), spread));
         self.tell(on, laid, event, beside, &[luggage], &mut windows);
+        if let Some((whole, _)) = whole.filter(|(_, spread)| *spread == laid.now.arrangement) {
+            laid.now.arrangement = whole;
+        }
         let is = laid.now.arrangement.windows();
+        let others = |windows: &[WindowId]| windows.iter().copied().filter(|other| *other != id).collect::<Vec<_>>();
         let changed: Vec<_> = was.iter().zip(&is).filter(|(was, is)| was != is).collect();
         match changed[..] {
             // Being snapped somewhere says nothing about the order.
@@ -800,7 +854,8 @@ impl Desktop {
                 }
             }
             [] if was.len() == is.len() => {}
-            _ => laid.reorder(id),
+            _ if is_free(laid.layout) || others(&was) == others(&is) => laid.reorder(id),
+            _ => laid.follow(),
         }
         self.laid.insert(on, shared);
     }

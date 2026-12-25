@@ -7,7 +7,7 @@ mod common;
 use common::{output, row, tiles::*, w, window};
 use dwerg_layout::{
     Ask, Change, Command, Desktop, Dwindle, Edges, Follow, Free, Insets, NewWindow, Output, Place, Rect, Scrolling,
-    Side, Size, Spot, Tiling, WindowState,
+    Side, Size, Spot, Step, Tiling, WindowState,
 };
 
 fn ask(desktop: &mut Desktop, raw: u32, ask: Ask) -> bool {
@@ -191,6 +191,69 @@ fn a_window_that_does_not_fit_under_the_others_gets_a_column_of_its_own() {
 }
 
 #[test]
+fn a_window_that_is_dropped_gives_way_and_nobody_else() {
+    for place in [Place::Beside(w(4), Side::Bottom), Place::Beside(w(2), Side::Top), Place::Swap(w(3))] {
+        let mut desktop = screen(0);
+        open_large(&mut desktop, 1, 0., 800.);
+        (2..=5).for_each(|raw| open(&mut desktop, raw));
+        ask(&mut desktop, 3, Ask::Column(Side::Left));
+        ask(&mut desktop, 4, Ask::Column(Side::Left));
+        assert_eq!(columns(&desktop), [vec![1], vec![2, 3, 4], vec![5]]);
+        put(&mut desktop, 1, Spot::At(place));
+        assert_eq!(columns(&desktop), [vec![2, 3, 4], vec![1], vec![5]], "{place:?}");
+        assert_eq!(order(&desktop), [2, 3, 4, 1, 5]);
+    }
+}
+
+#[test]
+fn whoever_has_no_room_in_a_column_any_more_has_one_beside_it_until_there_is() {
+    let mut desktop = screen(3);
+    ask(&mut desktop, 2, Ask::Column(Side::Left));
+    let limits = |raw, height| Command::SetLimits { window: w(raw), min_size: Size::new(0., height), max_size: None };
+    let was = desktop.clone();
+    desktop.apply(limits(1, 850.));
+    assert_eq!((columns(&desktop), placed(&desktop, 3)), (vec![vec![1], vec![2], vec![3]], vec![1, 2, 3]));
+    let mut back = desktop.clone();
+    back.apply(limits(1, 0.));
+    assert_eq!(columns(&back), columns(&was));
+    // What the user does with it is done with the columns that can be seen, and stays.
+    assert_eq!(desktop.step(w(2), Side::Left), Step::To(w(1)));
+    ask(&mut desktop, 2, Ask::NextSize);
+    assert_eq!([1, 2].map(|raw| wide(&desktop, raw)), [800., 1066.]);
+    desktop.apply(limits(1, 0.));
+    assert_eq!(columns(&desktop), [[1], [2], [3]]);
+}
+
+#[test]
+fn the_order_follows_the_strip_when_more_than_the_moved_window_has_another_place() {
+    let mut desktop = screen(3);
+    put(&mut desktop, 2, Spot::At(Place::Beside(w(1), Side::Bottom)));
+    put(&mut desktop, 3, Spot::At(Place::Beside(w(1), Side::Bottom)));
+    assert_eq!((columns(&desktop), order(&desktop)), (vec![vec![1, 3, 2]], vec![1, 3, 2]));
+    desktop.apply(Command::SetLimits { window: w(1), min_size: Size::new(0., 700.), max_size: None });
+    assert_eq!(columns(&desktop), [vec![1, 2], vec![3]]);
+    ask(&mut desktop, 1, Ask::Move(Side::Bottom));
+    assert_eq!((columns(&desktop), order(&desktop)), (vec![vec![2, 1], vec![3]], vec![2, 1, 3]));
+}
+
+#[test]
+fn a_move_says_where_it_goes() {
+    let mut desktop = screen(4);
+    ask(&mut desktop, 2, Ask::Column(Side::Left));
+    assert_eq!(columns(&desktop), [vec![1, 2], vec![3], vec![4]]);
+    let steps = |desktop: &Desktop, raw| {
+        [Side::Left, Side::Right, Side::Top, Side::Bottom].map(|side| desktop.step(w(raw), side))
+    };
+    // To the left nothing lies, and yet there is somewhere to go.
+    assert_eq!(steps(&desktop, 1), [Step::Out, Step::Out, Step::End, Step::To(w(2))]);
+    assert_eq!(desktop.toward(w(1), Side::Left), None);
+    assert_eq!(steps(&desktop, 3), [Step::To(w(2)), Step::To(w(4)), Step::End, Step::End]);
+    assert_eq!(steps(&desktop, 4), [Step::To(w(3)), Step::End, Step::End, Step::End]);
+    choose(&mut desktop, &Free);
+    assert_eq!(steps(&desktop, 1), [Step::End; 4]);
+}
+
+#[test]
 fn a_column_is_whole_again_after_a_display_that_was_too_low_for_it() {
     let mut desktop = screen(1);
     open_large(&mut desktop, 2, 0., 400.);
@@ -199,7 +262,7 @@ fn a_column_is_whole_again_after_a_display_that_was_too_low_for_it() {
     let was = [1, 2, 3].map(|raw| desktop.window(w(raw)).unwrap().rect);
     assert_eq!(columns(&desktop), [vec![1], vec![2, 3]]);
     resize(&mut desktop, 1600., 700.);
-    assert_eq!((columns(&desktop), placed(&desktop, 3)), (vec![vec![1], vec![2]], vec![1, 2]));
+    assert_eq!((columns(&desktop), placed(&desktop, 3)), (vec![vec![1], vec![2], vec![3]], vec![1, 2, 3]));
     resize(&mut desktop, 1600., 900.);
     assert_eq!([1, 2, 3].map(|raw| desktop.window(w(raw)).unwrap().rect), was);
 }

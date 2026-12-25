@@ -1,10 +1,7 @@
 //! Columns side by side, as long as they need, of which the display shows a part.
 
-use std::collections::BTreeSet;
-
 use crate::{
-    Arrangement, Ask, Axis, Column, Event, Field, Layout, Node, Place, Side, WindowId,
-    tiles::{pass, round},
+    Arrangement, Ask, Axis, Column, Event, Field, Layout, Node, Place, Side, WindowId, resolve::Seen, tiles::round,
 };
 
 /// A new window is a column to the right of the focused one, and no other changes its size.
@@ -26,20 +23,24 @@ impl Layout for Scrolling {
             }
             Event::Closed(id) => drop(take(&mut columns, id)),
             Event::Put(id, place) => {
-                let last = Arrangement::Strip(columns.clone());
+                let last = columns.clone();
                 put(&mut columns, id, place, &new, field);
-                let mut had: BTreeSet<_> = field.resolve(&last).places.into_keys().collect();
-                had.insert(id);
-                give_columns(&mut columns, &had, field);
+                // It gives way itself when there is no room for all: beside the column, and nobody else is moved.
+                if let Place::Beside(other, _) | Place::Swap(other) = place
+                    && is_crowded(&columns, field)
+                {
+                    columns = last;
+                    let column = take(&mut columns, id).unwrap_or_else(|| new(id));
+                    insert(&mut columns, other, Side::Right, column);
+                }
             }
             Event::Asked(id, ask) => {
                 let last = Arrangement::Strip(columns);
-                let next = asked(&last, id, ask, field).filter(|next| !field.loses(&last, next));
+                let next = asked(&last, id, ask, field).filter(|next| field.spread(next).is_none());
                 return next.unwrap_or(last);
             }
-            // Those without room on a smaller area float, so that they are back in their columns on the larger one.
-            Event::Area { .. } => {}
-            Event::Limits(id) => give_columns(&mut columns, &BTreeSet::from([id]), field),
+            // Who has no room in a column any more has one of its own by itself.
+            Event::Area { .. } | Event::Limits(_) => {}
         }
         Arrangement::Strip(columns)
     }
@@ -107,36 +108,16 @@ fn strip_of(arrangement: Arrangement) -> Vec<Column> {
     if let Arrangement::Strip(columns) = arrangement { columns } else { Vec::new() }
 }
 
-/// Gives those of some windows a column of their own that have no room under the others of theirs, but would have it there.
-fn give_columns(columns: &mut Vec<Column>, windows: &BTreeSet<WindowId>, field: &Field) {
-    let fits = |id: &WindowId| {
-        let away = field.windows.get(id).is_none_or(|window| window.away);
-        !away && field.least(*id).height <= field.area.height
-    };
-    let mut windows: BTreeSet<_> = windows.iter().copied().filter(fits).collect();
-    loop {
-        let places = field.resolve(&Arrangement::Strip(columns.clone())).places;
-        let Some(id) = windows.iter().copied().find(|id| !places.contains_key(id)) else { return };
-        windows.remove(&id);
-        let others = find(columns, id).map(|at| columns[at].node.windows()).unwrap_or_default();
-        if let Some(other) = others.into_iter().find(|other| *other != id)
-            && let Some(column) = take(columns, id)
-        {
-            insert(columns, other, Side::Right, column);
-        }
-    }
+/// Whether a window has no room under the others of its column.
+fn is_crowded(columns: &[Column], field: &Field) -> bool {
+    field.spread(&Arrangement::Strip(columns.to_vec())).is_some()
 }
 
 fn asked(last: &Arrangement, id: WindowId, ask: Ask, field: &Field) -> Option<Arrangement> {
-    let mut next = last.clone();
     let mut columns = strip_of(last.clone());
     match ask {
         Ask::NextSize | Ask::Turn => return next_size(last, id, field, ask == Ask::Turn),
-        Ask::Move(side) if side.axis() == Axis::Vertical => {
-            let other = field.toward(last, id, side)?;
-            pass(&mut next, id, other, side);
-            return Some(next);
-        }
+        Ask::Move(side) if side.axis() == Axis::Vertical => return field.moved(last, id, side),
         Ask::Column(side) if side.axis() == Axis::Vertical => return None,
         Ask::Move(side) | Ask::Column(side) => {
             let tiles = field.tiles(last);
@@ -169,7 +150,7 @@ fn asked(last: &Arrangement, id: WindowId, ask: Ask, field: &Field) -> Option<Ar
 /// Gives the column of a window the next width, or the one before.
 fn next_size(last: &Arrangement, id: WindowId, field: &Field, back: bool) -> Option<Arrangement> {
     let gap = field.tiling.gap;
-    let now = field.bare(None).resolve(last).strip?.column(id)?.width;
+    let now = field.tree(Seen::Bare(None), last).resolved().strip?.column(id)?.width;
     let widths = round(&field.tiling.widths, (now + gap) / (field.area.width + gap), back);
     let with = |width: f64| {
         let mut columns = strip_of(last.clone());

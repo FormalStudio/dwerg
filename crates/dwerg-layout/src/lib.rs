@@ -41,7 +41,7 @@ pub use desktop::{Change, Command, Desktop, Spot};
 pub use dwindle::Dwindle;
 pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
-pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Tiling};
+pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Step, Tiling};
 pub use model::{
     Edges, Given, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
