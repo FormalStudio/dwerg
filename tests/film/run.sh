@@ -14,12 +14,12 @@ app() {
 }
 app notes NativeDesktop "$(sed -n 's/^nd-adwaita = .*rev = "\(.*\)".*/\1/p' Cargo.toml)"
 app trove trove 6183c84
-dev/box cargo build --quiet --locked --package dwerg-test --package dwerg-shell --bins --example stage
+dev/box cargo build --quiet --locked --package dwerg-test --package dwerg-shell --package dwerg-portal --bins --example stage
 # It paints the pictures of the set, which takes minutes without this.
 fast="--config profile.dev.package.dwerg-test.opt-level=2 --config profile.dev.package.image.opt-level=2"
 test=$(dev/box cargo test $fast --locked --package dwerg-test --test film --no-run 2>&1 | tee /dev/stderr |
     sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
-box="docker run --rm --init --network none --shm-size 1g -v $PWD:/src"
+box="docker run --rm --init --network none --shm-size 1g -v $PWD:/src $(tests/apps/portal | tr '\n' ' ')"
 # Each in a container of its own: a desktop waits until all programs beside it are at rest.
 $box "$image" "/src/$test" --list --format terse "${1-}" | sed -n 's/: test$//p' |
     xargs -P 3 -I{} $box --cpus 4 --cpu-shares 256 -e FILM_APPS="/src/$apps" "$image" nice -n 19 "/src/$test" --nocapture --exact {}

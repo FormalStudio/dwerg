@@ -1,0 +1,13 @@
+[Unit]
+Description=What apps can ask of Dwerg
+PartOf=graphical-session.target
+After=graphical-session.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.dwerg
+ExecStart=/usr/lib/xdg-desktop-portal-dwerg
+Slice=session.slice
+# An app asks once and then waits to be told of changes, so nobody would start it again.
+Restart=on-failure
