@@ -51,7 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let Arguments { backend, output, socket, wallpaper, shell } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
     let settings = dwerg_settings::user_file(|name| std::env::var_os(name));
-    let options = Options { socket, pointer, wallpaper, settings, shell, ..Default::default() };
+    let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+    let options = Options { socket, pointer, wallpaper, settings, kept, shell, ..Default::default() };
     let compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

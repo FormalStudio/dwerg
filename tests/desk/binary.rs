@@ -26,6 +26,7 @@ impl Dwerg {
             .args(["--socket", "wayland-test", "--shell", "sleep", "300"])
             .env("XDG_RUNTIME_DIR", dir.path())
             .env("XDG_CONFIG_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
             .stdin(Stdio::null())
             .spawn()

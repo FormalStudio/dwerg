@@ -2,7 +2,7 @@
 
 use std::{
     future::poll_fn,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
         mpsc::{Receiver, Sender, channel},
@@ -30,8 +30,8 @@ pub struct Changes {
 }
 
 /// Reads the user's settings, with the default of each one that the file does not say or has a mistake in. In a session
-/// of Dwerg's, GTK's apps hear of them and of each change.
-pub fn read(file: &Path) -> (Settings, Changes) {
+/// of Dwerg's, GTK's apps hear of them and of each change. `kept` is where a wrong one is taken from.
+pub fn read(file: &Path, kept: Option<PathBuf>) -> (Settings, Changes) {
     let name = file.display().to_string();
     let tell = move |mistakes: &[Mistake]| mistakes.iter().for_each(|mistake| tracing::error!("{name}: {mistake}"));
     let newest = Arc::<Mutex<Newest>>::default();
@@ -52,7 +52,7 @@ pub fn read(file: &Path) -> (Settings, Changes) {
             }
         }
     };
-    let (settings, mistakes, watch) = Watch::start(file, changed);
+    let (settings, mistakes, watch) = Watch::start(file, kept, changed);
     tell(&mistakes);
     if let Some(gtk) = gtk {
         gtk.send(settings.clone()).ok();

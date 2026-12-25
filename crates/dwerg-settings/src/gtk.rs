@@ -17,7 +17,7 @@ const FOLDER: &str = "/org/gnome/desktop/";
 /// A key of GNOME's, the settings it is made from, and its value. That is nothing where GNOME has none that fits.
 type Key = (&'static str, &'static [&'static str], fn(&Settings) -> Option<Value>);
 
-const KEYS: [Key; 18] = [
+const KEYS: [Key; 20] = [
     ("interface/color-scheme", &["appearance.style"], |of| {
         Some(if is_dark(of) { "prefer-dark" } else { "default" }.into())
     }),
@@ -64,6 +64,10 @@ const KEYS: [Key; 18] = [
     ("wm/preferences/button-layout", &["windows.buttons", "windows.buttons-side"], |of| {
         Some(of.windows.layout().into())
     }),
+    ("interface/gtk-enable-primary-paste", &["mouse.middle-click-paste"], |of| {
+        Some(of.mouse.middle_click_paste.into())
+    }),
+    ("peripherals/mouse/double-click", &["mouse.double-click"], |of| Some(of.mouse.double_click.into())),
     ("sound/theme-name", &["appearance.sounds"], |of| Some((&*of.appearance.sounds).into())),
     ("sound/event-sounds", &["appearance.event-sounds"], |of| Some(of.appearance.event_sounds.into())),
     ("calendar/show-weekdate", &["clock.week-numbers"], |of| Some(of.clock.week_numbers.into())),
@@ -163,7 +167,7 @@ mod tests {
 
         let dark = read(
             "[appearance]\nstyle = \"dark\"\naccent = \"#4385be\"\n[fonts]\nscale = 1.1\ninterface = 'Bob\\s \"11'\n\
-             [motion]\nreduced = true\n[clock]\nformat = \"12h\"\n[windows]\nbuttons-side = \"left\"\nbuttons = \"all\"",
+             [mouse]\ndouble-click = 300\n[motion]\nreduced = true\n[clock]\nformat = \"12h\"\n[windows]\nbuttons-side = \"left\"\nbuttons = \"all\"",
         );
         tell(&dark, Some(&nothing));
         let wanted = [
@@ -173,6 +177,7 @@ mod tests {
             "interface font-name 'Bob\\s \"11'",
             "interface gtk-theme \"adw-gtk3-dark\"",
             "interface text-scaling-factor 1.1",
+            "peripherals.mouse double-click 300",
             "wm.preferences button-layout \"close,minimize,maximize:appmenu\"",
         ];
         assert_eq!(stored(dir.path()), wanted);

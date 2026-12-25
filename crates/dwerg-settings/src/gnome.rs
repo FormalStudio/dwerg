@@ -105,7 +105,8 @@ impl std::fmt::Display for FromGnome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut text = String::new();
         for (key, value) in &self.values {
-            text = edit::with(&text, &record::path(key).unwrap_or_default(), Some(value)).ok_or(std::fmt::Error)?;
+            text =
+                edit::with(&text, &record::path(key).unwrap_or_default(), None, Some(value)).ok_or(std::fmt::Error)?;
         }
         f.write_str(&text)
     }

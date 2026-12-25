@@ -1,6 +1,6 @@
 //! The user's settings file: read before the first frame, and followed on the thread of its watch.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dwerg_settings::{Mistake, Settings, Watch};
 use smithay::reexports::calloop::{
@@ -13,6 +13,7 @@ use crate::State;
 /// Reads the file, and has every change of it reach [`State::set_settings`] until the watch is dropped.
 pub(crate) fn follow(
     file: &Path,
+    kept: Option<PathBuf>,
     handle: &LoopHandle<'static, State>,
 ) -> Result<(Settings, Option<Watch>), Box<dyn std::error::Error>> {
     let (to, from) = channel();
@@ -31,7 +32,7 @@ pub(crate) fn follow(
             to.send(settings).ok();
         }
     };
-    let (settings, mistakes, watch) = Watch::start(file, changed);
+    let (settings, mistakes, watch) = Watch::start(file, kept, changed);
     tell(&name, &mistakes);
     let watch = watch.inspect_err(|error| tracing::error!("{name} is not followed: {error}")).ok();
     Ok((settings, watch))

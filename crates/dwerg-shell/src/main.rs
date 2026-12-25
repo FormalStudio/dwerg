@@ -34,7 +34,8 @@ fn main() {
     }
     gpui_platform::application().run(|cx: &mut App| {
         let file = dwerg_settings::user_file(|name| std::env::var_os(name));
-        let (settings, changes) = file.as_deref().map(settings::read).unwrap_or_default();
+        let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
+        let (settings, changes) = file.as_deref().map(|file| settings::read(file, kept)).unwrap_or_default();
         let shown = Shown {
             desktop: cx.new(|_| Desktop::default()),
             clock: Clock::start(&settings.clock, cx),

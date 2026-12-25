@@ -25,7 +25,7 @@ fn main() {
     let (asks, icons): (Vec<&str>, _) =
         arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
     gpui_platform::application().run(move |cx: &mut App| {
-        let (settings, changes) = dwerg_shell::settings::read(&file);
+        let (settings, changes) = dwerg_shell::settings::read(&file, None);
         let shown = Shown {
             desktop: cx.new(|_| Desktop::default()),
             clock: cx.new(|_| Clock::still(text)),

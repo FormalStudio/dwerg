@@ -25,7 +25,7 @@ table! {
         pub round_corners: bool = true => Windows / Shown: "Round Corners" { words: "shadow frame border" },
         /// How round those are in logical pixels, or as GNOME's own windows.
         pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
-            range: Some((0., 24.)), words: "round shadow frame",
+            range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
     }
 }

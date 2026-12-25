@@ -28,7 +28,7 @@ table! {
         },
         /// How warm, in kelvin. Less is warmer.
         pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" {
-            range: Some((1700., 4700.)), words: "night light warm blue",
+            range: Some((1700., 4700.)), unit: "K", words: "night light warm blue",
             gnome: &["org.gnome.settings-daemon.plugins.color night-light-temperature"],
         },
     }
@@ -37,11 +37,11 @@ table! {
     pub struct Power {
         /// How many seconds without input until the screen goes off, or 0 for never.
         pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" {
-            range: DAY, words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
+            range: DAY, unit: "s", words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
         },
         /// How many seconds without input until the machine sleeps while it is plugged in, or 0 for never.
         pub suspend_plugged: u32 = 900 => Power / Shown: "Suspend When Plugged In" {
-            range: DAY, words: "automatic sleep idle", plugin: Plugin::Never,
+            range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type",
@@ -50,7 +50,7 @@ table! {
         },
         /// How many seconds without input until it sleeps on battery, or 0 for never.
         pub suspend_battery: u32 = 900 => Power / Shown: "Suspend on Battery" {
-            range: DAY, words: "automatic sleep idle", plugin: Plugin::Never,
+            range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type",
@@ -87,7 +87,7 @@ table! {
         },
         /// How many seconds after that.
         pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" {
-            range: DAY, words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
+            range: DAY, unit: "s", words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
             plugin: Plugin::Never,
         },
     }
@@ -96,14 +96,27 @@ table! {
     pub struct Sound {
         /// How much a press of a volume key changes, in percent.
         pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" {
-            range: Some((1., 20.)), words: "keys louder",
+            range: Some((1., 20.)), unit: "%", words: "keys louder",
             gnome: &["org.gnome.settings-daemon.plugins.media-keys volume-step"],
         },
         /// The loudest there is, in percent.
         pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" {
-            range: Some((100., 150.)), words: "over-amplification above 100 louder",
+            range: Some((100., 150.)), unit: "%", words: "over-amplification above 100 louder",
             gnome: &["org.gnome.desktop.sound allow-volume-above-100-percent"],
             import: Some(|said| Some(if said[0]?.as_bool()? { 150 } else { 100 }.into())),
+        },
+    }
+
+    /// Mice, as far as GTK's apps look at them. The compositor has nothing to do with these.
+    pub struct Mouse {
+        /// Whether the middle button pastes what is selected.
+        pub middle_click_paste: bool = false => Pointing / Shown: "Middle Click Paste" {
+            words: "primary selection clipboard button", gnome: &["org.gnome.desktop.interface gtk-enable-primary-paste"],
+        },
+        /// How long after the first click a second one makes a double click.
+        pub double_click: u32 = 400 => Pointing / Advanced: "Double Click Time" {
+            range: Some((100., 1000.)), unit: "ms", words: "delay speed button",
+            gnome: &["org.gnome.desktop.peripherals.mouse double-click"],
         },
     }
 

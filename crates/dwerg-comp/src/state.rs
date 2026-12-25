@@ -65,6 +65,8 @@ pub struct Options {
     pub wallpaper: Option<PathBuf>,
     /// The user's settings file, which is followed, or none for the defaults.
     pub settings: Option<PathBuf>,
+    /// Where what is in effect is kept, for a start at which that file has a mistake.
+    pub kept: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -209,7 +211,7 @@ impl Compositor {
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
         let (settings, watch) = match &options.settings {
-            Some(file) => settings::follow(file, &handle).map_err(|e| failed(&e))?,
+            Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
             None => Default::default(),
         };
         access.set_grants(grants(&settings));

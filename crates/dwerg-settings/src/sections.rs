@@ -42,7 +42,7 @@ table! {
         },
         /// The size of the pointer, in logical pixels.
         pub cursor_size: u32 = 24 => Appearance / Shown: "Cursor Size" {
-            range: Some((1., 256.)), words: "mouse pointer large", gnome: &["org.gnome.desktop.interface cursor-size"],
+            range: Some((1., 256.)), unit: "px", words: "mouse pointer large", gnome: &["org.gnome.desktop.interface cursor-size"],
         },
         /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
         pub colours: BTreeMap<String, Colour> = BTreeMap::new() => Appearance / File: "Colours" {
@@ -171,7 +171,7 @@ table! {
         /// Whether running apps that are not pinned are in it.
         pub running: bool = true => Bar / Advanced: "Running Apps" { words: "dash open" },
         /// The largest size of an icon in pixels, or GNOME's.
-        pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), words: "dash" },
+        pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), unit: "px", words: "dash" },
     }
 
     /// Who may do what others may not.

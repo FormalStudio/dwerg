@@ -10,7 +10,7 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 3. **Three levels.** *Shown* is on its page. *Advanced* is on the same page behind one row, "Advanced". *File* is only in the file and in the search
    of Settings, which offers to open the file at the line. A setting on a level nobody finds is the same as none, so the search covers all three.
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
-   for the import, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
+   for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
 
 ## Where a value comes from
@@ -42,9 +42,28 @@ default in code  <  plugin  <  your file
 
 > Set by **Night Colours** (a plugin) · Default: off · *Use my own value* · *Open plugin*
 
-**Both processes read both files**, on a worker, and swap the merged value whole. Every value is checked against its record. A file that is not TOML keeps
-the last good version and says which line is wrong. Otherwise each key stands on its own: a wrong value leaves that key as it was and names its line, and an unknown key is only logged. In a plugin's layer that counts as the plugin's error. Writing one key leaves the rest of the file as it is, with its comments and its line ends, also when two programs write at once. A swap costs the main
-thread a pointer; what follows from it (a new bar, other gaps) is a normal animated change.
+**Both processes read both files**, on a worker, and swap the merged value whole. A swap costs the main thread a pointer; what follows from it (a
+new bar, other gaps) is a normal animated change. Every value is checked against its record:
+
+| In the file | What happens |
+| --- | --- |
+| A wrong value | Its key stays as it was, and the line is named |
+| A key nobody knows, or one that a plugin may not set | It counts for nothing, and the line is named |
+| Text that is no TOML | The rest of the file counts. A key that is nowhere in the rest stays as it was, since it can be in the broken part |
+| More than 256 KB, or no text in UTF-8 | All stays as it was |
+
+* **"As it was" also holds at login.** What was in effect last is kept in `~/.local/state/dwerg/last-settings.toml`, which nobody edits.
+* A hundred mistakes are told for each file, and then how many more there are. In a plugin's layer a mistake is the plugin's.
+* **What can not be read or watched is tried again**, after a quarter of a second and then at longer steps up to a minute, only while it is broken.
+
+**Writing one key replaces one part of the file**: the value, its lines when the setting is reset, or a new line where there was none. All else stays byte for byte, with
+its order, its comments and its line ends. A map or a list of tables takes one such step for each value in it that changes. The value may have been wrong before; mistakes
+elsewhere stay. Not written are a file that is no TOML, since what is broken could be the key, and one that is read-only: something else makes that one, so Settings shows its keys
+as locked.
+
+**Two that write at once lose nothing.** Dwerg's own programs wait for each other. An editor does not, so the new file and the old one change places in one step, and if the old one is not
+what was read it goes back and the change is made again on top of it. Two gaps are left: file systems that can not do this, where the last look is just before the
+rename, and an editor that opened the file before ours took its place and writes more than ten milliseconds after.
 
 ## The settings
 
