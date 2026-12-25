@@ -358,6 +358,7 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
     });
     leaves(&mut keyboard, "while the keys move a window");
     tap(&mut keyboard, ESC);
+    until("the window is back where it was", || place().filter(|is| *is == was));
 
     // A key holds a switch to the first window or another layout, and the keys lead away at the first try.
     app.heard.keyboard.clear();
