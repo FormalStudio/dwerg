@@ -258,6 +258,7 @@ fn tell_report(state: &mut State) {
     let scanouts: Vec<_> = state.scanouts().collect();
     let Some(tty) = state.backend::<Tty>() else { return };
     tty.report.realtime = priority::is_raised();
+    tty.report.look_at_memory();
     tty.report.displays.clear();
     for screen in tty.card.displays.screens() {
         let mut display = screen.did.clone();
