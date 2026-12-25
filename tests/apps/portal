@@ -1,0 +1,15 @@
+#!/bin/sh
+# Has the portal ready and then becomes the program: tests/apps/portal chromium ... The desktop's session starts
+# it before any app. Without a program it says how a container gets the portal of this checkout to where the package has it.
+set -eu
+if [ $# -gt 0 ]; then
+    gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop \
+        --method org.freedesktop.portal.Settings.ReadOne org.freedesktop.appearance color-scheme
+    exec "$@"
+fi
+cd "$(dirname "$0")/../.."
+echo "-v $PWD/target/debug/dwerg-portal:/usr/lib/xdg-desktop-portal-dwerg:ro"
+for file in dbus/org.freedesktop.impl.portal.desktop.dwerg.service:dbus-1/services \
+    xdg-desktop-portal/dwerg.portal:xdg-desktop-portal/portals xdg-desktop-portal/dwerg-portals.conf:xdg-desktop-portal; do
+    echo "-v $PWD/packaging/${file%:*}:/usr/share/${file#*:}/$(basename "${file%:*}"):ro"
+done
