@@ -249,9 +249,10 @@ fn sound_is_shown_on_every_display_and_brightness_on_the_one_it_is_of() {
     press(&stage, BRIGHTER);
     let inside = osds(&stage.desk.report()).iter().position(|osd| osd.output == 1).unwrap();
     assert_eq!(open(&stage), [inside == 0, inside == 1]);
-    let now = || std::fs::read_to_string(folder.path().join("inside/brightness")).unwrap().parse::<u32>().unwrap();
+    let now = || std::fs::read_to_string(folder.path().join("inside/brightness")).unwrap();
+    // It is empty for a moment while it is written, as the kernel's own never is.
     let is = |to: u32| {
-        stage.desk.until("the light follows", |_| now() == to);
+        stage.desk.until("the light follows", |_| now() == to.to_string());
     };
     is(221);
     press(&stage, UP_KEY);
@@ -297,7 +298,7 @@ fn with_shift_only_the_display_in_use_gets_brighter() {
         press(&stage, BRIGHTER);
         hold(&stage, SHIFT, false);
         stage.settle();
-        assert_eq!(now(), then, "{outputs:?}");
+        stage.desk.until("the light is as it should be", |_| now() == then);
         light(folder.path(), 201);
     }
 }
