@@ -48,6 +48,8 @@ impl Lock {
         let home = tempfile::tempdir().unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
         let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Real, shell: Vec::new() });
+        // A test that is held up between the two halves of a key would write a letter twice.
+        desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = false".into() });
         let mut app = app(&desk);
         window_at(&desk, &mut app, "secret", (0., 0.), (1920, 1080), RED);
         let set = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(|name| format!("{name}={}", home.path().display()));
@@ -81,6 +83,17 @@ impl Lock {
     fn opens(&self) {
         self.desk.until("it is unlocked", |report| !report.locked.0);
         self.desk.until("its processes have ended", |report| report.lock.is_none());
+    }
+
+    /// Presses Enter, and gives the picture once PAM has answered. The entry is dimmer until then than in what was there.
+    fn answer(&self) -> Image {
+        let written = self.rest();
+        tap(&self.desk, ENTER);
+        self.desk.until("PAM has answered", |_| {
+            let now = self.desk.capture(1);
+            now != written && now.at(1130, 519) == written.at(1130, 519)
+        });
+        self.rest()
     }
 
     /// The picture once nothing changes any more.
@@ -126,15 +139,12 @@ fn a_wrong_password_a_pam_that_hangs_and_one_that_crashes_leave_the_way_in_open(
     let clock = lock.rest();
     lock.write("wrong");
     golden!("lock", "prompt", lock.rest());
-    tap(&lock.desk, ENTER);
-    let wrong = lock.rest();
+    let wrong = lock.answer();
     golden!("lock", "wrong", wrong);
     lock.write("noon");
-    tap(&lock.desk, ENTER);
-    golden!("lock", "told", lock.rest());
+    golden!("lock", "told", lock.answer());
     lock.write("crash");
-    tap(&lock.desk, ENTER);
-    golden!("lock", "crashed", lock.rest());
+    golden!("lock", "crashed", lock.answer());
     lock.write("hang");
     tap(&lock.desk, ENTER);
     lock.rest();
