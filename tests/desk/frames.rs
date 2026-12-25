@@ -183,7 +183,7 @@ fn a_display_that_is_off_is_given_no_frame_and_the_newest_picture_when_it_is_on(
     desk.control(&Command::Pointer { x: 320., y: 240. });
     let mut app = desk.connect();
     let window = app.window("org.example.App", (100, 100), 0xff35_84e4);
-    desk.advance(ms(100));
+    desk.advance(ms(200));
     desk.control(&Command::Power { output: 1, on: false });
     desk.control(&Command::Reset);
     app.commit(&window.surface, (100, 100), 0xff00_ff00);
