@@ -6,6 +6,8 @@
 mod decoration;
 mod popup;
 
+#[cfg(feature = "test-control")]
+use std::collections::BTreeSet;
 use std::{collections::BTreeMap, time::Duration};
 
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
@@ -72,6 +74,9 @@ pub struct Xdg {
     decorations: decoration::Decorations,
     #[cfg(feature = "test-control")]
     wishes: BTreeMap<String, Wish>,
+    /// The windows that got their wish. They come and go at once.
+    #[cfg(feature = "test-control")]
+    still: BTreeSet<WindowId>,
 }
 
 /// What a window says of itself.
@@ -109,6 +114,8 @@ impl Xdg {
             decorations: decoration::Decorations::new(display),
             #[cfg(feature = "test-control")]
             wishes: BTreeMap::new(),
+            #[cfg(feature = "test-control")]
+            still: BTreeSet::new(),
         }
     }
 
@@ -149,6 +156,17 @@ impl Xdg {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
             data.and_then(|data| Some(data.last_acked.as_ref()?.serial.is_no_older_than(&asked))).unwrap_or(false)
         })
+    }
+
+    /// Whether a window comes and goes at once.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn is_still(&self, window: WindowId) -> bool {
+        self.still.contains(&window)
+    }
+
+    #[cfg(not(feature = "test-control"))]
+    pub(crate) fn is_still(&self, _: WindowId) -> bool {
+        false
     }
 
     /// Asks a window to close.
@@ -339,8 +357,11 @@ impl State {
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
         #[cfg(feature = "test-control")]
-        self.xdg.wishes.remove(&self.xdg.info(id).app_id);
+        if self.xdg.wishes.remove(&self.xdg.info(id).app_id).is_some() {
+            self.xdg.still.insert(id);
+        }
         self.apply(Command::AddWindow(new));
+        self.window_opens(id);
         if asks {
             self.ask_for_attention(id);
         }
@@ -376,7 +397,7 @@ impl State {
 
     /// Lays the surfaces of a window into its node, which is a new one. What hung from the old one went with it.
     pub(crate) fn show_window(&mut self, id: WindowId) {
-        let (Some(root), Some(node)) = (self.xdg.surface(id).cloned(), self.window_node(id)) else { return };
+        let (Some(root), Some(node)) = (self.xdg.surface(id).cloned(), self.window_inside(id)) else { return };
         self.dismiss_popups_of(&root);
         self.drop_tree(&root);
         self.show_tree(&root, node);
@@ -426,6 +447,7 @@ impl State {
         }
         self.let_go_of(id);
         self.dismiss_popups_of(root);
+        self.window_closes(id, root);
         self.drop_tree(root);
         self.apply(Command::RemoveWindow(id));
     }

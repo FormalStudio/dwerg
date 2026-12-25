@@ -114,7 +114,7 @@ impl Desktop {
     }
 
     /// Whether a window is not minimized, nor one it is a dialog of.
-    pub(crate) fn is_shown(&self, id: WindowId) -> bool {
+    pub fn is_shown(&self, id: WindowId) -> bool {
         self.lineage(id).all(|window| !window.state.minimized)
     }
 

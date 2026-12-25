@@ -1,5 +1,6 @@
 //! What the user does with windows.
 
+mod effects;
 mod games;
 
 use std::{collections::BTreeSet, time::Duration};

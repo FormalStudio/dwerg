@@ -205,6 +205,10 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        if changes.iter().any(|change| matches!(change, Change::Window(_))) {
+            self.follow_minimized();
+        }
+        self.stack_leaving();
         self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
@@ -236,6 +240,11 @@ impl State {
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
+    pub(crate) fn window_inside(&self, window: WindowId) -> Option<NodeId> {
+        self.desktop.windows.get(&window).map(|shown| shown.inside)
+    }
+
+    /// The node a window has among the others.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
     }

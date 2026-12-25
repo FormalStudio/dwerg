@@ -157,7 +157,7 @@ fn a_window_is_drawn_again_when_the_last_output_comes_back() {
     let desk = Desk::start(&["640x480"]);
     let mut app = desk.connect();
     app.window("org.example.App", (100, 100), 0xff35_84e4);
-    desk.frame();
+    desk.advance(ms(200));
     assert_eq!(desk.capture(1).at(320, 240), BLUE);
     desk.control(&Command::Disconnect { output: 1 });
     desk.advance(ms(100));
@@ -213,6 +213,7 @@ fn with_a_large_window() -> (Desk, ScriptedClient, ScriptedClient, DwergDesktopV
     let mut app = desk.connect();
     app.window("org.example.App", (640, 480), 0xff35_84e4);
     shell.sync();
+    desk.advance(ms(200));
     (desk, shell, app, model)
 }
 
@@ -248,12 +249,12 @@ fn a_minimized_window_is_neither_seen_nor_clicked() {
     let (desk, mut shell, _app, model) = with_a_large_window();
     model.set_window_state(1, WindowState::Minimized, 1);
     shell.sync();
-    desk.advance(ms(100));
+    desk.advance(ms(500));
     assert_ne!(desk.capture(1).at(320, 240), BLUE);
     click(&desk, 320., 240.);
     assert_ne!(desk.capture(1).at(320, 240), BLUE, "the click brought it back");
     model.activate_window(1);
     shell.sync();
-    desk.advance(ms(100));
+    desk.advance(ms(500));
     assert_eq!(desk.capture(1).at(320, 240), BLUE);
 }

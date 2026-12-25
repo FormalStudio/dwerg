@@ -54,14 +54,16 @@ impl Drop for Nested {
     }
 }
 
-/// Where a colour is in the picture of the outer one, once it is there.
-fn seen(desk: &Desk, color: u32) -> [f64; 4] {
+/// Where a window of 100 by 80 is in the picture of the outer one, once it has come.
+fn seen(desk: &Desk, color: u32) -> (f64, f64) {
     let mut found = None;
-    desk.until("the colour is seen", |_| {
-        found = desk.capture(1).bounds(rgba(color));
+    desk.until("the window is seen", |_| {
+        desk.frame();
+        found = desk.capture(1).bounds(rgba(color)).filter(|bounds| bounds[2..] == [100., 80.]);
         found.is_some()
     });
-    found.unwrap()
+    let [left, top, ..] = found.unwrap();
+    (left, top)
 }
 
 fn hears(desk: &Desk, app: &mut App, what: impl Fn(&App) -> bool) {
@@ -78,8 +80,7 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     assert_eq!(desk.report().windows[0].1, "dwerg");
     let mut app = nested.connect(&desk);
     app.window((100, 80), BLUE);
-    let [left, top, width, height] = seen(&desk, BLUE);
-    assert_eq!((width, height), (100., 80.));
+    let (left, top) = seen(&desk, BLUE);
 
     desk.control(&control::Command::Pointer { x: left + 10., y: top + 20. });
     hears(&desk, &mut app, |app| app.last(&app.pointer, "Enter").is_some());

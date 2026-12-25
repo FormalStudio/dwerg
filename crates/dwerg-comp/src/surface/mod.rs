@@ -674,6 +674,9 @@ impl CompositorHandler for State {
         self.forget_turns(surface);
         self.shell_surface_lost(surface);
         self.window_surface_lost(surface);
+        if let Some(id) = self.xdg.window(surface) {
+            self.window_closes(id, surface);
+        }
         self.layer_lost(surface);
         if self.is_cursor(surface) {
             self.hide_cursor();

@@ -1,5 +1,6 @@
 //! What the user does with windows: carries them about and pulls their borders.
 
+mod effects;
 mod hand;
 mod mark;
 mod pull;
@@ -14,6 +15,7 @@ use dwerg_layout::{Edges, WindowId};
 pub struct Wm {
     hold: Option<hand::Hold>,
     mark: Option<mark::Mark>,
+    leaving: Vec<effects::Leaving>,
     pull: Option<pull::Pull>,
     /// Windows whose border was let go before they had answered, with the sides that were pulled.
     late: BTreeMap<WindowId, Edges>,
