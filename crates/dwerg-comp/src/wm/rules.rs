@@ -34,7 +34,8 @@ impl State {
     pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
         let info = self.xdg.info(new.id);
         // Any app can say that title, so not one that would lie over all the others.
-        let is_small = !hides_others(new.state) && !self.is_large(new.size, new.output);
+        let on = new.parent.and_then(|parent| self.window_output(parent)).or(new.output);
+        let is_small = !hides_others(new.state) && !self.is_large(new.size, on);
         let mut is_video = PICTURES.contains(&&*info.title) && is_small;
         if is_video {
             (new.state.level, new.state.sticky, new.floats) = (Level::Above, true, Some(true));

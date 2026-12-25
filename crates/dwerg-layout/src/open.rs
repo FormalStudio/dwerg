@@ -69,7 +69,7 @@ impl Desktop {
             // The next one to switch to, after the one in use, also where only that one's workspace is looked at.
             let last =
                 self.history.iter().rposition(|id| self.windows[id].workspace == workspace && self.is_shown(*id));
-            // The one in use can be on every workspace, and stays the last.
+            // The one in use can be in the hand, away from its workspace, and stays the last.
             let most = self.history.len() - usize::from(self.focus.is_some());
             let at = last.map_or(self.history.len().saturating_sub(1), |last| last + usize::from(is_hidden));
             self.history.insert(at.min(most), new.id);

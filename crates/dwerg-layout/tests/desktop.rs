@@ -278,12 +278,12 @@ fn a_modal_dialog_is_used_in_place_of_its_window_and_stays_in_the_middle_of_it()
 }
 
 #[test]
-fn a_window_on_every_workspace_stays_the_last_used_when_one_opens_where_it_came_from() {
+fn a_window_in_the_hand_stays_the_last_used_when_one_opens_where_it_came_from() {
     let mut desktop = desktop(1, Rules::default());
     open(&mut desktop, 1);
     let from = row(&desktop, 1)[0];
     open(&mut desktop, 2);
-    state(&mut desktop, 2, WindowState { sticky: true, ..Default::default() });
+    desktop.apply(Command::Hold(Some(w(2))));
     go(&mut desktop, 1, 1);
     assert_eq!(desktop.focus(), Some(w(2)));
     desktop.apply(Command::AddWindow(NewWindow { workspace: Some(from), ..window(3) }));
