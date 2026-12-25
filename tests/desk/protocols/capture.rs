@@ -320,6 +320,13 @@ fn a_window_is_shown_by_itself_and_goes_on_where_nobody_sees_it() {
     assert!((20..=35).contains(&answers), "{answers} in half a second");
     let image = opaque(stream.next(&desk));
     assert!(image.at(40, 30)[2] > 15, "it is an old picture");
+    // Whoever films it sees it, so it is not told that nobody does. `suspended` is 9.
+    for _ in 0..8 {
+        desk.advance(ms(500));
+        desk.frame();
+        other.sync();
+    }
+    assert!(!other.last(&window.toplevel, "Configure ").unwrap().contains("9, 0, 0, 0"));
 
     window.toplevel.destroy();
     window.xdg.destroy();

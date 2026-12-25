@@ -41,6 +41,7 @@ impl State {
         let gesture = if fingers == 3 { gestures.three_pinch } else { gestures.four_pinch };
         self.input.pinch = match gesture {
             _ if !self.has_gestures(fingers) => None,
+            Gesture::Overview if !self.may_act(Action::Overview) => None,
             Gesture::Overview => self.overview_pinched().then_some(Pinch::Overview(1.)),
             Gesture::Run(action) => Some(Pinch::Runs(action, 1.)),
             // Nothing beside each other follows a pinch.

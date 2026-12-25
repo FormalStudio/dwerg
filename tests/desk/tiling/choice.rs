@@ -14,6 +14,7 @@ const RIGHT_ARROW: u32 = 106;
 const UP_ARROW: u32 = 103;
 const DOWN_ARROW: u32 = 108;
 const END: u32 = 107;
+const RIGHT_BUTTON: u32 = 0x111;
 const SIZE: (i32, i32) = (200, 40);
 
 fn key(tiles: &Tiles, code: u32, pressed: bool) {
@@ -277,6 +278,26 @@ fn another_shortcut_leaves_the_choice_and_does_what_it_does() {
     assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), false));
     let now = shown(&mut tiles, 1);
     assert_eq!(told(&mut tiles, now), ("dwindle".into(), false));
+}
+
+#[test]
+fn a_press_on_a_window_leaves_the_choice() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    tiles.desk.control(&Command::Pointer { x: 100., y: 700. });
+    // Its menu, and the window itself.
+    for code in [RIGHT_BUTTON, LEFT] {
+        hold(&mut tiles, &part);
+        assert!(is_open(&mut tiles, &part), "{code}");
+        tiles.desk.control(&Command::Button { code, pressed: true });
+        tiles.rest();
+        assert!(!is_open(&mut tiles, &part), "{code}");
+        key(&tiles, SUPER, false);
+        tiles.desk.control(&Command::Button { code, pressed: false });
+        tiles.rest();
+        assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), false), "{code}");
+    }
 }
 
 #[test]

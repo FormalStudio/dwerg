@@ -8,11 +8,12 @@ use crate::{
     dash::{self, Dash, Typed},
     layouts::{self, Layouts},
     look::Look,
-    model::{Action, Desktop, Wanted},
+    model::{Action, Desktop, MenuOf, Wanted},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
+    window_menu::WindowMenu,
 };
 
 /// The shell with all of its surfaces.
@@ -27,6 +28,7 @@ pub struct Shell {
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
     layouts: Option<Entity<Layouts>>,
+    window_menu: Entity<WindowMenu>,
     question: Option<Entity<Ask>>,
 }
 
@@ -37,7 +39,7 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
-        let shell = cx.new(|_| Self {
+        let shell = cx.new(|cx| Self {
             settings,
             shown,
             apps,
@@ -46,6 +48,7 @@ impl Shell {
             dash: None,
             search: None,
             layouts: None,
+            window_menu: cx.new(|_| WindowMenu::default()),
             question: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -57,7 +60,18 @@ impl Shell {
         cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
+        let asked = shell.clone();
+        cx.subscribe(&desktop, move |_, of: &MenuOf, cx| asked.update(cx, |shell, cx| shell.open_window_menu(*of, cx)))
+            .detach();
         shell
+    }
+
+    fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
+        let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
+        let desktop = &self.shown.desktop;
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+            tracing::error!("no window menu: {error:#}");
+        }
     }
 
     /// Puts other settings in place of the ones in use. What stays the same draws nothing, since this comes in the middle

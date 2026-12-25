@@ -187,7 +187,7 @@
       <entry name="anchor" value="0" summary="centred under the rectangle of set_anchor, then pushed inside the output"/>
       <entry name="caret" value="1"
              summary="under the text caret, above it without room below; centred in the focused window without a caret"/>
-      <entry name="pointer" value="2" summary="at the pointer, for menus of windows"/>
+      <entry name="pointer" value="2" summary="at the pointer, or at the window whose menu a key asked for. It only fades"/>
       <entry name="center" value="3" summary="in the middle of the output"/>
     </enum>
 
@@ -731,6 +731,19 @@
       <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
     </enum>
 
+    <enum name="window_action" bitfield="true">
+      <entry name="maximize" value="1"/>
+      <entry name="move" value="2" summary="with the arrow keys or the pointer, until enter, a click or escape"/>
+      <entry name="resize" value="4" summary="the same with its edges"/>
+      <entry name="workspace_previous" value="8" summary="to the workspace before its own"/>
+      <entry name="workspace_next" value="16"/>
+      <entry name="output_left" value="32" summary="to the output on the left of its own"/>
+      <entry name="output_right" value="64"/>
+      <entry name="output_up" value="128"/>
+      <entry name="output_down" value="256"/>
+      <entry name="restore" value="512" summary="from being maximized"/>
+    </enum>
+
     <enum name="output_flags" bitfield="true">
       <entry name="primary" value="1" summary="has the bar's clock, the banners and the dialogs"/>
       <entry name="builtin" value="2" summary="the laptop's own"/>
@@ -795,6 +808,14 @@
       <description summary="move a window to a workspace"/>
       <arg name="window" type="uint"/>
       <arg name="workspace" type="uint"/>
+    </request>
+
+    <request name="act_on_window">
+      <description summary="do with a window what the window menu offers">
+        Ignored when it can not be done any more.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="action" type="uint" enum="window_action" summary="exactly one entry"/>
     </request>
 
     <request name="activate_workspace">
@@ -948,17 +969,29 @@
     <event name="switcher">
       <description summary="what the switcher has selected">
         Sent before the switcher's update and with each further key. The compositor changes the window by itself when
-        the key is let go, whether the switcher is on screen by then or not.
+        the key is let go, whether the switcher is on screen by then or not. The windows are all that it goes through, in
+        their order. With the mode apps or app_windows those of one app are together, the one used last first.
       </description>
       <arg name="window" type="uint"/>
+      <arg name="windows" type="array" summary="32 bits for each"/>
       <arg name="mode" type="uint" enum="switcher_mode"/>
     </event>
 
     <event name="window_menu">
       <description summary="the window menu is about to open for this window">
-        Sent before the popup named window-menu opens at the pointer.
+        The shell makes the popup named window-menu anew each time, with placement pointer. It opens with its first
+        picture, where the menu was asked for.
       </description>
       <arg name="window" type="uint"/>
+      <arg name="can" type="uint" enum="window_action" summary="all that can be done with it now"/>
+    </event>
+
+    <event name="window_can">
+      <description summary="something else can be done with the window of the last window_menu">
+        Sent for as long as the window has the focus. The menu closes when it has not.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="can" type="uint" enum="window_action" summary="all that can be done with it now"/>
     </event>
 
     <event name="wanted">

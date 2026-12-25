@@ -25,6 +25,7 @@ mod search;
 pub mod settings;
 mod shell;
 pub mod surface;
+mod window_menu;
 mod words;
 
 pub use shell::Shell;

@@ -119,6 +119,9 @@ pub struct DesktopState {
     across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
+    /// The size of the picture of each window that has not answered since its border was let go. It is stretched for as
+    /// long.
+    stretched: BTreeMap<WindowId, Size>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -146,6 +149,7 @@ impl DesktopState {
             windows: BTreeMap::new(),
             across: BTreeMap::new(),
             seen: BTreeMap::new(),
+            stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
@@ -236,6 +240,10 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        if changes.iter().any(|change| matches!(change, Change::Window(_))) {
+            self.follow_minimized();
+        }
+        self.stack_leaving();
         self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
@@ -268,6 +276,11 @@ impl State {
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
+    pub(crate) fn window_inside(&self, window: WindowId) -> Option<NodeId> {
+        self.desktop.windows.get(&window).map(|shown| shown.inside)
+    }
+
+    /// The node a window has among the others.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
     }

@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Style, Time};
-use dwerg_layout::{OutputId, Point, Rect};
+use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_protocol::server::{
+    dwerg_desktop_v1::WindowAction,
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
 };
@@ -31,11 +32,17 @@ pub(super) struct Opening {
     timer: Option<TimerId>,
 }
 
+/// The name of the popup that is the menu of a window.
+const WINDOW_MENU: &str = "window-menu";
+
 /// A name a key asked for before there was a surface of it.
+#[derive(Clone)]
 pub(super) struct Wanted {
     pub name: String,
     pub reason: Reason,
     since: Time,
+    /// Where on the desktop it is to open, when it opens at a point.
+    at: Option<Point>,
 }
 
 /// What a surface looks like before it opens and after it closed, and how it gets from there.
@@ -60,9 +67,8 @@ impl Entrance {
             (Role::Popup, Some(Spot::Under(anchor))) => {
                 Self { scale: 0.96, up: 6., origin: Point::new(share(anchor.x + anchor.width / 2.), 0.), ..plain(150) }
             }
-            (Role::Popup, Some(Spot::At(point))) => {
-                Self { scale: 0.96, up: 6., origin: Point::new(share(point.x), 0.), ..plain(150) }
-            }
+            // A key opens it as well, and under a still pointer its rows may not move.
+            (Role::Popup, Some(Spot::At(_))) => plain(150),
             (Role::Popup, _) => Self { scale: 0.96, ..plain(150) },
             (Role::Banner, _) => {
                 let travel = Style::new(200, Curve::EaseOutBack);
@@ -93,14 +99,18 @@ pub(crate) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
 }
 
 impl State {
-    /// The output a surface opens on: after a key the one that keys are for, which need not have a window, else the
-    /// pointer's.
+    /// The output a surface opens on: after a key the focused window's, else the pointer's.
     pub(crate) fn output_for(&self, reason: Reason) -> Option<OutputId> {
-        let keys = (reason == Reason::Key).then(|| {
-            let layout = self.desktop.layout();
-            layout.focus().and_then(|window| self.window_output(window)).or_else(|| layout.output_in_use())
-        });
-        keys.flatten().or_else(|| self.output_in_use())
+        let focused = self.desktop.layout().focus().filter(|_| reason == Reason::Key);
+        focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
+    }
+
+    /// The output that keys for windows and workspaces are for, which need not have a window. The pointer may be on
+    /// another one.
+    pub(crate) fn output_with_keys(&self) -> Option<OutputId> {
+        let layout = self.desktop.layout();
+        let focused = layout.focus().and_then(|window| self.window_output(window));
+        focused.or_else(|| layout.output_in_use()).or_else(|| self.output_in_use())
     }
 
     /// The output of the choice, for the switcher that shows it.
@@ -174,7 +184,9 @@ impl State {
             let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
             self.close_popups(Some(i), why);
         }
-        let to = self.output_of_choice(i).or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason));
+        let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
+        let named = of_point.or_else(|| self.output_of_choice(i)).or_else(|| self.output_of_caret(i));
+        let to = named.or_else(|| self.output_for(reason));
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
             // What is left of a motion on the other output is not carried over.
@@ -294,7 +306,7 @@ impl State {
         let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
         let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && there(s));
         let Some(i) = found else {
-            self.shell.wanted = Some(Wanted { name: name.to_owned(), reason, since: self.now() });
+            self.shell.wanted = Some(Wanted { name: name.to_owned(), reason, since: self.now(), at: None });
             return self.shell.desktops.iter().for_each(|d| d.wanted(name.to_owned(), output.raw()));
         };
         let s = &self.shell.surfaces[i];
@@ -317,6 +329,49 @@ impl State {
                 return self.open_later(i, left);
             }
             s.opening = Some(Opening { reason: wanted.reason, timer: None });
+            s.at = wanted.at;
+            s.wanted = Some(wanted);
+        }
+    }
+
+    /// The shell takes back a surface. When nobody closed that, it makes another one of the same name for a later call, which
+    /// opens in its place.
+    pub(super) fn want_again(&mut self, i: usize) {
+        let s = &mut self.shell.surfaces[i];
+        let wanted = s.wanted.take().filter(|_| s.open || s.opening.is_some());
+        if self.shell.wanted.is_none() {
+            self.shell.wanted = wanted;
+        }
+    }
+
+    /// Whether a popup is open or about to open that is not the menu of a window, or such a menu that can be seen.
+    pub(crate) fn has_popup_of_user(&self) -> bool {
+        let shell = &self.shell;
+        let comes = |s: &RoleSurface| s.opening.is_some() && s.name != WINDOW_MENU;
+        let wanted = shell.wanted.as_ref().filter(|wanted| self.now() - wanted.since < WANTED_FOR);
+        shell.surfaces.iter().any(|s| s.role == Role::Popup && (s.open || comes(s)))
+            || wanted.is_some_and(|wanted| wanted.name != WINDOW_MENU)
+    }
+
+    /// Has the shell make the menu of a window, which opens at this point.
+    pub(crate) fn want_menu(&mut self, window: WindowId, can: WindowAction, at: Point, reason: Reason) {
+        self.close_popups(None, Reason::Replaced);
+        self.shell.wanted = Some(Wanted { name: WINDOW_MENU.into(), reason, since: self.now(), at: Some(at) });
+        self.shell.menu = Some((window, can));
+        self.shell.desktops.iter().for_each(|to| to.window_menu(window.raw(), can));
+    }
+
+    /// Tells what can be done with the window of the last menu, when that is something else now. The menu may still be open
+    /// for as long as the window is in use.
+    pub(super) fn tell_menu(&mut self) {
+        let focus = self.desktop.layout().focus();
+        let Some((window, told)) = self.shell.menu.take().filter(|(window, _)| focus == Some(*window)) else {
+            return;
+        };
+        let can = self.can(window);
+        self.shell.menu = Some((window, can));
+        if can != told {
+            self.shell.desktops.iter().for_each(|to| to.window_can(window.raw(), can));
         }
     }
 
@@ -426,7 +481,7 @@ impl State {
         match s.placement {
             _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
             Placement::Pointer => {
-                let at = self.pointer();
+                let at = s.at.unwrap_or_else(|| self.pointer());
                 Some(Spot::At(Point::new(at.x - output.x, at.y - output.y)))
             }
             Placement::Center => Some(Spot::Middle(all)),

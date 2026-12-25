@@ -127,7 +127,7 @@ impl Desktop {
         for (i, workspace) in row.iter().enumerate() {
             let beside = i as f64 - index as f64;
             // A sticky window is on the workspace that is active now, and here on the one asked for.
-            let stacked = self.stacked_among(|window| match self.is_sticky(window.id) {
+            let stacked = self.stacked_among(|window| match self.stays(window.id) {
                 true => i == index && row.iter().any(|w| w.id == window.workspace),
                 false => window.workspace == workspace.id,
             });

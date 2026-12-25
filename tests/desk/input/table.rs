@@ -1,11 +1,7 @@
 //! Every row of the table of keys, by what comes of it.
 
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_settings::{
-    Action,
-    keys::{Scope, Side},
-    records,
-};
+use dwerg_settings::{Action, keys::Scope, records};
 
 use super::{keys::keys, *};
 use crate::windows::{
@@ -21,10 +17,21 @@ fn waits(action: Action) -> bool {
     record.about.more.waits.is_some() && !matches!(action, Action::Surface(_) | Action::Tell(_))
 }
 
-/// What does nothing for a window that is where the user put it, on the only display.
-fn has_nowhere_to_go(action: Action) -> bool {
-    matches!(action, Action::Float | Action::MoveTo(_) | Action::ToDisplay(_))
-}
+/// Rows that neither the shell nor the app hears of here, some because there is one display and no tile. `wm::acts` and
+/// `tiling` test what they do.
+const UNHEARD: &[&str] = &[
+    "move",
+    "resize",
+    "float",
+    "move-left",
+    "move-right",
+    "move-up",
+    "move-down",
+    "to-display-left",
+    "to-display-right",
+    "to-display-up",
+    "to-display-down",
+];
 
 /// Nine workspaces with a window on each, and two on the fifth, which is seen. A window of it has the focus.
 struct Scene {
@@ -68,7 +75,8 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::Close => of("Close"),
         Action::Unmaximise | Action::Restore => ("Window {".into(), &["Alt+F10"]),
         Action::Minimise | Action::Maximise | Action::ToggleMaximised | Action::Fullscreen => of("Window {"),
-        Action::Tile(Side::Left | Side::Right) => of("Configure {"),
+        Action::Tile(_) | Action::TileCorner(_) => of("Configure {"),
+        Action::WindowMenu => of("WindowMenu {"),
         Action::Workspace(5) => ("Workspace {".into(), &["Super+4"]),
         Action::ToWorkspace(5) => ("Window {".into(), &["Super+4"]),
         Action::Workspace(_) | Action::WorkspaceNext | Action::WorkspacePrevious => of("Workspace {"),
@@ -98,12 +106,16 @@ fn heard(scene: &mut Scene) -> Vec<String> {
 #[test]
 fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
     let modifiers = |keys: &[u32]| keys.iter().filter(|key| [CTRL, ALT, SHIFT].contains(key)).count();
+    let unheard = |action: Action| UNHEARD.contains(&action.name());
+    for name in UNHEARD {
+        assert!(Action::named(name).is_some(), "{name}");
+    }
     let (mut now, mut rows) = (scene(), 0);
     // `inhibit.rs` has an app to take the shortcuts back from.
     let here = |action: &Action| action.scope() != Scope::Tiled && *action != Action::RestoreShortcuts;
     for action in Action::all().filter(here) {
-        let nothing = waits(action) || has_nowhere_to_go(action);
-        let (comes, before) = if nothing { (String::new(), &[][..]) } else { comes_of(action) };
+        let (comes, before) =
+            if waits(action) || unheard(action) { (String::new(), &[][..]) } else { comes_of(action) };
         for shortcut in action.default_shortcuts() {
             for first in before {
                 press(&now.desk, &keys(&first.parse().unwrap()));
@@ -117,7 +129,10 @@ fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
             let typed = now.app.told(&now.app.keyboard).into_iter().filter(|event| event.starts_with("Key ")).count();
             assert!(typed <= 2 * modifiers(&keys), "{shortcut}: {typed}");
             let heard = heard(&mut now);
-            if nothing {
+            if unheard(action) {
+                assert_eq!(heard, [""; 0], "{shortcut}");
+                now = scene();
+            } else if waits(action) {
                 assert_eq!(heard, [""; 0], "{shortcut}: does something now, so it waits for nobody");
             } else {
                 assert!(heard.iter().any(|event| event.starts_with(&comes)), "{shortcut}: {heard:?}, no {comes}");

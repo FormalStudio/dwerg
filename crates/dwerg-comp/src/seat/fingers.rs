@@ -14,10 +14,10 @@ use smithay::{
     utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
+use super::Holder;
 use crate::{
     State,
     desktop::{Hand, Swiped},
-    shell::Holder,
 };
 
 /// A finger that is on a screen.

@@ -1,6 +1,7 @@
 //! How the menus of the shell, and the names of what the pointer is on, come and go.
 
 use dwerg_comp::control::Command;
+use dwerg_protocol::client::dwerg_surface_v1::{Attach, Curve, Driver, Kind};
 use dwerg_test::{Desk, Role};
 use wayland_client::Proxy;
 use wayland_protocols::xdg::shell::client::xdg_positioner::{Anchor, Gravity, XdgPositioner};
@@ -281,10 +282,44 @@ fn a_pointer_that_rests_does_not_move_over_a_menu_that_grows_under_it() {
 }
 
 #[test]
+fn a_pointer_that_rests_does_not_move_over_a_popup_that_opens_under_it() {
+    for (output, framed) in [("640x480@1000", false), ("640x480@1000", true), ("800x600@1000*1.25", false)] {
+        let desk = Desk::start(&[output]);
+        let mut shell = shell(&desk);
+        point(&desk, 210., 105.);
+        let part = shell.part(Role::Popup, "quick-settings", None, (300, 200));
+        shell.fill(&part, (300, 200), BLACK);
+        if framed {
+            // It grows to the left and down, and its picture stays where it is.
+            part.role.add_part(Kind::Frame, Attach::Surface, 0, Driver::Track, 1, 0., 0.);
+            part.role.add_stop(0, 0., 0., 20., 0., 280., 150., 0., 0., 0., 1., 0);
+            part.role.add_stop(1, 0., 0., 0., 0., 300., 200., 0., 0., 0., 1., 0);
+            part.role.set_track(1, 1., 100, Curve::EaseOutQuad);
+        }
+        shell.sync();
+        shell.forget();
+        part.role.open();
+        part.surface.commit();
+        shell.sync();
+        rest(&desk);
+        shell.sync();
+        let told = shell.told(&shell.pointer);
+        let [enter] = told.iter().filter(|event| event.starts_with("Enter")).collect::<Vec<_>>()[..] else {
+            panic!("{output}, {framed}: {told:?}")
+        };
+        // The picture has its corner at 170, 8. With the frame, which is in the middle at its first stop, it is at 160.
+        let x = if framed { 50. } else { 40. };
+        assert!(enter.contains(&format!("surface_x: {x:?}, surface_y: 97.0")), "{output}, {framed}: {enter}");
+        assert!(!told.iter().any(|event| event.starts_with("Motion")), "{output}, {framed}: {told:?}");
+    }
+}
+
+#[test]
 fn a_menu_goes_with_its_output_and_those_of_apps_have_no_motion() {
     let desk = Desk::start(&["640x480@1000", "640x480"]);
     let (mut app, mut shell) = (app(&desk), shell(&desk));
     let window = app.window((640, 480), BLACK);
+    desk.advance(ms(200));
     let popup = app.bare_popup(Some(&window.xdg), &app.below((100, 60), (10, 10, 20, 20)));
     app.show_popup(&popup, (100, 60), BLUE);
     desk.advance(ms(1));

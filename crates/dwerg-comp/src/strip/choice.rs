@@ -1,7 +1,7 @@
 //! Which layout a workspace and a display have by the user's choice, and the key that goes through the layouts.
 
 use dwerg_layout::{Command, OutputId, WorkspaceId};
-use dwerg_protocol::server::{dwerg_desktop_v1::DwergDesktopV1, dwerg_surface_v1::Reason};
+use dwerg_protocol::server::dwerg_desktop_v1::DwergDesktopV1;
 use smithay::{input::keyboard::ModifiersState, reexports::wayland_server::protocol::wl_surface::WlSurface};
 
 use super::rules::{LAYOUTS, named};
@@ -52,7 +52,7 @@ impl State {
             None => {}
         }
         let layout = self.desktop.layout();
-        let on = self.output_for(Reason::Key).and_then(|output| Some((output, layout.active_workspace(output)?)));
+        let on = self.output_with_keys().and_then(|output| Some((output, layout.active_workspace(output)?)));
         let Some((output, workspace, now)) = on.and_then(|(output, on)| Some((output, on, layout.layout(on)?))) else {
             return;
         };

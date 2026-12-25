@@ -217,27 +217,21 @@ pub(super) static ROWS: &[Row] = &[
     row(ToggleMaximised, "toggle-maximised", "Maximize or Restore Window", OnWindows, &["Alt+F10"])
         .gnome(Gnome::whole(wm!("toggle-maximized"))),
     row(Fullscreen, "fullscreen", "Fullscreen", OnWindows, &[]).gnome(Gnome::whole(wm!("toggle-fullscreen"))),
-    row(Move, "move", "Move Window with the Keyboard", OnWindows, &["Alt+F7"])
-        .gnome(Gnome::whole(wm!("begin-move")))
-        .waits("2C"),
+    row(Move, "move", "Move Window with the Keyboard", OnWindows, &["Alt+F7"]).gnome(Gnome::whole(wm!("begin-move"))),
     row(Resize, "resize", "Resize Window with the Keyboard", OnWindows, &["Alt+F8"])
-        .gnome(Gnome::whole(wm!("begin-resize")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("begin-resize"))),
     row(WindowMenu, "window-menu", "Window Menu", OnWindows, &["Alt+space"])
-        .gnome(Gnome::whole(wm!("activate-window-menu")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("activate-window-menu"))),
     free(Tile(Side::Left), "tile-left", "Tile Window at the Left", &["Super+Left", "Super+KP_4"])
         .gnome(Gnome::beside(mutter!("toggle-tiled-left"), &["Super+KP_4"])),
     free(Tile(Side::Right), "tile-right", "Tile Window at the Right", &["Super+Right", "Super+KP_6"])
         .gnome(Gnome::beside(mutter!("toggle-tiled-right"), &["Super+KP_6"])),
-    free(Tile(Side::Up), "tile-top", "Tile Window at the Top", &["Super+KP_8"]).waits("2C"),
-    free(Tile(Side::Down), "tile-bottom", "Tile Window at the Bottom", &["Super+KP_2"]).waits("2C"),
-    free(TileCorner(Corner::TopLeft), "tile-top-left", "Tile Window at the Top Left", &["Super+KP_7"]).waits("2C"),
-    free(TileCorner(Corner::TopRight), "tile-top-right", "Tile Window at the Top Right", &["Super+KP_9"]).waits("2C"),
-    free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"])
-        .waits("2C"),
-    free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"])
-        .waits("2C"),
+    free(Tile(Side::Up), "tile-top", "Tile Window at the Top", &["Super+KP_8"]),
+    free(Tile(Side::Down), "tile-bottom", "Tile Window at the Bottom", &["Super+KP_2"]),
+    free(TileCorner(Corner::TopLeft), "tile-top-left", "Tile Window at the Top Left", &["Super+KP_7"]),
+    free(TileCorner(Corner::TopRight), "tile-top-right", "Tile Window at the Top Right", &["Super+KP_9"]),
+    free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"]),
+    free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"]),
     // Tiling layouts
     row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]),
     row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),

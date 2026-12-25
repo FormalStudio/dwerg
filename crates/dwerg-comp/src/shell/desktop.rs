@@ -74,6 +74,9 @@ impl State {
         self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
+        if changes.iter().any(is_news) {
+            self.tell_menu();
+        }
         let other_layouts = self.other_layouts();
         let is_told = changes.iter().any(is_news) || !other_layouts.is_empty();
         for to in self.shell.desktops.iter().filter(|_| is_told) {
@@ -243,6 +246,12 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.apply(Command::MoveToWorkspace { window, workspace });
                 }
             }
+            Request::ActOnWindow { window, action } => match action {
+                WEnum::Value(action) if action.bits().count_ones() == 1 => {
+                    WindowId::new(window).into_iter().for_each(|window| state.act_on(window, action));
+                }
+                _ => object.post_error(Error::InvalidState, "not one thing to do with a window"),
+            },
             Request::ActivateWorkspace { workspace } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {
                     state.apply(Command::ActivateWorkspace(workspace));
