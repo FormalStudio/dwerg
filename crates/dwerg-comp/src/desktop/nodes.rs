@@ -88,6 +88,11 @@ struct Place {
 #[derive(Debug)]
 pub(super) struct Shown {
     pub node: NodeId,
+    /// In that one, with all that is seen of the window. It moves when the window comes or goes.
+    pub inside: NodeId,
+    pub minimized: bool,
+    /// It is minimized and still seen.
+    pub goes: bool,
     pub output: OutputId,
     pub workspace: WorkspaceId,
     /// Which of [`WINDOW_LAYERS`].
@@ -190,25 +195,13 @@ impl Plan {
         }
         for (window, rect) in placement.windows {
             // A sticky one is in the workspace in front, wherever it belongs.
-            let on = if is_sticky(layout, window) { Some(active) } else { of(window) };
+            let on = if layout.stays(window) { Some(active) } else { of(window) };
             let Some((small, large)) = on.and_then(|on| Some((place(on)?, *spaces.get(&on)?))) else { continue };
             let large = rect.mapped(small, Rect { x: 0., y: 0., ..large });
             windows.insert(window, large);
         }
         Self { front, spaces, windows, step: (!grid).then_some(step), beside }
     }
-}
-
-/// Whether a window stays where it is while the workspaces change.
-fn is_sticky(layout: &Desktop, window: WindowId) -> bool {
-    let mut at = layout.window(window);
-    while let Some(window) = at {
-        if window.state.sticky {
-            return true;
-        }
-        at = window.parent.and_then(|parent| layout.window(parent));
-    }
-    false
 }
 
 /// The workspaces to show: those of the layout, and those it has given up behind what they were behind.
@@ -307,6 +300,7 @@ impl DesktopState {
             if let Change::WindowRemoved(id) = change
                 && let Some(shown) = self.windows.remove(id)
             {
+                self.stretched.remove(id);
                 scene.remove(shown.node);
             }
         }
@@ -336,17 +330,71 @@ impl DesktopState {
         windows.into_iter().for_each(|id| self.put_window(scene, id));
     }
 
+    /// The pull of a window's border has ended. What it has not answered is seen in the size it was asked for.
+    pub(crate) fn stretch(&mut self, id: WindowId, picture: Option<Size>) {
+        match picture {
+            Some(picture) => drop(self.stretched.insert(id, picture)),
+            None => drop(self.stretched.remove(&id)),
+        }
+    }
+
+    /// A stretched window has another picture, or one of the size it was asked for.
+    pub(crate) fn still_stretched(&mut self, scene: &mut Scene, id: WindowId, picture: Option<Size>) {
+        if self.stretched.get(&id).is_some_and(|before| picture != Some(*before)) {
+            self.stretch(id, picture);
+            self.put_window(scene, id);
+        }
+    }
+
     /// Where the screen has a window on the desktop.
     pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
-        let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture: None });
+        let picture = self.stretched.get(&id).copied();
+        let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture });
         self.seen.get(&id).copied().or_else(own)
+    }
+
+    /// The windows that are minimized or not other than the last time, whether they are, and whether they were still on
+    /// their way.
+    pub(crate) fn take_minimized(&mut self) -> Vec<(WindowId, bool, bool)> {
+        let mut changed = Vec::new();
+        for (id, shown) in &mut self.windows {
+            let minimized = !self.layout.is_shown(*id);
+            if std::mem::replace(&mut shown.minimized, minimized) != minimized {
+                changed.push((*id, minimized, std::mem::take(&mut shown.goes)));
+            }
+        }
+        changed
+    }
+
+    /// What moves of a window that is minimized and still seen.
+    pub(crate) fn going(&self, id: WindowId) -> Option<NodeId> {
+        self.windows.get(&id).filter(|shown| shown.goes).map(|shown| shown.inside)
+    }
+
+    /// Whether a window that is minimized is still seen.
+    pub(crate) fn show_minimized(&mut self, scene: &mut Scene, id: WindowId, goes: bool) {
+        if let Some(shown) = self.windows.get_mut(&id).filter(|shown| shown.minimized) {
+            shown.goes = goes;
+            if let Some(node) = scene.node_mut(shown.node) {
+                node.visible = goes;
+            }
+        }
+    }
+
+    /// Gives a window's node away, with what is in it and the one right over it.
+    pub(crate) fn leave(&mut self, scene: &Scene, id: WindowId) -> Option<(NodeId, NodeId, Option<NodeId>)> {
+        let shown = self.windows.remove(&id)?;
+        let mut spaces = self.screens.get(&shown.output)?.spaces.iter();
+        let parent = spaces.find(|space| space.id == shown.workspace)?.nodes[shown.layer];
+        let over = scene.children(parent).iter().skip_while(|node| **node != shown.node).nth(1);
+        Some((shown.node, shown.inside, over.copied()))
     }
 
     /// A window that is nowhere but on the desktop has another place there.
     fn put_window(&mut self, scene: &mut Scene, id: WindowId) {
         let Some((seen, shown)) = self.seen(id).zip(self.windows.get_mut(&id)) else { return };
         let Some(on) = self.layout.output(shown.output) else { return };
-        if is_sticky(&self.layout, id) {
+        if self.layout.stays(id) {
             return self.arrange(scene, Time::ZERO);
         }
         let (x, y) = (seen.rect.x - on.rect.x, seen.rect.y - on.rect.y);
@@ -481,10 +529,11 @@ impl DesktopState {
 
         let rested = if self.play { self.rested } else { View::Desktop };
         let mut stacks: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        let windows: Vec<_> =
+        let mut windows: Vec<_> =
             self.layout.workspaces(output).flat_map(|w| w.windows.iter().map(|id| (w.id, *id))).collect();
+        windows.sort_by_key(|(_, id)| self.layout.is_held(*id));
         for (on, id) in windows {
-            let sticky = is_sticky(&self.layout, id);
+            let sticky = self.layout.stays(id);
             let on = if sticky { active } else { on };
             let Some((index, space)) = screen.spaces.iter().enumerate().find(|(_, space)| space.id == on) else {
                 continue;
@@ -569,21 +618,23 @@ impl DesktopState {
             // dragged.
             let whole = part != Part::None && !self.play;
             let placed = self.layout.is_placed(id);
-            let node = match known {
+            let (node, inside, minimized, goes) = match known {
                 Some(shown) => {
                     if (shown.workspace, shown.layer, shown.output) != (on, layer, output) {
                         scene.reparent(shown.node, parent);
                     }
-                    shown.node
+                    (shown.node, shown.inside, shown.minimized, shown.goes)
                 }
                 None => {
-                    let Some(node) = scene.insert(parent, Node::new(Rect::default(), Content::None)) else { continue };
+                    let bare = || Node::new(Rect::default(), Content::None);
+                    let Some(node) = scene.insert(parent, bare()) else { continue };
+                    let Some(inside) = scene.insert(node, bare()) else { continue };
                     self.bare.push(id);
-                    node
+                    (node, inside, !self.layout.is_shown(id), false)
                 }
             };
             let listed = window.listed;
-            let shown = Shown { node, output, workspace: on, layer, part, size, x, y, scale };
+            let shown = Shown { node, inside, minimized, goes, output, workspace: on, layer, part, size, x, y, scale };
             if let Some(node) = scene.node_mut(node) {
                 let value = |number: &Number| number.value(follows.0, follows.1);
                 node.rect = RectValue {
@@ -599,7 +650,7 @@ impl DesktopState {
                 // Beside its workspace is another one then.
                 node.confined = in_strip && (self.play || sliding);
                 node.transform.stretch = (stretch.0.into(), stretch.1.into());
-                node.visible = desktop.is_some();
+                node.visible = desktop.is_some() || goes;
                 node.snap = match node.snap {
                     _ if whole => Snap::Whole,
                     _ if placed => Snap::Edges,

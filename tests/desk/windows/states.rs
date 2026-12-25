@@ -45,7 +45,7 @@ fn a_window_that_opened_with_the_size_of_a_state_chooses_its_own_when_it_leaves_
         app.sync();
         assert!(is_sized(&app, &window, (0, 0)), "{}", configured(&app, &window));
         answer(&mut app, &window, (200, 100));
-        desk.frame();
+        desk.advance(ms(500));
         let middle = Some([220., 190., 200., 100.]);
         assert_eq!(desk.capture(1).bounds(rgba(GREEN)), middle, "it lies where a new one would");
 
@@ -120,7 +120,7 @@ fn a_window_goes_to_the_output_it_asks_to_be_fullscreen_on() {
         app.sync();
         assert!(is_sized(&app, &window, (800, 600)), "{}", configured(&app, &window));
         answer(&mut app, &window, (800, 600));
-        desk.frame();
+        desk.advance(ms(200));
         assert_eq!(desk.capture(2).at(400, 300), rgba(GREEN));
         assert_ne!(desk.capture(1).at(320, 240), rgba(GREEN));
     }
@@ -187,4 +187,23 @@ fn a_window_out_of_sight_for_3_s_hears_it_and_so_with_its_first_pixel() {
     assert!(!suspended(&mut app, &window));
     desk.advance(ms(200));
     assert!(suspended(&mut app, &window) && !suspended(&mut app, &beside));
+    // One that opens again is a new one.
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    app.sync();
+    window.surface.commit();
+    assert!(!suspended(&mut app, &window));
+}
+
+#[test]
+fn a_window_maximized_for_its_size_has_a_smaller_one_to_go_back_to() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = app.window((1250, 780), GREEN);
+    app.sync();
+    assert!(is_sized(&app, &window, (1280, 800)), "{}", configured(&app, &window));
+    answer(&mut app, &window, (1280, 800));
+    window.toplevel.unset_maximized();
+    app.sync();
+    assert!(is_sized(&app, &window, (1144, 714)), "{}", configured(&app, &window));
 }

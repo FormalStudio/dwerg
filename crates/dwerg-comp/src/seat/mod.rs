@@ -8,6 +8,7 @@
 mod behind;
 mod cursor;
 mod fingers;
+mod holder;
 mod text_input;
 mod theme;
 
@@ -33,9 +34,10 @@ use crate::{
     desktop::Hand,
     input::hotkeys::Down,
     lock,
-    shell::Holder,
     surface::{root_of, takes_input},
 };
+
+pub(crate) use holder::Holder;
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
@@ -47,6 +49,9 @@ pub(crate) struct Pressed {
     /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
     pub clients: Vec<ClientId>,
     pub first: Serial,
+    last: Serial,
+    /// No menu of a window has opened for it yet.
+    opens_menu: bool,
 }
 
 /// The one seat.
@@ -167,7 +172,10 @@ impl State {
         let takes = |node, point| {
             let Some((root, shown)) = surfaces.get(&node) else { return false };
             let base = self.xdg.base(root);
+            // One that is minimized is still seen on its way.
+            let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
             takes_input(&shown.surface, shown.at(point))
+                && is_there
                 && self.modal_lets(&base)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
@@ -204,14 +212,25 @@ impl State {
 
     /// The pointer moved to a place on the desktop.
     pub(crate) fn pointer_moved(&mut self, to: Point) {
+        let from = self.pointer();
         self.set_pointer(to);
         if self.pointer_holds() {
             self.drag_moved(to);
         }
         if self.pointer_has_window() {
-            self.window_dragged(to);
+            self.window_dragged_by_pointer(from, to);
         }
         self.pointer_drags(to);
+        self.pointer_came();
+    }
+
+    /// The desktop puts the pointer somewhere, and what that holds stays where it is.
+    pub(crate) fn pointer_put(&mut self, to: Point) {
+        self.set_pointer(to);
+        self.pointer_came();
+    }
+
+    fn pointer_came(&mut self) {
         self.seats.sent = None;
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
@@ -333,6 +352,9 @@ impl State {
             closed |= self.shell_pressed(root.as_ref());
         }
         if closed {
+            if let Some(pressed) = &mut self.seats.pressed {
+                pressed.opens_menu = false;
+            }
             self.refresh_focus();
             self.refresh_pointer();
             self.redraw_all();
@@ -366,6 +388,9 @@ impl State {
             return self.drop_drag();
         } else if !pressed && self.holds_window(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
+            return self.drop_window();
+        } else if pressed && self.holds_window(Holder::Keys) {
+            self.seats.swallowed_buttons.insert(button);
             return self.drop_window();
         } else if pressed && (self.drags() || self.has_window()) {
             self.seats.swallowed_buttons.insert(button);
@@ -428,12 +453,27 @@ impl State {
         let before = self.seats.pressed.as_ref().filter(|before| before.clients == clients);
         let first = before.map_or(last, |before| before.first);
         self.clients_were_used(&clients);
-        self.seats.pressed = Some(Pressed { clients, first });
+        self.seats.pressed = Some(Pressed { clients, first, last, opens_menu: true });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
     pub(crate) fn pressed(&self) -> Option<&Pressed> {
         self.seats.pressed.as_ref()
+    }
+
+    /// Whether a client was pressed on last, and the serial it gives is of that.
+    pub(crate) fn was_pressed_on(&self, client: &ClientId, serial: Serial) -> bool {
+        let pressed = self.pressed().filter(|pressed| pressed.clients.contains(client));
+        pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
+    }
+
+    /// Whether a client can have the menu of its window for the press of this serial, which is the last one and good for one
+    /// menu.
+    pub(crate) fn take_press_for_menu(&mut self, client: &ClientId, serial: Serial) -> bool {
+        let pressed = self.seats.pressed.as_mut().filter(|pressed| pressed.clients.contains(client));
+        let fits =
+            |pressed: &mut Pressed| serial.is_no_older_than(&pressed.last) && std::mem::take(&mut pressed.opens_menu);
+        pressed.is_some_and(fits)
     }
 
     /// A button came up that no finger let go of. What the desktop would do for a click or a drop is not done.
@@ -476,6 +516,7 @@ impl State {
         }
         let ended = pressed
             && (key == ESCAPE && self.empty_hands()
+                || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());

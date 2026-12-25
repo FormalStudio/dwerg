@@ -668,7 +668,7 @@ impl Desktop {
     /// window it is a dialog of is minimized.
     pub fn is_visible(&self, id: WindowId) -> bool {
         let shown = |w: &Window| self.screens.values().any(|screen| screen.active == w.workspace);
-        (self.is_sticky(id) || self.windows.get(&id).is_some_and(shown)) && self.is_shown(id)
+        (self.stays(id) || self.windows.get(&id).is_some_and(shown)) && self.is_shown(id)
     }
 
     /// The output the middle of a rectangle is on.

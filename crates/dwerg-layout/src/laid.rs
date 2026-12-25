@@ -346,7 +346,8 @@ impl Desktop {
         windows
     }
 
-    pub(crate) fn is_held(&self, id: WindowId) -> bool {
+    /// Whether a window is in the user's hand. It is seen on whatever workspace they go to.
+    pub fn is_held(&self, id: WindowId) -> bool {
         self.held.as_ref().is_some_and(|held| held.window == id)
     }
 
