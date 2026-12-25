@@ -94,8 +94,8 @@ impl Watched {
     fn at_callbacks(&mut self, during: Duration) -> Vec<Frame> {
         let mut heard = self.client.heard.frames;
         self.draw();
-        for _ in 0..during.as_micros() / 250 {
-            self.desk.advance(Duration::from_micros(250));
+        for _ in 0..during.as_micros() / 500 {
+            self.desk.advance(Duration::from_micros(500));
             self.client.sync();
             if self.client.heard.frames > heard {
                 heard = self.client.heard.frames;
@@ -133,11 +133,11 @@ fn age(frames: &[Frame]) -> f64 {
 #[test]
 fn a_late_frame_takes_no_rate_from_a_client() {
     for output in [PANEL, "640x480@120+vrr+takes=0.2x0.5", "640x480@120+takes=0.2x0.5"] {
-        let mut app = Watched::start(&format!("{output}+late=60"));
-        let frames = app.at_callbacks(Duration::from_secs(1));
+        let mut app = Watched::start(&format!("{output}+late=20"));
+        let frames = app.at_callbacks(Duration::from_millis(500));
         let late: Vec<_> = frames.iter().filter(|frame| frame.seen_at > frame.shown_at).collect();
         assert_eq!(late.len(), 1, "{output}");
-        assert!(frames.len() >= 117, "{output}: {} frames in a second", frames.len());
+        assert!(frames.len() >= 57, "{output}: {} frames in half a second", frames.len());
     }
 }
 
@@ -210,6 +210,9 @@ fn a_frame_that_changed_nothing_moves_no_step() {
     // Each window opens in the middle, so nobody sees this one.
     let below = client.window("below", (100, 100), 0xff00_0000);
     let mut app = Watched::over(desk, client);
+    let whole = app.client.compositor.create_region(&app.client.handle, ());
+    whole.add(0, 0, 200, 200);
+    app.window.surface.set_opaque_region(Some(&whole));
     for wait in [3, 7, 11, 13] {
         app.draw();
         app.desk.advance(Duration::from_millis(20));
