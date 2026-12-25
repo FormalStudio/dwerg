@@ -107,6 +107,48 @@ fn a_swipe_is_the_same_each_time_and_at_each_speed_of_a_flat_pointer() {
 }
 
 #[test]
+fn three_fingers_drag_with_the_button_when_the_settings_say_so() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::touchpad(PAD);
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    let gestures = app.bind::<ZwpPointerGesturesV1>().get_swipe_gesture(&app.pointer, &app.handle, ());
+    listen(&desk, 1);
+    // Upwards, which opens the overview when three fingers do not drag. libinput takes the fast one for a swipe.
+    let mut run = |app: &mut App, toml: &str, steps: u32| {
+        settings(&desk, toml);
+        desk.control(&Command::Pointer { x: 200., y: 400. });
+        app.sync();
+        app.forget();
+        pad.begin();
+        pad.fingers(3, (15., 50.), (0., -30.), steps);
+        pad.lift(3);
+        until("the fingers are done", || {
+            app.sync();
+            let up = app.told(&app.pointer).iter().any(|event| event.contains("(Released)"));
+            let ended =
+                app.told(&gestures).iter().any(|event| event.starts_with("End") && event.contains("cancelled: 0"));
+            (up || ended).then_some(up)
+        })
+    };
+    let drags = "touchpad.three-finger-drag = true";
+    assert!(run(&mut app, drags, 150), "slowly it is a drag");
+    let events = app.told(&app.pointer);
+    let of = |kind: &str| events.iter().position(|event| event.starts_with("Button") && event.contains(kind)).unwrap();
+    let (down, up) = (of("(Pressed)"), of("(Released)"));
+    assert!(events[down].contains("button: 272"), "{}", events[down]);
+    let moves = events[down..up].iter().filter(|event| event.starts_with("Motion")).count();
+    assert!(moves > 20, "{events:?}");
+    let at = desk.report().pointer;
+    assert!(at.1 < 350., "{at:?}");
+    assert!(!run(&mut app, drags, 20), "fast it is the app's, and not the overview's");
+    assert!(!run(&mut app, NO_GESTURES, 150), "and always when they do not drag");
+}
+
+#[test]
 fn the_overview_follows_a_swipe_to_the_same_place_each_time() {
     if !has_devices() {
         return;

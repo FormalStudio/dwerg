@@ -286,6 +286,9 @@ fn a_workspace_has_the_users_layout_or_that_of_its_number_its_display_or_all() {
         (names(&desktop, 1), names(&desktop, 2)),
         (vec!["row".into(), "halves".into(), "free".into()], vec!["row".into()])
     );
+    // The one that a display beside the primary one always has is not one of the three.
+    let numbers = |raw| row(&desktop, raw).into_iter().map(|id| desktop.number(id)).collect::<Vec<_>>();
+    assert_eq!((numbers(1), numbers(2)), (vec![Some(1), Some(2), Some(3)], vec![None]));
     // Without a fixed count no workspace has a number that stays.
     desktop.apply(Command::SetRules(Rules { count: Count::Dynamic, ..fixed }));
     assert_eq!(names(&desktop, 1), ["halves"; 2]);
@@ -298,6 +301,53 @@ fn a_workspace_has_the_users_layout_or_that_of_its_number_its_display_or_all() {
     assert_eq!(names(&desktop, 2), ["free", "row"]);
     desktop.apply(set(None));
     assert_eq!(names(&desktop, 2), ["row"; 2]);
+}
+
+#[test]
+fn a_choice_for_a_number_counts_until_the_settings_say_it_or_something_new() {
+    let said = |layout: Option<&'static dyn Layout>| {
+        let workspaces = layout.map(|layout| (1, layout)).into_iter().collect();
+        let tiling = Tiling { layout: &Halves, workspaces, ..Tiling::default() };
+        Command::SetRules(Rules { tiling, ..rules(Count::Fixed(2), Displays::Primary) })
+    };
+    let (row_, free): (&'static dyn Layout, &'static dyn Layout) = (&Row, &Free);
+    let mut desktop = desktop(1, Rules::default());
+    desktop.apply(said(None));
+    let workspace = row(&desktop, 1)[0];
+    let choose = |desktop: &mut Desktop, layout| _ = desktop.apply(Command::SetLayout { workspace, layout });
+    let own = |desktop: &Desktop| desktop.own_layout(workspace).map(|layout| layout.name().to_owned());
+    assert_eq!((desktop.number(workspace), own(&desktop)), (Some(1), None));
+
+    // The file is behind with two choices, and each comes through it late.
+    choose(&mut desktop, Some(row_));
+    choose(&mut desktop, Some(free));
+    for late in [None, Some(row_), Some(free)] {
+        desktop.apply(said(late));
+        assert_eq!(own(&desktop).as_deref(), Some("free"), "{late:?}");
+    }
+    // By now what the user writes by hand counts, also what was chosen before.
+    desktop.apply(said(Some(row_)));
+    assert_eq!(own(&desktop).as_deref(), Some("row"));
+
+    // As its display, which the file does not say yet.
+    choose(&mut desktop, None);
+    desktop.apply(said(Some(row_)));
+    assert_eq!((own(&desktop), desktop.layout(workspace).unwrap().name()), (None, "halves"));
+    desktop.apply(said(None));
+    desktop.apply(said(Some(row_)));
+    assert_eq!(own(&desktop).as_deref(), Some("row"));
+
+    // Something new in the file is the user's too, while a choice is on its way there.
+    choose(&mut desktop, Some(free));
+    desktop.apply(said(None));
+    assert_eq!(own(&desktop), None);
+
+    // A choice for a workspace without a number ends when it gets one.
+    desktop.apply(Command::SetRules(Rules::default()));
+    choose(&mut desktop, Some(free));
+    assert_eq!((desktop.number(workspace), own(&desktop).as_deref()), (None, Some("free")));
+    desktop.apply(said(Some(row_)));
+    assert_eq!(own(&desktop).as_deref(), Some("row"));
 }
 
 #[test]

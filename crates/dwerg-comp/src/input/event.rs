@@ -52,8 +52,11 @@ pub enum HandEvent {
     TouchCancelled,
     /// A pen or another tool of a drawing tablet.
     Tool(ToolEvent),
-    /// This many fingers on the touchpad.
-    SwipeBegun(u32),
+    /// This many fingers on the touchpad, and whether the desktop does nothing with them.
+    SwipeBegun {
+        fingers: u32,
+        for_app: bool,
+    },
     SwipeMoved(Point),
     SwipeEnded {
         cancelled: bool,
@@ -108,7 +111,7 @@ impl State {
             | E::TouchUp { .. }
             | E::TouchCancelled
             | E::Tool(ToolEvent { did: ToolDid::Tip(_) | ToolDid::Button { .. }, .. })
-            | E::SwipeBegun(_)
+            | E::SwipeBegun { .. }
             | E::SwipeMoved(_)
             | E::SwipeEnded { .. }
             | E::PinchBegun(_)
@@ -145,7 +148,7 @@ impl State {
             E::TouchUp { finger } => self.touch_up(finger),
             E::TouchCancelled => self.touch_cancelled(),
             E::Tool(event) => self.tool_did(event),
-            E::SwipeBegun(fingers) => self.swipe_begun(fingers),
+            E::SwipeBegun { fingers, for_app } => self.swipe_begun(fingers, for_app),
             E::SwipeMoved(by) => self.swipe_moved(by),
             E::SwipeEnded { cancelled } => self.swipe_ended(cancelled),
             E::PinchBegun(fingers) => self.pinch_begun(fingers),
