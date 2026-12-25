@@ -62,7 +62,7 @@ pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
 pub use windows::{Button, ButtonSet, Gnome, Side, TitleBar, Windows};
-pub use write::{NotWritten, write};
+pub use write::{NotWritten, write, write_app};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
 pub fn user_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
