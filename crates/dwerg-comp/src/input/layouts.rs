@@ -81,6 +81,7 @@ impl Names {
 impl State {
     /// Takes over layouts, options and the repeating of keys. What is typed with, Caps Lock and Num Lock stay as they are.
     pub(super) fn set_keymap(&mut self) {
+        self.reads_by_seat();
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
         let settings = &self.settings.keyboard;
         let rate = if settings.repeat { settings.repeat_rate as i32 } else { 0 };

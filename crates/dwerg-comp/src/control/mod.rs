@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::{
         allocator::{Format, Fourcc, format::FormatSet},
-        input::AxisSource,
+        input::{AxisSource, TabletToolCapabilities, TabletToolDescriptor, TabletToolType},
     },
+    input::tablet::{TabletDescriptor, tool::AxisFrame},
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
         wayland_server::protocol::wl_surface::WlSurface,
@@ -34,7 +35,7 @@ use crate::{
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
-    input::{HandEvent, Scroll},
+    input::{HandEvent, Scroll, ToolDid, ToolEvent},
     scanout::Scanout,
     xdg::Wish,
 };
@@ -106,6 +107,12 @@ pub enum Command {
     Lock(bool),
     /// Lock the session as a key does.
     AskLock,
+    /// Hear that the machine is about to sleep, or that it is awake.
+    Sleeps(bool),
+    /// Close or open the lid.
+    Lid(bool),
+    /// The session begins with the lid closed or open.
+    LidBegan(bool),
     /// Have this program show the lock from now on.
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
@@ -148,6 +155,8 @@ pub enum Command {
     CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
+    /// Do something with a pen on a drawing tablet.
+    Pen(Pen),
     /// Do something with three or more fingers on the touchpad.
     Swipe(Swipe),
     /// Pinch with fingers on the touchpad.
@@ -352,6 +361,23 @@ pub enum Touch {
     Cancel,
 }
 
+/// What a pen on a drawing tablet does. Places are on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Pen {
+    /// It comes near the tablet.
+    Near { x: f64, y: f64 },
+    /// It moves to another place, pressed this hard, up to 1.
+    Move { x: f64, y: f64, pressure: f64 },
+    /// Its tip goes down or up.
+    Tip { down: bool },
+    /// One of its buttons does, by the number from `linux/input-event-codes.h`.
+    Button { code: u32, pressed: bool },
+    /// It is taken away.
+    Gone,
+}
+
 /// What three or more fingers do together on the touchpad.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -425,6 +451,10 @@ pub struct Report {
     pub lock: Option<u32>,
     /// Whether the session is locked, and whether every output has shown that.
     pub locked: (bool, bool),
+    /// Whether the machine is about to sleep, or sleeps.
+    pub asleep: bool,
+    /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
+    pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -455,6 +485,10 @@ pub struct Report {
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
     pub caret: Option<[f64; 4]>,
+    /// The layout of each workspace, by its name in the settings.
+    pub layouts: Vec<(u32, String)>,
+    /// How many nodes and how many progresses the scene has.
+    pub scene: (usize, usize),
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
@@ -468,6 +502,8 @@ pub struct Report {
     /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
     /// loop, and all.
     pub sent: [usize; 2],
+    /// How many pictures of wallpapers are kept for the displays.
+    pub wallpapers: usize,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -483,6 +519,8 @@ pub struct Output {
     pub period: u64,
     /// How many buffers of clients its last frame was drawn from.
     pub pictures: usize,
+    /// Whether its pipe is on.
+    pub on: bool,
 }
 
 /// What a monitor offers.
@@ -578,6 +616,12 @@ fn settings_of(toml: String) -> Result<Settings, Box<dyn std::error::Error>> {
 }
 
 impl State {
+    fn layouts_of_workspaces(&self) -> Vec<(u32, String)> {
+        let layout = self.desktop.layout();
+        let all = layout.outputs().flat_map(|output| layout.workspaces(output.id));
+        all.filter_map(|of| Some((of.id.raw(), layout.layout(of.id)?.name().to_owned()))).collect()
+    }
+
     pub(crate) fn open_control(&mut self, path: &Path) -> Result<(), Error> {
         self.frames.log = Some(Log::default());
         self.listen(path, |state, stream| {
@@ -685,8 +729,30 @@ impl State {
                 Touch::Up { finger } => HandEvent::TouchUp { finger },
                 Touch::Cancel => HandEvent::TouchCancelled,
             }),
+            Command::Pen(pen) => {
+                let tool = TabletToolDescriptor {
+                    tool_type: TabletToolType::Pen,
+                    hardware_serial: 7,
+                    hardware_id_wacom: 0,
+                    capabilities: TabletToolCapabilities::PRESSURE,
+                };
+                let tablet = || TabletDescriptor { name: "Tablet".into(), usb_id: Some((1, 2)), syspath: None };
+                let (at, axes) = match pen {
+                    Pen::Near { x, y } => (Point::new(x, y), AxisFrame::new().pressure(0.)),
+                    Pen::Move { x, y, pressure } => (Point::new(x, y), AxisFrame::new().pressure(pressure)),
+                    _ => (self.pointer(), AxisFrame::new()),
+                };
+                let did = match pen {
+                    Pen::Near { .. } => ToolDid::Near(tablet()),
+                    Pen::Move { .. } => ToolDid::Moved,
+                    Pen::Tip { down } => ToolDid::Tip(down),
+                    Pen::Button { code, pressed } => ToolDid::Button { button: code, pressed },
+                    Pen::Gone => ToolDid::Gone,
+                };
+                self.hands_did(HandEvent::Tool(ToolEvent { tool, at, axes, did }));
+            }
             Command::Swipe(swipe) => self.hands_did(match swipe {
-                Swipe::Begin { fingers } => HandEvent::SwipeBegun(fingers),
+                Swipe::Begin { fingers } => HandEvent::SwipeBegun { fingers, for_app: false },
                 Swipe::Move { x, y } => HandEvent::SwipeMoved(Point::new(x, y)),
                 Swipe::End { cancelled } => HandEvent::SwipeEnded { cancelled },
             }),
@@ -701,6 +767,10 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::Lid(closed) => self.lid_moved(closed),
+            Command::LidBegan(closed) => self.lid_began(closed),
+            Command::Sleeps(true) => self.goes_to_sleep(0),
+            Command::Sleeps(false) => self.woke(),
             Command::Lock(true) => _ = self.begin_lock(),
             Command::Lock(false) => self.end_lock(),
             Command::LockProgram(command) => {
@@ -848,7 +918,13 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
+            Some(Output {
+                number: id.raw(),
+                scale: info.scale,
+                period,
+                pictures: self.sync.pictures(id),
+                on: self.backend.shows(id),
+            })
         };
         let window = |id| {
             let info = self.xdg.info(id);
@@ -878,6 +954,8 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
+            asleep: self.sleep.is_some(),
+            lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             first_pictures: first.into_iter().map(|(id, picture)| (id.raw(), picture)).collect(),
@@ -892,11 +970,14 @@ impl State {
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
+            layouts: self.layouts_of_workspaces(),
+            scene: self.scene.size(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
+            wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
         }
     }

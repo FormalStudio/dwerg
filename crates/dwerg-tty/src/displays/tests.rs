@@ -614,6 +614,8 @@ impl World {
             let connector = self.displays.entries.iter().find_map(on);
             self.note(format!("seen on {connector:?}"));
             connector.into_iter().for_each(|connector| self.displays.seen(connector));
+            let kept = self.displays.known().any(|screen| screen.first);
+            self.check(!kept, "a first picture is kept that will never be shown");
         }
         // The other kind of picture that is seen.
         if !self.away {
@@ -887,7 +889,7 @@ fn a_display_that_comes_takes_nothing_from_what_is_said_of_its_twin() {
 
 /// Two monitors of the same kind that say the same of themselves.
 #[test]
-fn a_wish_for_a_display_is_not_one_for_its_twin_that_had_its_number() {
+fn a_wish_for_a_display_is_not_one_for_its_twin() {
     let mut displays: Displays<Fake> = Displays::default();
     let twin = |at: usize| {
         let monitor = Monitor::fake("0", &format!("DP-{at}"), 1, vec![from_u32(100).unwrap(), from_u32(101).unwrap()]);
@@ -896,12 +898,17 @@ fn a_wish_for_a_display_is_not_one_for_its_twin_that_had_its_number() {
     assert!(matches!(displays.next(), Some(Step::Look { .. })));
     displays.looked(vec![twin(0), twin(1)], false);
     let mut prepared = Vec::new();
-    while let Some(Step::Prepare(what)) = displays.next() {
-        prepared.push((what.connector, what.id));
-        displays.prepared(what.connector, Err(Refusal::Driver("no".into())));
+    while let Some(step) = displays.next() {
+        match step {
+            Step::Prepare(what) => {
+                prepared.push((what.connector, what.id));
+                displays.prepared(what.connector, Err(Refusal::Driver("no".into())));
+            }
+            _ => drop(displays.looked(vec![twin(0), twin(1)], false)),
+        }
     }
-    assert_eq!(prepared, [(handle(0), OutputId::new(1).unwrap()), (handle(1), OutputId::new(1).unwrap())]);
-    displays.power(OutputId::new(1).unwrap(), false);
+    assert_eq!(prepared, [(handle(0), OutputId::new(1).unwrap()), (handle(1), OutputId::new(2).unwrap())]);
+    displays.power(OutputId::new(2).unwrap(), false);
     let lights: Vec<_> = displays.entries.values().map(|entry| entry.on).collect();
     assert_eq!(lights, [true, false]);
 }

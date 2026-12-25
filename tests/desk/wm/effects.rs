@@ -12,7 +12,7 @@ use crate::windows::{
 };
 
 /// Opens a window as an app does, in the middle of the display.
-fn open(app: &mut App, size: (i32, i32), color: u32, parent: Option<&Window>) -> Window {
+pub fn open(app: &mut App, size: (i32, i32), color: u32, parent: Option<&Window>) -> Window {
     let window = app.bare_window();
     window.toplevel.set_parent(parent.map(|parent| &parent.toplevel));
     app.paint(&window.surface, size, color);
@@ -175,4 +175,28 @@ fn the_pointer_has_a_window_that_opens_under_it_and_none_that_is_minimized() {
     click(&desk, left + 20., top + 20.);
     app.sync();
     assert!(app.last(&app.pointer, "Leave").is_some() && app.last(&app.pointer, "Button").is_none());
+}
+
+#[test]
+fn an_app_hears_where_the_pointer_is_on_its_window_once_that_is_at_rest() {
+    // A frame is drawn long before it is seen.
+    let desk = Desk::start(&["1280x800+takes=4x6"]);
+    let mut app = app(&desk);
+    desk.control(&Command::Pointer { x: 500., y: 350. });
+    // The motion ends at another moment between two frames each time.
+    for _ in 0..6 {
+        desk.advance(ms(3));
+        app.forget();
+        let window = open(&mut app, (400, 200), BLUE, None);
+        desk.advance(ms(300));
+        app.sync();
+        let told = app.told(&app.pointer);
+        let last = told.iter().rfind(|event| event.contains("surface_x"));
+        assert!(last.is_some_and(|event| event.contains("surface_x: 60.0, surface_y: 50.0")), "{told:?}");
+        window.toplevel.destroy();
+        window.xdg.destroy();
+        window.surface.destroy();
+        app.sync();
+        desk.advance(ms(300));
+    }
 }

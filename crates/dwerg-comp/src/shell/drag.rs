@@ -401,7 +401,12 @@ impl State {
     pub(crate) fn shell_ignores_pointer(&self, root: &WlSurface) -> bool {
         use dwerg_protocol::server::dwerg_shell_v1::Role;
         let s = self.shell.index(root).map(|i| &self.shell.surfaces[i]);
-        s.is_some_and(|s| matches!(s.role, Role::Osd | Role::DragIcon) || opens(s.role) && !s.open)
+        // A preview in the overview takes a press as a whole.
+        let is_seen_only = |role| {
+            matches!(role, Role::Osd | Role::DragIcon)
+                || role == Role::WindowDialog && self.desktop.view() != dwerg_layout::View::Desktop
+        };
+        s.is_some_and(|s| is_seen_only(s.role) || opens(s.role) && !s.open)
     }
 }
 

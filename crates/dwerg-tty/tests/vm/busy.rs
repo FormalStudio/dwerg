@@ -49,19 +49,20 @@ fn a_busy_machine_makes_no_frame_late() {
     budget!("display", "missed-on-a-busy-machine", missed);
 }
 
-/// Four times it does not come to rest, and three times it gets its priority back.
+/// It gets its priority back each time, and later than the time before.
 fn does_not_rest(how: &str) {
     let card = Card::new(1, &[]);
     let seat = Seat::start_with(&card, "", &[&format!("DWERG_TTY_TEST={how}")], &[]);
     seat.lit(1);
     let pid = Seat::pid();
-    for time in 1..=4 {
-        until(&format!("it is before others for the {time}. time"), || policy().contains("SCHED_RR").then_some(()));
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
+    for pause in [10, 20] {
         until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
+        std::thread::sleep(Duration::from_secs(pause - 2));
+        assert!(policy().contains("SCHED_OTHER"), "{}", policy());
+        until("it is before others again", || policy().contains("SCHED_RR").then_some(()));
     }
-    // Longer than it was ordinary before.
-    std::thread::sleep(Duration::from_secs(13));
-    assert!(policy().contains("SCHED_OTHER"), "{}", policy());
+    until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
     assert_eq!(Seat::pid(), pid, "the kernel has ended it");
     assert_eq!(seat.displays()["realtime"], false);
 }
@@ -76,4 +77,19 @@ fn a_main_thread_that_stays_in_the_kernel_is_an_ordinary_one_for_a_while() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_main_thread_that_does_not_rest_is_an_ordinary_one_for_a_while() {
     does_not_rest("loop");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn what_it_used_before_does_not_end_it_when_it_gets_its_priority_back() {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=again"], &[]);
+    seat.lit(1);
+    let pid = Seat::pid();
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
+    // On one processor a thread that was woken can still wait for it when it gets its priority.
+    run("taskset", &["-a", "-p", "1", &pid.unwrap().to_string()]);
+    // Two times to get it back, after 10 and 20 s.
+    std::thread::sleep(Duration::from_secs(40));
+    assert_eq!(Seat::pid(), pid, "the kernel has ended it");
 }

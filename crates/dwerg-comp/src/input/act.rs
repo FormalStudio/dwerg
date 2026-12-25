@@ -4,7 +4,7 @@ use dwerg_layout::{Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowSta
 use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::{
     Action,
-    keys::{Corner, Scope, Side},
+    keys::{Corner, Cycle, Scope, Side, Works},
 };
 
 use crate::State;
@@ -14,8 +14,8 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
-        if action != Action::ChooseLayout {
-            self.end_choice(false);
+        if !matches!(action, Action::Switch { .. } | Action::ChooseLayout) && action.works() != Works::Always {
+            self.end_held(Reason::Key);
         }
         match action {
             Action::Overview => self.show(match self.desktop.view() {
@@ -36,7 +36,7 @@ impl State {
             Action::Tell(name) => self.tell_action(name),
             Action::Close => {
                 if let Some(window) = self.window_in_use() {
-                    self.xdg.close(window);
+                    self.close_window(window);
                 }
             }
             Action::Minimise => self.change_window(|state| state.minimized = true),
@@ -87,13 +87,14 @@ impl State {
             Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
-            Action::Switch { .. }
+            Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
             | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
             | Action::Zoom
             | Action::ZoomIn
             | Action::ZoomOut => tracing::info!(action = action.name(), "nothing does this yet"),
+            Action::Switch { which, back } => self.switch(which, back),
         }
     }
 
@@ -114,9 +115,12 @@ impl State {
         }
     }
 
+    /// The user changes the state of a window.
     pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
-        let Some(mut state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let Some(was) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let mut state = was;
         change(&mut state);
+        self.note_user(window, was, state);
         self.apply(Command::SetState { window, state });
     }
 

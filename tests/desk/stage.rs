@@ -1,6 +1,7 @@
 //! The real shell on a compositor without a screen, at a time that stands still.
 
 use std::{
+    cell::RefCell,
     path::Path,
     time::{Duration, Instant},
 };
@@ -27,7 +28,7 @@ const STATUS: [&str; 3] = ["network-wired-symbolic", "audio-volume-high-symbolic
 /// A scene that is open.
 pub struct Stage {
     pub desk: Desk,
-    pub app: ScriptedClient,
+    pub app: RefCell<ScriptedClient>,
     /// The windows of the scene, in its order.
     pub windows: Vec<Window>,
     folder: TempDir,
@@ -106,7 +107,7 @@ impl Scene<'_> {
         app.sync();
         // Not on the bar, which is under where it begins.
         desk.control(&Command::Pointer { x: 320., y: 300. });
-        let stage = Stage { desk, app, windows, folder };
+        let stage = Stage { desk, app: RefCell::new(app), windows, folder };
         stage.rest(drawn);
         stage
     }
@@ -130,6 +131,8 @@ impl Stage {
         self.desk.control(&Command::Reset);
         let (mut last, mut since, mut frame) = ((0, 0), Instant::now(), 0);
         self.desk.until("the shell has drawn everything", |report| {
+            // On a slow machine many seconds of the desk pass here, and an app that does not answer so long hangs.
+            self.app.borrow_mut().sync();
             if changes(report) != last || !so(report) {
                 (last, since, frame) = (changes(report), Instant::now(), report.now);
             }

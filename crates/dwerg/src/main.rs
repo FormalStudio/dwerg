@@ -48,6 +48,7 @@ enum Backend {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dwerg_tty::hold_signals()?;
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)

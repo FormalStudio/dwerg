@@ -6,7 +6,7 @@
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
-//! | `lock` | 2K |
+//! | `idle`, `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
@@ -18,7 +18,7 @@
 //! | `roles`, `windows` | 1C |
 //! | `tiling` | 2S |
 //! | `session` | 2E |
-//! | `wm` | 2C |
+//! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -32,6 +32,8 @@ mod displays;
 mod frame_ring;
 mod frames;
 mod guests;
+mod hanging;
+mod idle;
 mod input;
 mod latch;
 mod lock;
@@ -46,6 +48,7 @@ mod session;
 mod settings;
 mod shell;
 mod stage;
+mod switcher;
 mod tiling;
 mod uploads;
 mod window_menu;

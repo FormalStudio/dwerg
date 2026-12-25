@@ -2,15 +2,21 @@
 
 use std::time::Duration;
 
-use dwerg_comp::control::{Client, Command};
+use dwerg_comp::{
+    ClockKind,
+    control::{Client, Command},
+};
 use dwerg_protocol::client::dwerg_shell_v1::Role;
-use dwerg_test::Desk;
+use dwerg_test::{Desk, DeskOptions};
 
-use super::{A, BLUE, key, lose_and, ms, on, two};
+use super::{A, BLUE, key, lose_and, ms, on, place, two};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor};
+
+use crate::guests::layers;
 use crate::windows::{
     app,
     client::{App, Part, Window},
-    rgba, shell,
+    rgba, shell, window_at,
 };
 
 pub(super) const GREEN: u32 = 0xff2e_c27e;
@@ -286,6 +292,126 @@ fn a_display_that_is_back_in_time_shows_its_windows_after_its_first_picture() {
     assert_eq!(app.told(&window.xdg), [""; 0]);
 }
 
+/// What the pointer of an app was told since the last call.
+fn hears(app: &mut App) -> Vec<String> {
+    app.sync();
+    let told = app.told(&app.pointer).into_iter().map(str::to_owned).collect();
+    app.forget();
+    told
+}
+
+#[test]
+fn a_display_that_comes_moves_none_of_those_that_are_lit() {
+    // The second one is the left one, or the first.
+    for second in [true, false] {
+        let desk = Desk::start(&[]);
+        come(&desk, "1280x800");
+        come(&desk, "800x600");
+        desk.advance(ms(5100));
+        if second {
+            desk.control(&Command::StayAway { output: 1 });
+        }
+        desk.control(&Command::Lit { output: 2 });
+        if second {
+            desk.control(&Command::ComeBack { output: 1 });
+            desk.advance(ms(600));
+        }
+        desk.control(&Command::Lit { output: 1 });
+        let mut app = app(&desk);
+        let _window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
+        desk.control(&Command::Pointer { x: 200., y: 400. });
+        desk.advance(ms(100));
+        hears(&mut app);
+        come(&desk, "640x480");
+        desk.control(&Command::Pointer { x: 201., y: 400. });
+        let told = hears(&mut app);
+        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{second}: {told:?}");
+    }
+}
+
+/// The display at the left end, which is the primary one.
+fn first(desk: &Desk, app: &mut App) -> u32 {
+    let window = window_at(desk, app, "app", (100., 300.), (300, 200), BLUE);
+    desk.advance(ms(100));
+    let shows = |id: &u32| desk.capture(*id).bounds(rgba(BLUE)).is_some();
+    let on = outputs(desk).into_iter().find(shows).unwrap();
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    app.sync();
+    desk.advance(ms(500));
+    on
+}
+
+#[test]
+fn the_first_display_of_the_backend_is_the_primary_one_whichever_is_lit_first() {
+    let start = || {
+        let desk = Desk::start(&[]);
+        come(&desk, "1280x800");
+        come(&desk, "800x600");
+        desk.advance(ms(5100));
+        desk.control(&Command::Lit { output: 2 });
+        let app = app(&desk);
+        (desk, app)
+    };
+    let (desk, mut app) = start();
+    desk.control(&Command::Lit { output: 1 });
+    assert_eq!(first(&desk, &mut app), 1);
+
+    // One that stays away at the start is a later one when it comes.
+    let (desk, mut app) = start();
+    desk.control(&Command::StayAway { output: 1 });
+    desk.control(&Command::ComeBack { output: 1 });
+    desk.advance(ms(600));
+    desk.control(&Command::Lit { output: 1 });
+    assert_eq!((outputs(&desk).len(), first(&desk, &mut app)), (2, 2));
+}
+
+#[test]
+fn a_held_display_that_comes_in_another_mode_moves_nothing_before_it_is_lit() {
+    for size in [None, Some((640, 480))] {
+        let desk = Desk::start(&["1280x800", "1280x800"]);
+        let mut app = app(&desk);
+        desk.control(&Command::Pointer { x: 1500., y: 400. });
+        let _window = window_at(&desk, &mut app, "app", (1400., 300.), (300, 200), BLUE);
+        desk.advance(ms(100));
+        desk.control(&Command::Lose { output: 1 });
+        desk.advance(ms(100));
+        desk.control(&Command::ComeBack { output: 1 });
+        if let Some(size) = size {
+            desk.control(&Command::Refuse { output: 1, size });
+        }
+        hears(&mut app);
+        desk.control(&Command::Pointer { x: 1501., y: 400. });
+        let told = hears(&mut app);
+        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{size:?}: {told:?}");
+        pictures(&desk);
+        let width = size.map_or(1280, |(width, _)| width);
+        assert_eq!(desk.capture(1).width, width as u32);
+        desk.control(&Command::Lit { output: 1 });
+        assert_eq!(place(&desk)[0], 1400. - 1280. + f64::from(width), "it goes along then");
+    }
+}
+
+#[test]
+fn a_window_on_a_held_display_hears_nothing_of_a_mode_that_is_never_lit() {
+    let (desk, mut app, window) = two();
+    window.toplevel.set_maximized();
+    app.sync();
+    app.ack(&window.xdg);
+    app.paint(&window.surface, (1280, 800), BLUE);
+    window.surface.commit();
+    desk.advance(ms(500));
+    app.sync();
+    app.forget();
+    lose_and(&desk, &Command::ComeBack { output: 2 });
+    desk.control(&Command::Refuse { output: 2, size: (640, 480) });
+    desk.control(&Command::StayAway { output: 2 });
+    desk.control(&Command::Connect { output: "800x600".into() });
+    app.sync();
+    assert_eq!(app.told(&window.toplevel), [""; 0]);
+}
+
 #[test]
 fn what_is_used_before_its_display_is_lit_again_comes_over_and_goes_back() {
     let (desk, _app, _window) = two();
@@ -293,6 +419,8 @@ fn what_is_used_before_its_display_is_lit_again_comes_over_and_goes_back() {
     assert_eq!(pictures(&desk), [(2, true)]);
     key(&desk, A);
     assert_eq!((on(&desk), outputs(&desk)), (1, vec![1]));
+    desk.advance(ms(1000));
+    assert_eq!(pictures(&desk), [(2, true)], "the one it has is as good as before");
     desk.control(&Command::Lit { output: 2 });
     assert_eq!((on(&desk), outputs(&desk)), (2, vec![1, 2]));
 }
@@ -316,6 +444,33 @@ fn the_first_display_of_a_session_waits_longer_for_its_panel() {
     come(&desk, "800x600");
     desk.advance(ms(5001));
     assert_eq!(pictures(&desk), [(1, true)], "one without a panel is better than none");
+}
+
+#[test]
+fn only_the_first_display_of_a_session_waits_longer() {
+    let desk = Desk::start(&[]);
+    let mut shell = shell(&desk);
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    come(&desk, "640x480");
+    shell.fill(&panel, (800, 32), GREEN);
+    assert_eq!(pictures(&desk), [(1, true)]);
+    desk.control(&Command::Lit { output: 1 });
+    desk.advance(ms(500));
+    assert_eq!(pictures(&desk), [(1, true), (2, true)]);
+}
+
+#[test]
+fn no_display_waits_for_a_shell_that_has_ended() {
+    let shell = ["sleep", "300"].map(Into::into).to_vec();
+    let desk = Desk::with(DeskOptions { outputs: Vec::new(), clock: ClockKind::Virtual, shell });
+    come(&desk, "800x600");
+    desk.advance(ms(1000));
+    assert_eq!(pictures(&desk), NONE);
+    let pid = desk.report().shell.unwrap();
+    std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    desk.until("the shell is gone", |report| report.shell != Some(pid));
+    assert_eq!(pictures(&desk), [(1, true)]);
 }
 
 #[test]
@@ -369,6 +524,64 @@ fn a_first_picture_is_drawn_behind_the_next_frame_of_a_display_that_stays() {
         desk.advance(Duration::from_micros(100));
     }
     assert_eq!(pictures(&desk), [(2, true)]);
+}
+
+#[test]
+fn a_first_picture_does_not_wait_for_a_frame_that_never_comes() {
+    let (desk, mut shell) = stage();
+    let mut app = app(&desk);
+    let window = app.window((200, 200), BLUE);
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    desk.advance(ms(100));
+    app.paint(&window.surface, (200, 200), GREEN);
+    window.surface.commit();
+    app.sync();
+    shell.fill(&panel, (800, 32), GREEN);
+    assert_eq!(pictures_now(&desk), NONE);
+    desk.control(&Command::Lose { output: 1 });
+    desk.advance(ms(51));
+    assert_eq!(pictures_now(&desk), [(2, true)]);
+}
+
+#[test]
+fn a_held_display_that_stays_away_again_keeps_no_buffer_of_its_first_picture() {
+    let (desk, mut shell) = stage();
+    let kept = || desk.report().outputs[0].pictures;
+    desk.control(&Command::Lose { output: 1 });
+    desk.advance(ms(100));
+    shell.sync();
+    assert_eq!(kept(), 0);
+    desk.control(&Command::ComeBack { output: 1 });
+    assert_eq!((pictures(&desk), kept()), (vec![(1, true)], 1), "that of its panel");
+    desk.control(&Command::StayAway { output: 1 });
+    assert_eq!((outputs(&desk), kept()), (vec![1], 0));
+}
+
+#[test]
+fn a_bar_of_an_app_is_as_wide_as_the_display_in_its_other_mode() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let bar = layers::bare(&app, None, Layer::Top);
+    bar.layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    bar.layer.set_size(0, 40);
+    bar.surface.commit();
+    app.sync();
+    bar.layer.ack_configure(app.serial(&bar.layer));
+    app.paint(&bar.surface, (1280, 40), GREEN);
+    bar.surface.commit();
+    let width = |app: &mut App, width: u32| {
+        app.sync();
+        app.last(&bar.layer, "Configure").is_some_and(|told| told.contains(&format!("width: {width},")))
+    };
+    assert!(width(&mut app, 1280));
+    desk.control(&Command::Lose { output: 1 });
+    desk.control(&Command::ComeBack { output: 1 });
+    desk.control(&Command::Refuse { output: 1, size: (640, 480) });
+    pictures(&desk);
+    assert!(width(&mut app, 1280));
+    desk.control(&Command::Lit { output: 1 });
+    assert!(width(&mut app, 640));
 }
 
 /// Paints a window blue but for a spot, and says that only the spot is new.

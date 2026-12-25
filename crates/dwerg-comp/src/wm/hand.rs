@@ -1,7 +1,8 @@
 //! A window in the hand, or its border.
 
 use dwerg_layout::{Command, Edges, OutputId, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
-use dwerg_settings::keys::Side;
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::Serial,
@@ -142,25 +143,34 @@ impl State {
         }
     }
 
-    /// A button goes down on a window while Super is held: the left one takes the window, and the middle one the border that
-    /// is next to the pointer. The right one opens its menu. False when it is a press like any other.
+    /// A button goes down on a window while the key for that is held: the left one takes the window, and the middle one the
+    /// border that is next to the pointer. The right one opens its menu, or the user has these two the other way round.
+    /// False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
-        let held = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().logo);
+        let state = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
+        let windows = &self.settings.windows;
+        let held = match windows.modifier {
+            Modifier::Super => state.logo,
+            Modifier::Alt => state.alt,
+            Modifier::None => false,
+        };
+        let (menu, pulls) = if windows.modifier_resizes { (MIDDLE, RIGHT) } else { (RIGHT, MIDDLE) };
         let at = self.pointer();
         let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
         let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
             return false;
         };
-        if button == RIGHT {
+        if button == menu {
             self.open_window_menu(window, Some(at));
             return true;
         }
         let rect = self.desktop.layout().window(window).map(|window| window.rect).unwrap_or_default();
-        self.take_window(window, (button == MIDDLE).then(|| near(rect, at)), Holder::Button(button), at);
+        self.take_window(window, (button == pulls).then(|| near(rect, at)), Holder::Button(button), at);
         true
     }
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
@@ -169,7 +179,7 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
-        self.end_choice(false);
+        self.end_held(Reason::Desktop);
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });
@@ -202,6 +212,7 @@ impl State {
             return;
         }
         self.apply(Command::ActivateWindow(window));
+        let window = if resize { window } else { self.desktop.layout().whole_of(window) };
         let at = Point::new(rect.x + (rect.width / 2.).round(), rect.y + (rect.height / 2.).round());
         self.put_pointer_near(at);
         let does = if resize { Does::Chooses } else { Does::Tugs };
@@ -554,6 +565,7 @@ impl State {
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
         self.waits_no_more(window);
+        self.switch_loses(window);
         self.leave_pull(window);
     }
 }

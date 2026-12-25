@@ -457,6 +457,11 @@ impl<A: Setting, B: Setting> Setting for Either<A, B> {
 pub struct Colour(String);
 
 impl Colour {
+    /// Of red, green and blue.
+    pub(crate) fn of([red, green, blue]: [u8; 3]) -> Self {
+        Self(format!("#{red:02x}{green:02x}{blue:02x}"))
+    }
+
     /// As it was written.
     pub fn as_str(&self) -> &str {
         &self.0

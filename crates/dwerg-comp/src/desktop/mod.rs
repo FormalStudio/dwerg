@@ -11,20 +11,18 @@ mod upload;
 mod wallpaper;
 mod worker;
 
-/// Behind the windows without a wallpaper, and until it is read.
-const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
-
 use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
-use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
+use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId, WindowState};
+use dwerg_scene::{NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
 pub(crate) use hands::{FLING, Swiped};
 pub(crate) use nodes::Seen;
 
+use self::wallpaper::Ground;
 use crate::{State, TimerId};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
@@ -58,12 +56,14 @@ pub enum Layer {
     Drag,
     /// Modal questions with the dimming behind them.
     Dialog,
-    /// The lock, over everything.
+    /// The lock, over the whole session.
     Lock,
+    /// The screensaver, over everything.
+    Saver,
 }
 
 impl Layer {
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -79,6 +79,7 @@ impl Layer {
         Self::Drag,
         Self::Dialog,
         Self::Lock,
+        Self::Saver,
     ];
 
     /// Where a window belongs. In the overview all of them are previews, under the dash and the search.
@@ -207,7 +208,11 @@ impl State {
         // Windows that open and close by themselves have other commands.
         let goes = matches!(
             command,
-            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+            Command::ActivateWindow(_)
+                | Command::Press { .. }
+                | Command::Focus(_)
+                | Command::Scroll { .. }
+                | Command::ActivateWorkspace(_)
         );
         let from = self.desktop.layout.focus();
         self.apply_for_an_app(command);
@@ -217,19 +222,22 @@ impl State {
     }
 
     /// The same for what an app has asked for, which the user need not have wanted.
-    pub(crate) fn apply_for_an_app(&mut self, command: Command) {
+    pub(crate) fn apply_for_an_app(&mut self, mut command: Command) {
         self.command_is_aimed(&command);
+        self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press { window: id, .. } if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
         self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        let form = |state: WindowState| (state.minimized, state.maximized, state.fullscreen);
         if let Command::SetState { window, state } = command
-            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+            && self.desktop.layout.window(window).is_some_and(|window| form(window.state) != form(state))
         {
             self.window_leaves_hand(window);
         }
+        let new = if let Command::AddWindow(new) = &command { Some(new.id) } else { None };
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             // A workspace without windows can have got another layout.
@@ -239,15 +247,23 @@ impl State {
             };
         }
         let now = self.moment();
+        let before = self.frames_before(&changes, now);
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
         if changes.iter().any(|change| matches!(change, Change::Window(_))) {
             self.follow_minimized();
         }
+        if changes.iter().any(|change| matches!(change, Change::Window(_) | Change::WindowRemoved(_))) {
+            self.dim_behind_dialogs();
+        }
         self.stack_leaving();
         self.stack_mark();
+        self.follow_switch();
         self.arranged();
-        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
+        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| {
+            self.show_window(id);
+            self.darken(id, 0);
+        });
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
         if changes.iter().any(|change| matches!(change, Change::Output(_) | Change::Workspace(_) | Change::Focus(_))) {
             self.windows_placed();
@@ -258,30 +274,35 @@ impl State {
                 }
             }
         }
-        self.look_at_choice();
+        self.follow_sizes(&changes, before);
+        new.into_iter().for_each(|window| self.opened_out_of_view(window));
+        self.look_at_place_of_held();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();
         }
+        self.fit_videos();
         self.refresh_focus();
+        self.holds_changed();
         self.redraw_all();
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
-        let root = self.scene.set_output(output, size, scale, PLAIN);
+        let plain = Ground::of(&self.settings).color();
+        let root = self.scene.set_output(output, size, scale, plain);
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
-        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
+        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), plain);
         self.add_cursor(output, root);
         self.show_backdrops();
         self.want_wallpaper();
     }
 
     /// An output has another size or scale. Its workspaces follow with the layout.
-    pub(crate) fn resize_output_nodes(&mut self, output: OutputId) {
-        let (Some(info), Some(rect)) = (self.outputs.info(output), self.outputs.rect(output)) else { return };
-        self.scene.set_output(output, info.size, info.scale, PLAIN);
-        self.desktop.resize_layers(&mut self.scene, output, rect.size());
-        self.want_wallpaper();
+    pub(crate) fn resize_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
+        let plain = Ground::of(&self.settings).color();
+        self.scene.set_output(output, size, scale, plain);
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        self.desktop.resize_layers(&mut self.scene, output, Size::new(logical(size.0), logical(size.1)));
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
@@ -329,8 +350,8 @@ impl State {
 
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
-        if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
-            self.apply(Command::Press(window));
+        if let Some(window) = root.and_then(|root| self.xdg.window(root).or_else(|| self.window_of_dialog(root))) {
+            self.window_pressed(window);
         }
     }
 
@@ -348,7 +369,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node};
+    use dwerg_scene::{Color, Content, Node};
 
     use super::*;
 
@@ -365,6 +386,7 @@ mod tests {
             Layer::Banner,
             Layer::Dialog,
             Layer::Lock,
+            Layer::Saver,
         ];
         assert!(order.is_sorted_by(|below, above| below < above), "{order:?}");
         assert!(Layer::ALL.iter().enumerate().all(|(i, layer)| *layer as usize == i));
@@ -416,6 +438,7 @@ mod tests {
             self.apply(Command::AddWindow(NewWindow {
                 id: id(raw),
                 output: None,
+                workspace: None,
                 place: None,
                 parent: parent.map(id),
                 size: Size::new(800., 600.),
@@ -424,7 +447,9 @@ mod tests {
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
                 listed: true,
+                sized: false,
                 floats: None,
+                modal: false,
             }));
             let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());

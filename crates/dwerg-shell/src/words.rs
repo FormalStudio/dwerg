@@ -15,6 +15,8 @@ pub const SPLIT: &str = "Split";
 pub const SCROLLING: &str = "Scrolling";
 
 pub const WINDOW_MENU: &str = "Window Menu";
+pub const DESKTOP_MENU: &str = "Desktop Menu";
+pub const AS_THE_DISPLAY: &str = "As the Display";
 pub const HIDE: &str = "Hide";
 pub const MAXIMIZE: &str = "Maximize";
 pub const RESTORE: &str = "Restore";
@@ -58,6 +60,13 @@ pub fn lock_waits(seconds: u64) -> SharedString {
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
+
+/// The dialog over a window whose app does not answer.
+pub const NOT_RESPONDING: &str = "App Is Not Responding";
+pub const WAIT_OR_END: &str =
+    "You can wait a while for it to go on, or force it to quit. What is not saved in it is lost then.";
+pub const FORCE_QUIT: &str = "Force Quit";
+pub const WAIT: &str = "Wait";
 
 /// `way_back` is the shortcut that ends it. Without one there are the keys that nothing can take.
 pub fn all_keys(way_back: &str) -> SharedString {

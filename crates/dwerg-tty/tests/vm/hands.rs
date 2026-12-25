@@ -35,6 +35,11 @@ pub const CTRL: u16 = 29;
 pub const ALT: u16 = 56;
 const SUPER: u16 = 125;
 pub const F6: u16 = 64;
+const F7: u16 = 65;
+const RIGHT: u16 = 106;
+const ESC: u16 = 1;
+const TAB: u16 = 15;
+const T: u16 = 20;
 const LEFT: u16 = 0x110;
 
 /// A device that udev knows of.
@@ -64,12 +69,13 @@ fn start(card: &Card) -> (Seat, ScriptedClient, Window) {
     app.commit(&window.surface, (1024, 768), 0xff00_8000);
     // Only a window that fills the display is there.
     seat.act(&Command::Pointer { x: 1000., y: 750. });
-    // The pointer may come to it while it still grows.
-    let is_there = |event: &wl_pointer::Event| {
-        use wl_pointer::Event as E;
-        matches!(event, E::Enter { surface_x: 1000., .. } | E::Motion { surface_x: 1000., .. })
+    // The pointer can be on it before it has grown to that.
+    let place = |event: &wl_pointer::Event| match event {
+        wl_pointer::Event::Enter { surface_x, .. } | wl_pointer::Event::Motion { surface_x, .. } => Some(*surface_x),
+        _ => None,
     };
-    hears(&mut app, "the window fills the display", |app| app.heard.pointer.iter().any(is_there).then_some(()));
+    let is_there = |app: &ScriptedClient| app.heard.pointer.iter().rev().find_map(place) == Some(1000.);
+    hears(&mut app, "the window fills the display", |app| is_there(app).then_some(()));
     (seat, app, window)
 }
 
@@ -341,6 +347,49 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
     seat.act(&Command::Settings { toml: "apps.\"org.example.Sandboxed\".all-keys = true".into() });
     let mut app = seat.connect_as(Client::Sandboxed);
     let window = app.window("app", (320, 200), 0xff00_8000);
+    let place = || seat.report().places.last().map(|(_, place)| *place);
+    let was = until("the window is there", place);
+    until("an arrow moves the window", || {
+        press(&mut keyboard, ALT, true);
+        tap(&mut keyboard, F7);
+        press(&mut keyboard, ALT, false);
+        tap(&mut keyboard, RIGHT);
+        place().filter(|is| *is != was)
+    });
+    leaves(&mut keyboard, "while the keys move a window");
+    tap(&mut keyboard, ESC);
+    until("the window is back where it was", || place().filter(|is| *is == was));
+
+    // A key holds a switch to the first window or another layout, and the keys lead away at the first try.
+    app.heard.keyboard.clear();
+    let other = app.window("other", (320, 200), 0xff00_8000);
+    let in_use = || seat.report().windows.last().map(|(number, ..)| *number);
+    let was = until("the other window is in use", || in_use().filter(|_| seat.report().windows.len() == 2));
+    let places = seat.report().places;
+    for (holds, key) in [(ALT, TAB), (SUPER, T)] {
+        app.heard.keyboard.clear();
+        until("the keyboard is back", || {
+            tap(&mut keyboard, B);
+            app.sync();
+            keys(&app).contains(&(B.into(), false)).then_some(())
+        });
+        seat.act(&Command::Reset);
+        press(&mut keyboard, holds, true);
+        tap(&mut keyboard, key);
+        until("it is on", || (!seat.report().actions.is_empty()).then_some(()));
+        for key in [CTRL, ALT, F6] {
+            press(&mut keyboard, key, true);
+        }
+        until("the keys lead to the other terminal", || (terminal() == OTHER).then_some(()));
+        for key in [F6, CTRL, ALT, SUPER] {
+            press(&mut keyboard, key, false);
+        }
+        switch(OURS);
+        assert_eq!((in_use(), seat.report().places), (Some(was), places.clone()), "nothing was chosen");
+    }
+    other.toplevel.destroy();
+    app.sync();
+
     let mut queue = app.connection.new_event_queue::<AllKeys>();
     let handle = queue.handle();
     let registry = app.connection.display().get_registry(&handle, ());

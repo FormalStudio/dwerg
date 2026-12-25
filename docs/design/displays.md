@@ -62,7 +62,8 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 * **Why the windows wait for the flip:** setting up a link takes from a tenth of a second to a few. Until the light is on, a window that has left would be nowhere. So it stays where it is, usable, and changes display in one frame.
 * **The limit is 500 ms** for step 3. After it the display is lit with what there is. Without a wallpaper it shows the background colour of the theme and the wallpaper fades in. Without a panel its room is already kept, so no window moves when it comes, and it fades in. The display is in use either way.
 * **What the staying displays see:** a workspace that is shown there and belongs to the new one leaves by the normal switch, sideways, to the one shown there last. One that is not shown leaves unseen.
-* **The first display of a session** goes the same way with a limit of 5 s, since the shell is only being started then and there is nothing else to look at. There is one, so that a shell that does not come leaves no dark screen.
+* **The first display of a session** goes the same way with a limit of 5 s, since the shell is only being started then and there is nothing else to look at. There is one, so that a shell that does not come leaves no dark screen. Every other display waits 500 ms also then, and none waits for a shell whose process has ended.
+* **The displays that a session begins with** are in the backend's order, whichever is lit first: the built-in one is the primary one unless the settings name another. That order stands once each of them is lit or stays away, and one that comes later is behind them.
 * **While the session is locked** the new display shows [the lock](#the-lock) and nothing else.
 
 ### Who says what
@@ -81,9 +82,9 @@ The backend knows the kernel, and the compositor knows what a picture is. For a 
 * **It takes no mode, the cable is pulled, or another session gets the card:** `State::output_stays_away(output)`. The compositor takes the output from the shell and gives back nodes, buffers and the timer. It says `light` for it no more, and one that is under way does nothing.
 * **The lock comes in between.** The compositor locks, tells the backend with `Backend::lock`, and says `light` again for each display that was ready, with the lock's picture or a black one until that has drawn. The backend drops the first picture. One that its thread has already is compared by its number right before the commit, as every frame is, and the mode is set with black in place of an old one.
   Only a commit the kernel already has shows the old one, and there is no window in it.
-* **A display that is held** comes with the same number and in the same way. Its windows are still in the model, and 3 leaves them out. If the wait for it ends while it is on its way, the model gives it up, and it goes on as one that is new.
+* **A display that is held** comes with the same number and in the same way. Its windows are still in the model, and 3 leaves them out. If the wait for it ends while it is on its way, the model gives it up, and it goes on as one that is new. When it comes in another mode, neither the model nor any client hears of that before it is lit, for it may still stay away. Its first picture then has the wallpaper stretched to the new size and no panel, which fades in as one that is late.
 * **The driver does not take the picture** though it takes the mode: it is asked once more with a black one, and only then is the mode refused.
-* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread. When a staying display has a frame planned, it is drawn right after that one, where there is the most room, or after 50 ms if none comes, and the rest is on the `display` thread.
+* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread. When a staying display has a frame planned, it is drawn right after that one, where there is the most room, or after 50 ms if none comes, and the rest is on the `display` thread. The GPU's part of it is in the plan like a frame, and for 500 ms the new display's frames take only what the others [leave](../ARCHITECTURE.md#from-a-finger-to-the-screen).
 * **No first picture** is asked for a display that comes while the screens are off, nor for one that is lit again in its place. They are lit by the other rules.
 
 ## A display goes
@@ -282,7 +283,9 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 ## Lid, sleep, and no display at all
 
 * **Lid closed with a monitor:** the panel goes at once, without the wait. Its workspaces move first and then it is switched off. **Opened:** it is known, with its mode and wallpaper, so nothing is probed and it is lit in one step.
-* **Lid closed without one:** `power.lid`, which suspends. No set changes and nothing moves.
+* **The monitor's link drops while the lid is closed:** it is held like any other and the panel stays dark, so nothing moves for a moment without a link. When the wait is over the panel is the display, and 3 s after the loss the lid counts as [alone](../ARCHITECTURE.md#when-something-crashes). While all displays are off nobody looks, so it stays as it is. A lock leaves the wait without an end, so with one the panel is there at once, or when the displays go on again. A panel that was held when the lid closed is waited for no more.
+* **A monitor on its way** counts as one that is there for what the lid does. If it stays away, the 3 s begin then.
+* **Lid closed without one:** `power.lid`, which suspends, and again 30 s after a wake while it is still closed. No set changes and nothing moves.
 * **Lid closed and cable pulled, in any order:** either way the end is "no display". The machine suspends, and the windows are still at home.
 * **Sleep:** [the lock](#the-lock) is first on every display that is on (2K). On waking, each display that is there is lit at once with the lock, a new one at the office too, and takes what is its own. What is missing is [looked at later](#when-displays-are-not-steady), at the latest when the session is unlocked, so the user never sees windows move.
 * **The last display goes:** the windows stay on an output nobody sees, which 1A has, with their sizes. Clients keep the last `wl_output` until there is another: some toolkits cannot live with none (Qt makes one up). Nothing is drawn, callbacks come once a second. The next display takes everything over, and homes still hold.

@@ -388,6 +388,11 @@ impl Drawn {
         Ok(Self { picture, fence, drawn_under })
     }
 
+    /// Another handle of what says when the GPU is done with it, unless it is.
+    pub fn fence(&self) -> Option<OwnedFd> {
+        self.fence.as_ref()?.try_clone().ok()
+    }
+
     /// Waits for the GPU, before the kernel's locks are taken that other displays need for their frames.
     fn wait(&self) {
         let Some(fence) = &self.fence else { return };
@@ -480,6 +485,8 @@ pub fn flip(crtc: crtc::Handle, compositor: Box<Compositor>, number: u64, lock: 
         let began = now();
         let (compositor, result) = with_parts(compositor, |compositor| {
             lock.pass(drawn_under, || {
+                #[cfg(feature = "test-control")]
+                trouble::frame().map_err(Refusal::Driver)?;
                 compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))
             })
         });
@@ -578,11 +585,11 @@ fn compositor(
 
 /// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
 /// `refuse=1920x1080` for a size that passes the test and fails when it is set, `doubt=1920x1080` for one that does not pass
-/// that of a whole set, or `refuse=off` for a pipe that stays on, `only=eDP-1` for a room in which no
-/// other display may be lit, and `link=bad` for a link that has failed while there is a file of that name in the runtime
-/// directory. A mode set takes it away.
+/// that of a whole set, or `refuse=off` for a pipe that stays on, and `only=eDP-1` for a room in which no other display may be
+/// lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime directory, and `frames=bad`
+/// for frames that are refused for as long. A mode set takes the file away.
 #[cfg(feature = "test-control")]
-mod trouble {
+pub mod trouble {
     use std::{path::PathBuf, time::Duration};
 
     use smithay::{
@@ -601,19 +608,23 @@ mod trouble {
         planted().into_iter().find(|(what, _)| what == "only").map(|(_, name)| name)
     }
 
-    fn bad_link() -> Option<PathBuf> {
-        let (_, name) = planted().into_iter().find(|(what, _)| what == "link")?;
+    fn bad(part: &str) -> Option<PathBuf> {
+        let (_, name) = planted().into_iter().find(|(what, _)| what == part)?;
         Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name)).filter(|path| path.exists())
     }
 
     pub fn hidden(mut found: Found) -> Found {
         if let Found::Monitor(monitor) = &mut found {
-            monitor.link_failed |= bad_link().is_some();
+            monitor.link_failed |= bad("link").is_some();
         }
         match (&found, only()) {
             (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
             _ => found,
         }
+    }
+
+    pub fn frame() -> Result<(), String> {
+        if bad("frames").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     pub fn darken() -> Result<(), String> {
@@ -646,7 +657,7 @@ mod trouble {
             tracing::error!(?other, only, "a display that has to stay dark was about to be lit");
             std::process::abort();
         }
-        bad_link().into_iter().for_each(|path| drop(std::fs::remove_file(path)));
+        ["link", "frames"].into_iter().filter_map(bad).for_each(|path| drop(std::fs::remove_file(path)));
         for (what, how) in planted() {
             let (width, height) = mode.size();
             match what.as_str() {

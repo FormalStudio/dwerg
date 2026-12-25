@@ -7,6 +7,7 @@ use dwerg_layout::{Command, OutputId, Point};
 use dwerg_settings::Action;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
+use super::Outputs;
 use crate::{State, backend::OutputInfo, time::TimerId};
 
 /// From a loss to the end of the wait. Another loss begins it anew for all.
@@ -24,6 +25,9 @@ pub(super) struct Held {
     /// All displays of the session, in the order in which they came. A monitor that comes later takes the place of no other,
     /// and is the first one only while those before it are away.
     order: Vec<OutputId>,
+    /// All displays that the session began with are lit or stay away. Until then the backend's order counts, and not which of
+    /// them was lit first.
+    has_begun: bool,
     /// The key that is pressed now was for something that could not be seen.
     blind: bool,
     /// The layout is to change once no hand holds anything.
@@ -48,6 +52,9 @@ impl Held {
     }
 
     pub(super) fn sort(&mut self, all: &mut [OutputInfo]) {
+        if !self.has_begun && self.waits.is_empty() {
+            self.order.clear();
+        }
         let new = all.iter().map(|info| info.id).filter(|id| !self.order.contains(id)).collect::<Vec<_>>();
         self.order.extend(new);
         all.sort_by_key(|info| self.order.iter().position(|id| *id == info.id));
@@ -66,6 +73,8 @@ struct Waits {
     until: Option<Time>,
     /// The screens are off or the session is locked, so losses are only noted.
     unwatched: bool,
+    /// The screens are off.
+    dark: bool,
     /// Until when those are waited for that were off with the screens.
     wakes: Option<Time>,
     /// All waits are so many times shorter, for tests on a real clock. With 0 they are what they are.
@@ -106,17 +115,19 @@ impl Waits {
         }
     }
 
-    /// Nobody sees the screens from now on, or somebody does again.
-    fn watched(&mut self, watched: bool, now: Time) {
-        if self.unwatched != watched {
+    /// Whether the screens are off from now on, and whether they show the lock.
+    fn watched(&mut self, dark: bool, locked: bool, now: Time) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.wakes = (!dark).then(|| now + self.wait(WAKES));
+        }
+        if self.unwatched == (dark || locked) {
             return;
         }
-        self.unwatched = !watched;
-        (self.wakes, self.until) = (None, None);
-        if watched {
-            self.wakes = Some(now + self.wait(WAKES));
-            self.until = self.wakes.filter(|_| !self.lost.is_empty());
-        }
+        self.unwatched = dark || locked;
+        let until = now + self.wait(WAIT);
+        let until = self.wakes.map_or(until, |wakes| until.max(wakes));
+        self.until = (!self.unwatched && !self.lost.is_empty()).then_some(until);
     }
 
     /// When the wait is over, unless something happens before.
@@ -131,7 +142,33 @@ impl Waits {
     }
 }
 
+impl Outputs {
+    /// Whether a display that no lid covers is waited for, and not for longer than the wait takes, or while all are off and
+    /// nobody looks.
+    pub(crate) fn waits_for_monitor(&self) -> bool {
+        (self.dark || self.held.waits.due().is_some())
+            && self.entries.iter().any(|(id, entry)| self.held.holds(*id) && !entry.info.builtin)
+    }
+}
+
 impl State {
+    /// The lid covers the panel, so it is known why that is gone. One that is on its way back goes when it is lit.
+    pub(crate) fn wait_for_no_panel(&mut self) {
+        let now = self.now();
+        for (id, entry) in &self.outputs.entries {
+            if entry.info.builtin && entry.coming.is_none() {
+                self.outputs.held.waits.back(*id, now);
+            }
+        }
+    }
+
+    /// Looks whether the session still waits for a display that it began with.
+    pub(super) fn look_at_start(&mut self) {
+        let waits =
+            self.outputs.with_coming().into_iter().any(|id| self.outputs.is_new(id)) || self.backend.brings_more();
+        self.outputs.held.has_begun |= !waits && !self.outputs.held.is_new();
+    }
+
     /// Has everything that waits for a display do so this many times shorter.
     #[cfg_attr(not(feature = "test-control"), allow(dead_code))]
     pub(crate) fn hasten_displays(&mut self, times: u32) {
@@ -187,7 +224,10 @@ impl State {
             .and_then(|id| self.outputs.rect(id));
         // One that is on its way back goes on with that, as one that is new.
         let held = self.outputs.entries.iter_mut().filter(|(id, _)| self.outputs.held.holds(**id));
-        let coming = held.filter_map(|(_, entry)| Some((entry.info.clone(), entry.coming.take()?)));
+        let coming = held.filter_map(|(_, entry)| {
+            let mut coming = entry.coming.take()?;
+            Some((coming.info.take()?, coming))
+        });
         let coming: Vec<_> = coming.collect();
         self.outputs.held.waits.end();
         self.outputs.held.over = false;
@@ -233,9 +273,13 @@ impl State {
     /// Whether somebody looks at the screens. While nobody does, a display that goes is only noted: it is off, and drops its link
     /// for that.
     pub(crate) fn screens_are_watched(&mut self) {
-        let (now, watched) = (self.now(), !self.is_locked() && !self.outputs.dark);
-        self.outputs.held.waits.watched(watched, now);
+        let (now, dark, locked) = (self.now(), self.outputs.dark, self.is_locked());
+        self.outputs.held.waits.watched(dark, locked, now);
         self.wait_for_lost();
+        // Without an end to the wait a panel behind a closed lid would stay dark for as long.
+        if self.a_panel_is_left_out() {
+            self.settle_outputs(self.backend.outputs());
+        }
     }
 
     /// Somebody uses what is on an output. If they cannot see it, everything goes to where they can.
@@ -267,8 +311,13 @@ impl State {
 
     /// Whether an action is only to bring into view what it is for, since whoever asked for it could not see that.
     pub(crate) fn is_blind(&mut self, action: Action) -> bool {
-        let blind = std::mem::take(&mut self.outputs.held.blind) || self.is_looked_for(self.output_of_focus());
+        let blind = self.outputs.held.blind || self.is_looked_for(self.output_of_focus());
         blind && action.is_for_a_window()
+    }
+
+    /// What the key is bound to is done.
+    pub(crate) fn key_was_aimed(&mut self) {
+        self.outputs.held.blind = false;
     }
 
     /// All displays are looked at, as in the overview.
@@ -356,10 +405,10 @@ mod tests {
     #[test]
     fn what_goes_while_the_screens_are_off_is_looked_at_later() {
         let mut waits = Waits::default();
-        waits.watched(false, at(0));
+        waits.watched(true, false, at(0));
         waits.lost(o(1), at(100));
         assert_eq!(waits.due(), None);
-        waits.watched(true, at(60_000));
+        waits.watched(false, false, at(60_000));
         assert_eq!(waits.due(), Some(at(65_000)));
         waits.lost(o(2), at(60_500));
         assert_eq!(waits.due(), Some(at(65_000)), "one that is late to drop its link has as long");
@@ -374,10 +423,27 @@ mod tests {
     fn a_wait_that_runs_stands_still_while_nobody_looks() {
         let mut waits = Waits::default();
         waits.lost(o(1), at(0));
-        waits.watched(false, at(1000));
+        waits.watched(true, false, at(1000));
         assert!(waits.holds(o(1)) && waits.due().is_none());
-        waits.watched(true, at(9000));
+        waits.watched(false, false, at(9000));
         assert_eq!(waits.due(), Some(at(14_000)));
+    }
+
+    #[test]
+    fn a_monitor_wakes_with_the_screens_and_not_with_the_session() {
+        let mut waits = Waits::default();
+        waits.watched(false, true, at(0));
+        waits.watched(false, false, at(1000));
+        waits.lost(o(1), at(1200));
+        assert_eq!(waits.due(), Some(at(2700)), "they were on all the time");
+        waits.end();
+        waits.watched(false, true, at(10_000));
+        waits.watched(true, true, at(11_000));
+        waits.lost(o(1), at(11_100));
+        waits.watched(false, true, at(20_000));
+        assert_eq!(waits.due(), None);
+        waits.watched(false, false, at(22_000));
+        assert_eq!(waits.due(), Some(at(25_000)), "from when they went on");
     }
 
     #[test]
@@ -406,7 +472,7 @@ mod tests {
                 match below(9) {
                     0 => {
                         watched = !watched;
-                        waits.watched(watched, at(now));
+                        waits.watched(!watched && below(2) == 0, !watched, at(now));
                         since = if watched { now } else { since };
                     }
                     i => {

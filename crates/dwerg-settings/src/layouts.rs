@@ -48,6 +48,8 @@ table! {
         },
         /// How windows share its workspaces. Without it, as everywhere.
         pub layout: Option<TilingLayout> = None => Windows / Shown: "Layout" { words: "tiling", plugin: Plugin::Read },
+        /// Whether it is an OLED, which wears out where a picture stands still. Without an answer it is none.
+        pub oled: Option<bool> = None => Displays / Shown: "OLED" { words: "burn-in screensaver" },
     }
 
     /// The layout of one workspace: `[[workspaces.layout]]`. It does nothing without either.
@@ -250,6 +252,13 @@ pub fn write_workspace_layout(file: &Path, workspace: u32, layout: Option<Tiling
 }
 
 const LAYOUT: &str = "layout";
+
+impl TilingLayout {
+    /// The one with this name in the file.
+    pub fn named(name: &str) -> Option<Self> {
+        Value::from(name).try_into().ok()
+    }
+}
 
 fn value(layout: Option<TilingLayout>) -> Result<Option<Value>, NotWritten> {
     layout.map(Value::try_from).transpose().map_err(|error| NotWritten::Wrong(error.to_string()))

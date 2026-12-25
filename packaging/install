@@ -5,12 +5,13 @@
 set -eu
 from=$1 root=$2
 here=$(dirname "$0")
-for program in dwerg dwerg-shell dwerg-session dwerg-give-back; do
-    # It comes with 2G.
-    [ "$program" != dwerg-give-back ] || [ -e "$from/$program" ] || continue
+for program in dwerg dwerg-shell dwerg-session dwerg-give-back dwerg-import; do
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*
+# For the next login into another desktop, when the power went before the session could do it.
+install -Dm644 -t "$root/etc/xdg/autostart" "$here/autostart/dwerg-give-back.desktop"
+install -Dm644 -t "$root/etc/pam.d" "$here"/pam/*
 install -Dm644 -t "$root/usr/share/wayland-sessions" "$here/wayland-sessions/dwerg.desktop"
 install -Dm644 -t "$root/etc/nvidia/nvidia-application-profiles-rc.d" "$here"/nvidia/*
 install -Dm644 -t "$root/usr/share/xdg-desktop-portal" "$here/xdg-desktop-portal/dwerg-portals.conf"

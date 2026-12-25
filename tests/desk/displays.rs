@@ -2,23 +2,28 @@
 
 mod comes;
 mod hands;
+mod lid;
 mod random;
 mod said;
 mod tried;
 
 use std::time::Duration;
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Swipe};
 use dwerg_test::Desk;
 use wayland_client::Proxy as _;
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+    Lifetime, ZwpPointerConstraintsV1,
+};
 
 use crate::windows::{
     app,
     client::{App, Window},
-    window_at,
+    shell, window_at,
 };
 
 const BLUE: u32 = 0xff35_84e4;
+const RED: u32 = 0xffe0_1b24;
 const SUPER: u32 = 125;
 const ALT: u32 = 56;
 const F4: u32 = 62;
@@ -109,6 +114,20 @@ fn what_is_lost_for_longer_is_on_the_other_display_and_goes_back() {
 }
 
 #[test]
+fn a_display_that_goes_just_after_the_lock_was_opened_is_waited_for_as_any_other() {
+    let (desk, _app, _window) = two();
+    desk.control(&Command::Lock(true));
+    desk.advance(ms(500));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(200));
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(1499));
+    assert_eq!(on(&desk), 2);
+    desk.advance(ms(2));
+    assert_eq!(on(&desk), 1);
+}
+
+#[test]
 fn an_app_on_a_display_that_is_held_goes_on_at_its_rate() {
     let (desk, mut app, window) = two();
     desk.control(&Command::Lose { output: 2 });
@@ -154,6 +173,108 @@ fn the_wait_ends_with_what_somebody_does_there() {
 }
 
 #[test]
+fn a_game_that_has_the_pointer_goes_on_without_its_display() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Pointer { x: 1700., y: 400. });
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let lock = constraints.lock_pointer(&window.surface, &app.pointer, None, Lifetime::Persistent, &app.handle, ());
+    app.sync();
+    assert!(app.last(&lock, "Locked").is_some());
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(100));
+    key(&desk, A);
+    desk.control(&Command::PointerBy { x: 10., y: 0. });
+    assert_eq!(on(&desk), 2, "nothing of it moves for a link that only drops");
+    app.sync();
+    assert!(app.told(&app.keyboard).iter().any(|event| event.contains(&format!("key: {A}"))));
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(3000));
+    app.sync();
+    assert_eq!((on(&desk), app.last(&lock, "Unlocked")), (2, None));
+}
+
+#[test]
+fn a_workspace_that_is_chosen_on_a_held_display_is_shown_at_once() {
+    let (desk, _app, _window) = two();
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    let of = |output: u32| {
+        let is_there =
+            |event: &&str| event.starts_with("Workspace {") && event.contains(&format!(" output: {output},"));
+        let event = shell.told(&model).into_iter().find(is_there).unwrap().to_owned();
+        event.split(['{', ',', ':']).nth(2).unwrap().trim().parse::<u32>().unwrap()
+    };
+    let [first, second] = [of(1), of(2)];
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(100));
+    model.activate_workspace(first);
+    shell.sync();
+    assert_eq!(on(&desk), 2, "that one can be seen");
+    model.activate_workspace(second);
+    shell.sync();
+    assert_eq!(on(&desk), 1);
+}
+
+#[test]
+fn a_window_that_was_dragged_to_a_third_display_stays_there() {
+    let desk = Desk::start(&["1280x800"; 3]);
+    let mut app = app(&desk);
+    desk.control(&Command::Pointer { x: 1300., y: 100. });
+    let window = window_at(&desk, &mut app, "app", (1400., 300.), (300, 200), BLUE);
+    desk.advance(ms(100));
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(1600));
+    let came = place(&desk);
+    desk.control(&Command::Pointer { x: came[0] + 50., y: came[1] + 50. });
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    app.sync();
+    window.toplevel._move(&app.seat, app.serial(&app.pointer));
+    app.sync();
+    desk.control(&Command::Pointer { x: 1700., y: 400. });
+    desk.control(&Command::Pointer { x: 1900., y: 400. });
+    desk.control(&Command::Button { code: LEFT, pressed: false });
+    desk.advance(ms(500));
+    let put = place(&desk);
+    assert!(came[0] < 1280. && put[0] > 1280.);
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(500));
+    assert_eq!(place(&desk), [put[0] + 1280., put[1], put[2], put[3]], "it belongs to that one now");
+}
+
+#[test]
+fn a_frame_that_was_planned_is_not_begun_for_a_display_that_is_gone() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Reset);
+    app.paint(&window.surface, (300, 200), RED);
+    window.surface.commit();
+    app.sync();
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(100));
+    let frames = || desk.report().frames.iter().filter(|frame| frame.output == 2).count();
+    assert_eq!(frames(), 0);
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(34));
+    assert!(frames() > 0, "nothing has failed that it would have to wait for");
+    assert!(desk.capture(2).bounds([0xe0, 0x1b, 0x24, 0xff]).is_some());
+}
+
+#[test]
+fn a_frame_that_was_planned_for_a_display_that_was_away_for_a_moment_is_drawn_once() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Reset);
+    app.paint(&window.surface, (300, 200), RED);
+    window.surface.commit();
+    app.sync();
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(100));
+    let report = desk.report();
+    let shown: Vec<_> = report.frames.iter().filter(|frame| frame.output == 2).map(|frame| frame.shown_at).collect();
+    assert!(!shown.is_empty() && shown.windows(2).all(|two| two[0] < two[1]), "{shown:?}");
+}
+
+#[test]
 fn a_shortcut_for_a_window_that_cannot_be_seen_only_shows_it() {
     let (desk, mut app, window) = two();
     let closes = |app: &mut App| {
@@ -171,6 +292,23 @@ fn a_shortcut_for_a_window_that_cannot_be_seen_only_shows_it() {
     assert!(!closes(&mut app));
     close(&desk);
     assert!(closes(&mut app), "the next press is for it");
+}
+
+#[test]
+fn a_gesture_after_a_letter_is_for_a_window_that_can_be_seen() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Settings { toml: "gestures.three-vertical = \"close\"".into() });
+    desk.control(&Command::Lose { output: 2 });
+    key(&desk, A);
+    assert_eq!(on(&desk), 1);
+    desk.swipe(Swipe::Begin { fingers: 3 });
+    for _ in 0..10 {
+        desk.swipe(Swipe::Move { x: 0., y: -40. });
+        desk.advance(ms(10));
+    }
+    desk.swipe(Swipe::End { cancelled: false });
+    app.sync();
+    assert!(app.last(&window.toplevel, "Close").is_some());
 }
 
 #[test]

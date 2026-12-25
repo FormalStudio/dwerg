@@ -60,6 +60,13 @@ impl Flight {
         let done = if self.drawing { seen } else { self.done.min(seen) };
         ((self.began + self.thread).min(done), done)
     }
+
+    /// The GPU is done with it, by what its fence says.
+    fn finished(&mut self, at: Time) {
+        // A driver that was done at once gives a fence that the kernel has ready, with a time from when the machine started.
+        self.done = if at < self.began { self.began + self.thread } else { at };
+        self.drawing = false;
+    }
 }
 
 /// What came of drawing a frame.
@@ -85,6 +92,10 @@ pub struct Drawn {
 /// How long the pointer waits for the next picture of a game on a display with a variable rate, since the last one.
 const HELD: Duration = Duration::from_millis(25);
 
+/// How long a display that was just lit gives way to the others. Its frames are not cheap yet and nobody knows what they cost,
+/// and one of them a refresh later is seen by nobody. Not longer, for it would come last for good on a GPU without room.
+const NEW: Duration = Duration::from_millis(500);
+
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
 const REST: u32 = 4;
 
@@ -107,6 +118,8 @@ pub struct Screen {
     pub shown_at: Time,
     /// When a picture that was different was seen last. A display with a variable rate counts from there.
     flipped_at: Time,
+    /// When the picture was seen that its mode was set with.
+    lit_at: Time,
     /// What the next frame is, by the last plan.
     kind: Kind,
     /// The picture its mode was set with, until another one is seen.
@@ -204,6 +217,7 @@ impl Screen {
             early: None,
             shown_at: Time::ZERO,
             flipped_at: Time::ZERO,
+            lit_at: Time::ZERO,
             kind: Kind::Follows,
             picture: None,
             first: None,
@@ -268,6 +282,7 @@ impl Screen {
             needs,
             margin: self.costs.margin().max(needs).max(ahead.unwrap_or_default()),
             at_once: wanted.begins == Begins::AtOnce,
+            gives_way: now < self.lit_at + NEW,
         })
     }
 
@@ -398,6 +413,11 @@ impl Screen {
 
     /// Hands over the frame that was drawn last.
     pub fn queue(&mut self, tears: bool) -> Result<(), BackendError> {
+        #[cfg(feature = "test-control")]
+        if let Err(error) = crate::work::trouble::frame() {
+            self.refused();
+            return Err(BackendError::Unavailable(error));
+        }
         let Some(compositor) = &mut self.compositor else { return Ok(()) };
         let tears = tears && compositor.supports_async_page_flip();
         let result = compositor.queue_frame_tearing(self.number, tears);
@@ -463,8 +483,8 @@ impl Screen {
     /// The GPU is done with a frame, which it could begin at `from` at the earliest, for another one before it.
     pub fn finished(&mut self, number: u64, from: Time, at: Time) {
         let Some(flight) = self.flight.as_mut().filter(|_| number == self.number) else { return };
-        (flight.drawing, flight.done) = (false, at);
-        let gpu = at - from.max(flight.began + flight.thread);
+        flight.finished(at);
+        let gpu = flight.done - from.max(flight.began + flight.thread);
         tracing::trace!(output = self.info.name, number, ?gpu, "a frame was drawn");
         self.costs.note(flight.kind, flight.thread, Some(gpu));
     }
@@ -526,7 +546,37 @@ impl Screen {
             self.did.refused += u64::from(refused);
             self.did.variable += u64::from(self.varies());
             self.did.variable_refused = self.vrr.refused();
+        } else {
+            self.lit_at = at;
         }
         Some((flight, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fence_from_before_the_frame_was_reached_when_it_was_handed_over() {
+        let at = |milliseconds| Time::from_start(Duration::from_millis(milliseconds));
+        let flight = Flight {
+            shown_at: at(1016),
+            began: at(1000),
+            kind: Kind::default(),
+            thread: Duration::from_millis(2),
+            drawing: true,
+            done: at(1002),
+            tears: false,
+            asked_for: true,
+            overlaid: false,
+            locks: false,
+        };
+        let made = |fence| {
+            let mut flight = Flight { ..flight };
+            flight.finished(at(fence));
+            flight.made(at(1016))
+        };
+        assert_eq!([made(1007), made(12)], [(at(1002), at(1007)), (at(1002), at(1002))]);
     }
 }

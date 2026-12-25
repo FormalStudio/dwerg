@@ -565,6 +565,16 @@ impl<S: Pipe> Displays<S> {
         !self.paused && (coming || going)
     }
 
+    /// Whether one is on its way that is not [`known`](Self::known).
+    pub fn bring_more(&self) -> bool {
+        self.entries.iter().any(|(key, entry)| match &entry.place {
+            Place::Screen(screen) => !screen.known,
+            Place::Waits => !entry.left_out && !self.is_unused(*key),
+            Place::Preparing => true,
+            Place::Refused => false,
+        })
+    }
+
     /// What there is to say since the last call of those that are not [`known`](Self::known).
     pub fn take_news(&mut self) -> Vec<News> {
         let mut news = Vec::new();
@@ -633,6 +643,7 @@ impl<S: Pipe> Displays<S> {
             {
                 self.changed |= !std::mem::replace(&mut screen.known, true);
                 entry.new = false;
+                screen.own.forget_first();
             }
         }
         std::mem::take(&mut self.changed)
@@ -1070,6 +1081,8 @@ impl<S: Pipe> Displays<S> {
         }
         self.changed |= !std::mem::replace(&mut screen.known, true);
         (screen.light, entry.new) = (Light::Lit, false);
+        // One that was drawn while the mode was being set is never shown.
+        screen.own.forget_first();
         // Whether the link holds this time is only known when it is asked for.
         if std::mem::take(&mut entry.relight) || entry.failed > 0 {
             self.stirred();

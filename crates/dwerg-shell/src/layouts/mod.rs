@@ -1,5 +1,7 @@
 //! The layouts of windows, each as a small picture, for the key that goes through them.
 
+mod saves;
+
 use dwerg_ui::{
     gpui::{
         App, AppContext, Bounds, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
@@ -15,6 +17,8 @@ use crate::{
     surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
+
+pub use saves::Saves;
 
 /// The surface, as the compositor knows it.
 pub const NAME: &str = "window-layout";
@@ -32,10 +36,10 @@ const SCREEN: (f32, f32) = (96., 60.);
 const APART: f32 = 4.;
 
 /// A window in a picture: its left, top, width and height as shares of the screen.
-type Drawn = [f32; 4];
+pub type Drawn = [f32; 4];
 
 /// The layouts by their names in the settings.
-const LAYOUTS: [(&str, &str, &[Drawn]); 3] = [
+pub const LAYOUTS: [(&str, &str, &[Drawn]); 3] = [
     ("free", words::FREE, &[[0.04, 0.06, 0.56, 0.6], [0.34, 0.32, 0.6, 0.6]]),
     ("dwindle", words::SPLIT, &[[0., 0., 0.5, 1.], [0.5, 0., 0.5, 0.5], [0.5, 0.5, 0.5, 0.5]]),
     // What goes past the screen is cut off at its edge.
@@ -55,7 +59,7 @@ pub fn open(desktop: Entity<Desktop>, cx: &mut App) -> anyhow::Result<Entity<Lay
         Layouts { desktop, surface: None }
     });
     let options =
-        SurfaceOptions { role: Role::Switcher, name: NAME, display: None, size: whole(&Look::of(cx).desktop) };
+        SurfaceOptions { role: Role::Switcher, name: NAME.into(), display: None, size: whole(&Look::of(cx).desktop) };
     let (view, heard) = (layouts.clone(), layouts.downgrade());
     let listener = move |event, cx: &mut App| {
         if let SurfaceEvent::Update(serial) = event {
@@ -138,7 +142,7 @@ impl Render for Layouts {
                 .on_click(cx.listener(move |layouts, _, _, cx| {
                     let desktop = layouts.desktop.read(cx);
                     if let Some((workspace, _)) = &desktop.selected {
-                        desktop.lay_out(*workspace, name);
+                        desktop.lay_out(*workspace, Some(name));
                     }
                 }))
                 .child(picture(&style, windows))

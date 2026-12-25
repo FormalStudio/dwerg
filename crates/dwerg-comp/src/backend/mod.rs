@@ -331,6 +331,16 @@ pub trait Backend: std::any::Any {
         false
     }
 
+    /// Whether a display is on its way, also one that [`State::output_comes`](crate::State::output_comes) did not name yet.
+    fn brings_more(&self) -> bool {
+        false
+    }
+
+    /// Whether another session has the displays. The first picture on one that comes back is a new one.
+    fn is_away(&self) -> bool {
+        false
+    }
+
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of
     /// this the backend calls [`State::note_power`](crate::State::note_power).
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {

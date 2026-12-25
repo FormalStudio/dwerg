@@ -183,6 +183,11 @@ impl Outputs {
         self.held.holds(id)
     }
 
+    /// Whether a display that no lid covers is on its way.
+    pub(crate) fn a_monitor_comes(&self) -> bool {
+        self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
+    }
+
     /// Whether an output is on its way and not in the layout.
     pub(crate) fn is_new(&self, id: OutputId) -> bool {
         self.entries.get(&id).is_some_and(|entry| entry.coming.is_some()) && !self.held.holds(id)
@@ -257,7 +262,8 @@ impl State {
     }
 
     /// Gives the layout and the clients these outputs and the held ones, and takes all others away but those on their way.
-    fn settle_outputs(&mut self, mut all: Vec<OutputInfo>) {
+    fn settle_outputs(&mut self, all: Vec<OutputInfo>) {
+        let mut all = self.beside_lid(all);
         let held =
             self.outputs.entries.values().map(|entry| &entry.info).filter(|info| self.outputs.held.holds(info.id));
         let held: Vec<_> = held.cloned().collect();
@@ -266,6 +272,9 @@ impl State {
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
+        let stays = |id: OutputId| all.iter().any(|info| info.id == id);
+        let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
+        self.end_strokes(&goes);
         let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
@@ -302,6 +311,7 @@ impl State {
                 self.is_lit(id, coming);
             }
         }
+        self.look_at_start();
         self.place_outputs(&order);
         self.primary_first(&mut order);
         self.offer_buffers();
@@ -313,6 +323,8 @@ impl State {
         // An open dialog darkens the new ones as well.
         self.dim();
         self.outputs_changed(hand);
+        // One that goes over all of them is another one now.
+        self.want_wallpaper();
         self.place_cursor();
         left.into_iter().for_each(|(output, globals)| self.retire(output, globals));
         if !self.outputs.ids().is_empty() {
@@ -321,6 +333,8 @@ impl State {
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
         self.look_at_offers();
+        self.share_lid();
+        self.look_at_idle();
     }
 
     /// Nothing moves under a hand, so a display that is lit while one holds something is only for the shell until it has let go.
@@ -373,11 +387,10 @@ impl State {
 
     /// Makes what the shell and the scene know of a display, or brings it up to another mode.
     fn put_output(&mut self, info: OutputInfo) {
-        let id = info.id;
-        let logical = |pixels: i32| (f64::from(pixels) / info.scale).round();
-        let (width, height) = (logical(info.size.0), logical(info.size.1));
-        let mode = Mode { size: info.size.into(), refresh: info.refresh };
-        let scale = Scale::Fractional(info.scale);
+        let OutputInfo { id, size, scale, refresh, .. } = info;
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        let (width, height) = (logical(size.0), logical(size.1));
+        let (mode, by) = (Mode { size: size.into(), refresh }, Scale::Fractional(scale));
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
             let same = entry.info.is_like(&info);
             // It can hang on another connector now.
@@ -387,9 +400,10 @@ impl State {
             }
             (entry.rect.width, entry.rect.height) = (width, height);
             entry.output.delete_mode(Mode { size: before.size.into(), refresh: before.refresh });
-            entry.output.change_current_state(Some(mode), None, Some(scale), None);
+            entry.output.change_current_state(Some(mode), None, Some(by), None);
             entry.output.set_preferred(mode);
-            self.resize_output_nodes(id);
+            self.resize_output_nodes(id, size, scale);
+            self.want_wallpaper();
             self.surfaces_resized(id);
             self.arrange_layers(id);
             self.redraw(id);
@@ -409,10 +423,10 @@ impl State {
         // Where it is follows with all others.
         let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
         let rect = Rect::new(x, 0., width, height);
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((x as i32, 0).into()));
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(by), Some((x as i32, 0).into()));
         output.set_preferred(mode);
         let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
-        self.add_output_nodes(id, info.size, info.scale);
+        self.add_output_nodes(id, size, scale);
         let globals = Globals { own, others: None };
         let entry = Entry { info, rect, reserved: Reserved::default(), output, globals, coming: None, apart: false };
         self.outputs.entries.insert(id, entry);

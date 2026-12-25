@@ -138,6 +138,11 @@ impl Scene {
         }
     }
 
+    /// How many nodes and how many progresses there are.
+    pub fn size(&self) -> (usize, usize) {
+        (self.nodes.len(), self.progress.len())
+    }
+
     /// Reads a node.
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id).map(|entry| &entry.node)
@@ -478,7 +483,7 @@ impl Sampler<'_> {
         let near = [&transform.scale, &transform.stretch.0, &transform.stretch.1].map(|value| self.near(value));
         let snap = if node.snap == Snap::Off { 0. } else { near.into_iter().fold(parent.snap, f64::min) };
         let own = (self.at(&transform.stretch.0), self.at(&transform.stretch.1));
-        let stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
+        let mut stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
         let (right, bottom) =
             if let Snap::SizeFrom { right, bottom } = node.snap { (right, bottom) } else { (false, false) };
         let mut axis = |start, length, origin, move_by, from_end, before: At<f64>, own: At<f64>| {
@@ -493,6 +498,17 @@ impl Sampler<'_> {
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
         };
         let scale = parent.scale * zoom;
+        if node.snap == Snap::Whole {
+            // What is in it is stretched to the edges it has on the way, and not to a part of a pixel beside them.
+            let fitting = |stretch: &mut At<f64>, side: At<(f64, f64)>, length: At<f64>| {
+                let (now, end) = (length.now * scale.now, length.end * scale.end);
+                if stretch.now != stretch.end && now > 0. && end > 0. {
+                    *stretch = At { now: side.now.1 / now, end: side.end.1 / end };
+                }
+            };
+            fitting(&mut stretch.0, x, self.at(&node.rect.width));
+            fitting(&mut stretch.1, y, self.at(&node.rect.height));
+        }
         let rect = Rect::new(origin.now.x, origin.now.y, x.now.1, y.now.1);
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);
         let fade = (self.value(&node.fade.0) * scale.now, self.value(&node.fade.1) * scale.now);
@@ -879,6 +895,41 @@ mod tests {
         let quads = scene.sample(output, Time::ZERO).unwrap().quads;
         assert_eq!(quads.iter().find(|quad| quad.node == window).unwrap().radius, 8.0.into());
         assert_eq!(scene.hit(output, Time::ZERO, Point::new(16., 12.), |_, _| true).unwrap().0, part);
+    }
+
+    /// Two neighbours of which one grows as the other shrinks, each with an old picture stretched in it.
+    #[test]
+    fn pictures_that_are_stretched_on_the_way_end_at_the_edges_of_their_windows() {
+        let mut scene = Scene::new();
+        let output = OutputId::new(1).unwrap();
+        let root = scene.set_output(output, (1000, 500), 1.25, Color::default());
+        let goes = |from: f64, to: f64| {
+            let mut motion = Motion::at(from);
+            motion.pull(Time::ZERO, to, dwerg_anim::Spring::MOVE);
+            Value::Own(motion)
+        };
+        let color = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let windows = [(goes(0., 0.), 301., 1., 503. / 301.), (goes(301., 503.), 297., 1., 95. / 297.)].map(
+            |(x, width, from, to)| {
+                let mut window = Node { snap: Snap::Whole, ..Node::new(Rect::new(0., 0., width, 80.), color()) };
+                window.rect.x = x;
+                window.transform.origin = Point::default();
+                window.transform.stretch.0 = goes(from, to);
+                let window = scene.insert(root, window).unwrap();
+                (window, scene.insert(window, Node::new(Rect::new(0., 0., width, 80.), color())).unwrap())
+            },
+        );
+        for ms in 0..450 {
+            let time = Time::ZERO + Duration::from_millis(ms);
+            let [first, second] = windows.map(|(window, picture)| {
+                let (window, picture) = (rect_of(&scene, output, window, time), rect_of(&scene, output, picture, time));
+                let apart = (window.x - picture.x).abs() + (window.width - picture.width).abs();
+                assert!(apart < 1e-6, "at {ms} ms {window:?} {picture:?}");
+                assert_eq!((window.x.fract(), window.width.fract()), (0., 0.), "at {ms} ms");
+                window
+            });
+            assert_eq!(first.x + first.width, second.x, "at {ms} ms");
+        }
     }
 
     #[test]

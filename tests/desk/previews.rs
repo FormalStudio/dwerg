@@ -88,7 +88,7 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let windows = ["Files", "Notes"];
     let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &windows, settings, ..Scene::default() };
-    let mut stage = scene.open();
+    let stage = scene.open();
     stage.overview(1);
     let report = stage.desk.report();
     let front = report.windows.last().unwrap().1.clone();
@@ -106,8 +106,8 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
     assert!(button() == hovered, "nothing is pressed any more");
     stage.click(LEFT);
-    stage.app.sync();
-    assert_eq!(stage.app.heard.closing, [stage.windows[1].toplevel.clone()]);
+    stage.app.borrow_mut().sync();
+    assert_eq!(stage.app.borrow().heard.closing, [stage.windows[1].toplevel.clone()]);
     assert!(stage.desk.report().surfaces.iter().any(|s| s.role == u32::from(Role::Search) && s.rect.is_some()));
     // The lower part of the icon, which is on nothing.
     stage.point((x + width / 2) as f64, (y + height + 20) as f64);
@@ -156,12 +156,12 @@ fn what_a_window_wears_at_every_scale_and_from_the_right() {
 
 #[test]
 fn a_title_that_changes_on_the_desktop_costs_nothing() {
-    let mut stage = one("Shopping");
+    let stage = one("Shopping");
     let cost = stage.desk.cost(|| {
         for i in 0..10 {
             stage.windows[0].toplevel.set_title(format!("{i}%"));
             stage.windows[0].surface.commit();
-            stage.app.sync();
+            stage.app.borrow_mut().sync();
             stage.desk.advance(Duration::from_millis(100));
         }
     });
@@ -174,15 +174,15 @@ fn a_title_that_changes_on_the_desktop_costs_nothing() {
 #[test]
 fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way_of_the_dash() {
     let settings = "appearance.style = \"dark\"\ndock.pinned = []";
-    let mut stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
-    let place = |stage: &mut Stage, name: &str, place, size| {
+    let stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
+    let place = |stage: &Stage, name: &str, place, size| {
         let (app, level) = (format!("org.example.{name}"), Level::Normal);
         stage.desk.control(&Command::Wish { app: app.clone(), place: Some(place), level, listed: true, focus: true });
-        stage.app.window(&app, size, 0xff80_8080)
+        stage.app.borrow_mut().window(&app, size, 0xff80_8080)
     };
     // In two rows, whose titles have no room of their own.
-    let _notes = [(10., 40.), (440., 40.), (870., 40.)].map(|at| place(&mut stage, "Notes", at, (400, 260)));
-    let _files = [(10., 320.), (440., 320.), (870., 320.)].map(|at| place(&mut stage, "Files", at, (400, 260)));
+    let _notes = [(10., 40.), (440., 40.), (870., 40.)].map(|at| place(&stage, "Notes", at, (400, 260)));
+    let _files = [(10., 320.), (440., 320.), (870., 320.)].map(|at| place(&stage, "Files", at, (400, 260)));
     stage.overview(1);
     let [x, y, width, height] = stage.previews()[1];
     hover(&stage, (x + width / 2) as f64, (y + height / 2) as f64);
@@ -210,4 +210,40 @@ fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
     let [(with, dash), (without, shorter)] = &pictures;
     assert!(dash != shorter, "the dash has one app less");
     assert!(with == without, "and the window is as it was");
+}
+
+#[test]
+fn an_attached_dialog_wears_nothing_and_is_closed_with_its_window() {
+    let stage = one("Shopping");
+    let dialog = stage.app.borrow_mut().modal_dialog(&stage.windows[0], (200, 120), 0xff20_a040);
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    stage.overview(1);
+    let [[x, y, width, _], [left, top, wide, high]] = stage.previews()[..] else { panic!("two windows") };
+    let green = |x: i64, y: i64| stage.desk.capture(1).at(x as u32, y as u32) == [0x20, 0xa0, 0x40, 255];
+    assert!(green(left + wide / 2, top + high - 5), "it has no icon");
+    assert!(!green(left + wide / 2, top + high + 5));
+    hover(&stage, (left + 10) as f64, (top + 10) as f64);
+    hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
+    stage.click(LEFT);
+    stage.app.borrow_mut().sync();
+    assert_eq!(stage.app.borrow().heard.closing, [dialog.toplevel, stage.windows[0].toplevel.clone()]);
+}
+
+#[test]
+fn the_button_is_at_the_corner_of_a_window_and_its_dialogs_together_and_closes_the_last_first() {
+    let stage = one("Shopping");
+    let dialog = stage.app.borrow_mut().modal_dialog(&stage.windows[0], (1000, 120), 0xff20_a040);
+    let of_it = stage.app.borrow_mut().modal_dialog(&dialog, (100, 60), 0xffa0_2040);
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    stage.overview(1);
+    let [[x, y, width, _], [left, top, wide, _], _] = stage.previews()[..] else { panic!("three windows") };
+    assert!(left < x - 20 && left + wide > x + width + 20 && top > y, "the dialog is wider and not as high");
+    hover(&stage, (left + 10) as f64, (top + 10) as f64);
+    hover(&stage, (left + wide - 5) as f64, (y - 5) as f64);
+    stage.click(LEFT);
+    stage.app.borrow_mut().sync();
+    let closing = [of_it.toplevel, dialog.toplevel, stage.windows[0].toplevel.clone()];
+    assert_eq!(stage.app.borrow().heard.closing, closing);
 }

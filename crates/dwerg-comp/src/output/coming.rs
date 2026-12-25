@@ -38,6 +38,11 @@ pub(super) struct Coming {
     behind: bool,
     /// It is looked at in this turn of the event loop.
     asked: bool,
+    /// The shell ended meanwhile, and the next one is not waited for.
+    alone: bool,
+    /// What it is when it is lit. The layout and the clients have one that is held as it was until then, for it may still stay
+    /// away. None for one that they do not have.
+    pub(super) info: Option<OutputInfo>,
 }
 
 impl State {
@@ -50,7 +55,7 @@ impl State {
     pub fn output_comes(&mut self, mut info: OutputInfo) {
         self.say_of(std::slice::from_mut(&mut info));
         let (now, id) = (self.now(), info.id);
-        let first = self.outputs.held.is_new();
+        let first = self.outputs.held.is_new() && self.outputs.entries.is_empty();
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());
         let until = match &before {
             Some(coming) => coming.until.max(now + self.outputs.held.wait(AGAIN)),
@@ -80,18 +85,21 @@ impl State {
     pub(super) fn comes_until(&mut self, info: OutputInfo, until: Time) {
         let id = info.id;
         tracing::info!(?id, size = ?info.size, scale = info.scale, "a display comes");
-        self.put_output(info);
-        self.place_outputs(&self.outputs.ids());
+        let held = self.outputs.held.holds(id).then(|| info.clone());
+        if held.is_none() {
+            self.put_output(info);
+        }
         let timer = self.at(until, move |state| {
             if state.outputs.is_waiting(id) {
-                state.light(id);
+                state.light_soon(id);
             }
         });
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
-            entry.coming = Some(Coming { until, timer: Some(timer), ..Coming::default() });
+            entry.coming = Some(Coming { until, timer: Some(timer), info: held, ..Coming::default() });
         }
         self.want_wallpaper();
         self.look_soon(id);
+        self.share_lid();
     }
 
     /// A display that was to come does not: it takes no mode, its cable was pulled, or another session has the card. For the
@@ -103,12 +111,13 @@ impl State {
             self.cancel(timer);
         }
         if self.outputs.held.holds(output) {
-            return self.sync.drop_buffers(output);
-        }
-        if let Some(entry) = self.outputs.entries.remove(&output) {
+            self.sync.drop_buffers(output);
+        } else if let Some(entry) = self.outputs.entries.remove(&output) {
             self.take_apart(output);
             self.retire(entry.output, entry.globals);
         }
+        self.look_at_start();
+        self.share_lid();
     }
 
     /// Something is different that a display on its way may have waited for.
@@ -121,7 +130,7 @@ impl State {
                 let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
                 coming.asked = false;
                 if !coming.told && state.is_prepared(output) {
-                    state.light(output);
+                    state.light_soon(output);
                 }
             });
         }
@@ -132,17 +141,29 @@ impl State {
         coming.collect::<Vec<_>>().into_iter().for_each(|id| self.look_soon(id));
     }
 
+    /// The shell's process ended. No display waits in the dark for what the next one draws.
+    pub(crate) fn no_shell_draws(&mut self) {
+        self.outputs
+            .entries
+            .values_mut()
+            .filter_map(|entry| entry.coming.as_mut())
+            .for_each(|coming| coming.alone = true);
+        self.look_at_all_soon();
+    }
+
     /// Whether the first picture of a display would have all that belongs in it.
     fn is_prepared(&self, output: OutputId) -> bool {
         if self.is_locked() {
             return self.shell_has(Role::Lock, output);
         }
-        self.has_wallpaper(output) && (!self.has_shell() || self.shell_has(Role::Panel, output))
+        let alone =
+            self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
+        self.has_wallpaper(output) && (alone || !self.has_shell() || self.shell_has(Role::Panel, output))
     }
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more
     /// room on this thread than right after a frame.
-    fn light(&mut self, output: OutputId) {
+    fn light_soon(&mut self, output: OutputId) {
         let waits = self.has_planned();
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
@@ -172,7 +193,8 @@ impl State {
     }
 
     fn light_now(&mut self, output: OutputId) {
-        let whole = !self.has_shell() || self.shell_has(Role::Panel, output);
+        let there = self.shell_has(Role::Panel, output) && self.other_mode(output).is_none();
+        let whole = !self.has_shell() || there;
         // The timer of one that was locked meanwhile may go on.
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
@@ -181,20 +203,36 @@ impl State {
             self.cancel(timer);
         }
         self.lay_committed();
-        let first = self.first_picture(output);
+        let first = match self.other_mode(output) {
+            Some((was, will)) => {
+                self.resize_output_nodes(output, will.size, will.scale);
+                let first = self.first_picture(output, false);
+                self.resize_output_nodes(output, was.size, was.scale);
+                first
+            }
+            None => self.first_picture(output, true),
+        };
         self.backend.light(output, first.as_ref());
         if let Some(frame) = &first {
             self.keep_buffers(frame);
         }
     }
 
+    /// What a display that is held was and will be, if it comes back in another mode.
+    fn other_mode(&self, output: OutputId) -> Option<(OutputInfo, OutputInfo)> {
+        let entry = self.outputs.entries.get(&output)?;
+        let will = entry.coming.as_ref()?.info.as_ref().filter(|info| !info.is_like(&entry.info))?;
+        Some((entry.info.clone(), will.clone()))
+    }
+
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
-    fn first_picture(&mut self, output: OutputId) -> Option<Frame> {
+    fn first_picture(&mut self, output: OutputId, panel: bool) -> Option<Frame> {
         if let Some(nodes) = self.locked_nodes(output) {
             return self.scene.sample_from(output, self.now(), &nodes, PLAIN);
         }
         let mut hidden = Vec::new();
-        for layer in Layer::ALL.into_iter().filter(|layer| ![Layer::Background, Layer::Panel].contains(layer)) {
+        let is_shown = |layer: &Layer| *layer == Layer::Background || panel && *layer == Layer::Panel;
+        for layer in Layer::ALL.into_iter().filter(|layer| !is_shown(layer)) {
             let node = self.desktop.layer(output, layer);
             if let Some((id, node)) = node.and_then(|id| Some((id, self.scene.node_mut(id)?)))
                 && std::mem::replace(&mut node.visible, false)
@@ -236,7 +274,7 @@ impl State {
         self.backend.lock();
         self.screens_are_watched();
         let told = self.outputs.with_coming().into_iter().filter(|id| self.outputs.has_first(*id));
-        told.collect::<Vec<_>>().into_iter().for_each(|id| self.light(id));
+        told.collect::<Vec<_>>().into_iter().for_each(|id| self.light_soon(id));
         self.look_at_all_soon();
     }
 

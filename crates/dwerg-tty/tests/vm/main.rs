@@ -9,12 +9,14 @@ mod comes;
 mod driver;
 mod hands;
 mod hotplug;
+mod idle;
 mod lock;
 mod power;
 mod said;
 mod scanout;
 mod seat;
 mod session;
+mod sleep;
 #[path = "../../../../tests/desk/input/uinput.rs"]
 #[allow(dead_code, reason = "tests/desk uses the rest")]
 mod uinput;

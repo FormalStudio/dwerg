@@ -30,8 +30,8 @@ use crate::{
 /// that one. `+takes=0.5x2` says that a frame costs the thread half a millisecond and the GPU two; nothing costs that here, but frames are planned as if it did.
 /// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out. `+passes=2` draws each frame
 /// twice, the second time into a picture nobody sees, as a mistake in the renderer would. `+holds=2x3` goes on showing the frame before
-/// its second one for three frames, as a display with a variable rate can. `+refuses=800x600` has its driver say no to this
-/// size when it is asked, and `+drops=800x600` only when it is set.
+/// its second one for three frames, as a display with a variable rate can. `+stays` has it stay on when it is to be switched off.
+/// `+refuses=800x600` has its driver say no to this size when it is asked, and `+drops=800x600` only when it is set.
 ///
 /// Its monitor lists what it begins with and [`OTHER_SIZES`].
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +64,8 @@ pub struct HeadlessOutput {
     pub refuses: Option<(i32, i32)>,
     /// The size that its driver says yes to, and does not set.
     pub drops: Option<(i32, i32)>,
+    /// Whether it cannot be switched off.
+    pub stays: bool,
 }
 
 /// The sizes that every monitor here has beside its own, at 60 frames a second.
@@ -98,6 +100,7 @@ impl FromStr for HeadlessOutput {
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
         let (mut passes, mut holds, mut steps, mut late, mut hangs) = (1, None, false, None, None);
         let (mut refuses, mut drops) = (None, None);
+        let mut stays = false;
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -110,6 +113,7 @@ impl FromStr for HeadlessOutput {
                 Some(("late", frame)) => late = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 Some(("hangs", frame)) => hangs = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
+                None if part == "stays" => stays = true,
                 None if part == "steps" && vrr => steps = true,
                 _ => return Err(wrong()),
             }
@@ -131,6 +135,7 @@ impl FromStr for HeadlessOutput {
             passes,
             refuses,
             drops,
+            stays,
         })
     }
 }
@@ -153,6 +158,8 @@ struct Screen {
     holds: Option<(i32, i32)>,
     /// How often a frame is drawn.
     passes: u32,
+    /// Whether it cannot be switched off.
+    stays: bool,
     /// The session was locked or it went on, and it was given no frame since.
     locks: bool,
     /// Frames it was given.
@@ -205,7 +212,8 @@ impl Screen {
         let (output, device, free, needs) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
         let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
         let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
-        let job = Job { output, device, pace, pending: None, free, thread, gpu, usual, needs, margin, at_once };
+        let (pending, gives_way) = (None, false);
+        let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -296,7 +304,8 @@ impl Headless {
         };
         let target = self.renderer.offscreen(output.size)?;
         let [draw_at, shown_at, flipped_at] = [Time::ZERO; 3];
-        let HeadlessOutput { vrr, steps, late, hangs, takes, fails, holds, passes, refuses, drops, .. } = *output;
+        let HeadlessOutput { vrr, steps, late, hangs, takes, fails, holds, passes, refuses, drops, stays, .. } =
+            *output;
         let (given, on, locks) = (0, true, false);
         let own = (output.size, output.refresh * 1000);
         let others = OTHER_SIZES.map(|size| (size, 60_000)).into_iter().filter(|other| *other != own);
@@ -315,6 +324,7 @@ impl Headless {
             fails,
             holds,
             passes,
+            stays,
             locks,
             given,
             draw_at,
@@ -601,6 +611,7 @@ impl Backend for Headless {
 
     fn power(&mut self, output: OutputId, on: bool) {
         if let Some(screen) = self.screens.get_mut(&output)
+            && (on || !screen.stays)
             && std::mem::replace(&mut screen.on, on) != on
         {
             // As on a real pipe, the first picture is a new one whatever is in it.
@@ -659,12 +670,14 @@ mod tests {
             passes,
             refuses: None,
             drops: None,
+            stays: false,
         };
         assert_eq!(output, expected);
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
         assert_eq!("640x480+fails=2x3".parse::<HeadlessOutput>().unwrap().fails, Some((2, 3)));
+        assert!("640x480+stays".parse::<HeadlessOutput>().unwrap().stays);
         assert_eq!("640x480+passes=2".parse::<HeadlessOutput>().unwrap().passes, 2);
         let output = "640x480@120+vrr+steps+late=9".parse::<HeadlessOutput>().unwrap();
         assert_eq!((output.steps, output.late), (true, Some(9)));

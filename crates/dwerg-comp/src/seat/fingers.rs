@@ -1,6 +1,6 @@
 //! Fingers: on a screen, and three or more on a touchpad.
 
-use dwerg_layout::Point;
+use dwerg_layout::{OutputId, Point};
 use smithay::{
     backend::input::TouchSlot,
     input::{
@@ -97,6 +97,18 @@ impl State {
         self.lose_fingers();
     }
 
+    /// Displays are about to go, and what a finger or a pen draws there ends.
+    pub(crate) fn end_strokes(&mut self, on: &[OutputId]) {
+        let goes = |at: Point| self.output_at(at).is_some_and(|output| on.contains(&output));
+        let (fingers, tool) = (self.seats.fingers.values().any(|down| goes(down.at)), goes(self.seats.pointer));
+        if fingers {
+            self.lose_fingers();
+        }
+        if tool && self.tool_draws() {
+            self.tool_goes();
+        }
+    }
+
     /// No surface hears of the fingers that are down any more.
     pub(crate) fn lose_fingers(&mut self) {
         self.seats.fingers.clear();
@@ -113,8 +125,11 @@ impl State {
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
-    pub(crate) fn swipe_begun(&mut self, fingers: u32) {
-        if !self.desktop_swipe_begun(fingers) {
+    pub(crate) fn swipe_begun(&mut self, fingers: u32, for_app: bool) {
+        if for_app {
+            self.desktop_swipe_ended(true);
+        }
+        if for_app || !self.desktop_swipe_begun(fingers) {
             self.tell_swipe(fingers);
         }
     }
