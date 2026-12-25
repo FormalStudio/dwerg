@@ -519,7 +519,10 @@ fn kopuz_says_and_does_more_than_mpris() {
         // Without Kopuz' own channel there is still MPRIS, which knows no favourites.
         drop(connection);
         let (_connection, _) = bus.play("mock", PLAYING).await;
-        until(players, |players| players.current().is_some_and(|player| player.shuffle() == Some(false))).await;
+        until(players, |players| {
+            players.current().is_some_and(|player| player.bus_name().ends_with(".mock") && player.shuffle().is_some())
+        })
+        .await;
         assert_eq!(liked(&players.borrow()), None);
     });
 }
