@@ -8,6 +8,12 @@ pub const PIN: &str = "Pin to Dash";
 pub const UNPIN: &str = "Unpin";
 pub const QUIT: &str = "Quit";
 
+/// The ways the windows of a workspace can be laid out.
+pub const WINDOW_LAYOUT: &str = "Window Layout";
+pub const FREE: &str = "Free";
+pub const SPLIT: &str = "Split";
+pub const SCROLLING: &str = "Scrolling";
+
 pub const WINDOW_MENU: &str = "Window Menu";
 pub const HIDE: &str = "Hide";
 pub const MAXIMIZE: &str = "Maximize";
@@ -52,6 +58,13 @@ pub fn lock_waits(seconds: u64) -> SharedString {
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
+
+/// The dialog over a window whose app does not answer.
+pub const NOT_RESPONDING: &str = "App Is Not Responding";
+pub const WAIT_OR_END: &str =
+    "You can wait a while for it to go on, or force it to quit. What is not saved in it is lost then.";
+pub const FORCE_QUIT: &str = "Force Quit";
+pub const WAIT: &str = "Wait";
 
 /// `way_back` is the shortcut that ends it. Without one there are the keys that nothing can take.
 pub fn all_keys(way_back: &str) -> SharedString {

@@ -46,18 +46,21 @@ impl Render for Popup {
     }
 }
 
-const POPUP: SurfaceOptions =
-    SurfaceOptions { role: Role::Popup, name: "quick-settings", display: None, size: size(px(300.), px(200.)) };
-
 fn open(cx: &mut App) -> anyhow::Result<()> {
+    let size_of_popup = size(px(300.), px(200.));
+    let popup = SurfaceOptions { role: Role::Popup, name: "quick-settings".into(), display: None, size: size_of_popup };
     let mut panels: Vec<Surface> = Vec::new();
     for display in cx.displays() {
-        let options =
-            SurfaceOptions { role: Role::Panel, name: "", display: Some(display.id()), size: size(px(0.), px(32.)) };
+        let options = SurfaceOptions {
+            role: Role::Panel,
+            name: "".into(),
+            display: Some(display.id()),
+            size: size(px(0.), px(32.)),
+        };
         panels.push(open_surface(cx, options, |_, _| {}, |_, cx| cx.new(|_| Panel))?);
     }
     let listener = |event: SurfaceEvent, _: &mut App| tracing::info!("popup: {event:?}");
-    let popup = open_surface(cx, POPUP, listener, |_, cx| cx.new(|_| Popup))?;
+    let popup = open_surface(cx, popup, listener, |_, cx| cx.new(|_| Popup))?;
     let middle: Bounds<Pixels> = Bounds { origin: point(px(250.), px(0.)), size: size(px(140.), px(32.)) };
     for panel in &panels {
         popup.set_anchor(panel, middle);

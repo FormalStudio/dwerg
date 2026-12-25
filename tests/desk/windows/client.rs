@@ -103,6 +103,12 @@ use wayland_protocols::{
         security_context::v1::client::{
             wp_security_context_manager_v1::WpSecurityContextManagerV1, wp_security_context_v1::WpSecurityContextV1,
         },
+        tablet::zv2::client::{
+            zwp_tablet_manager_v2::ZwpTabletManagerV2,
+            zwp_tablet_seat_v2::{self, ZwpTabletSeatV2},
+            zwp_tablet_tool_v2::{self, ZwpTabletToolV2},
+            zwp_tablet_v2::ZwpTabletV2,
+        },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
         },
@@ -127,6 +133,15 @@ use wayland_protocols::{
             xdg_toplevel::XdgToplevel,
             xdg_wm_base::{self, XdgWmBase},
         },
+    },
+};
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
+    },
+    zwp_virtual_keyboard_v1::client::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
     },
 };
 use wayland_protocols_wlr::{
@@ -181,6 +196,8 @@ pub enum Made {
     Primary(ZwpPrimarySelectionOfferV1),
     Control(ExtDataControlOfferV1),
     Window(ExtForeignToplevelHandleV1),
+    Tablet(ZwpTabletV2),
+    Tool(ZwpTabletToolV2),
 }
 
 /// The connection and what every test needs of it.
@@ -294,6 +311,8 @@ impl App {
                 }
                 done => {
                     done.unwrap();
+                    // What was answered to an event on the way.
+                    self.queue.flush().ok();
                     return;
                 }
             }
@@ -650,6 +669,29 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for Heard {
     ]);
 }
 
+impl Dispatch<ZwpTabletSeatV2, ()> for Heard {
+    fn event(
+        heard: &mut Self,
+        seat: &ZwpTabletSeatV2,
+        event: zwp_tablet_seat_v2::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let made = match event {
+            zwp_tablet_seat_v2::Event::TabletAdded { id } => Made::Tablet(id),
+            zwp_tablet_seat_v2::Event::ToolAdded { id } => Made::Tool(id),
+            _ => return,
+        };
+        heard.made.push((seat.id(), made));
+    }
+
+    wayland_client::event_created_child!(Heard, ZwpTabletSeatV2, [
+        zwp_tablet_seat_v2::EVT_TABLET_ADDED_OPCODE => (ZwpTabletV2, ()),
+        zwp_tablet_seat_v2::EVT_TOOL_ADDED_OPCODE => (ZwpTabletToolV2, ()),
+    ]);
+}
+
 /// Keeps the events of these interfaces, and the serial of those that have one.
 macro_rules! keep {
     ($($interface:ty $([$($event:path),+])?,)+) => {$(
@@ -730,6 +772,9 @@ keep! {
     XdgPopup,
     XdgPositioner,
     XdgToplevel,
+    ZwpTabletManagerV2,
+    ZwpTabletToolV2 [zwp_tablet_tool_v2::Event::ProximityIn, zwp_tablet_tool_v2::Event::Down],
+    ZwpTabletV2,
     ZwlrForeignToplevelHandleV1,
     ZwlrLayerShellV1,
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
@@ -741,6 +786,11 @@ keep! {
     ZwpPointerConstraintsV1,
     XxHotkeyManagerV1,
     XxHotkeyV1,
+    ZwpInputMethodKeyboardGrabV2,
+    ZwpInputMethodManagerV2,
+    ZwpInputMethodV2,
+    ZwpVirtualKeyboardManagerV1,
+    ZwpVirtualKeyboardV1,
     ZwpKeyboardShortcutsInhibitManagerV1,
     ZwpKeyboardShortcutsInhibitorV1,
     ZwpRelativePointerManagerV1,

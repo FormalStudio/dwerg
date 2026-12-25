@@ -6,12 +6,15 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
+    hanging::Hanging,
+    layouts::{self, Layouts},
     look::Look,
-    model::{Action, Desktop, MenuOf},
+    model::{Action, Desktop, MenuOf, Wanted},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
+    switcher::{self, Switcher},
     window_menu::WindowMenu,
 };
 
@@ -26,8 +29,11 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    layouts: Option<Entity<Layouts>>,
     window_menu: Entity<WindowMenu>,
     question: Option<Entity<Ask>>,
+    switcher: Option<Entity<Switcher>>,
+    _hanging: Entity<Hanging>,
 }
 
 impl Shell {
@@ -37,6 +43,7 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
+        let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,
@@ -45,14 +52,19 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            layouts: None,
             window_menu: cx.new(|_| WindowMenu::default()),
             question: None,
+            switcher: None,
+            _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
         let primary = shell.clone();
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
+        let wanted = shell.clone();
+        cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         let asked = shell.clone();
@@ -91,6 +103,9 @@ impl Shell {
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
+            if let Some(switcher) = &self.switcher {
+                switcher.update(cx, |switcher, cx| switcher.measure(cx));
+            }
         }
     }
 
@@ -100,6 +115,16 @@ impl Shell {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             _ => {}
+        }
+    }
+
+    /// Makes what the compositor is to open and does not find.
+    fn make(&mut self, name: &str, cx: &mut App) {
+        if name == layouts::NAME && self.layouts.is_none() {
+            match layouts::open(self.shown.desktop.clone(), cx) {
+                Ok(layouts) => self.layouts = Some(layouts),
+                Err(error) => tracing::error!("no window layouts: {error:#}"),
+            }
         }
     }
 
@@ -176,6 +201,12 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.switcher.is_none() {
+            match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(switcher) => self.switcher = Some(switcher),
+                Err(error) => tracing::error!("no switcher: {error:#}"),
             }
         }
     }

@@ -232,7 +232,7 @@ impl Machine {
         let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
         let outputs: Vec<_> = outputs.iter().map(|output| output.parse().unwrap()).collect();
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
-        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into) };
+        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into), user: None };
         compositor.connect_bus(|teller| dwerg_bus::start(places, teller).map(wrap)).unwrap();
         Self { compositor, dir }
     }
@@ -398,6 +398,8 @@ impl Bus for Slow {
     fn suspend(&mut self) {}
 
     fn power_off(&mut self) {}
+
+    fn input_method_hangs(&mut self) {}
 }
 
 impl Machine {

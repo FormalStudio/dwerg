@@ -12,10 +12,13 @@ fn follower(desk: &Desk) -> (App, DwergDesktopV1) {
     (shell, model)
 }
 
-/// What the shell heard of layouts since the last time.
+/// What the shell heard of the keyboard's layouts since the last time.
 fn told(shell: &mut App, model: &DwergDesktopV1) -> Vec<String> {
     shell.sync();
-    let told = shell.told(model).into_iter().filter(|event| event.contains("Layout"));
+    let told = shell
+        .told(model)
+        .into_iter()
+        .filter(|event| event.starts_with("Layout {") || event.starts_with("ActiveLayout {"));
     let told = told.map(ToString::to_string).collect();
     shell.forget();
     told

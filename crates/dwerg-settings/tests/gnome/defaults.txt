@@ -174,6 +174,7 @@ org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'suspend'
 org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout 900
 org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type 'suspend'
 org.gnome.shell favorite-apps ['org.gnome.Epiphany.desktop', 'org.gnome.Calendar.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.Software.desktop', 'org.gnome.TextEditor.desktop', 'org.gnome.Calculator.desktop']
+org.gnome.shell.app-switcher current-workspace-only false
 org.gnome.shell.keybindings focus-active-notification ['<Super>n']
 org.gnome.shell.keybindings screen-brightness-down ['XF86MonBrightnessDown']
 org.gnome.shell.keybindings screen-brightness-down-monitor ['<Shift>XF86MonBrightnessDown']
