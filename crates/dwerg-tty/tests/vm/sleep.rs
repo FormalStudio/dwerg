@@ -214,6 +214,10 @@ fn a_lid_that_is_closed_from_the_start_was_not_closed_now() {
     greeter.kill().unwrap();
     greeter.wait().unwrap();
     std::thread::sleep(Duration::from_secs(2));
-    assert!(!seat.report().locked.0);
-    assert_eq!(sleeps(), before);
+    let (locked, slept) = (seat.report().locked.0, sleeps() - before);
+    // logind has the lid again when the session ends, and would let the machine sleep with no alarm set.
+    lid.begin();
+    lid.say(&[(SW, 0, 0)], STEP);
+    assert!(!locked);
+    assert_eq!(slept, 0);
 }
