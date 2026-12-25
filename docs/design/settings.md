@@ -126,7 +126,7 @@ What a crash in the middle leaves is tidied up at the next login: files of ours 
 | `keys.super-right` | the same for the right one | as `keys.super` | s | G | never |
 
 **A command is a program and its words, and no shell reads it.** A text is split by a shell's rules for quotes, as GNOME does with its custom shortcuts, so theirs mean the same after the import: `"foot -e 'my editor'"`.
-A list is taken as it is. `~`, `$HOME`, `|` and `>` are plain letters. Who wants them writes `"sh -c '...'"`.
+`~`, `$HOME`, `|` and `>` are plain letters. Who wants them writes `"sh -c '...'"`.
 
 **Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
 are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles. A plugin's default shortcut has to hold Super, or Ctrl and Alt, else it stays unbound.

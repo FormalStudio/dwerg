@@ -57,6 +57,8 @@ impl Globals {
 /// How many rectangles a region is taken for what it is with. More than any program has, of those that mean something by
 /// them, and few enough to go through for each motion of a mouse.
 const MOST_RECTS: usize = 1024;
+/// How many rectangles a region of a constraint is split with. Each of them is held against all the parts before it.
+const MOST_SPLIT: usize = 64;
 
 /// Where a pointer gets to that wants to go from one point to another and does not leave these rectangles. It goes along
 /// their edges, and on from one to the next where they touch.
@@ -117,9 +119,6 @@ fn rect_of(rect: &Rectangle<i32, Logical>) -> Rect {
 
 /// A region as rectangles that do not cover each other.
 fn parts(region: &RegionAttributes) -> Vec<Rect> {
-    if region.rects.len() > MOST_RECTS {
-        return vec![around(region)];
-    }
     let mut parts = Vec::new();
     for (kind, rect) in &region.rects {
         let rect = rect_of(rect);
@@ -134,17 +133,43 @@ fn parts(region: &RegionAttributes) -> Vec<Rect> {
     parts
 }
 
-/// The part of a surface that a constraint of it is for, as its last commit has it. None for all of it.
+/// The part of a surface that a constraint of it is for, as its last commit has it.
 #[derive(Default)]
-struct Part(RefCell<Option<Vec<Rect>>>);
+struct Part {
+    /// The region that was split for it, each rectangle with whether it adds.
+    split: Option<Vec<(bool, Rect)>>,
+    /// None for all of the surface.
+    rects: Option<Vec<Rect>>,
+}
 
-fn with_part<T>(surface: &WlSurface, f: impl FnOnce(&mut Option<Vec<Rect>>) -> T) -> T {
-    with_states(surface, |states| f(&mut states.data_map.get_or_insert(Part::default).0.borrow_mut()))
+impl Part {
+    /// Takes over the region of a commit. True if it had to be split, which one that is the same as before has not.
+    fn set(&mut self, region: Option<&RegionAttributes>) -> bool {
+        let Some(region) = region.filter(|region| region.rects.len() <= MOST_SPLIT) else {
+            *self = Self { split: None, rects: region.map(|region| vec![around(region)]) };
+            return false;
+        };
+        let adds = |kind: &RectangleKind| matches!(kind, RectangleKind::Add);
+        let said = region.rects.iter().map(|(kind, rect)| (adds(kind), rect_of(rect)));
+        if self.split.as_ref().is_some_and(|split| said.clone().eq(split.iter().copied())) {
+            return false;
+        }
+        *self = Self { split: Some(said.collect()), rects: Some(parts(region)) };
+        true
+    }
+}
+
+fn with_part<T>(surface: &WlSurface, f: impl FnOnce(&mut Part) -> T) -> T {
+    with_states(surface, |states| f(&mut states.data_map.get_or_insert(RefCell::<Part>::default).borrow_mut()))
+}
+
+fn is_constrained(surface: &WlSurface, pointer: &PointerHandle<State>) -> bool {
+    with_pointer_constraint(surface, pointer, |constraint| constraint.is_some())
 }
 
 /// Whether the part that a constraint of a surface is for has this point.
 fn is_in(surface: &WlSurface, at: Point) -> bool {
-    with_part(surface, |part| part.as_ref().is_none_or(|part| part.iter().any(|rect| rect.contains(at))))
+    with_part(surface, |part| part.rects.as_ref().is_none_or(|part| part.iter().any(|rect| rect.contains(at))))
 }
 
 impl State {
@@ -182,6 +207,11 @@ impl State {
         if !is_in(surface, at) {
             return;
         }
+        if !is_constrained(surface, &pointer) {
+            return;
+        }
+        // An app that has the pointer locked does not expect to hear of the way there after that.
+        self.catch_up();
         let locks = with_pointer_constraint(surface, &pointer, |constraint| {
             let constraint = constraint?;
             constraint.activate();
@@ -218,12 +248,16 @@ impl State {
             }
         });
         let Some(pointer) = self.seats.pointer_handle() else { return };
-        let constrained = with_pointer_constraint(surface, &pointer, |constraint| {
-            constraint.map(|constraint| constraint.region().map(parts))
-        });
-        if let Some(part) = constrained {
-            with_part(surface, |own| *own = part);
+        if !is_constrained(surface, &pointer) {
+            return;
         }
+        let part = with_part(surface, std::mem::take);
+        let part = with_pointer_constraint(surface, &pointer, |constraint| {
+            let mut part = part;
+            part.set(constraint?.region());
+            Some(part)
+        });
+        with_part(surface, |own| *own = part.unwrap_or_default());
     }
 
     pub(crate) fn base_of(&self, surface: &WlSurface) -> WlSurface {
@@ -274,7 +308,7 @@ impl State {
             Some(Rect::new(x, y, right - x, bottom - y)).filter(|rect| rect.width > 0. && rect.height > 0.)
         };
         let part = with_part(surface, |part| {
-            part.as_ref().map_or(vec![size], |part| part.iter().filter_map(within).collect())
+            part.rects.as_ref().map_or(vec![size], |part| part.iter().filter_map(within).collect())
         });
         let at = kept_in(&part, from, to);
         if self.is_in_part(surface, at) { at } else { from }
@@ -378,5 +412,43 @@ impl PointerWarpHandler for State {
         if has && self.input.hold.is_none() && self.may_hold(&surface) {
             self.put_pointer(&surface, Point::new(at.x, at.y));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rectangles in a row that each cover the half of the one before, from this place on.
+    fn row(from: i32, count: i32) -> RegionAttributes {
+        let rect = |i| Rectangle::new((from + i * 5, 0).into(), (10, 10).into());
+        RegionAttributes { rects: (0..count).map(|i| (RectangleKind::Add, rect(i))).collect() }
+    }
+
+    #[test]
+    fn a_region_is_split_when_it_is_another_one_and_not_at_each_commit() {
+        let mut part = Part::default();
+        let region = row(0, 64);
+        let splits = (0..1000).filter(|_| part.set(Some(&region))).count();
+        assert_eq!((splits, part.rects.as_ref().map(Vec::len)), (1, Some(64)));
+        let splits = (0..1000).filter(|i| part.set(Some(&row(i % 2, 64)))).count();
+        assert_eq!(splits, 999, "the first is the one that there was");
+        let hole = (RectangleKind::Subtract, region.rects[0].1);
+        assert!(part.set(Some(&RegionAttributes { rects: vec![region.rects[0], hole] })));
+        assert_eq!(part.rects, Some(Vec::new()));
+        assert!(!part.set(None));
+        assert_eq!(part.rects, None, "all of the surface");
+    }
+
+    #[test]
+    fn a_region_of_a_thousand_rectangles_is_never_split() {
+        let mut part = Part::default();
+        let region = row(0, 1000);
+        assert_eq!((0..1000).filter(|_| part.set(Some(&region))).count(), 0);
+        assert_eq!(part.rects, Some(vec![Rect::new(0., 0., 5005., 10.)]));
+        assert_eq!((0..1000).filter(|i| part.set(Some(&row(*i, 1000)))).count(), 0);
+        assert_eq!(part.rects, Some(vec![Rect::new(999., 0., 5005., 10.)]));
+        assert!(part.set(Some(&RegionAttributes::default())));
+        assert_eq!(part.rects, Some(Vec::new()), "a region of nothing is not the one before");
     }
 }

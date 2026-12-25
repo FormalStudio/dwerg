@@ -526,6 +526,11 @@ pub struct KeyboardLayout {
     pub variant: String,
 }
 
+impl KeyboardLayout {
+    /// How many can be in use, which is as many as XKB takes.
+    pub const MOST: usize = 4;
+}
+
 impl TryFrom<String> for KeyboardLayout {
     type Error = String;
 
@@ -537,7 +542,7 @@ impl TryFrom<String> for KeyboardLayout {
         // A comma would begin another one, and what is neither goes into the name of a file.
         let is_name = |part: &str| part.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
         if layout.is_empty() || !is_name(layout) || !is_name(variant) {
-            return Err(format!("\"{text}\" is no layout. One is like \"es\" or \"us(intl)\""));
+            return Err(format!("\"{text}\" is no layout"));
         }
         Ok(Self { layout: layout.to_owned(), variant: variant.to_owned() })
     }
