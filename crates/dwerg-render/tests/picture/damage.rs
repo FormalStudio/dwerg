@@ -11,7 +11,7 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
-use crate::stage::{Stage, at, color, document, fill, whole, window_shadows};
+use crate::stage::{Stage, at, color, document, fill, noise, whole, window_shadows};
 
 /// A window that opens, goes off the output and comes back, by real motions at 60 frames a second.
 #[test]
@@ -59,10 +59,6 @@ fn a_partial_redraw_is_a_full_one_in_every_frame_of_a_motion() {
 #[test]
 fn a_blur_does_not_depend_on_what_was_blurred_before_it() {
     let (large, small) = ((1280, 960), (960, 600));
-    let noise = |x: i32, y: i32| {
-        let part = |by: i32| ((x / 40 * by) ^ (y / 40 * (by + 6))) as u32 & 0xff;
-        0xff00_0000 | part(37) << 16 | part(53) << 8 | part(91)
-    };
     let mut different = Vec::new();
     for radius in [30., 37.5, 45., 60.] {
         let blurred = |stage: &mut Stage, size: (i32, i32)| {

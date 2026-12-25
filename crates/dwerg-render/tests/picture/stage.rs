@@ -182,6 +182,12 @@ pub fn document(size: (i32, i32), dark: bool) -> impl Fn(i32, i32) -> u32 {
     }
 }
 
+/// Squares of 40 pixels in many colours. A blur of them has other last bits when it is made a little differently.
+pub fn noise(x: i32, y: i32) -> u32 {
+    let part = |by: i32| ((x / 40 * by) ^ (y / 40 * (by + 6))) as u32 & 0xff;
+    0xff00_0000 | part(37) << 16 | part(53) << 8 | part(91)
+}
+
 /// Of a golden image in one of the two looks at one scale.
 pub fn name(what: &str, dark: bool, scale: f64) -> String {
     format!("{what}-{}-{scale}", if dark { "dark" } else { "light" })
