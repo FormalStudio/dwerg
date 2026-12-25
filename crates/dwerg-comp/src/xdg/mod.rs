@@ -6,7 +6,7 @@
 mod decoration;
 mod popup;
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
 use smithay::{
@@ -27,7 +27,7 @@ use smithay::{
     },
 };
 
-use crate::{State, surface::geometry};
+use crate::{State, TimerId, surface::geometry};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -43,7 +43,22 @@ struct Entry {
     sizeless: bool,
     /// Configures so far.
     configures: u64,
+    sight: Sight,
 }
+
+/// Whether somebody sees a window.
+#[derive(Default)]
+enum Sight {
+    #[default]
+    Seen,
+    /// Not since a moment ago.
+    Hidden(TimerId),
+    /// Not for a while, and it knows.
+    Suspended,
+}
+
+/// How long a window is out of sight until it hears that. GNOME's time.
+const SUSPENDS: Duration = Duration::from_secs(3);
 
 /// All windows.
 pub struct Xdg {
@@ -169,6 +184,7 @@ impl Entry {
             (xdg_toplevel::State::TiledRight, tiled.right),
             (xdg_toplevel::State::TiledTop, tiled.top),
             (xdg_toplevel::State::TiledBottom, tiled.bottom),
+            (xdg_toplevel::State::Suspended, matches!(self.sight, Sight::Suspended)),
         ];
         self.toplevel.with_pending_state(|pending| {
             for (flag, on) in flags {
@@ -357,7 +373,31 @@ impl State {
         }
     }
 
+    /// The first pixel of a window is seen, or none any more.
+    pub(crate) fn window_in_sight(&mut self, root: &WlSurface, seen: bool) {
+        let Some(id) = self.xdg.window(root) else { return };
+        let sight =
+            if seen { Sight::Seen } else { Sight::Hidden(self.after(SUSPENDS, move |state| state.suspend(id))) };
+        let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
+        match std::mem::replace(&mut entry.sight, sight) {
+            Sight::Seen => {}
+            Sight::Hidden(timer) => self.cancel(timer),
+            Sight::Suspended => self.window_placed(id),
+        }
+    }
+
+    fn suspend(&mut self, id: WindowId) {
+        if let Some(entry) = self.xdg.windows.get_mut(&id) {
+            entry.sight = Sight::Suspended;
+            self.window_placed(id);
+        }
+    }
+
     fn unmap_window(&mut self, id: WindowId, root: &WlSurface) {
+        let now = self.now();
+        if self.fifo.note_shown(root, true, now) {
+            self.window_in_sight(root, true);
+        }
         self.let_go_of(id);
         self.dismiss_popups_of(root);
         self.drop_tree(root);
@@ -471,6 +511,7 @@ impl XdgShellHandler for State {
                 resize: None,
                 sizeless: false,
                 configures: 0,
+                sight: Sight::default(),
             };
             self.xdg.windows.insert(id, entry);
         }

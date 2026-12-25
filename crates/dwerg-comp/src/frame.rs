@@ -442,7 +442,10 @@ impl State {
     /// so a client that commits all the time still draws no more often.
     pub(crate) fn frame_unseen(&mut self, root: &WlSurface, nodes: &[NodeId], wait: Duration) {
         let (shown, now) = (self.frames.shows(nodes), self.now());
-        self.fifo.note_shown(root, shown, now);
+        let watched = shown || self.is_captured(root);
+        if self.fifo.note_shown(root, watched, now) {
+            self.window_in_sight(root, watched);
+        }
         if shown || !wants_frame(root) {
             return self.forget_unseen(root);
         }
