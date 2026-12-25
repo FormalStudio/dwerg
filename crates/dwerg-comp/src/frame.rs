@@ -295,7 +295,6 @@ impl State {
         progress.stage = Stage::Drawn;
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
-        let stopped = moves && !progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
@@ -341,10 +340,6 @@ impl State {
         }
         if moves {
             self.refresh_pointer();
-        }
-        if stopped {
-            // It is at rest when this frame is seen, and a last bit on its way until then. No other frame comes to tell so.
-            self.at(shown_at, Self::refresh_pointer);
         }
         let shown: Vec<_> = self.shown(output).cloned().collect();
         self.end_turns(&shown);

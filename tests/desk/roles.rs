@@ -48,30 +48,6 @@ fn reduce_motion(desk: &Desk) {
     desk.control(&Command::Settings { toml: "[motion]\nreduced = true".into() });
 }
 
-/// A frame is drawn before it is seen, and the last one of a motion already has what moved at rest.
-#[test]
-fn a_pointer_is_told_where_it_is_when_what_grew_under_it_is_at_rest() {
-    let desk = Desk::start(&["640x480"]);
-    let mut shell = shell(&desk);
-    let popup = shell.part(Role::Popup, "quick-settings", None, (300, 200));
-    shell.fill(&popup, (300, 200), 0xff35_84e4);
-    point(&desk, 210., 105.);
-    // Each time it begins at another moment between two frames.
-    for part in 0..17 {
-        desk.advance(ms(part));
-        shell.forget();
-        popup.role.open();
-        shell.sync();
-        rest(&desk);
-        shell.sync();
-        let motion = shell.last(&shell.pointer, "Motion").expect("it grows");
-        assert!(motion.contains("surface_x: 40.0, surface_y: 97.0"), "{part}: {motion}");
-        popup.role.close();
-        shell.sync();
-        rest(&desk);
-    }
-}
-
 #[test]
 fn a_panel_and_a_popup_are_drawn_where_their_role_belongs() {
     let desk = Desk::start(&["640x480@60", "1280x960@60*2+notch=200x64"]);
