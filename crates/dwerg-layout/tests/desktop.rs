@@ -233,6 +233,20 @@ fn a_window_that_may_not_take_the_focus_opens_behind_the_one_that_has_it() {
 }
 
 #[test]
+fn a_window_on_every_workspace_stays_the_last_used_when_one_opens_where_it_came_from() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let from = row(&desktop, 1)[0];
+    open(&mut desktop, 2);
+    state(&mut desktop, 2, WindowState { sticky: true, ..Default::default() });
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(2)));
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(from), ..window(3) }));
+    assert_eq!(desktop.focus(), Some(w(2)));
+    assert_eq!(desktop.windows().last().map(|window| window.id), Some(w(2)));
+}
+
+#[test]
 fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() {
     let mut desktop = desktop(1, Rules::default());
     (1..=3).for_each(|raw| open(&mut desktop, raw));

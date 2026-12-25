@@ -45,6 +45,8 @@ struct Entry {
     sizeless: bool,
     /// It is a game's and as large as its output, so it counts as fullscreen and hears nothing of that.
     borderless: bool,
+    /// Its title says that it is a video, and it lies over other windows for that alone.
+    video: bool,
     /// Configures so far.
     configures: u64,
     sight: Sight,
@@ -127,6 +129,11 @@ impl Xdg {
     /// The window of a surface.
     pub fn window(&self, surface: &WlSurface) -> Option<WindowId> {
         self.windows.iter().find(|(_, entry)| entry.toplevel.wl_surface() == surface).map(|(id, _)| *id)
+    }
+
+    /// Says whether a window is a video by its title, and answers whether it was.
+    pub(crate) fn set_video(&mut self, window: WindowId, is: bool) -> bool {
+        self.windows.get_mut(&window).is_some_and(|entry| std::mem::replace(&mut entry.video, is))
     }
 
     /// The object that its app answers with.
@@ -364,6 +371,7 @@ impl State {
         let Some(mut new) = self.new_window(id, size) else { return };
         let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, size);
         new.state.fullscreen |= borderless;
+        self.rule_state(id, &mut new.state);
         let allowed = new.focus && new.listed;
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
@@ -391,7 +399,7 @@ impl State {
     }
 
     /// What the layout is told of a window that opens.
-    fn new_window(&self, id: WindowId, size: Size) -> Option<NewWindow> {
+    fn new_window(&mut self, id: WindowId, size: Size) -> Option<NewWindow> {
         let entry = self.xdg.windows.get(&id)?;
         let (state, output) = entry.wanted;
         let parent = entry.toplevel.parent().and_then(|parent| self.xdg.window(&parent));
@@ -602,6 +610,7 @@ impl XdgShellHandler for State {
                 resize: None,
                 sizeless: false,
                 borderless: false,
+                video: false,
                 configures: 0,
                 sight: Sight::default(),
             };

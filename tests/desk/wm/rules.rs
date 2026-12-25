@@ -235,3 +235,35 @@ fn a_window_that_a_rule_has_on_top_stays_over_the_one_in_use() {
     click(&desk, 410., 260.);
     assert_eq!((desk.report().windows.last().unwrap().0, in_front(&desk, 600, 400)), (1, "blue"));
 }
+
+#[test]
+fn a_video_in_a_window_of_its_own_stays_over_the_one_in_use_until_it_would_hide_all_the_others() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let video = |toplevel: &XdgToplevel| toplevel.set_title("Picture-in-Picture".into());
+    let _large = opens(&mut app, "browser", |toplevel| {
+        video(toplevel);
+        toplevel.set_maximized();
+    });
+    let _green = window_at(&desk, &mut app, "green", (400., 250.), (300, 200), GREEN);
+    assert_eq!(in_front(&desk, 600, 400), "green", "one that opens so large is like any other");
+
+    let small = opens(&mut app, "browser", video);
+    desk.advance(ms(500));
+    click(&desk, 410., 260.);
+    assert_eq!((desk.report().windows.last().unwrap().0, in_front(&desk, 600, 400)), (2, "blue"));
+
+    // Another title does not keep it there.
+    small.toplevel.set_title("Something else".into());
+    small.toplevel.set_maximized();
+    app.sync();
+    let size = asked(&app, &small);
+    app.ack(&small.xdg);
+    app.paint(&small.surface, size, BLUE);
+    small.surface.commit();
+    app.sync();
+    desk.advance(ms(500));
+    let _next = window_at(&desk, &mut app, "green", (400., 250.), (300, 200), GREEN);
+    desk.advance(ms(500));
+    assert_eq!(in_front(&desk, 600, 400), "green");
+}

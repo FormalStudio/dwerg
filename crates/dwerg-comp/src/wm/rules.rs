@@ -1,12 +1,16 @@
 //! What the user's file says of windows, as the model takes it, and of the windows of an app.
 
-use dwerg_layout::{Command, Count, Level, NewWindow, OutputId, Size, WorkspaceId};
+use dwerg_layout::{Command, Count, Level, NewWindow, OutputId, Size, WindowId, WindowState, WorkspaceId};
 use dwerg_settings::{Either, RuleState};
 
 use crate::State;
 
 /// The titles that browsers give a video in a window of its own. Nothing else tells it apart.
 const PICTURES: [&str; 3] = ["Picture-in-Picture", "Picture in picture", "Picture in Picture"];
+
+fn hides_others(state: WindowState) -> bool {
+    state.maximized || state.fullscreen
+}
 
 impl State {
     /// There are other settings.
@@ -21,9 +25,11 @@ impl State {
     }
 
     /// Has a new window as the rules of the user want it. Of two that say something else the last one counts.
-    pub(crate) fn rule_window(&self, new: &mut NewWindow) {
+    pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
         let info = self.xdg.info(new.id);
-        if PICTURES.contains(&&*info.title) {
+        // Any app can say that title, so not one that would lie over all the others.
+        let mut is_video = PICTURES.contains(&&*info.title) && !hides_others(new.state);
+        if is_video {
             (new.state.level, new.state.sticky, new.floats) = (Level::Above, true, Some(true));
         }
         // Once it has a picture, that has the size the app chose.
@@ -36,6 +42,7 @@ impl State {
             new.floats = rule.floating.or(new.floats);
             if let Some(on_top) = rule.on_top {
                 new.state.level = if on_top { Level::Above } else { Level::Normal };
+                is_video = false;
             }
             // A dialog is where its window is.
             if new.parent.is_some() {
@@ -51,6 +58,14 @@ impl State {
             }
         }
         new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
+        self.xdg.set_video(new.id, is_video);
+    }
+
+    /// Takes from a video what its title gave it, once it would lie over all the others.
+    pub(crate) fn rule_state(&mut self, id: WindowId, state: &mut WindowState) {
+        if hides_others(*state) && self.xdg.set_video(id, false) {
+            (state.level, state.sticky) = (Level::Normal, false);
+        }
     }
 
     /// The output that a workspace is on.
