@@ -236,6 +236,9 @@ impl Compositor {
         };
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
+        if state.settings.overview.at_login {
+            state.begin_in_overview();
+        }
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
