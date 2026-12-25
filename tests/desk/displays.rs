@@ -247,11 +247,28 @@ fn a_frame_that_was_planned_is_not_begun_for_a_display_that_is_gone() {
     window.surface.commit();
     app.sync();
     desk.control(&Command::Lose { output: 2 });
-    desk.advance(ms(1000));
-    assert!(desk.report().frames.iter().all(|frame| frame.output == 1));
+    desk.advance(ms(100));
+    let frames = || desk.report().frames.iter().filter(|frame| frame.output == 2).count();
+    assert_eq!(frames(), 0);
     desk.control(&Command::Return { output: 2 });
-    desk.frame();
+    desk.advance(ms(34));
+    assert!(frames() > 0, "nothing has failed that it would have to wait for");
     assert!(desk.capture(2).bounds([0xe0, 0x1b, 0x24, 0xff]).is_some());
+}
+
+#[test]
+fn a_frame_that_was_planned_for_a_display_that_was_away_for_a_moment_is_drawn_once() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Reset);
+    app.paint(&window.surface, (300, 200), RED);
+    window.surface.commit();
+    app.sync();
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(100));
+    let report = desk.report();
+    let shown: Vec<_> = report.frames.iter().filter(|frame| frame.output == 2).map(|frame| frame.shown_at).collect();
+    assert!(!shown.is_empty() && shown.windows(2).all(|two| two[0] < two[1]), "{shown:?}");
 }
 
 #[test]

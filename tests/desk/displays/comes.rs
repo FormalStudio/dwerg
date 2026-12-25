@@ -302,13 +302,21 @@ fn hears(app: &mut App) -> Vec<String> {
 
 #[test]
 fn a_display_that_comes_moves_none_of_those_that_are_lit() {
-    // The second one is lit first, or last.
-    for turn in [[2, 1], [1, 2]] {
+    // The second one is the left one, or the first.
+    for second in [true, false] {
         let desk = Desk::start(&[]);
         come(&desk, "1280x800");
         come(&desk, "800x600");
         desk.advance(ms(5100));
-        turn.into_iter().for_each(|output| drop(desk.control(&Command::Lit { output })));
+        if second {
+            desk.control(&Command::StayAway { output: 1 });
+        }
+        desk.control(&Command::Lit { output: 2 });
+        if second {
+            desk.control(&Command::ComeBack { output: 1 });
+            desk.advance(ms(600));
+        }
+        desk.control(&Command::Lit { output: 1 });
         let mut app = app(&desk);
         let _window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
         desk.control(&Command::Pointer { x: 200., y: 400. });
@@ -317,7 +325,7 @@ fn a_display_that_comes_moves_none_of_those_that_are_lit() {
         come(&desk, "640x480");
         desk.control(&Command::Pointer { x: 201., y: 400. });
         let told = hears(&mut app);
-        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{turn:?}: {told:?}");
+        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{second}: {told:?}");
     }
 }
 
