@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_services::clock::DATE_ENDS;
 use dwerg_settings::Settings;
 use dwerg_ui::{
     bar::OPEN,
@@ -35,7 +34,7 @@ use crate::{
     held::{follow, held},
     look::Look,
     model::{Desktop, Overview, Seen},
-    parts::{self, Part, on_pixels},
+    parts::{self, Part},
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
@@ -98,12 +97,10 @@ struct Places {
     lit: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The row of dots in it.
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The time, without the date.
-    clock: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// Tells where an element's room is.
-pub fn place(at: &Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement + use<> {
+fn place(at: &Rc<Cell<Option<Bounds<Pixels>>>>) -> impl IntoElement + use<> {
     let at = at.clone();
     canvas(move |bounds, _, _| at.set(Some(bounds)), |_, (), _, _| {}).absolute().top_0().left_0().size_full()
 }
@@ -326,15 +323,7 @@ impl Panel {
             }
             Item::Clock => {
                 let clock = self.shown.clock.read(cx);
-                let line = div().relative().child(clock.text.clone());
-                let line = line.when(drawn == Ink::Desktop, |line| {
-                    // The time without the date, which the lock has elsewhere.
-                    let date = clock.text.rfind(DATE_ENDS).map_or(0, |at| at + DATE_ENDS.len_utf8());
-                    let date = div().flex_none().invisible().child(SharedString::from(clock.text[..date].to_owned()));
-                    let time = div().relative().flex_1().h_full().child(place(&self.places.clock));
-                    line.child(div().absolute().top_0().left_0().size_full().flex().child(date).child(time))
-                });
-                (clock.spoken.clone(), style.bar_clock(line).into_any_element())
+                (clock.spoken.clone(), style.bar_clock(clock.text.clone()).into_any_element())
             }
             Item::Input => {
                 let layout = self.seen.layout.as_ref()?;
@@ -402,7 +391,6 @@ impl Panel {
             hairline: px(1. / style.shell.look.grid.scale().round().max(1.)),
             lit: self.places.lit.get().map(|pill| (pill, OPEN)),
             dots: self.places.dots.get().map(|row| (Dots::new(style, self.seen.workspaces), row)),
-            clock: self.places.clock.get().map(|line| on_pixels(line, style.shell.look.grid.scale())),
             rtl: style.is_rtl(),
             views: self.views,
             overview_is: match self.seen.overview {

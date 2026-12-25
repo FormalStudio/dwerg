@@ -1,7 +1,7 @@
 //! Pieces of a surface that the compositor places and moves by itself. `docs/PROTOCOL.md`, "Parts", has the rules.
 
 use dwerg_protocol::client::dwerg_surface_v1::DwergSurfaceV1;
-use dwerg_ui::gpui::{self, Bounds, Hsla, Pixels, Point, Rgba, Size, transparent_black};
+use dwerg_ui::gpui::{Bounds, Hsla, Pixels, Point, Rgba, Size, transparent_black};
 
 pub use dwerg_protocol::client::dwerg_surface_v1::{Attach, Driver, Kind};
 
@@ -59,25 +59,6 @@ impl Stop {
     pub fn faint(self, opacity: f32) -> Self {
         Self { opacity, ..self }
     }
-}
-
-/// What is left of a picture around a piece of it.
-pub fn around(whole: Bounds<Pixels>, hole: Option<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
-    let Some(hole) = hole else { return vec![whole] };
-    let rows = [(whole.top(), hole.top()), (hole.top(), hole.bottom()), (hole.bottom(), whole.bottom())];
-    let left = (whole.left(), hole.left());
-    let right = (hole.right(), whole.right());
-    let all = (whole.left(), whole.right());
-    let rects = [(all, rows[0]), (left, rows[1]), (right, rows[1]), (all, rows[2])]
-        .map(|((left, right), (top, bottom))| Bounds::from_corners(gpui::point(left, top), gpui::point(right, bottom)));
-    rects.into_iter().filter(|rect| rect.size.width > Pixels::ZERO && rect.size.height > Pixels::ZERO).collect()
-}
-
-/// Where an element is, on whole pixels of the display, so that a picture can be cut there.
-pub fn on_pixels(rect: Bounds<Pixels>, scale: f32) -> Bounds<Pixels> {
-    let to = |at: Pixels, round: fn(f32) -> f32| gpui::px(round(at.as_f32() * scale) / scale);
-    let corner = |at: Point<Pixels>, round| gpui::point(to(at.x, round), to(at.y, round));
-    Bounds::from_corners(corner(rect.origin, f32::floor), corner(rect.bottom_right(), f32::ceil))
 }
 
 /// The colour as the protocol has it.

@@ -7,7 +7,8 @@ backwards for leaving. Package 2U, with the greeter from 3A and the end of the s
 
 * **The desktop is always there, only out of focus.** Lock screen, greeter and desktop have the same wallpaper. Coming in pulls it into
   focus, and leaving lets it go.
-* **The clock is one thing.** The large clock of the lock flies into its place in the bar and becomes the one there. On leaving it grows out of the bar again.
+* **The clock does not travel.** The large clock of the lock stays where it is and fades, and the bar comes with its own. There are never two
+  clear clocks at once, and never a moment in which the lack of one is noticed.
 * **The windows come from the depth,** the furthest first and the one in use last, and settle with a little weight.
 * **It never makes anybody wait.** The keyboard is the session's from the first frame of an unlock, and the lock's from the first frame of a lock.
 * **Every display runs it at its own full rate,** 120 on the laptop's panel while the monitor beside it does 60.
@@ -19,10 +20,9 @@ Begins when the password or the finger is accepted.
 
 | What | From | To | How |
 | --- | --- | --- | --- |
-| Prompt (picture, name, field) | as it is | 1.06 times as large, gone | 140 ms, eased out, at once |
+| Large clock, date and prompt | as they are | gone, in the same place and size | 140 ms, eased out, at once |
 | Wallpaper | out of focus, 1.08 times as large | sharp, 1 | spring, response 0.55 s, no overshoot |
-| Clock and date | their place on the lock | the clock in the bar | spring, response 0.50 s, no overshoot; it is one picture, the large one, until the bar's own takes its place at 0.98 of the way, and both have the same letters; it is white, and takes the ink of a light bar while the windows fade in, between 0.25 and 0.55 of their way, since light windows are under it by then; the date in the bar comes with the bar |
-| Bar | its height above the edge | its place | spring, response 0.42 s, from 80 ms on; its clock is the one that arrives |
+| Bar | its height above the edge | its place | spring, response 0.42 s, from 80 ms on; its clock comes with it like everything in it |
 | Dock, where there is one | its size beyond its edge | its place | the same |
 | Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, no overshoot; 30 ms between two, 150 ms for all of them at most; they fade as one picture, since those behind would shine through |
 
@@ -32,6 +32,7 @@ The scale of everything is about the middle of its display, so it moves towards 
 
 The same the other way, in 320 ms and without overshoot: who leaves has decided already. The window in use goes first.
 
+* The bar leaves with its clock. The large clock fades in at its place, over 220 ms from 100 ms on, or as soon as the process of the lock has drawn it.
 * **Lock by key or menu, and logout:** ends as the lock or the greeter, without the prompt, which comes with the first key as always.
 * **Restart and switching off:** leaves in the same way. Then the clock fades and the wallpaper sinks into the dark in 400 ms, so the display goes black by itself before the machine does it.
 * **After a start of the machine** the wallpaper comes up out of the dark, out of focus, with the clock.
@@ -53,7 +54,6 @@ A motion can turn round at any moment and takes its place and speed along: a loc
 * **The session is not shown as locked** while a window can still be seen. `LockedHint`, and the answer to whoever asks whether every display shows the lock, come with the last frame of the motion.
 * From the last frame on nothing of the session is drawn, as now.
 * On unlocking the session is drawn from the first frame after the inherited socket said yes, and never earlier, also not to prepare it on the screen.
-* The clock that flies is the compositor's own node with the pictures of both clocks. It is no window and carries nothing private.
 
 ## Why it does not stutter
 
@@ -69,13 +69,13 @@ A motion can turn round at any moment and takes its place and speed along: a loc
 
 * **Greeter to session** (3A and greetd): the greeter plays "accepted" for the prompt and stops on wallpaper and clock. It leaves its picture on the display when it gives the display away. The session takes the mode
   that is set, draws the same picture and goes on from there. Both have the wallpaper from the same file and draw it with the same code.
-* **GDM to session**, until our greeter is there: starts from the wallpaper out of focus, without a clock that flies.
+* **GDM to session**, until our greeter is there: starts from the wallpaper out of focus, without a large clock.
 * **Session to greeter:** the last picture of leaving stays on the display until the greeter has its first, which is the same.
 * A driver that does not keep the picture shows black for that time. `dwerg-session report` says so with the driver's name.
 
 ## Several displays
 
-The prompt and the large clock are on one display, and the clock flies into the bar of that one. If the bar is on another, the clock leaves with the prompt and the bar comes with its own. The others pull their focus at the same moment, with the windows they have.
+The large clock is on every display, and fades there. A bar comes on each display that has one. All of them pull their focus at the same moment, with the windows they have.
 
 ## What has to be tested
 

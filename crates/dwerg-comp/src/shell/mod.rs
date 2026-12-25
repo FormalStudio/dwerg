@@ -3,10 +3,10 @@
 //! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
 //! for WP 2P.
 
-mod clock;
 mod desktop;
 mod dialogs;
 mod drag;
+mod lock;
 mod motion;
 mod parts;
 mod place;
@@ -31,7 +31,6 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
-pub(crate) use clock::Clock;
 pub(crate) use motion::rests_at;
 use place::Spot;
 
@@ -612,9 +611,6 @@ impl State {
 
     /// Whether something of a surface that does not open and close by itself is in the picture, or on its way there.
     fn is_there(&self, role: Role) -> bool {
-        if role == Role::Lock && self.is_leaving() {
-            return false;
-        }
         visible(role, self.desktop.view()) || place::layer(role) == Layer::Overview && self.desktop.has_overview()
     }
 

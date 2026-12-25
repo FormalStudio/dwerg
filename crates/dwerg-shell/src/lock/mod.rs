@@ -19,7 +19,9 @@ use std::{
 use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::clock::{ClockFormat, Ticks, locale};
 use dwerg_settings::{Hours, Settings};
-use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size};
+use dwerg_ui::gpui::{
+    AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
+};
 
 pub use self::pam::{Proof, keep_private, serve};
 use self::{
@@ -30,7 +32,7 @@ use self::{
 };
 use crate::{
     look::Look,
-    surface::{self, Role, Surface, SurfaceOptions, open_surface},
+    surface::{self, Role, SurfaceOptions, open_surface},
     words,
 };
 
@@ -79,7 +81,7 @@ struct Lock {
     /// Who has to prove that it is them.
     user: SharedString,
     layout: SharedString,
-    screens: HashMap<DisplayId, Surface>,
+    screens: HashMap<DisplayId, AnyWindowHandle>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
     /// What PAM asks for.
@@ -184,9 +186,9 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
         let options =
             SurfaceOptions { role: Role::Lock, name: "".into(), display: Some(display), size: size(px(0.), px(0.)) };
         let shown = lock.clone();
-        match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, display, window, cx)) {
+        match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, window, cx)) {
             Ok(surface) => {
-                lock.update(cx, |lock, _| lock.screens.insert(display, surface));
+                lock.update(cx, |lock, _| lock.screens.insert(display, surface.window()));
             }
             Err(error) => {
                 // Black is there without it, and the compositor starts another process that may do better.

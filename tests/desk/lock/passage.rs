@@ -62,6 +62,25 @@ fn the_desktop_leaves_and_only_then_the_lock_is_shown() {
     assert!(steps.is_sorted_by(|a, b| a >= b) && seen >= 4, "{steps:?}");
 }
 
+/// What the lock shows comes while the desktop still goes, and is gone before the desktop is there.
+#[test]
+fn the_locks_picture_fades_in_after_the_bar_began_to_go_and_out_at_once() {
+    let locked = Locked::open("works");
+    leave(&locked);
+    locked.at_once("its process is there", |report| !report.surfaces.is_empty());
+    let green = |picture: &Image| {
+        let [red, green, ..] = picture.at(320, 240);
+        green.saturating_sub(red)
+    };
+    let comes: Vec<_> = (0..20).map(|_| green(&next(&locked, 1))).collect();
+    assert!(comes[..5].iter().all(|step| *step == 0), "{comes:?}");
+    assert!(comes.is_sorted() && comes.iter().filter(|step| (1..140).contains(*step)).count() >= 4, "{comes:?}");
+    assert!(comes[19] > 140, "{comes:?}");
+    come(&locked);
+    let goes: Vec<_> = (0..10).map(|_| green(&next(&locked, 1))).collect();
+    assert!(goes.is_sorted_by(|a, b| a >= b) && goes[2] > 0 && goes[9] == 0, "{goes:?}");
+}
+
 #[test]
 fn keys_are_the_locks_from_its_first_frame_and_the_apps_from_that_of_the_unlock() {
     let mut locked = Locked::open("works");

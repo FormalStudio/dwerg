@@ -81,8 +81,8 @@ pub(super) struct SetTrack {
 /// The nodes of a part.
 pub(super) struct Piece {
     /// What it was made from. The surface may have other parts already while these are still there.
-    pub part: Part,
-    pub node: NodeId,
+    part: Part,
+    node: NodeId,
     /// What it is laid into when that is not the surface: a place at a window, or behind the bar.
     holder: Option<NodeId>,
     /// The pictures of the window that a preview shows, and their nodes.
@@ -300,8 +300,7 @@ impl State {
                 radius: Corners::<f64>::from(0.).map(|_| along.value(|stop| stop.radius)),
                 fade: (along.value(|stop| stop.fade.0), along.value(|stop| stop.fade.1)),
                 opacity: along.value(|stop| stop.opacity),
-                input: matches!(part.kind, Kind::Picture | Kind::Clock),
-                visible: part.kind != Kind::Clock || !self.clock_flies(on),
+                input: part.kind == Kind::Picture,
                 ..Node::new(along.rect(|stop| moved(stop.rect, by)), content)
             };
             let Some(node) = self.scene.insert(into.unwrap_or(tree), node) else { continue };
@@ -316,7 +315,6 @@ impl State {
         (s.pieces, s.laid) = (pieces, Some(own));
         self.show_pieces(&root, nodes);
         self.tell_previews();
-        self.clock_changed(on);
     }
 
     /// Takes the parts away, and lays the subsurfaces back into the surface.
@@ -505,7 +503,7 @@ impl Part {
     /// Whether it shows a point of the picture at one of its stops.
     fn covers(&self, point: Point) -> bool {
         let at = |stop: &Stop| Rect::new(stop.source.0, stop.source.1, self.size.0, self.size.1).contains(point);
-        matches!(self.kind, Kind::Picture | Kind::Clock) && self.stops.iter().any(at)
+        self.kind == Kind::Picture && self.stops.iter().any(at)
     }
 }
 
