@@ -549,7 +549,7 @@ def a_first_login(m):
 
     m.guest.root("rm /usr/local/share/wayland-sessions/dwerg.desktop; busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetSession s gnome")
     # The lab keeps its journal in memory, where a user has none. Arch has it on the disk.
-    m.guest.root("rm /etc/systemd/journald.conf.d/*; systemctl restart systemd-journald")
+    m.guest.root("rm /etc/systemd/journald.conf.d/*; systemctl restart systemd-journald; journalctl --flush")
     # GNOME writes its own files at the first login.
     log_in("GNOME", chooses=False)
     leave_gnome()
