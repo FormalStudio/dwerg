@@ -32,11 +32,7 @@ impl State {
 
     /// The user has tiled a window. Offers the others for the room that is left, if there is any and one that fits.
     pub(crate) fn offer_room(&mut self, beside: WindowId) {
-        if !self.settings.tiling.offer
-            || !self.has_switcher(NAME)
-            || self.held_open().is_some()
-            || !self.is_at_windows()
-        {
+        if !self.settings.tiling.offer || !self.has_switcher(NAME) || !self.is_at_windows() {
             return;
         }
         let Some(room) = self.room_beside(beside).filter(|_| self.desktop.layout().focus() == Some(beside)) else {
