@@ -1605,6 +1605,7 @@ dependencies = [
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
+ "image",
  "libc",
  "png 0.18.1",
  "rustix 1.1.7",
