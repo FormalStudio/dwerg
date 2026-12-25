@@ -355,55 +355,66 @@ Dwerg's part is in [`ROADMAP.md`](../ROADMAP.md), in the rows of 1D, 2D, 2F, 2I,
 | `nd-settings`, `nd-cli` | `nd package` writes the schema, the provider's file, the bus service and the desktop actions, and fails when id and desktop file differ | the files of a packaged example are valid |
 | `nd-adwaita` | parts that plugins need and apps do not have yet; the numbers for blurred surfaces | contrast over white and black |
 
-**For live activities,** in this order. The types are in [activities.md](activities.md#the-call).
+**For live activities.** The types are in [activities.md](activities.md#the-call).
 
-| NativeDesktop | Change | Its check |
+Done, on the branch `dwerg-activities`:
+
+| NativeDesktop | What is there | Its check |
 | --- | --- | --- |
-| a trial, thrown away | an empty widget extension, built with `swiftc`, signed with a Developer ID, in a packaged example on macOS 27.3; started from the front and from an app without a Dock icon; which picture the menu bar takes with and without a notch; whether `NSSupportsLiveActivities` is needed; whether the App Intent's description can be made without Xcode's build | the answers replace "unproven" in activities.md |
-| `nd-system` | `System::activities()` with `set(ActivityId, Activity)`, `end(ActivityId, ActivityEnd)`, `left_over()`, `reach() -> ActivityReach`; `SystemEvent::Activity { id, action }`; four updates a second at most; `System::fake()` records them | the fake gets the last update of a burst of 1,000 |
-| `nd-core` | `Feature::LiveActivities` | |
-| `nd-system` on Linux | the hints where the server has `x-dwerg-live-1`; else KDE's job; else launcher progress and a notification at the end. Sends again when the name comes back | each against a scripted bus |
-| `nd-system` on Windows, macOS before 27.3 | `ITaskbarList3` and a toast updated by its tag; `NSDockTile` | |
-| `nd-system`, a Swift leaf | request, update, end and the list of what runs, on macOS 27.3 and iOS 16.1; calls behind a check of the version, so the app starts on older ones | the packaged example on macOS 26 and 27.3 |
-| `nd-cli` | `[activities]` in `nativedesktop.toml`: `nd package mac` generates and compiles the extension from one template, writes the key into `Info.plist`, signs the extension first and with its own entitlements; `nd doctor` asks for the SDK of 27.3 only then | `codesign --verify --deep --strict`, and an activity on a Mac |
-| `nd-cli`, `nd-os-ios`, `nd-os-android` | the same template on iOS, `Notification.ProgressStyle` on Android, once those are on the main branch and `nd package` knows them | |
+| `nd-system` | `System::activities()` with `set`, `end`, `left_over`, `reach`; `SystemEvent::Activity { id, action }`; four updates a second at most; `System::fake()` records them | **ran:** the fake gets the last update of a burst of 1,000 |
+| `nd-core` | `Feature::LiveActivities`, true on Linux | |
+| `nd-system` on Linux | the hints where the server has `x-dwerg-live-1`; else KDE's job; else launcher progress and a notification at the end. Sends again when the name comes back. Signals count only from the name's owner | **ran:** each against scripted servers on a bus of its own. Not run: a real Plasma, GNOME or Dwerg |
 
-**For the quick preview:**
+Left, in this order. First what has no open question, then the Mac's trial, whose answers decide the rest, and last what waits for a branch:
 
-| NativeDesktop | Change | Its check |
+| | NativeDesktop | Change | Its check |
+| --- | --- | --- | --- |
+| 1 | on Linux | the packaged example against Plasma and against 3K's shell, as soon as that has the hints | what `reach()` says is what is seen |
+| 2 | Windows | `ITaskbarList3`, and a toast updated by its tag. `reach()` is `Progress` | on a Windows machine: progress, a press, the end |
+| 3 | macOS before 27.3 | `NSDockTile`, and a notification at the end. `reach()` is `Progress` | the packaged example on macOS 26 |
+| 4 | macOS 27.3, a trial, thrown away | an empty widget extension, built with `swiftc`, signed with a Developer ID, in a packaged example; started from the front and from an app without a Dock icon; which picture the menu bar takes with and without a notch; whether `NSSupportsLiveActivities` is needed; whether the App Intent's description can be made without Xcode's build | the answers replace "unproven" in activities.md |
+| 5 | macOS 27.3, `nd-system`, a Swift leaf | request, update, end and the list of what runs, with `left_over()`; calls behind a check of the version, so the app starts on older ones | the packaged example on macOS 26 and 27.3 |
+| 6 | macOS 27.3, `nd-cli` | `[activities]` in `nativedesktop.toml`: `nd package mac` generates and compiles the extension from one template, writes the key into `Info.plist`, signs the extension first and with its own entitlements; `nd doctor` asks for the SDK of 27.3 only then | `codesign --verify --deep --strict`, and an activity on a Mac |
+| 7 | Android | `Notification.ProgressStyle`, asked to be promoted from 16 on, the ongoing notification before | waits for `nd-os-android` on the main branch and in `nd package` |
+| 8 | iOS | 5 and 6 once more, with the same template | waits for 6, and for `nd-os-ios` on the main branch |
+
+**For private windows** ([private-sharing.md](private-sharing.md#for-apps-made-with-nd)).
+
+Done, on the same branch: `WindowOptions::private()`, `App::set_window_private(id, bool) -> CapturePrivacy`, `Feature::PrivateWindows`; `SetWindowDisplayAffinity` on Windows; `[app] private = true` writes `X-Dwerg-Private=true` into the desktop file. **Ran:** the backend hides a window before its first draw, and a window with several tabs while one is private. The Windows part is type-checked only.
+
+| | Left | Its check |
 | --- | --- | --- |
-| `nd::system` | `quick_look` on Linux through `org.dwerg.FilePreview1`, `false` if the name cannot be started; `quick_look_open`, `close_quick_look`; new on all systems: `on_quick_look(cx, f) -> Subscription` with `QuickLookEvent::{Moved { index }, Closed}` | a scripted viewer |
-| `nd-gpui` | `dwerg_open_origin_v1`: the rectangle of `PreviewItem::source`, sent with the token and again when the element moves, emptied when it is out of view | no commit while nothing moves |
+| 1 | Windows: run what is there | a recording on Windows 10 2004 or later has no window in it, first frame included |
+| 2 | Android: `FLAG_SECURE`, in `OsHooks::capture_privacy` | waits for `nd-os-android` on the main branch. A screenshot of the app is refused |
+| 3 | Dwerg: a single window, when one of the open protocols is merged | the colour test of 3N |
+| | macOS, iOS: nothing. macOS has no way for a window to ask. iOS was not looked into | |
 
-**For private windows:** `WindowOptions::private(bool)` and `Window::set_private(bool) -> CapturePrivacy`, on Windows and Android, `Unsupported` elsewhere for now ([private-sharing.md](private-sharing.md#for-apps-made-with-nd)); `[app] private = true` writes `X-Dwerg-Private=true` into the desktop file.
+**For the quick preview** ([quick-preview.md](quick-preview.md)). `nd::preview`, `nd-preview` and `nd-helper` are on the branch `preview` (read at `731caf93`), not on the main branch. In this order:
+
+| | NativeDesktop | Change | Its check |
+| --- | --- | --- | --- |
+| 1 | the branch `preview` | merged | its own tests |
+| 2 | `nd::preview` | `open` for a window whose parent is in another program: a `ForeignParent` (`WindowOptions::child_of` takes one already) and an activation token, where it takes only a window of the app today | a scripted caller of the viewer |
+| 3 | `nd::preview` | the file can be dragged out | a drop on a scripted window |
+| 4 | `nd::system` | `quick_look` on Linux through `org.dwerg.FilePreview1`; if that cannot be started, `nd::preview` in the app where it has the feature, else `false`; `quick_look_open`, `close_quick_look`; new on all systems: `on_quick_look(cx, f) -> Subscription` with `QuickLookEvent::{Moved { index }, Closed}` | a scripted viewer, and none |
+| 5 | `nd-gpui` | `dwerg_open_origin_v1`: the rectangle of `PreviewItem::source`, sent with the token and again when the element moves, emptied when it is out of view | no commit while nothing moves |
+| 6 | `nd-helper` | the spike for film and sound in the sandbox | an answer in quick-preview.md |
 
 ## The work list for Trove
 
-For the [quick preview](quick-preview.md). Each step works on every desktop by itself.
+For the [quick preview](quick-preview.md), on NativeDesktop's `nd::preview`, `nd-preview` and `nd-helper`. No reader, sandbox or view of Trove's own. Each step works on every desktop by itself.
 
-| Trove | Change | Its check |
-| --- | --- | --- |
-| `trove-preview` | a reader in a process of its own, `trove --read`: the open file and a socket, pixels in shared memory; Landlock and seccomp from the crate it shares with `dwerg-plugin-host`; limits; closed if the kernel lacks a rule. Thumbnailers of others only under `bwrap` | a reader made to misbehave, and the folder of hostile files |
-| the same | the spike for film and sound in that sandbox | an answer in quick-preview.md |
-| `src/quicklook.rs` | the window as a program, `trove --preview`: `org.dwerg.FilePreview1`, the next files read ahead, end after 30 s; PDF and fonts; the panes use the reader too | 50 cold starts, median and worst |
-| the same | answers `org.gnome.NautilusPreviewer2`, if started for that name | a recording of Nautilus |
-| `src/quicklook.rs`, `src/portal.rs` | the call in tabs and in `trove --pick` passes `source`, the icon's element, and follows `Moved` | the selection goes along |
-| Packaging | the service file for `org.dwerg.FilePreview` | |
-
-First the signature that both sides build on:
-
-```rust
-/// trove-preview: what the viewer asks of a reader. One reader, one file.
-pub struct Ask { pub kind: FileKind, pub fit: (u32, u32), pub part: Part }        // Part::{Whole, Page(u32), Region { x, y, width, height }}
-pub enum Answer { Pixels { size: (u32, u32), full: (u32, u32), memory: OwnedFd }, Text(TextPart), List(Vec<Entry>), Nothing(Reason) }
-impl Reader {
-    pub fn start(file: OwnedFd, limits: Limits) -> io::Result<Reader>;           // fails if the sandbox cannot be had
-    pub async fn ask(&mut self, ask: Ask) -> Result<Answer, Gone>;               // dropped: the process is ended
-}
-```
+| | Trove | Change | Its check |
+| --- | --- | --- | --- |
+| 1 | `src/quicklook.rs` | the window as a program, `trove --preview`: `org.dwerg.FilePreview1` around `nd::preview` with `Form::Window`; it hands over the files near the present one with `set_place`, "Open With" as an action, a folder's number and size as facts; `Event::Current` becomes `Moved`, `Event::Close` becomes `Closed`; ends after 30 s | 50 cold starts, median and worst; one hostile file |
+| 2 | the same | answers `org.gnome.NautilusPreviewer2`, if started for that name | a recording of Nautilus |
+| 3 | `src/tab.rs`, `src/portal.rs` | the call in tabs and in `trove --pick` passes `source`, the icon's element, and follows `Moved`. The old window in `src/quicklook.rs` goes | the selection goes along |
+| 4 | `src/preview.rs` | the pane beside a folder is `nd::preview` with `Form::Pane` | the hostile file in a selected row |
+| 5 | `trove-preview` | what the four steps above no longer use is deleted. Thumbnails in the list stay, and read through `nd`'s pictures. Thumbnailers of others only under `bwrap` | no decoder is linked by Trove itself |
+| 6 | Packaging | the service file for `org.dwerg.FilePreview`; `nd-preview`'s optional libraries as the guide on packaging names them | |
 
 ## Sources
 
 Read on 24 December 2026: NativeDesktop's branch `nd-adwaita` (on `land4`, `0d6a4bec`): `nd-os-linux/src/desktop.rs` and `hooks.rs`, `nd-theme`, `nd-gesture`, `nd-settings`, `nd-system`, `nd-diag`, `nd-update`, `nd-cli/src/package`, and the
-Wayland client of its GPUI; the XML of `wayland-protocols` as the crate 0.32.13 has it, and the two open merge requests named above. What is said about other desktops comes from the protocols and interfaces they publish and was not run here. Nothing on this page
-is built, except the palette part of the file.
+Wayland client of its GPUI; the XML of `wayland-protocols` as the crate 0.32.13 has it, and the two open merge requests named above. What is said about other desktops comes from the protocols and interfaces they publish and was not run here. Of this page
+are built: the palette part of the file, live activities on Linux and private windows (branch `dwerg-activities`), and the view and readers of the quick preview (branch `preview`).

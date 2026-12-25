@@ -6,7 +6,7 @@ pub mod nested;
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
-use dwerg_scene::Frame;
+use dwerg_scene::{Frame, NodeId};
 use rustix::fs::Dev;
 use smithay::{
     backend::{allocator::format::FormatSet, drm::DrmDeviceFd},
@@ -70,7 +70,7 @@ pub struct Gpu {
 
 /// What the lowest plane of an output shows without anything being drawn.
 #[derive(Clone, Debug)]
-pub struct Scanout {
+pub struct Plane {
     /// The number of the card's node.
     pub node: Dev,
     /// What the plane takes.
@@ -99,6 +99,46 @@ pub enum Submission {
     Queued,
 }
 
+/// How a frame came to the screen. All but the first two are of an output with a fullscreen window, and say why it is not
+/// that window's own buffer that is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// It was drawn, and there is no such window.
+    Drawn,
+    /// A buffer of a client is what the display shows, and nothing was drawn for it.
+    Scanout,
+    /// This node is in front, and found no plane.
+    Over(NodeId),
+    /// The window does not have the place and size of the output.
+    Place,
+    /// The window is more than one picture.
+    Several,
+    /// The display cannot scale its buffer.
+    Size,
+    /// The display does not take its buffer: it is ordinary memory, can be seen through, or has the wrong format.
+    Buffer,
+    /// No plane could be tried, because another display was given a mode.
+    Busy,
+}
+
+impl Way {
+    /// On a display that has none.
+    pub fn without_planes(frame: &Frame) -> Self {
+        if frame.fullscreen.is_some() { Self::Buffer } else { Self::Drawn }
+    }
+}
+
+/// What came of a frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Submitted {
+    /// What happened to it.
+    pub submission: Submission,
+    /// What it cost.
+    pub counters: Counters,
+    /// How it came to the screen.
+    pub way: Way,
+}
+
 /// Draws and shows frames. Made before the [`State`](crate::State) and given a handle of the event loop, in which it
 /// puts its own sources; those reach it through [`State::backend`](crate::State::backend) and tell the compositor
 /// with [`State::set_outputs`](crate::State::set_outputs) and [`State::presented`](crate::State::presented).
@@ -118,6 +158,11 @@ pub trait Backend: std::any::Any {
         None
     }
 
+    /// Whether large pictures in ordinary memory are read in a thread, so that a commit with one counts a little later.
+    fn uploads_apart(&self) -> bool {
+        false
+    }
+
     /// When the next frames of these outputs are made and seen, planned together ([`latch::plan`](crate::latch::plan)).
     /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer
     /// now, but room is left for it. An earlier answer for a frame that has not begun is void. One without an answer waits
@@ -125,7 +170,7 @@ pub trait Backend: std::any::Any {
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule>;
 
     /// Draws a frame and hands it to the display.
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError>;
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError>;
 
     /// The GPUs clients can draw with, or none when there is only software. When that changes the backend calls
     /// [`State::set_outputs`](crate::State::set_outputs).
@@ -134,9 +179,14 @@ pub trait Backend: std::any::Any {
     }
 
     /// What an output shows without drawing, for a window that fills it. The same until the outputs change.
-    fn scanout(&self, _output: OutputId) -> Option<Scanout> {
+    fn plane(&self, _output: OutputId) -> Option<Plane> {
         None
     }
+
+    /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
+    /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
+    /// was drawn after this.
+    fn lock(&mut self) {}
 
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;

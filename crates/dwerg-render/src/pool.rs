@@ -23,8 +23,8 @@ use crate::tools::Counts;
 
 /// How long something that nobody uses stays.
 pub(crate) const KEEP: Duration = Duration::from_secs(10);
-/// Sizes are multiples of this, so that something that grows a little fits into the same texture.
-const STEP: i32 = 64;
+/// Nothing is made smaller than this, so that something small that grows a little fits into the same texture.
+const LEAST: i32 = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -69,11 +69,10 @@ impl Pool {
         format: Format,
         size: (i32, i32),
     ) -> Result<Lease, GlesError> {
-        // Not a larger one: where a texel is depends on the size in the last bits, and a picture would on what was there
-        // before it.
         let size = (whole(size.0), whole(size.1));
         let mut free = self.free.borrow_mut();
-        let found = free.iter().position(|target| target.format == format && target.size == size);
+        let fits = |target: &Target| target.format == format && target.size.0 >= size.0 && target.size.1 >= size.1;
+        let found = (0..free.len()).filter(|i| fits(&free[*i])).min_by_key(|i| free[*i].size.0 * free[*i].size.1);
         let target = match found {
             Some(i) => free.swap_remove(i),
             None => self.make(gles, format, size)?,
@@ -128,8 +127,10 @@ impl Pool {
     }
 }
 
+/// The length of a texture for this many pixels. Of powers of two alone, a texel of a larger texture is at the same place
+/// to the last bit, but for the exponent, and a picture does not depend on which texture was left for it.
 fn whole(length: i32) -> i32 {
-    (length.max(1) + STEP - 1) / STEP * STEP
+    length.max(LEAST).unsigned_abs().next_power_of_two() as i32
 }
 
 impl Lease {

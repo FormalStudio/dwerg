@@ -50,7 +50,6 @@ impl Cacheable for Hint {
 struct Taken(AtomicBool);
 
 /// Whether a frame with a new picture of this surface may be shown in the middle of a refresh.
-#[cfg_attr(not(feature = "test-control"), allow(dead_code, reason = "nothing is scanned out before WP 2A"))]
 pub(crate) fn may_tear(surface: &WlSurface) -> bool {
     with_states(surface, |states| states.cached_state.has::<Hint>() && states.cached_state.get::<Hint>().current().0)
 }

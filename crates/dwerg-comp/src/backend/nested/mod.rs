@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use calloop_wayland_source::WaylandSource;
 use dwerg_layout::{OutputId, Point};
-use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
+use dwerg_render::{DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::{Frame, Time};
 use smithay::{
     reexports::{
@@ -20,7 +20,7 @@ use smithay::{
 use wayland_client::Connection;
 
 use self::host::{Event, Host};
-use super::{Backend, BackendError, OutputInfo, Schedule, Submission, headless::HeadlessOutput};
+use super::{Backend, BackendError, OutputInfo, Schedule, Submission, Submitted, Way, headless::HeadlessOutput};
 use crate::{State, frame::Presented, input::HandEvent, output::Identity};
 
 struct Screen {
@@ -112,7 +112,7 @@ impl Backend for Nested {
         ready.filter_map(plan).collect()
     }
 
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let screen = self.screens.iter_mut().find(|screen| screen.info.id == frame.output);
         let screen = screen.ok_or(BackendError::NoOutput(frame.output))?;
         let before = self.renderer.counters();
@@ -129,7 +129,7 @@ impl Backend for Nested {
             shown.inspect_err(|_| screen.target.forget())?;
             Submission::Queued
         };
-        Ok((submission, self.renderer.counters() - before))
+        Ok(Submitted { submission, counters: self.renderer.counters() - before, way: Way::without_planes(frame) })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
@@ -146,7 +146,7 @@ impl State {
     fn hear_host(&mut self, event: Event) {
         match event {
             Event::Shown(output) => {
-                self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty() });
+                self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: true });
             }
             Event::Free => self.replan(),
             Event::Closed(output) => {

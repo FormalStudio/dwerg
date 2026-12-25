@@ -1,7 +1,10 @@
 use std::{
     fs::File,
     io::Write,
-    os::{fd::AsFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::net::UnixStream,
+    },
     path::Path,
 };
 
@@ -33,9 +36,16 @@ use wayland_client::{
     },
 };
 use wayland_protocols::{
-    wp::pointer_gestures::zv1::client::{
-        zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
-        zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+    wp::{
+        linux_dmabuf::zv1::client::{
+            zwp_linux_buffer_params_v1::{Flags, ZwpLinuxBufferParamsV1},
+            zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+        },
+        pointer_gestures::zv1::client::{
+            zwp_pointer_gesture_swipe_v1::{self, ZwpPointerGestureSwipeV1},
+            zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+        },
+        viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
     },
     xdg::shell::client::{
         xdg_surface::{self, XdgSurface},
@@ -65,6 +75,8 @@ pub struct ScriptedClient {
     queue: EventQueue<Heard>,
     shm: WlShm,
     wm: XdgWmBase,
+    dmabuf: Option<ZwpLinuxDmabufV1>,
+    viewporter: WpViewporter,
 }
 
 /// What the compositor said to a [`ScriptedClient`], in order.
@@ -108,6 +120,7 @@ pub struct Window {
     pub surface: WlSurface,
     /// Its window.
     pub toplevel: XdgToplevel,
+    xdg: XdgSurface,
 }
 
 impl ScriptedClient {
@@ -132,6 +145,8 @@ impl ScriptedClient {
             compositor: registry.bind(one("wl_compositor").0, 6, &handle, ()),
             shm: registry.bind(one("wl_shm").0, 1, &handle, ()),
             wm: registry.bind(one("xdg_wm_base").0, 3, &handle, ()),
+            dmabuf: named("zwp_linux_dmabuf_v1").first().map(|(name, _)| registry.bind(*name, 3, &handle, ())),
+            viewporter: registry.bind(one("wp_viewporter").0, 1, &handle, ()),
             outputs: named("wl_output").iter().map(|o| registry.bind(o.0, 4, &handle, ())).collect(),
             shell: named("dwerg_shell_v1").first().map(|(name, version)| registry.bind(*name, *version, &handle, ())),
             connection,
@@ -213,7 +228,28 @@ impl ScriptedClient {
         let serial = self.heard.windows.iter().rev().find(|(window, _)| *window == xdg).expect("no configure").1;
         xdg.ack_configure(serial);
         self.commit(&surface, size, color);
-        Window { surface, toplevel }
+        Window { surface, toplevel, xdg }
+    }
+
+    /// Says that a window's next picture is for the last configure.
+    pub fn acknowledge(&mut self, window: &Window) {
+        self.sync();
+        let last = self.heard.windows.iter().rev().find(|(xdg, _)| *xdg == window.xdg);
+        window.xdg.ack_configure(last.expect("no configure").1);
+    }
+
+    /// Has the compositor scale what a surface shows to this size.
+    pub fn scale(&self, surface: &WlSurface, (width, height): (i32, i32)) {
+        self.viewporter.get_viewport(surface, &self.handle, ()).set_destination(width, height);
+    }
+
+    /// A buffer in memory of a GPU, without an alpha channel and with its rows one after the other.
+    pub fn gpu_buffer(&self, memory: BorrowedFd<'_>, (width, height): (i32, i32), stride: u32) -> WlBuffer {
+        /// `XRGB8888`, as in the kernel's `drm_fourcc.h`.
+        const FORMAT: u32 = u32::from_le_bytes(*b"XR24");
+        let params = self.dmabuf.as_ref().expect("no linux-dmabuf").create_params(&self.handle, ());
+        params.add(memory, 0, 0, stride, 0, 0);
+        params.create_immed(width, height, FORMAT, Flags::empty(), &self.handle, ())
     }
 
     /// Commits a picture of one colour, asks for a frame callback, and waits until the compositor has it.
@@ -248,6 +284,17 @@ impl ScriptedClient {
         let pixels: Vec<u8> = (0..height).flat_map(|y| (0..width).flat_map(move |x| pixel(color(x, y)))).collect();
         let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
         file.write_all(&pixels).unwrap();
+        self.in_file(&file, (width, height))
+    }
+
+    /// A buffer whose file ends after its first page.
+    pub fn short_buffer(&self, size: (i32, i32)) -> WlBuffer {
+        let mut file = File::from(rustix::fs::memfd_create("dwerg-test", MemfdFlags::CLOEXEC).unwrap());
+        file.write_all(&[0xff; 4096]).unwrap();
+        self.in_file(&file, size)
+    }
+
+    fn in_file(&self, file: &File, (width, height): (i32, i32)) -> WlBuffer {
         let pool = self.shm.create_pool(file.as_fd(), width * height * 4, &self.handle, ());
         let buffer = pool.create_buffer(0, width, height, width * 4, wl_shm::Format::Argb8888, &self.handle, ());
         pool.destroy();
@@ -402,6 +449,10 @@ impl Dispatch<XdgToplevel, ()> for Heard {
 delegate_noop!(Heard: WlCompositor);
 delegate_noop!(Heard: WlShmPool);
 delegate_noop!(Heard: ZwpPointerGesturesV1);
+delegate_noop!(Heard: WpViewporter);
+delegate_noop!(Heard: WpViewport);
+delegate_noop!(Heard: ignore ZwpLinuxDmabufV1);
+delegate_noop!(Heard: ignore ZwpLinuxBufferParamsV1);
 delegate_noop!(Heard: ignore WlSeat);
 delegate_noop!(Heard: ignore WlShm);
 delegate_noop!(Heard: ignore WlBuffer);

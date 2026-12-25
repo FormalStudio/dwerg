@@ -58,12 +58,12 @@ fn an_output_that_has_to_wait_all_the_time_is_drawn_now_and_then() {
 
 #[test]
 fn a_frame_that_could_not_be_drawn_is_tried_again() {
-    let desk = Desk::start(&["640x480@60+fails=2x1"]);
+    let desk = Desk::start(&["640x480@60+fails=2x3"]);
     let mut shell = desk.connect_as(Client::Shell);
     desk.frame();
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, 0xff35_84e4);
-    desk.advance(ms(100));
+    desk.advance(ms(60));
     assert_ne!(desk.capture(1).at(10, 10), BLUE, "it was to fail");
     desk.advance(ms(200));
     assert_eq!(desk.capture(1).at(10, 10), BLUE);
@@ -73,7 +73,7 @@ fn a_frame_that_could_not_be_drawn_is_tried_again() {
 
 #[test]
 fn an_output_that_cannot_be_drawn_does_not_hold_up_the_other_one() {
-    let desk = Desk::start(&["640x480@144+takes=0x8", "640x480@60+takes=0x8+fails=1x1"]);
+    let desk = Desk::start(&["640x480@144+takes=0x8", "640x480@60+takes=0x8+fails=1x4"]);
     desk.advance(ms(100));
     let report = desk.report();
     assert!(!report.frames.iter().any(|frame| frame.output == 2), "it was to fail");
@@ -84,10 +84,33 @@ fn an_output_that_cannot_be_drawn_does_not_hold_up_the_other_one() {
 fn drawing_that_fails_for_a_while_is_two_lines_in_the_log() {
     let desk = Desk::start(&["640x480@60+fails=1x5"]);
     let lines = |what: &str| desk.log().lines().filter(|line| line.contains(what)).count();
+    desk.advance(ms(200));
+    assert_eq!((lines("a frame was not shown"), lines("frames are shown again")), (1, 0));
     desk.advance(ms(900));
-    assert_eq!((lines("a frame was not drawn"), lines("frames are drawn again")), (1, 0));
-    desk.advance(ms(900));
-    assert_eq!((lines("a frame was not drawn"), lines("frames are drawn again")), (1, 1));
+    assert_eq!((lines("a frame was not shown"), lines("frames are shown again")), (1, 1));
+}
+
+#[test]
+fn an_output_that_fails_for_long_waits_for_something_new() {
+    let desk = Desk::start(&["640x480@60+fails=3x9"]);
+    let mut shell = desk.connect_as(Client::Shell);
+    desk.frame();
+    let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, 0xff20_2020);
+    desk.advance(ms(100));
+    shell.sync();
+    assert_eq!(shell.heard.frames, 1);
+    shell.fill(&panel, 0xff80_8080);
+    let given_up = || desk.log().contains("it shows an old picture");
+    desk.advance(ms(5000));
+    shell.sync();
+    assert_eq!((given_up(), shell.heard.frames), (false, 1));
+    desk.advance(ms(5000));
+    shell.sync();
+    assert_eq!((given_up(), shell.heard.frames), (true, 2), "the client would wait for good");
+    shell.fill(&panel, 0xff35_84e4);
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).at(10, 10), BLUE);
 }
 
 /// A window on the first of two outputs that wants a callback, of which the first is unplugged before it could give one.

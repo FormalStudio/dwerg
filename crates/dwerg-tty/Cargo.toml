@@ -6,9 +6,32 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Has the driver fail or take its time where a test wants it to.
+test-control = ["dwerg-comp/test-control"]
+
 [dependencies]
 dwerg-comp.workspace = true
+dwerg-render.workspace = true
+drm-ffi.workspace = true
+libc.workspace = true
+libdisplay-info.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 smithay.workspace = true
+tracing.workspace = true
+
+# Without it nothing keeps a display dark that a test may not light.
+[[example]]
+name = "dwerg-tty-desk"
+required-features = ["test-control"]
+
+[dev-dependencies]
+dwerg-comp = { workspace = true, features = ["test-control"] }
+dwerg-protocol.workspace = true
+dwerg-test.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

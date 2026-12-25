@@ -1,4 +1,4 @@
-//! Devices of the kernel's, through libinput: `dev/vm input::devices`. They need a machine whose devices are the test's own,
+//! Devices of the kernel's, through libinput: `dev/vm/desk input::devices`. They need a machine whose devices are the test's own,
 //! and are left out where `DWERG_DEVICE` does not say that there is one.
 
 use std::time::Duration;

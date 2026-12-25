@@ -239,6 +239,11 @@ impl State {
         self.shell.info(&self.scene)
     }
 
+    /// The switcher in the scene, also while it goes away.
+    pub(crate) fn switcher_node(&self) -> Option<NodeId> {
+        self.shell.surfaces.iter().find(|s| s.role == Role::Switcher)?.node
+    }
+
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
         self.shell.index(root).map(|i| self.shell.surfaces[i].on)
     }

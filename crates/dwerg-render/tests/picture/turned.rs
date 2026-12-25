@@ -50,7 +50,15 @@ fn picture(
         (0..buffer.0 * buffer.1).flat_map(|i| pixel(i % buffer.0, row(i / buffer.0)).to_le_bytes()).collect();
     let texture = renderer.gles().import_memory(&pixels, Fourcc::Argb8888, buffer.into(), flipped).unwrap();
     let size = transform.invert().transform_size(smithay::utils::Size::from(buffer));
-    Picture { texture, size, transform, opaque: vec![Rectangle::from_size(size.to_f64())], buffer: None }
+    Picture {
+        texture,
+        size,
+        transform,
+        opaque: vec![Rectangle::from_size(size.to_f64())],
+        buffer: None,
+        memory: None,
+        blank: false,
+    }
 }
 
 fn show(stage: &mut Stage, node: Option<NodeId>, content: ContentId, source: Rect, rect: Rect, radius: f64) -> NodeId {

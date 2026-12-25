@@ -2,6 +2,7 @@ use dwerg_scene::Rect;
 use smithay::{
     backend::renderer::{
         Texture as _,
+        element::memory::MemoryBuffer,
         gles::{GlesTexture, Uniform},
         utils::{Buffer, CommitCounter, DamageBag},
     },
@@ -24,6 +25,10 @@ pub struct Picture {
     pub opaque: Vec<Rectangle<f64, Logical>>,
     /// The client's buffer, which is what a display's plane can show without drawing.
     pub buffer: Option<Buffer>,
+    /// The pixels as they are in memory, from which the cursor plane gets the pointer without the GPU.
+    pub memory: Option<MemoryBuffer>,
+    /// Whether nothing can be seen in it: one pixel that is transparent.
+    pub blank: bool,
 }
 
 impl Picture {
