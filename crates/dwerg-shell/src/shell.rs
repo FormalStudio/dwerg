@@ -6,8 +6,9 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
+    layouts::{self, Layouts},
     look::Look,
-    model::{Action, Desktop, MenuOf},
+    model::{Action, Desktop, MenuOf, Wanted},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
@@ -27,6 +28,7 @@ pub struct Shell {
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
     window_menu: Entity<WindowMenu>,
+    layouts: Option<Entity<Layouts>>,
     question: Option<Entity<Ask>>,
 }
 
@@ -46,6 +48,7 @@ impl Shell {
             dash: None,
             search: None,
             window_menu: cx.new(|_| WindowMenu::default()),
+            layouts: None,
             question: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -53,6 +56,8 @@ impl Shell {
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
         let primary = shell.clone();
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
+        let wanted = shell.clone();
+        cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         let asked = shell.clone();
@@ -100,6 +105,16 @@ impl Shell {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             _ => {}
+        }
+    }
+
+    /// Makes what the compositor is to open and does not find.
+    fn make(&mut self, name: &str, cx: &mut App) {
+        if name == layouts::NAME && self.layouts.is_none() {
+            match layouts::open(self.shown.desktop.clone(), cx) {
+                Ok(layouts) => self.layouts = Some(layouts),
+                Err(error) => tracing::error!("no window layouts: {error:#}"),
+            }
         }
     }
 

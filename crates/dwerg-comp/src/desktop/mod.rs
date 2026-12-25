@@ -232,6 +232,8 @@ impl State {
         }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
+            // A workspace without windows can have got another layout.
+            self.tell_shell(&[]);
             return if picked {
                 self.refresh_focus()
             };

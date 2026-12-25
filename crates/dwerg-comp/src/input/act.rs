@@ -80,11 +80,11 @@ impl State {
             Action::IntoColumn(side) => self.ask_for_column(side),
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
+            Action::ChooseLayout => self.choose_layout(),
             Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { .. }
-            | Action::ChooseLayout
             | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture

@@ -515,7 +515,8 @@ impl State {
             self.lock_used();
         }
         let ended = pressed
-            && (key == ESCAPE && self.empty_hands()
+            && (self.choice_takes(key)
+                || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || self.sets_off_hotkey(Down::Key(key), serial)
@@ -537,6 +538,7 @@ impl State {
             }
             self.look_at_layout();
             self.look_at_num_lock();
+            self.look_at_choice();
             return false;
         }
         if pressed {
@@ -553,6 +555,7 @@ impl State {
         }
         self.look_at_layout();
         self.look_at_num_lock();
+        self.look_at_choice();
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }

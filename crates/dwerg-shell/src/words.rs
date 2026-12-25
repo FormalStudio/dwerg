@@ -24,6 +24,12 @@ pub const DISPLAY_UP: &str = "Move to Monitor Up";
 pub const DISPLAY_DOWN: &str = "Move to Monitor Down";
 pub const CLOSE: &str = "Close";
 
+/// The ways the windows of a workspace can be laid out.
+pub const WINDOW_LAYOUT: &str = "Window Layout";
+pub const FREE: &str = "Free";
+pub const SPLIT: &str = "Split";
+pub const SCROLLING: &str = "Scrolling";
+
 pub const TOP_BAR: &str = "Top Bar";
 pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";

@@ -129,6 +129,8 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
+    pub selected: Option<(u32, String)>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// Whether it is on its way there.
@@ -152,6 +154,12 @@ pub struct MenuOf(pub u32);
 
 impl EventEmitter<MenuOf> for Desktop {}
 
+/// The compositor is to open a surface that is not there: its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted(pub String);
+
+impl EventEmitter<Wanted> for Desktop {}
+
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overview {
@@ -171,6 +179,7 @@ impl Desktop {
         let commands = surface::desktop(cx, move |event, cx| {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::Wanted { name, .. } => cx.emit(Wanted(name)),
                 DesktopEvent::WindowMenu { window, can } => {
                     desktop.can = Some(WindowAction::from_bits_truncate(can.into()));
                     cx.emit(MenuOf(window));
@@ -248,6 +257,10 @@ impl Desktop {
                 self.layout = index as usize;
                 return true;
             }
+            DesktopEvent::LayoutSelected { workspace, layout } => {
+                self.selected = Some((workspace, layout));
+                return true;
+            }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
                 let going = match state {
                     WEnum::Value(OverviewState::Windows) => Overview::Windows,
@@ -322,6 +335,11 @@ impl Desktop {
     pub fn next_layout(&self) {
         let next = (self.layout + 1) % self.layouts.len().max(1);
         self.command(|desktop| desktop.set_layout(next as u32));
+    }
+
+    /// Has the windows of a workspace laid out in another way.
+    pub fn lay_out(&self, workspace: u32, layout: &str) {
+        self.command(|desktop| desktop.set_workspace_layout(workspace, Some(layout.to_owned())));
     }
 
     /// Goes to a window.

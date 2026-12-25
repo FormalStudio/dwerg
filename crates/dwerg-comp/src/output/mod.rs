@@ -230,6 +230,7 @@ impl State {
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
+        self.displays_come(&all);
         let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
