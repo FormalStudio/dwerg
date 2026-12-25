@@ -1,6 +1,8 @@
 //! The dialog that asks whether an app may have all keys, in the real shell.
 
-use dwerg_test::golden;
+use std::time::Instant;
+
+use dwerg_test::{Report, golden};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
     zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
@@ -20,19 +22,23 @@ struct Asked {
 
 /// An app that wants all keys, and the dialog is open.
 fn asked(name: &str, scene: Scene) -> Asked {
+    let asked = asks(name, scene);
+    asked.wait(true);
+    asked
+}
+
+fn asks(name: &str, scene: Scene) -> Asked {
     let stage = Scene { apps: &[("Machines", "")], windows: &[], ..scene }.open();
     let mut app = app(&stage.desk);
     let window = window_at(&stage.desk, &mut app, name, (100., 100.), (200, 100), GREEN);
     let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
     app.sync();
-    let asked = Asked { stage, app, inhibitor };
-    asked.wait(true);
-    asked
+    Asked { stage, app, inhibitor }
 }
 
 impl Asked {
     fn wait(&self, open: bool) {
-        let is = |report: &dwerg_test::Report| {
+        let is = |report: &Report| {
             report.surfaces.iter().any(|s| s.name == "question" && s.picture.is_some() && s.open) == open
         };
         self.stage.rest(is);
@@ -83,6 +89,37 @@ fn the_first_button_denies_and_the_second_allows() {
         asked.stage.key(ENTER);
         asked.wait(false);
         assert_eq!(asked.is_allowed(), allows);
+    }
+}
+
+/// The middle of the second button, on an output of 800x600.
+const ALLOW: (f64, f64) = (490., 345.);
+
+#[test]
+fn a_click_allows_when_there_was_time_to_read() {
+    let mut asked = asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    asked.stage.point(ALLOW.0, ALLOW.1);
+    std::thread::sleep(ms(500));
+    asked.stage.click(LEFT);
+    asked.wait(false);
+    assert!(asked.is_allowed());
+}
+
+#[test]
+fn a_click_at_the_moment_the_dialog_comes_allows_nothing() {
+    let mut asked = asks("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    let began = Instant::now();
+    let desk = &asked.stage.desk;
+    desk.control(&Command::Pointer { x: ALLOW.0, y: ALLOW.1 });
+    let open = |report: &Report| report.surfaces.iter().any(|s| s.name == "question" && s.open);
+    desk.until("the dialog is open", open);
+    for pressed in [true, false] {
+        desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    // A machine that is slower than a reader shows nothing here.
+    if began.elapsed() < ms(500) {
+        asked.wait(true);
+        assert!(!asked.is_allowed());
     }
 }
 

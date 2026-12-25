@@ -62,6 +62,13 @@ fn open(desk: &Desk, app: &mut App, name: &str) -> Window {
     window_at(desk, app, name, (100., 100.), (100, 100), GREEN)
 }
 
+fn close(app: &mut App, window: Window) {
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    app.sync();
+}
+
 /// Whether the app was told last that it has all keys.
 fn has_all(app: &mut App, inhibitor: &Inhibitor) -> bool {
     app.sync();
@@ -108,12 +115,18 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     press(&desk, &[SUPER, SPACE]);
     assert_eq!(done(&desk), ["input-next"]);
 
-    // Who goes to another window and comes back wants to go on.
-    let other = open(&desk, &mut app, "org.example.Other");
-    assert_eq!(app.told(&inhibitor), ["Inactive"]);
-    other.toplevel.destroy();
-    other.xdg.destroy();
-    other.surface.destroy();
+    // Neither the same key nor another window of its own gives them to it again.
+    press(&desk, &[SUPER, ESCAPE]);
+    let own = open(&desk, &mut app, "org.example.Machine");
+    close(&mut app, own);
+    press(&desk, &[SUPER, SPACE]);
+    assert_eq!(done(&desk), ["restore-shortcuts", "input-next"]);
+    assert!(!has_all(&mut app, &inhibitor));
+
+    // Who goes to another app and comes back wants to go on.
+    let mut other = crate::windows::app(&desk);
+    let window = open(&desk, &mut other, "org.example.Other");
+    close(&mut other, window);
     assert!(has_all(&mut app, &inhibitor));
     assert_eq!(shell.asked(), []);
 }
@@ -167,6 +180,22 @@ fn a_question_is_gone_with_the_wish_and_with_the_app_and_the_next_one_comes() {
     drop(third);
     first.sync();
     assert_eq!(shell.asked(), [(3, None)]);
+}
+
+#[test]
+fn an_app_that_always_wants_something_else_is_asked_about_three_times() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    for name in ["org.example.Machine", "org.example.Machine", "one", "two", "three"] {
+        window.toplevel.set_app_id(name.into());
+        window.surface.commit();
+        wants_all(&mut app, &window).destroy();
+        app.sync();
+    }
+    let asked = shell.asked();
+    assert_eq!(asked.iter().filter(|(_, app)| app.is_some()).count(), 3, "{asked:?}");
 }
 
 #[test]

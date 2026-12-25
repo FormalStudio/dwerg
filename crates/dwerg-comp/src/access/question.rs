@@ -8,6 +8,10 @@ use smithay::reexports::wayland_server::{Resource, backend::ClientId, protocol::
 use super::Kind;
 use crate::{State, state::ClientState};
 
+/// How often the user is asked for one client while it is connected. One that takes its wish back and has it again, or
+/// says another id each time, could fill the screen with questions otherwise.
+const MOST_ASKED: usize = 3;
+
 /// What is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum About {
@@ -38,6 +42,8 @@ pub(crate) struct Questions {
     all: VecDeque<Question>,
     /// The settings come before these.
     answers: Vec<(About, Who, bool)>,
+    /// The clients that asked, each as often as it did.
+    asked: Vec<ClientId>,
 }
 
 impl State {
@@ -50,12 +56,17 @@ impl State {
             }),
             Who::Client(_) => None,
         };
-        let Questions { all, answers, .. } = &mut self.access.questions;
+        let Questions { all, answers, asked, .. } = &mut self.access.questions;
         let said = answers.iter().find(|(of, by, _)| (*of, by) == (about, &who)).map(|(.., yes)| *yes);
         if let Some(yes) = set.or(said) {
             return yes;
         }
-        if !all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
+        let client = surface.client().map(|client| client.id());
+        let clients = self.display.backend_handle();
+        asked.retain(|id| clients.get_client_data(id.clone()).is_ok());
+        let may = asked.iter().filter(|id| Some(*id) == client.as_ref()).count() < MOST_ASKED;
+        if may && !all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
+            asked.extend(client);
             all.push_back(Question { serial: 0, about, who, surface: surface.clone() });
             self.ask_next();
         }

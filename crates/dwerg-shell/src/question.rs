@@ -1,11 +1,13 @@
 //! The dialog that asks whether an app may do what is only the user's to allow. The compositor keeps the question and
 //! the answer.
 
+use std::time::{Duration, Instant};
+
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-        ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled,
-        Window, div, px, size,
+        App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+        MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement,
+        Styled, Window, div, px, size,
     },
     style::{Style, Type},
 };
@@ -29,6 +31,10 @@ const SPACING: Pixels = px(18.);
 const BUTTON_RADIUS: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(12.);
 
+/// How long a question has to be there before it can be allowed. An app can ask at the moment when the user presses a key
+/// or a button for something else.
+const READ: Duration = Duration::from_millis(500);
+
 /// The dialog. It is kept closed while there is no question.
 pub struct Ask {
     desktop: Entity<Desktop>,
@@ -40,6 +46,9 @@ pub struct Ask {
     /// No, and yes.
     buttons: [FocusHandle; 2],
     surface: Option<Surface>,
+    /// When it began to show this question, and whether the last press came too early after that.
+    since: Option<Instant>,
+    early: bool,
 }
 
 /// Makes the dialog, closed.
@@ -48,7 +57,7 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
         cx.observe(&desktop, |ask: &mut Ask, _, cx| ask.follow(cx)).detach();
         cx.observe(&apps, |ask, _, cx| ask.follow(cx)).detach();
         let buttons = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
-        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None }
+        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, since: None, early: false }
     });
     let options = SurfaceOptions { role: Role::Dialog, name: "question", display: None, size: size(px(WIDTH), px(1.)) };
     let (view, heard) = (ask.clone(), ask.downgrade());
@@ -77,6 +86,7 @@ impl Ask {
         };
         let Some(question) = open else { return surface.close() };
         let Some(name) = self.apps.read(cx).name_of(&question.app_id) else { return };
+        self.since = None;
         self.shown = Some((question, if name.is_empty() { words::UNKNOWN_APP.into() } else { name }));
         cx.notify();
         let ask = cx.weak_entity();
@@ -87,6 +97,7 @@ impl Ask {
                 let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window))?;
                 window.resize(size(px(WIDTH), height));
                 ask.read_with(cx, |ask, _| ask.all.clone())?.focus(window, cx);
+                ask.update(cx, |ask, _| ask.since = Some(Instant::now()))?;
                 window.on_next_frame(move |_, _| surface.open());
                 anyhow::Ok(())
             });
@@ -101,6 +112,11 @@ impl Ask {
             let serial = question.serial;
             self.desktop.update(cx, |desktop, cx| desktop.answer(serial, yes, cx));
         }
+    }
+
+    /// Whether the user can have seen what is asked.
+    fn is_read(&self) -> bool {
+        self.since.is_some_and(|since| since.elapsed() >= READ)
     }
 
     fn texts(&self) -> [SharedString; 2] {
@@ -140,7 +156,13 @@ impl Ask {
             .justify_center()
             .h(button_height(style))
             .rounded(BUTTON_RADIUS)
-            .on_click(cx.listener(move |ask, _, _, cx| ask.answer(yes, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|ask, _, _, _| ask.early = !ask.is_read()))
+            .on_click(cx.listener(move |ask, event: &ClickEvent, _, cx| {
+                let early = !ask.is_read() || !event.is_keyboard() && ask.early;
+                if !yes || !early {
+                    ask.answer(yes, cx);
+                }
+            }))
             .child(label)
             .children(ring)
     }
