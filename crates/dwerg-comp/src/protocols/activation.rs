@@ -1,17 +1,20 @@
 //! `xdg_activation_v1`: an app that asks for the front. It gets there when the user asked for it, which a token shows, and
 //! otherwise it asks for attention.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_anim::Time;
 use dwerg_layout::{Change, Command, View, WindowId};
 use smithay::{
-    reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
+    reexports::wayland_server::{Client, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::Serial,
     wayland::xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
 };
 
-use crate::{State, access::Kind, state::ClientState};
+use crate::{State, access::Kind, process, state::ClientState};
 
 /// How long a token is good for.
 const KEPT: Duration = Duration::from_secs(60);
@@ -23,11 +26,13 @@ pub(super) struct Activation {
     state: XdgActivationState,
     /// The windows that ask for attention.
     asking: BTreeSet<WindowId>,
+    /// Windows without a picture yet that were given a token.
+    opening: BTreeMap<WindowId, XdgActivationTokenData>,
 }
 
 impl Activation {
     pub fn new(display: &DisplayHandle) -> Self {
-        Self { state: XdgActivationState::new::<State>(display), asking: BTreeSet::new() }
+        Self { state: XdgActivationState::new::<State>(display), asking: BTreeSet::new(), opening: BTreeMap::new() }
     }
 }
 
@@ -46,7 +51,35 @@ impl State {
 
     /// A window has the focus, or is gone, and asks for nothing any more. Says whether it did.
     pub(crate) fn stop_asking(&mut self, window: WindowId) -> bool {
+        self.protocols.activation.opening.remove(&window);
         self.protocols.activation.asking.remove(&window)
+    }
+
+    /// Whether a window that opens gets the focus: a token shows that the user asked for it, or it is of the app in use, or of
+    /// a program that was started from there with the last press, like one that is typed into a terminal. One that takes the
+    /// focus from nobody gets it as well.
+    pub(crate) fn may_open_in_front(&mut self, window: WindowId) -> bool {
+        let token = self.protocols.activation.opening.remove(&window);
+        if token.is_some_and(|token| self.may_give(&token)) {
+            return true;
+        }
+        let client = self.xdg.surface(window).and_then(Resource::client);
+        let focus = self.keyboard_focus().and_then(|surface| surface.client());
+        let (Some(client), Some(focus)) = (client, focus) else { return true };
+        let last = self.pressed().map(|pressed| (pressed.client.as_ref(), pressed.last));
+        if client == focus || last.is_some_and(|(on, _)| on == Some(&client.id())) {
+            return true;
+        }
+        let process = |of: &Client| of.get_credentials(&self.display).ok().map(|peer| peer.pid);
+        let started = client.get_data::<ClientState>().is_some_and(|data| data.after == last.map(|(_, serial)| serial));
+        started && process(&client).zip(process(&focus)).is_some_and(|(new, from)| process::descends(new, from))
+    }
+
+    /// A window opened behind what is used, and says that it is there.
+    pub(crate) fn ask_for_attention(&mut self, window: WindowId) {
+        if self.desktop.layout().focus() != Some(window) && self.protocols.activation.asking.insert(window) {
+            self.tell_shell(&[Change::Window(window)]);
+        }
     }
 
     /// Whether the user did something in a client last, and the serial it gives is of that.
@@ -97,15 +130,16 @@ impl XdgActivationHandler for State {
     }
 
     fn request_activation(&mut self, token: XdgActivationToken, data: XdgActivationTokenData, surface: WlSurface) {
-        // One without a picture yet is not known to the layout, and gets the focus when it opens.
-        let window = self.xdg.window(&surface).filter(|id| self.desktop.layout().window(*id).is_some());
-        let Some(window) = window else { return };
-        if self.may_give(&data) {
+        let Some(window) = self.xdg.window(&surface) else { return };
+        if self.desktop.layout().window(window).is_none() {
+            self.protocols.activation.state.remove_token(&token);
+            self.protocols.activation.opening.insert(window, data);
+        } else if self.may_give(&data) {
             self.protocols.activation.state.remove_token(&token);
             self.show(View::Desktop);
             self.apply(Command::ActivateWindow(window));
-        } else if self.desktop.layout().focus() != Some(window) && self.protocols.activation.asking.insert(window) {
-            self.tell_shell(&[Change::Window(window)]);
+        } else {
+            self.ask_for_attention(window);
         }
     }
 }

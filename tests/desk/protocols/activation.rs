@@ -176,3 +176,72 @@ fn a_client_has_a_few_tokens_and_no_more() {
     activate(&mut two.first, &theirs, &surface);
     assert_eq!(two.state(), (1, vec![]), "and nobody else's");
 }
+
+fn opens(two: &mut Two, app: &mut App, token: Option<&str>) {
+    let window = app.bare_window();
+    if let Some(token) = token {
+        activate(app, token, &window.surface);
+    }
+    app.paint(&window.surface, (100, 100), BLUE);
+    window.surface.commit();
+    app.sync();
+    two.shell.sync();
+}
+
+fn press_key(two: &Two) {
+    two.desk.control(&Command::Key { code: 30, pressed: true });
+    two.desk.control(&Command::Key { code: 30, pressed: false });
+}
+
+#[test]
+fn a_window_that_nobody_asked_for_opens_behind_the_one_in_use() {
+    let mut two = two();
+    let mut idle = app(&two.desk);
+    idle.sync();
+    click(&two.desk, 350., 150.);
+    opens(&mut two, &mut idle, None);
+    let urgent = two.shell.told(&two.model).into_iter().rfind(|event| event.starts_with("Window {")).unwrap();
+    assert!(urgent.contains("window: 3") && urgent.contains("Urgent"), "{urgent}");
+    assert_eq!(two.state(), (2, vec![]));
+    let stacked = two.desk.report().windows.into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
+    assert_eq!(stacked.last(), Some(&2));
+    // Another one of the app in use has the focus, and so has one of a program that was started with the last press.
+    let mut second = app(&two.desk);
+    std::mem::swap(&mut second, &mut two.second);
+    opens(&mut two, &mut second, None);
+    assert_eq!(two.state().0, 4);
+    press_key(&two);
+    let mut started = app(&two.desk);
+    started.sync();
+    opens(&mut two, &mut started, None);
+    assert_eq!(two.state().0, 5);
+    // Not when something was typed since.
+    let mut slow = app(&two.desk);
+    slow.sync();
+    press_key(&two);
+    opens(&mut two, &mut slow, None);
+    assert_eq!(two.state().0, 5);
+}
+
+#[test]
+fn a_window_opens_in_front_with_a_token_as_long_as_nothing_else_is_used() {
+    let mut two = two();
+    let mut idle = app(&two.desk);
+    idle.sync();
+    let open = |two: &mut Two, idle: &mut App, types: bool| {
+        click(&two.desk, 50., 150.);
+        two.first.sync();
+        let serial = Two::press_serial(&two.first);
+        let good = token(&mut two.first, Some(serial));
+        if types {
+            click(&two.desk, 350., 150.);
+            press_key(two);
+        }
+        opens(two, idle, Some(&good));
+        two.state().0
+    };
+    assert_eq!(open(&mut two, &mut idle, false), 3);
+    let mut other = app(&two.desk);
+    other.sync();
+    assert_eq!(open(&mut two, &mut other, true), 2);
+}

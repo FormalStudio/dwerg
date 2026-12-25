@@ -289,13 +289,19 @@ impl State {
     }
 
     fn map_window(&mut self, id: WindowId, size: Size) {
-        let Some(new) = self.new_window(id, size) else { return };
+        let Some(mut new) = self.new_window(id, size) else { return };
+        let allowed = new.focus && new.listed;
+        new.focus &= self.may_open_in_front(id);
+        let asks = allowed && !new.focus;
         let sizeless = self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
         #[cfg(feature = "test-control")]
         self.xdg.wishes.remove(&self.xdg.info(id).app_id);
         self.apply(Command::AddWindow(new));
+        if asks {
+            self.ask_for_attention(id);
+        }
     }
 
     /// What the layout is told of a window that opens.
@@ -472,6 +478,7 @@ impl XdgShellHandler for State {
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
         let Some(id) = self.xdg.window(toplevel.wl_surface()) else { return };
+        self.stop_asking(id);
         if self.xdg.windows.remove(&id).is_some_and(|entry| entry.mapped) {
             self.unmap_window(id, toplevel.wl_surface());
         }

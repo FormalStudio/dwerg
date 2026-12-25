@@ -10,6 +10,7 @@ use smithay::{
             backend::{ClientData, ClientId, DisconnectReason},
         },
     },
+    utils::Serial,
     wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
 };
 
@@ -78,6 +79,8 @@ pub(crate) const MOST_UNREAD: usize = 1 << 20;
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
     pub kind: Kind,
+    /// The last press there was when it connected.
+    pub after: Option<Serial>,
 }
 
 impl ClientData for ClientState {
@@ -131,7 +134,8 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data = ClientState { compositor: CompositorClientState::default(), kind };
+        let after = self.pressed().map(|pressed| pressed.last);
+        let data = ClientState { compositor: CompositorClientState::default(), kind, after };
         if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
             tracing::warn!(%error, "a client could not be added");
         }
