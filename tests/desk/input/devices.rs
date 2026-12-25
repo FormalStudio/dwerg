@@ -282,6 +282,35 @@ fn a_pen_is_where_its_tablet_says_and_presses_as_hard() {
 }
 
 #[test]
+fn a_pen_that_is_lifted_while_there_is_no_display_is_up() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::pen_display("Dwerg Test Pen Display");
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    listen(&desk, 1);
+    let at = |hard: i32| [(ABS, 0, 50 * FINE), (ABS, 1, 30 * FINE), (ABS, PRESSURE, hard)];
+    let buttons = |app: &mut App, count: usize| {
+        until("the pen", || {
+            app.sync();
+            let told = app.told(&app.pointer).into_iter().filter(|event| event.starts_with("Button"));
+            let down: Vec<_> = told.map(|event| event.contains("Pressed")).collect();
+            (down.len() >= count).then_some(down)
+        })
+    };
+    pad.begin();
+    pad.say(&[&at(0)[..], &[(KEY, PEN, 1)]].concat(), STEP);
+    pad.say(&[&at(500)[..], &[(KEY, TOUCH, 1)]].concat(), STEP);
+    assert_eq!(buttons(&mut app, 1), [true]);
+    desk.control(&Command::Disconnect { output: 1 });
+    pad.begin();
+    pad.say(&[&at(0)[..], &[(KEY, TOUCH, 0)]].concat(), STEP);
+    assert_eq!(buttons(&mut app, 2), [true, false]);
+}
+
+#[test]
 fn a_keyboard_that_is_pulled_out_lets_go_of_its_keys() {
     if !has_devices() {
         return;

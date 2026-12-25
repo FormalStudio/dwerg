@@ -527,7 +527,9 @@ impl State {
             _ => return,
         };
         let did = if lost { ToolDid::Gone } else { did };
-        if let Some(at) = at {
+        // Without a display there is no place, and what is down comes up all the same.
+        let ends = matches!(did, ToolDid::Gone | ToolDid::Tip(false) | ToolDid::Button { pressed: false, .. });
+        if let Some(at) = at.or_else(|| ends.then(|| self.pointer())) {
             self.hands_did(HandEvent::Tool(ToolEvent { tool, at, axes, did }));
         }
     }

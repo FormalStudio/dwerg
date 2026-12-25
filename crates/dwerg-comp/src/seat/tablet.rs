@@ -17,7 +17,7 @@ use smithay::{
         },
     },
     reexports::wayland_server::{DisplayHandle, Resource as _, protocol::wl_surface::WlSurface},
-    utils::SERIAL_COUNTER,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::tablet_manager::TabletManagerState,
 };
 
@@ -89,9 +89,10 @@ struct Near {
     tells: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 enum Went {
-    Tool,
+    /// With what serial, and where the tool was then.
+    Tool(Serial, Point),
     Pointer,
     /// It closed something.
     Nowhere,
@@ -99,7 +100,7 @@ enum Went {
 
 impl Near {
     fn draws(&self) -> bool {
-        self.down.values().any(|went| *went == Went::Tool)
+        self.down.values().any(|went| matches!(went, Went::Tool(..)))
     }
 }
 
@@ -172,6 +173,10 @@ impl State {
         }
     }
 
+    pub(super) fn tool_draws(&self) -> bool {
+        self.seats.tablets.near.as_ref().is_some_and(Near::draws)
+    }
+
     fn tool_is_on(&self) -> Option<WlSurface> {
         self.seats.tablets.near.as_ref()?.on.clone()
     }
@@ -201,7 +206,7 @@ impl State {
                 Went::Pointer => self.button_lost(button),
                 Went::Nowhere => self.overview_press_cancelled(|hand| hand == Hand::Button(button)),
                 // Smithay tells of these.
-                Went::Tool => {}
+                Went::Tool(..) => {}
             }
         }
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
@@ -226,8 +231,14 @@ impl State {
             Went::Pointer
         } else if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
             Went::Nowhere
+        } else if begins && self.window_grabbed(button) {
+            self.seats.swallowed_buttons.insert(button);
+            if let Some(near) = &mut self.seats.tablets.near {
+                near.down.insert(part, Went::Pointer);
+            }
+            return;
         } else {
-            Went::Tool
+            Went::Tool(serial, self.seats.pointer)
         };
         if let Some(near) = self.seats.tablets.near.as_mut().filter(|_| pressed) {
             near.down.insert(part, went);
@@ -236,7 +247,7 @@ impl State {
             (Went::Pointer, _) => self.pointer_button(button, pressed),
             (Went::Nowhere, true) => {}
             (Went::Nowhere, false) => self.overview_released(Hand::Button(button)),
-            (Went::Tool, _) => {
+            (Went::Tool(..), _) => {
                 match (part, pressed) {
                     (TIP, true) => tool.down(self, &DownEvent { serial, time }),
                     (TIP, false) => tool.up(self, &UpEvent { serial, time }),
@@ -253,6 +264,36 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The button that the part of the tool is that was pressed with a serial, where that was, and on what.
+    pub(super) fn tool_of(&self, serial: Serial) -> Option<(u32, Point, Option<&WlSurface>)> {
+        let near = self.seats.tablets.near.as_ref()?;
+        near.down.iter().find_map(|(part, went)| match went {
+            Went::Tool(with, at) if *with == serial => Some((as_button(*part), *at, near.on.as_ref())),
+            _ => None,
+        })
+    }
+
+    /// What the tool was pressed on hears no more of it, and it holds something as the pointer does until it is let go.
+    pub(super) fn take_tool(&mut self) {
+        let Some(near) = self.seats.tablets.near.as_mut().filter(|near| near.draws()) else { return };
+        for (part, went) in &mut near.down {
+            if matches!(went, Went::Tool(..)) {
+                *went = Went::Pointer;
+                self.seats.swallowed_buttons.insert(as_button(*part));
+            }
+        }
+        near.on = None;
+        let tool = near.tool.clone();
+        self.forget_tool_waiting();
+        let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
+        let Some(tablet) = tool.current_tablet() else { return };
+        tool.proximity_out(self, &ProximityOutEvent { serial, time });
+        tool.frame(self, time);
+        let at = self.seats.pointer;
+        let event = ProximityInEvent { location: (at.x, at.y).into(), axis: None, serial, time };
+        tool.proximity_in(self, None, tablet, &event);
     }
 
     /// The surface that hears of the tool instead of the pointer, and the point in it, when something is below that. None

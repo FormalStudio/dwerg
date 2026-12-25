@@ -1,9 +1,10 @@
 //! A pen on a drawing tablet: apps that know one, and apps that take it for a mouse.
 
-use dwerg_comp::control::Pen;
+use dwerg_comp::control::{Pen, Touch};
 use wayland_protocols::wp::tablet::zv2::client::{
     zwp_tablet_manager_v2::ZwpTabletManagerV2, zwp_tablet_seat_v2::ZwpTabletSeatV2, zwp_tablet_tool_v2::ZwpTabletToolV2,
 };
+use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use super::*;
 use crate::{
@@ -246,4 +247,155 @@ fn a_pen_that_draws_leaves_the_app_when_the_session_is_locked() {
     pen(&desk, Pen::Tip { down: false });
     go(&desk, 160., 160., 0.);
     assert!(told(&mut paints, &tool).contains(&"Motion 60.0 60.0".to_owned()));
+}
+
+const SUPER: u32 = 125;
+
+fn place(desk: &Desk, window: u32) -> [f64; 4] {
+    desk.report().places.into_iter().find(|(id, _)| *id == window).expect("no such window").1
+}
+
+/// Presses the pen on a window of an app that knows tablets, and gives the serial of that.
+fn pressed(desk: &Desk, app: &mut App, seat: &ZwpTabletSeatV2, x: f64, y: f64) -> (ZwpTabletToolV2, u32) {
+    pen(desk, Pen::Near { x, y });
+    let tool = tool(app, seat);
+    pen(desk, Pen::Tip { down: true });
+    app.sync();
+    let serial = app.serial(&tool);
+    app.forget();
+    (tool, serial)
+}
+
+#[test]
+fn a_pen_moves_a_window_whose_app_knows_tablets_until_it_is_lifted_or_gone_or_the_session_locks() {
+    let ends: [fn(&Desk); 3] = [
+        |desk| pen(desk, Pen::Tip { down: false }),
+        |desk| pen(desk, Pen::Gone),
+        |desk| drop(desk.control(&Command::Lock(true))),
+    ];
+    for (end, ends) in ends.into_iter().enumerate() {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        let seat = tablets(&mut app);
+        let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 300), GREEN);
+        let (tool, serial) = pressed(&desk, &mut app, &seat, 150., 120.);
+        window.toplevel._move(&app.seat, serial);
+        app.sync();
+        // The app has nothing to draw with while its window is in the hand.
+        assert_eq!(told(&mut app, &tool), ["Pressure 0", "Up", "ProximityOut", "Frame"], "{end}");
+        go(&desk, 250., 170., 1.);
+        assert_eq!(place(&desk, 1), [200., 150., 400., 300.], "{end}");
+        assert_eq!(told(&mut app, &tool), [""; 0], "{end}");
+        ends(&desk);
+        let left = place(&desk, 1);
+        go(&desk, 350., 270., 0.);
+        assert_eq!(place(&desk, 1), left, "{end}: it is let go");
+        if end == 0 {
+            // And the pen is one that draws again.
+            assert_eq!(told(&mut app, &tool)[0], "ProximityIn");
+            pen(&desk, Pen::Tip { down: true });
+            assert!(told(&mut app, &tool).contains(&"Down".to_owned()));
+        }
+    }
+}
+
+#[test]
+fn a_pen_pulls_the_border_of_a_window_whose_app_knows_tablets() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let seat = tablets(&mut app);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 300), GREEN);
+    let (_, serial) = pressed(&desk, &mut app, &seat, 495., 200.);
+    window.toplevel.resize(&app.seat, serial, ResizeEdge::Right);
+    app.sync();
+    go(&desk, 545., 200., 1.);
+    desk.frame();
+    app.sync();
+    let asked = app.last(&window.toplevel, "Configure {").unwrap();
+    assert!(asked.contains("width: 450") && asked.contains("height: 300"), "{asked}");
+    app.ack(&window.xdg);
+    app.paint(&window.surface, (450, 300), GREEN);
+    window.surface.commit();
+    app.sync();
+    assert_eq!(place(&desk, 1), [100., 100., 450., 300.]);
+    pen(&desk, Pen::Tip { down: false });
+    go(&desk, 595., 200., 0.);
+    desk.frame();
+    assert_eq!(place(&desk, 1), [100., 100., 450., 300.]);
+}
+
+#[test]
+fn only_the_app_the_pen_is_pressed_in_moves_its_window_with_that() {
+    let desk = Desk::start(&["1280x800"]);
+    let [mut app, mut other] = [app(&desk), app(&desk)];
+    let seat = tablets(&mut app);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 300), GREEN);
+    let theirs = window_at(&desk, &mut other, "other", (700., 100.), (400, 300), BLUE);
+    let (_, serial) = pressed(&desk, &mut app, &seat, 150., 120.);
+    theirs.toplevel._move(&other.seat, serial);
+    other.sync();
+    go(&desk, 250., 170., 1.);
+    assert_eq!(place(&desk, 2), [700., 100., 400., 300.]);
+    pen(&desk, Pen::Tip { down: false });
+    window.toplevel._move(&app.seat, serial);
+    app.sync();
+    go(&desk, 350., 270., 0.);
+    assert_eq!(place(&desk, 1), [100., 100., 400., 300.], "nor with a press that is over");
+}
+
+#[test]
+fn super_and_a_pen_do_what_super_and_a_mouse_do_in_every_app() {
+    for knows in [true, false] {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        let seat = knows.then(|| tablets(&mut app));
+        window_at(&desk, &mut app, "app", (100., 100.), (400, 300), GREEN);
+        pen(&desk, Pen::Near { x: 200., y: 200. });
+        desk.control(&Command::Key { code: SUPER, pressed: true });
+        app.sync();
+        app.forget();
+        pen(&desk, Pen::Tip { down: true });
+        go(&desk, 260., 230., 1.);
+        assert_eq!(place(&desk, 1), [160., 130., 400., 300.], "{knows}");
+        pen(&desk, Pen::Tip { down: false });
+        go(&desk, 300., 300., 0.);
+        assert_eq!(place(&desk, 1), [160., 130., 400., 300.], "{knows}");
+        if let Some(seat) = seat {
+            let tool = tool(&mut app, &seat);
+            assert!(!told(&mut app, &tool).contains(&"Down".to_owned()), "it draws nothing");
+        }
+        desk.control(&Command::Key { code: SUPER, pressed: false });
+    }
+}
+
+#[test]
+fn a_stroke_ends_when_its_display_goes() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    let seat = tablets(&mut app);
+    window_at(&desk, &mut app, "app", (700., 100.), (200, 200), GREEN);
+    let (tool, _) = pressed(&desk, &mut app, &seat, 750., 150.);
+    let touch = app.touch.clone();
+    desk.control(&Command::Touch(Touch::Down { finger: 0, x: 850., y: 150. }));
+    app.sync();
+    app.forget();
+    desk.control(&Command::Disconnect { output: 2 });
+    app.sync();
+    assert_eq!(app.told(&touch).iter().filter(|event| event.starts_with("Cancel")).count(), 1);
+    let events = told(&mut app, &tool);
+    assert!(events.contains(&"Up".to_owned()) && events.contains(&"ProximityOut".to_owned()), "{events:?}");
+}
+
+#[test]
+fn a_stroke_goes_on_when_another_display_goes() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    let seat = tablets(&mut app);
+    window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let (tool, _) = pressed(&desk, &mut app, &seat, 150., 150.);
+    desk.control(&Command::Disconnect { output: 2 });
+    let events = told(&mut app, &tool);
+    assert!(!events.contains(&"Up".to_owned()), "{events:?}");
+    go(&desk, 160., 150., 1.);
+    assert_eq!(told(&mut app, &tool), ["Motion 60.0 50.0", "Pressure 65535", "Frame"]);
 }

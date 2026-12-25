@@ -94,9 +94,20 @@ impl Device {
 
     /// A drawing tablet of 100 by 60 mm.
     pub fn tablet(name: &str) -> Self {
+        Self::pen(name, &[])
+    }
+
+    /// The same as a display that one draws on.
+    pub fn pen_display(name: &str) -> Self {
+        // `INPUT_PROP_DIRECT`.
+        Self::pen(name, &[1])
+    }
+
+    fn pen(name: &str, is: &[u16]) -> Self {
         let size = [(0, 100 * FINE), (1, 60 * FINE), (PRESSURE, 1000)];
         let codes = size.map(|(code, _)| code);
-        let set: [(_, &[u16]); 3] = [(SET_EV, &[KEY, ABS]), (SET_KEY, &[PEN, TOUCH, STYLUS]), (SET_ABS, &codes)];
+        let set: [(_, &[u16]); 4] =
+            [(SET_EV, &[KEY, ABS]), (SET_KEY, &[PEN, TOUCH, STYLUS]), (SET_ABS, &codes), (SET_PROP, is)];
         Self::new(name, 5, &set, &size)
     }
 
