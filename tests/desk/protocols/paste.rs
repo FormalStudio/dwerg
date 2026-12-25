@@ -50,6 +50,11 @@ impl Picker {
         self.shell.sync();
     }
 
+    fn close(&mut self) {
+        self.part.role.close();
+        self.shell.sync();
+    }
+
     /// Types this, and says what became of it.
     fn commit(&mut self, text: &str) -> String {
         self.method.commit(text.into());
@@ -114,7 +119,7 @@ fn an_app_without_a_text_field_pastes_and_the_clipboard_stays_as_it_was() {
     let Some(Made::Offer(pasted)) = app.made(&other).pop() else { panic!() };
 
     // Its own clipboard is back before the next key.
-    picker.part.role.close();
+    picker.close();
     app.sync();
     assert_eq!(offered(&app, &other), types(), "it may read late");
     app.forget();
@@ -137,7 +142,7 @@ fn a_press_in_the_app_ends_the_paste_too() {
     let mut picker = Picker::new(&desk);
     picker.open(&desk);
     assert_eq!(picker.commit("x"), "Committed { way: Value(Pasted) }");
-    picker.part.role.close();
+    picker.close();
     click(&desk, 310., 110.);
     app.sync();
     assert_eq!(offered(&app, &device), None);
@@ -183,7 +188,7 @@ fn without_a_window_the_text_is_copied() {
     assert_eq!(picker.commit("too early"), "Committed { way: Value(NotDelivered) }");
     picker.open(&desk);
     assert_eq!(picker.commit("😀"), "Committed { way: Value(Copied) }");
-    picker.part.role.close();
+    picker.close();
     let (mut app, _, device) = with_clipboard(&desk, "first", 0.);
     assert_eq!(offered(&app, &device), types());
     let shell = &mut picker.shell;
