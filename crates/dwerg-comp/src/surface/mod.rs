@@ -381,9 +381,6 @@ impl State {
         self.scene.restack(left, Some(node));
         for shown in &shown {
             self.scene.reparent(shown.node, left);
-            if let Some(node) = self.scene.node_mut(shown.node) {
-                node.input = false;
-            }
         }
         Some(Parted { tree: node, left, pictures: shown.into_iter().map(|shown| shown.content).collect() })
     }
