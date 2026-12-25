@@ -1,6 +1,7 @@
 //! When each output is drawn, and what clients hear of it.
 
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet, HashMap},
     time::Duration,
 };
@@ -75,6 +76,19 @@ pub(crate) struct Log {
     pub commits: Vec<(u32, String, OutputId)>,
     /// How many updates the shell was sent.
     pub updates: u32,
+    /// Rectangles that were gone through in the regions that apps want blurred, once for each time.
+    pub rectangles: Cell<usize>,
+    /// Bytes of the compositor's own pictures that went to GPUs: in this turn of the event loop, in the turn with the most
+    /// of them, and in all.
+    pub sent: [usize; 3],
+}
+
+impl Log {
+    /// A turn of the event loop is over.
+    pub fn turn_ends(&mut self) {
+        let [now, most, _] = &mut self.sent;
+        *most = (*most).max(std::mem::take(now));
+    }
 }
 
 /// What an output's next frame is doing.
@@ -283,6 +297,16 @@ impl State {
     /// picture was asked for.
     pub(crate) fn note_update(&mut self) {
         self.frames.log.iter_mut().for_each(|log| log.updates += 1);
+    }
+
+    /// The rectangles of a region are gone through.
+    pub(crate) fn note_rectangles(&self, count: usize) {
+        self.frames.log.iter().for_each(|log| log.rectangles.set(log.rectangles.get() + count));
+    }
+
+    /// A part of a picture goes to a GPU.
+    pub(crate) fn note_sent(&mut self, bytes: usize) {
+        self.frames.log.iter_mut().for_each(|log| [0, 2].iter().for_each(|i| log.sent[*i] += bytes));
     }
 
     /// The shell's surfaces that an output shows although they owe a newer picture.

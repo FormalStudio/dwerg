@@ -1,7 +1,7 @@
 //! What is behind a see-through part of a window.
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Desk, Image, budget};
+use dwerg_test::{Desk, Image};
 use wayland_protocols::ext::background_effect::v1::client::{
     ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
     ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
@@ -10,7 +10,6 @@ use wayland_protocols::ext::background_effect::v1::client::{
 use crate::windows::{
     GREEN, app,
     client::{App, Window},
-    cost::used,
     ms, rgba, window_at,
 };
 
@@ -108,32 +107,27 @@ fn a_window_costs_one_blur_however_many_parts_it_has() {
     assert_eq!(cost(&rows), one);
 }
 
-/// In processor time, the least of many runs, as `windows::cost` has it.
 #[test]
 fn a_region_of_a_hundred_thousand_rectangles_is_gone_through_once() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
     let (window, effect) = sidebar(&desk, &mut app, &[(0, 0, 200, 100)]);
-    let commit = |app: &mut App| {
-        let once = |app: &mut App| {
-            let before = used(&desk);
-            window.surface.commit();
-            app.sync();
-            used(&desk) - before
-        };
-        (0..40).map(|_| once(app)).min().unwrap()
+    let gone_through = |app: &mut App| {
+        desk.control(&Command::Reset);
+        window.surface.commit();
+        app.sync();
+        desk.report().rectangles
     };
-    let few = commit(&mut app);
+    assert_eq!(gone_through(&mut app), 1);
     let region = app.compositor.create_region(&app.handle, ());
     for i in 0..100_000 {
         region.add(i % 200, i % 100, 1, 1);
         app.push();
     }
     effect.set_blur_region(Some(&region));
-    window.surface.commit();
-    app.sync();
-    let many = commit(&mut app);
-    budget!("protocols", "commit-with-a-region-of-many-parts", (many as f64 / few as f64).round() as u32);
+    // One is the box around all of them, which is what is laid.
+    assert_eq!(gone_through(&mut app), 100_000 + 1);
+    assert_eq!(gone_through(&mut app), 1);
 }
 
 #[test]
