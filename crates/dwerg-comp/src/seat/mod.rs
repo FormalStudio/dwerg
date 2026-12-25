@@ -187,11 +187,8 @@ impl State {
         Some((shown.surface.clone(), point))
     }
 
-    /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
+    /// The same, for input that an open menu or popup keeps to its own client.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() || self.has_window() {
-            return None;
-        }
         self.under(at).filter(|(surface, _)| self.menus_let(surface))
     }
 
@@ -275,7 +272,8 @@ impl State {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let held = self.held_pointer();
         let at = self.seats.pointer;
-        let under = held.or_else(|| self.focus_at(at));
+        // No surface hears of the pointer while something is carried.
+        let under = held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window()));
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
         let under = under.filter(|(surface, _)| !self.is_preview(surface));
         if self.seats.sent.as_ref() != Some(&under) {
