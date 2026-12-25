@@ -150,6 +150,7 @@ impl Render for Layouts {
             .role(Name::ListBox)
             .aria_label(words::WINDOW_LAYOUT)
             .size_full()
+            .bg(style.shell.surface)
             .p(px(PADDING))
             .flex()
             .gap(px(GAP))
