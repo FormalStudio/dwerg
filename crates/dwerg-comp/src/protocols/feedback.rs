@@ -1,7 +1,7 @@
 //! What apps are told about the buffers they can share: which GPU to draw with, and in which layouts. On a machine with
 //! two, ordinary apps are offered the integrated one and games the other. Nothing here opens a GPU: what each can read
 //! comes from [`Backend::gpus`](crate::backend::Backend::gpus), and what a display's plane takes from
-//! [`Backend::scanout`](crate::backend::Backend::scanout).
+//! [`Backend::plane`](crate::backend::Backend::plane).
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +10,7 @@ use dwerg_render::DeviceId;
 use rustix::fs::Dev;
 use smithay::{
     backend::{
-        allocator::{Format, Fourcc, dmabuf::Dmabuf, format::FormatSet},
+        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf, format::FormatSet},
         renderer::ImportDma,
     },
     reexports::{
@@ -29,7 +29,7 @@ use smithay::{
 use crate::{
     State,
     access::Kind,
-    backend::{Gpu, Scanout},
+    backend::{Gpu, Plane},
     state::ClientState,
     surface::root_of,
 };
@@ -67,7 +67,7 @@ fn own(gpus: &[Gpu], game: bool) -> Option<&Gpu> {
 }
 
 /// The layouts for what is drawn on one GPU and shown by another, and those of them that a plane of that one takes.
-fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> (FormatSet, Option<(Dev, FormatSet)>) {
+fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> (FormatSet, Option<(Dev, FormatSet)>) {
     let both = |a: &FormatSet, b: &FormatSet| a.intersection(b).copied().collect::<FormatSet>();
     let is_some = |formats: &FormatSet| formats.iter().next().is_some();
     if let Some(other) = shows.filter(|shows| shows.device != own.device) {
@@ -75,7 +75,13 @@ fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> (FormatSe
         let shared = Some(both(&own.formats, &other.formats)).filter(is_some);
         return (shared.unwrap_or_else(|| own.formats.clone()), None);
     }
-    let direct = plane.map(|plane| (plane.node, both(&plane.formats, &own.formats)));
+    // Each kind of pixels is also there without a word on its layout. Offered that, a driver takes one that suits itself,
+    // so it is only offered for a plane that names no layouts at all.
+    let direct = plane.map(|plane| {
+        let all = both(&plane.formats, &own.formats);
+        let named: FormatSet = all.iter().filter(|format| format.modifier != Modifier::Invalid).copied().collect();
+        (plane.node, if is_some(&named) { named } else { all })
+    });
     (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
 }
 
@@ -87,7 +93,7 @@ fn everything(own: &Gpu, gpus: &[Gpu]) -> FormatSet {
     own.formats.iter().chain(others).copied().collect()
 }
 
-fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Scanout>) -> std::io::Result<DmabufFeedback> {
+fn feedback(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> std::io::Result<DmabufFeedback> {
     let (formats, direct) = layouts(own, shows, plane);
     let mut feedback = DmabufFeedbackBuilder::new(own.node, formats);
     if let Some((node, formats)) = direct {
@@ -219,7 +225,7 @@ impl State {
         if let Some(made) = buffers.made.get(&key) {
             return Some(made.clone());
         }
-        let plane = fills.and_then(|output| self.backend.scanout(output));
+        let plane = fills.and_then(|output| self.backend.plane(output));
         let made = feedback(own, shows, plane.as_ref())
             .inspect_err(|error| tracing::warn!(%error, "an app is not told which buffers suit its window"));
         let made = made.ok()?;
@@ -254,8 +260,6 @@ impl DmabufHandler for State {
 
 #[cfg(test)]
 mod tests {
-    use smithay::backend::allocator::Modifier;
-
     use super::*;
 
     const TILED: Modifier = Modifier::I915_y_tiled;
@@ -300,10 +304,18 @@ mod tests {
     fn a_window_on_the_screen_of_the_other_gpu_gets_the_layouts_that_both_read() {
         let apps = gpu(0, true, &[TILED, Modifier::Linear]);
         let other = gpu(1, false, &[BLOCKS, Modifier::Linear]);
-        let plane = Scanout { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
+        let plane = Plane { node: 226 << 8, formats: formats(&[TILED, BLOCKS]) };
         let (here, direct) = layouts(&apps, Some(&apps), Some(&plane));
         assert_eq!(modifiers(&here), [TILED, Modifier::Linear]);
         assert_eq!(direct.map(|(node, formats)| (node, modifiers(&formats))), Some((226 << 8, vec![TILED])));
+        let any = |named: &[Modifier]| {
+            let gpu = gpu(0, true, &[TILED, BLOCKS, Modifier::Invalid]);
+            let all: Vec<_> = named.iter().copied().chain([Modifier::Invalid]).collect();
+            let plane = Plane { node: 226 << 8, formats: formats(&all) };
+            layouts(&gpu, Some(&gpu), Some(&plane)).1.map(|(_, formats)| modifiers(&formats))
+        };
+        assert_eq!(any(&[TILED]), Some(vec![TILED]), "the GPU would take blocks, which the plane does not show");
+        assert_eq!(any(&[]), Some(vec![Modifier::Invalid]));
         let (there, direct) = layouts(&apps, Some(&other), Some(&plane));
         assert_eq!(modifiers(&there), [Modifier::Linear]);
         assert!(direct.is_none());

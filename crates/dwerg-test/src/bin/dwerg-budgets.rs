@@ -1,5 +1,5 @@
 //! Prints every limit with what the tests measured last. Fails when one is over, or was not measured and does not say
-//! which package it waits for.
+//! which package, or which command outside `just ci`, it waits for.
 
 use std::{error::Error, fs, io::Write, process::ExitCode};
 

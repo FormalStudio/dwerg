@@ -37,6 +37,7 @@ pub mod layers;
 pub mod output;
 pub mod process;
 pub mod protocols;
+pub mod scanout;
 pub mod seat;
 mod settings;
 pub mod shell;

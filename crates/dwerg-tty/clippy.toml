@@ -1,1 +1,43 @@
-../dwerg-comp/clippy.toml
+# What is checked in both `dwerg-comp` and `dwerg-render`, since clippy reads one file for each crate.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true
+
+[[disallowed-methods]]
+path = "std::process::Command::spawn"
+reason = "`dwerg_comp::process::start` starts every program"
+
+[[disallowed-methods]]
+path = "std::process::Command::output"
+reason = "`dwerg_comp::process::start` starts every program"
+
+[[disallowed-methods]]
+path = "std::process::Command::status"
+reason = "`dwerg_comp::process::start` starts every program"
+
+[[disallowed-methods]]
+path = "smithay::xwayland::XWayland::spawn"
+reason = "call it in `dwerg_comp::process::as_the_system_has_it`"
+allow-invalid = true
+
+[[disallowed-methods]]
+path = "smithay::xwayland::XWayland::spawn_with_inherited_env"
+reason = "call it in `dwerg_comp::process::as_the_system_has_it`"
+allow-invalid = true
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::Renderer::render"
+reason = "`overview-passes` and the other budgets of passes do not see it: `Tools::paint` counts what it draws"
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::damage::OutputDamageTracker::render_output"
+reason = "`overview-passes` and the other budgets of passes do not see it: `Renderer::draw` counts what it draws"
+
+[[disallowed-methods]]
+path = "smithay::backend::renderer::gles::ffi::Gles2::BindFramebuffer"
+reason = "`overview-passes` and the other budgets of passes do not see what is drawn there: `Counts::target` counts it"
+
+[[disallowed-methods]]
+path = "smithay::backend::drm::compositor::DrmCompositor::render_frame"
+reason = "the budgets of passes do not see it: `Screen::draw` counts what it draws"

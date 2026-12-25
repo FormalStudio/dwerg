@@ -33,4 +33,5 @@ mod search;
 mod settings;
 mod shell;
 mod stage;
+mod uploads;
 mod windows;

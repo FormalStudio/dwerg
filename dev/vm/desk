@@ -1,19 +1,19 @@
 #!/bin/bash
 # Runs tests of tests/desk in an emulated machine with a virtio GPU, for what needs a DRM device:
-# dev/vm guests::waiting. It needs no KVM and no device of this machine, and is for x86-64 only.
+# dev/vm/desk guests::waiting. It needs no KVM and no device of this machine, and is for x86-64 only.
 #
 # The machine's root is the build container's, read only under a tmpfs. DWERG_DEVICE makes a test fail that finds no device.
 set -euo pipefail
 
 if [ "${1-}" != --inside ]; then
-    cd "$(dirname "$0")/.."
-    [ "$(uname -m)" = x86_64 ] || { echo "dev/vm: only on x86-64" >&2; exit 1; }
+    cd "$(dirname "$0")/../.."
+    [ "$(uname -m)" = x86_64 ] || { echo "dev/vm/desk: only on x86-64" >&2; exit 1; }
     dev/box cargo build --locked -p dwerg-comp -p dwerg-test --bins --examples
     built=$(dev/box cargo test --locked -p dwerg-test --test desk --no-run 2>&1 | tee /dev/stderr)
     tests=$(sed -n 's/^ *Executable .*(\(.*\))$/\1/p' <<<"$built")
     image=dwerg-ci:$(sha256sum dev/Dockerfile | cut -c1-16)
     exec docker run --rm --init --cpus 4 --cpu-shares 256 -v "$PWD:/src:ro" "$image" \
-        nice -n 19 /src/dev/vm --inside "/src/$tests" "$@"
+        nice -n 19 /src/dev/vm/desk --inside "/src/$tests" "$@"
 fi
 
 shift

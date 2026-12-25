@@ -4,11 +4,11 @@ use std::{collections::BTreeMap, fs::File, os::fd::OwnedFd, str::FromStr, time::
 
 use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
-use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
+use dwerg_render::{DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, Gpu, OutputInfo, Scanout, Schedule, Submission};
+use super::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Way};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
@@ -123,12 +123,13 @@ impl Screen {
     fn job(&self, now: Time) -> Option<Job> {
         let (thread, gpu) = self.takes;
         let pace = if self.vrr {
-            Pace::Variable { from: self.shown_at + self.period() }
+            Pace::Variable { from: self.shown_at + self.period(), step: None }
         } else {
             let next = self.refresh_from(now.max(self.shown_at) + latch::MARGIN + thread + gpu);
             Pace::Fixed { next, period: self.period() }
         };
-        let job = Job { output: self.info.id, device: self.info.device, pace, free: self.shown_at, thread, gpu };
+        let (output, device, free, margin) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
+        let job = Job { output, device, pace, pending: None, free, thread, gpu, margin };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -142,7 +143,9 @@ pub struct Headless {
     clock: ClockKind,
     busy: Busy,
     gpus: Vec<Gpu>,
-    scanout: Option<Scanout>,
+    plane: Option<Plane>,
+    /// Whether large pictures are read in a thread. Then a commit with one counts at no certain moment.
+    pub apart: bool,
 }
 
 impl Headless {
@@ -158,7 +161,8 @@ impl Headless {
             clock,
             busy: Busy::default(),
             gpus: Vec::new(),
-            scanout: None,
+            plane: None,
+            apart: false,
         };
         for output in outputs {
             headless.connect(output)?;
@@ -205,18 +209,22 @@ impl Headless {
 
 impl Headless {
     /// Tells of GPUs that are not there, and of a plane on every output. The outputs hang on the first one.
-    pub fn pretend(&mut self, gpus: Vec<Gpu>, scanout: Option<Scanout>) {
-        (self.gpus, self.scanout) = (gpus, scanout);
+    pub fn pretend(&mut self, gpus: Vec<Gpu>, plane: Option<Plane>) {
+        (self.gpus, self.plane) = (gpus, plane);
     }
 }
 
 impl Backend for Headless {
+    fn uploads_apart(&self) -> bool {
+        self.apart
+    }
+
     fn gpus(&self) -> Vec<Gpu> {
         self.gpus.clone()
     }
 
-    fn scanout(&self, _: OutputId) -> Option<Scanout> {
-        self.scanout.clone()
+    fn plane(&self, _: OutputId) -> Option<Plane> {
+        self.plane.clone()
     }
 
     fn outputs(&self) -> Vec<OutputInfo> {
@@ -263,7 +271,7 @@ impl Backend for Headless {
         plans
     }
 
-    fn submit(&mut self, frame: &Frame) -> Result<(Submission, Counters), BackendError> {
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
         let (renderer, screen) = self.screen(frame.output)?;
         screen.given += 1;
         if screen.fails.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
@@ -285,7 +293,7 @@ impl Backend for Headless {
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
         let submission = if drawn.damage.is_empty() { Submission::Unchanged } else { Submission::Timed };
-        Ok((submission, counters))
+        Ok(Submitted { submission, counters, way: Way::without_planes(frame) })
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

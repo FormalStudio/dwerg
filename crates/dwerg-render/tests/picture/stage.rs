@@ -138,7 +138,15 @@ impl Stage {
             } else {
                 Vec::new()
             };
-            Picture { texture, size: size.into(), transform: Transform::Normal, opaque, buffer: None }
+            Picture {
+                texture,
+                size: size.into(),
+                transform: Transform::Normal,
+                opaque,
+                buffer: None,
+                memory: None,
+                blank: false,
+            }
         };
         self.show(id, show, damage.map(|(x, y, w, h)| [x, y, w, h]));
     }
@@ -172,6 +180,12 @@ pub fn document(size: (i32, i32), dark: bool) -> impl Fn(i32, i32) -> u32 {
         let word = (x * 7 + (y / 6) * 13) % 31 > 5;
         if y % 6 < 1 && x > 12 && x < w - 12 - (y * 5) % 40 && y < h - 8 && word { ink } else { page }
     }
+}
+
+/// Squares of 40 pixels in many colours. A blur of them has other last bits when it is made a little differently.
+pub fn noise(x: i32, y: i32) -> u32 {
+    let part = |by: i32| ((x / 40 * by) ^ (y / 40 * (by + 6))) as u32 & 0xff;
+    0xff00_0000 | part(37) << 16 | part(53) << 8 | part(91)
 }
 
 /// Of a golden image in one of the two looks at one scale.
