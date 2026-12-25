@@ -1008,7 +1008,8 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
             was.over == small.over && was.given.is_none() && is_home
         };
         let mut picture = picture(back);
-        picture.retain(|(id, _)| lies(*id));
+        // One that is attached is where its window is.
+        picture.retain(|(id, _)| std::iter::successors(Some(*id), |id| desktop.attached_to(*id)).all(lies));
         picture
     };
     if rows().all(|on| is_own(desktop, on)) {
