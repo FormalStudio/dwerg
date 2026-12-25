@@ -45,6 +45,11 @@ impl Together {
         self.wanted = to;
     }
 
+    /// Where the pointer pulled the border last.
+    pub fn wanted(&self) -> Point {
+        self.wanted
+    }
+
     /// A window has a picture of the size it was asked for last. Says how long that took, or nothing when it was not asked.
     pub fn answered(&mut self, id: WindowId, now: Duration) -> Option<Duration> {
         let member = self.windows.get_mut(&id)?;
@@ -111,15 +116,5 @@ impl Together {
     /// Whether a window has a picture that the others are waited for with.
     pub fn is_early(&self, id: WindowId) -> bool {
         self.shown != self.asked && self.windows.get(&id).is_some_and(|member| member.has == self.asked)
-    }
-
-    /// Whether the newest place is on the screen, and every window has a picture for it or is waited for no longer. Then
-    /// the pull can end.
-    pub fn is_settled(&self, now: Duration) -> bool {
-        let late = |member: &Member| {
-            member.late || member.owes.is_some_and(|(_, since)| now.saturating_sub(since) >= Self::LIMIT)
-        };
-        let done = |member: &Member| member.has == self.wanted || late(member);
-        self.shown == self.wanted && self.windows.values().all(done)
     }
 }

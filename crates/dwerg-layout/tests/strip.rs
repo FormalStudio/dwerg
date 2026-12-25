@@ -12,8 +12,8 @@ use common::{
     w, window,
 };
 use dwerg_layout::{
-    Arrangement, Change, Column, Command, Desktop, Event, Field, Free, Layout, NewWindow, Node, Output, Place, Rect,
-    Rules, Side, Size, Spot, Tiling, WindowState,
+    Arrangement, Change, Column, Command, Desktop, Event, Field, Follow, Free, Layout, NewWindow, Node, Output, Place,
+    Rect, Rules, Side, Size, Spot, Tiling, WindowState,
 };
 
 fn view(desktop: &Desktop) -> f64 {
@@ -334,4 +334,45 @@ fn a_column_is_as_wide_as_the_widest_of_its_windows_also_beside_a_maximized_one(
     put(&mut desktop, 1, Spot::At(Place::Beside(w(2), Side::Top)));
     state(&mut desktop, 1, WindowState { maximized: true, ..WindowState::default() });
     assert_eq!(x(&desktop, 3).0, x(&desktop, 2).1);
+}
+
+#[test]
+fn a_pressed_column_comes_into_view_when_the_hand_is_up() {
+    for follow in [Follow::Least, Follow::Centre] {
+        let mut desktop = with(Tiling { layout: &Row, follow, ..Tiling::default() }, 6);
+        // The third one is at the right with a part of it out of the picture.
+        let right = x(&desktop, 2).1;
+        pull(&mut desktop, 2, RIGHT, right + 200., 0.);
+        desktop.apply(Command::ActivateWindow(w(2)));
+        let left = x(&desktop, 2).0 + view(&desktop);
+        scroll(&mut desktop, left);
+        let was = (view(&desktop), x(&desktop, 3));
+        assert!(was.1.0 < 1920. && was.1.1 > 1920., "{was:?}");
+        let mut other = desktop.clone();
+        other.apply(Command::ActivateWindow(w(3)));
+
+        desktop.apply(Command::Press(w(3)));
+        assert_eq!((desktop.focus(), view(&desktop), x(&desktop, 3)), (Some(w(3)), was.0, was.1));
+        // Nor when something else happens meanwhile.
+        desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(9) }));
+        desktop.apply(Command::RemoveWindow(w(1)));
+        assert_eq!(x(&desktop, 3), was.1);
+        desktop.apply(Command::EndPress);
+        other.apply(Command::AddWindow(NewWindow { focus: false, ..window(9) }));
+        other.apply(Command::RemoveWindow(w(1)));
+        assert_eq!(x(&desktop, 3), x(&other, 3), "{follow:?}");
+        assert!(x(&desktop, 3).1 <= 1920. && !desktop.is_pressed());
+    }
+}
+
+#[test]
+fn a_key_moves_the_strip_also_while_a_button_is_down() {
+    let mut desktop = laid(&Row, 6);
+    desktop.apply(Command::Press(w(5)));
+    desktop.apply(Command::ActivateWindow(w(1)));
+    assert_eq!(x(&desktop, 1).0, 0.);
+    desktop.apply(Command::Press(w(2)));
+    let to = desktop.strip(first(&desktop)).unwrap().stops[3];
+    scroll(&mut desktop, to);
+    assert_eq!(view(&desktop), to);
 }

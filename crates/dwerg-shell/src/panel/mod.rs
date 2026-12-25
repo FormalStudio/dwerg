@@ -188,6 +188,11 @@ impl Panel {
         (self.seen, self.moving) = (seen, moving);
     }
 
+    /// Its window.
+    pub fn surface(&self) -> Option<&Surface> {
+        self.surface.as_ref()
+    }
+
     /// Has other items, and the height that the style gives it.
     pub fn set_items(&mut self, items: Items, cx: &mut Context<Self>) {
         for item in items.all() {

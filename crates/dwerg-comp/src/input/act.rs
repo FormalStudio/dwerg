@@ -1,10 +1,10 @@
 //! Carries out what a key, a gesture, the corner or a click on a title bar stands for. The one place that does.
 
-use dwerg_layout::{Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
-use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_layout::{Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
+use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::{
     Action,
-    keys::{Scope, Side},
+    keys::{Corner, Scope, Side},
 };
 
 use crate::State;
@@ -44,6 +44,24 @@ impl State {
             Action::Fullscreen => self.change_window(|state| state.fullscreen = !state.fullscreen),
             Action::Tile(Side::Left) => self.tile(Tile::Left),
             Action::Tile(Side::Right) => self.tile(Tile::Right),
+            Action::Tile(Side::Up) => self.tile(Tile::Top),
+            Action::Tile(Side::Down) => self.tile(Tile::Bottom),
+            Action::TileCorner(Corner::TopLeft) => self.tile(Tile::TopLeft),
+            Action::TileCorner(Corner::TopRight) => self.tile(Tile::TopRight),
+            Action::TileCorner(Corner::BottomLeft) => self.tile(Tile::BottomLeft),
+            Action::TileCorner(Corner::BottomRight) => self.tile(Tile::BottomRight),
+            Action::Move => self.act_in_use(WindowAction::Move),
+            Action::Resize => self.act_in_use(WindowAction::Resize),
+            Action::WindowMenu => {
+                if let Some(window) = self.window_in_use() {
+                    self.open_window_menu(window, None);
+                }
+            }
+            Action::ToDisplay(side) => {
+                if let Some(window) = self.window_in_use() {
+                    self.send_to_output(window, side);
+                }
+            }
             Action::Workspace(number) => self.go_to(self.desktop.layout().numbered(number.into())),
             Action::WorkspaceNext => self.go_to(self.workspace_beside(1)),
             Action::WorkspacePrevious => self.go_to(self.workspace_beside(-1)),
@@ -56,23 +74,17 @@ impl State {
             Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
+            Action::Float => self.toggle_floating(),
+            Action::Focus(side) => self.focus_toward(side),
+            Action::MoveTo(side) => self.move_toward(side),
+            Action::IntoColumn(side) => self.ask_for_column(side),
+            Action::NextSize => self.ask_layout(Ask::NextSize),
+            Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { .. }
-            | Action::Move
-            | Action::Resize
-            | Action::WindowMenu
-            | Action::Tile(Side::Up | Side::Down)
-            | Action::TileCorner(_)
             | Action::ChooseLayout
-            | Action::Float
-            | Action::Focus(_)
-            | Action::IntoColumn(_)
-            | Action::NextSize
-            | Action::PreviousSize
-            | Action::MoveTo(_)
-            | Action::ToDisplay(_)
             | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
@@ -84,7 +96,9 @@ impl State {
 
     /// What the bindings with a scope are for on the workspace in use.
     pub(crate) fn key_scope(&self) -> Scope {
-        Scope::Free
+        let layout = self.desktop.layout();
+        let on = self.output_for(Reason::Key).and_then(|output| layout.active_workspace(output));
+        if on.is_none_or(|on| layout.is_free(on)) { Scope::Free } else { Scope::Tiled }
     }
 
     fn window_in_use(&self) -> Option<WindowId> {
@@ -92,10 +106,21 @@ impl State {
     }
 
     fn change_window(&mut self, change: impl FnOnce(&mut WindowState)) {
-        let window = self.window_in_use().and_then(|id| self.desktop.layout().window(id));
-        let Some((id, mut state)) = window.map(|window| (window.id, window.state)) else { return };
+        if let Some(window) = self.window_in_use() {
+            self.change_state(window, change);
+        }
+    }
+
+    pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
+        let Some(mut state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
         change(&mut state);
-        self.apply(Command::SetState { window: id, state });
+        self.apply(Command::SetState { window, state });
+    }
+
+    fn act_in_use(&mut self, action: WindowAction) {
+        if let Some(window) = self.window_in_use() {
+            self.act_on(window, action);
+        }
     }
 
     /// At an edge, and from there back to its own size.

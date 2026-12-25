@@ -143,6 +143,8 @@ struct Known {
     asked: BTreeMap<WorkspaceId, (u32, Desktop, Rules)>,
     /// Whether the user has a border in the hand.
     pulls: bool,
+    /// Whether a hand is down on a window.
+    presses: bool,
 }
 
 impl Known {
@@ -159,6 +161,8 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
+            Command::Press(_) => self.presses = true,
+            Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
             }
@@ -175,7 +179,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(48) {
+    match random.below(50) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -223,6 +227,8 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             Command::Pull { window: id, sides, to: Point::new(to.x, to.y) }
         }
         46 => Command::EndPull,
+        47 => Command::Press(id),
+        48 => Command::EndPress,
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),
         22 => {
@@ -299,7 +305,9 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
         let away = held || !leaf || !free && desktop.floats(window.id) && is_shown(desktop, window.id);
         assert!(cover.is_some() || !away || window.restore.is_none(), "{window:?}");
         let there = cover.is_none() && window.restore.is_some();
-        let seen = || desktop.outputs().any(|output| meets(output.rect, window.rect));
+        // One without a height or a width is nowhere.
+        let nowhere = window.rect.width * window.rect.height == 0.;
+        let seen = || nowhere || desktop.outputs().any(|output| meets(output.rect, window.rect));
         assert!(window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen());
         let named = desktop.tile(window.id).is_some();
         assert!(named == (free && leaf && there) || !is_shown(desktop, window.id), "{window:?}");
@@ -413,7 +421,10 @@ fn hold_places(desktop: &Desktop, rules: &Rules, held: Option<WindowId>) {
             continue;
         }
         let laid_out = |over: &&Window| over.workspace == window.workspace && places.contains(&over.id);
-        let parent = lineage(desktop, window.id).skip(1).find(laid_out);
+        let parent = lineage(desktop, window.id).skip(1).find(laid_out).filter(|parent| {
+            let mut between = lineage(desktop, window.id).take_while(|over| over.id != parent.id);
+            between.all(|over| !over.state.sticky && over.state.level == Level::Normal)
+        });
         assert_eq!(window.over.map(|over| over.window), parent.map(|parent| parent.id), "{window:?}");
         if let Some(place) = by_distance(desktop, window) {
             assert_eq!(own(window), beside(desktop, window, place), "{window:?} of {parent:?}");
@@ -495,8 +506,9 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
             apart(&tiles);
             let Some(strip) = desktop.strip(workspace.id) else { return assert!(tiles.is_empty()) };
             assert!(strip.stops.is_sorted_by(|a, b| a < b), "{:?}", strip.stops);
+            let stays = known.pulls || known.presses;
             let rests = strip.view >= strip.stops[0] && strip.view <= *strip.stops.last().unwrap();
-            assert!(rests || known.pulls, "{strip:?}");
+            assert!(rests || stays, "{strip:?}");
             assert!(strip.columns.windows(2).all(|two| two[1].x == two[0].x + two[0].width + gap), "{strip:?}");
             // A dialog is in the picture when its window is.
             let column = |window: &Window| {
@@ -504,7 +516,7 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
                     .find_map(|window| strip.column(window.id))
                     .filter(|_| is_shown(desktop, window.id))
             };
-            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !known.pulls) {
+            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
                 let covers = column.windows.iter().any(|id| covers(desktop.window(*id).unwrap()));
                 assert!(
@@ -664,7 +676,8 @@ fn hold(desktop: &Desktop, known: &Known) {
         assert_eq!(desktop.numbered(count as usize + 1), None);
     }
     if let Some(focus) = desktop.focus().and_then(|focus| desktop.window(focus)) {
-        assert!(outputs.iter().any(|output| desktop.active_workspace(*output) == Some(focus.workspace)));
+        let active = |output: &OutputId| desktop.active_workspace(*output) == Some(focus.workspace);
+        assert!(desktop.stays(focus.id) || outputs.iter().any(active));
     }
 }
 
@@ -864,6 +877,7 @@ fn is_own(desktop: &Desktop, on: WorkspaceId) -> bool {
 fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     let mut desktop = desktop.clone();
     desktop.apply(Command::EndPull);
+    desktop.apply(Command::EndPress);
     let desktop = &desktop;
     let mut random = Random(seed ^ desktop.all_windows().count() as u64);
     let tiles: Vec<_> = desktop.all_windows().filter(|w| w.restore.is_some() && is_shown(desktop, w.id)).collect();
@@ -899,12 +913,23 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
 
     // The use goes back to it too, or a strip shows the one that has it.
     let away = Command::SetState { window: id, state: WindowState { minimized: true, ..state } };
+    let gone = after(vec![away.clone()]);
     let mut back = vec![away, Command::SetState { window: id, state }];
     back.extend(desktop.focus().map(Command::ActivateWindow));
     let back = after(back);
     // One that finds no room again has its layout asked, which makes one of its own of a taken over arrangement.
     let other = !is_own(desktop, workspace) && back.arrangement(workspace) != desktop.arrangement(workspace);
-    assert!(other || near(&back) == near(desktop), "{id:?} was minimized: {:?} {:?}", near(&back), near(desktop));
+    // A strip goes to the column that gets the use meanwhile, and has no reason to leave it for one that has none.
+    let arrangement = desktop.arrangement(workspace).unwrap();
+    let place = |desktop: &Desktop| gone.focus().and_then(|id| desktop.window(id)).map(|window| window.rect);
+    let went =
+        matches!(arrangement, Arrangement::Strip(_)) && !arrangement.contains(id) && place(&gone) != place(desktop);
+    assert!(
+        other || went || near(&back) == near(desktop),
+        "{id:?} was minimized: {:?} {:?}",
+        near(&back),
+        near(desktop)
+    );
 
     if is_own(desktop, workspace) && !desktop.floats(id) {
         let floats = |floats| Command::SetFloating { window: id, floats };

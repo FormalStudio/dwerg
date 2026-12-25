@@ -243,6 +243,8 @@ pub enum Command {
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
+    DrawAfresh,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -392,6 +394,8 @@ pub struct Report {
     pub waiting: usize,
     /// The windows that are taken for games.
     pub games: Vec<u32>,
+    /// The windows that are fullscreen, whether or not they asked.
+    pub fullscreen: Vec<u32>,
     /// The windows that asked for frames that may tear.
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
@@ -701,6 +705,10 @@ impl State {
             }
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::DrawAfresh => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
+                self.redraw_all();
+            }
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => {
                 self.frames.log = Some(Log::default());
@@ -755,6 +763,7 @@ impl State {
             answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
+            fullscreen: self.desktop.layout().windows().filter(|w| w.state.fullscreen).map(|w| w.id.raw()).collect(),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
