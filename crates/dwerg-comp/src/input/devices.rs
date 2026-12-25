@@ -189,6 +189,13 @@ fn set_up(device: &mut Device, settings: &Settings) {
     }
 }
 
+/// Whether three fingers drag on it. libinput speaks of a swipe all the same before it knows that they do, and when they
+/// go 5 mm in their first 80 ms.
+fn drags_with_three(device: &Device, settings: &Settings) -> bool {
+    device.config_3fg_drag_get_finger_count() >= 3
+        && settings.input.touchpad(&settings.touchpad, &device.name()).three_finger_drag
+}
+
 fn leds(state: LedState) -> Led {
     let mut leds = Led::empty();
     leds.set(Led::NUMLOCK, state.num == Some(true));
@@ -478,7 +485,10 @@ impl State {
         let flat = self.flat_speed(&device);
         let by = |x: f64, y: f64| Point::new(x / flat, y / flat);
         self.hands_did(match event {
-            GestureEvent::Swipe(GestureSwipeEvent::Begin(event)) => HandEvent::SwipeBegun(event.finger_count() as u32),
+            GestureEvent::Swipe(GestureSwipeEvent::Begin(event)) => {
+                let fingers = event.finger_count() as u32;
+                HandEvent::SwipeBegun { fingers, for_app: fingers == 3 && drags_with_three(&device, &self.settings) }
+            }
             GestureEvent::Swipe(GestureSwipeEvent::Update(event)) => HandEvent::SwipeMoved(by(event.dx(), event.dy())),
             GestureEvent::Swipe(GestureSwipeEvent::End(event)) => {
                 HandEvent::SwipeEnded { cancelled: event.cancelled() }
