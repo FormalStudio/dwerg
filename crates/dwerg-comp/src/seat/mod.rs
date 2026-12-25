@@ -172,9 +172,14 @@ impl State {
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
         };
-        let (node, point) = self.scene.hit(output, self.now(), Point::new(at.x - origin.x, at.y - origin.y), takes)?;
-        let (_, shown) = surfaces.get(&node)?;
-        Some((shown.surface.clone(), shown.at(point)))
+        let at = Point::new(at.x - origin.x, at.y - origin.y);
+        let (node, point) = self.scene.hit(output, self.now(), at, takes)?;
+        let (root, shown) = surfaces.get(&node)?;
+        let point = match self.unfolded_corner(root) {
+            Some(corner) => Point::new(at.x - corner.x - shown.corner().x, at.y - corner.y - shown.corner().y),
+            None => shown.at(point),
+        };
+        Some((shown.surface.clone(), point))
     }
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
