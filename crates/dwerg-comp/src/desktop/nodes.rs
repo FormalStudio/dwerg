@@ -112,7 +112,7 @@ pub(super) struct Shown {
 /// What gives a window its size: fullscreen, maximized, or its tile.
 type Shape = (bool, bool, Option<Tile>);
 
-fn shape(layout: &Desktop, id: WindowId) -> Shape {
+fn shape_of(layout: &Desktop, id: WindowId) -> Shape {
     let state = layout.window(id).map(|window| window.state).unwrap_or_default();
     (state.fullscreen, state.maximized, layout.tile(id))
 }
@@ -391,7 +391,7 @@ impl DesktopState {
     /// Whether something else gives a window its size than the last time it was laid out, or an arrangement no longer does.
     pub(crate) fn is_reshaped(&self, id: WindowId) -> bool {
         let Some(shown) = self.windows.get(&id) else { return false };
-        shown.shape != shape(&self.layout, id) || shown.part != Part::None && part(&self.layout, id) == Part::None
+        shown.shape != shape_of(&self.layout, id) || shown.part != Part::None && part(&self.layout, id) == Part::None
     }
 
     /// Whether a window is one of an arrangement.
@@ -724,7 +724,7 @@ impl DesktopState {
                 }
             };
             let listed = window.listed;
-            let shape = shape(&self.layout, id);
+            let shape = shape_of(&self.layout, id);
             let shown = Shown {
                 node,
                 inside,

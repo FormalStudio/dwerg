@@ -134,14 +134,14 @@ impl State {
         self.desktop.stretch(id, Some(picture));
         self.desktop.fit_picture(&mut self.scene, id, now);
         self.cut_off(id, false);
-        let timer = self.after(PATIENCE, move |state| state.waits_no_more(id));
+        let timer = self.after(PATIENCE, move |state| state.size_is_late(id));
         if let Some(before) = self.wm.sizes.waits.insert(id, timer) {
             self.cancel(before);
         }
     }
 
     /// An app has not answered. Its window is shown as large as it is, cut off at its place.
-    fn waits_no_more(&mut self, id: WindowId) {
+    fn size_is_late(&mut self, id: WindowId) {
         self.wm.sizes.waits.remove(&id);
         self.desktop.stretch(id, None);
         let now = self.moment();
