@@ -78,3 +78,18 @@ fn a_main_thread_that_stays_in_the_kernel_is_an_ordinary_one_for_a_while() {
 fn a_main_thread_that_does_not_rest_is_an_ordinary_one_for_a_while() {
     does_not_rest("loop");
 }
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn what_it_used_before_does_not_end_it_when_it_gets_its_priority_back() {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=again"], &[]);
+    seat.lit(1);
+    let pid = Seat::pid();
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
+    // On one processor a thread that was woken can still wait for it when it gets its priority.
+    run("taskset", &["-a", "-p", "1", &pid.unwrap().to_string()]);
+    // Two times to get it back, after 10 and 20 s.
+    std::thread::sleep(Duration::from_secs(40));
+    assert_eq!(Seat::pid(), pid, "the kernel has ended it");
+}

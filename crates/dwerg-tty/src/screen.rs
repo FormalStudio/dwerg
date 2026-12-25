@@ -398,6 +398,11 @@ impl Screen {
 
     /// Hands over the frame that was drawn last.
     pub fn queue(&mut self, tears: bool) -> Result<(), BackendError> {
+        #[cfg(feature = "test-control")]
+        if let Err(error) = crate::work::trouble::frame() {
+            self.refused();
+            return Err(BackendError::Unavailable(error));
+        }
         let Some(compositor) = &mut self.compositor else { return Ok(()) };
         let tears = tears && compositor.supports_async_page_flip();
         let result = compositor.queue_frame_tearing(self.number, tears);

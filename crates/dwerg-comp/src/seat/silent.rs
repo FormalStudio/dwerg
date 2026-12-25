@@ -210,7 +210,7 @@ impl State {
         self.ask_for_field();
         if first {
             tracing::warn!("the input method does not answer, and typing goes on without it");
-            self.tell_method_hangs();
+            self.tell_bus(|bus| bus.input_method_hangs());
         }
     }
 
