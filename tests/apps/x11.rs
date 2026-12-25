@@ -72,7 +72,8 @@ impl Opened {
         button(&self.desk, MIDDLE, false);
         key_down(&self.desk, SUPER, false);
         // A terminal has whole letters.
-        let is_wider = |[.., now, tall]: [f64; 4]| (now - width - 100.).abs() < 12. && (tall - height - 60.).abs() < 20.;
+        let is_wider =
+            |[.., now, tall]: [f64; 4]| (now - width - 100.).abs() < 12. && (tall - height - 60.).abs() < 20.;
         until("it has another size", || is_wider(self.place()).then_some(()));
         still(&self.desk);
         let mut shell = self.desk.connect_as(Client::Shell);
