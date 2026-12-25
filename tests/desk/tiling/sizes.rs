@@ -252,6 +252,27 @@ fn a_tile_that_never_answers_stays_stretched_for_as_long_as_its_border_is_held()
 }
 
 #[test]
+fn what_a_tile_draws_while_its_border_is_held_is_there_at_once() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    tiles.answer();
+    tiles.rest();
+    pointer(&tiles.desk, 638., 400.);
+    button(&tiles.desk, true);
+    tiles.app.sync();
+    tiles.windows[0].toplevel.resize(&tiles.app.seat, tiles.app.serial(&tiles.app.pointer), ResizeEdge::Right);
+    tiles.app.sync();
+    drag(&tiles.desk, 688., 400.);
+    drag(&tiles.desk, 738., 400.);
+    for (color, x) in [(RED, 788.), (BLUE, 838.), (RED, 888.)] {
+        tiles.drawn[0].1 = color;
+        tiles.answer();
+        tiles.desk.advance(ms(16));
+        assert_eq!(tiles.desk.capture(1).at(100, 400), rgba(color));
+        drag(&tiles.desk, x, 400.);
+    }
+}
+
+#[test]
 fn a_tile_fades_for_as_long_as_it_is_on_its_way() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
     tiles.answer();
