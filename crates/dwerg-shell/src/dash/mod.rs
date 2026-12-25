@@ -457,19 +457,17 @@ impl Dash {
             Row { label, run: Rc::new(move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx))) }
         };
         let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
-        let style = Look::of(cx).overview.on(window);
+        let screen = px(self.seen.size.1 as f32);
         let place = Place {
             parent: window.window_handle(),
             over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
             // Between the dash and the search entry, which is as far from the bar as the dash from the edge.
-            room: px(self.seen.size.1 as f32)
-                - style.bar_height()
-                - style.entry_size().height
-                - shape.size().height
-                - MENU_FREE * 4.,
+            room: Box::new(move |style| {
+                screen - style.bar_height() - style.entry_size().height - shape.size().height - MENU_FREE * 4.
+            }),
         };
         let name = self.apps.read(cx).entries()[index].name.clone();
-        match menu::open(place, name, sections, &style, by_key, window, cx) {
+        match menu::open(place, name, sections, |look| &look.overview, by_key, window, cx) {
             Ok(opened) => {
                 let item = Item::App(id.clone());
                 if let Ok(view) = opened.entity(cx) {
