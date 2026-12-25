@@ -2,17 +2,19 @@
 # anything.
 pkgname=dwerg
 pkgver=0.1.0
+_version=$pkgver
 pkgrel=1
 pkgdesc='A Wayland desktop with a compositor of its own'
 arch=(x86_64 aarch64)
 url='https://github.com/FormalStudio/dwerg'
 license=(MIT)
-# What is only opened at run time is here as well: libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
+# Those with .so get the version that the programs were linked with. What is only opened at run time is here as well:
+# libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
 # dconf writes GNOME's settings.
 depends=(
-    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
-    mesa rtkit seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
-    xdg-desktop-portal-gtk
+    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info.so libglvnd libinput.so libseat.so libudev.so
+    libwayland-server.so libxcb libxkbcommon.so libxkbcommon-x11.so mesa rtkit systemd util-linux vulkan-driver
+    vulkan-icd-loader wayland xdg-desktop-portal xdg-desktop-portal-gtk
 )
 makedepends=(clang git pkgconf rustup wayland-protocols)
 optdepends=(
@@ -23,13 +25,18 @@ optdepends=(
 backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json)
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
+install=dwerg.install
 
-_root=$startdir/../..
+_root=${DWERG_ROOT:-$startdir/../..}
+
+pkgver() {
+    echo "${DWERG_VERSION:-$_version.r$(git -C "$_root" rev-list --count HEAD).g$(git -C "$_root" rev-parse --short=8 HEAD)}"
+}
 
 build() {
     [ -z "${DWERG_PROGRAMS-}" ] || return 0
     cd "$_root"
-    CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
+    DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
         cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings
 }
 

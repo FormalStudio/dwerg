@@ -69,8 +69,8 @@ lab = run.lab()
 class Machine:
     """The guest with the session installed."""
 
-    def __init__(self, guest):
-        self.guest = guest
+    def __init__(self, guest, large):
+        self.guest, self.large = guest, large
         self.log = lab.Log(OUT)
 
     def install(self, programs):
@@ -87,6 +87,14 @@ class Machine:
         subprocess.run([*self.guest.ssh, f"cat >/root/{package.name}"], input=package.read_bytes(), check=True)
         lab.say(self.guest.root(f"rm -f /usr/local/share/wayland-sessions/dwerg.desktop; pacman -U --noconfirm /root/{package.name} 2>&1 | tail -4"))
         self.keep_systemd()
+
+    def cut_the_power(self):
+        """What was not on the disk is gone, and nothing that ends a session has run."""
+        self.guest.reset()
+        if self.large:
+            large_pages(self.guest)
+        self.keep_systemd()
+        self.before = self.environment()
 
     def keep_systemd(self):
         self.guest.root("loginctl enable-linger lab; until systemctl --user -M lab@ is-active -q default.target; do sleep .1; done")
@@ -159,11 +167,11 @@ class Machine:
         """GNOME's, as the user has them."""
         return self.user("dconf dump /org/gnome/desktop/")
 
-    def lend(self):
+    def lend(self, state="~/.local/state"):
         """Dwerg writes into GNOME's settings what the user has set in its own."""
         self.user("mkdir -p ~/.config/dwerg; printf '[appearance]\nstyle = \"dark\"\n[fonts]\ninterface = \"Adwaita Sans 14\"\n' >~/.config/dwerg/settings.toml")
         read = "dconf read /org/gnome/desktop/interface"
-        self.until("GNOME's settings are lent", f"""{IS_LENT} && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
+        self.until("GNOME's settings are lent", f"""[ -e {state}/dwerg/gnome-before.toml ] && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
 
     def check_nothing_is_left(self, before):
         after = self.environment()
@@ -227,21 +235,60 @@ def every_end_leaves_nothing(m):
         m.user("rm ~/.config/dwerg/settings.toml")
 
 
-def gnome_gets_its_settings_back_after_a_power_cut(m):
-    """No step of the session's end ran, and what the machine had in memory is gone."""
+def a_state_folder_of_the_users_own(m):
+    """Its name is one of the login's variables, and those are taken back at the end too."""
     settings = m.settings()
+    m.user("printf 'export XDG_STATE_HOME=$HOME/states\n' >>~/.bash_profile")
+    try:
+        m.log_in("dwerg")
+        m.lend("~/states")
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        assert m.settings() == settings, m.settings()
+        m.check_nothing_is_left(m.before)
+        assert not m.user("ls ~/states/dwerg/gnome-before.toml")
+    finally:
+        m.user("sed -i '/XDG_STATE_HOME/d' ~/.bash_profile; rm -rf ~/states ~/.config/dwerg/settings.toml")
+
+
+def gnome_gets_its_settings_back_after_a_power_cut(m):
+    """No step of the session's end ran."""
+    settings = m.settings()
+    m.guest.root("sync")
     m.log_in("dwerg")
     m.lend()
-    m.guest.root("systemctl kill --signal KILL user@1000.service; pkill -KILL -u lab; sleep 1; "
-                 "systemctl stop user@1000.service user-runtime-dir@1000.service; [ ! -e /run/user/1000 ] && systemctl start user@1000.service")
-    m.wait_for_login_screen()
-    m.keep_systemd()
-    assert "Adwaita Sans 14" in m.settings(), "nothing was left to give back"
-    m.before = m.environment()
+    m.cut_the_power()
+    assert m.user(f"{IS_LENT} && echo yes") == "yes", "what GNOME had was not on the disk"
     m.log_in("gnome")
     m.until("GNOME's settings are its own", f"! {IS_LENT}")
     assert m.settings() == settings, m.settings()
-    m.user("rm ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
+    m.user("rm -f ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
+
+
+def removing_the_package_gives_gnome_its_settings_back(m):
+    """It says so when it cannot, during a session, and does it after a power cut, when the user has no bus either."""
+    settings = m.settings()
+    remove = "pacman -R --noconfirm dwerg 2>&1"
+    m.log_in("dwerg")
+    m.lend()
+    said = m.guest.root(remove)
+    assert "/home/lab/.local/state/dwerg/gnome-before.toml" in said and "run: dwerg-give-back" in said, said
+    m.guest.root("sync")
+    m.cut_the_power()
+    m.install_package(m.package)
+    assert "Adwaita Sans 14" in m.settings(), "nothing was left to give back"
+    m.wait_for_login_screen()
+    m.guest.root("systemctl stop user@1000.service user-runtime-dir@1000.service; [ ! -e /run/user/1000 ]")
+    said = m.guest.root(remove)
+    assert "give" not in said, said
+    m.guest.root("systemctl start user@1000.service")
+    m.keep_systemd()
+    m.log_in("gnome")
+    assert m.settings() == settings, m.settings()
+    assert m.user(f"{IS_LENT} || echo no") == "no"
+    m.user("rm -f ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
     m.wait_for_login_screen()
 
 
@@ -294,19 +341,34 @@ def it_goes_before_other_programs(m):
 def a_report_says_nothing_of_the_user(m):
     """What a user would send to somebody else, from a session with a program that has a name to look for."""
     m.log_in("dwerg")
-    m.user("printf '[Desktop Entry]\nType=Application\nName=Marked\nExec=sleep 1000 /home/lab/Marked\n' >/tmp/marked.desktop")
-    m.user("systemd-run --user --quiet --unit marked --description Marked sleep 1000")
+    # Its title is "Window Marked", and its app id ends in the word as well.
+    opened = m.guest("app", program=m.guest.program, send={"open": "Marked"})["t"]
+    m.guest("wait-app", event={"event": "focus", "window": "Marked"}, after=opened)
     said = m.user("dwerg-session report")
     (OUT / "report").write_text(said + "\n")
     assert "before all ordinary programs" in said and " frames, " in said and "shell: " in said, said
+    assert "compositor: this driver does not tell" in said, said
     assert "where the time of the last" in said and "Dwerg's thread: " in said and "the longest times with an old picture" in said, said
     host = m.guest.root("cat /etc/hostname /etc/machine-id").split()
+    assert m.guest.root("uname -r").strip() not in said, said
     for word in ["lab", "/home", "Marked", *host]:
         assert word.lower() not in said.lower(), f"{word!r} is in the report:\n{said}"
-    m.user("systemctl --user stop marked")
     a_logout(m)
     m.wait_for_login_screen()
     assert "does not run" in m.user("dwerg-session report")
+
+
+def a_report_ends_no_session_that_starts(m):
+    """Several people ask for one from before the login on, all the time."""
+    m.user("rm -f /tmp/reports; for n in 1 2 3 4; do systemd-run --user --quiet --unit=asks-$n sh -c 'while :; do dwerg-session report >>/tmp/reports; done'; done")
+    try:
+        m.log_in("dwerg")
+        m.until("one has the frames", "grep -q 'where the time of the last' /tmp/reports")
+        m.check_parts()
+    finally:
+        m.user("systemctl --user stop 'asks-*'; rm -f /tmp/reports")
+    a_logout(m)
+    m.wait_for_login_screen()
 
 
 def programs_start_with_it(m):
@@ -400,8 +462,11 @@ def the_second_gpu_stays_closed(m):
 
 
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
-         every_end_leaves_nothing, gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
+         a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
+         gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
          what_cannot_be_read_keeps_nobody_in]
+# After these there is none.
+OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 
 
@@ -426,7 +491,7 @@ def main():
             run.libraries(guest)
     programs = None if args.package else build()
     wanted = lambda tests: [t for t in tests if not args.tests or any(part in t.__name__ for part in args.tests)]
-    for tests, options in ((wanted(TESTS), []), (wanted(WITH_TWO_GPUS), ["--gpus 2"])):
+    for tests, options in ((wanted(TESTS + (OF_THE_PACKAGE if args.package else [])), []), (wanted(WITH_TWO_GPUS), ["--gpus 2"])):
         if tests:
             with lab.Guest(host, "--cold", *options) as guest:
                 in_guest(guest, programs, args.package, args.large_pages, tests)
@@ -466,7 +531,8 @@ python3 - <<'end'
 def in_guest(guest, programs, package, large, tests):
     if large:
         large_pages(guest)
-    machine = Machine(guest)
+    machine = Machine(guest, large)
+    machine.package = package
     if package:
         machine.install_package(package)
     else:
