@@ -179,7 +179,8 @@ fn the_pointer_has_a_window_that_opens_under_it_and_none_that_is_minimized() {
 
 #[test]
 fn an_app_hears_where_the_pointer_is_on_its_window_once_that_is_at_rest() {
-    let desk = Desk::start(&["1280x800"]);
+    // A frame is drawn long before it is seen.
+    let desk = Desk::start(&["1280x800+takes=4x6"]);
     let mut app = app(&desk);
     desk.control(&Command::Pointer { x: 500., y: 350. });
     // The motion ends at another moment between two frames each time.
