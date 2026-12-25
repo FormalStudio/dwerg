@@ -11,20 +11,18 @@ mod upload;
 mod wallpaper;
 mod worker;
 
-/// Behind the windows without a wallpaper, and until it is read.
-const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
-
 use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
+use dwerg_scene::{NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
 pub(crate) use hands::{FLING, Swiped};
 pub(crate) use nodes::Seen;
 
+use self::wallpaper::Ground;
 use crate::{State, TimerId};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
@@ -268,9 +266,10 @@ impl State {
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
-        let root = self.scene.set_output(output, size, scale, PLAIN);
+        let plain = Ground::of(&self.settings).color();
+        let root = self.scene.set_output(output, size, scale, plain);
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
-        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
+        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), plain);
         self.add_cursor(output, root);
         self.show_backdrops();
         self.want_wallpaper();
@@ -340,7 +339,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node};
+    use dwerg_scene::{Color, Content, Node};
 
     use super::*;
 

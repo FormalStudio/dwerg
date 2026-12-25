@@ -50,7 +50,7 @@ table! {
                 "org.gnome.desktop.background picture-options",
             ],
             // A colour is that of both styles.
-            import: Some(|said| if is_plain(said[1]) { None } else { picture(said[0]?) }),
+            import: Some(|said| if gnome::is_plain(said[1]) { None } else { picture(said[0]?) }),
         },
         /// How the picture goes on a display.
         pub wallpaper_fit: Fit = Fit::Fill => Appearance / Advanced: "Wallpaper Adjustment" {
@@ -63,6 +63,16 @@ table! {
                 "spanned" => "span",
                 _ => return None,
             }.into())),
+        },
+        /// The colour around and behind the picture, and where there is none.
+        pub background_colour: Colour = Colour::of([0x24, 0x24, 0x29]) => Appearance / Advanced: "Background Color" {
+            words: "wallpaper picture desktop colour behind empty",
+            gnome: &[
+                "org.gnome.desktop.background primary-color",
+                "org.gnome.desktop.background picture-options",
+                "org.gnome.desktop.background picture-uri",
+            ],
+            import: Some(|said| if gnome::shows_colour(said[1], said[2]) { colour(said[0]) } else { None }),
         },
         /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
         pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
@@ -417,18 +427,15 @@ fn picture(address: &Value) -> Option<Value> {
     PICTURES.contains(&&*ending).then(|| path.into())
 }
 
-/// Whether GNOME shows a colour in place of the picture.
-fn is_plain(options: Option<&Value>) -> bool {
-    options.and_then(Value::as_str) == Some("none")
-}
-
 /// GNOME's wallpaper: its address, how it fills the display, and the colour that is there without one.
 fn background(said: &[Option<&Value>]) -> Option<Value> {
-    if !is_plain(said[1]) {
-        return picture(said[0]?);
-    }
+    if gnome::is_plain(said[1]) || said[0].is_some_and(gnome::is_empty) { colour(said[2]) } else { picture(said[0]?) }
+}
+
+/// The colour that GNOME has for the background.
+fn colour(said: Option<&Value>) -> Option<Value> {
     // GNOME's own, where the user has set none.
-    let colour = said[2].map_or(Some("#023c88"), Value::as_str)?;
+    let colour = said.map_or(Some("#023c88"), Value::as_str)?;
     // Each part can be written with four digits as well.
     let digits = colour.strip_prefix('#').filter(|digits| digits.is_ascii())?;
     match digits.len() {

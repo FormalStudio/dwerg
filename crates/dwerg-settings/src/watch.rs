@@ -18,14 +18,17 @@ use std::{
 
 use rustix::{
     event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
-    fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
+    fs::{
+        fstatfs,
+        inotify::{self, CreateFlags, ReadFlags, WatchFlags},
+    },
     io::Errno,
 };
 
 use crate::{
     Mistake, Origin, Settings,
     parse::parse,
-    read::{Unread, keep, read_settings, settings, text},
+    read::{self, Unread, keep, read_settings, settings, text},
     write::tidy,
 };
 
@@ -35,6 +38,8 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// How long a file has to be away or empty before the settings are the defaults: some editors take it away first. While
 /// somebody has it open to write it does not count, since a busy disk can hold them up for longer.
 pub(crate) const GONE: Duration = Duration::from_millis(300);
+/// How long an empty file is waited for that somebody has open to write. Some programs never close it.
+const EMPTY: Duration = Duration::from_secs(10);
 /// How often in that time it is looked at again, and one that is no TOML any more too: it may be half written.
 const LOOKS: u32 = 3;
 /// How long after an error it is tried again, which is twice as long after each one up to the longest.
@@ -93,7 +98,7 @@ impl Watch {
                     }
                 };
                 keep(&told.0);
-                while let Some(text) = files.next(&stop) {
+                while let Some(text) = files.next(&stop, is_written) {
                     let new = self::settings(text, &told.0);
                     if new != told {
                         told = new.clone();
@@ -207,13 +212,14 @@ impl Files {
     }
 
     /// Sleeps until the file may be another one, and returns what it says. Nothing when that is over.
-    fn next(&mut self, stop: &Arc<OwnedFd>) -> Option<Result<String, Unread>> {
+    fn next(&mut self, stop: &Arc<OwnedFd>, is_written: impl Fn(&Path) -> bool) -> Option<Result<String, Unread>> {
         let again = self.again.map(|again| Instant::now() + again);
         if let Woken::Stopped = self.wait(stop, again) {
             return None;
         }
         let end = Instant::now() + LONGEST;
         let mut looks = 0;
+        let mut since = None;
         loop {
             loop {
                 match self.wait(stop, Some(Instant::now() + QUIET)) {
@@ -231,12 +237,15 @@ impl Files {
                 Err(unread) => unread.error.kind() != io::ErrorKind::InvalidData,
             };
             // Also after the longest time: who writes without a pause may just have emptied it.
-            let doubt = self.said && !says || self.whole && !whole;
+            let since = *since.get_or_insert_with(Instant::now);
+            // A mistake that is told leaves the settings as they are, and an empty file takes them all away.
+            let left = if whole { EMPTY } else { LONGEST }.saturating_sub(since.elapsed());
+            let doubt = (self.said && !says || self.whole && !whole) && !left.is_zero();
             if doubt {
                 // Who writes through another name of it ends without an event here, so that is not waited for alone. One that
                 // ended since the file was read has left an event.
                 let written = is_written(&self.file);
-                match self.wait(stop, Some(Instant::now() + if written { LONGEST } else { Duration::ZERO })) {
+                match self.wait(stop, Some(Instant::now() + if written { left.min(LONGEST) } else { Duration::ZERO })) {
                     Woken::Stopped => return None,
                     Woken::Changed => continue,
                     Woken::Late if written => continue,
@@ -360,17 +369,42 @@ fn folders(file: &Path) -> BTreeMap<PathBuf, BTreeSet<OsString>> {
 /// emptied, and on a busy disk that can take long. What it does tell at once is that nobody can be promised a file that
 /// stays as it is. It tells that only to the owner, so of the files of others this knows nothing.
 fn is_written(file: &Path) -> bool {
-    let Ok(file) = File::open(file) else { return false };
+    read::open(file).is_ok_and(|file| has_writer(&file))
+}
+
+fn has_writer(file: &File) -> bool {
+    if !fstatfs(file).is_ok_and(|on| promises(on.f_type as u32)) {
+        return false;
+    }
+    let asked = lease(file, libc::F_RDLCK);
+    if asked.is_ok() {
+        // A program that another thread starts at this moment has the file as well, so the end of ours is not the promise's.
+        let _ = lease(file, libc::F_UNLCK);
+    }
+    asked.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
+/// Whether a file system, by its number, refuses the promise only for a writer. The clients of NFS and SMB also do when their
+/// server has not given them the file, and with FUSE it is for the program behind it.
+fn promises(system: u32) -> bool {
+    const NFS: u32 = 0x6969;
+    const SMB: [u32; 3] = [0x517b, 0xff53_4d42, 0xfe53_4d42];
+    const FUSE: u32 = 0x6573_5546;
+    system != NFS && system != FUSE && !SMB.contains(&system)
+}
+
+/// Asks to be told before somebody changes the file, or takes that back.
+fn lease(file: &File, kind: libc::c_int) -> io::Result<()> {
     let ask = |what, value: libc::c_int| {
-        // SAFETY: neither of the two requests takes a pointer, and the descriptor is open until the end of the function.
+        // SAFETY: neither of the two requests takes a pointer, and the descriptor is that of an open file.
         match unsafe { libc::fcntl(file.as_raw_fd(), what, value) } {
             -1 => Err(io::Error::last_os_error()),
             _ => Ok(()),
         }
     };
-    // Who opens it to write before the file is closed here makes the kernel send a signal, and the usual one ends the process.
-    let asked = ask(F_SETSIG, libc::SIGURG).and_then(|()| ask(libc::F_SETLEASE, libc::F_RDLCK));
-    asked.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    // Who opens it to write in the meantime makes the kernel send a signal, and the usual one ends the process.
+    ask(F_SETSIG, libc::SIGURG)?;
+    ask(libc::F_SETLEASE, kind)
 }
 
 #[cfg(test)]
@@ -378,8 +412,11 @@ mod tests {
     use std::{
         fs,
         io::Write,
-        os::unix::fs::{PermissionsExt, symlink},
-        sync::mpsc::{Receiver, RecvTimeoutError, channel},
+        os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+        sync::{
+            atomic::{AtomicI32, Ordering},
+            mpsc::{Receiver, RecvTimeoutError, channel},
+        },
     };
 
     use super::*;
@@ -391,6 +428,37 @@ mod tests {
         let (settings, _, watch) =
             Watch::start(file, None, move |settings, mistakes| drop(send.send((settings, mistakes))));
         (settings, told, watch.unwrap())
+    }
+
+    /// Also tells the number of the watch's thread. Tests of one process are threads as well.
+    fn start_with_thread(file: &Path) -> (Told, Arc<AtomicI32>, Watch) {
+        let ((send, told), thread) = (channel(), Arc::new(AtomicI32::new(0)));
+        let own = thread.clone();
+        let (_, _, watch) = Watch::start(file, None, move |settings, mistakes| {
+            own.store(rustix::thread::gettid().as_raw_nonzero().get(), Ordering::Release);
+            let _ = send.send((settings, mistakes));
+        });
+        (told, thread, watch.unwrap())
+    }
+
+    /// Waits until the thread sleeps, which has told something, and sees that it goes on with that.
+    fn sleeps(thread: &AtomicI32) {
+        let status = format!("/proc/self/task/{}/status", thread.load(Ordering::Acquire));
+        let switches = || -> Vec<String> {
+            let status = fs::read_to_string(&status).unwrap();
+            status.lines().filter(|line| line.contains("ctxt")).map(str::to_owned).collect()
+        };
+        let mut before = switches();
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(200));
+            let last = std::mem::replace(&mut before, switches());
+            if last == before {
+                break;
+            }
+        }
+        assert_eq!(before.len(), 2);
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(switches(), before);
     }
 
     fn next(told: &Told) -> (f64, Vec<Mistake>) {
@@ -600,9 +668,9 @@ mod tests {
         fs::write(&file, blur(0.1)).unwrap();
         let stop = Arc::new(eventfd(0, EventfdFlags::CLOEXEC).unwrap());
         let _watch = Watch { stop: stop.clone() };
-        assert_eq!(files.next(&stop).unwrap().unwrap(), blur(0.1));
+        assert_eq!(files.next(&stop, is_written).unwrap().unwrap(), blur(0.1));
         fs::write(&file, blur(0.2)).unwrap();
-        assert_eq!(files.next(&stop).unwrap().unwrap(), blur(0.2));
+        assert_eq!(files.next(&stop, is_written).unwrap().unwrap(), blur(0.2));
     }
 
     #[test]
@@ -661,19 +729,93 @@ mod tests {
         let file = dir.path().join("settings.toml");
         fs::write(&file, blur(0.1)).unwrap();
         let (_, told, _watch) = start(&file);
-        for (value, half) in [(0.2, ""), (0.3, "[appearance]\nblur = ")] {
-            let mut writer = fs::File::create(&file).unwrap();
-            writer.write_all(half.as_bytes()).unwrap();
-            // Wakes it, and says nothing about the writer.
-            mode(&file, 0o600);
-            assert_eq!(told.recv_timeout(LONGEST + GONE * 3).unwrap_err(), RecvTimeoutError::Timeout, "{half:?}");
-            writer.write_all(blur(value).strip_prefix(half).unwrap().as_bytes()).unwrap();
-            drop(writer);
-            assert_eq!(next(&told), (value, vec![]));
-        }
+        let mut writer = File::create(&file).unwrap();
+        // Wakes it, and says nothing about the writer.
+        mode(&file, 0o600);
+        assert_eq!(told.recv_timeout(LONGEST + GONE * 3).unwrap_err(), RecvTimeoutError::Timeout);
+        writer.write_all(blur(0.2).as_bytes()).unwrap();
+        drop(writer);
+        assert_eq!(next(&told), (0.2, vec![]));
         // Whoever closes it as it is means it.
-        drop(fs::File::create(&file).unwrap());
+        drop(File::create(&file).unwrap());
         assert_eq!(next(&told).0, 1.);
+    }
+
+    #[test]
+    fn a_program_that_never_closes_the_file_is_not_waited_for_without_an_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let (told, thread, _watch) = start_with_thread(&file);
+        let _editor = File::options().append(true).open(&file).unwrap();
+        for (text, value, least) in [("[appearance]\nblur = ", 0.1, LONGEST), ("", 1., EMPTY)] {
+            let begin = Instant::now();
+            fs::write(&file, text).unwrap();
+            let (now, mistakes) = next(&told);
+            assert_eq!((now, mistakes.len()), (value, usize::from(!text.is_empty())), "{text:?}");
+            assert!(begin.elapsed() >= least, "{text:?}: {:?}", begin.elapsed());
+            sleeps(&thread);
+        }
+    }
+
+    /// The writer ends just when it was asked for, after the file was empty as often as it is looked at.
+    #[test]
+    fn a_writer_that_ends_after_the_file_was_read_is_heard_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let mut files = Files::new(&file).unwrap();
+        let stop = Arc::new(eventfd(0, EventfdFlags::CLOEXEC).unwrap());
+        fs::write(&file, "").unwrap();
+        let asked = std::cell::Cell::new(0);
+        let ends = |file: &Path| {
+            asked.set(asked.get() + 1);
+            if asked.get() == LOOKS + 1 {
+                fs::write(file, blur(0.2)).unwrap();
+            }
+            false
+        };
+        assert_eq!(files.next(&stop, ends).unwrap().unwrap(), blur(0.2));
+        assert_eq!(asked.get(), LOOKS + 1);
+    }
+
+    #[test]
+    fn a_writer_is_known_from_everything_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        fs::write(path("file"), "").unwrap();
+        assert!(!is_written(&path("file")));
+        let writer = File::options().append(true).open(path("file")).unwrap();
+        assert!(is_written(&path("file")));
+        drop(writer);
+        assert!(!is_written(&path("file")));
+        // What has no such promise has an error too, and what is not there or never ends to open.
+        rustix::fs::mknodat(rustix::fs::CWD, path("pipe"), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
+        for other in [Path::new("/dev/null"), &path("none"), &path("pipe")] {
+            assert!(!is_written(other), "{}", other.display());
+        }
+        // Ext4, Btrfs, XFS and tmpfs, then NFS, SMB in its three versions and FUSE.
+        assert!([0xef53, 0x9123_683e, 0x5846_5342, 0x0102_1994].into_iter().all(promises));
+        assert!(![0x6969, 0x517b, 0xff53_4d42, 0xfe53_4d42, 0x6573_5546].into_iter().any(promises));
+    }
+
+    /// The kernel sends the signal here, and it would end the process.
+    #[test]
+    fn whoever_opens_the_file_while_it_is_asked_about_is_no_harm() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, "").unwrap();
+        let write = || {
+            let flags = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+            File::options().append(true).custom_flags(flags).open(&path)
+        };
+        let file = read::open(&path).unwrap();
+        lease(&file, libc::F_RDLCK).unwrap();
+        assert_eq!(write().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        lease(&file, libc::F_UNLCK).unwrap();
+        // A child that was started in between still has it open.
+        assert!(!has_writer(&file));
+        write().unwrap();
     }
 
     #[test]
@@ -711,29 +853,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         fs::write(&file, blur(0.1)).unwrap();
-        // Tests of one process are threads as well, so it is told which of them is the watch's.
-        let (send, told) = channel();
-        let (_, _, watch) = Watch::start(&file, None, move |_, _| {
-            let _ = send.send(rustix::thread::gettid());
-        });
-        let _watch = watch.unwrap();
+        let (told, thread, _watch) = start_with_thread(&file);
         fs::write(&file, blur(0.2)).unwrap();
-        let thread = told.recv_timeout(Duration::from_secs(20)).unwrap();
-        let switches = || -> Vec<String> {
-            let status = fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
-            status.lines().filter(|line| line.contains("ctxt")).map(str::to_owned).collect()
-        };
-        // It goes to sleep after it has told.
-        let mut before = switches();
-        for _ in 0..100 {
-            thread::sleep(Duration::from_millis(200));
-            let last = std::mem::replace(&mut before, switches());
-            if last == before {
-                break;
-            }
-        }
-        assert_eq!(before.len(), 2);
-        thread::sleep(Duration::from_secs(3));
-        assert_eq!(switches(), before);
+        next(&told);
+        sleeps(&thread);
     }
 }

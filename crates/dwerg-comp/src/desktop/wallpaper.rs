@@ -12,8 +12,8 @@ use std::{
 
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
-use dwerg_scene::{Blur, Content, ContentId, Node, NodeId, Value};
-use dwerg_settings::{Either, Fit, Picture};
+use dwerg_scene::{Blur, Color, Content, ContentId, Node, NodeId, Value};
+use dwerg_settings::{Either, Fit, Picture, Settings};
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
     error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind},
@@ -22,10 +22,10 @@ use image::{
 use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
 
 use self::{
-    kept::Kept,
-    place::{Part, Place},
+    kept::{Cache, Kept},
+    place::Part,
 };
-use super::{PLAIN, upload::Pixels};
+use super::upload::Pixels;
 use crate::State;
 
 /// How a wallpaper comes in over the plain colour or over another one.
@@ -39,10 +39,40 @@ const LARGEST_FILE: u64 = 64 << 20;
 /// Behind the overview, in logical pixels.
 const RADIUS: f64 = 30.;
 
+/// The colour around and behind the picture, and where there is none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Ground([u8; 3]);
+
+impl Ground {
+    /// Nothing is behind it, so it is never see-through.
+    pub fn of(settings: &Settings) -> Self {
+        let [red, green, blue, _] = settings.appearance.background_colour.rgba();
+        Self([red, green, blue])
+    }
+
+    pub fn color(self) -> Color {
+        let [r, g, b] = self.0.map(|part| f32::from(part) / 255.);
+        Color { r, g, b, a: 1. }
+    }
+}
+
+impl Default for Ground {
+    fn default() -> Self {
+        Self::of(&Settings::default())
+    }
+}
+
+/// How a picture goes on the displays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Way {
+    fit: Fit,
+    ground: Ground,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Wallpaper {
-    /// With the way it is placed.
-    picture: Option<(Picture, Fit)>,
+    picture: Option<(Picture, Way)>,
+    ground: Ground,
     /// The one while the settings name none.
     usual: Option<PathBuf>,
     /// Where the pictures are kept as they are shown, or none for nowhere.
@@ -133,17 +163,17 @@ fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
 }
 
 /// The picture for each of these: those that are in the cache folder, and the others are made and kept there.
-fn load(picture: &Picture, fit: Fit, parts: &[Part], cache: Option<&Path>) -> Result<Vec<(Part, Pixels)>, ImageError> {
+fn load(picture: &Picture, way: Way, parts: &[Part], cache: Option<&Cache>) -> Result<Vec<(Part, Pixels)>, ImageError> {
     let path = match picture {
         // There is nothing to place.
         Either::This(colour) => {
             let picture = image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into();
-            return Ok(make(&picture, Fit::Fill, parts));
+            return Ok(make(&picture, Way { fit: Fit::Fill, ..way }, parts));
         }
         Either::That(path) => path,
     };
     // What is wrong with the file is told when it is read.
-    let kept = cache.and_then(|cache| Kept::of(cache, path, fit).ok());
+    let kept = cache.and_then(|cache| Kept::of(cache, path, way).ok());
     let (mut all, mut missing) = (Vec::new(), Vec::new());
     for part in parts {
         match kept.as_ref().and_then(|kept| kept.read(part)) {
@@ -154,9 +184,9 @@ fn load(picture: &Picture, fit: Fit, parts: &[Part], cache: Option<&Path>) -> Re
     if missing.is_empty() {
         return Ok(all);
     }
-    let made = make(&read(path, MEMORY)?, fit, &missing);
+    let made = make(&read(path, MEMORY)?, way, &missing);
     // Another program can have written the file while it was read.
-    let now = cache.and_then(|cache| Kept::of(cache, path, fit).ok());
+    let now = cache.and_then(|cache| Kept::of(cache, path, way).ok());
     if let Some(kept) = kept.filter(|kept| now.as_ref() == Some(kept)) {
         let done = made.iter().try_for_each(|(part, pixels)| kept.keep(part, &pixels.data));
         if let Err(error) = done {
@@ -167,10 +197,9 @@ fn load(picture: &Picture, fit: Fit, parts: &[Part], cache: Option<&Path>) -> Re
     Ok(all)
 }
 
-fn make(picture: &DynamicImage, fit: Fit, parts: &[Part]) -> Vec<(Part, Pixels)> {
-    let ground = [PLAIN.r, PLAIN.g, PLAIN.b].map(|part| (part * 255.).round() as u8);
+fn make(picture: &DynamicImage, way: Way, parts: &[Part]) -> Vec<(Part, Pixels)> {
     let make = |part: &Part| {
-        let filled = place::fill(picture, fit, part, ground);
+        let filled = place::fill(picture, way.fit, part, way.ground.0);
         (*part, Pixels { size: filled.dimensions(), data: filled.into_raw() })
     };
     parts.iter().map(make).collect()
@@ -194,11 +223,13 @@ impl State {
         let picture = self.settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
         let picture = picture.or_else(|| wallpaper.usual.clone().map(Either::That));
-        let picture = picture.map(|picture| (picture, self.settings.appearance.wallpaper_fit));
-        if wallpaper.picture == picture {
+        let ground = Ground::of(&self.settings);
+        let way = Way { fit: self.settings.appearance.wallpaper_fit, ground };
+        let picture = picture.map(|picture| (picture, way));
+        if wallpaper.picture == picture && wallpaper.ground == ground {
             return;
         }
-        wallpaper.picture = picture;
+        (wallpaper.picture, wallpaper.ground) = (picture, ground);
         wallpaper.change += 1;
         wallpaper.wanted.clear();
         let before = std::mem::take(&mut wallpaper.papers);
@@ -226,20 +257,10 @@ impl State {
     /// What an output shows of the picture.
     fn part_of(&self, output: OutputId) -> Option<Part> {
         let info = self.outputs.info(output)?;
-        let place = matches!(self.desktop.wallpaper.picture, Some((_, Fit::Tile | Fit::Span))).then(|| {
+        let fit = self.desktop.wallpaper.picture.as_ref().map(|(_, way)| way.fit);
+        let place = matches!(fit, Some(Fit::Tile | Fit::Span)).then(|| {
             let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
-            let all = rects.reduce(|a, b| {
-                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-                let end = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
-                Rect::new(x, y, end.0 - x, end.1 - y)
-            });
-            let all = all.unwrap_or_default();
-            let rect = self.outputs.rect(output).unwrap_or_default();
-            Place {
-                at: ((rect.x - all.x) as i32, (rect.y - all.y) as i32),
-                desktop: (all.width as i32, all.height as i32),
-                scale: (info.scale * 120.).round() as i32,
-            }
+            place::on_desktop(rects, self.outputs.rect(output).unwrap_or_default(), info.scale)
         });
         Some(Part { size: info.size, place })
     }
@@ -258,17 +279,36 @@ impl State {
                 self.hang(output, Some(paper));
             }
         }
+        let displays = self.outputs.ids().len();
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some((picture, fit)) = wallpaper.picture.clone().filter(|_| !parts.is_empty()) else { return };
+        let Some((picture, way)) = wallpaper.picture.clone().filter(|_| !parts.is_empty()) else { return };
         wallpaper.wanted.extend(&parts);
-        let (change, cache) = (wallpaper.change, wallpaper.cache.clone());
+        let change = wallpaper.change;
+        let cache = wallpaper.cache.clone().map(|folder| Cache { folder, displays });
         self.work(
-            move || load(&picture, fit, &parts, cache.as_deref()).map_err(|error| (picture, error)),
+            move || load(&picture, way, &parts, cache.as_ref()).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
                 Ok(pictures) => pictures.into_iter().for_each(|(part, pixels)| state.send_paper(change, part, pixels)),
-                Err((picture, error)) => tracing::warn!(?picture, %error, "the wallpaper could not be read"),
+                Err((picture, error)) => {
+                    tracing::warn!(?picture, %error, "the wallpaper could not be read");
+                    state.show_ground(change);
+                }
             },
         );
+    }
+
+    /// Has the plain colour of now where no picture is, after one that could not be read.
+    fn show_ground(&mut self, change: u64) {
+        let wallpaper = &self.desktop.wallpaper;
+        if change == wallpaper.change && wallpaper.papers.is_empty() && wallpaper.old.is_empty() {
+            self.outputs.ids().into_iter().for_each(|output| self.hang(output, None));
+        }
+    }
+
+    /// How many pictures are kept for the displays.
+    pub(crate) fn wallpapers(&self) -> usize {
+        let wallpaper = &self.desktop.wallpaper;
+        wallpaper.papers.len() + wallpaper.old.len()
     }
 
     fn send_paper(&mut self, change: u64, part: Part, pixels: Pixels) {
@@ -311,7 +351,7 @@ impl State {
                         Content::Picture { id, source: source.into() }
                     }
                 }
-                None => Content::Color(super::PLAIN.into()),
+                None => Content::Color(self.desktop.wallpaper.ground.color().into()),
             };
             let mut opacity = Motion::at(0.);
             opacity.to(now, 1., FADE);
@@ -357,12 +397,32 @@ impl State {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
+    use image::ImageEncoder;
+
     use super::*;
 
     /// Red on the left half and blue on the right one.
     pub(super) fn picture(width: u32, height: u32) -> image::RgbaImage {
         let half = |x: u32| if x < width / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
         image::RgbaImage::from_fn(width, height, |x, _| image::Rgba(half(x)))
+    }
+
+    pub(super) fn way(fit: Fit) -> Way {
+        Way { fit, ground: Ground::default() }
+    }
+
+    /// As a camera writes it that was held upright: the picture lies on its side, and a tag says so.
+    #[test]
+    fn a_picture_is_turned_as_its_file_says() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut file);
+        // One entry: the orientation, a number of 16 bits, which is 6 for a quarter turn to the right.
+        encoder.set_exif_metadata(b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec()).unwrap();
+        let lying = picture(4, 2);
+        encoder.write_image(&lying, 4, 2, image::ExtendedColorType::Rgba8).unwrap();
+        let turned = read(file.path(), MEMORY).unwrap().into_rgba8();
+        assert_eq!(turned.dimensions(), (2, 4));
+        assert_eq!([turned.get_pixel(0, 0).0, turned.get_pixel(1, 3).0], [[255, 0, 0, 255], [0, 0, 255, 255]]);
     }
 
     #[test]
@@ -408,7 +468,7 @@ mod tests {
     #[test]
     fn a_colour_fills_a_display() {
         let colour = Either::This("#36363a".to_owned().try_into().unwrap());
-        let filled = &load(&colour, Fit::Centre, &[Part::of((3, 2))], None).unwrap()[0].1;
+        let filled = &load(&colour, way(Fit::Centre), &[Part::of((3, 2))], None).unwrap()[0].1;
         assert_eq!((filled.size, &*filled.data), ((3, 2), &*[0x36, 0x36, 0x3a, 255].repeat(6)));
     }
 
@@ -416,7 +476,7 @@ mod tests {
     fn what_is_no_picture_is_an_error() {
         let file = std::env::temp_dir().join(format!("dwerg-no-picture-{}", std::process::id()));
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nand then nothing of the kind").unwrap();
-        let load = || load(&Either::That(file.clone()), Fit::Fill, &[Part::of((10, 10))], None);
+        let load = || load(&Either::That(file.clone()), way(Fit::Fill), &[Part::of((10, 10))], None);
         assert!(load().is_err());
         // A JPEG XL that ends after its first bytes.
         std::fs::write(&file, &JPEG_XL[..20]).unwrap();

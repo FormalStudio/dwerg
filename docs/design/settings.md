@@ -280,6 +280,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
 | `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
+| `appearance.background-colour` | colour | `"#242429"` | a | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
 | `appearance.gtk3-theme` | name; `"Adwaita"` is dark only with `gnome-themes-extra`, as in GNOME | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
@@ -299,9 +300,11 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 
 * **`appearance.wallpaper-fit`** places a picture as GNOME does, to the pixel. `"fill"`, `"fit"` and `"centre"` go by the display's own pixels, so a
   centred picture is half as large on a display at 2x. `"tile"` and `"span"` go by the whole desktop in logical pixels: tiles start from its middle, and `"span"`
-  stretches the picture over all displays without keeping its shape. What is not covered, and what is behind a see-through picture, has the
-  theme's colour, where GNOME has its `primary-color`. GNOME 51.2 makes each tile as large as the display. That is a fault, and tiles here have the
+  stretches the picture over all displays without keeping its shape. GNOME 51.2 makes each tile as large as the display. That is a fault, and tiles here have the
   picture's own size.
+* **`appearance.background-colour`** is what is seen around a picture that does not cover the display, through a see-through one, and where there is no picture.
+  Its default is the dark grey that Dwerg has always drawn there, in both styles. GNOME calls it `primary-color`. The import takes that over when GNOME shows
+  some of it: with `none`, `centered` or `scaled`, or without a picture. A gradient to `secondary-color` has no equal here, so the import lists it as left behind.
 
 `motion.speed` divides times and stiffens springs alike. It does not touch a gesture under the finger. Reduced motion wins over both.
 
@@ -468,7 +471,7 @@ From [Arch's GNOME page](https://wiki.archlinux.org/title/GNOME), [its tips](htt
 | `desktop.interface clock-show-date`, `desktop.calendar show-weekdate` | `clock.date`, `clock.week-numbers` |
 | `desktop.interface gtk-enable-primary-paste` | `mouse.middle-click-paste` |
 | `desktop.interface cursor-blink` | **no control**: passed to GTK if it is set. Nobody but the guide asked |
-| `desktop.background picture-uri`, `primary-color` | `appearance.wallpaper`; a colour is allowed in place of a file |
+| `desktop.background picture-uri`, `primary-color` | `appearance.wallpaper`, `appearance.background-colour`; a colour is allowed in place of a file |
 | `desktop.background picture-options` | `appearance.wallpaper-fit`; `none` is a colour as wallpaper, and `stretched` has no equal here |
 | `desktop.peripherals.touchpad click-method` | `touchpad.secondary-click` |
 | `desktop.sound allow-volume-above-100-percent` | `sound.maximum` |

@@ -151,6 +151,63 @@ fn one_picture_goes_over_all_displays() {
     two();
 }
 
+/// This display is 853 and a third logical pixels wide.
+#[test]
+fn one_picture_over_all_displays_reaches_the_last_pixel() {
+    let desk = Desk::start(&["1280x800@60*1.5"]);
+    desk.control(&Command::Settings { toml: "[appearance]\nwallpaper-fit = \"span\"".into() });
+    hang(&desk, "white.png", (64, 64), |_, _| [255; 4]);
+    becomes(&desk, 1, (640, 400), [255; 4]);
+    rest(&desk);
+    let picture = desk.capture(1);
+    assert_eq!([picture.at(1279, 400), picture.at(640, 799), picture.at(1279, 799)], [[255; 4]; 3]);
+}
+
+/// The display is gone before the worker has made the picture for it, which takes longer than all fades.
+#[test]
+fn a_picture_for_a_display_that_is_gone_is_let_go() {
+    const COLOR: [u8; 4] = [200, 160, 80, 255];
+    let desk = Desk::start(&["320x200"]);
+    hang(&desk, "first.png", (640, 400), |_, _| COLOR);
+    becomes(&desk, 1, (160, 100), COLOR);
+    rest(&desk);
+    let before = desk.report().sent[1];
+    desk.control(&Command::Connect { output: "3840x2160".into() });
+    desk.advance(ms(1));
+    desk.control(&Command::Disconnect { output: 2 });
+    desk.advance(ms(1000));
+    let begin = Instant::now();
+    while desk.report().sent[1] < before + 3840 * 2160 * 4 {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it does not come");
+        desk.advance(ms(1));
+    }
+    desk.advance(ms(1));
+    assert_eq!(desk.report().wallpapers, 1);
+}
+
+#[test]
+fn the_colour_behind_the_picture_is_the_users() {
+    const COLOR: [u8; 4] = [200, 160, 80, 255];
+    let desk = Desk::start(&["320x200"]);
+    desk.frame();
+    let set = |rest: &str| desk.control(&Command::Settings { toml: format!("[appearance]\n{rest}") });
+    // Where there is no picture, also on a display that comes later.
+    set("background-colour = \"#204060\"");
+    becomes(&desk, 1, (160, 100), [32, 64, 96, 255]);
+    desk.control(&Command::Connect { output: "400x300".into() });
+    desk.frame();
+    assert_eq!(desk.capture(2).at(200, 150), [32, 64, 96, 255]);
+    // Beside one, at once with the change.
+    hang(&desk, "small.png", (80, 80), |_, _| COLOR);
+    set("background-colour = \"#204060\"\nwallpaper-fit = \"centre\"");
+    becomes(&desk, 1, (160, 100), COLOR);
+    rest(&desk);
+    assert_eq!(desk.capture(1).at(10, 100), [32, 64, 96, 255]);
+    set("background-colour = \"#603010\"\nwallpaper-fit = \"centre\"");
+    becomes(&desk, 1, (10, 100), [96, 48, 16, 255]);
+    assert_eq!(desk.capture(1).at(160, 100), COLOR);
+}
+
 /// The same picture fades from one place to the other.
 #[test]
 fn another_way_to_place_it_is_seen_at_once() {

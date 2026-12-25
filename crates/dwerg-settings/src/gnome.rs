@@ -88,7 +88,8 @@ impl FromGnome {
                 Some(sources) if *name == SOURCES => {
                     sources.as_array().is_some_and(|all| all.len() == keys::layouts(sources).len())
                 }
-                _ => true,
+                // Which of the others is taken over is for the picture's own records to say.
+                _ => record.key != "appearance.background-colour" || *name == COLOUR,
             };
             carried.extend(more.gnome.iter().copied().filter(is_whole));
             if record.default.as_ref() != Some(&value) {
@@ -100,6 +101,7 @@ impl FromGnome {
                 && !carried.contains(&***name)
                 && !STATE.contains(&&***name)
                 && !is_no_shortcut(name, said.get(*name))
+                && !is_unseen(name, &said)
         };
         let left = own.keys().filter(|name| said.contains_key(*name)).filter(is_left).cloned().collect();
         Self { values, left }
@@ -147,6 +149,36 @@ impl std::fmt::Display for FromGnome {
 }
 
 const PICTURE_OPTIONS: &str = "org.gnome.desktop.background picture-options";
+const COLOUR: &str = "org.gnome.desktop.background primary-color";
+/// The colour at the other end, and which way it goes there from the first.
+const GRADIENT: [&str; 2] =
+    ["org.gnome.desktop.background secondary-color", "org.gnome.desktop.background color-shading-type"];
+
+/// Whether GNOME shows a colour in place of the picture.
+pub(crate) fn is_plain(options: Option<&Value>) -> bool {
+    options.and_then(Value::as_str) == Some("none")
+}
+
+/// Whether it names no picture.
+pub(crate) fn is_empty(address: &Value) -> bool {
+    address.as_str() == Some("")
+}
+
+/// Whether something of the colour behind the picture is seen in GNOME.
+pub(crate) fn shows_colour(options: Option<&Value>, address: Option<&Value>) -> bool {
+    let beside =
+        options.and_then(Value::as_str).is_some_and(|options| ["none", "centered", "scaled"].contains(&options));
+    beside || address.is_some_and(is_empty)
+}
+
+/// Whether it is a colour of the background that is nowhere to be seen. Then there is nothing to miss: GNOME's own Settings
+/// write all of them with each picture.
+fn is_unseen(name: &str, said: &BTreeMap<String, Option<Value>>) -> bool {
+    let value = |name: &str| said.get(name).and_then(Option::as_ref);
+    let is_flat = || value(GRADIENT[1]).is_none_or(|way| way.as_str() == Some("solid"));
+    let is_seen = || shows_colour(value(PICTURE_OPTIONS), value("org.gnome.desktop.background picture-uri"));
+    name == COLOUR && !is_seen() || GRADIENT.contains(&name) && (is_flat() || !is_seen())
+}
 
 /// Whether the picture has a place on the display that it can not have here: it is stretched.
 fn fits_otherwise(options: &Value) -> bool {
@@ -476,11 +508,8 @@ y={'a': <1>}
         };
         assert_eq!(sorted(values), sorted(wanted.map(Into::into).into()));
         // What the two extensions wrote is neither there nor among these.
-        let left = [
-            "org.gnome.desktop.background color-shading-type",
-            "org.gnome.settings-daemon.plugins.power power-button-action",
-            "org.gnome.shell enabled-extensions",
-        ];
+        let left =
+            ["org.gnome.settings-daemon.plugins.power power-button-action", "org.gnome.shell enabled-extensions"];
         assert_eq!(from.left, left);
         let (settings, mistakes) =
             crate::Settings::from_layers([(crate::Origin::User, from.to_string())], &crate::Settings::default());
@@ -525,7 +554,35 @@ y={'a': <1>}
                 "appearance.wallpaper = \"/a.JPG\"\nappearance.wallpaper-fit = \"span\"",
                 "",
             ),
-            (format!("{background}\npicture-options='centered'"), "appearance.wallpaper-fit = \"centre\"", ""),
+            (
+                format!("{background}\npicture-options='centered'"),
+                "appearance.wallpaper-fit = \"centre\"\nappearance.background-colour = \"#023c88\"",
+                "",
+            ),
+            (format!("{background}\npicture-options='wallpaper'"), "appearance.wallpaper-fit = \"tile\"", ""),
+            // The colour beside the picture, and none where the picture is all over it.
+            (
+                format!("{background}\npicture-options='scaled'\nprimary-color='#123456'\nsecondary-color='#fff'"),
+                "appearance.wallpaper-fit = \"fit\"\nappearance.background-colour = \"#123456\"",
+                "",
+            ),
+            (
+                format!("{background}\npicture-options='scaled'\nprimary-color='#fff'"),
+                "appearance.wallpaper-fit = \"fit\"",
+                "primary-color",
+            ),
+            (
+                format!("{background}\nprimary-color='#123456'\nsecondary-color='#fff'\ncolor-shading-type='vertical'"),
+                "",
+                "",
+            ),
+            (
+                format!(
+                    "{background}\npicture-uri=''\nprimary-color='#123456'\nsecondary-color='#fff'\ncolor-shading-type='vertical'"
+                ),
+                "appearance.wallpaper = \"#123456\"\nappearance.background-colour = \"#123456\"",
+                "color-shading-type secondary-color",
+            ),
             (
                 format!("{background}\npicture-uri='file:///a.JPG'\npicture-options='stretched'"),
                 "appearance.wallpaper = \"/a.JPG\"",
@@ -535,12 +592,12 @@ y={'a': <1>}
                 format!(
                     "{background}\npicture-uri='file:///a.png'\npicture-uri-dark='file:///b.png'\npicture-options='none'\nprimary-color='#123456'"
                 ),
-                "appearance.wallpaper = \"#123456\"",
+                "appearance.wallpaper = \"#123456\"\nappearance.background-colour = \"#123456\"",
                 "picture-uri-dark",
             ),
             (
                 format!("{background}\npicture-options='none'\nprimary-color='#12ff34ff56ff'"),
-                "appearance.wallpaper = \"#123456\"",
+                "appearance.wallpaper = \"#123456\"\nappearance.background-colour = \"#123456\"",
                 "",
             ),
             (
@@ -548,7 +605,11 @@ y={'a': <1>}
                 "",
                 "picture-options primary-color",
             ),
-            (format!("{background}\npicture-options='none'"), "appearance.wallpaper = \"#023c88\"", ""),
+            (
+                format!("{background}\npicture-options='none'"),
+                "appearance.wallpaper = \"#023c88\"\nappearance.background-colour = \"#023c88\"",
+                "",
+            ),
             (format!("{edges}\n{shell}"), "", "enabled-extensions"),
             (
                 format!("{edges}\n{shell}\ndisabled-extensions=['tiling-assistant@leleat-on-github']"),
