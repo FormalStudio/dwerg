@@ -20,7 +20,7 @@ if [ "$(cat "$vendor/.stamp" 2>/dev/null)" != "$rev $(sha1sum < "$repo/spikes/fo
 fi
 # The build gives way to everything else on the host. The measurement does not, or it would measure the limits.
 # The toolchain lives in a volume other containers install into as well, so one at a time.
-run() { docker run --rm --init -v "$repo:/src" -v dwerg-cache:/cache -e CARGO_TARGET_DIR=/src/target/spike -w /src/spikes/foundation "$@"; }
+run() { docker run --rm --init -v "$repo:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" -e CARGO_TARGET_DIR=/src/target/spike -w /src/spikes/foundation "$@"; }
 run --cpus 4 --cpu-shares 256 -e CARGO_BUILD_JOBS=4 dwerg-dev bash -c '
   set -e
   flock /cache/.rustup.lock cargo --version

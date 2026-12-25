@@ -5,7 +5,7 @@
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
-//! | `binary`, `frames`, `latch`, `shell` | the core owner |
+//! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
@@ -24,6 +24,7 @@ mod access;
 mod bench;
 mod binary;
 mod costs;
+mod damage;
 mod dash;
 mod frame_ring;
 mod frames;
