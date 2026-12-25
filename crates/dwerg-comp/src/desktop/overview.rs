@@ -42,7 +42,7 @@ impl State {
 
     /// Sends the overview to a view, on the way that `how` gives its progress.
     pub(super) fn go(&mut self, view: View, how: impl FnOnce(&mut Motion, Time)) {
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         // Fingers may have left it part of the way before motion was reduced, with no cover on its way to hide the rest.
         let covers = still && self.desktop.cover.timer.is_some();
         if self.desktop.view == view && (covers || !self.desktop.goes) {
@@ -96,7 +96,7 @@ impl State {
     /// Lays out the desktop again when something else than the layout has changed.
     pub(super) fn arrange(&mut self) {
         let now = self.moment();
-        self.desktop.still = self.settings.appearance.reduced_motion;
+        self.desktop.still = self.settings.motion.reduced;
         self.desktop.arrange(&mut self.scene, now);
         self.arranged();
         if self.desktop.play {

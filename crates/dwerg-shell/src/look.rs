@@ -1,7 +1,7 @@
 //! The style of the moment, which every view of the shell reads and is drawn again for when it is another one.
 
 use dwerg_services::clock;
-use dwerg_settings::Settings;
+use dwerg_settings::{Scheme, Settings};
 use dwerg_ui::{
     gpui::{App, Global},
     style::{Colours, Style, StyleOptions},
@@ -26,8 +26,8 @@ impl Look {
             tracing::warn!("appearance.colours.{name} is no token, or its value no colour");
         }
         let options = StyleOptions {
-            dark: settings.appearance.dark,
-            reduced_motion: settings.appearance.reduced_motion,
+            dark: settings.appearance.style == Scheme::Dark,
+            reduced_motion: settings.motion.reduced,
             text_scale: settings.fonts.scale,
             rtl: is_rtl(&clock::locale(|name| std::env::var(name).ok()).to_string()),
             colours,

@@ -157,7 +157,7 @@ impl State {
 }
 
 fn grants(settings: &Settings) -> Grants {
-    Grants { programs: settings.access.programs.clone(), overlays: settings.access.overlays.clone() }
+    Grants { programs: settings.privacy.allowed_programs.clone(), overlays: settings.privacy.allowed_overlays.clone() }
 }
 
 smithay::delegate_dispatch2!(State);

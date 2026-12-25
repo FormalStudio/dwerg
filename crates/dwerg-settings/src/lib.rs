@@ -38,7 +38,7 @@ pub use pins::{PinChange, of_pin, write_pin};
 pub use record::{
     About, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records, reference,
 };
-pub use sections::{Access, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours};
+pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 
@@ -66,9 +66,11 @@ record::table! {
         /// How things look.
         pub appearance: Appearance,
         /// Who may do what others may not.
-        pub access: Access,
+        pub privacy: Privacy,
         /// What differs for an app, by its app id.
         pub apps: BTreeMap<String, App>,
+        /// How things move.
+        pub motion: Motion,
         /// Text.
         pub fonts: Fonts,
         /// The top bar.
@@ -173,13 +175,13 @@ mod tests {
     fn the_user_wins_over_a_plugin_and_each_value_knows_its_origin() {
         let calm = Origin::Plugin("calm".into());
         let settings = read([
-            (Origin::User, "[appearance]\ndark = true"),
-            (calm.clone(), "[appearance]\ndark = false\nreduced-motion = true"),
+            (Origin::User, "[appearance]\nstyle = \"dark\""),
+            (calm.clone(), "[appearance]\nstyle = \"light\"\n[motion]\nreduced = true"),
         ]);
-        assert!(settings.appearance.dark && settings.appearance.reduced_motion);
-        assert_eq!(settings.origin("appearance.dark"), &Origin::User);
-        assert_eq!(settings.origin("appearance.reduced-motion"), &calm);
-        assert_eq!(settings.origin("access.programs"), &Origin::Default);
+        assert_eq!((settings.appearance.style, settings.motion.reduced), (Scheme::Dark, true));
+        assert_eq!(settings.origin("appearance.style"), &Origin::User);
+        assert_eq!(settings.origin("motion.reduced"), &calm);
+        assert_eq!(settings.origin("privacy.allowed-programs"), &Origin::Default);
     }
 
     #[test]
@@ -194,23 +196,23 @@ mod tests {
 
     #[test]
     fn a_mistake_costs_its_own_key_only_and_names_its_line() {
-        let last = read([(Origin::User, "[appearance]\ndark = true\n[fonts]\nscale = 1.5")]);
-        let text = "[appearance]\ndark = 3\nicons = \"Mine\"\ncolours = { a = \"#ffffff\", b = 1 }\n\n\
+        let last = read([(Origin::User, "[appearance]\nstyle = \"dark\"\n[fonts]\nscale = 1.5")]);
+        let text = "[appearance]\nstyle = 3\nicons = \"Mine\"\ncolours = { a = \"#ffffff\", b = 1 }\n\n\
                     [dock]\npinned = [\"mine.A\"]\nrunning = 1\n[dock2]\nx = 1\ny = 2";
         let (settings, mistakes) = Settings::from_layers([(Origin::User, text.into())], &last);
         assert_eq!(settings.dock.pinned, ["mine.A"]);
-        assert_eq!((settings.appearance.dark, &*settings.appearance.icons), (true, "Mine"), "dark is as it was");
+        assert_eq!((settings.appearance.style, &*settings.appearance.icons), (Scheme::Dark, "Mine"), "as it was");
         assert_eq!(settings.value("appearance.colours").unwrap().to_string(), "{ a = \"#ffffff\" }");
         assert_eq!((settings.dock.running, settings.fonts.scale), (true, 1.), "and what it never was is the default");
         let mut told: Vec<_> = mistakes.iter().map(|mistake| (&*mistake.key, mistake.line)).collect();
         told.sort();
-        let lines = [("appearance.colours.b", 4), ("appearance.dark", 2), ("dock.running", 8), ("dock2", 9)];
+        let lines = [("appearance.colours.b", 4), ("appearance.style", 2), ("dock.running", 8), ("dock2", 9)];
         assert_eq!(told, lines.map(|(key, line)| (key, Some(line))));
     }
 
     #[test]
     fn a_file_that_is_not_toml_leaves_everything_as_it_was() {
-        let last = read([(Origin::User, "[appearance]\ndark = true")]);
+        let last = read([(Origin::User, "[appearance]\nstyle = \"dark\"")]);
         let (settings, mistakes) = Settings::from_layers([(Origin::User, "[fonts]\nscale = 2\n[dock".into())], &last);
         assert_eq!(settings, last);
         assert!(mistakes[0].to_string().contains("line 3"), "{}", mistakes[0]);

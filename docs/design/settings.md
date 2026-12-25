@@ -293,6 +293,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
+| `privacy.allowed-overlays` | list of sandboxed apps that may draw over others | none | a | O | never |
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps.
 

@@ -11,16 +11,12 @@ fn list(items: &[&str]) -> Vec<String> {
 table! {
     /// How things look.
     pub struct Appearance {
-        /// Dark instead of light.
-        pub dark: bool = false => Appearance / Shown: "Dark Style" {
-            words: "night theme mode", gnome: &["org.gnome.desktop.interface color-scheme"],
+        /// Whether the desktop and its apps are light or dark.
+        pub style: Scheme = Scheme::Light => Appearance / Shown: "Style" {
+            words: "dark night light theme mode", gnome: &["org.gnome.desktop.interface color-scheme"],
         },
         /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
         pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
-        /// No motion that is only for show.
-        pub reduced_motion: bool = false => Accessibility / Shown: "Reduce Motion" {
-            words: "animations effects", gnome: &["org.gnome.desktop.interface enable-animations"], plugin: Plugin::Read,
-        },
         /// The cursor theme by its name, or the system's own.
         pub cursor: Option<String> = None => Appearance / Shown: "Cursor" {
             words: "mouse pointer theme", gnome: &["org.gnome.desktop.interface cursor-theme"],
@@ -36,6 +32,14 @@ table! {
         /// The icon theme, by the name of its folder.
         pub icons: String = "Adwaita".into() => Appearance / Shown: "Icons" {
             words: "theme", gnome: &["org.gnome.desktop.interface icon-theme"],
+        },
+    }
+
+    /// How things move.
+    pub struct Motion {
+        /// No motion that is only for show.
+        pub reduced: bool = false => Accessibility / Shown: "Reduce Motion" {
+            words: "animations effects", gnome: &["org.gnome.desktop.interface enable-animations"], plugin: Plugin::Read,
         },
     }
 
@@ -100,13 +104,13 @@ table! {
     }
 
     /// Who may do what others may not.
-    pub struct Access {
+    pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
-        pub programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
+        pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
             words: "record screen type clipboard permission", plugin: Plugin::Never,
         },
         /// Sandboxed apps that may draw over others, by app id.
-        pub overlays: Vec<String> = Vec::new() => Privacy / Advanced: "Allowed Overlays" {
+        pub allowed_overlays: Vec<String> = Vec::new() => Privacy / Advanced: "Allowed Overlays" {
             words: "game flatpak permission", plugin: Plugin::Never,
         },
     }
@@ -119,6 +123,14 @@ table! {
 }
 
 choices! {
+    /// Light or dark.
+    pub enum Scheme {
+        /// Dark text on light.
+        Light = "light": "Light",
+        /// Light text on dark.
+        Dark = "dark": "Dark",
+    }
+
     /// How many hours the clock counts to.
     pub enum Hours {
         /// 0 to 23.

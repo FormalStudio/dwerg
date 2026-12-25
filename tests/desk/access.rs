@@ -40,7 +40,7 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     assert_eq!(sees(None), [false, false, true, true]);
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, false]);
     assert!(!desk.connect_as(Client::Sandboxed).sees(OVERLAYS));
-    let toml = "[access]\noverlays = [\"org.example.Sandboxed\"]".into();
+    let toml = "[privacy]\nallowed-overlays = [\"org.example.Sandboxed\"]".into();
     desk.control(&control::Command::Settings { toml });
     assert!(desk.connect_as(Client::Sandboxed).sees(OVERLAYS), "one question gives it both");
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true]);
@@ -82,7 +82,7 @@ fn home() -> PathBuf {
 }
 
 fn allow(desk: &Desk, programs: &[&Path]) {
-    desk.control(&control::Command::Settings { toml: format!("[access]\nprograms = {programs:?}") });
+    desk.control(&control::Command::Settings { toml: format!("[privacy]\nallowed-programs = {programs:?}") });
 }
 
 fn started(desk: &Desk, program: &str) -> Command {
