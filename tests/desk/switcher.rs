@@ -81,13 +81,13 @@ fn apps_have_their_windows_under_them_after_a_while() {
 
 #[test]
 fn windows_are_shown_as_they_are_with_the_icon_of_their_app() {
-    let mut stage = Scene { settings: "appearance.style = \"light\"", ..scene() }.open();
+    let stage = Scene { settings: "appearance.style = \"light\"", ..scene() }.open();
     through_windows(&stage);
     hold(&stage, &[TAB]);
     golden!("shell", "switcher-windows", stage.desk.capture(1));
     let first = stage.windows[0].surface.clone();
-    stage.app.commit(&first, (400, 300), 0xff20_a040);
-    stage.app.sync();
+    stage.app.borrow_mut().commit(&first, (400, 300), 0xff20_a040);
+    stage.app.borrow_mut().sync();
     stage.settle();
     // The last tile has the window used longest ago.
     let [left, top, width, height] = place(&stage.desk.report());
