@@ -97,6 +97,39 @@ fn the_lock_begins_with_the_first_layout_and_leaves_the_sessions_alone() {
     }
 }
 
+/// Somebody writes a password and their finger is quicker. The rest of it is for nobody.
+#[test]
+fn what_is_still_typed_after_a_finger_is_no_apps() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    let mut typed = || {
+        app.sync();
+        app.forget();
+        tap(&desk, Z);
+        app.sync();
+        app.last(&app.keyboard, "Key {").is_some()
+    };
+    // A password ends with Enter, and a hand that rests or never does is not writing one.
+    for (is_password, rests, gap, swallowed) in [(true, 0, 0, 0), (false, 550, 0, 0), (false, 0, 400, 5)] {
+        lock(&desk);
+        let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
+        let way = screen.shell.as_ref().unwrap().get_lock(&screen.handle, ());
+        if is_password {
+            way.trying(1000, 0);
+        }
+        way.unlock();
+        screen.sync();
+        assert!(!desk.report().locked.0);
+        desk.advance(ms(rests));
+        for time in 0..swallowed {
+            assert!(!typed(), "{time}");
+            desk.advance(ms(gap));
+        }
+        assert!(typed(), "{is_password} {rests} {gap}");
+    }
+}
+
 #[test]
 fn an_app_that_has_the_pointer_to_itself_loses_it() {
     let desk = Desk::start(&["640x480"]);

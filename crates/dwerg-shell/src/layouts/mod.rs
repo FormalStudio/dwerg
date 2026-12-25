@@ -55,7 +55,7 @@ pub fn open(desktop: Entity<Desktop>, cx: &mut App) -> anyhow::Result<Entity<Lay
         Layouts { desktop, surface: None }
     });
     let options =
-        SurfaceOptions { role: Role::Switcher, name: NAME, display: None, size: whole(&Look::of(cx).desktop) };
+        SurfaceOptions { role: Role::Switcher, name: NAME.into(), display: None, size: whole(&Look::of(cx).desktop) };
     let (view, heard) = (layouts.clone(), layouts.downgrade());
     let listener = move |event, cx: &mut App| {
         if let SurfaceEvent::Update(serial) = event {

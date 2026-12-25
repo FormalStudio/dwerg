@@ -129,6 +129,10 @@ impl State {
     /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.
     /// All changes are one step, so a window goes to its new place at once, and a display that stays is not touched.
     pub fn set_outputs(&mut self, all: Vec<OutputInfo>) {
+        let all = self.beside_lid(all);
+        let stays = |id: OutputId| all.iter().any(|info| info.id == id);
+        let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
+        self.end_strokes(&goes);
         self.displays_come(&all);
         let held = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
@@ -180,6 +184,7 @@ impl State {
         }
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
+        self.share_lid();
     }
 
     /// Makes what clients and the scene know of a display, and gives what the layout is to know.

@@ -1441,6 +1441,7 @@ version = "0.1.0"
 dependencies = [
  "async-io",
  "dwerg-comp",
+ "dwerg-settings",
  "dwerg-test",
  "rustix 1.1.7",
  "tempfile",
@@ -1614,6 +1615,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
 ]
 
@@ -5803,7 +5805,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=d27ef0e43ad2db5086e04f0432429f9c0b7f32cc#d27ef0e43ad2db5086e04f0432429f9c0b7f32cc"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=20d6daf4b50589b055878f86c085b8d42fc45841#20d6daf4b50589b055878f86c085b8d42fc45841"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -6814,6 +6816,7 @@ checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
+ "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
  "wayland-server",

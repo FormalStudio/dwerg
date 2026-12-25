@@ -5,6 +5,10 @@ if [ "$1" = late ]; then
     [ "$(cat)" != late ]
     exit
 fi
+if [ "$1" = away ]; then
+    [ "$(cat)" != away ]
+    exit
+fi
 lock=$(sed -n 's/^PPid:\t//p' "/proc/$PPID/status")
 if [ "$1" = password ]; then
     echo >>"/tmp/dwerg-tries-$lock"

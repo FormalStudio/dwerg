@@ -14,7 +14,7 @@ const COMES: Duration = Duration::from_millis(200);
 const TURNS: Duration = Duration::from_millis(600);
 const GROWS: Style = Style::new(250, Curve::EaseOutQuad);
 /// GNOME's blue.
-const ACCENT: Color = Color { r: 0.208, g: 0.518, b: 0.894, a: 1. };
+pub(super) const ACCENT: Color = Color { r: 0.208, g: 0.518, b: 0.894, a: 1. };
 
 /// Where the window in the hand would go.
 pub(super) struct Mark {

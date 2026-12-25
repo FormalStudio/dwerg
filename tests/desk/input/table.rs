@@ -1,7 +1,11 @@
 //! Every row of the table of keys, by what comes of it.
 
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_settings::{Action, keys::Scope, records};
+use dwerg_settings::{
+    Action,
+    keys::{Cycle, Scope},
+    records,
+};
 
 use super::{keys::keys, *};
 use crate::windows::{
@@ -83,6 +87,8 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::WorkspaceFirst | Action::WorkspaceLast => of("Workspace {"),
         Action::ToWorkspace(_) | Action::ToWorkspaceNext | Action::ToWorkspacePrevious => of("Window {"),
         Action::ToWorkspaceFirst | Action::ToWorkspaceLast => of("Window {"),
+        Action::Switch { which: Cycle::AltTab | Cycle::SuperTab | Cycle::OfApp, .. } => of("Switcher {"),
+        Action::Switch { .. } => of("Focus {"),
         Action::InputNext | Action::InputPrevious => of("ActiveLayout {"),
         Action::ChooseLayout => of("WorkspaceLayout {"),
         Action::Lock => of("Locked"),

@@ -4,6 +4,7 @@
 //! for WP 2P.
 
 mod desktop;
+mod dialogs;
 mod drag;
 mod motion;
 mod parts;
@@ -20,7 +21,7 @@ use dwerg_protocol::server::{
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
-use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Scene, Snap, Value};
+use dwerg_scene::{Color, Content, ContentId, Material, Node, NodeId, ProgressId, RectValue, Snap, Value};
 use smithay::{
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource, WEnum, protocol::wl_surface::WlSurface,
@@ -36,6 +37,7 @@ use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
     desktop::Layer,
+    input::hotkeys::is_shells,
     lock::LockObject,
     output::Reserver,
     state::ClientState,
@@ -187,19 +189,6 @@ impl Shell {
         }
     }
 
-    fn info(&self, scene: &Scene) -> Vec<SurfaceInfo> {
-        let info = |s: &RoleSurface| SurfaceInfo {
-            role: s.role.into(),
-            name: s.name.clone(),
-            output: s.on,
-            picture: s.node.and_then(|_| picture_size(&s.surface)),
-            rect: s.node.and_then(|node| scene.node(node)).map(|node| node.rect.at_rest()),
-            open: s.open,
-            commits: s.commits,
-        };
-        self.surfaces.iter().map(info).collect()
-    }
-
     fn of(&mut self, object: &DwergSurfaceV1) -> Option<&mut RoleSurface> {
         self.surfaces.iter_mut().find(|s| s.object == *object)
     }
@@ -211,12 +200,12 @@ impl Shell {
 
 /// Roles that go with the output in use when they are made without one.
 fn follows(role: Role) -> bool {
-    matches!(role, Role::Popup | Role::Banner | Role::Switcher | Role::Dialog | Role::DragIcon)
+    matches!(role, Role::Popup | Role::Banner | Role::Switcher | Role::Dialog | Role::WindowDialog | Role::DragIcon)
 }
 
 /// Roles the shell or a key opens and closes.
 fn opens(role: Role) -> bool {
-    matches!(role, Role::Popup | Role::Banner | Role::Osd | Role::Switcher | Role::Dialog)
+    matches!(role, Role::Popup | Role::Banner | Role::Osd | Role::Switcher | Role::Dialog | Role::WindowDialog)
 }
 
 /// Whether a surface that does not open and close by itself can be seen.
@@ -242,7 +231,20 @@ fn material(role: Role) -> Option<Material> {
 impl State {
     /// All surfaces of the shell.
     pub fn shell_surfaces(&self) -> Vec<SurfaceInfo> {
-        self.shell.info(&self.scene)
+        let info = |s: &RoleSurface| {
+            let output = self.outputs.rect(s.on).unwrap_or_default();
+            let on_output = |rect: Rect| Rect { x: rect.x - output.x, y: rect.y - output.y, ..rect };
+            SurfaceInfo {
+                role: s.role.into(),
+                name: s.name.clone(),
+                output: s.on,
+                picture: s.node.and_then(|_| picture_size(&s.surface)),
+                rect: self.shell_rect(&s.surface).map(on_output),
+                open: s.open,
+                commits: s.commits,
+            }
+        };
+        self.shell.surfaces.iter().map(info).collect()
     }
 
     /// The switcher that is open, also while it goes away.
@@ -357,7 +359,7 @@ impl State {
         let (role, on, root) = (s.role, s.on, s.surface.clone());
         let first = s.node.is_none();
         if first {
-            let Some(layer) = self.desktop.layer(on, place::layer(role)) else { return };
+            let Some(layer) = self.holder(i) else { return };
             let node = Node {
                 material: material(role),
                 shadows: place::shadow(role).into_iter().map(Into::into).collect(),
@@ -441,7 +443,10 @@ impl State {
     fn place(&mut self, i: usize, size: Size) {
         let frame = self.frame_part(i);
         let s = &self.shell.surfaces[i];
-        let (Some(node), Some(output)) = (s.node, self.outputs.rect(s.on)) else { return };
+        let window = s.window().and_then(|id| self.desktop.layout().window(id));
+        let (Some(node), Some(output)) = (s.node, window.map(|window| window.rect).or(self.outputs.rect(s.on))) else {
+            return;
+        };
         let size = frame.as_ref().map_or(size, |frame| frame.first().size());
         let spot = match s.role {
             Role::BarItem => self.anchor(i).map(Spot::Under),
@@ -553,7 +558,12 @@ impl State {
     fn follow(&mut self, i: usize) {
         let s = &self.shell.surfaces[i];
         let rests = s.fixed.is_none() && !s.open && s.motion.is_none();
-        if let Some(output) = self.output_in_use().filter(|output| rests && s.on != *output) {
+        let to = match s.role {
+            Role::Switcher => self.output_of_switcher(i),
+            Role::WindowDialog => self.output_of_dialog(i),
+            _ => self.output_in_use(),
+        };
+        if let Some(output) = to.filter(|output| rests && s.on != *output) {
             self.move_to(i, output);
         }
     }
@@ -561,12 +571,12 @@ impl State {
     fn move_to(&mut self, i: usize, output: OutputId) {
         let s = &mut self.shell.surfaces[i];
         let from = std::mem::replace(&mut s.on, output);
-        let (root, node, role, configured) = (s.surface.clone(), s.node, s.role, s.sent.is_some());
+        let (root, node, configured) = (s.surface.clone(), s.node, s.sent.is_some());
         if let Some(new) = self.outputs.output(output) {
             new.enter(&root);
         }
         let left = self.tree_enters(&root);
-        if let (Some(node), Some(layer)) = (node, self.desktop.layer(output, place::layer(role))) {
+        if let (Some(node), Some(layer)) = (node, self.holder(i)) {
             self.scene.reparent(node, layer);
         }
         if configured {
@@ -648,12 +658,14 @@ impl State {
     /// The shell's surface that has the keyboard.
     pub(crate) fn shell_focus(&self) -> Option<WlSurface> {
         let view = self.desktop.view();
+        let focus = self.desktop.layout().focus();
         let takes = |s: &&RoleSurface| {
             s.node.is_some()
                 && (s.open || visible(s.role, view))
                 && match s.role {
                     Role::Lock | Role::Dialog | Role::Search => true,
                     Role::Popup => s.typing.is_none(),
+                    Role::WindowDialog => focus.is_some() && s.window() == focus,
                     _ => s.keyboard,
                 }
         };
@@ -662,7 +674,8 @@ impl State {
             return of(Role::Lock).map(|s| s.surface.clone());
         }
         // Search always wants the keyboard, so a dash behind it would never get what it asks for.
-        let order = [Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel];
+        let order =
+            [Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel, Role::WindowDialog];
         order.into_iter().find_map(of).map(|s| s.surface.clone())
     }
 
@@ -680,7 +693,9 @@ impl State {
                 closed = true;
             }
         }
-        closed
+        // It may be about to open.
+        let on_switcher = on.is_some_and(|i| self.shell.surfaces[i].role == Role::Switcher);
+        closed | (!on_switcher && self.end_held(Reason::Pointer))
     }
 
     /// The popup of the shell that is open.
@@ -697,6 +712,14 @@ impl State {
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
     pub(crate) fn is_modal(&self) -> bool {
         self.is_locked() || self.dialog().is_some()
+    }
+
+    /// Whether what has the keyboard asks the user on behalf of the desktop. A program that types there would answer for the
+    /// user, and an input method would hear the answer. All of the shell's does, a new role as well, apart from the search
+    /// entry: keys choose and press in the others. That one has a field in use says nothing, as GPUI says it of each.
+    pub(crate) fn asks_for_desktop(&self, focus: Option<&WlSurface>) -> bool {
+        let is_search = |of: &WlSurface| self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *of);
+        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !is_search(focus))
     }
 
     /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.
@@ -742,6 +765,8 @@ impl State {
     pub(crate) fn shell_rect(&self, root: &WlSurface) -> Option<Rect> {
         let s = &self.shell.surfaces[self.shell.index(root)?];
         let (output, rect) = (self.outputs.rect(s.on)?, self.scene.node(s.node?)?.rect.at_rest());
+        let window = s.window().and_then(|id| self.desktop.layout().window(id));
+        let output = window.map_or(output, |window| window.rect);
         Some(Rect::new(output.x + rect.x, output.y + rect.y, rect.width, rect.height))
     }
 

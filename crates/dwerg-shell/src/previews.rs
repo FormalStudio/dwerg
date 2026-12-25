@@ -75,7 +75,8 @@ pub fn open(
             parts: Vec::new(),
         }
     });
-    let options = SurfaceOptions { role: Role::Labels, name: "", display: Some(display), size: size(px(1.), px(1.)) };
+    let options =
+        SurfaceOptions { role: Role::Labels, name: "".into(), display: Some(display), size: size(px(1.), px(1.)) };
     let view = previews.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
     previews.update(cx, |previews, cx| {
