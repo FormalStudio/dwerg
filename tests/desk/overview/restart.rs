@@ -94,7 +94,7 @@ fn the_third_end_in_a_minute_takes_the_plugins_and_says_so() {
 }
 
 /// Puts a `systemd-run` where the compositor finds it, and a systemd beside it.
-fn systemd_run(desk: &Desk, text: &str) {
+pub fn systemd_run(desk: &Desk, text: &str) {
     std::fs::create_dir_all(desk.dir().join("systemd/private")).unwrap();
     std::fs::create_dir_all(desk.dir().join("bin")).unwrap();
     let file = desk.dir().join("bin/systemd-run");

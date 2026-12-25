@@ -7,12 +7,16 @@ use toml::{
 
 use crate::{
     Origin, get,
+    keys::KeyboardLayout,
     parse::{Broken, Lines, parse, plain},
     record::{self, Form, Kind, Plugin},
 };
 
 /// More of them help nobody, and a file can have as many as it has bytes.
 pub(crate) const MOST: usize = 100;
+
+/// Lists of tables with what each of them does nothing without.
+const NEEDS: [(&str, &[&str]); 2] = [("keys.command", &["shortcut", "command"]), ("input.device", &["name"])];
 
 /// Something in a layer that does not count.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -32,12 +36,17 @@ pub struct Mistake {
 /// The keys of a layer that are right, and what the others were `before`. After a hundred mistakes one more says how many
 /// there are besides. A text that is no TOML leaves all of them as they were.
 pub(crate) fn layer(origin: &Origin, text: &str, before: Option<&Table>) -> (Table, Vec<Mistake>) {
+    check(origin, text, before, true)
+}
+
+/// The same, with or without what is right and does nothing.
+fn check(origin: &Origin, text: &str, before: Option<&Table>, idle: bool) -> (Table, Vec<Mistake>) {
     let lines = Lines::of(text.as_bytes());
     let root = match parse(text) {
         Ok(root) => root,
         Err(broken) => return (before.cloned().unwrap_or_default(), vec![mistake(origin, &lines, broken)]),
     };
-    let mut check = Check { origin, lines, before, mistakes: Vec::new(), more: 0 };
+    let mut check = Check { origin, lines, before, idle, mistakes: Vec::new(), more: 0 };
     let good = check.table(&record::root().kind, None, root, &mut Vec::new());
     let Check { mut mistakes, more, .. } = check;
     mistakes.sort_by_key(|mistake| mistake.line);
@@ -77,7 +86,8 @@ pub(crate) fn one(path: &[String], value: &Value) -> Result<(), String> {
         all = Table::from_iter([(name.clone(), all)]).into();
     }
     let text = toml::to_string(&all).map_err(|error| error.to_string())?;
-    let (_, mistakes) = layer(&Origin::User, &text, None);
+    // Who fills in a form one field after another writes what does nothing yet.
+    let (_, mistakes) = check(&Origin::User, &text, None, false);
     mistakes.into_iter().next().map_or(Ok(()), |Mistake { key, error, .. }| Err(format!("{key}: {error}")))
 }
 
@@ -92,6 +102,8 @@ struct Check<'a> {
     origin: &'a Origin,
     lines: Lines,
     before: Option<&'a Table>,
+    /// Whether to tell of what is right and does nothing.
+    idle: bool,
     mistakes: Vec<Mistake>,
     /// How many there are after the most that are told.
     more: usize,
@@ -149,16 +161,26 @@ impl Check<'_> {
                 let DeValue::Array(values) = value.into_inner() else { return None };
                 let mut good = Vec::new();
                 for (number, value) in values.into_iter().enumerate() {
+                    let lacking = lacking(path, value.get_ref()).filter(|_| self.idle);
                     path.push(Step::At(number));
+                    if let Some(lacking) = lacking {
+                        self.tell(path, Some(value.span().start), || format!("it does nothing without a {lacking}"));
+                    }
                     good.extend(self.value(each, None, (value.span().start, value), path));
                     path.pop();
                 }
                 Some(Value::Array(good))
             }
-            _ => match plain(value).and_then(|value| form.check(&value, range).map(|()| value)) {
-                Ok(value) => Some(value),
-                Err(error) => self.wrong(path, at, || error),
-            },
+            kind => {
+                let idle = if self.idle { idle_layouts(kind, value.get_ref()) } else { Vec::new() };
+                match plain(value).and_then(|value| form.check(&value, range).map(|()| value)) {
+                    Ok(value) => {
+                        idle.into_iter().for_each(|(at, why)| self.tell(path, Some(at), || why));
+                        Some(value)
+                    }
+                    Err(error) => self.wrong(path, at, || error),
+                }
+            }
         }
     }
 
@@ -175,11 +197,44 @@ impl Check<'_> {
             self.more += 1;
             return;
         }
-        let names = path.iter().filter_map(|step| if let Step::Name(name) = step { Some(name.clone()) } else { None });
-        let key = record::key(&names.collect::<Vec<_>>());
+        let key = key_of(path);
         let line = at.map(|at| self.lines.number(at));
         self.mistakes.push(Mistake { origin: self.origin.clone(), key, line, error: error() });
     }
+}
+
+fn key_of(path: &[Step]) -> String {
+    let names = path.iter().filter_map(|step| if let Step::Name(name) = step { Some(name.clone()) } else { None });
+    record::key(&names.collect::<Vec<_>>())
+}
+
+/// What a table in the list at a path does nothing without, and does not have.
+fn lacking(path: &[Step], value: &DeValue<'_>) -> Option<&'static str> {
+    let key = key_of(path);
+    let (_, needs) = NEEDS.iter().find(|(list, _)| *list == key)?;
+    needs.iter().find(|name| value.get(**name).is_none()).copied()
+}
+
+/// Where in a list of layouts one is that is never in use, and why.
+fn idle_layouts(kind: &Kind, value: &DeValue<'_>) -> Vec<(usize, String)> {
+    let is_layouts = matches!(kind, Kind::List(each) if matches!(each.kind, Kind::KeyboardLayout));
+    let (mut used, mut idle) = (Vec::new(), Vec::new());
+    for value in value.as_array().into_iter().flatten().filter(|_| is_layouts) {
+        let layout = value.get_ref().as_str().and_then(|text| KeyboardLayout::try_from(text.to_owned()).ok());
+        let Some(layout) = layout else { continue };
+        let name = String::from(layout.clone());
+        if used.contains(&layout) {
+            idle.push((value.span().start, format!("\"{name}\" is there twice")));
+        } else if used.len() == KeyboardLayout::MOST {
+            idle.push((
+                value.span().start,
+                format!("\"{name}\" is one more than the {} that can be in use", used.len()),
+            ));
+        } else {
+            used.push(layout);
+        }
+    }
+    idle
 }
 
 #[cfg(test)]
@@ -213,7 +268,7 @@ mod tests {
     /// What of a [`File`] is right, and where the mistakes are.
     fn file(text: &str) -> (File, Vec<(Option<usize>, String)>) {
         let lines = Lines::of(text.as_bytes());
-        let mut check = Check { origin: &Origin::User, lines, before: None, mistakes: Vec::new(), more: 0 };
+        let mut check = Check { origin: &Origin::User, lines, before: None, idle: true, mistakes: Vec::new(), more: 0 };
         let good = check.table(&File::kind(), None, parse(text).ok().unwrap(), &mut Vec::new());
         let mut told: Vec<_> = check.mistakes.into_iter().map(|mistake| (mistake.line, mistake.key)).collect();
         told.sort();
@@ -295,6 +350,59 @@ mod tests {
             assert_eq!(mistakes.len(), MOST + 1, "{name}");
             assert!(mistakes[MOST].error.starts_with("and "), "{name}: {}", mistakes[MOST]);
             assert!(mistakes[MOST - 1].line.is_some_and(|line| line <= MOST + 1), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_does_nothing_is_told_with_its_line_and_the_rest_counts() {
+        let text = "[[keys.command]]\nname = 'one'\ncommand = 'foot'\n\
+                    [[keys.command]]\nshortcut = 'Super+x'\n\
+                    [[keys.command]]\nshortcut = 'Super+y'\ncommand = 'foot'\n\
+                    [[input.device]]\nspeed = 0.5\n\
+                    [keyboard]\nlayouts = ['es', 'us(intl)', 'es',\n'de', 'fr',\n'it']\n";
+        let (good, mistakes) = layer(&Origin::User, text, None);
+        let told: Vec<_> = mistakes.iter().map(|mistake| mistake.to_string()).collect();
+        assert_eq!(
+            told,
+            [
+                "User: line 1: keys.command: it does nothing without a shortcut",
+                "User: line 4: keys.command: it does nothing without a command",
+                "User: line 9: input.device: it does nothing without a name",
+                "User: line 12: keyboard.layouts: \"es\" is there twice",
+                "User: line 14: keyboard.layouts: \"it\" is one more than the 4 that can be in use",
+            ]
+        );
+        assert_eq!(good, text.parse().unwrap());
+        let commands = text.parse::<Table>().unwrap()["keys"]["command"].clone();
+        assert_eq!(one(&["keys".into(), "command".into()], &commands), Ok(()), "it can be written");
+        // What is there and wrong is told once.
+        let (_, mistakes) = layer(&Origin::User, "[[keys.command]]\nshortcut = 3\ncommand = 'foot'", None);
+        assert_eq!(mistakes.len(), 1, "{mistakes:?}");
+    }
+
+    #[test]
+    fn a_mistake_says_what_is_wrong_and_lists_no_more_than_a_few_choices() {
+        let error = |text: &str| layer(&Origin::User, text, None).1[0].error.clone();
+        for (text, says) in [
+            ("keys.close = ['Hyper+q']", "\"Hyper\" is not Super, Ctrl, Alt or Shift"),
+            ("keyboard.layouts = ['es', 'u s']", "\"u s\" is no layout"),
+            ("[[keys.command]]\nshortcut = 'Super+x'\ncommand = \"foot 'a\"", "has no end"),
+        ] {
+            let error = error(text);
+            assert!(error.starts_with("it has to be a ") && error.contains(says), "{error}");
+        }
+        assert_eq!(error("keys.super = 'land'"), "there is no action \"land\"");
+        assert_eq!(error("gestures.four-hold = 'fly'"), "there is no action \"fly\"");
+        assert!(error("overview.hot-corner = 'middle'").ends_with("\"bottom-left\" or \"bottom-right\""));
+        for record in record::records() {
+            for wrong in [Value::Integer(-1), Value::String("\0".into())] {
+                let error = record.form.check(&wrong, None).err();
+                assert!(
+                    error.as_ref().is_none_or(|error| (1..400).contains(&error.len())),
+                    "{}: {error:?}",
+                    record.key
+                );
+            }
         }
     }
 }

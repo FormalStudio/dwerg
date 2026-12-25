@@ -7,6 +7,7 @@
 //! | `bench` | 1E |
 //! | `binary`, `frames`, `latch`, `shell` | the core owner |
 //! | `memory` | 1G |
+//! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
@@ -23,6 +24,7 @@ mod costs;
 mod dash;
 mod frames;
 mod guests;
+mod input;
 mod latch;
 mod memory;
 mod overview;
