@@ -133,9 +133,10 @@ fn a_window_and_its_dialog_are_one_preview_that_grows_and_is_clicked_as_a_whole(
     desk.advance(ms(400));
     desk.frame();
     let [window, dialog, other] = [1, 2, 3].map(|number| drawn(&desk, number));
-    let near = |a: f64, b: f64| assert!((a - b).abs() < 0.5, "{a} {b}, {window:?} {dialog:?}");
+    // Edges are on whole pixels.
+    let near = |a: f64, b: f64| assert!((a - b).abs() <= 1., "{a} {b}, {window:?} {dialog:?}");
     let middle = |[x, y, width, height]: [f64; 4]| (x + width / 2., y + height / 2.);
-    near(dialog[2] / window[2], 500. / 300.);
+    near(dialog[2], window[2] * 500. / 300.);
     near(middle(dialog).0, middle(window).0);
     near(middle(dialog).1, middle(window).1);
     assert!(dialog[0] + dialog[2] <= other[0] || other[0] + other[2] <= dialog[0], "{dialog:?} {other:?}");
