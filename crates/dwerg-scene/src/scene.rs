@@ -643,9 +643,9 @@ mod tests {
     fn neighbours_that_move_meet_on_a_pixel_at_every_moment_however_often_they_turn() {
         let mut scene = Scene::new();
         let output = OutputId::new(1).unwrap();
-        let root = scene.set_output(output, (2000, 100), 1.5, Color::default());
-        // Three beside each other, whose edges are between pixels at this scale.
-        let edges = [0., 333., 701., 1034.];
+        let root = scene.set_output(output, (3000, 100), 1.5, Color::default());
+        // Three beside each other, whose edges are between pixels at this scale and stay on the output.
+        let edges = [401., 734., 1102., 1435.];
         let content = || Content::Color(Color::from_argb(0xffff_0000).into());
         let nodes = [0, 1, 2].map(|i| {
             let rect = Rect::new(edges[i], 0., edges[i + 1] - edges[i], 100.);
