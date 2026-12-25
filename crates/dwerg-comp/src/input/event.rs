@@ -122,6 +122,7 @@ impl State {
             }
             E::KeyLost { key } => {
                 self.cancel_switch(Reason::Desktop);
+                self.end_choice(false);
                 self.key(key, false);
             }
             E::PointerTo(to) => self.pointer_goes_to(to),
@@ -143,6 +144,7 @@ impl State {
             E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
         }
         self.press_ends();
+        self.look_at_click();
         if !waited && self.input.waiting.waits(now) {
             // One that is planned may be early.
             self.replan();

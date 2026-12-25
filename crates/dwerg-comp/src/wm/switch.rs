@@ -15,6 +15,9 @@ use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 use super::mark::ACCENT;
 use crate::{State, TimerId};
 
+/// The surface of the shell that shows the windows.
+const NAME: &str = "switcher";
+
 /// Codes of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
 const TAB: u32 = 15;
@@ -344,7 +347,7 @@ impl State {
             for to in self.shell_desktops() {
                 to.switcher(choice.selected().raw(), windows.clone(), counts.clone(), choice.mode());
             }
-            self.show_switcher();
+            self.show_switcher(NAME);
         } else {
             self.frame_switch();
         }
@@ -407,7 +410,7 @@ impl State {
         let family = self.desktop.layout().windows().filter(|window| self.head(window.id) == selected);
         let last = family.last().map_or(selected, |window| window.id);
         self.apply(Command::ActivateWindow(last));
-        self.hide_switcher(Reason::Key);
+        self.hide_switcher(NAME, Reason::Key);
     }
 
     /// Ends a switch where it began. False when there is none.
@@ -415,7 +418,7 @@ impl State {
         if self.take_switch().is_none() {
             return false;
         }
-        self.hide_switcher(reason);
+        self.hide_switcher(NAME, reason);
         self.refresh_focus();
         true
     }

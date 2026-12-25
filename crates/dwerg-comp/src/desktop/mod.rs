@@ -231,6 +231,8 @@ impl State {
         }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
+            // A workspace without windows can have got another layout.
+            self.tell_shell(&[]);
             return if picked {
                 self.refresh_focus()
             };
@@ -256,6 +258,7 @@ impl State {
                 }
             }
         }
+        self.look_at_choice();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();

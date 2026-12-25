@@ -115,6 +115,13 @@ recording on Windows, for the same report. None of them takes a lock: start thos
 `spikes/two-gpus/game-on-screens.sh` does. A flip says that the screen got a frame, not that the game drew it, so read its numbers
 next to the game's.
 
+## The shell's memory at two commits
+
+`dev/lab/shell-memory` builds both and measures the shell alone and with seven popups kept ready, in use and at rest: its memory, and the bytes GPUI asks
+`wgpu` for, which are the same with every driver. The commits are in the script, `--before` and `--after` name others. By itself it draws with the software
+renderer in the build container. `--gpu <ssh>` runs it on another machine, x86-64 or ARM, and adds what that GPU's driver says. The machine needs
+Python and Mesa, and gets a folder in `/var/tmp` that is removed at the end.
+
 ## Drop in a Dwerg build
 
 Put the build in `artifacts/lab-payload/aarch64/` for the studio and `artifacts/lab-payload/x86_64/` for the g815, either as

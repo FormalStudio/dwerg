@@ -8,6 +8,12 @@ pub const PIN: &str = "Pin to Dash";
 pub const UNPIN: &str = "Unpin";
 pub const QUIT: &str = "Quit";
 
+/// The ways the windows of a workspace can be laid out.
+pub const WINDOW_LAYOUT: &str = "Window Layout";
+pub const FREE: &str = "Free";
+pub const SPLIT: &str = "Split";
+pub const SCROLLING: &str = "Scrolling";
+
 pub const WINDOW_MENU: &str = "Window Menu";
 pub const HIDE: &str = "Hide";
 pub const MAXIMIZE: &str = "Maximize";

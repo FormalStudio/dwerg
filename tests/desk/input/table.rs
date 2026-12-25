@@ -90,6 +90,7 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::Switch { which: Cycle::AltTab | Cycle::SuperTab | Cycle::OfApp, .. } => of("Switcher {"),
         Action::Switch { .. } => of("Focus {"),
         Action::InputNext | Action::InputPrevious => of("ActiveLayout {"),
+        Action::ChooseLayout => of("WorkspaceLayout {"),
         Action::Lock => of("Locked"),
         other => panic!("what comes of {}?", other.name()),
     }

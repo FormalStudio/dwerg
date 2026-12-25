@@ -246,9 +246,10 @@ impl State {
         self.shell.surfaces.iter().map(info).collect()
     }
 
-    /// The switcher in the scene, also while it goes away.
+    /// The switcher that is open, also while it goes away.
     pub(crate) fn switcher_node(&self) -> Option<NodeId> {
-        self.shell.surfaces.iter().find(|s| s.role == Role::Switcher)?.node
+        let seen = |s: &&RoleSurface| s.role == Role::Switcher && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().find(seen)?.node
     }
 
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
@@ -300,7 +301,8 @@ impl State {
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
-        if pending.ready.is_some() && pending.ready == s.update {
+        let answers = pending.ready.is_some() && pending.ready == s.update;
+        if answers {
             s.update = None;
         }
         if pending.resize {
@@ -320,6 +322,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers {
+            self.click_was_heard(root);
+        }
         self.handed_over(root);
         true
     }
@@ -553,7 +558,7 @@ impl State {
         let s = &self.shell.surfaces[i];
         let rests = s.fixed.is_none() && !s.open && s.motion.is_none();
         let to = match s.role {
-            Role::Switcher => self.output_of_switcher(),
+            Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
             _ => self.output_in_use(),
         };

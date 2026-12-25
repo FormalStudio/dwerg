@@ -274,6 +274,14 @@ impl State {
         hands.iter().any(|down| !down.is_empty()) || !seats.fingers.is_empty()
     }
 
+    /// Whether a button or a finger is down that went down on this surface.
+    pub(crate) fn is_pressed_on(&self, root: &WlSurface) -> bool {
+        let is_there = |on: Option<&WlSurface>| on.is_some_and(|on| root_of(on) == *root);
+        let pointer = self.seats.pointer_handle().and_then(|pointer| pointer.current_focus());
+        !self.seats.pressed_buttons.is_empty() && is_there(pointer.as_ref())
+            || self.seats.fingers.values().any(|down| is_there(down.on.as_ref()))
+    }
+
     /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event
     /// loop, since that goes through all of the scene, and every commit of every client asks for it.
     pub(crate) fn refresh_pointer(&mut self) {
@@ -519,6 +527,7 @@ impl State {
         }
         let ended = pressed
             && (self.key_switches(key)
+                || self.choice_takes(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
@@ -541,6 +550,7 @@ impl State {
             }
             self.look_at_layout();
             self.look_at_num_lock();
+            self.look_at_held();
             return false;
         }
         if pressed {
@@ -557,6 +567,7 @@ impl State {
         }
         self.look_at_layout();
         self.look_at_num_lock();
+        self.look_at_held();
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
@@ -575,6 +586,7 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
+        self.look_at_choice();
         self.leave_covered_layer();
         self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();

@@ -26,7 +26,7 @@ pub(super) struct Down {
     /// Where on the desktop it was put.
     at: Point,
     /// The surface that was there.
-    on: Option<WlSurface>,
+    pub on: Option<WlSurface>,
 }
 
 impl State {
