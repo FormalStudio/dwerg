@@ -588,6 +588,13 @@ impl Tty {
     }
 }
 
+/// The seat was given back before this, and the card is not ours any more. The kernel shows the console again by itself.
+impl Drop for Tty {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
 /// Of a frame that nobody sees.
 fn unseen() -> Presented {
     Presented { at: now(), sequence: 0, kind: Kind::empty() }

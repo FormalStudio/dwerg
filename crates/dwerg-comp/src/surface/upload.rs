@@ -5,9 +5,12 @@
 //! The thread gets the memory of a buffer and nothing of the client's objects, which belong to the main thread: it is that one
 //! that ends a client whose file is too short.
 
-use std::sync::{
-    Arc, Mutex, OnceLock, PoisonError,
-    mpsc::{self, Receiver},
+use std::{
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        mpsc::{self, Receiver},
+    },
+    thread::JoinHandle,
 };
 
 use smithay::{
@@ -149,12 +152,23 @@ struct UnderWay {
 #[derive(Default)]
 pub(crate) struct Uploads {
     thread: Option<mpsc::Sender<Order>>,
+    end: Option<JoinHandle<()>>,
     under_way: Vec<UnderWay>,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
     /// The thread ends in the middle of its next picture.
     #[cfg(feature = "test-control")]
     pub(crate) breaks: bool,
+}
+
+/// The thread's context must be gone before the process ends, which takes the driver away from under it.
+impl Drop for Uploads {
+    fn drop(&mut self) {
+        self.thread = None;
+        if let Some(Err(_)) = self.end.take().map(JoinHandle::join) {
+            tracing::warn!("the thread for large pictures ended in the middle of one");
+        }
+    }
 }
 
 /// The surface shows something that the thread does not read, so its textures say nothing about the next large picture.
@@ -294,7 +308,8 @@ impl State {
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
         let thread = std::thread::Builder::new().name("upload".into());
-        thread.spawn(move || read_all(context, &work, &tell)).map_err(|error| error.to_string())?;
+        let thread = thread.spawn(move || read_all(context, &work, &tell));
+        self.surfaces.uploads.end = Some(thread.map_err(|error| error.to_string())?);
         Ok(jobs)
     }
 }
