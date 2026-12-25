@@ -8,7 +8,7 @@ use crate::{
     dash::{self, Dash, Typed},
     look::Look,
     model::{Action, Desktop},
-    panel::{self, Panel, Shown},
+    panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
@@ -53,6 +53,31 @@ impl Shell {
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         shell
+    }
+
+    /// Puts other settings in place of the ones in use. What stays the same draws nothing, since this comes in the middle
+    /// of a motion too: an app that is let go in the dash is written into the file.
+    pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.settings, settings);
+        let settings = &self.settings;
+        let is_other = Look::set(settings, cx);
+        if before.clock != settings.clock {
+            self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
+        }
+        self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
+        if is_other || before.bar != settings.bar {
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
+        }
+        if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
+        {
+            dash.update(cx, |dash, cx| dash.set_largest(settings.dock.icon_size, cx));
+        }
+        if is_other {
+            self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
+            if let Some(search) = &self.search {
+                search.update(cx, |search, cx| search.measure(cx));
+            }
+        }
     }
 
     /// Does what a key that opens no surface is for.

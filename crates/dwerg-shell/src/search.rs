@@ -61,6 +61,22 @@ impl Search {
         &self.field
     }
 
+    /// Has the size that the style gives it.
+    pub fn measure(&self, cx: &mut App) {
+        let Some(surface) = self.surface.clone() else { return };
+        cx.defer(move |cx| {
+            let wanted = Look::of(cx).overview.entry_size();
+            let done = surface.window().update(cx, |_, window, _| {
+                if window.viewport_size() != wanted {
+                    window.resize(wanted);
+                }
+            });
+            if let Err(error) = done {
+                tracing::debug!("the search entry went with its display: {error}");
+            }
+        });
+    }
+
     /// Takes it off its display.
     pub fn remove(&mut self, cx: &mut App) {
         let Some(surface) = self.surface.take() else { return };
