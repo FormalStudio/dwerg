@@ -13,7 +13,13 @@ use dwerg_ui::{
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Pointer, scroll::PAGE_FADE, selection::track_at, shell::MENU_RADIUS};
+use nd_adwaita::{
+    Pointer,
+    menu::{self, COLUMN, Mark},
+    scroll::PAGE_FADE,
+    selection::track_at,
+    shell::MENU_RADIUS,
+};
 
 use crate::surface;
 
@@ -22,8 +28,19 @@ use crate::surface;
 pub struct Row {
     /// What it says.
     pub label: SharedString,
+    /// Whether it can be chosen now.
+    pub enabled: bool,
+    /// Whether it is on, for one that is turned on and off.
+    pub on: Option<bool>,
     /// Does it.
     pub run: Rc<dyn Fn(&mut App)>,
+}
+
+impl Row {
+    /// One that can be chosen.
+    pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut App) + 'static) -> Self {
+        Self { label: label.into(), enabled: true, on: None, run: Rc::new(run) }
+    }
 }
 
 /// Where a menu opens.
@@ -46,6 +63,50 @@ const PADDING: Pixels = px(6.);
 const ROW: Size<Pixels> = Size { width: px(12.), height: px(9.) };
 const WIDEST: f32 = 400.;
 const NARROWEST: f32 = 220.;
+/// How strong a row is that can not be chosen.
+const FAINT: f32 = 0.5;
+
+/// How a menu goes away.
+pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// What is in a menu, and how large that makes it.
+pub struct Sheet {
+    /// The rows, with nothing for each line between two sections.
+    lines: Vec<Option<Row>>,
+    size: Size<Pixels>,
+    style: Style,
+}
+
+impl Sheet {
+    /// Measured with the letters of a window, and no higher than there is room for.
+    pub fn new(sections: Vec<Vec<Row>>, style: Style, room: Pixels, window: &Window) -> Self {
+        let mut lines = Vec::new();
+        for section in sections.into_iter().filter(|section| !section.is_empty()) {
+            lines.extend((!lines.is_empty()).then_some(None));
+            lines.extend(section.into_iter().map(Some));
+        }
+        let widest = lines
+            .iter()
+            .flatten()
+            .map(|row| style.text_width(&row.label, Type::Body, window))
+            .fold(px(0.), Pixels::max);
+        let mark = if has_marks(&lines) { COLUMN } else { px(0.) };
+        let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2. + mark;
+        let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
+        let height = height(&heights(&lines, &style), room - around(&style)) + around(&style);
+        Self { lines, size: size(width.ceil(), height.ceil()), style }
+    }
+
+    /// How large the menu is.
+    pub fn size(&self) -> Size<Pixels> {
+        self.size
+    }
+}
+
+/// Whether there is a row that is turned on and off, so that all leave room for a mark.
+fn has_marks(lines: &[Option<Row>]) -> bool {
+    lines.iter().flatten().any(|row| row.on.is_some())
+}
 
 /// An open menu. It closes after a row was chosen, at Escape and at a press outside of it.
 pub struct Menu {
@@ -54,6 +115,9 @@ pub struct Menu {
     name: SharedString,
     style: Style,
     size: Size<Pixels>,
+    /// What is round it in its window, for a shadow of its own.
+    margin: Pixels,
+    close: Close,
     focus: Vec<FocusHandle>,
     /// The menu's own, while no row has it.
     all: FocusHandle,
@@ -77,18 +141,7 @@ pub fn open(
     window: &Window,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Menu>> {
-    let style = style.on(window);
-    let mut lines = Vec::new();
-    for section in sections.into_iter().filter(|section| !section.is_empty()) {
-        lines.extend((!lines.is_empty()).then_some(None));
-        lines.extend(section.into_iter().map(Some));
-    }
-    let widest =
-        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
-    let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2.;
-    let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
-    let height = height(&heights(&lines, &style), place.room - around(&style)) + around(&style);
-    let menu_size = size(width.ceil(), height.ceil());
+    let sheet = Sheet::new(sections, style.on(window), place.room, window);
     let kind = WindowKind::AnchoredPopup(PopupOptions {
         parent: place.parent,
         anchor_rect: place.over,
@@ -98,29 +151,15 @@ pub fn open(
         offset: point(px(0.), SHADOW - GAP),
         grab: true,
     });
-    let options = WindowOptions { focus: true, ..surface::window(kind, menu_size + size(SHADOW * 2., SHADOW * 2.)) };
+    let options = WindowOptions { focus: true, ..surface::window(kind, sheet.size + size(SHADOW * 2., SHADOW * 2.)) };
     cx.open_window(options, |window, cx| {
-        cx.new(|cx| {
-            let focus = lines.iter().map(|_| cx.focus_handle()).collect();
-            let all = cx.focus_handle();
-            let scroll = ScrollHandle::new();
-            let mut menu = Menu {
-                lines,
-                name,
-                style,
-                size: menu_size,
-                focus,
-                all,
-                at: None,
-                jumps: true,
-                rest: None,
-                by_key,
-                scroll,
-            };
-            menu.go(by_key.then_some(0), window, cx);
-            menu
-        })
+        let close: Close = Rc::new(|window, _| window.remove_window());
+        cx.new(|cx| Menu::new(sheet, name, SHADOW, close, by_key, window, cx))
     })
+}
+
+fn can_be_chosen(line: &Option<Row>) -> bool {
+    line.as_ref().is_some_and(|row| row.enabled)
 }
 
 /// Where each line ends, from the top of the first.
@@ -146,6 +185,37 @@ fn around(style: &Style) -> Pixels {
 }
 
 impl Menu {
+    /// With this much free round it in the window. After a key its first row is the one in use, after a press none.
+    pub fn new(
+        sheet: Sheet,
+        name: SharedString,
+        margin: Pixels,
+        close: Close,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Sheet { lines, size, style } = sheet;
+        let first = lines.iter().position(can_be_chosen).filter(|_| by_key);
+        let mut menu = Self {
+            focus: lines.iter().map(|_| cx.focus_handle()).collect(),
+            all: cx.focus_handle(),
+            lines,
+            name,
+            style,
+            size,
+            margin,
+            close,
+            at: None,
+            jumps: true,
+            rest: None,
+            by_key,
+            scroll: ScrollHandle::new(),
+        };
+        menu.go(first, window, cx);
+        menu
+    }
+
     fn go(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.at = at;
         window.focus(at.map_or(&self.all, |at| &self.focus[at]), cx);
@@ -155,7 +225,7 @@ impl Menu {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.lines.len();
         let back = match event.keystroke.key.as_str() {
-            "escape" => return window.remove_window(),
+            "escape" => return self.close.clone()(window, cx),
             "down" | "home" => false,
             "up" | "end" => true,
             "tab" => event.keystroke.modifiers.shift,
@@ -168,7 +238,7 @@ impl Menu {
             (_, Some(at)) => at,
         };
         let mut next = (1..=count).map(|by| if back { from + count - by } else { from + by } % count);
-        let to = next.find(|line| self.lines[*line].is_some());
+        let to = next.find(|line| can_be_chosen(&self.lines[*line]));
         self.jumps = event.is_held;
         self.go(to, window, cx);
         self.reveal();
@@ -194,8 +264,23 @@ impl Menu {
 
     fn row(&self, line: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
         let style = &self.style;
-        let run = row.run.clone();
         let ink = style.shell.text;
+        let label = style.text(div(), Type::Body).flex_1().min_w_0().truncate();
+        let label = if style.is_rtl() { label.text_right() } else { label };
+        let label = label.child(row.label.clone());
+        let mark = has_marks(&self.lines).then(|| {
+            let mark = if row.on == Some(true) { Mark::Check } else { Mark::Room };
+            menu::mark(ink, style.shell.look.grid, mark)
+        });
+        let fill = |element| {
+            let element = style.shell.menu_row(element, &Pointer::REST).gap_0().children(mark).child(label);
+            if style.is_rtl() { element.flex_row_reverse() } else { element }
+        };
+        if !row.enabled {
+            let element = div().id(line).role(Name::MenuItem).aria_label(row.label.clone()).cursor_default();
+            return fill(element).opacity(FAINT);
+        }
+        let (run, close) = (row.run.clone(), self.close.clone());
         let element = div()
             .id(line)
             .role(Name::MenuItem)
@@ -215,13 +300,10 @@ impl Menu {
                 }
             }))
             .on_click(move |_, window, cx| {
-                window.remove_window();
+                close(window, cx);
                 run(cx);
             });
-        let label = style.text(div(), Type::Body).flex_1().min_w_0().truncate();
-        let label = if style.is_rtl() { label.text_right() } else { label };
-        let element = style.shell.menu_row(element, &Pointer::REST);
-        element.active(move |row| row.bg(ink.opacity(0.03))).child(label.child(row.label.clone()))
+        fill(element).active(move |row| row.bg(ink.opacity(0.03)))
     }
 
     /// The shade over an end behind which there are more rows: none when there are none.
@@ -241,7 +323,7 @@ impl Menu {
 
 impl Render for Menu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        window.set_input_region(Some(&[Bounds { origin: point(SHADOW, SHADOW), size: self.size }]));
+        window.set_input_region(Some(&[Bounds { origin: point(self.margin, self.margin), size: self.size }]));
         let style = &self.style;
         let rows = self.lines.iter().enumerate().map(|(line, row)| match row {
             Some(row) => self.row(line, row, cx).into_any_element(),
@@ -270,7 +352,7 @@ impl Render for Menu {
             .aria_label(self.name.clone())
             .track_focus(&self.all)
             .on_key_down(cx.listener(|menu, event, window, cx| menu.key(event, window, cx)))
-            .p(SHADOW)
+            .p(self.margin)
             .child(menu.child(scrolled).children(self.shade(true)).children(self.shade(false)))
     }
 }

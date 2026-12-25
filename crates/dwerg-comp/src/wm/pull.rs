@@ -18,7 +18,7 @@ type Places = BTreeMap<WindowId, Rect>;
 
 pub(super) struct Pull {
     window: WindowId,
-    sides: Edges,
+    pub sides: Edges,
     /// From the hand to the corner of the window that it pulls.
     by: Point,
     /// Where a window was that has no neighbours at its border.

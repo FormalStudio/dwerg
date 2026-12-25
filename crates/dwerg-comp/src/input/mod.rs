@@ -186,9 +186,8 @@ impl State {
         let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
         match self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned() {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
-                let (rate, delay) = keyboard.repeat_info();
-                if action.repeats() && rate > 0 {
-                    self.act_again(action, key, Duration::from_millis(delay.max(0) as u64), rate as u32);
+                if action.repeats() {
+                    self.repeat_key(key, move |state| _ = state.act_for_hands(action));
                 }
                 true
             }
@@ -200,10 +199,18 @@ impl State {
         }
     }
 
-    fn act_again(&mut self, action: Action, key: u32, wait: Duration, rate: u32) {
+    /// Does something again and again for as long as a key is down.
+    pub(crate) fn repeat_key(&mut self, key: u32, does: impl Fn(&mut Self) + 'static) {
+        let Some((rate, delay)) = self.seats.keyboard_handle().map(|keyboard| keyboard.repeat_info()) else { return };
+        if rate > 0 {
+            self.do_again(key, Duration::from_millis(delay.max(0) as u64), rate as u32, does);
+        }
+    }
+
+    fn do_again(&mut self, key: u32, wait: Duration, rate: u32, does: impl Fn(&mut Self) + 'static) {
         let timer = self.after(wait, move |state| {
-            state.act_for_hands(action);
-            state.act_again(action, key, Duration::from_secs(1) / rate, rate);
+            does(state);
+            state.do_again(key, Duration::from_secs(1) / rate, rate, does);
         });
         self.input.repeats = Some((key, timer));
     }

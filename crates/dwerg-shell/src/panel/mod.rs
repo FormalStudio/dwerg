@@ -183,6 +183,11 @@ impl Panel {
         (self.seen, self.moving) = (seen, moving);
     }
 
+    /// Its window.
+    pub fn surface(&self) -> Option<&Surface> {
+        self.surface.as_ref()
+    }
+
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.
     pub fn take_keyboard(&mut self, cx: &mut Context<Self>) {
         let first = self.items.all().find(|item| self.shows(*item)).and_then(|item| self.focus.get(&item)).cloned();

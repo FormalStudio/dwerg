@@ -341,6 +341,9 @@ impl State {
         } else if !pressed && self.holds_window(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
             return self.drop_window();
+        } else if pressed && self.holds_window(Holder::Keys) {
+            self.seats.swallowed_buttons.insert(button);
+            return self.drop_window();
         } else if pressed && (self.drags() || self.has_window()) {
             self.seats.swallowed_buttons.insert(button);
             return;
@@ -434,6 +437,7 @@ impl State {
         }
         let ended = pressed
             && (key == ESCAPE && self.empty_hands()
+                || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.

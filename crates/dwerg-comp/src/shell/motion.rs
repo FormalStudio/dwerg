@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Style, Time};
-use dwerg_layout::{OutputId, Point, Rect};
+use dwerg_layout::{OutputId, Point, Rect, WindowId};
 use dwerg_protocol::server::{
+    dwerg_desktop_v1::WindowAction,
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
 };
@@ -33,6 +34,8 @@ pub(super) struct Wanted {
     pub name: String,
     pub reason: Reason,
     since: Time,
+    /// Where on the desktop it is to open, when it opens at a point.
+    at: Option<Point>,
 }
 
 /// What a surface looks like before it opens and after it closed, and how it gets from there.
@@ -57,9 +60,8 @@ impl Entrance {
             (Role::Popup, Some(Spot::Under(anchor))) => {
                 Self { scale: 0.96, up: 6., origin: Point::new(share(anchor.x + anchor.width / 2.), 0.), ..plain(150) }
             }
-            (Role::Popup, Some(Spot::At(point))) => {
-                Self { scale: 0.96, up: 6., origin: Point::new(share(point.x), 0.), ..plain(150) }
-            }
+            // A key opens it as well, and under a still pointer its rows may not move.
+            (Role::Popup, Some(Spot::At(_))) => plain(150),
             (Role::Popup, _) => Self { scale: 0.96, ..plain(150) },
             (Role::Banner, _) => {
                 let travel = Style::new(200, Curve::EaseOutBack);
@@ -274,7 +276,7 @@ impl State {
         let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
         let found = self.shell.surfaces.iter().position(|s| opens(s.role) && s.name == name && there(s));
         let Some(i) = found else {
-            self.shell.wanted = Some(Wanted { name: name.to_owned(), reason, since: self.now() });
+            self.shell.wanted = Some(Wanted { name: name.to_owned(), reason, since: self.now(), at: None });
             return self.shell.desktops.iter().for_each(|d| d.wanted(name.to_owned(), output.raw()));
         };
         let s = &self.shell.surfaces[i];
@@ -293,7 +295,15 @@ impl State {
         let wanted = self.shell.wanted.take_if(|wanted| opens(s.role) && wanted.name == s.name);
         if let Some(wanted) = wanted.filter(|wanted| now - wanted.since < WANTED_FOR) {
             s.opening = Some(Opening { reason: wanted.reason, timer: None });
+            s.at = wanted.at;
         }
+    }
+
+    /// Has the shell make the menu of a window, which opens at this point.
+    pub(crate) fn want_menu(&mut self, window: WindowId, can: WindowAction, at: Point, reason: Reason) {
+        self.close_popups(None, Reason::Replaced);
+        self.shell.wanted = Some(Wanted { name: "window-menu".into(), reason, since: self.now(), at: Some(at) });
+        self.shell.desktops.iter().for_each(|to| to.window_menu(window.raw(), can));
     }
 
     /// Opens the OSD of a name on every output, for a key: with the picture that answers it, or after a while with the
@@ -372,7 +382,7 @@ impl State {
         match s.placement {
             _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
             Placement::Pointer => {
-                let at = self.pointer();
+                let at = s.at.unwrap_or_else(|| self.pointer());
                 Some(Spot::At(Point::new(at.x - output.x, at.y - output.y)))
             }
             Placement::Center => Some(Spot::Middle(all)),

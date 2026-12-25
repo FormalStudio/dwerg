@@ -1,13 +1,14 @@
 //! A window in the hand, or its border.
 
 use dwerg_layout::{Command, Edges, Point, Rect, Spot, View, WindowId, WindowState, WorkspaceId};
+use dwerg_settings::keys::Side;
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::Serial,
     wayland::shell::xdg::ToplevelSurface,
 };
 
-use super::snap::Snap;
+use super::{acts::way, snap::Snap};
 use crate::{State, shell::Holder, surface::root_of};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
@@ -15,7 +16,24 @@ const LOOSE: f64 = 48.;
 
 /// `BTN_LEFT` and `BTN_MIDDLE` of `linux/input-event-codes.h`.
 const LEFT: u32 = 0x110;
+const RIGHT: u32 = 0x111;
 const MIDDLE: u32 = 0x112;
+
+/// `KEY_ENTER`, `KEY_KPENTER` and `KEY_SPACE`.
+const DONE: [u32; 3] = [28, 96, 57];
+/// How far an arrow key takes a window or its edge, and with Ctrl.
+const STEP: f64 = 10.;
+const SMALL_STEP: f64 = 1.;
+
+fn arrow(key: u32) -> Option<Side> {
+    match key {
+        103 => Some(Side::Up),
+        105 => Some(Side::Left),
+        106 => Some(Side::Right),
+        108 => Some(Side::Down),
+        _ => None,
+    }
+}
 
 pub(super) struct Hold {
     holder: Holder,
@@ -33,6 +51,8 @@ enum Does {
     /// The window's corner is this far from the hand.
     Carries(Point),
     Pulls,
+    /// It pulls when an arrow key, or the pointer that comes to an edge, has said where.
+    Chooses,
 }
 
 /// What the pointer looks like while it pulls.
@@ -73,14 +93,18 @@ impl State {
     }
 
     /// A button goes down on a window while Super is held: the left one takes the window, and the middle one the border that
-    /// is next to the pointer. False when it is a press like any other.
+    /// is next to the pointer. The right one opens its menu. False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
         let held = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().logo);
         let at = self.pointer();
-        let on = self.under(at).filter(|_| held && [LEFT, MIDDLE].contains(&button));
+        let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
         let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
             return false;
         };
+        if button == RIGHT {
+            self.open_window_menu(window, Some(at));
+            return true;
+        }
         let rect = self.desktop.layout().window(window).map(|window| window.rect).unwrap_or_default();
         self.take_window(window, (button == MIDDLE).then(|| near(rect, at)), Holder::Button(button), at);
         true
@@ -115,7 +139,107 @@ impl State {
 
     /// Whether the pointer has it.
     pub(crate) fn pointer_has_window(&self) -> bool {
-        self.wm.hold.as_ref().is_some_and(|hold| matches!(hold.holder, Holder::Button(_)))
+        self.wm.hold.as_ref().is_some_and(|hold| matches!(hold.holder, Holder::Button(_) | Holder::Keys))
+    }
+
+    /// Gives a window to the arrow keys and to the pointer, which goes to its middle. It is let go by enter or a click.
+    pub(super) fn take_by_keys(&mut self, window: WindowId, resize: bool) {
+        let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) else { return };
+        if self.wm.hold.is_some() || self.shell_modal().is_some() || self.desktop.view() != View::Desktop {
+            return;
+        }
+        self.apply(Command::ActivateWindow(window));
+        self.pointer_goes_to(Point::new(rect.x + (rect.width / 2.).round(), rect.y + (rect.height / 2.).round()));
+        let at = self.pointer();
+        let does = if resize { Does::Chooses } else { Does::Tugs };
+        self.wm.hold = Some(Hold { holder: Holder::Keys, window, from: at, at, does });
+        self.take_hand(Holder::Keys);
+        self.set_cursor(CursorImageStatus::Named(CursorIcon::Move));
+    }
+
+    /// A key while they have a window: nobody else hears of it. False when they have none.
+    pub(crate) fn key_moves_window(&mut self, key: u32) -> bool {
+        if !self.holds_window(Holder::Keys) {
+            return false;
+        }
+        if DONE.contains(&key) {
+            self.drop_window();
+        } else if let Some(side) = arrow(key) {
+            self.step_window(side);
+            self.repeat_key(key, move |state| state.step_window(side));
+        }
+        true
+    }
+
+    fn step_window(&mut self, side: Side) {
+        let Some(hold) = self.wm.hold.as_ref().filter(|hold| hold.holder == Holder::Keys) else { return };
+        let pulls = match hold.does {
+            Does::Chooses => Edges::default(),
+            Does::Pulls => self.wm.pull.as_ref().map(|pull| pull.sides).unwrap_or_default(),
+            _ => return self.step_pointer(side),
+        };
+        let across = matches!(side, Side::Left | Side::Right);
+        if if across { pulls.left || pulls.right } else { pulls.top || pulls.bottom } {
+            return self.step_pointer(side);
+        }
+        // The first key for this way says which edge it is, and moves nothing.
+        let (left, right) = (side == Side::Left || pulls.left, side == Side::Right || pulls.right);
+        self.pull_by_keys(Edges {
+            left,
+            right,
+            top: side == Side::Up || pulls.top,
+            bottom: side == Side::Down || pulls.bottom,
+        });
+    }
+
+    fn step_pointer(&mut self, side: Side) {
+        let small = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
+        let ((x, y), step) = (way(side), if small { SMALL_STEP } else { STEP });
+        let at = self.pointer();
+        self.pointer_goes_to(Point::new(at.x + x * step, at.y + y * step));
+    }
+
+    /// Has the keys pull these sides, from where they are.
+    fn pull_by_keys(&mut self, sides: Edges) {
+        let Some((window, from, pulled)) =
+            self.wm.hold.as_ref().map(|hold| (hold.window, hold.from, matches!(hold.does, Does::Pulls)))
+        else {
+            return;
+        };
+        let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) else { return };
+        let middle = |start: f64, long: f64, near: bool, far: bool| match (near, far) {
+            (true, _) => start,
+            (_, true) => start + long,
+            _ => start + (long / 2.).round(),
+        };
+        let at = Point::new(
+            middle(rect.x, rect.width, sides.left, sides.right),
+            middle(rect.y, rect.height, sides.top, sides.bottom),
+        );
+        let before = self.wm.pull.as_ref().filter(|_| pulled).map(|pull| pull.sides).unwrap_or_default();
+        if !self.begin_pull(window, sides, at) {
+            return;
+        }
+        // Escape takes back what was pulled the other way before as well.
+        let from = Point::new(
+            if before.left || before.right { from.x } else { at.x },
+            if before.top || before.bottom { from.y } else { at.y },
+        );
+        if let Some(hold) = &mut self.wm.hold {
+            (hold.from, hold.at, hold.does) = (from, at, Does::Pulls);
+        }
+        self.pointer_goes_to(at);
+        self.set_cursor(CursorImageStatus::Named(shape(sides)));
+    }
+
+    /// The pointer looks for an edge to pull.
+    fn choose_side(&mut self, window: WindowId, to: Point) {
+        let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) else { return };
+        let (right, bottom) = (rect.x + rect.width - 1., rect.y + rect.height - 1.);
+        let sides = Edges { left: to.x <= rect.x, right: to.x >= right, top: to.y <= rect.y, bottom: to.y >= bottom };
+        if sides != Edges::default() {
+            self.pull_by_keys(sides);
+        }
     }
 
     /// The hand went somewhere else.
@@ -127,6 +251,7 @@ impl State {
             Does::Pulls => self.pull_to(to),
             Does::Tugs => self.tug(window, from, to),
             Does::Carries(by) => self.carry(window, to, by),
+            Does::Chooses => self.choose_side(window, to),
         }
     }
 
@@ -169,7 +294,7 @@ impl State {
         let to = self.wm.mark.as_ref().map(|mark| mark.to);
         let Some(hold) = self.end_hold() else { return };
         match hold.does {
-            Does::Tugs => {}
+            Does::Tugs | Does::Chooses => {}
             Does::Pulls => self.end_pull(),
             Does::Carries(_) => {
                 let output = self.output_at(hold.at);
@@ -202,7 +327,7 @@ impl State {
     pub(crate) fn return_window(&mut self) -> bool {
         let Some(hold) = self.end_hold() else { return false };
         match hold.does {
-            Does::Tugs => {}
+            Does::Tugs | Does::Chooses => {}
             Does::Pulls => {
                 self.pull_to(hold.from);
                 self.end_pull();
@@ -215,7 +340,7 @@ impl State {
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
         self.end_mark();
-        if matches!(hold.does, Does::Pulls) {
+        if matches!(hold.does, Does::Pulls) || hold.holder == Holder::Keys {
             self.set_cursor(CursorImageStatus::default_named());
         }
         self.refresh_pointer();

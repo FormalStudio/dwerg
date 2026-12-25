@@ -71,6 +71,8 @@ struct RoleSurface {
     placement: Placement,
     /// Where an open popup is, which stays while it is open.
     spot: Option<Spot>,
+    /// The point of the desktop it was asked for at, if not at the pointer.
+    at: Option<Point>,
     pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
@@ -302,7 +304,8 @@ impl State {
         let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
             Some(size) => self.map(i, size),
-            None => self.unmap(i),
+            None if mapped => self.unmap(i),
+            None => {}
         }
         if self.shell.surfaces[i].node.is_some() != mapped {
             self.refresh_focus();
@@ -863,6 +866,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     anchors: Vec::new(),
                     placement: Placement::Anchor,
                     spot: None,
+                    at: None,
                     pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),

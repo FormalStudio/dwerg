@@ -448,7 +448,7 @@ impl Dash {
         let Some(index) = index else { return };
         let row = |(label, offer): (SharedString, Offer)| {
             let (apps, id) = (self.apps.clone(), id.clone());
-            Row { label, run: Rc::new(move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx))) }
+            Row::new(label, move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx)))
         };
         let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
         let style = Look::of(cx).overview.on(window);

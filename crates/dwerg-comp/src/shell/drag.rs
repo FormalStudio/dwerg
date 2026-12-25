@@ -39,6 +39,8 @@ pub(super) struct Target {
 pub(crate) enum Holder {
     Button(u32),
     Finger(TouchSlot),
+    /// The arrow keys, and the pointer without a button.
+    Keys,
 }
 
 enum Phase {
@@ -156,7 +158,7 @@ impl State {
             (Holder::Button(_), Some(pointer)) => {
                 pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time());
             }
-            (Holder::Button(_), None) => {}
+            (Holder::Button(_), None) | (Holder::Keys, _) => {}
             (Holder::Finger(_), _) => self.lose_fingers(),
         }
         self.refresh_pointer();

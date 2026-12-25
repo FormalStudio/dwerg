@@ -5,7 +5,8 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, WindowState};
+use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState};
+pub use dwerg_protocol::client::dwerg_desktop_v1::{WindowAction, WindowState};
 use dwerg_ui::gpui::{App, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -56,6 +57,12 @@ pub struct Window {
     pub minimized: bool,
     /// Whether it asks for attention.
     pub urgent: bool,
+    /// Whether it is as large as its output has room for.
+    pub maximized: bool,
+    /// Whether it stays over other windows.
+    pub above: bool,
+    /// Whether it is on every workspace of its output.
+    pub sticky: bool,
 }
 
 /// A keyboard layout.
@@ -120,6 +127,12 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 
+/// The menu of a window is asked for, with all that can be done with it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuOf(pub u32, pub WindowAction);
+
+impl EventEmitter<MenuOf> for Desktop {}
+
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overview {
@@ -137,11 +150,15 @@ impl Desktop {
     pub fn follow(model: &Entity<Self>, cx: &mut App) -> anyhow::Result<()> {
         let heard = model.clone();
         let commands = surface::desktop(cx, move |event, cx| {
-            heard.update(cx, |desktop, cx| {
-                if let DesktopEvent::Action { name } = event {
-                    cx.emit(Action(name));
-                } else if desktop.apply(event) {
-                    cx.notify();
+            heard.update(cx, |desktop, cx| match event {
+                DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::WindowMenu { window, can } => {
+                    cx.emit(MenuOf(window, WindowAction::from_bits_truncate(can.into())));
+                }
+                event => {
+                    if desktop.apply(event) {
+                        cx.notify();
+                    }
                 }
             });
         })?;
@@ -169,8 +186,18 @@ impl Desktop {
             DesktopEvent::WorkspaceRemoved { workspace } => drop(self.workspaces.remove(&workspace)),
             DesktopEvent::Window { window, workspace, parent, app_id, title, state } => {
                 let state = WindowState::from_bits_truncate(state.into());
-                let [minimized, urgent] = [WindowState::Minimized, WindowState::Urgent].map(|one| state.contains(one));
-                let known = Window { workspace, parent, app_id, title, minimized, urgent };
+                let is = |one| state.contains(one);
+                let known = Window {
+                    workspace,
+                    parent,
+                    app_id,
+                    title,
+                    minimized: is(WindowState::Minimized),
+                    urgent: is(WindowState::Urgent),
+                    maximized: is(WindowState::Maximized),
+                    above: is(WindowState::Above),
+                    sticky: is(WindowState::Sticky),
+                };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
                     let at = if self.whole { 0 } else { self.recent.len() };
@@ -274,6 +301,16 @@ impl Desktop {
     /// Asks a window to close.
     pub fn close(&self, window: u32) {
         self.command(|desktop| desktop.close_window(window));
+    }
+
+    /// Turns one state of a window on or off.
+    pub fn set_state(&self, window: u32, state: WindowState, on: bool) {
+        self.command(|desktop| desktop.set_window_state(window, state, on.into()));
+    }
+
+    /// Does one thing of the window menu.
+    pub fn act_on(&self, window: u32, action: WindowAction) {
+        self.command(|desktop| desktop.act_on_window(window, action));
     }
 
     /// Goes to the workspace that is this many further on an output, if there is one.

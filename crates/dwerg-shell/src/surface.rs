@@ -39,7 +39,7 @@ pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
     dwerg_shell_v1::Role,
-    dwerg_surface_v1::{Reason, State},
+    dwerg_surface_v1::{Placement, Reason, State},
 };
 
 /// What a new surface is.

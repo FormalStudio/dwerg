@@ -1,5 +1,6 @@
 //! What the user does with windows: carries them about and pulls their borders.
 
+mod acts;
 mod effects;
 mod hand;
 mod mark;

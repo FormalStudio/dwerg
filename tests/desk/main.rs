@@ -35,5 +35,6 @@ mod search;
 mod shell;
 mod stage;
 mod uploads;
+mod window_menu;
 mod windows;
 mod wm;

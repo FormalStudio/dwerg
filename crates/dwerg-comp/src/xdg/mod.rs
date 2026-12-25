@@ -628,6 +628,22 @@ impl XdgShellHandler for State {
         self.window_taken(&toplevel, serial, Some(sides));
     }
 
+    fn show_window_menu(
+        &mut self,
+        toplevel: ToplevelSurface,
+        _: WlSeat,
+        _: Serial,
+        at: smithay::utils::Point<i32, smithay::utils::Logical>,
+    ) {
+        let layout = self.desktop.layout();
+        // An app that is not in use can not have it open.
+        let window = self.xdg.window(toplevel.wl_surface()).filter(|id| layout.focus() == Some(*id));
+        if let Some(window) = window.and_then(|id| layout.window(id)) {
+            let at = Point::new(window.rect.x + f64::from(at.x), window.rect.y + f64::from(at.y));
+            self.open_window_menu(window.id, Some(at));
+        }
+    }
+
     fn minimize_request(&mut self, toplevel: ToplevelSurface) {
         self.window_wants(&toplevel, None, |state| state.minimized = true);
     }

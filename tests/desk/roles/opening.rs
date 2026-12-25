@@ -325,7 +325,10 @@ fn a_surface_a_key_asked_for_opens_with_its_first_picture() {
     toggle(&desk, "run-command");
     shell.sync();
     assert_eq!(shell.last(&model, "Wanted"), Some("Wanted { name: \"run-command\", output: 1 }"));
-    popup(&mut shell, "run-command", BLUE);
+    let made = shell.part(Role::Popup, "run-command", None, (200, 100));
+    // GPUI has said more than its size before it has a picture.
+    made.surface.commit();
+    shell.fill(&made, (200, 100), BLUE);
     assert!(desk.report().surfaces[0].open);
     popup(&mut shell, "calendar", BLUE);
     assert!(!desk.report().surfaces[1].open, "nobody asked for that one");

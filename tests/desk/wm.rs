@@ -1,5 +1,6 @@
 //! What the user does with windows.
 
+mod acts;
 mod effects;
 mod games;
 

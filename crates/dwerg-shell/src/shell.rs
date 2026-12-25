@@ -7,10 +7,11 @@ use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
     look::Look,
-    model::{Action, Desktop},
+    model::{Action, Desktop, MenuOf},
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     search::{self, Leaves, Search},
+    window_menu::WindowMenu,
 };
 
 /// The shell with all of its surfaces.
@@ -24,6 +25,7 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    window_menu: Entity<WindowMenu>,
 }
 
 impl Shell {
@@ -33,7 +35,7 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
-        let shell = cx.new(|_| Self {
+        let shell = cx.new(|cx| Self {
             settings,
             shown,
             apps,
@@ -41,6 +43,7 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            window_menu: cx.new(|_| WindowMenu::default()),
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
@@ -49,7 +52,18 @@ impl Shell {
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
+        let asked = shell.clone();
+        cx.subscribe(&desktop, move |_, of: &MenuOf, cx| asked.update(cx, |shell, cx| shell.open_window_menu(*of, cx)))
+            .detach();
         shell
+    }
+
+    fn open_window_menu(&self, of: MenuOf, cx: &mut App) {
+        let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
+        let desktop = &self.shown.desktop;
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+            tracing::error!("no window menu: {error:#}");
+        }
     }
 
     /// Does what a key that opens no surface is for.
