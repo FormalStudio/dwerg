@@ -91,7 +91,8 @@ impl Ask {
         let Some(question) = open else { return surface.close() };
         let Some(name) = self.apps.read(cx).name_of(&question.app_id) else { return };
         let serial = question.serial;
-        self.since = None;
+        // What was pressed for the one before is no answer to this one.
+        (self.since, self.taken) = (None, false);
         self.shown = Some((question, plain(&name)));
         cx.notify();
         let ask = cx.weak_entity();

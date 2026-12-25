@@ -217,6 +217,37 @@ fn a_click_at_the_moment_the_dialog_comes_allows_nothing() {
     }
 }
 
+/// The app that was asked about can go while the button is down, and the next question is in its place then.
+#[test]
+fn a_press_for_one_app_allows_no_other() {
+    let Asked { stage, app: first, .. } =
+        asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    let mut app = app(&stage.desk);
+    let window = window_at(&stage.desk, &mut app, "org.example.Other", (500., 450.), (200, 100), GREEN);
+    let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
+    app.sync();
+    stage.point(ALLOW.0, ALLOW.1);
+    read();
+    stage.desk.control(&Command::Button { code: LEFT, pressed: true });
+    stage.settle();
+    let before = stage.desk.capture(1);
+    drop(first);
+    stage.desk.until("the other question is shown", |_| {
+        stage.desk.frame();
+        stage.desk.capture(1) != before
+    });
+    let mut asked = Asked { stage, app, inhibitor };
+    asked.wait(true);
+    asked.stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    asked.stage.settle();
+    assert!(!asked.is_allowed());
+    asked.wait(true);
+    read();
+    asked.stage.click(LEFT);
+    asked.wait(false);
+    assert!(asked.is_allowed());
+}
+
 #[test]
 fn the_dialog_goes_with_the_app() {
     let asked = asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
