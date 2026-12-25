@@ -13,6 +13,8 @@ const SYN: u16 = 0;
 pub const KEY: u16 = 1;
 pub const REL: u16 = 2;
 const ABS: u16 = 3;
+/// The kind of a switch, of which the lid is the first.
+pub const SW: u16 = 5;
 
 const SLOT: u16 = 0x2f;
 const X: u16 = 0x35;
@@ -28,6 +30,7 @@ const SET_EV: libc::c_ulong = 0x4004_5564;
 const SET_KEY: libc::c_ulong = 0x4004_5565;
 const SET_REL: libc::c_ulong = 0x4004_5566;
 const SET_ABS: libc::c_ulong = 0x4004_5567;
+const SET_SW: libc::c_ulong = 0x4004_556d;
 const SET_PROP: libc::c_ulong = 0x4004_556e;
 const SETUP: libc::c_ulong = 0x405c_5503;
 const ABS_SETUP: libc::c_ulong = 0x401c_5504;
@@ -92,6 +95,11 @@ impl Device {
         let set: [(_, &[u16]); 3] =
             [(SET_EV, &[KEY, REL]), (SET_KEY, &[0x110, 0x111, 0x112]), (SET_REL, &[0, 1, 8, 11])];
         Self::new(name, 2, &set, &[])
+    }
+
+    /// The lid of a laptop, which is open.
+    pub fn lid(name: &str) -> Self {
+        Self::new(name, 5, &[(SET_EV, &[SW]), (SET_SW, &[0])], &[])
     }
 
     pub fn keyboard(name: &str) -> Self {

@@ -22,6 +22,7 @@ use dwerg_settings::{Hours, Settings};
 use dwerg_ui::gpui::{
     AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
 };
+use rustix::time::{ClockId, clock_gettime};
 
 pub use self::pam::{Proof, keep_private, serve};
 use self::{
@@ -52,6 +53,8 @@ const GOES: Duration = Duration::from_secs(10);
 const WAIT: &str = "DWERG_LOCK_WAIT";
 /// The reader of a lock that was ended just now can still be taken, so it is asked once more after this.
 const READER: Duration = Duration::from_secs(2);
+/// The two clocks are read one after the other, so they differ by a little without a sleep.
+const AWAKE: Duration = Duration::from_millis(100);
 
 /// How far the conversation about the password is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +106,10 @@ struct Lock {
     /// Until when the user is told to wait, and what counts that down.
     told: Option<(Instant, Task<()>)>,
     finger: Option<Talk>,
+    /// A finger was wrong since the reader began to wait.
+    missed: bool,
+    /// The reader is to wait for a finger once no try has to wait.
+    due: bool,
     /// The compositor's end of it, once there is a surface.
     way: Option<DwergLockV1>,
     /// It is the user, and this process ends.
@@ -134,6 +141,8 @@ pub fn start(settings: &Settings, cx: &mut App) {
         waits: None,
         told: None,
         finger: None,
+        missed: false,
+        due: true,
         way: None,
         over: None,
         alone: None,
@@ -163,15 +172,6 @@ pub fn start(settings: &Settings, cx: &mut App) {
     lock.update(cx, |lock, cx| {
         lock.tick(cx);
         lock.wait(wait, cx);
-        if wait.is_zero() {
-            return lock.read_finger(true, cx);
-        }
-        // Another process is no way to more tries for a finger either.
-        cx.spawn(async move |lock, cx| {
-            cx.background_executor().timer(wait).await;
-            lock.update(cx, |lock, cx| lock.read_finger(true, cx)).ok();
-        })
-        .detach();
     });
 }
 
@@ -214,6 +214,12 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
     }
 }
 
+/// How long the machine has slept since it was started.
+fn slept() -> Duration {
+    let at = |clock| Duration::try_from(clock_gettime(clock)).unwrap_or_default();
+    at(ClockId::Boottime).saturating_sub(at(ClockId::Monotonic))
+}
+
 impl Lock {
     /// Draws the time when it is another one.
     fn tick(&self, cx: &mut Context<Self>) {
@@ -222,11 +228,21 @@ impl Lock {
                 Ok(ticks) => ticks,
                 Err(error) => return tracing::error!("the clock stands still: {error}"),
             };
+            let mut before = slept();
             loop {
                 if let Err(error) = ticks.next(false).await {
                     return tracing::error!("the clock stands still: {error}");
                 }
-                if lock.update(cx, |_, cx| cx.notify()).is_err() {
+                let now = slept();
+                let has_slept = now > before + AWAKE;
+                before = now;
+                let ticks = lock.update(cx, |lock, cx| {
+                    if has_slept {
+                        lock.read_finger_anew(cx);
+                    }
+                    cx.notify();
+                });
+                if ticks.is_err() {
                     return;
                 }
             }
@@ -389,6 +405,9 @@ impl Lock {
 
     /// Goes on with what had to wait.
     fn go_on(&mut self, cx: &mut Context<Self>) {
+        if self.waits.is_none() && std::mem::take(&mut self.due) {
+            self.read_finger(true, cx);
+        }
         match self.stage {
             Stage::Begins => self.begin(cx),
             Stage::Asks { .. } if std::mem::take(&mut self.entered) => self.enter(cx),
@@ -528,15 +547,35 @@ impl Lock {
             Said::Waits(time) => self.pam_waits(time, cx),
             Said::Right => return self.unlock(cx),
             Said::Wrong => self.ended(words::LOCK_WRONG.into(), cx),
-            Said::Unavailable(why) => self.ended(why.into(), cx),
+            Said::Unavailable(why) => {
+                // Whatever keeps it from working may be in the process.
+                self.password = None;
+                self.ended(why.into(), cx);
+            }
         }
         cx.notify();
+    }
+
+    /// The machine has slept. A reader hears nothing of that, and its process may wait for ever for one that lost its power.
+    /// A sleep is no way to more tries: what was wrong before it counts, and has the next one wait as any other.
+    fn read_finger_anew(&mut self, cx: &mut Context<Self>) {
+        self.finger = None;
+        self.due = true;
+        self.count_missed();
+        self.go_on(cx);
+    }
+
+    /// Wrong fingers count as one try, however the conversation ends that they were in.
+    fn count_missed(&mut self) {
+        if std::mem::take(&mut self.missed) {
+            self.was_wrong();
+        }
     }
 
     /// Has the reader wait for a finger. It gets no more than the one conversation, which has as many tries as its service
     /// allows.
     fn read_finger(&mut self, again: bool, cx: &mut Context<Self>) {
-        self.finger = None;
+        (self.finger, self.missed) = (None, false);
         let talk = Talk::start(Proof::Fingerprint).and_then(|talk| talk.send(&Order::Begin).map(|()| talk));
         let talk = match talk {
             Ok(talk) => talk,
@@ -548,6 +587,12 @@ impl Lock {
             let mut said = Vec::new();
             loop {
                 let next = listener.next().await;
+                let is_current = |lock: &mut Self, _: &mut Context<Self>| {
+                    lock.finger.as_ref().is_some_and(|talk| talk.is_heard_by(&listener))
+                };
+                if !lock.update(cx, is_current).unwrap_or(false) {
+                    return;
+                }
                 let Ok(next) = next else {
                     tracing::error!("the process for a fingerprint ended");
                     return drop(lock.update(cx, |lock, cx| lock.finger_ended(None, cx)));
@@ -576,6 +621,7 @@ impl Lock {
     fn finger_said(&mut self, said: &Said, cx: &mut Context<Self>) -> bool {
         match said {
             Said::Tells(text) | Said::Warns(text) => {
+                self.missed |= matches!(said, Said::Warns(_));
                 self.notes.finger = Some(text.clone().into());
                 cx.notify();
                 true
@@ -587,7 +633,7 @@ impl Lock {
             Said::Waits(_) => true,
             // A reader has no questions.
             Said::Asks { .. } | Said::Wrong | Said::Unavailable(_) => {
-                self.was_wrong();
+                self.missed = true;
                 self.finger_ended(Some(words::FINGER_WRONG.into()), cx);
                 false
             }
@@ -596,6 +642,7 @@ impl Lock {
 
     fn finger_ended(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
         self.finger = None;
+        self.count_missed();
         self.notes.finger = why;
         cx.notify();
     }

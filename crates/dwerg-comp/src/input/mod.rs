@@ -33,6 +33,9 @@ pub(crate) use hold::kept_in;
 pub(crate) use scroll::CLICK;
 pub use scroll::Scroll;
 
+/// `KEY_POWER` of `linux/input-event-codes.h`.
+const POWER: u32 = 116;
+
 /// What the desktop knows of the hands on keyboard and mouse.
 pub struct Input {
     bindings: Bindings,
@@ -188,6 +191,10 @@ impl State {
         let is_apps = self.app_has_all_keys();
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
             return over != Works::Always && !is_apps;
+        }
+        if key == POWER {
+            self.power_button();
+            return true;
         }
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let state = keyboard.modifier_state();

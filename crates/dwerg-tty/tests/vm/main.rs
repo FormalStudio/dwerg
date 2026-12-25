@@ -13,6 +13,7 @@ mod power;
 mod scanout;
 mod seat;
 mod session;
+mod sleep;
 #[path = "../../../../tests/desk/input/uinput.rs"]
 #[allow(dead_code, reason = "tests/desk uses the rest")]
 mod uinput;

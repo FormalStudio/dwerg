@@ -38,6 +38,11 @@ fn install() {
     let waits = format!(
         "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok {proves} late\nauth optional pam_faildelay.so delay=24000000\n"
     );
+    // One has PAM say that what it needs is not there.
+    let away = format!(
+        "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok {proves} away\nauth [default=die] pam_debug.so auth=authinfo_unavail\n"
+    );
+    let waits = away + &waits;
     // Every service asks it first, so where it finds one nobody comes in in any test.
     let module = Path::new("/tmp").join(format!("dwerg-socket-{}.so", std::process::id()));
     let mut compiler = process::Command::new("cc");
@@ -297,6 +302,47 @@ fn a_program_that_was_replaced_while_it_is_locked_lets_the_user_in() {
     fs::hard_link(shell, &ours).unwrap();
     let lock = Lock::of(&ours);
     fs::remove_file(&ours).unwrap();
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+#[test]
+fn a_pam_that_has_not_what_it_needs_is_asked_in_a_new_process() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    let children = || fs::read_to_string(format!("/proc/{0}/task/{0}/children", lock.pid)).unwrap();
+    lock.write("away");
+    lock.rest();
+    let before = children();
+    let last = before.split_whitespace().last().unwrap().to_owned();
+    lock.answer();
+    lock.write("right");
+    lock.rest();
+    assert!(before.split_whitespace().count() == 2 && !children().split_whitespace().any(|pid| pid == last));
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// The time is there again two minutes after the last key. This waits for them: the lock's own timers are GPUI's, which go by
+/// the real clock in the program that is shipped.
+#[test]
+fn a_prompt_that_was_left_alone_is_the_time_again() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    let clock = lock.rest();
+    lock.write("wrong");
+    let begin = Instant::now();
+    // Where the entry is.
+    let is_clock = || lock.desk.capture(1).at(1130, 519) == clock.at(1130, 519);
+    lock.rest();
+    assert!(!is_clock());
+    std::thread::sleep(Duration::from_secs(105));
+    assert!(!is_clock());
+    while !is_clock() {
+        assert!(begin.elapsed() < Duration::from_secs(140));
+        std::thread::sleep(Duration::from_millis(100));
+    }
     lock.write("right");
     tap(&lock.desk, ENTER);
     lock.opens();

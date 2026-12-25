@@ -1,5 +1,5 @@
-//! The compositor's end of D-Bus, on one thread of its own: logind, which asks for the lock and hears of it. Must never hold
-//! up the compositor, and knows nothing of Wayland or a display: only facts pass between the two ([`dwerg_comp::bus`]).
+//! The compositor's end of D-Bus, on one thread of its own: logind, which asks for the lock and hears of it, and has the
+//! machine sleep. Must never hold up the compositor, and knows nothing of Wayland or a display: only facts pass between the two ([`dwerg_comp::bus`]).
 //!
 //! A bus that is not there, does not answer or goes away costs nothing but what it would have asked for. It is looked for
 //! again after a while.
@@ -13,7 +13,7 @@ use std::{
     pin::pin,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::Poll,
     thread,
@@ -44,8 +44,16 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
+    /// How often the machine was about to sleep, over all connections.
+    nights: AtomicU64,
+    /// The one of them that nothing of the session is seen in, so that the machine need not wait any longer.
+    may_sleep: AtomicU64,
     /// Wakes the thread.
     changed: Async<OwnedFd>,
+    /// The machine is to sleep.
+    suspend: Async<OwnedFd>,
+    /// It is to be turned off.
+    power_off: Async<OwnedFd>,
 }
 
 struct Told(Arc<Facts>);
@@ -53,26 +61,39 @@ struct Told(Arc<Facts>);
 impl Bus for Told {
     fn locked(&mut self, locked: bool) {
         self.0.locked.store(locked, Ordering::Release);
-        self.0.wake();
+        wake(&self.0.changed);
+    }
+
+    fn may_sleep(&mut self, night: u64) {
+        self.0.may_sleep.store(night, Ordering::Release);
+        wake(&self.0.changed);
+    }
+
+    fn suspend(&mut self) {
+        wake(&self.0.suspend);
+    }
+
+    fn power_off(&mut self) {
+        wake(&self.0.power_off);
     }
 }
 
-impl Facts {
-    fn wake(&self) {
-        // It is only refused when 2^64 of them were not looked at, and then the thread is woken already.
-        rustix::io::write(&self.changed, &1u64.to_ne_bytes()).ok();
-    }
+fn wake(event: &Async<OwnedFd>) {
+    // It is only refused when 2^64 of them were not looked at, and then the thread is woken already.
+    rustix::io::write(event, &1u64.to_ne_bytes()).ok();
+}
 
-    /// Returns when something has changed since the last time.
-    async fn changed(&self) -> io::Result<()> {
-        self.changed.read_with(|event| Ok(rustix::io::read(event, &mut [0; 8]).map(drop)?)).await
-    }
+/// Returns when something was woken with this since the last time.
+async fn woken(event: &Async<OwnedFd>) -> io::Result<()> {
+    event.read_with(|event| Ok(rustix::io::read(event, &mut [0; 8]).map(drop)?)).await
 }
 
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
-    let event = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
-    let facts = Arc::new(Facts { locked: AtomicBool::new(false), changed: Async::new(event)? });
+    let event = || Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
+    let (locked, nights, may_sleep) = Default::default();
+    let [changed, suspend, power_off] = [event()?, event()?, event()?];
+    let facts = Arc::new(Facts { locked, nights, may_sleep, changed, suspend, power_off });
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
     Ok(Box::new(told))

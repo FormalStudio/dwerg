@@ -472,7 +472,8 @@ impl State {
             self.lock_used();
         }
         let ended = pressed
-            && (key == ESCAPE && self.empty_hands()
+            && (self.is_for_lock_still()
+                || key == ESCAPE && self.empty_hands()
                 || self.key_is_bound(key)
                 || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());

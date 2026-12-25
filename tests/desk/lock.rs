@@ -3,6 +3,7 @@
 
 mod process;
 mod screen;
+mod sleep;
 mod typing;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
@@ -463,11 +464,30 @@ fn a_display_that_refuses_frames_is_tried_until_it_shows_the_lock() {
     secret(&desk, &mut app);
     desk.advance(ms(1000));
     lock(&desk);
-    desk.advance(ms(1000));
+    desk.advance(ms(900));
     assert_eq!(desk.report().locked, (true, false));
+    // Then it is switched off, with what is on it, and tried again for as long as it takes.
+    desk.advance(ms(200));
+    assert_eq!(desk.report().locked, (true, true));
+    desk.advance(ms(1000));
+    assert_eq!(desk.report().locked, (true, false), "it is lit again and refuses that too");
     desk.advance(ms(60_000));
     assert_eq!(desk.report().locked, (true, true));
     assert!(is_black(&desk.capture(1)));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(100));
+    assert!(!is_black(&desk.capture(1)));
+}
+
+#[test]
+fn a_display_that_was_switched_off_for_the_lock_is_lit_when_the_user_is_in() {
+    let desk = Desk::start(&["640x480+fails=2x30"]);
+    lock(&desk);
+    desk.advance(ms(1100));
+    assert_eq!(desk.report().locked, (true, true));
+    desk.control(&Command::Lock(false));
+    desk.control(&Command::Lock(true));
+    assert_eq!(desk.report().locked, (true, false), "it is on");
 }
 
 #[test]

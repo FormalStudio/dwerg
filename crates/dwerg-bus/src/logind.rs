@@ -1,12 +1,17 @@
-//! logind: `loginctl lock-session` and what else asks for a lock comes as a signal of the session, and everybody can read
-//! there whether it is locked.
+//! logind: what asks for the lock comes as a signal of the session, everybody can read there whether it is locked, and the
+//! machine sleeps only once we have said that nothing of the session is on a display.
 
-use std::sync::atomic::Ordering;
+use std::{cell::Cell, sync::atomic::Ordering};
 
 use dwerg_comp::bus::{News, Teller};
-use zbus::{Connection, export::ordered_stream::OrderedStreamExt, proxy, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection,
+    export::ordered_stream::OrderedStreamExt,
+    proxy,
+    zvariant::{OwnedFd, OwnedObjectPath},
+};
 
-use crate::{Facts, first};
+use crate::{Facts, first, woken};
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -16,6 +21,17 @@ use crate::{Facts, first};
 )]
 trait Manager {
     fn get_session(&self, id: &str) -> zbus::Result<OwnedObjectPath>;
+
+    /// It holds for as long as somebody has the file.
+    fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<OwnedFd>;
+
+    fn suspend(&self, interactive: bool) -> zbus::Result<()>;
+
+    fn power_off(&self, interactive: bool) -> zbus::Result<()>;
+
+    /// True before the machine sleeps, and false when it is awake again or did not sleep after all.
+    #[zbus(signal)]
+    fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
 }
 
 /// It has an `Unlock` too, which is not listened to: only who proves at the lock that it is them comes back in.
@@ -27,8 +43,14 @@ trait Session {
     fn set_locked_hint(&self, locked: bool) -> zbus::Result<()>;
 }
 
-/// Passes on what the session `id` is asked, and says there whether it is locked. Ends when the bus does, or without an
-/// error when the compositor has gone.
+/// Takes one of logind's inhibitors. Without it the machine does what it would have done without us.
+async fn inhibit(manager: &ManagerProxy<'_>, what: &str, why: &str, mode: &str) -> Option<OwnedFd> {
+    let taken = manager.inhibit(what, "Dwerg", why, mode).await;
+    taken.inspect_err(|error| tracing::warn!("logind gives no inhibitor for {what}: {error}")).ok()
+}
+
+/// Passes on what the session `id` is asked and that the machine sleeps, and says there what the compositor has to say. Ends
+/// when the bus does, or without an error when the compositor has gone.
 pub async fn serve(
     bus: &Connection,
     id: &str,
@@ -36,23 +58,49 @@ pub async fn serve(
     teller: &Teller,
     mut works: impl FnMut(),
 ) -> zbus::Result<()> {
-    let path = ManagerProxy::new(bus).await?.get_session(id).await?;
-    let session = SessionProxy::builder(bus).path(path)?.build().await?;
+    let gone = || zbus::Error::InputOutput(std::sync::Arc::new(std::io::ErrorKind::BrokenPipe.into()));
+    let manager = ManagerProxy::new(bus).await?;
+    let session = SessionProxy::builder(bus).path(manager.get_session(id).await?)?.build().await?;
     let mut asked = session.receive_lock().await?;
+    let mut sleeps = manager.receive_prepare_for_sleep().await?;
     works();
-    let listens = async {
+    let delay = || inhibit(&manager, "sleep", "the lock has to be seen first", "delay");
+    let why = "the desktop's settings say what the lid and the power button do";
+    let _hands = inhibit(&manager, "handle-lid-switch:handle-power-key", why, "block").await;
+    let holds = Cell::new(delay().await);
+    // The sleep that is about to begin, while there is one.
+    let night = Cell::new(None);
+    let locks = async {
         while asked.next().await.is_some() {
             tracing::info!("logind asks for the lock");
             if !teller.tell(News::Lock) {
                 return Ok(());
             }
         }
-        Err(zbus::Error::InputOutput(std::sync::Arc::new(std::io::ErrorKind::BrokenPipe.into())))
+        Err(gone())
+    };
+    let nights = async {
+        while let Some(signal) = sleeps.next().await {
+            let starts = signal.args()?.start;
+            tracing::info!(starts, "logind says that the machine sleeps");
+            night.set(starts.then(|| facts.nights.fetch_add(1, Ordering::Relaxed) + 1));
+            if !teller.tell(night.get().map_or(News::Woke, News::Sleeps)) {
+                return Ok(());
+            }
+            if !starts {
+                // After the user has the keyboard again, since logind may take its time.
+                holds.set(delay().await);
+            }
+        }
+        Err(gone())
     };
     let tells = async {
         // One that ran in this session before, and ended while it was locked, may have left it so.
         let mut told = None;
         loop {
+            if night.get() == Some(facts.may_sleep.load(Ordering::Acquire)) {
+                holds.set(None);
+            }
             let locked = facts.locked.load(Ordering::Acquire);
             if told != Some(locked) {
                 // It is only a hint, and a lock that is asked for is heard all the same.
@@ -61,8 +109,25 @@ pub async fn serve(
                 }
                 told = Some(locked);
             }
-            facts.changed().await?;
+            woken(&facts.changed).await?;
         }
     };
-    first(listens, tells).await
+    // The answer can come after the sleep, and until then others wait to be told something.
+    let sends_to_sleep = async {
+        loop {
+            woken(&facts.suspend).await?;
+            if let Err(error) = manager.suspend(false).await {
+                tracing::warn!("the machine does not sleep: {error}");
+            }
+        }
+    };
+    let turns_off = async {
+        loop {
+            woken(&facts.power_off).await?;
+            if let Err(error) = manager.power_off(false).await {
+                tracing::warn!("the machine is not turned off: {error}");
+            }
+        }
+    };
+    first(first(locks, nights), first(tells, first(sends_to_sleep, turns_off))).await
 }

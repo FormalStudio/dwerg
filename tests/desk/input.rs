@@ -13,6 +13,7 @@ mod layouts;
 mod overlays;
 mod scroll;
 mod table;
+#[allow(dead_code, reason = "crates/dwerg-tty/tests/vm uses the rest")]
 mod uinput;
 
 use dwerg_comp::control::Command;
