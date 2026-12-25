@@ -69,21 +69,35 @@ pub enum Node {
 }
 
 pub trait Layout {
+    /// Its name in the settings.
+    fn name(&self) -> &str;
+    /// What tells it from every other layout, also from one with the same name: two plugins may both have a "columns".
+    fn id(&self) -> &str { self.name() }
     /// The next arrangement. `last` may come from any other layout.
     fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement;
 }
 
-/// The work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
+/// The workspace, the number of this question, the work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
 pub struct Field<'a> { /* … */ }
 
-/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a layout's own command.
+/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a window's limits changed.
 pub enum Event { /* … */ }
+
+/// Two of the commands of `Desktop`.
+pub enum Command {
+    /// The late answer to the question with that number. Changes nothing when the workspace has moved on since.
+    Arrange { workspace: WorkspaceId, question: u32, arrangement: Arrangement, focus: Option<WindowId> },
+    /// Another layout goes on where that of a workspace stops, with the arrangement on the screen. No window moves.
+    TakeOver { workspace: WorkspaceId, layout: &'static dyn Layout },
+    /* … */
+}
 ```
 
+* **A layout answers at once.** One that has to ask a plugin first answers `next` with what will do until then, and sends the plugin's answer as `Arrange`, with the number it found in the `Field`.
 * **`Arrangement::resolve(&Field)`** is the one place that knows pixels. It gives each window its rectangle, the borders that can be pulled, the resting places of a strip, and the windows
   [there was no room for](#windows-that-float). 2C uses it for groups before a layout exists.
 * **An absent window keeps its leaf.** Absent is one that is minimised, floats for now, is in the user's hand, or [has no room](#when-it-does-not-fit). `resolve` skips it: its neighbours in the split share its room in proportion, a split or a column with nobody present is skipped whole, and in a group its room stays open.
-  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, the window opened last first, so it is right again by itself when there is room.
+  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, from the oldest window on, so it is right again by itself when there is room.
 * **No two windows share a place.** A stack, where one hides the others, is not in the model. If a plugin needs it, 4A adds it together with a rule for how the hidden ones are shown and reached.
 * **The core's layouts have no state.** What they need is in `last`. So they cost a function call for each change, and nothing while something moves.
 * **Per workspace** the model keeps: the choice of a layout or none for the display's, the order, the last arrangement of each layout that was used there, and where the strip rests.
@@ -138,7 +152,7 @@ A dialog lies over the middle of its parent and moves with it when the strip mov
 A tile is never smaller than the window's smallest size, and never than 200 by 120 px.
 
 * **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If none can, it gets its leaf beside the focused one all the same and is absent: it floats until there is room.
-* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, the one opened last first, until the rest fits, and return to their leaves when there is room.
+* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, and return to their leaves when there is room. Room is given from the oldest window on: each keeps its place if it fits beside those that have one already. So one window that is too large for the screen floats alone, and the younger ones stay.
 * **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that does not fit under the others of its column gets a column of its own. One that
   is taller than the area floats.
 
