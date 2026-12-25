@@ -619,8 +619,10 @@ fn a_press_counts_until_the_keyboard_is_somebody_elses() {
     first.sync();
     let mut second = app(&desk);
     window_at(&desk, &mut second, "second", (100., 100.), (100, 100), GREEN);
+    let press = first.serial(&first.pointer);
+    click(&desk, 110., 110.);
     let menu = first.bare_popup(Some(&window.xdg), &first.below((50, 50), (0, 0, 10, 10)));
-    menu.popup.grab(&first.seat, first.serial(&first.pointer));
+    menu.popup.grab(&first.seat, press);
     menu.surface.commit();
     first.sync();
     assert_eq!(first.last(&menu.popup, "PopupDone"), Some("PopupDone"));

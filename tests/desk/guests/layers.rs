@@ -257,6 +257,10 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
 
     let mut playing = app(&desk);
     game(&desk, &mut playing, (640, 480));
+    // The first one closes the menu.
+    for _ in 0..2 {
+        press(&desk, 50., 400.);
+    }
     launcher(&mut runs, Layer::Top);
     assert!(tap(&desk, &mut playing) && !tap(&desk, &mut runs), "nobody sees it");
 }

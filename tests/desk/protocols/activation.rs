@@ -117,6 +117,7 @@ fn an_app_that_opens_slowly_does_not_take_the_focus_from_what_is_used_meanwhile(
     let slow = token(&mut two.second, Some(serial));
     let mut third = app(&two.desk);
     window_at(&two.desk, &mut third, "third", (0., 300.), (100, 100), BLUE);
+    click(&two.desk, 50., 350.);
     two.desk.control(&Command::Key { code: 30, pressed: true });
     two.desk.control(&Command::Key { code: 30, pressed: false });
     activate(&mut two.first, &slow, &surface);
