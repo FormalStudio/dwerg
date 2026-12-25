@@ -117,7 +117,6 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1519,14 +1518,18 @@ name = "dwerg-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-io",
  "clap",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "libc",
  "nd-adwaita",
  "nd-gpui",
  "nd-icons",
+ "pam-sys2",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -1534,6 +1537,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "zeroize",
 ]
 
 [[package]]
@@ -4462,6 +4466,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pam-sys2"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63e07ea89c210813e1a48fc32cb358ba693aae8ca70163461e22d11f1884bf1d"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5850,7 +5863,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",

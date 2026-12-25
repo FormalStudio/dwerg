@@ -12,6 +12,7 @@ use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
+    dwerg_lock_v1::DwergLockV1,
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
@@ -245,6 +246,17 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
     link.desktops.insert(desktop.id(), Rc::new(listener));
     wayland_flush(&desktop);
     Ok(desktop)
+}
+
+/// Ends the lock, which only the process can that the compositor started for it.
+pub fn unlock(cx: &mut App) -> anyhow::Result<()> {
+    let link = cx.default_global::<Link>().clone();
+    let link = link.0.borrow();
+    let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
+    let lock = wayland.shell.get_lock(&wayland.queue, ());
+    lock.unlock();
+    wayland_flush(&lock);
+    Ok(())
 }
 
 /// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
@@ -548,6 +560,8 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 }
 
 delegate_noop!(Heard: DwergShellV1);
+// It would say when every output shows the lock.
+delegate_noop!(Heard: ignore DwergLockV1);
 delegate_noop!(Heard: XdgActivationV1);
 
 #[cfg(test)]

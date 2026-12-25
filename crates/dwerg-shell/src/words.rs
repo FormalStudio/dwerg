@@ -19,6 +19,14 @@ pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
 
+pub const LOCK: &str = "Lock Screen";
+pub const LOCK_HINT: &str = "Click or press a key";
+pub const PASSWORD: &str = "Password";
+pub const CAPS_LOCK: &str = "Caps lock is on";
+pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
+pub const FINGER_WRONG: &str = "Your fingerprint wasn’t recognized. Use your password.";
+pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
+
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()
 }

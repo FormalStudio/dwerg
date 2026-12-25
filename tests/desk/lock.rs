@@ -2,6 +2,7 @@
 //! always there again to let the user in.
 
 mod process;
+mod screen;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
 use dwerg_protocol::client::dwerg_shell_v1::Role;
