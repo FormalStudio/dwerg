@@ -178,6 +178,8 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
+        // At once, unlike one whose content is dragged.
+        self.raise_pressed();
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });
@@ -557,6 +559,9 @@ impl State {
         }
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
+        if self.wm.pressed.is_some_and(|(pressed, _)| pressed == window) {
+            self.forget_press();
+        }
         self.waits_no_more(window);
         self.switch_loses(window);
         self.leave_pull(window);

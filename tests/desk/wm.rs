@@ -7,6 +7,7 @@ mod dialogs;
 mod effects;
 mod games;
 mod hands;
+mod press;
 mod rules;
 mod sizes;
 mod switch;

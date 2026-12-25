@@ -324,6 +324,9 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     (1..=3).for_each(|raw| open(&mut desktop, raw));
     assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    assert_eq!(desktop.apply(Command::Press(w(2))), [Change::Focus(Some(w(2)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(2))));
+    desktop.apply(Command::Press(w(1)));
     desktop.apply(Command::Raise(w(2)));
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
     desktop.apply(Command::Focus(None));

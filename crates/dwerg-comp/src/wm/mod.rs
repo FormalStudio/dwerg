@@ -39,6 +39,8 @@ pub struct Wm {
     asked_for_life: Vec<answers::Asked>,
     /// The focus goes to what is under the pointer then.
     rests: Option<TimerId>,
+    /// The window that a button went down on, until it comes to the front.
+    pressed: Option<(WindowId, TimerId)>,
     /// How long each answer to a size took while a border was pulled.
     #[cfg(feature = "test-control")]
     pub(crate) answers: Vec<(WindowId, std::time::Duration)>,

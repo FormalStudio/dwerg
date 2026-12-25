@@ -147,8 +147,8 @@ pub enum Command {
     },
     /// The user let go of the border. A strip that stands where it cannot rest goes back.
     EndPull,
-    /// Use a window because a button or a finger was put down on it. Until [`Command::EndPress`] its strip stays where it
-    /// is, also when the window is not whole in the picture.
+    /// Use a window because a button or a finger was put down on it. It stays behind those that cover it, and until
+    /// [`Command::EndPress`] its strip stays where it is, also when the window is not whole in the picture.
     Press(WindowId),
     /// All buttons and fingers are up.
     EndPress,
@@ -685,13 +685,20 @@ impl Desktop {
     }
 
     pub(crate) fn activate(&mut self, id: WindowId) {
+        if self.windows.get(&id).is_some_and(|window| window.listed) {
+            self.raise(id);
+        }
+        self.go_to(id);
+    }
+
+    /// Uses a window where it is among the others.
+    pub(crate) fn go_to(&mut self, id: WindowId) {
         let Some(workspace) = self.windows.get(&id).filter(|w| w.listed).map(|w| w.workspace) else { return };
         let lineage: Vec<_> = self.lineage(id).map(|w| w.id).collect();
         for id in lineage {
             self.windows.entry(id).and_modify(|w| w.state.minimized = false);
         }
         self.show(workspace);
-        self.raise(id);
         self.set_focus(id);
     }
 

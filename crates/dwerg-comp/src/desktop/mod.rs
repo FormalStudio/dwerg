@@ -335,7 +335,11 @@ impl State {
     /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
     /// pointer.
     pub(crate) fn press_ends(&mut self) {
-        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+        if self.has_hand_down() {
+            return;
+        }
+        self.raise_pressed();
+        if self.desktop.layout.is_pressed() {
             self.apply(Command::EndPress);
         }
     }

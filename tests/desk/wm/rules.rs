@@ -15,25 +15,25 @@ const RIGHT: u32 = 273;
 const ALT: u32 = 56;
 const SUPER: u32 = 125;
 
-fn settings(desk: &Desk, toml: &str) {
+pub(super) fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
 }
 
 /// Two windows that lie over each other from 300 to 400, the green one in front.
-fn two(desk: &Desk, app: &mut App) -> [Window; 2] {
+pub(super) fn two(desk: &Desk, app: &mut App) -> [Window; 2] {
     let blue = window_at(desk, app, "blue", (100., 100.), (300, 200), BLUE);
     [blue, window_at(desk, app, "green", (300., 100.), (300, 200), GREEN)]
 }
 
 /// The colour of the window that is in front at a place.
-fn in_front(desk: &Desk, x: u32, y: u32) -> &'static str {
+pub(super) fn in_front(desk: &Desk, x: u32, y: u32) -> &'static str {
     desk.frame();
     let picture = desk.capture(1);
     if picture.pixels[((y * picture.width + x) * 4 + 2) as usize] == 0xe4 { "blue" } else { "green" }
 }
 
 /// The window used last, and the one of [`two`] in front.
-fn used_and_in_front(desk: &Desk) -> (u32, &'static str) {
+pub(super) fn used_and_in_front(desk: &Desk) -> (u32, &'static str) {
     (desk.report().windows.last().unwrap().0, in_front(desk, 350, 150))
 }
 
