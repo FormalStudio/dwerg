@@ -4,6 +4,8 @@
 # The image is named after the hash of its Dockerfile, so a change there is a new image, here and in the registry.
 #   DWERG_STAGE   the stage of the Dockerfile, ci without it
 #   DWERG_CPUS    processors to use at most, 4 without it
+#   DWERG_SLOTS   how many of these run at once for one user, 4 without it; the next one waits. Many builds side by side
+#                 run a machine out of memory. 0 is no limit
 #   DWERG_CACHE   where Cargo and the toolchain live, a volume or a directory
 #   RUSTC_WRAPPER    sccache without it, which keeps what was compiled in the cache for every other checkout, 5 GB at
 #                 most. Empty turns it off
@@ -45,6 +47,24 @@ fi
 cpus=${DWERG_CPUS:-4}
 here=$(nproc)
 [ "$cpus" -le "$here" ] || cpus=$here
+# docker run keeps the file descriptor with the lock, so its end frees the slot, a kill included.
+slots=${DWERG_SLOTS:-4}
+if [ "$slots" -gt 0 ] && command -v flock >/dev/null; then
+    held=${XDG_CACHE_HOME:-$HOME/.cache}/dwerg-box
+    mkdir -p -m 700 "$held"
+    waited=
+    while :; do
+        slot=1
+        while [ "$slot" -le "$slots" ]; do
+            exec 9>>"$held/$slot"
+            flock -n 9 && break 2
+            slot=$((slot + 1))
+        done
+        [ -n "$waited" ] || echo "dev/box: $slots others are running, waiting for one to end" >&2
+        waited=1
+        sleep 1
+    done
+fi
 exec docker run --rm --init --cpus "$cpus" --cpu-shares 256 \
     -e CARGO_BUILD_JOBS="$cpus" -e NEXTEST_TEST_THREADS="$cpus" \
     -e CARGO_INCREMENTAL -e CARGO_PROFILE_DEV_DEBUG -e CARGO_TERM_COLOR -e CARGO_TARGET_DIR -e DWERG_BLESS \
