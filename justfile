@@ -45,6 +45,11 @@ wlcs tests="*":
 apps app="":
     tests/apps/run.sh '{{ app }}'
 
+# What Dwerg lends of GNOME's settings and takes over, with the real `dconf`. Not in `ci`, which has a script in its place: it
+# needs an image of its own.
+gnome:
+    crates/dwerg-settings/tests/gnome/run.sh
+
 # `just bless roles::`, or `just bless -E 'test(/popup/)'`. Look at the pictures first, in artifacts/golden. They are taken
 # only when all of these tests have passed.
 # Takes what some tests draw as the golden images of this architecture, and says which are new or changed.

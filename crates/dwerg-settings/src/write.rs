@@ -252,8 +252,11 @@ fn replace(file: &Path, text: &str, read: Option<&str>) -> io::Result<bool> {
     new.as_file().set_permissions(before.permissions())?;
     new.as_file().sync_all()?;
     // Whoever has the lock on the folder is the only one with this name.
-    let whole = folder.join(format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(text.as_bytes())));
-    new.persist(&whole)?;
+    let whole = format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(text.as_bytes()));
+    // What is there from before a crash can be all there is of what another program saved.
+    let whole = (0..).map(|number| folder.join(format!("{whole}.{number}"))).find(|whole| !whole.exists());
+    let whole = whole.ok_or_else(|| io::Error::other("no name is left"))?;
+    new.persist_noclobber(&whole)?;
     let new = TempPath::try_from_path(whole)?;
     match exchange(new, file, read, LINGER)? {
         Swapped::Done => Ok(true),
@@ -755,6 +758,23 @@ mod tests {
             }
         }
         true
+    }
+
+    #[test]
+    fn a_write_keeps_what_a_crash_left_under_the_name_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let texts = ["", "[clock]\ndate = false\n"].map(|text| format!("# Mine\n{text}"));
+        for number in ["", ".0", ".1"] {
+            let [read, new] = texts.each_ref().map(|text| mark(text.as_bytes()));
+            fs::write(dir.path().join(format!("{WHOLE}{read}.{new}{number}")), format!("saved{number}")).unwrap();
+        }
+        fs::write(&file, &texts[0]).unwrap();
+        assert!(replace(&file, &texts[1], Some(&texts[0])).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), texts[1]);
+        let mut found: Vec<_> = tidy(&file).unwrap().iter().map(|file| fs::read_to_string(file).unwrap()).collect();
+        found.sort();
+        assert_eq!(found, ["saved", "saved.0", "saved.1"]);
     }
 
     #[test]

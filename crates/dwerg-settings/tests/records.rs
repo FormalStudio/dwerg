@@ -2,9 +2,9 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, ops::Range, path::Path};
+use std::{collections::BTreeMap, fs, ops::Range, path::Path};
 
-use dwerg_settings::{Form, Kind, Origin, Record, Settings, records, write};
+use dwerg_settings::{Form, Kind, Origin, Record, Settings, Waits, records, write};
 use toml::{
     Spanned, Table, Value,
     de::{DeTable, DeValue},
@@ -36,6 +36,7 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
         Kind::Text | Kind::File => {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
+        Kind::Times => (*random.of(&["20:00-06:00", "09:30-17:05"])).into(),
         Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
         Kind::Shortcut => (*random.of(&["Super+Shift+Left", "Print", "Super++"])).into(),
         Kind::Command => (*random.of(&["foot", "sh -c 'echo a # b'"])).into(),
@@ -81,6 +82,27 @@ fn key(record: &Record, random: &mut Random) -> String {
 fn read(file: &Path) -> Settings {
     let text = fs::read_to_string(file).unwrap();
     Settings::from_layers([(Origin::User, text)], &Settings::default()).0
+}
+
+/// The rows of the roadmap, each with whether its package is done.
+fn packages(roadmap: &str) -> BTreeMap<&str, bool> {
+    let cells = roadmap.lines().filter_map(|line| line.strip_prefix("| ")?.split(" | ").next());
+    cells.filter_map(|cell| Some((cell.split(' ').next()?, cell.contains("**done**")))).collect()
+}
+
+#[test]
+fn a_setting_waits_for_a_package_only_until_that_is_done() {
+    let rows = "| WP | Owns |\n| 2K lock, **done** | `a` **done** |\n| 3E power | when 2K is **done** |\n";
+    assert_eq!(packages(rows), BTreeMap::from([("WP", false), ("2K", true), ("3E", false)]));
+    let packages = packages(include_str!("../../../docs/ROADMAP.md"));
+    for Record { key, about, .. } in records() {
+        if let Some(Waits::For(package) | Waits::Partly(package, _)) = about.more.waits {
+            assert_eq!(packages.get(package), Some(&false), "{key} waits for {package}");
+        }
+    }
+    let reference = dwerg_settings::reference();
+    assert!(reference.contains("| not yet: 2K | "), "{reference}");
+    assert!(reference.contains("| at once, not yet for the desktop itself: 2P | "));
 }
 
 #[test]
@@ -289,7 +311,12 @@ fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
         fs::write(&file, FILES[round % FILES.len()]).unwrap();
         for _ in 0..12 {
             let before = fs::read_to_string(&file).unwrap();
-            let record = random.of(records());
+            // The keys with a mistake are few among all.
+            let wrong = ["appearance.icons", "dock.running", "clock.date"];
+            let known = random.below(8) == 0;
+            let name = *random.of(&wrong);
+            let record = records().iter().find(|record| known && record.key == name);
+            let record = record.unwrap_or_else(|| random.of(records()));
             let key = key(record, &mut random);
             let new = (random.below(4) > 0).then(|| some(record, &mut random));
             write(&file, &key, |_| new.clone()).unwrap_or_else(|error| panic!("{key} = {new:?}: {error}\n{before}"));
@@ -311,6 +338,40 @@ fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
             if after.contains("\r\n") && before.starts_with('\u{feff}') {
                 assert_eq!(after.matches('\n').count(), after.matches("\r\n").count(), "{context}");
             }
+        }
+    }
+}
+
+#[test]
+fn two_who_edit_a_file_at_random_at_once_lose_nothing_of_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    for (round, before) in FILES.iter().enumerate() {
+        let file = dir.path().join(format!("{round}.toml"));
+        fs::write(&file, before).unwrap();
+        // A key with a mistake is refused, whoever writes it.
+        let mistakes = Settings::from_layers([(Origin::User, (*before).into())], &Settings::default()).1;
+        let keys: Vec<_> = records().iter().filter(|r| mistakes.iter().all(|m| m.key != r.key)).collect();
+        let edit = &|own: usize| {
+            let mut random = Random(0x9e37_79b9 + (round * 2 + own) as u64);
+            let keys: Vec<_> = keys.iter().skip(own).step_by(2).collect();
+            let mut last = std::collections::BTreeMap::new();
+            for _ in 0..80 {
+                let record = random.of(&keys);
+                // Each has a name of its own for what the user names.
+                let key = record.key.replace('*', ["one", "\"org.example.Two\""][own]);
+                let new = (random.below(4) > 0).then(|| some(record, &mut random));
+                write(&file, &key, |_| new.clone()).unwrap();
+                last.insert(key, new.or_else(|| record.default.clone()));
+            }
+            last
+        };
+        let [mut last, other] = std::thread::scope(|both| {
+            [0, 1].map(|own| both.spawn(move || edit(own))).map(|writer| writer.join().unwrap())
+        });
+        last.extend(other);
+        let settings = read(&file);
+        for (key, value) in last {
+            assert_eq!(settings.value(&key), value, "{key} in file {round}");
         }
     }
 }

@@ -43,6 +43,7 @@ pub mod protocols;
 mod ready;
 pub mod scanout;
 pub mod seat;
+mod settings;
 pub mod shell;
 pub mod shell_process;
 mod state;
