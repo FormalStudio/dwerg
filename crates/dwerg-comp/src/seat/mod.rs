@@ -157,7 +157,10 @@ impl State {
         let takes = |node, point| {
             let Some((root, shown)) = surfaces.get(&node) else { return false };
             let base = self.xdg.base(root);
+            // One that is minimized is still seen on its way.
+            let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
             takes_input(&shown.surface, shown.at(point))
+                && is_there
                 && modal.is_none_or(|modal| base == *modal)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
