@@ -12,7 +12,7 @@ use crate::windows::{
 };
 
 /// Opens a window as an app does, in the middle of the display.
-fn open(app: &mut App, size: (i32, i32), color: u32, parent: Option<&Window>) -> Window {
+pub fn open(app: &mut App, size: (i32, i32), color: u32, parent: Option<&Window>) -> Window {
     let window = app.bare_window();
     window.toplevel.set_parent(parent.map(|parent| &parent.toplevel));
     app.paint(&window.surface, size, color);

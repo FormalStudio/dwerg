@@ -1,0 +1,161 @@
+//! What is drawn while windows change size: `docs/design/tiling.md` and the table in `docs/research/gnome/windows.md`.
+
+use dwerg_comp::control::Command;
+use dwerg_test::{Desk, Image};
+
+use super::effects::open;
+use crate::windows::{
+    BLUE, GREEN, RED, app,
+    client::{App, Window},
+    ms, rgba,
+};
+
+const ALL: [f64; 4] = [0., 0., 1280., 800.];
+const REST: [f64; 4] = [440., 300., 400., 200.];
+
+/// What is brighter than the desktop behind.
+fn seen(image: &Image) -> [f64; 4] {
+    let pixels = image.pixels.chunks(4).enumerate();
+    let at = pixels.filter(|(_, p)| p[..3].iter().any(|part| *part > 0x60));
+    let at = at.map(|(i, _)| (i as u32 % image.width, i as u32 / image.width));
+    let (left, top, right, bottom) = at.fold((u32::MAX, u32::MAX, 0, 0), |all, (x, y)| {
+        (all.0.min(x), all.1.min(y), all.2.max(x + 1), all.3.max(y + 1))
+    });
+    [left, top, right - left, bottom - top].map(f64::from)
+}
+
+fn middle(image: &Image) -> [u8; 4] {
+    image.part((image.width / 2, image.height / 2, 1, 1)).pixels.try_into().unwrap()
+}
+
+/// A window of 400 by 200 in the middle of a display, which was asked to be maximized and has not answered.
+fn asked() -> (Desk, App, Window) {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_maximized();
+    app.sync();
+    (desk, app, window)
+}
+
+fn answer(app: &mut App, window: &Window, size: (i32, i32), color: u32) {
+    app.ack(&window.xdg);
+    app.paint(&window.surface, size, color);
+    window.surface.commit();
+    app.sync();
+}
+
+/// The shares of the way that the four sides of a window have gone.
+fn way(from: [f64; 4], to: [f64; 4], at: [f64; 4]) -> [f64; 4] {
+    [0, 1, 2, 3].map(|i| (at[i] - from[i]) / (to[i] - from[i]))
+}
+
+#[test]
+fn a_window_goes_to_its_new_size_with_its_old_picture_and_the_new_one_fades_in() {
+    let (desk, mut app, window) = asked();
+    desk.advance(ms(100));
+    let image = desk.capture(1);
+    // By then the curve has gone 1 - 0.6², and the four sides as far as one another.
+    let gone = way(REST, ALL, seen(&image));
+    assert!(gone.iter().all(|gone| (gone - 0.64).abs() < 0.02), "{gone:?}");
+    assert_eq!(middle(&image), rgba(BLUE), "its picture is stretched");
+
+    answer(&mut app, &window, (1280, 800), GREEN);
+    desk.advance(ms(50));
+    let image = desk.capture(1);
+    let gone = way(REST, ALL, seen(&image));
+    assert!(gone.iter().all(|gone| (gone - 0.84).abs() < 0.02), "it goes on where it was: {gone:?}");
+    let [_, green, blue, _] = middle(&image);
+    assert!(green > 20 && blue > 20, "one picture is over the other: {green} {blue}");
+    desk.advance(ms(150));
+    assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
+    let costs = desk.cost(|| desk.advance(ms(1000)));
+    assert!(costs.frames.is_empty(), "nothing is drawn any more");
+}
+
+#[test]
+fn a_picture_that_comes_late_fades_in_a_tenth_of_a_second() {
+    let (desk, mut app, window) = asked();
+    desk.advance(ms(600));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL), "it is stretched until its app has answered");
+    answer(&mut app, &window, (1280, 800), GREEN);
+    desk.advance(ms(50));
+    let [_, green, blue, _] = middle(&desk.capture(1));
+    assert!(green > 20 && blue > 20, "{green} {blue}");
+    desk.advance(ms(60));
+    assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
+}
+
+#[test]
+fn a_window_that_does_not_answer_is_seen_as_it_is_and_cut_off_at_its_place() {
+    let (desk, mut app, window) = asked();
+    desk.advance(ms(990));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
+    desk.advance(ms(20));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some([0., 0., 400., 200.]));
+    answer(&mut app, &window, (1280, 800), BLUE);
+    desk.advance(ms(200));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
+
+    window.toplevel.unset_maximized();
+    app.sync();
+    desk.advance(ms(990));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(REST), "the large picture in the small place");
+    desk.advance(ms(20));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(REST));
+    // It answers after all, with a popup that reaches out of it, which nothing cuts off then.
+    answer(&mut app, &window, (400, 200), GREEN);
+    let popup = app.bare_popup(Some(&window.xdg), &app.below((200, 300), (0, 190, 200, 10)));
+    app.show_popup(&popup, (200, 300), RED);
+    desk.advance(ms(200));
+    assert_eq!(desk.capture(1).bounds(rgba(RED)).unwrap()[3], 300.);
+}
+
+#[test]
+fn a_window_that_turns_on_its_way_does_not_jump() {
+    let (desk, mut app, window) = asked();
+    desk.advance(ms(80));
+    let there = seen(&desk.capture(1));
+    window.toplevel.unset_maximized();
+    app.sync();
+    desk.advance(ms(1));
+    let turned = seen(&desk.capture(1));
+    let apart = [0, 1, 2, 3].map(|i| (turned[i] - there[i]).abs());
+    assert!(apart.iter().all(|apart| *apart < 12.), "{there:?} {turned:?}");
+    desk.advance(ms(600));
+    assert_eq!(seen(&desk.capture(1)), REST);
+}
+
+#[test]
+fn with_reduced_motion_only_the_pictures_fade() {
+    let desk = Desk::start(&["1280x800"]);
+    desk.control(&Command::Settings { toml: "motion.reduced = true".into() });
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_maximized();
+    app.sync();
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
+    answer(&mut app, &window, (1280, 800), GREEN);
+    desk.advance(ms(50));
+    let [_, green, blue, _] = middle(&desk.capture(1));
+    assert!(green > 20 && blue > 20, "{green} {blue}");
+    desk.advance(ms(60));
+    assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
+}
+
+/// The window goes while its old picture is behind the new one.
+#[test]
+fn a_window_that_closes_while_its_pictures_fade_leaves_nothing() {
+    let (desk, mut app, window) = asked();
+    answer(&mut app, &window, (1280, 800), GREEN);
+    desk.advance(ms(60));
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    app.sync();
+    desk.advance(ms(400));
+    let image = desk.capture(1);
+    assert_eq!((image.bounds(rgba(GREEN)), image.bounds(rgba(BLUE))), (None, None));
+}

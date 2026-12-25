@@ -8,6 +8,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 mod direction;
 mod hands;
 mod said;
+mod sizes;
 mod swipes;
 
 use crate::input::{keys::keys, press};
