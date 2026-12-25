@@ -84,6 +84,11 @@ impl Shown {
         let y = (point.y - source.y) * rect.height / source.height;
         Point::new(x, y)
     }
+
+    /// Its corner, from that of the root.
+    pub fn corner(&self) -> Point {
+        Point::new(self.rect.x, self.rect.y)
+    }
 }
 
 impl Tree {

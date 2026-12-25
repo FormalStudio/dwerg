@@ -5,7 +5,7 @@ mod hands;
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};
-use dwerg_test::{Client, Desk, Role};
+use dwerg_test::{Desk, Role};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::windows::{
