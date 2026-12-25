@@ -413,6 +413,20 @@ fn a_click_on_any_display_brings_the_prompt() {
     lock.opens();
 }
 
+/// It may have lost its power, and its process would wait for it for ever.
+#[test]
+fn the_reader_is_asked_anew_after_a_sleep() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.desk.control(&Command::Sleeps(true));
+    lock.desk.control(&Command::Sleeps(false));
+    lock.desk.until("another process waits", |_| lock.readers().len() == 2);
+    let first = lock.readers()[0];
+    lock.desk.until("the first has ended", |_| test_kill_process(first).is_err());
+    lock.finger("right");
+    lock.opens();
+}
+
 #[test]
 fn a_finger_opens_it_and_a_wrong_one_does_not() {
     let lock = Lock::start();

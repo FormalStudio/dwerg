@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use dwerg_protocol::server::dwerg_lock_v1::DwergLockV1;
 use dwerg_settings::{Action, Lid, PowerButton};
 
 use crate::{State, TimerId, backend::OutputInfo};
@@ -64,6 +65,7 @@ impl State {
                 self.reopen_devices();
             }
             self.redraw_all();
+            self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
     }
 
