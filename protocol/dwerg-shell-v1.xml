@@ -53,7 +53,7 @@
       <entry name="popup" value="2" summary="one panel under the bar or at the caret. One is open at a time"/>
       <entry name="banner" value="3" summary="a notification under the bar"/>
       <entry name="osd" value="4" summary="volume, brightness and the like. One for each output"/>
-      <entry name="switcher" value="5" summary="the window and app switcher"/>
+      <entry name="switcher" value="5" summary="the window and app switcher, and the choice of a layout"/>
       <entry name="grid_page" value="6" summary="one page of the app grid, named by its number from 0"/>
       <entry name="search" value="7" summary="the overview's search entry and results"/>
       <entry name="labels" value="8" summary="names, icons and close buttons of the window previews"/>
@@ -795,6 +795,24 @@
       <arg name="serial" type="uint" summary="of the wallpaper this answers, or 0 for a change of theme"/>
     </request>
 
+    <request name="set_workspace_layout">
+      <description summary="lay out the windows of a workspace in another way">
+        The choice stays with the workspace, also on another output. Without one the workspace has the layout of its
+        output. This closes the choice that a key has open. A name that is not known is ignored.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
+    </request>
+
+    <request name="set_output_layout">
+      <description summary="lay out the windows of an output in another way">
+        For its workspaces without a choice of their own, also those made later. It is kept for the monitor until the
+        session ends. A name that is not known is ignored.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for what those say"/>
+    </request>
+
     <event name="output">
       <description summary="an output, new or changed">
         The name is that of wl_output, which is how the two are matched. Position and size are logical.
@@ -936,6 +954,25 @@
 
     <event name="done">
       <description summary="the model is whole again"/>
+    </event>
+
+    <event name="workspace_layout">
+      <description summary="how the windows of a workspace are laid out">
+        Sent in the group of the workspace when it is new, and when it changes. "free", "dwindle" and "scrolling" are
+        always there; others can come from plugins.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" summary="as in the settings"/>
+      <arg name="own" type="uint" summary="1 when it was chosen for this workspace, 0 when it is that of its output"/>
+    </event>
+
+    <event name="layout_selected">
+      <description summary="what the key that chooses a layout has selected">
+        Sent before the update of the switcher named window-layout, and with each further key. The compositor changes
+        the layout by itself when the keys held with it are let go, whether the switcher is on screen by then or not.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" summary="as in the settings"/>
     </event>
   </interface>
 </protocol>
