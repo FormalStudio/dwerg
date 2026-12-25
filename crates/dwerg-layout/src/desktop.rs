@@ -282,6 +282,10 @@ impl Default for Desktop {
     }
 }
 
+fn sized(rect: Rect, size: Size) -> Rect {
+    Rect { width: size.width.max(0.), height: size.height.max(0.), ..rect }
+}
+
 impl Desktop {
     /// Without outputs or windows.
     pub fn new() -> Self {
@@ -318,6 +322,13 @@ impl Desktop {
     /// Does what the command says and tells what is different. A command that names something that is gone changes
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
+        // What a window chose in the hand is its size also where it goes back to.
+        if let Command::SetSize { window, size } = command
+            && let Some(held) = self.held.as_mut().filter(|held| held.window == window)
+        {
+            held.rect = sized(held.rect, size);
+            held.given = held.given.map(|given| Given { place: sized(given.place, size), ..given });
+        }
         if let Some((window, rect)) = self.only_place(&command) {
             let moved = self.windows.get(&window).is_some_and(|w| w.restore.is_none() && w.rect != rect);
             let given = self.given_after(&command, window);
@@ -366,7 +377,7 @@ impl Desktop {
             Command::SetRect { window, rect } => self.move_to_output(window, rect),
             Command::SetSize { window, size } => {
                 if let Some(w) = self.windows.get(&window).filter(|w| w.restore.is_none()) {
-                    let rect = Rect { width: size.width.max(0.), height: size.height.max(0.), ..w.rect };
+                    let rect = sized(w.rect, size);
                     self.move_to(window, rect, self.given_after(&command, window));
                 }
             }
@@ -605,8 +616,7 @@ impl Desktop {
     fn given_after(&self, command: &Command, id: WindowId) -> Option<Given> {
         let Command::SetSize { size, .. } = *command else { return None };
         let given = self.windows.get(&id)?.given?;
-        let place = Rect { width: size.width.max(0.), height: size.height.max(0.), ..given.place };
-        Some(Given { place, ..given })
+        Some(Given { place: sized(given.place, size), ..given })
     }
 
     fn changes_since(&self, before: &Self) -> Vec<Change> {

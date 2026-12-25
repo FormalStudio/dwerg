@@ -36,6 +36,25 @@ fn two_halves_resize_together_down_to_their_smallest_sizes() {
 }
 
 #[test]
+fn a_size_that_a_tile_chose_in_the_hand_is_its_own_from_then_on() {
+    let size = Size::new(300., 200.);
+    for lands in [false, true] {
+        let mut desktop = laid(&Halves, 2);
+        let there = x(&desktop, 1);
+        desktop.apply(Command::Hold(Some(w(1))));
+        desktop.apply(Command::SetSize { window: w(1), size });
+        if lands {
+            put(&mut desktop, 1, Spot::At(Place::Swap(w(1))));
+        } else {
+            desktop.apply(Command::Hold(None));
+        }
+        assert_eq!(x(&desktop, 1), there);
+        desktop.apply(Command::Hold(Some(w(1))));
+        assert_eq!(desktop.window(w(1)).unwrap().rect.size(), size);
+    }
+}
+
+#[test]
 fn two_halves_that_do_not_belong_together_keep_their_places() {
     let mut desktop = laid(&Free, 2);
     put(&mut desktop, 1, Spot::Edge(Tile::Left));
