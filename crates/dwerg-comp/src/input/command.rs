@@ -60,6 +60,7 @@ impl State {
             };
             command.args(&start.words[1..]);
             command.env("WAYLAND_DISPLAY", self.shell_process.display()).env("XDG_ACTIVATION_TOKEN", &start.token);
+            self.x11.give_display(&mut command);
             Ok((process::start(&mut command)?, runs))
         })();
         let (child, runs) = match spawned {

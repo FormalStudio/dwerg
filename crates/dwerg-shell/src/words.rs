@@ -24,6 +24,7 @@ pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
 pub const ON_TOP: &str = "Always on Top";
 pub const ON_ALL_WORKSPACES: &str = "Always on Visible Workspace";
+pub const OPEN_HERE: &str = "Always Open Here";
 pub const WORKSPACE_LEFT: &str = "Move to Workspace Left";
 pub const WORKSPACE_RIGHT: &str = "Move to Workspace Right";
 pub const DISPLAY_LEFT: &str = "Move to Monitor Left";
@@ -60,6 +61,13 @@ pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try 
 pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()
 }
+
+/// The dialog of polkit.
+pub const AUTHENTICATION: &str = "Authentication Required";
+pub const AUTHENTICATE: &str = "Authenticate";
+pub const CANCEL: &str = "Cancel";
+/// The user that may do everything.
+pub const ADMINISTRATOR: &str = "Administrator";
 
 /// The dialog that asks whether an app may have all keys.
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";

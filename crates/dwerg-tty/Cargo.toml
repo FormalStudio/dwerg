@@ -14,6 +14,7 @@ test-control = ["dwerg-comp/test-control"]
 async-io.workspace = true
 dwerg-comp.workspace = true
 dwerg-render.workspace = true
+dwerg-settings.workspace = true
 drm-ffi.workspace = true
 libc.workspace = true
 libdisplay-info.workspace = true

@@ -53,7 +53,7 @@ pub(crate) struct Pressed {
     /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
     pub clients: Vec<ClientId>,
     pub first: Serial,
-    last: Serial,
+    pub last: Serial,
     /// No menu of a window has opened for it yet.
     opens_menu: bool,
 }
@@ -313,7 +313,8 @@ impl State {
         let held = self.held_pointer();
         let at = self.seats.pointer;
         // No surface hears of the pointer while something is carried.
-        let under = held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window()));
+        let under =
+            held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window() && !self.has_preview()));
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
         let seen = under.filter(|(surface, _)| !self.is_preview(surface));
         let tool = self.below_tool(at, seen.as_ref());
@@ -631,9 +632,10 @@ impl State {
             && keyboard.current_focus() != focus
         {
             self.leaves_typed();
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
+        self.x11_focus(focus.as_ref());
         self.refresh_pointer();
     }
 

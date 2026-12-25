@@ -3,8 +3,9 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use dwerg_services::agents::polkit::Places;
 use dwerg_shell::{
-    Shell,
+    Shell, dialogs,
     light::Light,
     lock,
     model::Desktop,
@@ -74,8 +75,12 @@ fn main() -> ExitCode {
             light: cx.new(|_| Light::default()),
             playing: NowPlaying::start(cx),
         };
+        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
+        if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
+            tracing::error!("no dialog for polkit: {error:#}");
+        }
     });
     ExitCode::SUCCESS
 }

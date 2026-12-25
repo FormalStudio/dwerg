@@ -122,6 +122,15 @@ table! {
         pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Layout" {
             words: "tiling tiles dwindle hyprland scrolling niri columns strip floating",
         },
+        /// What becomes of a window that is dragged to an edge of the screen and let go there.
+        pub edges: ScreenEdges = ScreenEdges::Quarters => Windows / Shown: "Drag to the Edges" {
+            words: "edge tiling snap halves quarters corners maximise maximize",
+        },
+        /// Whether windows that were put beside each other at the edges come to the front together, and a border between
+        /// two of them resizes both.
+        pub together: bool = true => Windows / Shown: "Resize Neighbours Together" {
+            words: "tiling group snap border pair",
+        },
         /// Between two windows side by side.
         pub gap: f64 = 0. => Windows / Shown: "Gap" {
             range: Some((0., 64.)), unit: "px", words: "tiling space between windows",
@@ -303,6 +312,16 @@ choices! {
         Dwindle = "dwindle": "Split",
         /// In columns, of which the screen shows a part.
         Scrolling = "scrolling": "Scrolling",
+    }
+
+    /// What the edges of a screen do to a window.
+    pub enum ScreenEdges {
+        /// It gets the left or right half, or the whole screen at the upper edge.
+        Halves = "halves": "Halves",
+        /// The same, and in a corner a quarter.
+        Quarters = "quarters": "Halves and Quarters",
+        /// Nothing.
+        Off = "off": "Off",
     }
 
     /// Where columns go when one of them gets the focus.

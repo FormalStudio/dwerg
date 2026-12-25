@@ -25,6 +25,7 @@ mod edit;
 mod font;
 mod gnome;
 mod gtk;
+mod homes;
 pub mod keys;
 mod layouts;
 mod list;
@@ -47,8 +48,12 @@ use toml::Value;
 pub use check::Mistake;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back, lent_file};
+pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
-pub use layouts::{Display, Monitor, WorkspaceLayout, of_monitors, write_display_layout, write_workspace_layout};
+pub use layouts::{
+    Display, Monitor, Place, Said, Size, Use, Vary, WorkspaceLayout, of_monitors, write_display, write_display_layout,
+    write_workspace_layout,
+};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
@@ -58,7 +63,7 @@ pub use record::{
 pub use search::search;
 pub use sections::{
     Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fit, Follow, Fonts, Hinting, Hours, Motion,
-    Overview, PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
+    Overview, PICTURES, Picture, Privacy, Scheme, ScreenEdges, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};

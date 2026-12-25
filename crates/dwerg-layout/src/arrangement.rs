@@ -320,6 +320,20 @@ impl Arrangement {
         Some((Tile::nearest(place, whole), place.size()))
     }
 
+    /// Gives each window of a group one of its own, with its place.
+    pub(crate) fn part(&mut self) {
+        let Self::Free { groups } = self else { return };
+        let alone = |group: Node| {
+            let own = |id| {
+                let mut own = group.clone();
+                own.keep(true, &mut |other| other == id);
+                own
+            };
+            group.windows().into_iter().map(own).collect::<Vec<_>>()
+        };
+        *groups = std::mem::take(groups).into_iter().flat_map(alone).collect();
+    }
+
     /// Takes the leaf of a window away. The others in its split share its room in proportion, or in a group it stays
     /// open.
     pub fn remove(&mut self, id: WindowId) {

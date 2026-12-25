@@ -24,8 +24,11 @@ use dwerg_ui::gpui::{
 };
 
 pub use self::pam::{Proof, keep_private, serve};
-use self::{
+pub(crate) use self::{
+    pam::{own_id, set_private, user},
     secret::Secret,
+};
+use self::{
     talk::Talk,
     view::Screen,
     wire::{Order, Said},
@@ -122,7 +125,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
     let hours_24 = settings.clock.format.map_or(region.hours_24, |hours| hours == Hours::Day);
     let lock = cx.new(|cx| Lock {
         format: ClockFormat { hours_24, date: false, weekday: false, seconds: false, ..region },
-        user: pam::user().map_or_else(SharedString::default, |(_, shown)| shown.into()),
+        user: user(own_id()).map_or_else(SharedString::default, |(_, shown)| shown.into()),
         layout: cx.keyboard_layout().name().to_owned().into(),
         screens: HashMap::new(),
         prompt: false,
