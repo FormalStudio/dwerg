@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::{
-    Table, Value,
+    Value,
     de::{DeTable, DeValue},
 };
 
@@ -291,20 +291,20 @@ pub(crate) fn at(path: &[String]) -> Option<&'static Form> {
 }
 
 /// Takes away what can give somebody a right.
-pub(crate) fn close(table: &mut Table, form: &Form) {
-    match &form.kind {
-        Kind::Table(fields) => {
+pub(crate) fn close(value: &mut Value, kind: &Kind) {
+    match (kind, value) {
+        (Kind::Table(fields), Value::Table(table)) => {
             for field in fields {
                 if field.about.is_some_and(|about| about.more.opens) {
                     table.remove(&field.name);
-                } else if let Some(Value::Table(below)) = table.get_mut(&field.name) {
-                    close(below, &field.form);
+                } else if let Some(value) = table.get_mut(&field.name) {
+                    close(value, &field.form.kind);
                 }
             }
         }
-        Kind::Map(form) => {
-            table.iter_mut().filter_map(|(_, value)| value.as_table_mut()).for_each(|one| close(one, form))
-        }
+        (Kind::Map(each), Value::Table(table)) => table.iter_mut().for_each(|(_, one)| close(one, &each.kind)),
+        (Kind::List(each), Value::Array(list)) => list.iter_mut().for_each(|one| close(one, &each.kind)),
+        (Kind::Either(kinds), value) => kinds.iter().for_each(|kind| close(value, kind)),
         _ => {}
     }
 }

@@ -39,6 +39,11 @@ impl Look {
         cx.refresh_windows();
     }
 
+    /// Whether two settings have the same look, as [`Look::set`] reads them.
+    pub fn is_same(a: &Settings, b: &Settings) -> bool {
+        a.appearance == b.appearance && a.motion == b.motion && a.fonts == b.fonts
+    }
+
     /// The styles of now.
     pub fn of(cx: &App) -> &Self {
         cx.global()

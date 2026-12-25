@@ -206,8 +206,17 @@ mod tests {
             /// Whose windows.
             pub app: Option<String> = None => Windows / Shown: "App",
             /// Where they go.
-            pub space: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
+            pub space: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)), opens: true },
         }
+    }
+
+    #[test]
+    fn what_opens_something_up_is_taken_away_in_a_list_too() {
+        let table: Table = "share.a = 1.0\n[[rule]]\napp = 'a'\nspace = 1\n[[rule]]\nspace = 2\n".parse().unwrap();
+        let mut table = Value::Table(table);
+        record::close(&mut table, &File::kind());
+        let closed: Table = "share.a = 1.0\n[[rule]]\napp = 'a'\n[[rule]]\n".parse().unwrap();
+        assert_eq!(table, Value::Table(closed));
     }
 
     /// What of a [`File`] is right, and where the mistakes are.
