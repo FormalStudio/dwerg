@@ -148,9 +148,9 @@ impl std::fmt::Display for FromGnome {
 
 const PICTURE_OPTIONS: &str = "org.gnome.desktop.background picture-options";
 
-/// Whether the picture has another place on the display than here, where it fills it.
+/// Whether the picture has a place on the display that it can not have here: it is stretched.
 fn fits_otherwise(options: &Value) -> bool {
-    options.as_str().is_some_and(|options| !["none", "zoom"].contains(&options))
+    options.as_str().is_some_and(|options| options == "stretched")
 }
 
 const SOURCES: &str = "org.gnome.desktop.input-sources sources";
@@ -520,6 +520,12 @@ y={'a': <1>}
             ("[org/gnome/desktop/interface]\naccent-color='wallpaper'".into(), "", "accent-color"),
             ("[org/gnome/desktop/interface]\naccent-color='teal'".into(), "appearance.accent = \"teal\"", ""),
             (format!("{background}\npicture-uri='file:///a.xml'"), "", "picture-uri"),
+            (
+                format!("{background}\npicture-uri='file:///a.JPG'\npicture-options='spanned'"),
+                "appearance.wallpaper = \"/a.JPG\"\nappearance.wallpaper-fit = \"span\"",
+                "",
+            ),
+            (format!("{background}\npicture-options='centered'"), "appearance.wallpaper-fit = \"centre\"", ""),
             (
                 format!("{background}\npicture-uri='file:///a.JPG'\npicture-options='stretched'"),
                 "appearance.wallpaper = \"/a.JPG\"",

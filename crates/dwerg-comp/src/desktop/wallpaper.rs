@@ -1,6 +1,7 @@
 //! The wallpaper: decoded and scaled on the worker, once for each size of a display, and faded in over what was there.
 
 mod kept;
+mod place;
 
 use std::{
     collections::BTreeMap,
@@ -12,17 +13,19 @@ use std::{
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
 use dwerg_scene::{Blur, Content, ContentId, Node, NodeId, Value};
-use dwerg_settings::{Either, Picture};
+use dwerg_settings::{Either, Fit, Picture};
 use image::{
     DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
     error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind},
-    imageops::FilterType,
     metadata::Orientation,
 };
 use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
 
-use self::kept::Kept;
-use super::upload::Pixels;
+use self::{
+    kept::Kept,
+    place::{Part, Place},
+};
+use super::{PLAIN, upload::Pixels};
 use crate::State;
 
 /// How a wallpaper comes in over the plain colour or over another one.
@@ -36,21 +39,20 @@ const LARGEST_FILE: u64 = 64 << 20;
 /// Behind the overview, in logical pixels.
 const RADIUS: f64 = 30.;
 
-type Pixel = (i32, i32);
-
 #[derive(Debug, Default)]
 pub(super) struct Wallpaper {
-    picture: Option<Picture>,
+    /// With the way it is placed.
+    picture: Option<(Picture, Fit)>,
     /// The one while the settings name none.
     usual: Option<PathBuf>,
     /// Where the pictures are kept as they are shown, or none for nowhere.
     cache: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
     change: u64,
-    /// The pictures of the one in use, by their size.
-    papers: BTreeMap<Pixel, ContentId>,
+    /// The pictures of the one in use, by what they show.
+    papers: BTreeMap<Part, ContentId>,
     /// Those that the worker has.
-    wanted: Vec<Pixel>,
+    wanted: Vec<Part>,
     /// The ones before, until nothing of them is seen.
     old: Vec<ContentId>,
     asked: bool,
@@ -130,64 +132,48 @@ fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
     picture.ok_or_else(|| wrong("it has other channels than a picture".into()))
 }
 
-/// The picture for a display of each size: those that are in the cache folder, and the others are made and kept there.
-fn load(picture: &Picture, sizes: &[Pixel], cache: Option<&Path>) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
-    let (Either::That(path), Some(cache)) = (picture, cache) else { return make(picture, sizes) };
+/// The picture for each of these: those that are in the cache folder, and the others are made and kept there.
+fn load(picture: &Picture, fit: Fit, parts: &[Part], cache: Option<&Path>) -> Result<Vec<(Part, Pixels)>, ImageError> {
+    let path = match picture {
+        // There is nothing to place.
+        Either::This(colour) => {
+            let picture = image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into();
+            return Ok(make(&picture, Fit::Fill, parts));
+        }
+        Either::That(path) => path,
+    };
     // What is wrong with the file is told when it is read.
-    let Ok(kept) = Kept::of(cache, path) else { return make(picture, sizes) };
+    let kept = cache.and_then(|cache| Kept::of(cache, path, fit).ok());
     let (mut all, mut missing) = (Vec::new(), Vec::new());
-    for size in sizes {
-        match kept.read(*size) {
-            Some(data) => all.push((*size, Pixels { size: (size.0 as u32, size.1 as u32), data })),
-            None => missing.push(*size),
+    for part in parts {
+        match kept.as_ref().and_then(|kept| kept.read(part)) {
+            Some(data) => all.push((*part, Pixels { size: (part.size.0 as u32, part.size.1 as u32), data })),
+            None => missing.push(*part),
         }
     }
     if missing.is_empty() {
         return Ok(all);
     }
-    let made = make(picture, &missing)?;
+    let made = make(&read(path, MEMORY)?, fit, &missing);
     // Another program can have written the file while it was read.
-    if Kept::of(cache, path).is_ok_and(|now| now == kept) {
-        let done = made.iter().try_for_each(|(size, pixels)| kept.keep(*size, &pixels.data));
+    let now = cache.and_then(|cache| Kept::of(cache, path, fit).ok());
+    if let Some(kept) = kept.filter(|kept| now.as_ref() == Some(kept)) {
+        let done = made.iter().try_for_each(|(part, pixels)| kept.keep(part, &pixels.data));
         if let Err(error) = done {
-            tracing::warn!(%error, folder = %cache.display(), "a wallpaper is not kept, and is made again each time");
+            tracing::warn!(%error, folder = ?cache, "a wallpaper is not kept, and is made again each time");
         }
     }
     all.extend(made);
     Ok(all)
 }
 
-/// Fills a display of each size with the picture, and cuts off what is too wide or too high.
-fn make(picture: &Picture, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
-    let picture = match picture {
-        Either::This(colour) => image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into(),
-        Either::That(path) => read(path, MEMORY)?,
+fn make(picture: &DynamicImage, fit: Fit, parts: &[Part]) -> Vec<(Part, Pixels)> {
+    let ground = [PLAIN.r, PLAIN.g, PLAIN.b].map(|part| (part * 255.).round() as u8);
+    let make = |part: &Part| {
+        let filled = place::fill(picture, fit, part, ground);
+        (*part, Pixels { size: filled.dimensions(), data: filled.into_raw() })
     };
-    let fill = |size: &Pixel| {
-        let (width, height) = (size.0.max(1) as u32, size.1.max(1) as u32);
-        let fits = (picture.width(), picture.height()) == (width, height);
-        let filled = if fits { picture.to_rgba8() } else { cut(&picture, width, height) };
-        let mut data = filled.into_raw();
-        // Nothing is behind it that could be seen through it.
-        for pixel in data.as_chunks_mut::<4>().0 {
-            let alpha = u32::from(pixel[3]);
-            pixel.iter_mut().for_each(|part| *part = (u32::from(*part) * alpha / 255) as u8);
-            pixel[3] = 255;
-        }
-        (*size, Pixels { size: (width, height), data })
-    };
-    Ok(sizes.iter().map(fill).collect())
-}
-
-/// Cuts before it scales: a picture a thousand times as wide as it is high would take all memory the other way round.
-fn cut(picture: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
-    let (across, down) = (u64::from(picture.width()), u64::from(picture.height()));
-    let (wide, high) = (u64::from(width), u64::from(height));
-    // What is seen of it, in its own pixels.
-    let part = ((down * wide / high).clamp(1, across) as u32, (across * high / wide).clamp(1, down) as u32);
-    let corner = ((picture.width() - part.0) / 2, (picture.height() - part.1) / 2);
-    let part = picture.crop_imm(corner.0, corner.1, part.0, part.1);
-    part.resize_exact(width, height, FilterType::CatmullRom).to_rgba8()
+    parts.iter().map(make).collect()
 }
 
 impl State {
@@ -208,6 +194,7 @@ impl State {
         let picture = self.settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
         let picture = picture.or_else(|| wallpaper.usual.clone().map(Either::That));
+        let picture = picture.map(|picture| (picture, self.settings.appearance.wallpaper_fit));
         if wallpaper.picture == picture {
             return;
         }
@@ -230,40 +217,61 @@ impl State {
     }
 
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
-    pub(super) fn want_wallpaper(&mut self) {
+    pub(crate) fn want_wallpaper(&mut self) {
         if self.desktop.wallpaper.picture.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
             self.at(self.now(), State::load_wallpaper);
         }
     }
 
+    /// What an output shows of the picture.
+    fn part_of(&self, output: OutputId) -> Option<Part> {
+        let info = self.outputs.info(output)?;
+        let place = matches!(self.desktop.wallpaper.picture, Some((_, Fit::Tile | Fit::Span))).then(|| {
+            let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
+            let all = rects.reduce(|a, b| {
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                let end = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+                Rect::new(x, y, end.0 - x, end.1 - y)
+            });
+            let all = all.unwrap_or_default();
+            let rect = self.outputs.rect(output).unwrap_or_default();
+            Place {
+                at: ((rect.x - all.x) as i32, (rect.y - all.y) as i32),
+                desktop: (all.width as i32, all.height as i32),
+                scale: (info.scale * 120.).round() as i32,
+            }
+        });
+        Some(Part { size: info.size, place })
+    }
+
     fn load_wallpaper(&mut self) {
         let outputs = self.outputs.ids();
-        let mut sizes: Vec<_> = outputs.iter().filter_map(|id| self.outputs.info(*id)).map(|info| info.size).collect();
-        sizes.sort_unstable();
-        sizes.dedup();
+        let mut parts: Vec<_> = outputs.iter().filter_map(|id| self.part_of(*id)).collect();
+        parts.sort_unstable();
+        parts.dedup();
         let wallpaper = &mut self.desktop.wallpaper;
         wallpaper.asked = false;
-        sizes.retain(|size| !wallpaper.papers.contains_key(size) && !wallpaper.wanted.contains(size));
+        parts.retain(|part| !wallpaper.papers.contains_key(part) && !wallpaper.wanted.contains(part));
         for output in outputs {
-            let size = self.outputs.info(output).map(|info| info.size);
-            if let Some(paper) = size.and_then(|size| self.desktop.wallpaper.papers.get(&size).copied()) {
+            let paper = self.part_of(output).and_then(|part| self.desktop.wallpaper.papers.get(&part).copied());
+            if let Some(paper) = paper {
                 self.hang(output, Some(paper));
             }
         }
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some(picture) = wallpaper.picture.clone().filter(|_| !sizes.is_empty()) else { return };
-        wallpaper.wanted.extend(&sizes);
+        let Some((picture, fit)) = wallpaper.picture.clone().filter(|_| !parts.is_empty()) else { return };
+        wallpaper.wanted.extend(&parts);
         let (change, cache) = (wallpaper.change, wallpaper.cache.clone());
         self.work(
-            move || load(&picture, &sizes, cache.as_deref()).map_err(|error| (picture, error)),
+            move || load(&picture, fit, &parts, cache.as_deref()).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
-                Ok(pictures) => pictures.into_iter().for_each(|(size, pixels)| state.send_paper(change, size, pixels)),
+                Ok(pictures) => pictures.into_iter().for_each(|(part, pixels)| state.send_paper(change, part, pixels)),
                 Err((picture, error)) => tracing::warn!(?picture, %error, "the wallpaper could not be read"),
             },
         );
     }
 
-    fn send_paper(&mut self, change: u64, size: Pixel, pixels: Pixels) {
+    fn send_paper(&mut self, change: u64, part: Part, pixels: Pixels) {
         if change != self.desktop.wallpaper.change {
             return;
         }
@@ -271,11 +279,14 @@ impl State {
             if change != state.desktop.wallpaper.change {
                 return state.remove_picture(paper);
             }
-            state.desktop.wallpaper.wanted.retain(|other| *other != size);
-            state.desktop.wallpaper.papers.insert(size, paper);
-            let outputs = state.outputs.ids();
-            let of_size = |id: &OutputId| state.outputs.info(*id).is_some_and(|info| info.size == size);
-            let outputs: Vec<_> = outputs.into_iter().filter(of_size).collect();
+            state.desktop.wallpaper.wanted.retain(|other| *other != part);
+            state.desktop.wallpaper.papers.insert(part, paper);
+            let mut outputs = state.outputs.ids();
+            outputs.retain(|id| state.part_of(*id) == Some(part));
+            if outputs.is_empty() {
+                // The displays changed since it was asked for.
+                return state.drop_papers();
+            }
             outputs.into_iter().for_each(|output| state.hang(output, Some(paper)));
         });
     }
@@ -330,14 +341,14 @@ impl State {
     /// Lets go of the pictures that no output has.
     pub(super) fn drop_papers(&mut self) {
         let outputs = self.outputs.ids();
-        let sizes: Vec<_> = outputs.iter().filter_map(|id| self.outputs.info(*id)).map(|info| info.size).collect();
+        let parts: Vec<_> = outputs.iter().filter_map(|id| self.part_of(*id)).collect();
         let nodes = outputs.iter().flat_map(|output| self.desktop.holders(*output));
         let nodes = nodes.flat_map(|holder| self.scene.children(holder).to_vec());
         let shown: Vec<_> = nodes.filter_map(|node| paper_of(self.scene.node(node)?)).collect();
         let wallpaper = &mut self.desktop.wallpaper;
         let mut gone: Vec<_> = wallpaper.old.extract_if(.., |id| !shown.contains(id)).collect();
         gone.extend(
-            wallpaper.papers.extract_if(.., |size, id| !sizes.contains(size) && !shown.contains(id)).map(|of| of.1),
+            wallpaper.papers.extract_if(.., |part, id| !parts.contains(part) && !shown.contains(id)).map(|of| of.1),
         );
         gone.into_iter().for_each(|id| self.remove_picture(id));
     }
@@ -352,27 +363,6 @@ mod tests {
     pub(super) fn picture(width: u32, height: u32) -> image::RgbaImage {
         let half = |x: u32| if x < width / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
         image::RgbaImage::from_fn(width, height, |x, _| image::Rgba(half(x)))
-    }
-
-    #[test]
-    fn a_wallpaper_fills_a_display_of_any_shape_and_keeps_its_own() {
-        let cut = |width, height| cut(&DynamicImage::from(picture(400, 100)), width, height);
-        let wide = cut(200, 50);
-        assert_eq!((wide.width(), wide.height()), (200, 50));
-        // The middle hundred of it.
-        let square = cut(100, 100);
-        assert_eq!((square.get_pixel(10, 50).0, square.get_pixel(90, 50).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
-        let high = cut(50, 200);
-        assert_eq!((high.get_pixel(5, 0).0, high.get_pixel(45, 199).0), ([255, 0, 0, 255], [0, 0, 255, 255]));
-    }
-
-    #[test]
-    fn a_thread_of_a_picture_takes_no_more_than_the_display() {
-        let strip = DynamicImage::from(picture(SIDE, 1));
-        for (width, height) in [(1920, 1080), (1080, 1920)] {
-            let filled = cut(&strip, width, height);
-            assert_eq!((filled.width(), filled.height()), (width, height));
-        }
     }
 
     #[test]
@@ -418,7 +408,7 @@ mod tests {
     #[test]
     fn a_colour_fills_a_display() {
         let colour = Either::This("#36363a".to_owned().try_into().unwrap());
-        let filled = &load(&colour, &[(3, 2)], None).unwrap()[0].1;
+        let filled = &load(&colour, Fit::Centre, &[Part::of((3, 2))], None).unwrap()[0].1;
         assert_eq!((filled.size, &*filled.data), ((3, 2), &*[0x36, 0x36, 0x3a, 255].repeat(6)));
     }
 
@@ -426,7 +416,7 @@ mod tests {
     fn what_is_no_picture_is_an_error() {
         let file = std::env::temp_dir().join(format!("dwerg-no-picture-{}", std::process::id()));
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nand then nothing of the kind").unwrap();
-        let load = || load(&Either::That(file.clone()), &[(10, 10)], None);
+        let load = || load(&Either::That(file.clone()), Fit::Fill, &[Part::of((10, 10))], None);
         assert!(load().is_err());
         // A JPEG XL that ends after its first bytes.
         std::fs::write(&file, &JPEG_XL[..20]).unwrap();

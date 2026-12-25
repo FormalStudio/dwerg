@@ -12,6 +12,8 @@ use super::{SUPER, TWO, key, rest, view};
 use crate::{costs::has_read, windows::ms};
 
 const PLAIN: [u8; 4] = [36, 36, 41, 255];
+/// More steps than a wallpaper takes to come in.
+const FADE: usize = 60;
 
 /// Writes a picture, and has the desktop show it.
 pub fn hang(desk: &Desk, name: &str, (width, height): (u32, u32), color: impl Fn(u32, u32) -> [u8; 4]) -> PathBuf {
@@ -22,12 +24,23 @@ pub fn hang(desk: &Desk, name: &str, (width, height): (u32, u32), color: impl Fn
     path
 }
 
-/// Moves time on in small steps, and gives the middle of an output in each, until it is the colour or time is up.
+/// Moves time on in small steps, and gives a pixel of an output in each, until it is the colour.
+///
+/// Only the worker, which makes the picture, takes real time. Once the fade has begun it has to end by the desk's clock,
+/// since each step of it takes as long as the machine has other work.
 pub fn becomes(desk: &Desk, output: u32, at: (u32, u32), color: [u8; 4]) -> Vec<[u8; 4]> {
-    let begin = Instant::now();
+    // An output that has shown nothing yet is empty, and its first frame is no fade.
+    desk.frame();
+    let (before, begin) = (desk.capture(output).at(at.0, at.1), Instant::now());
     let mut seen = Vec::new();
+    let mut steps = 0;
     while seen.last() != Some(&color) {
-        assert!(begin.elapsed() < Duration::from_secs(30), "it is not there: {:?}", seen.last());
+        if seen.last().is_none_or(|now| *now == before) {
+            assert!(begin.elapsed() < Duration::from_secs(30), "it does not come");
+        } else {
+            steps += 1;
+            assert!(steps < FADE, "it does not get there: {:?}", seen.last());
+        }
         desk.advance(ms(16));
         seen.push(desk.capture(output).at(at.0, at.1));
     }
@@ -104,6 +117,59 @@ fn a_new_workspace_and_a_new_display_have_it() {
     view(&desk, 1);
     rest(&desk);
     assert_eq!(desk.capture(2).at(200, 150), COLOR);
+}
+
+/// The second display has twice the pixels, and is not as high. A third one makes the whole wider, and takes that with it.
+#[test]
+fn one_picture_goes_over_all_displays() {
+    let [red, green, blue, white] = [[200, 0, 0, 255], [0, 200, 0, 255], [0, 0, 200, 255], [255, 255, 255, 255]];
+    let desk = Desk::start(&["800x600", "1600x1000@60*2"]);
+    desk.control(&Command::Settings { toml: "[appearance]\nwallpaper-fit = \"span\"".into() });
+    hang(&desk, "bands.png", (1600, 600), |x, _| [red, green, blue, white][x as usize / 400]);
+    let is = |output: u32, x: u32, colors: [[u8; 4]; 2]| {
+        let picture = desk.capture(output);
+        // Nearer to where two meet, the filter goes beyond both.
+        assert_eq!([picture.at(x - 8, 300), picture.at(x + 8, 300)], colors, "{output}: {x}");
+    };
+    let two = || {
+        becomes(&desk, 1, (440, 300), green);
+        becomes(&desk, 2, (840, 300), white);
+        rest(&desk);
+        is(1, 400, [red, green]);
+        is(2, 800, [blue, white]);
+    };
+    two();
+    desk.control(&Command::Connect { output: "400x300".into() });
+    becomes(&desk, 1, (440, 300), red);
+    becomes(&desk, 2, (840, 300), blue);
+    becomes(&desk, 3, (200, 150), white);
+    rest(&desk);
+    is(1, 500, [red, green]);
+    is(2, 400, [green, blue]);
+    is(2, 1400, [blue, white]);
+    desk.control(&Command::Disconnect { output: 3 });
+    two();
+}
+
+/// The same picture fades from one place to the other.
+#[test]
+fn another_way_to_place_it_is_seen_at_once() {
+    const COLOR: [u8; 4] = [200, 160, 80, 255];
+    let desk = Desk::start(&["320x200"]);
+    hang(&desk, "small.png", (80, 80), |_, _| COLOR);
+    becomes(&desk, 1, (4, 4), COLOR);
+    for (fit, left, top) in [("centre", 120, 60), ("fit", 60, 0)] {
+        desk.control(&Command::Settings { toml: format!("[appearance]\nwallpaper-fit = \"{fit}\"") });
+        becomes(&desk, 1, (left - 1, 100), PLAIN);
+        rest(&desk);
+        let picture = desk.capture(1);
+        assert_eq!(
+            [picture.at(left, 100), picture.at(319 - left, 199 - top), picture.at(320 - left, 100)],
+            [COLOR, COLOR, PLAIN]
+        );
+    }
+    desk.control(&Command::Settings { toml: "[appearance]\nwallpaper-fit = \"tile\"".into() });
+    becomes(&desk, 1, (4, 4), COLOR);
 }
 
 #[test]
@@ -231,10 +297,14 @@ fn another_wallpaper_fades_in_behind_the_open_overview() {
     let behind = |desk: &Desk| desk.capture(1).at(640, 790)[0];
     let before = behind(&desk);
     hang(&desk, "white.png", (1280, 800), |_, _| [255; 4]);
-    let mut seen = Vec::new();
     let begin = Instant::now();
+    while desk.capture(1).at(640, 400) == [100, 100, 100, 255] {
+        assert!(begin.elapsed() < Duration::from_secs(30), "it does not come");
+        desk.advance(ms(16));
+    }
+    let mut seen = vec![behind(&desk)];
     while desk.capture(1).at(640, 400) != [255; 4] {
-        assert!(begin.elapsed() < Duration::from_secs(30));
+        assert!(seen.len() < FADE, "it does not get there: {seen:?}");
         desk.advance(ms(16));
         seen.push(behind(&desk));
     }

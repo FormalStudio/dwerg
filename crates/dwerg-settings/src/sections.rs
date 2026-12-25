@@ -52,6 +52,18 @@ table! {
             // A colour is that of both styles.
             import: Some(|said| if is_plain(said[1]) { None } else { picture(said[0]?) }),
         },
+        /// How the picture goes on a display.
+        pub wallpaper_fit: Fit = Fit::Fill => Appearance / Advanced: "Wallpaper Adjustment" {
+            words: "background picture zoom scale stretch size", gnome: &["org.gnome.desktop.background picture-options"],
+            import: Some(|said| Some(match said[0]?.as_str()? {
+                "zoom" => "fill",
+                "scaled" => "fit",
+                "centered" => "centre",
+                "wallpaper" => "tile",
+                "spanned" => "span",
+                _ => return None,
+            }.into())),
+        },
         /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
         pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
         /// The cursor theme by its name, or the system's own.
@@ -289,6 +301,20 @@ choices! {
         Least = "least": "Move Least",
         /// Until it is in the middle.
         Centre = "centre": "In the Middle",
+    }
+
+    /// How a picture goes on a display.
+    pub enum Fit {
+        /// As large as needed to cover it. What is too much is cut off on both sides.
+        Fill = "fill": "Fill",
+        /// As large as it can be and still be seen whole.
+        Fit = "fit": "Fit",
+        /// In the middle, one pixel of it for each of the display.
+        Centre = "centre": "Center",
+        /// Again and again, from the middle of all displays.
+        Tile = "tile": "Tile",
+        /// Stretched over all displays together.
+        Span = "span": "Span",
     }
 
     /// A colour for what is chosen, by its name.
