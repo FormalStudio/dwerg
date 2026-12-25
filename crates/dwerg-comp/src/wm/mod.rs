@@ -6,14 +6,18 @@ pub(crate) mod asked;
 mod effects;
 mod hand;
 pub(crate) mod held;
+mod hover;
 mod mark;
 mod pull;
+pub(crate) mod rules;
 mod snap;
 mod switch;
 
 use std::collections::BTreeMap;
 
 use dwerg_layout::{Edges, Point, WindowId};
+
+use crate::TimerId;
 
 /// What is done with windows now.
 #[derive(Default)]
@@ -29,6 +33,11 @@ pub struct Wm {
     asked: asked::Asked,
     switch: Option<switch::Switch>,
     asked_for_life: Vec<answers::Asked>,
+    /// The pointer went to another window, and the focus goes there when it rests.
+    crossed: bool,
+    rests: Option<TimerId>,
+    /// The window that got the focus by the pointer comes to the front then.
+    raises: Option<TimerId>,
     /// How long each answer to a size took while a border was pulled.
     #[cfg(feature = "test-control")]
     pub(crate) answers: Vec<(WindowId, std::time::Duration)>,

@@ -28,7 +28,8 @@ pub(super) const F9: u32 = 67;
 const UP: u32 = 103;
 const RIGHT: u32 = 106;
 const DOWN: u32 = 108;
-const PAGE_DOWN: u32 = 109;
+pub(super) const PAGE_UP: u32 = 104;
+pub(super) const PAGE_DOWN: u32 = 109;
 const VOLUME_UP: u32 = 115;
 pub(super) const SUPER: u32 = 125;
 /// GNOME's blue.

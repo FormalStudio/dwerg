@@ -126,7 +126,7 @@ table! {
     /// Workspaces.
     pub struct Workspaces {
         /// How many there are, or `dynamic` for one more than are in use.
-        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" { waits: Some(Waits::For("2C")),
+        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" {
             range: Some((1., 36.)), words: "virtual desktops fixed dynamic",
             gnome: &["org.gnome.mutter dynamic-workspaces", "org.gnome.desktop.wm.preferences num-workspaces"],
             import: Some(|said| match said[0].and_then(Value::as_bool) {
@@ -135,7 +135,7 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2C")),
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
