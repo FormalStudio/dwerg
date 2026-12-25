@@ -111,6 +111,11 @@ impl Choice {
         self.groups[self.group][self.window]
     }
 
+    /// Whether a window is what is selected, and not all of an app.
+    fn is_at_window(&self) -> bool {
+        self.inside || self.through == Through::Windows
+    }
+
     fn go(&mut self, step: Step) {
         let windows = self.groups[self.group].len();
         match step {
@@ -307,6 +312,7 @@ impl State {
                 return;
             }
             Step::Go => return self.finish_switch(),
+            Step::Close if !switch.choice.is_at_window() => return,
             Step::Close => {
                 let selected = switch.choice.selected();
                 self.close_window(selected);
