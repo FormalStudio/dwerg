@@ -1,5 +1,7 @@
 //! Windows that a hand takes out of their places and puts somewhere else among the others.
 
+use std::time::Duration;
+
 use super::{direction::key, *};
 use crate::wm::{ESCAPE, button, grab, pointer};
 
@@ -32,6 +34,15 @@ fn places(tiles: &Tiles) -> Vec<[f64; 4]> {
     (1..=tiles.windows.len() as u32).map(|number| place(&tiles.desk, number)).collect()
 }
 
+/// Has the first window another colour than the mark, which is as blue.
+fn redden(tiles: &mut Tiles) {
+    let [_, _, width, height] = place(&tiles.desk, 1);
+    tiles.app.paint(&tiles.windows[0].surface, (width as i32, height as i32), RED);
+    tiles.windows[0].surface.commit();
+    tiles.drawn[0].1 = RED;
+    tiles.app.sync();
+}
+
 /// The colour at a place.
 fn pixel(tiles: &Tiles, x: u32, y: u32) -> [u8; 3] {
     tiles.desk.frame();
@@ -44,6 +55,7 @@ const THREE: [[f64; 4]; 3] = [[0., 0., 640., 800.], [640., 0., 640., 400.], [640
 #[test]
 fn a_tile_comes_loose_and_its_room_stays_open_until_it_lands_beside_another() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    redden(&mut tiles);
     assert_eq!(places(&tiles), THREE);
     carry(&mut tiles, 3, (900., 410.), (853., 400.));
     assert_eq!(places(&tiles), THREE, "it only tugs");
@@ -87,6 +99,7 @@ fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
 #[test]
 fn ctrl_has_a_tile_float_and_a_floating_window_become_a_tile() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    redden(&mut tiles);
     carry(&mut tiles, 3, (900., 410.), (100., 400.));
     let bare = pixel(&tiles, 300, 780);
     tiles.desk.advance(ms(500));
@@ -129,8 +142,8 @@ fn a_window_goes_among_the_tiles_of_another_display() {
 fn the_keys_put_a_window_among_the_others_too() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
     key(&mut tiles, "Alt+F7");
-    // From the middle of its room to the lower half of the one above.
-    (0..25).for_each(|_| tap(&tiles, UP));
+    // From the middle of its room to that of the one above.
+    (0..40).for_each(|_| tap(&tiles, UP));
     tap(&tiles, ENTER);
     tiles.answer();
     tiles.rest();
@@ -149,14 +162,15 @@ fn a_strip_goes_on_under_a_window_at_its_edge() {
         let from = left(&tiles, 1);
         let ways: Vec<_> = (0..30)
             .map(|_| {
-                tiles.desk.advance(ms(16));
+                tiles.desk.advance(Duration::from_secs(1) / 60);
                 left(&tiles, 1)
             })
             .collect();
-        let steps: Vec<_> = ways.windows(2).map(|two| two[1] - two[0]).collect();
-        let step = speed * 0.016;
+        // The first frame only knows since when.
+        let steps: Vec<_> = ways.windows(2).skip(1).map(|two| two[1] - two[0]).collect();
+        let step = speed / 60.;
         assert!(steps.iter().all(|way| (way - step).abs() < step / 5.), "{x}: {steps:?}");
-        assert!((ways[29] - from - speed * 0.48).abs() < 2. * step, "{x}: {} from {from}", ways[29]);
+        assert!((ways[29] - from - 29. * step).abs() < 2. * step, "{x}: {} from {from}", ways[29]);
         assert_eq!(tiles.desk.report().windows.last().unwrap().0, 6, "it is still in use");
         tap(&tiles, ESCAPE);
         lets_go(&mut tiles);

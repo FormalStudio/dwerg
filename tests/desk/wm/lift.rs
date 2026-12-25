@@ -109,6 +109,7 @@ fn a_preview_shrinks_in_the_hand_and_goes_back_when_it_is_let_go_nowhere() {
     pointer(&overview.desk, x, y);
     button(&overview.desk, true);
     pointer(&overview.desk, x + 5., y);
+    overview.desk.advance(ms(400));
     overview.desk.frame();
     let [_, _, width, _] = drawn(&overview.desk, 1);
     assert!((width - was[2] - 10.).abs() <= 1., "it is only pointed at: {width}, {was:?}");
