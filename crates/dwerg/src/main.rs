@@ -49,7 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_writer(std::io::stderr)
         .init();
     let Arguments { backend, output, socket, wallpaper, shell } = Arguments::parse();
-    let options = Options { socket, wallpaper, shell, ..Default::default() };
+    let pointer = !matches!(backend, Backend::Nested);
+    let options = Options { socket, pointer, wallpaper, shell, ..Default::default() };
     let compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

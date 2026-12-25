@@ -8,6 +8,12 @@ use super::{
     window_at,
 };
 
+/// The processor time that the compositor has used, in nanoseconds.
+pub fn used(desk: &Desk) -> u64 {
+    let used = std::fs::read_to_string(format!("/proc/{}/schedstat", desk.pid())).unwrap();
+    used.split(' ').next().unwrap().parse().unwrap()
+}
+
 /// Opens a window with this many subsurfaces.
 fn crowded(desk: &Desk, subsurfaces: i32) -> (App, Window) {
     let mut app = app(desk);
@@ -34,14 +40,10 @@ fn a_commit_costs_as_much_for_each_subsurface_however_many_there_are() {
     let mut least = [u64::MAX; 2];
     for _ in 0..40 {
         for ((desk, (app, window)), least) in desks.iter().zip(&mut windows).zip(&mut least) {
-            let used = || {
-                let used = std::fs::read_to_string(format!("/proc/{}/schedstat", desk.pid())).unwrap();
-                used.split(' ').next().unwrap().parse::<u64>().unwrap()
-            };
-            let before = used();
+            let before = used(desk);
             window.surface.commit();
             app.sync();
-            *least = (*least).min(used() - before);
+            *least = (*least).min(used(desk) - before);
         }
     }
     let [few, many] = least;

@@ -28,7 +28,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "262409f19e9758586095bf5371f9f91122ba960f", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "4ea005f500a1bdbe8f2682db2377a7aa7ada2aa6", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2ce939e2633003ce5ff3de474102d43cfc54be4a" }
@@ -66,7 +66,9 @@ wayland-client = "0.31"
 wayland-protocols = "0.32"
 wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
-wayland-server = "0.31"
+# The size of a buffer of a connection is there from 1.23.
+wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
+xcursor = "0.3"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [workspace.lints.rust]
@@ -100,7 +102,7 @@ dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-prot
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
   "smithay", "calloop-wayland-source", "cosmic-text", "image", "libc", "rustix", "serde", "serde_json", "thiserror",
-  "tracing", "wayland-client", "wayland-protocols",
+  "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]

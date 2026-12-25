@@ -958,7 +958,8 @@ What makes that rare matters more:
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock.
+again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
 ## Tests
@@ -967,6 +968,7 @@ No frame drawn before the lock is handed to the kernel after it, no commit that 
 | --- | --- | --- |
 | Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands and layouts never lose a window, overlap no tile and make none smaller than it can be | `dwerg-anim`, `dwerg-layout` |
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
+| Real apps | GTK 3 and 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, each in a compositor of its own and without a network: opened, typed into, copied from and pasted into, a menu, the title bar, closed, and a picture of each. `just apps`, with an image of its own, so not at each push | `tests/apps` |
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
 | Colours | Every pair of text and surface at 4.5:1 in dark and light, for each scheme, over a set of difficult wallpapers: one grey, black, white, one pure red, yellow and blue, a photo of snow, one of a night, and a picture of 1x1. Then a GTK 3, a GTK 4, a Qt 6 and a NativeDesktop window open while the wallpaper changes | `dwerg-theme`, `tests/desk` |

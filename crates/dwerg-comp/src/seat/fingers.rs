@@ -21,6 +21,7 @@ impl State {
     /// menu it closes that, as a press of the pointer does.
     pub fn touch_down(&mut self, finger: u32, at: Point) {
         self.look_below_pointer();
+        self.wake_cursor(false);
         let Some(touch) = self.touch() else { return };
         if !self.press(at, Hand::Finger(finger)) {
             self.seats.swallowed_fingers.insert(finger);
@@ -32,6 +33,7 @@ impl State {
         self.seats.fingers.insert(finger, (serial, at));
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
+        self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
     }

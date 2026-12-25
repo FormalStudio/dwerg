@@ -1,7 +1,7 @@
 //! Windows, their popups and subsurfaces, and who gets the input.
 
 pub mod client;
-mod cost;
+pub mod cost;
 mod input;
 mod pace;
 mod popups;
@@ -30,11 +30,11 @@ use wayland_protocols::{
     },
 };
 
-const BLUE: u32 = 0xff35_84e4;
-const GREEN: u32 = 0xff2e_c27e;
-const RED: u32 = 0xffe0_1b24;
+pub const BLUE: u32 = 0xff35_84e4;
+pub const GREEN: u32 = 0xff2e_c27e;
+pub const RED: u32 = 0xffe0_1b24;
 /// From `linux/input-event-codes.h`.
-const LEFT: u32 = 0x110;
+pub const LEFT: u32 = 0x110;
 
 /// A colour as a picture has it.
 pub fn rgba(color: u32) -> [u8; 4] {
@@ -145,7 +145,7 @@ fn a_window_beside_its_output_draws_once_a_second_until_it_comes_in() {
     assert!(answers_in(150, 1_000) > 25, "one that is seen draws in each frame");
 }
 
-fn click(desk: &Desk, x: f64, y: f64) {
+pub fn click(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
     desk.control(&Command::Button { code: LEFT, pressed: true });
     desk.control(&Command::Button { code: LEFT, pressed: false });

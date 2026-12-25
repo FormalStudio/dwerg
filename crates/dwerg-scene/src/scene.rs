@@ -253,7 +253,7 @@ impl Scene {
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
         let Root { size, scale, background, .. } = *root;
-        Some(Frame { output, time, size, scale, background, quads, groups, moving })
+        Some(Frame { output, time, size, scale, background, quads, groups, cursor: None, moving })
     }
 
     /// The frontmost node with `input` at a point of an output, in logical pixels, and the point of its picture that
@@ -457,6 +457,7 @@ impl Sampler<'_> {
             opacity: opacity as f32,
             shade: (1. - light) as f32,
             clips: parent.clips.clone(),
+            region: None,
             paint,
         };
         let shown = opacity > 0. && self.groups.last().is_none_or(|g| group.is_none() || g.opacity > 0.);
@@ -472,7 +473,23 @@ impl Sampler<'_> {
                     Some(blur) => Paint::Material { color: material.color, blur: scaled(blur, scale.now), blurred },
                     None => Paint::Color(material.color),
                 };
-                self.quads.push(quad(MATERIAL, paint));
+                match &node.region {
+                    None => self.quads.push(quad(MATERIAL, paint)),
+                    Some(region) => {
+                        let place = |part: &Rect| {
+                            let (x, y) = (rect.x + part.x * scale.now, rect.y + part.y * scale.now);
+                            Rect::new(x, y, part.width * scale.now, part.height * scale.now)
+                        };
+                        let region: Vec<_> = region.iter().map(place).collect();
+                        // No larger than it has to be, since all of it is blurred.
+                        if let Some(around) = region.iter().copied().reduce(hull) {
+                            let mut quad = quad(MATERIAL, paint);
+                            quad.clips.push(Clip { rect, radius });
+                            (quad.rect, quad.radius, quad.region) = (around, 0.0.into(), Some(region));
+                            self.quads.push(quad);
+                        }
+                    }
+                }
                 if let Some((color, width)) = material.border {
                     self.quads.push(quad(BORDER, Paint::Hairline(color, line(width * scale.now))));
                 }
@@ -503,6 +520,13 @@ impl Sampler<'_> {
             self.quads.push(quad(HAIRLINE, Paint::Hairline(color, line(width * scale.now))));
         }
     }
+}
+
+/// The rectangle around two.
+fn hull(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (right, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+    Rect::new(x, y, right - x, bottom - y)
 }
 
 struct Axis<'a> {

@@ -12,6 +12,7 @@
 #![warn(missing_docs)]
 
 mod blur;
+mod copy;
 mod element;
 mod offscreen;
 mod picture;
@@ -21,6 +22,7 @@ mod shape;
 mod small;
 mod tools;
 
+pub use copy::Reading;
 pub use dwerg_scene::{ContentId, Frame, OutputId, Rect, Time};
 pub use element::Element;
 pub use offscreen::{Image, Offscreen};

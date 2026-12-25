@@ -38,6 +38,11 @@ desk module: (test "--package" "dwerg-test" "--test" "desk" module + "::")
 wlcs tests="*":
     {{ wlcs_box }}crates/dwerg-wlcs/run.sh '{{ tests }}'
 
+# Real apps, all of them or one like `just apps firefox`: they open, type, copy, paste and close, and artifacts/apps has
+# a picture of each. Not in `ci`: it needs an image of its own.
+apps app="":
+    tests/apps/run.sh '{{ app }}'
+
 # `just bless roles::`, or `just bless -E 'test(/popup/)'`. Look at the pictures first, in artifacts/golden. They are taken
 # only when all of these tests have passed.
 # Takes what some tests draw as the golden images of this architecture, and says which are new or changed.

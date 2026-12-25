@@ -1,5 +1,7 @@
 //! `dwerg_desktop_v1`: the layout told to the shell, and the shell's commands.
 
+use std::time::Duration;
+
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
@@ -49,10 +51,17 @@ impl State {
         for change in changes {
             match change {
                 Change::Window(id) if self.listed(Some(*id)) != 0 => _ = self.shell.listed.insert(*id),
-                Change::WindowRemoved(id) if self.shell.listed.remove(id) => gone.push(*id),
+                Change::WindowRemoved(id) => {
+                    self.stop_asking(*id);
+                    gone.extend(self.shell.listed.take(id));
+                }
                 _ => {}
             }
         }
+        let focused = changes.iter().find_map(|change| if let Change::Focus(id) = change { *id } else { None });
+        let answered = focused.filter(|id| self.stop_asking(*id));
+        self.list_windows(changes);
+        self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
         for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
@@ -64,7 +73,10 @@ impl State {
                     Change::WorkspaceRemoved(id) => to.workspace_removed(id.raw()),
                     Change::Window(id) => self.send_window(to, *id),
                     Change::WindowRemoved(id) if gone.contains(id) => to.window_removed(id.raw()),
-                    Change::Focus(id) => to.focus(self.listed(*id)),
+                    Change::Focus(id) => {
+                        answered.iter().for_each(|id| self.send_window(to, *id));
+                        to.focus(self.listed(*id));
+                    }
                     Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
@@ -90,9 +102,24 @@ impl State {
 
     /// A window calls itself something else.
     pub(crate) fn window_changed(&mut self, surface: &WlSurface) {
-        let known = self.xdg.window(surface).filter(|id| self.desktop.layout().window(*id).is_some());
-        if let Some(id) = known {
-            self.tell_shell(&[Change::Window(id)]);
+        self.shell.renamed.extend(self.xdg.window(surface));
+    }
+
+    /// Tells those that follow of new names, ten times a second at most. An app can change its title without an end, and a
+    /// client that has too much to read is ended.
+    pub(crate) fn tell_names(&mut self) {
+        if self.shell.told_names {
+            return;
+        }
+        let mut renamed = std::mem::take(&mut self.shell.renamed);
+        renamed.retain(|id| self.desktop.layout().window(*id).is_some());
+        if !renamed.is_empty() {
+            self.shell.told_names = true;
+            self.after(Duration::from_millis(100), |state| {
+                state.shell.told_names = false;
+                state.tell_names();
+            });
+            self.tell_shell(&renamed.into_iter().map(Change::Window).collect::<Vec<_>>());
         }
     }
 
@@ -136,6 +163,7 @@ impl State {
         state.set(WindowState::Fullscreen, window.state.fullscreen);
         state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
+        state.set(WindowState::Urgent, self.asks(id));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }

@@ -66,6 +66,13 @@ AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/subsurface_at_x7_y12
 AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/xdg_surface_stable
 AllSurfaceTypes/TouchTest.sends_touch_up_on_surface_destroy/xdg_surface_stable_12_5_20_6
 
+# Only the app with the keyboard copies. The test does it from one that has no window.
+CopyCutPaste.given_sink_has_focus_when_source_makes_offer_sink_sees_offer
+PrimarySelection.sink_can_listen
+PrimarySelection.sink_can_request
+PrimarySelection.source_can_supply_request
+PrimarySelection.source_sees_request
+
 # The picture is smaller than the size the client asked for. Dwerg puts the picture itself at the edges it is anchored to, the
 # test the corner of the size. layer-shell does not say.
 Anchor/LayerSurfaceLayoutTest.is_positioned_correctly_when_explicit_size_does_not_match_buffer_size/0

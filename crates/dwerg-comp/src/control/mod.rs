@@ -10,10 +10,14 @@ use std::{
 
 use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_render::DeviceId;
 use dwerg_settings::{Origin, Settings};
 use serde::{Deserialize, Serialize};
 use smithay::{
-    backend::input::{Axis, AxisSource},
+    backend::{
+        allocator::{Format, Fourcc, format::FormatSet},
+        input::{Axis, AxisSource},
+    },
     input::pointer::AxisFrame,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
@@ -22,7 +26,12 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State, access::Kind, backend::headless::Headless, fifo::may_tear, frame::Log, xdg::Wish,
+    Error, FrameRecord, State,
+    access::Kind,
+    backend::{self, headless::Headless},
+    fifo::may_tear,
+    frame::Log,
+    xdg::Wish,
 };
 
 /// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
@@ -63,6 +72,14 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
+    /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
+    ShowPointer,
+    /// Give programs no picture of the screen, or give them pictures again.
+    Lock(bool),
+    /// Have the GPU not finish the pictures that programs ask for, or finish them.
+    HoldCopies(bool),
+    /// Use little power, or as much as there is again.
+    SavePower(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -154,6 +171,13 @@ pub enum Command {
         /// The one that comes, as in `Connect`.
         by: String,
     },
+    /// Speak of GPUs that are not there, the one that all displays hang on first.
+    Gpus {
+        /// What each is.
+        gpus: Vec<Gpu>,
+        /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
+        plane: Option<(u64, Vec<u64>)>,
+    },
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -182,6 +206,19 @@ impl From<Level> for dwerg_layout::Level {
             Level::OverFullscreen => Self::OverFullscreen,
         }
     }
+}
+
+/// A GPU for [`Command::Gpus`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Gpu {
+    /// The number of its node.
+    pub node: u64,
+    /// Whether it is part of the processor.
+    pub integrated: bool,
+    /// The kinds of pixels it reads, by their fourcc.
+    pub codes: Vec<u32>,
+    /// The modifiers it reads each of them in.
+    pub modifiers: Vec<u64>,
 }
 
 /// What a finger on a screen does. Fingers have a number each, and places are on the desktop, in logical pixels.
@@ -263,6 +300,8 @@ pub struct Report {
     pub windows: Vec<(u32, String, String)>,
     /// The sizes the layout lets each of them have: number, then the least width and height and the most, 0 for no limit.
     pub limits: Vec<(u32, [f64; 4])>,
+    /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
+    pub places: Vec<(u32, [f64; 4])>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
     /// The windows that are taken for games.
@@ -328,6 +367,8 @@ pub struct Frame {
     pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// Times a framebuffer was drawn into for programs that capture.
+    pub captured: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -347,6 +388,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            captured: record.captured.passes,
             stale: record.stale,
             commits: record.commits.clone(),
             places: record.places.iter().map(|(id, r)| (id.raw(), [r.x, r.y, r.width, r.height])).collect(),
@@ -439,6 +481,10 @@ impl State {
                 Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
+            Command::ShowPointer => self.show_cursor(true),
+            Command::Lock(locked) => self.lock_captures(locked),
+            Command::HoldCopies(hold) => self.hold_copies(hold),
+            Command::SavePower(saving) => self.save_power(saving),
             Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Compose { done, open } => {
@@ -490,6 +536,25 @@ impl State {
                 backend.connect(&by)?;
                 self.set_outputs(self.backend.outputs());
             }
+            Command::Gpus { gpus, plane } => {
+                let formats = |codes: &[u32], modifiers: &[u64]| -> FormatSet {
+                    let codes = codes.iter().filter_map(|code| Fourcc::try_from(*code).ok());
+                    let of = |code| modifiers.iter().map(move |modifier| Format { code, modifier: (*modifier).into() });
+                    codes.flat_map(of).collect()
+                };
+                let gpu = |(number, Gpu { node, integrated, codes, modifiers }): (u32, Gpu)| backend::Gpu {
+                    device: DeviceId(number),
+                    node,
+                    integrated,
+                    formats: formats(&codes, &modifiers),
+                };
+                let gpus = (0..).zip(gpus).map(gpu).collect();
+                let argb = [Fourcc::Argb8888 as u32];
+                let plane =
+                    plane.map(|(node, modifiers)| backend::Scanout { node, formats: formats(&argb, &modifiers) });
+                self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
+                self.set_outputs(self.backend.outputs());
+            }
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),
@@ -522,6 +587,7 @@ impl State {
             let (width, height) = w.max_size.map_or((0., 0.), |max| (most(max.width), most(max.height)));
             (w.id.raw(), [w.min_size.width, w.min_size.height, width, height])
         };
+        let place = |w: &dwerg_layout::Window| (w.id.raw(), [w.rect.x, w.rect.y, w.rect.width, w.rect.height]);
         let those = |so: &dyn Fn(&WlSurface) -> bool| {
             let windows = self.desktop.layout().all_windows().map(|window| window.id);
             windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
@@ -533,6 +599,7 @@ impl State {
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
+            places: self.desktop.layout().windows().map(place).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),

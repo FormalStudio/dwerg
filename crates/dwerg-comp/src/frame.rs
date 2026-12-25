@@ -49,6 +49,8 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// What the pictures cost that programs took of it.
+    pub captured: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
     pub stale: u32,
     /// The surfaces seen in it that committed since the frame before: role and name of one of the shell's, no role and the app
@@ -198,7 +200,8 @@ impl State {
         progress.stage = Stage::None;
         progress.dirty = false;
         let carried = self.pose_drag(shown_at);
-        let Some(frame) = self.scene.sample(output, shown_at) else { return };
+        let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
+        frame.cursor = self.cursor_node(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let (submission, counters) = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -223,9 +226,11 @@ impl State {
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
+        let captured = self.capture(output, &frame);
         if self.frames.log.is_some() {
             let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(&frame));
-            let record = FrameRecord { output, drawn_at, shown_at, changed, counters, stale, commits, places };
+            let record =
+                FrameRecord { output, drawn_at, shown_at, changed, counters, captured, stale, commits, places };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }

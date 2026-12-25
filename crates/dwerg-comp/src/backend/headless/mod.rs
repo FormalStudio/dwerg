@@ -8,7 +8,7 @@ use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, OutputInfo, Schedule, Submission};
+use super::{Backend, BackendError, Gpu, OutputInfo, Scanout, Schedule, Submission};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
@@ -141,6 +141,8 @@ pub struct Headless {
     last: u32,
     clock: ClockKind,
     busy: Busy,
+    gpus: Vec<Gpu>,
+    scanout: Option<Scanout>,
 }
 
 impl Headless {
@@ -149,8 +151,15 @@ impl Headless {
 
     /// Outputs named `HEADLESS-1` and so on.
     pub fn open(outputs: &[HeadlessOutput], clock: ClockKind) -> Result<Box<dyn Backend>, BackendError> {
-        let mut headless =
-            Self { renderer: Renderer::software()?, screens: BTreeMap::new(), last: 0, clock, busy: Busy::default() };
+        let mut headless = Self {
+            renderer: Renderer::software()?,
+            screens: BTreeMap::new(),
+            last: 0,
+            clock,
+            busy: Busy::default(),
+            gpus: Vec::new(),
+            scanout: None,
+        };
         for output in outputs {
             headless.connect(output)?;
         }
@@ -194,7 +203,22 @@ impl Headless {
     }
 }
 
+impl Headless {
+    /// Tells of GPUs that are not there, and of a plane on every output. The outputs hang on the first one.
+    pub fn pretend(&mut self, gpus: Vec<Gpu>, scanout: Option<Scanout>) {
+        (self.gpus, self.scanout) = (gpus, scanout);
+    }
+}
+
 impl Backend for Headless {
+    fn gpus(&self) -> Vec<Gpu> {
+        self.gpus.clone()
+    }
+
+    fn scanout(&self, _: OutputId) -> Option<Scanout> {
+        self.scanout.clone()
+    }
+
     fn outputs(&self) -> Vec<OutputInfo> {
         self.screens.values().map(|screen| screen.info.clone()).collect()
     }

@@ -43,10 +43,14 @@ pub enum Origin {
 pub struct Appearance {
     /// Dark instead of light.
     pub dark: bool,
+    /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
+    pub blur: f64,
     /// No motion that is only for show.
     pub reduced_motion: bool,
-    /// How strong a blur is, from 0 for none to 1.
-    pub blur: f64,
+    /// The cursor theme by its name, or the system's own.
+    pub cursor: Option<String>,
+    /// The size of the pointer, in logical pixels.
+    pub cursor_size: u32,
     /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
     pub colours: BTreeMap<String, String>,
     /// The icon theme, by the name of its folder.
@@ -55,7 +59,15 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { dark: false, reduced_motion: false, blur: 1., colours: BTreeMap::new(), icons: "Adwaita".into() }
+        Self {
+            dark: false,
+            blur: 1.,
+            reduced_motion: false,
+            cursor: None,
+            cursor_size: 24,
+            colours: BTreeMap::new(),
+            icons: "Adwaita".into(),
+        }
     }
 }
 

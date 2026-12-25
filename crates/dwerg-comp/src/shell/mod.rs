@@ -128,6 +128,9 @@ pub struct Shell {
     desktops: Vec<DwergDesktopV1>,
     /// The windows it knows, which the layout has forgotten by the time it says that one is gone.
     listed: BTreeSet<WindowId>,
+    /// Those that call themselves something else since it was last told, and whether it is too early to tell it again.
+    renamed: BTreeSet<WindowId>,
+    told_names: bool,
     /// How far each window is pointed at, for the parts that show it.
     hovers: BTreeMap<WindowId, ProgressId>,
     /// The window whose preview is pointed at.
@@ -167,6 +170,8 @@ impl Shell {
             ghosts: Vec::new(),
             desktops: Vec::new(),
             listed: BTreeSet::new(),
+            renamed: BTreeSet::new(),
+            told_names: false,
             hovers: BTreeMap::new(),
             hovered: None,
             dims: BTreeMap::new(),
