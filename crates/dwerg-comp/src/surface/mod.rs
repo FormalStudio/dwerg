@@ -11,7 +11,7 @@ use smithay::{
     backend::renderer::{
         Renderer as _,
         gles::ffi,
-        utils::{import_surface, on_commit_buffer_handler, with_renderer_surface_state},
+        utils::{CommitCounter, import_surface, on_commit_buffer_handler, with_renderer_surface_state},
     },
     desktop::utils::bbox_from_surface_tree,
     output::Output,
@@ -39,6 +39,7 @@ use smithay::{
     },
 };
 
+use self::upload::{Piece, few};
 use crate::{State, fifo::has_turn, state::ClientState};
 
 struct Tree {
@@ -68,6 +69,8 @@ pub(crate) struct Shown {
     pub surface: WlSurface,
     node: NodeId,
     content: ContentId,
+    /// Which of its commits that is, when every device has it.
+    commit: Option<CommitCounter>,
     /// The piece of the picture that is the whole surface, and the surface's size.
     source: Rect,
     /// From the corner of the root.
@@ -308,6 +311,10 @@ pub(crate) fn wants_frame(root: &WlSurface) -> bool {
 struct Imported {
     /// Its picture on each device that could read the buffer.
     pictures: Vec<(DeviceId, Picture)>,
+    /// The commit it is of. None when a device could not read it, which has the one before then.
+    commit: Option<CommitCounter>,
+    /// Where it is different from the commit that was shown last, or none for everywhere.
+    damage: Option<Vec<Piece>>,
     /// The piece of the picture to show.
     source: Rect,
     /// How large on the screen.
@@ -382,21 +389,27 @@ impl State {
         );
         #[allow(clippy::mutable_key_type, reason = "its hash is made of its number")]
         let mut old: HashMap<_, _> =
-            old.into_iter().map(|shown| (shown.surface, (shown.node, shown.content))).collect();
+            old.into_iter().map(|shown| (shown.surface, (shown.node, shown.content, shown.commit))).collect();
         let mut surfaces = Vec::with_capacity(found.len());
         let mut grown = false;
         for (surface, at) in found {
             let known = old.get(&surface).copied();
-            let content = known.map_or_else(|| self.surfaces.new_content(), |(_, content)| content);
-            let Some(Imported { pictures, source, size }) = self.import(&surface) else { continue };
+            let content = known.map_or_else(|| self.surfaces.new_content(), |(_, content, _)| content);
+            let before = known.and_then(|(.., commit)| commit);
+            let Some(Imported { pictures, commit, damage, source, size }) = self.import(&surface, before) else {
+                continue;
+            };
             for (device, picture) in pictures {
                 if let Some(renderer) = self.backend.renderer(device) {
-                    renderer.set_picture(content, picture);
+                    match &damage {
+                        Some(damage) => renderer.update_picture(content, picture, damage),
+                        None => renderer.set_picture(content, picture),
+                    }
                 }
             }
             let rect = Rect::new(f64::from(at.x), f64::from(at.y), size.width, size.height);
             let content_of_node = Content::Picture { id: content, source: source.into() };
-            let node = match known.and_then(|(node, _)| Some((node, self.scene.node_mut(node)?))) {
+            let node = match known.and_then(|(node, ..)| Some((node, self.scene.node_mut(node)?))) {
                 Some((id, node)) => {
                     node.rect = rect.into();
                     node.content = content_of_node;
@@ -409,9 +422,9 @@ impl State {
                 node.visible = whole || surface != *root;
             }
             grown |= old.remove(&surface).is_none();
-            surfaces.push(Shown { surface, node, content, source, rect });
+            surfaces.push(Shown { surface, node, content, commit, source, rect });
         }
-        for (node, content) in old.into_values() {
+        for (node, content, _) in old.into_values() {
             self.scene.remove(node);
             self.remove_picture(content);
         }
@@ -507,8 +520,8 @@ impl State {
         }
     }
 
-    fn import(&mut self, surface: &WlSurface) -> Option<Imported> {
-        let mut pictures = Vec::new();
+    fn import(&mut self, surface: &WlSurface, before: Option<CommitCounter>) -> Option<Imported> {
+        let (mut pictures, mut whole) = (Vec::new(), true);
         let largest = self.surfaces.largest;
         if picture_size(surface).is_some_and(|(width, height)| width.max(height) > largest as u32) {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
@@ -524,6 +537,7 @@ impl State {
                 && let Err(error) = with_states(surface, |states| import_surface(gles, states))
             {
                 tracing::warn!(%error, ?device, "a buffer could not be read");
+                whole = false;
             }
             let context = gles.context_id();
             let picture = with_renderer_surface_state(surface, |state| {
@@ -539,11 +553,18 @@ impl State {
                     blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
                 })
             });
-            pictures.extend(picture.flatten().map(|picture| (device, picture)));
+            let picture = picture.flatten().map(|picture| (device, picture));
+            whole &= picture.is_some();
+            pictures.extend(picture);
         }
-        let view = with_renderer_surface_state(surface, |state| state.view()).flatten()?;
+        let (view, commit, damage) = with_renderer_surface_state(surface, |state| {
+            let damage = before.map(|before| few(state.damage_since(Some(before)).into_iter().collect()));
+            Some((state.view()?, state.current_commit(), damage))
+        })
+        .flatten()?;
         let source = Rect::new(view.src.loc.x, view.src.loc.y, view.src.size.w, view.src.size.h);
-        Some(Imported { pictures, source, size: Size::new(f64::from(view.dst.w), f64::from(view.dst.h)) })
+        let size = Size::new(f64::from(view.dst.w), f64::from(view.dst.h));
+        Some(Imported { pictures, commit: whole.then_some(commit), damage, source, size })
     }
 
     /// Sees to the callback of a tree that no output shows.

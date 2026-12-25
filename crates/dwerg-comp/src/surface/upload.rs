@@ -42,7 +42,8 @@ use crate::State;
 /// From this many bytes on. Less is done sooner than a thread is woken.
 const LARGE: i32 = 1 << 20;
 
-/// With more rectangles than this in the damage, the one around all of them is taken.
+/// With more rectangles than this in the damage, the one around all of them is taken. Each of them is compared with each
+/// quad of a frame, and a client can send any number.
 const PIECES: usize = 16;
 
 /// `wl_display.error.implementation`. The buffer that was wrong may not be there any more to name.
@@ -51,7 +52,7 @@ const IMPLEMENTATION: u32 = 3;
 /// How long the end of the session waits for the thread. A client's file can be on a disk that does not answer.
 const PATIENCE: Duration = Duration::from_secs(1);
 
-type Piece = Rectangle<i32, Pixels>;
+pub(super) type Piece = Rectangle<i32, Pixels>;
 
 /// A texture once it has its pixels. Empty when they could not be read.
 type Cell = Arc<OnceLock<GlesTexture>>;
@@ -118,7 +119,7 @@ impl Textures {
     }
 }
 
-fn few(pieces: Vec<Piece>) -> Vec<Piece> {
+pub(super) fn few(pieces: Vec<Piece>) -> Vec<Piece> {
     if pieces.len() <= PIECES { pieces } else { pieces.into_iter().reduce(Rectangle::merge).into_iter().collect() }
 }
 

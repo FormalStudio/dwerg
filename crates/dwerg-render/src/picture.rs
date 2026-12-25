@@ -64,8 +64,11 @@ impl Kept {
     /// New pixels: where they are different, or everywhere.
     pub(crate) fn update(&mut self, picture: Picture, damage: Option<&[Rectangle<i32, Pixels>]>) {
         let old = &self.picture;
-        let same = old.texture.size() == picture.texture.size()
-            && (old.size, old.transform, &old.opaque) == (picture.size, picture.transform, &picture.opaque);
+        let read = |picture: &Picture| {
+            let texture = &picture.texture;
+            (texture.size(), texture.format(), texture.is_y_inverted(), picture.size, picture.transform, picture.blank)
+        };
+        let same = read(old) == read(&picture) && old.opaque == picture.opaque;
         self.picture = picture;
         match damage {
             Some(damage) if same => self.damage.add(damage.iter().copied()),
