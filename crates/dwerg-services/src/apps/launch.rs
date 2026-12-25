@@ -60,6 +60,12 @@ pub async fn start(app: &App, what: &Start, token: Option<&str>) -> Result<(), F
 /// How long somebody on the bus may take, which is the limit that D-Bus itself has.
 const PATIENCE: Duration = Duration::from_secs(25);
 
+/// What every desktop's session is to systemd.
+const SESSION: &str = "graphical-session.target";
+
+/// How long an app may take to end at a logout.
+const TO_END: Duration = Duration::from_secs(10);
+
 /// The one connection that all apps are started with, for as long as it holds.
 async fn session() -> zbus::Result<Connection> {
     static BUS: Mutex<Option<Connection>> = Mutex::new(None);
@@ -185,6 +191,10 @@ impl Run<'_> {
             ("Slice", Value::from("app.slice")),
             // A program that only starts another and ends does not take that one along.
             ("ExitType", Value::from("cgroup")),
+            // At a logout it is asked to end while its windows are still there, and the next desktop finds none of it.
+            ("PartOf", Value::from(vec![SESSION])),
+            ("After", Value::from(vec![SESSION])),
+            ("TimeoutStopUSec", Value::from(TO_END.as_micros() as u64)),
             ("Environment", Value::from(environment)),
             // Otherwise systemd puts variables of its own in the place of every $ in them.
             ("ExecStartEx", Value::from(vec![(&*program, command, vec!["no-env-expand"])])),
@@ -297,7 +307,8 @@ mod tests {
             _more: Vec<(String, Vec<(String, OwnedValue)>)>,
         ) -> ObjectPath<'static> {
             let of = |key: &str| properties.iter().find(|(name, _)| name == key).map(|(_, value)| format!("{value:?}"));
-            let all = ["ExitType", "Environment", "ExecStartEx", "WorkingDirectory"].map(|key| of(key).unwrap());
+            let all =
+                ["ExitType", "Environment", "ExecStartEx", "WorkingDirectory", "PartOf"].map(|key| of(key).unwrap());
             self.0.send(format!("{name} {}", all.join(" "))).unwrap();
             ObjectPath::from_static_str_unchecked("/job/1")
         }
@@ -359,7 +370,7 @@ mod tests {
         let asked = heard(&receiver);
         assert!(asked.starts_with("app-dwerg-org.example.Note\\x2dPad@"), "{asked}");
         let home = std::env::home_dir().unwrap().display().to_string();
-        for part in ["cgroup", "XDG_ACTIVATION_TOKEN=token-2", "/touch", "/new", "no-env-expand", &home] {
+        for part in ["cgroup", "XDG_ACTIVATION_TOKEN=token-2", "/touch", "/new", "no-env-expand", SESSION, &home] {
             assert!(asked.contains(part), "{part} is not in {asked}");
         }
         std::fs::remove_dir_all(&mark).unwrap();

@@ -50,7 +50,8 @@ impl State {
     fn spawn_command(&mut self, start: Start, scope: bool) -> Result<(), (io::Error, Start)> {
         let spawned = (|| {
             let (mut command, runs) = if scope {
-                let (command, runs) = in_a_scope(start.words[0].as_ref(), "app.slice", "Started by a key")?;
+                let (command, runs) =
+                    in_a_scope(start.words[0].as_ref(), "app.slice", "Started by a key", "graphical-session.target")?;
                 (command, Some(runs))
             } else {
                 let mut command = Command::new(&start.words[0]);

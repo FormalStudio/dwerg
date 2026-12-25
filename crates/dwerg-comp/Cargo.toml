@@ -34,5 +34,8 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 xcursor.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true
