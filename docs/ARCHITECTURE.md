@@ -104,7 +104,9 @@ The rules per role (focus, modality, what a click outside does, input region, ch
 * **The wait has an end, and nothing depends on it but the picture.** Alt+Tab switches in the compositor, from its own focus
   history, whether or not a list is shown. GNOME shows the list 150 ms after the key (`docs/research/gnome/windows.md`), so that is the
   time the shell has: the list appears then, or on the first frame after its commit if that is later, and never when Alt was let go before.
-  The OSD appears with its commit. After 100 ms without one it appears with its last picture, and the new value moves in when it comes.
+  The OSD of the volume and the brightness is not waited for at all: the key is told to the shell as an `action`, and the shell opens it with the
+  commit that has the new value. It knows that before PipeWire or logind has answered, so the OSD never shows an old one. A device that does not
+  do what it was told is shown as it is with the next key.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
 * **Authentication stands alone.** The role of the authentication dialog closes every popup and takes the whole picture, the bar and every plugin's part
@@ -257,7 +259,7 @@ crates/
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
-  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
+  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, settings, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
   dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
@@ -822,7 +824,8 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
 | Wakeups in 20 s at rest, shell | 0, and for the clock once a minute, then once more ten seconds later to give the bar's buffers back | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
-| Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| Commit with the serial of the key to the frame that shows it (switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| A key for the volume or the brightness to the frame that begins to show the OSD, whose picture is drawn in between | the second one | not in the spike |
 | Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
 | Commits by the shell from the start to the end of a motion of two declared states | 1 | not counted |
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
@@ -1005,15 +1008,16 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 **The price** is an X11 window manager in the process that must not fail: about 8,300 lines, in which some 190 can panic. 154 of those are a `lock().unwrap()`. **What is promised is less than "the session cannot be lost":**
 
 * Xwayland remains a process, and its end takes the X11 windows along and nothing else.
-* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So at the first panic every handle to an X11 window, to the connection and to the
-  module is dropped in the same step, before anything else runs, and nothing outside the module keeps one: the scene and the layout know a window by its number. Then Xwayland is ended, and the next X11 client starts both anew.
+* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So nothing outside the module
+  keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
+  its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
 * **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in the X11 module for
   500 ms it kills Xwayland, the wait ends with an error, and the rest is as after a panic. Fewer such waits is work for the fork.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
 * **What is left:** a panic in a place outside these entrances, or memory damaged by `unsafe` code, ends the session like any other fault of the compositor.
 
-The compositor holds the X11 socket and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Smithay's `spawn` starts it at once; taking
-over a socket that exists is a patch the fork's queue still needs. And the scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
+The compositor holds the X11 display from its start and starts Xwayland on the first connection, so a day without X11 does not pay its 49 MB. Xwayland ends ten seconds after its last client, and the next one finds the same display. When it does not take a client that connects within a second and a half, it is ended and started anew.
+The scene, the overview and tiling still know one kind of window, since the X11 module offers its own through the
 interface xdg windows use, with three things more: a place the client asked for, a layer (normal, above, over fullscreen), and "in no list".
 
 **The rules hold for every X11 window, and none has a program's name in it:**
@@ -1024,7 +1028,7 @@ interface xdg windows use, with three things more: a place the client asked for,
 | Notification, tooltip, menu, DND | never the keyboard, in no list, no frame and no animation |
 | Override-redirect | exactly where it is, no focus from us, in no list |
 | Always above | above normal windows. Above a fullscreen one only if it cannot take the focus or is a notification |
-| Skip taskbar or pager | not in the dash, Alt+Tab or the overview |
+| Skip taskbar or pager | not in the dash, Alt+Tab or the overview. One that takes the keyboard stays in them for now, since the layout gives it to no window that is in no list |
 | Input off, or user time 0 | no keyboard when it opens |
 | Anything | below the authentication dialog and the lock |
 

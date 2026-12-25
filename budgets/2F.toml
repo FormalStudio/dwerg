@@ -1,0 +1,9 @@
+# WP 2F. The limits come from docs/ARCHITECTURE.md, "Budgets".
+
+[osd-latency]
+limit = 2
+unit = "refreshes from a volume key until something of its display is seen, 1 is the next one"
+
+[sound-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s at rest, connected to PipeWire"

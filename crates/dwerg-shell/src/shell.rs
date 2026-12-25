@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
@@ -12,12 +12,13 @@ use crate::{
     layouts::{self, Layouts, Saves},
     look::Look,
     model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
+    osd::{self, Key, On, Osd},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
     switcher::{self, Switcher},
-    window_menu::WindowMenu,
+    window_menu::{Said, WindowMenu},
 };
 
 /// The shell with all of its surfaces.
@@ -37,6 +38,7 @@ pub struct Shell {
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
     emoji: Option<Entity<Picker>>,
+    osds: HashMap<DisplayId, Entity<Osd>>,
     _hanging: Entity<Hanging>,
 }
 
@@ -65,6 +67,7 @@ impl Shell {
             question: None,
             switcher: None,
             emoji: None,
+            osds: HashMap::new(),
             _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -98,7 +101,9 @@ impl Shell {
     fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
         let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
         let desktop = &self.shown.desktop;
-        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+        let file = self.apps.read(cx).file().map(ToOwned::to_owned);
+        let said = Said { windows: Rc::new(self.settings.windows.clone()), file };
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, said, &near, cx)) {
             tracing::error!("no window menu: {error:#}");
         }
     }
@@ -122,6 +127,7 @@ impl Shell {
         }
         if is_other {
             self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
+            self.osds.values().for_each(|osd| osd.update(cx, Osd::measure));
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
@@ -139,8 +145,19 @@ impl Shell {
         match action {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
-            _ => {}
+            _ => {
+                if let Some(key) = Key::of(action) {
+                    self.press(key, cx);
+                }
+            }
         }
+    }
+
+    /// Does what a key for the sound or the brightness is for, and shows it.
+    fn press(&self, key: Key, cx: &mut App) {
+        let Some((picture, on)) = key.press(&self.shown, &self.settings.sound, cx) else { return };
+        let on = self.osds.iter().filter(|(display, _)| on == On::All || on == On::Display(**display));
+        on.for_each(|(_, osd)| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
     }
 
     /// Makes what the compositor is to open and does not find.
@@ -201,11 +218,12 @@ impl Shell {
         }
     }
 
-    /// Gives every display its bar.
+    /// Gives every display its bar and what else each has.
     fn cover(&mut self, cx: &mut App) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
         self.previews.retain(|display, _| displays.contains(display));
+        self.osds.retain(|display, _| displays.contains(display));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -220,6 +238,10 @@ impl Shell {
             match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
                 Err(error) => tracing::error!("no labels for windows: {error:#}"),
+            }
+            match osd::open(display, cx) {
+                Ok(osd) => drop(self.osds.insert(display, osd)),
+                Err(error) => tracing::error!("no display of the volume: {error:#}"),
             }
         }
         if self.question.is_none() {

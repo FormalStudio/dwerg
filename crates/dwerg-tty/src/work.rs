@@ -50,6 +50,7 @@ use smithay::{
 use crate::{
     displays::Prepare,
     monitor::{self, Found, Wish},
+    trial::{self, Want},
     vrr::{Display, Vrr},
 };
 
@@ -70,6 +71,8 @@ pub enum Work {
         asked: Vec<connector::Handle>,
         wishes: Vec<(String, Wish)>,
     },
+    /// Asks the driver whether it would have these displays together, unless something else speaks against them.
+    Test { card: DrmDeviceFd, wants: Result<Vec<Want>, String> },
     /// Makes a display ready in the first mode the driver takes.
     Prepare(Box<Preparation>),
     /// Sets the mode, with a picture that was drawn for it or with a black one.
@@ -114,6 +117,9 @@ pub enum Done {
     Looked {
         found: Vec<(connector::Handle, Found, Duration)>,
         others: bool,
+    },
+    Tested {
+        result: Result<(), Refusal>,
     },
     Prepared {
         from: Box<Preparation>,
@@ -275,6 +281,22 @@ impl Work {
                 let (found, others) = found.unwrap_or_default();
                 Done::Looked { found, others }
             }
+            Self::Test { card, wants } => {
+                let ((), result) = with_parts((), |()| {
+                    let wants = wants.map_err(Refusal::Driver)?;
+                    if wants.is_empty() {
+                        return Ok(());
+                    }
+                    #[cfg(feature = "test-control")]
+                    trouble::test(&wants).map_err(Refusal::Driver)?;
+                    let ask = |plain| answer(&card, || trial::ask(&card, &wants, plain).map_err(|it| it.to_string()));
+                    match ask(false) {
+                        Err(Refusal::Driver(_)) => ask(true),
+                        answer => answer,
+                    }
+                });
+                Done::Tested { result }
+            }
             Self::Prepare(from) => {
                 let (from, result, took) = rested(from, |from| prepare(from));
                 Done::Prepared { from, result, took }
@@ -394,7 +416,7 @@ pub struct Black {
 }
 
 impl Black {
-    fn new(card: DrmDeviceFd, (width, height): (u16, u16)) -> std::io::Result<Self> {
+    pub fn new(card: DrmDeviceFd, (width, height): (u16, u16)) -> std::io::Result<Self> {
         let buffer = card.create_dumb_buffer((width.into(), height.into()), Fourcc::Xrgb8888, 32)?;
         match card.add_framebuffer(&buffer, 24, 32) {
             Ok(picture) => Ok(Self { card, buffer, picture }),
@@ -403,6 +425,12 @@ impl Black {
                 Err(error)
             }
         }
+    }
+}
+
+impl Black {
+    pub fn picture(&self) -> framebuffer::Handle {
+        self.picture
     }
 }
 
@@ -509,7 +537,7 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
     for (place, mode) in what.monitor.modes.iter().enumerate().skip(what.first) {
         match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode)) {
             Ok(mut compositor) => {
-                let mut vrr = Vrr::new(what.monitor.builtin);
+                let mut vrr = Vrr::new(what.vary);
                 vrr.sync(&what.monitor.name, &mut Display(&mut compositor, what.connector));
                 return Ok(Box::new(Ready { compositor, mode: place, vrr }));
             }
@@ -556,9 +584,10 @@ fn compositor(
 }
 
 /// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
-/// `refuse=1920x1080` for a size that passes the test and fails when it is set, or `refuse=off` for a pipe that stays on, `only=eDP-1` for a room in which no
-/// other display may be lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime
-/// directory, and `frames=bad` for frames that are refused for as long. A mode set takes the file away.
+/// `refuse=1920x1080` for a size that passes the test and fails when it is set, `doubt=1920x1080` for one that does not pass
+/// that of a whole set, or `refuse=off` for a pipe that stays on, and `only=eDP-1` for a room in which no other display may be
+/// lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime directory, and `frames=bad`
+/// for frames that are refused for as long. A mode set takes the file away.
 #[cfg(feature = "test-control")]
 pub mod trouble {
     use std::{path::PathBuf, time::Duration};
@@ -568,7 +597,7 @@ pub mod trouble {
         reexports::drm::control::{Device as _, Mode, connector},
     };
 
-    use crate::monitor::Found;
+    use crate::{monitor::Found, trial::Want};
 
     fn planted() -> Vec<(String, String)> {
         let text = std::env::var("DWERG_TROUBLE").unwrap_or_default();
@@ -601,6 +630,15 @@ pub mod trouble {
     pub fn darken() -> Result<(), String> {
         let refused = planted().iter().any(|(what, how)| what == "refuse" && how == "off");
         if refused { Err("a test wants to see this".into()) } else { Ok(()) }
+    }
+
+    pub fn test(wants: &[Want]) -> Result<(), String> {
+        let doubted = |mode: Mode| {
+            let (width, height) = mode.size();
+            planted().iter().any(|(what, how)| what == "doubt" && *how == format!("{width}x{height}"))
+        };
+        let doubted = wants.iter().filter_map(|want| want.mode).any(|(_, mode)| doubted(mode));
+        if doubted { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     /// Ends the process when a display is about to be lit that may not be.

@@ -1,12 +1,18 @@
 //! What the shell that is shipped, `dwerg-shell`, costs with the bar, the dash and its menu, at a real time.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
 use tempfile::TempDir;
 
 use crate::{dash::APPS, stage::*};
+
+/// `KEY_VOLUMEUP` of `linux/input-event-codes.h`.
+const VOLUME_UP: u32 = 115;
 
 pub struct Real {
     pub desk: Desk,
@@ -66,6 +72,49 @@ fn the_shell_sleeps_at_rest() {
     let woken = probe::wakeups(&[shell]);
     println!("{woken:?}");
     budget!("shell", "wakeups", woken.values().sum::<u64>() as u32);
+}
+
+/// A PipeWire of the test's own, in whose folder the shell looks for it.
+struct PipeWire(std::process::Child);
+
+impl PipeWire {
+    fn start(folder: &Path) -> Self {
+        let file = folder.join("devices.conf");
+        std::fs::write(&file, include_str!("../../crates/dwerg-services/tests/devices.conf")).unwrap();
+        let mut program = std::process::Command::new("pipewire");
+        program.arg("-c").arg(file).env("XDG_RUNTIME_DIR", folder);
+        for name in ["PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            program.env_remove(name);
+        }
+        Self(program.spawn().unwrap())
+    }
+}
+
+impl Drop for PipeWire {
+    fn drop(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+/// PipeWire starts after the shell, as it can in a session.
+#[test]
+fn the_shell_sleeps_at_rest_with_sound() {
+    let Real { desk, shell, folder: _folder } = start(&[]);
+    let _pipewire = PipeWire::start(desk.dir());
+    let is_open = |report: &Report| report.surfaces.iter().any(|s| s.role == u32::from(Role::Osd) && s.open);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !is_open(&desk.report()) {
+        assert!(Instant::now() < deadline, "the key for the volume shows nothing");
+        for pressed in [true, false] {
+            desk.control(&Command::Key { code: VOLUME_UP, pressed });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2F", "sound-wakeups", woken.values().sum::<u64>() as u32);
 }
 
 #[test]

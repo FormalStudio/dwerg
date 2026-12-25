@@ -9,18 +9,25 @@
 //! * What the driver says while another session has the card is no refusal.
 //! * What is gone is worked out before what is new, so a monitor that moves to another connector keeps its number.
 //! * Each mode of a monitor is tried once, until something is different.
+//! * What the settings say of a display changes its mode when they change, and never because another one comes or goes.
+//! * One that the settings put out of use goes when another one is known, and never as the last.
 //! * A display that is to be off is known and keeps its pipe, but nothing sets a mode on it.
 //! * A display that is new is [named](News::Comes) to the compositor and waits for its first picture, while everything else goes
 //!   on. Whatever ends that but the light is [said](News::StaysAway) as well.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dwerg_comp::output::{Identity, recognise};
+use dwerg_comp::{
+    backend::{Offer, OfferedMode},
+    output::{Identity, recognise},
+};
 use dwerg_render::OutputId;
-use smithay::reexports::drm::control::{connector, crtc};
+use dwerg_settings::{Display, Use, Vary, of_monitors};
+use smithay::reexports::drm::control::{Mode, ModeTypeFlags, connector, crtc};
 
 use crate::{
-    monitor::{Found, Monitor},
+    monitor::{Found, Monitor, rate},
+    trial::Want,
     work::Refusal,
 };
 
@@ -114,6 +121,8 @@ enum Place<S> {
 struct Entry<S> {
     connector: connector::Handle,
     monitor: Monitor,
+    /// What the settings say of it.
+    said: Display,
     /// The mode it has, or from which on they are tried.
     mode: usize,
     /// How often its mode was set again in a row since its link had failed.
@@ -147,6 +156,8 @@ pub enum Step<S> {
     Clear,
     /// Asks what is on the connectors. Something was connected to the known ones, and the asked ones need not be asked again.
     Look { known: Vec<connector::Handle>, asked: Vec<connector::Handle> },
+    /// Asks the driver whether it would have these displays together, or says why they cannot be.
+    Test(Result<Vec<Want>, String>),
     /// Makes a display ready in one of the modes of its monitor from the first on.
     Prepare(Box<Prepare>),
     /// Sets the mode of [`Displays::on`] this connector. If the compositor waits for a frame of this output, nobody will see
@@ -160,6 +171,8 @@ pub enum Step<S> {
 }
 
 pub struct Prepare {
+    /// When its rate varies.
+    pub vary: Vary,
     pub connector: connector::Handle,
     pub crtc: crtc::Handle,
     pub id: OutputId,
@@ -173,6 +186,7 @@ pub struct Prepare {
 enum AtWork {
     Clear,
     Look,
+    Test,
     Prepare(OutputId, crtc::Handle),
     Light,
     Darken,
@@ -197,6 +211,10 @@ pub enum Change {
 
 pub struct Displays<S> {
     entries: BTreeMap<u32, Entry<S>>,
+    /// What the settings say of displays.
+    said: Vec<Display>,
+    /// What is to be said of them if the driver would have that.
+    trial: Option<Vec<Display>>,
     /// Those with something on them that is no display for a desktop.
     others: Vec<connector::Handle>,
     /// They are switched off, and their pipes are free after that.
@@ -234,6 +252,8 @@ impl<S: Pipe> Default for Displays<S> {
     fn default() -> Self {
         Self {
             entries: BTreeMap::new(),
+            said: Vec::new(),
+            trial: None,
             others: Vec::new(),
             leaving: Vec::new(),
             going: None,
@@ -251,6 +271,12 @@ impl<S: Pipe> Default for Displays<S> {
             lights_new: true,
             named: BTreeSet::new(),
         }
+    }
+}
+
+impl<S> Entry<S> {
+    fn vary(&self) -> Vary {
+        self.said.vrr.unwrap_or(if self.monitor.builtin { Vary::Always } else { Vary::Games })
     }
 }
 
@@ -296,6 +322,225 @@ impl<S: Pipe> Displays<S> {
         self.pipes().filter(|screen| screen.known).map(|screen| &screen.own)
     }
 
+    /// All screens, each with when its rate varies.
+    pub fn varying(&mut self) -> impl Iterator<Item = (&mut S, Vary)> {
+        self.entries.values_mut().filter_map(|entry| {
+            let vary = entry.vary();
+            if let Place::Screen(screen) = &mut entry.place { Some((&mut screen.own, vary)) } else { None }
+        })
+    }
+
+    /// The settings say this of displays. Says whether that is something else than before.
+    pub fn set_said(&mut self, said: &[Display]) -> bool {
+        if self.said == said {
+            return false;
+        }
+        self.said = said.to_vec();
+        self.look_up(true);
+        true
+    }
+
+    /// Finds what is said of each display, among all of this session, so that one that is away does not leave what is said
+    /// of it to another one. Those that have a screen only hear of it when the settings have changed.
+    fn look_up(&mut self, changed: bool) {
+        if self.said.is_empty() && !changed {
+            return;
+        }
+        for (key, at) in self.of_each(&self.said) {
+            let said = at.map(|at| self.said[at].clone()).unwrap_or_default();
+            self.say(key, said, changed);
+        }
+    }
+
+    /// Which of these records is for each monitor.
+    fn of_each(&self, said: &[Display]) -> Vec<(u32, Option<usize>)> {
+        let mut all: BTreeMap<_, _> = self.numbers.iter().cloned().collect();
+        let (named, new): (Vec<_>, Vec<_>) = self.entries.iter().partition(|(_, entry)| entry.id.is_some());
+        let free: Vec<_> = self
+            .numbers
+            .iter()
+            .filter(|(id, _)| !named.iter().any(|(_, entry)| entry.id == Some(*id)))
+            .cloned()
+            .collect();
+        let of_new: Vec<_> = new.iter().map(|(_, entry)| entry.monitor.identity.clone()).collect();
+        let mut keys: BTreeMap<_, _> =
+            named.iter().filter_map(|(key, entry)| Some((entry.id?, (**key, &entry.monitor.identity)))).collect();
+        let mut others = Vec::new();
+        for ((key, entry), id) in new.iter().zip(recognise(&free, &of_new)) {
+            match id {
+                Some(id) => drop(keys.insert(id, (**key, &entry.monitor.identity))),
+                None => others.push((**key, entry.monitor.identity.clone())),
+            }
+        }
+        all.extend(keys.iter().map(|(id, (_, identity))| (*id, (*identity).clone())));
+        let mut keys: Vec<_> = all.keys().map(|id| keys.get(id).map(|(key, _)| *key)).collect();
+        keys.extend(others.iter().map(|(key, _)| Some(*key)));
+        let monitors: Vec<_> =
+            all.into_values().chain(others.into_iter().map(|(_, identity)| identity)).map(Into::into).collect();
+        keys.into_iter().zip(of_monitors(said, &monitors)).filter_map(|(key, at)| Some((key?, at))).collect()
+    }
+
+    /// Asks the driver whether all displays can have what is said here of them. The last question counts.
+    pub fn try_out(&mut self, said: &[Display]) {
+        self.trial = Some(said.to_vec());
+    }
+
+    /// The driver has answered. Says whether that was the last question.
+    pub fn tested(&mut self) -> bool {
+        self.at_work = None;
+        self.trial.is_none()
+    }
+
+    /// What is to be asked for that, or why it cannot be.
+    fn wants(&self, all: &[Display]) -> Result<Vec<Want>, String> {
+        let nothing = Display::default();
+        let of: Vec<_> = self
+            .of_each(all)
+            .into_iter()
+            .filter_map(|(key, at)| Some((self.entries.get(&key)?, at.map_or(&nothing, |at| &all[at]))))
+            .collect();
+        let has = |entry: &Entry<S>| match &entry.place {
+            Place::Screen(screen) => Some(screen.crtc),
+            _ => None,
+        };
+        let is_off = |said: &Display| said.r#use == Some(Use::Off);
+        let off = of.iter().filter(|(_, said)| is_off(said));
+        let mut wants: Vec<_> = off
+            .filter_map(|(entry, _)| Some(Want { connector: entry.connector, mode: None, now: Some(has(entry)?) }))
+            .collect();
+        let (there, new): (Vec<_>, Vec<_>) =
+            of.iter().filter(|(_, said)| !is_off(said)).partition(|(entry, _)| has(entry).is_some());
+        let mut taken: Vec<_> = there.iter().filter_map(|(entry, _)| has(entry)).collect();
+        for (entry, said) in there.into_iter().chain(new) {
+            let now = has(entry);
+            let stays = now.is_some() && (said.mode, said.rate) == (entry.said.mode, entry.said.rate);
+            // Nobody has asked for one that has no picture whatever is tried.
+            if stays || (matches!(entry.place, Place::Refused) && *said == nothing) {
+                continue;
+            }
+            let mut monitor = entry.monitor.clone();
+            monitor.order(said);
+            let Some(mode) = monitor.modes.first().copied() else {
+                return Err(format!("{} has no mode", monitor.name));
+            };
+            let free = || monitor.crtcs.iter().copied().find(|crtc| !taken.contains(crtc));
+            let Some(crtc) = now.or_else(free) else {
+                return Err(format!("the GPU cannot show {} beside the others", monitor.name));
+            };
+            if now.is_none() {
+                taken.push(crtc);
+            }
+            wants.push(Want { connector: entry.connector, mode: Some((crtc, mode)), now });
+        }
+        Ok(wants)
+    }
+
+    /// Whether each display is as the first of these records say it, once nothing is on its way there any more. What any other
+    /// one has refused was so before.
+    pub fn keeps_to(&self, first: usize) -> Option<Result<(), String>> {
+        if !self.ours() || !self.leaving.is_empty() || self.going.is_some() {
+            return None;
+        }
+        let mut is_whole = true;
+        for (key, at) in self.of_each(&self.said) {
+            let Some(entry) = self.entries.get(&key) else { continue };
+            let name = &entry.monitor.name;
+            let counts = at.is_some_and(|at| at < first);
+            let asks = entry.said.mode.is_some() || entry.said.rate.is_some();
+            let is_unused = self.is_unused(key);
+            match &entry.place {
+                Place::Screen(_) if is_unused => is_whole = false,
+                _ if is_unused => {}
+                Place::Refused if counts => {
+                    return Some(Err(format!("{name} takes none of its modes")));
+                }
+                Place::Waits if entry.left_out && counts => {
+                    return Some(Err(format!("the GPU cannot show {name} beside the others")));
+                }
+                Place::Refused => {}
+                Place::Waits if entry.left_out => {}
+                _ if counts && asks && entry.mode != 0 => return Some(Err(format!("{name} has refused this mode"))),
+                Place::Waits | Place::Preparing => is_whole = false,
+                Place::Screen(screen) => {
+                    is_whole &= screen.known && screen.light == if entry.on { Light::Lit } else { Light::Off };
+                }
+            }
+        }
+        is_whole.then_some(Ok(()))
+    }
+
+    /// Each monitor that has a number.
+    pub fn offers(&self) -> Vec<Offer> {
+        let offer = |entry: &Entry<S>| {
+            let listed = entry.monitor.listed();
+            let now = match &entry.place {
+                Place::Screen(screen) if screen.known => entry.monitor.modes.get(entry.mode),
+                _ => None,
+            };
+            let mode = |mode: &Mode| OfferedMode {
+                size: (mode.size().0.into(), mode.size().1.into()),
+                refresh: rate(mode) as i32,
+                preferred: mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            };
+            Some(Offer {
+                id: entry.id?,
+                name: entry.monitor.name.clone(),
+                identity: entry.monitor.identity.clone(),
+                millimetres: entry.monitor.millimetres,
+                mode: now.and_then(|now| listed.iter().position(|mode| mode == now)),
+                modes: listed.iter().map(mode).collect(),
+                can_vary: entry.monitor.can_vary,
+                vary: entry.vary(),
+            })
+        };
+        self.entries.values().filter_map(offer).collect()
+    }
+
+    fn say(&mut self, key: u32, said: Display, changed: bool) {
+        let Some(entry) = self.entries.get_mut(&key) else { return };
+        if !changed && matches!(entry.place, Place::Screen(_) | Place::Preparing) {
+            return;
+        }
+        let mode = entry.monitor.modes.get(entry.mode).copied();
+        entry.monitor.order(&said);
+        let before = std::mem::replace(&mut entry.said, said);
+        if (before.mode, before.rate) == (entry.said.mode, entry.said.rate) {
+            return;
+        }
+        match entry.place {
+            Place::Screen(_) if mode.is_some() && entry.monitor.modes.first() == mode.as_ref() => entry.mode = 0,
+            Place::Screen(_) => self.give_up(key, 0),
+            // What the thread makes ready is not wanted any more.
+            Place::Waits | Place::Preparing | Place::Refused => (entry.place, entry.mode) = (Place::Waits, 0),
+        }
+    }
+
+    /// Whether the settings put a display out of use, and another one is there. If they say so of all, the first one stays.
+    fn is_unused(&self, key: u32) -> bool {
+        let is_off = |entry: &Entry<S>| entry.said.r#use == Some(Use::Off);
+        let mut there =
+            self.entries.iter().filter(|(_, entry)| !matches!(entry.place, Place::Refused) && !entry.left_out);
+        self.entries.get(&key).is_some_and(is_off)
+            && there
+                .clone()
+                .find(|(_, entry)| !is_off(entry))
+                .or_else(|| there.next())
+                .is_some_and(|(at, _)| *at != key)
+    }
+
+    /// Takes away what is not used, once something else can be seen.
+    fn put_away(&mut self) {
+        let known = |entry: &Entry<S>| matches!(&entry.place, Place::Screen(screen) if screen.known);
+        for key in self.entries.keys().copied().collect::<Vec<_>>() {
+            let has_screen = matches!(self.entries[&key].place, Place::Screen(_));
+            let mut others = self.entries.iter().filter(|(other, _)| **other != key);
+            if has_screen && self.is_unused(key) && others.any(|(other, entry)| known(entry) && !self.is_unused(*other))
+            {
+                self.give_up(key, 0);
+            }
+        }
+    }
+
     /// Whether a display is to be lit.
     pub fn power(&mut self, id: OutputId, on: bool) {
         self.entries.values_mut().filter(|entry| entry.id == Some(id)).for_each(|entry| entry.on = on);
@@ -322,9 +567,9 @@ impl<S: Pipe> Displays<S> {
 
     /// Whether one is on its way that is not [`known`](Self::known).
     pub fn bring_more(&self) -> bool {
-        self.entries.values().any(|entry| match &entry.place {
+        self.entries.iter().any(|(key, entry)| match &entry.place {
             Place::Screen(screen) => !screen.known,
-            Place::Waits => !entry.left_out,
+            Place::Waits => !entry.left_out && !self.is_unused(*key),
             Place::Preparing => true,
             Place::Refused => false,
         })
@@ -335,7 +580,8 @@ impl<S: Pipe> Displays<S> {
         let mut news = Vec::new();
         let ours = self.ours();
         let (mut known, mut on_their_way) = (BTreeSet::new(), BTreeSet::new());
-        for entry in self.entries.values_mut() {
+        let unused: Vec<_> = self.entries.keys().copied().filter(|key| self.is_unused(*key)).collect();
+        for (key, entry) in &mut self.entries {
             match &mut entry.place {
                 Place::Screen(screen) if screen.known => drop(known.insert(screen.id)),
                 Place::Screen(screen) => {
@@ -345,7 +591,7 @@ impl<S: Pipe> Displays<S> {
                         news.push(News::Comes(screen.id));
                     }
                 }
-                Place::Waits if entry.left_out => {}
+                Place::Waits if entry.left_out || unused.contains(key) => {}
                 Place::Waits | Place::Preparing => on_their_way.extend(entry.id),
                 Place::Refused => {}
             }
@@ -514,6 +760,12 @@ impl<S: Pipe> Displays<S> {
         {
             return Some(step);
         }
+        if (looked || !self.look)
+            && let Some(said) = self.trial.take()
+        {
+            self.at_work = Some(AtWork::Test);
+            return Some(Step::Test(self.wants(&said)));
+        }
         if !self.look {
             return None;
         }
@@ -523,6 +775,7 @@ impl<S: Pipe> Displays<S> {
     }
 
     fn change(&mut self) -> Option<Step<S>> {
+        self.put_away();
         // One that is away comes back first.
         if let Some(at) = self.leaving.iter().position(|gone| gone.own.at_home()) {
             let Leaving { crtc, shows, own } = self.leaving.remove(at);
@@ -558,15 +811,25 @@ impl<S: Pipe> Displays<S> {
         let waiting = self.entries.iter().filter(|(_, entry)| matches!(entry.place, Place::Waits));
         for key in waiting.map(|(key, _)| *key).collect::<Vec<_>>() {
             let Some(entry) = self.entries.get(&key) else { continue };
+            let is_unused = self.is_unused(key);
+            if is_unused && entry.id.is_some() {
+                continue;
+            }
             // It may be one that has moved here, and has not been missed yet where it was. Two that say the same of themselves
             // are looked at together once, and are two then.
-            if self.is_used(&entry.monitor.identity) && (self.look || !entry.compared) {
+            if self.is_used(key, &entry.monitor.identity) && (self.look || !entry.compared) {
                 if !self.look {
                     self.stirred();
                     self.entries.entry(key).and_modify(|entry| entry.compared = true);
                 }
                 continue;
             }
+            let Some(id) = self.number(key, &entry.monitor.identity) else { continue };
+            let identity = entry.monitor.identity.clone();
+            self.numbers.retain(|(other, _)| *other != id);
+            self.numbers.push((id, identity));
+            self.entries.entry(key).and_modify(|entry| entry.id = Some(id));
+            let Some(entry) = self.entries.get(&key).filter(|_| !is_unused) else { continue };
             let taken = |crtc: &&crtc::Handle| self.pipes().any(|screen| screen.crtc == **crtc);
             let gone = |crtc: &&crtc::Handle| self.leaving.iter().any(|gone| gone.crtc == **crtc);
             let Some(crtc) = entry.monitor.crtcs.iter().find(|crtc| !taken(crtc) && !gone(crtc)).copied() else {
@@ -576,36 +839,36 @@ impl<S: Pipe> Displays<S> {
                 }
                 continue;
             };
-            let Some(id) = self.number(&entry.monitor.identity) else { continue };
             let prepare = Prepare {
                 connector: entry.connector,
                 crtc,
                 id,
                 monitor: entry.monitor.clone(),
                 first: entry.mode,
+                vary: entry.vary(),
                 crowded: !self.plain() && overlaid,
             };
-            self.numbers.retain(|(other, _)| *other != id);
-            self.numbers.push((id, prepare.monitor.identity.clone()));
-            self.entries.values_mut().filter(|entry| entry.id == Some(id)).for_each(|entry| entry.id = None);
-            self.entries.entry(key).and_modify(|entry| {
-                (entry.place, entry.id, entry.left_out) = (Place::Preparing, Some(id), false);
-            });
+            self.entries.entry(key).and_modify(|entry| (entry.place, entry.left_out) = (Place::Preparing, false));
             self.at_work = Some(AtWork::Prepare(id, crtc));
             return Some(Step::Prepare(Box::new(prepare)));
         }
         None
     }
 
+    /// Whether a monitor on another connector has this number.
+    fn is_of_another(&self, key: u32, id: OutputId) -> bool {
+        self.entries.iter().any(|(other, entry)| *other != key && entry.id == Some(id))
+    }
+
     /// Whether the number a monitor had before is that of another display.
-    fn is_used(&self, identity: &Identity) -> bool {
+    fn is_used(&self, key: u32, identity: &Identity) -> bool {
         let had = recognise(&self.numbers, std::slice::from_ref(identity)).into_iter().flatten().next();
-        had.is_some_and(|id| self.pipes().any(|screen| screen.id == id))
+        had.is_some_and(|id| self.is_of_another(key, id))
     }
 
     /// The number a monitor had before in this session, or a new one.
-    fn number(&self, identity: &Identity) -> Option<OutputId> {
-        let free = self.numbers.iter().filter(|(id, _)| !self.pipes().any(|screen| screen.id == *id));
+    fn number(&self, key: u32, identity: &Identity) -> Option<OutputId> {
+        let free = self.numbers.iter().filter(|(id, _)| !self.is_of_another(key, *id));
         let had = recognise(&free.cloned().collect::<Vec<_>>(), std::slice::from_ref(identity));
         let new = || (1..).filter_map(OutputId::new).find(|id| !self.numbers.iter().any(|(known, _)| known == id));
         had.into_iter().flatten().next().or_else(new)
@@ -691,6 +954,7 @@ impl<S: Pipe> Displays<S> {
                     Entry {
                         connector,
                         monitor: *monitor,
+                        said: Display::default(),
                         mode: 0,
                         failed: 0,
                         relight: false,
@@ -704,6 +968,7 @@ impl<S: Pipe> Displays<S> {
                 });
             }
         }
+        self.look_up(false);
         changes
     }
 
@@ -711,6 +976,8 @@ impl<S: Pipe> Displays<S> {
     fn stays(&mut self, key: u32, new: &Monitor) {
         let Some(entry) = self.entries.get_mut(&key) else { return };
         let old = std::mem::replace(&mut entry.monitor, new.clone());
+        entry.monitor.order(&entry.said);
+        let new = &entry.monitor;
         let mode = old.modes.get(entry.mode).and_then(|mode| new.modes.iter().position(|other| other == mode));
         match (&mut entry.place, mode) {
             // The mode is set again, and nobody has to hear of it.
@@ -807,6 +1074,10 @@ impl<S: Pipe> Displays<S> {
 
     /// The first picture of a display was seen.
     pub fn seen(&mut self, connector: connector::Handle) {
+        // Another session has had the card since it was handed over, and everything is lit again.
+        if !self.ours() {
+            return;
+        }
         let Some(entry) = self.entries.get_mut(&connector.into()) else { return };
         let Place::Screen(screen) = &mut entry.place else { return };
         if screen.light != Light::Coming {

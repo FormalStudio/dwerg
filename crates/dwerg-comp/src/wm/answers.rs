@@ -162,6 +162,7 @@ impl State {
     /// Asks a window to close.
     pub(crate) fn close_window(&mut self, window: WindowId) {
         self.xdg.close(window);
+        self.close_x11_window(window);
         self.expect_answer(window, true);
     }
 

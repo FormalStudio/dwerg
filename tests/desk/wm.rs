@@ -8,6 +8,8 @@ mod effects;
 mod games;
 mod hands;
 mod held;
+mod lift;
+mod press;
 mod rules;
 mod sizes;
 mod switch;
@@ -24,7 +26,7 @@ use crate::windows::{
     ms, shell, window_at,
 };
 
-const ESCAPE: u32 = 1;
+pub const ESCAPE: u32 = 1;
 
 pub fn pointer(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
@@ -40,7 +42,7 @@ fn place(desk: &Desk, number: u32) -> [f64; 4] {
 }
 
 /// Presses on a window, which then asks to be moved.
-fn grab(desk: &Desk, app: &mut App, window: &Window, x: f64, y: f64) {
+pub fn grab(desk: &Desk, app: &mut App, window: &Window, x: f64, y: f64) {
     pointer(desk, x, y);
     button(desk, true);
     app.sync();

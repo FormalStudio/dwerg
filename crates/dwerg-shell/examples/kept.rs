@@ -1,14 +1,16 @@
-//! The real shell and what will be kept ready beside its bar, its dash and its emoji picker: four surfaces of the output in
-//! use and an OSD on each. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its
-//! buffers, its colour changes from blue to green.
+//! The real shell and what will be kept ready beside its bar, dash, OSD and emoji picker: four surfaces of the output in
+//! use. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
+//! colour changes from blue to green.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use dwerg_settings::Settings;
 use dwerg_shell::{
     Shell,
+    light::Light,
     model::Desktop,
     panel::{Clock, Shown, Status},
+    sound::Sound,
     surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
 };
 use dwerg_ui::gpui::{
@@ -68,17 +70,10 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
         desktop: cx.new(|_| Desktop::default()),
         clock: Clock::start(&Settings::default().clock, cx),
         status: cx.new(|_| Status::default()),
+        sound: cx.new(|_| Sound::new(|_, _| {})),
+        light: cx.new(|_| Light::new(PathBuf::new(), |_, _| Box::pin(async { Ok(()) }))),
     };
     Shell::start(Settings::default(), None, shown, cx);
-    for display in cx.displays() {
-        let osd = SurfaceOptions {
-            role: Role::Osd,
-            name: "".into(),
-            display: Some(display.id()),
-            size: size(px(300.), px(64.)),
-        };
-        keep(cx, osd)?;
-    }
     for (role, name, width, height) in KEPT {
         keep(cx, SurfaceOptions { role, name: name.into(), display: None, size: size(px(width), px(height)) })?;
     }

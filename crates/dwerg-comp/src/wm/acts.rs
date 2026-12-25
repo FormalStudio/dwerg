@@ -49,10 +49,7 @@ impl State {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id) else { return can };
         let (state, fixed) = (window.state, window.max_size == Some(window.min_size));
-        let is_loose = |window: &Window| {
-            let is_free = layout.is_free(window.workspace) || layout.floats(window.id);
-            !window.state.fullscreen && !window.state.maximized && is_free
-        };
+        let is_loose = |window: &Window| !window.state.fullscreen && !window.state.maximized;
         can.set(WindowAction::Maximize, !state.fullscreen && !state.maximized && !fixed);
         can.set(WindowAction::Restore, !state.fullscreen && state.maximized);
         // An attached dialog moves with its window, and has a size of its own.

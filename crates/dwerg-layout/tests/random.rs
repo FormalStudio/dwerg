@@ -108,6 +108,7 @@ impl Things for Random {
             layout: layout(),
             displays: vec![(o(1), layout()), (o(3), layout())],
             workspaces: vec![(2, layout())],
+            together: !self.one_in(4),
             gap: f64::from(self.below(3)) * 7.,
             outer_gap: f64::from(self.below(3)) * 5.,
             follow: if self.one_in(3) { Follow::Centre } else { Follow::Least },
@@ -161,7 +162,7 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
-            Command::Press { .. } => self.presses = true,
+            Command::Press(_) | Command::Drift { .. } => self.presses = true,
             Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
@@ -179,7 +180,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(54) {
+    match random.below(56) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -232,8 +233,9 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             Command::Pull { window: id, sides, to: Point::new(to.x, to.y) }
         }
         46 => Command::EndPull,
-        47 => Command::Press { window: id, raise: random.one_in(2) },
+        47 => Command::Press(id),
         48 => Command::EndPress,
+        54 | 55 => Command::Drift { workspace, to: random.rect().x },
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),
         22 => {
@@ -833,6 +835,7 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
         assert_eq!(changes.contains(&Change::WindowRemoved(id)), is.is_none());
     }
+    let (mut known, mut restacked, mut across) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     for raw in 1..=4 {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
@@ -849,16 +852,37 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
             assert_eq!(changes.contains(&Change::Workspace(workspace.id)), !same);
             let was = (1..=4).flat_map(|raw| before.workspaces(o(raw))).find(|w| w.id == workspace.id);
             if let Some(was) = was {
+                known.insert(workspace.id);
                 // `hold` has compared the last one with what is on top.
                 let place = |desktop: &Desktop, id: &WindowId| {
                     (*id, level(desktop, *id), is_shown(desktop, *id), desktop.is_over_panel(*id))
                 };
                 let was: Vec<_> = was.windows.iter().map(|id| place(before, id)).collect();
                 let is: Vec<_> = workspace.windows.iter().map(|id| place(after, id)).collect();
-                assert_eq!(changes.contains(&Change::Stacking(workspace.id)), was != is);
+                if was != is {
+                    restacked.insert(workspace.id);
+                }
+                // A window of another output can lie over these.
+                let with = |desktop: &Desktop, id: WindowId| {
+                    let mut order = desktop.stacked_with(workspace.id, id);
+                    order.retain(|id| before.window(*id).is_some() && after.window(*id).is_some());
+                    order
+                };
+                let shared = after.all_windows().filter(|window| before.window(window.id).is_some());
+                let orders = shared.map(|window| (window.id, with(before, window.id), with(after, window.id)));
+                across.extend(orders.filter(|(_, was, is)| was != is));
             }
         }
     }
+    let stacking: Vec<_> =
+        changes.iter().filter_map(|change| if let Change::Stacking(id) = change { Some(*id) } else { None }).collect();
+    // Whoever draws them has all of them in order again after anything but a window that only moves.
+    let is_more = |change: &Change| !matches!(change, Change::Place(_));
+    let is_told = across.is_empty() || changes.iter().any(is_more);
+    assert!(is_told, "a window of another output is over others or under them now: {across:?} {changes:?}");
+    let told: BTreeSet<_> = stacking.iter().copied().filter(|id| known.contains(id)).collect();
+    // One alone may stand for that.
+    assert!(told == restacked || restacked.is_empty() && stacking.len() == 1, "{told:?} {restacked:?}");
     let focus = (before.focus() != after.focus()).then_some(Change::Focus(after.focus()));
     assert_eq!(changes.iter().find(|change| matches!(change, Change::Focus(_))), focus.as_ref());
 }

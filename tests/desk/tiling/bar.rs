@@ -18,7 +18,7 @@ fn is_window(pixel: [u8; 4]) -> bool {
 }
 
 /// Whether there is something of the bar.
-fn is_there(tiles: &Tiles) -> bool {
+pub(super) fn is_there(tiles: &Tiles) -> bool {
     let picture = tiles.desk.capture(1);
     (BAR.0..BAR.1).any(|x| !is_window(picture.at(x, BAR.2)))
 }

@@ -133,7 +133,7 @@ pub struct Screen {
     planes: Planes,
     /// What its lowest plane takes.
     pub scanout: FormatSet,
-    vrr: Vrr,
+    pub vrr: Vrr,
     /// The picture of a fullscreen window that was scanned out last, and since when.
     window: Option<((Id, CommitCounter), Time)>,
     /// Whether the last frame waited for no refresh.

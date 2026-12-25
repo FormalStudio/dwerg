@@ -7,13 +7,18 @@ use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::{Frame, NodeId};
+use dwerg_settings::{Display, Use, Vary};
 use rustix::fs::Dev;
 use smithay::{
     backend::{allocator::format::FormatSet, drm::DrmDeviceFd},
     wayland::presentation::Refresh,
 };
 
-use crate::{Presented, latch::Kind, output::Identity};
+use crate::{
+    Presented,
+    latch::Kind,
+    output::{Identity, NotTried},
+};
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +65,38 @@ impl OutputInfo {
     pub(crate) fn is_like(&self, other: &Self) -> bool {
         (self.size, self.scale, self.refresh, self.notch) == (other.size, other.scale, other.refresh, other.notch)
     }
+}
+
+/// What a monitor lists that it can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OfferedMode {
+    /// Width and height in pixels.
+    pub size: (i32, i32),
+    /// Frames in a thousand seconds.
+    pub refresh: i32,
+    /// Whether the monitor prefers it.
+    pub preferred: bool,
+}
+
+/// A monitor that is connected, whether or not it is used.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    /// The number of its display, also of one that was never lit.
+    pub id: OutputId,
+    /// The connector, `eDP-1`.
+    pub name: String,
+    /// Which monitor it is.
+    pub identity: Identity,
+    /// Width and height in millimetres, or zero.
+    pub millimetres: (i32, i32),
+    /// Its modes, as it lists them.
+    pub modes: Vec<OfferedMode>,
+    /// The place of the one it has among them. None while it is not used, or not lit yet.
+    pub mode: Option<usize>,
+    /// Whether it can wait for a picture that is late, if that is known.
+    pub can_vary: Option<bool>,
+    /// When it is to do so.
+    pub vary: Vary,
 }
 
 /// A GPU that clients can draw with, as the backend found it. Knowing it does not open it.
@@ -243,6 +280,41 @@ pub trait Backend: std::any::Any {
     /// Whether displays that come from now on are lit. One that is not is an output all the same, and has gone off. Through
     /// [`State::power_new`](crate::State::power_new).
     fn power_new(&mut self, _on: bool) {}
+
+    /// What the settings say of displays. Those of `mode`, `rate`, `use` and `vrr` are the backend's to do, for displays that
+    /// come and for those that are there. A mode that the display refuses is given up for its best one. Once before the first
+    /// output is asked for, and whenever they change.
+    fn set_displays(&mut self, _said: &[Display]) {}
+
+    /// Each monitor that is connected, also one that is not used. When it says something else the backend calls
+    /// [`State::displays_moved`](crate::State::displays_moved).
+    fn offers(&self) -> Vec<Offer> {
+        let mode = |info: &OutputInfo| OfferedMode { size: info.size, refresh: info.refresh, preferred: true };
+        let offer = |info: OutputInfo| Offer {
+            modes: vec![mode(&info)],
+            mode: Some(0),
+            id: info.id,
+            name: info.name,
+            identity: info.identity,
+            millimetres: info.millimetres,
+            can_vary: None,
+            vary: Vary::Off,
+        };
+        self.outputs().into_iter().map(offer).collect()
+    }
+
+    /// Asks the driver whether all displays can have what is said of them, together, and lights nothing for it. The answer is
+    /// here, or comes with [`State::displays_tested`](crate::State::displays_tested). That is the one to the last question.
+    fn test_displays(&mut self, said: &[Display]) -> Option<Result<(), NotTried>> {
+        let puts_out = said.iter().any(|said| said.r#use == Some(Use::Off));
+        Some(if puts_out { Err("displays cannot be put out here".into()) } else { Ok(()) })
+    }
+
+    /// Whether each display has the mode and the use that the first of the records say, as many as this. None while that is still on its way, and the backend
+    /// calls [`State::displays_moved`](crate::State::displays_moved) then when it may be decided.
+    fn keeps_to(&self, _first: usize) -> Option<Result<(), NotTried>> {
+        Some(Ok(()))
+    }
 
     /// Whether something of this session can be seen on an output, if only an old picture: until its pipe is off, and again from
     /// the moment that its mode is set. Of one that is gone, or gets another mode, [`shows_gone`](Self::shows_gone) says so. It

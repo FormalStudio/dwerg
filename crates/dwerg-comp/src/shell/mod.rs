@@ -232,6 +232,7 @@ fn material(role: Role) -> Option<Material> {
         Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel => return None,
         Role::Lock => Color { a: 1., ..Color::default() },
         Role::Dash => Color::from_argb(0xff38_383b),
+        Role::Osd => Color::from_argb(0xff2e_2e33),
         _ => Color::from_argb(0xff36_363a),
     };
     Some(Material { color, blur: None, border: None })
