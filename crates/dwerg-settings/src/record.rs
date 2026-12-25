@@ -25,6 +25,14 @@ pub enum Kind {
     Colour,
     /// The path of a file or a folder.
     File,
+    /// A key with the ones held beside it, like `Super+Shift+Left`.
+    Shortcut,
+    /// A program and what it is given, in words as for a shell.
+    Command,
+    /// A keyboard layout, like `us(intl)`.
+    KeyboardLayout,
+    /// An option of XKB's, like `caps:escape`.
+    KeyboardOption,
     /// One of these.
     Choice(Vec<Choice>),
     /// One of these kinds, tried in this order.
@@ -69,12 +77,40 @@ impl Form {
 
     /// Whether this can be a value here, with its numbers in a range.
     pub(crate) fn check(&self, value: &Value, range: Option<(f64, f64)>) -> Result<(), String> {
-        let fits = (self.fits)(value).and_then(|()| in_range(value, range).then_some(()).ok_or_else(String::new));
-        fits.map_err(|error| self.kind.wanted(range).map_or(error, |wanted| format!("it has to be {wanted}")))
+        let error = match (self.fits)(value) {
+            Ok(()) if in_range(value, range) => return Ok(()),
+            Ok(()) => None,
+            Err(error) => Some(error),
+        };
+        let wanted =
+            self.kind.wanted(range).filter(|_| !self.kind.has_many()).map(|wanted| format!("it has to be {wanted}"));
+        Err(match (wanted, error) {
+            (Some(wanted), Some(error)) if self.kind.is_parsed() => format!("{wanted}: {error}"),
+            (Some(wanted), _) => wanted,
+            (None, error) => error.unwrap_or_default(),
+        })
     }
 }
 
 impl Kind {
+    /// Whether the type tells more of a text that is wrong than what one is like.
+    fn is_parsed(&self) -> bool {
+        match self {
+            Self::Shortcut | Self::Command | Self::KeyboardLayout | Self::KeyboardOption => true,
+            Self::List(form) => form.kind.is_parsed(),
+            _ => false,
+        }
+    }
+
+    /// Whether there are more choices than somebody who made a mistake wants to read.
+    fn has_many(&self) -> bool {
+        match self {
+            Self::Choice(choices) => choices.len() > 10,
+            Self::List(form) => form.kind.has_many(),
+            _ => false,
+        }
+    }
+
     /// What has to be written, for whoever wrote something else.
     fn wanted(&self, range: Option<(f64, f64)>) -> Option<String> {
         let range_or = |or: &str| range.map_or(or.to_owned(), |(least, most)| format!(" from {least} to {most}"));
@@ -85,6 +121,10 @@ impl Kind {
             Self::Text => "a text".into(),
             Self::Colour => "a colour like \"#36363a\"".into(),
             Self::File => "a path".into(),
+            Self::Shortcut => "a shortcut like \"Super+Shift+Left\"".into(),
+            Self::Command => "a program and what it is given, like \"foot -e nano\"".into(),
+            Self::KeyboardLayout => "a layout like \"es\" or \"us(intl)\"".into(),
+            Self::KeyboardOption => "an option like \"caps:escape\"".into(),
             Self::Choice(choices) => {
                 choices.iter().map(|choice| format!("{:?}", choice.value)).collect::<Vec<_>>().join(" or ")
             }

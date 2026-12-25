@@ -256,12 +256,9 @@ def it_goes_before_other_programs(m):
     # The sound's threads are before others too, by a right of their own.
     policies = f"ps -L --pid {pid} --ppid {pid} -o cls=,rtprio=,pid=,lwp= | awk '$1 == \"RR\" || $1 == \"FF\"'"
     m.until("rtkit has answered", f"[ $(ps -p {pid} -o cls=) = RR ]")
-    first = [line.split()[:4] for line in m.guest.root(policies).splitlines()]
-    assert first == [["RR", "1", pid, pid]], first
+    first = sorted(line.split() for line in m.guest.root(policies).splitlines())
+    assert [one[:3] for one in first] == [["RR", "1", pid], ["RR", "2", pid]] and first[0][3] == pid, first
     assert not m.guest.root("getcap /usr/bin/dwerg*"), "a program of ours has a right of its own"
-    # What the kernel does when the thread did not rest for 200 ms.
-    m.user(f"kill -XCPU {pid}")
-    m.until("it is ordinary again", f"[ $(ps -p {pid} -o cls=) = TS ]")
     a_logout(m)
     m.wait_for_login_screen()
 
@@ -330,23 +327,34 @@ def what_cannot_be_read_keeps_nobody_in(m):
 
 
 def what_the_user_started_stays(m):
-    """A service from before the login that was started again in it, and one that the user began."""
+    """A service from before the login that was started again in it, and those that the user began in it."""
     m.user("mkdir -p ~/.config/systemd/user; printf '[Service]\nExecStart=sleep infinity\n' >~/.config/systemd/user/mine.service; "
-           "systemctl --user daemon-reload; systemctl --user start mine.service")
+           "cd ~/.config/systemd/user; printf '[Socket]\nListenStream=%%t/asks\nAccept=yes\n' >asks.socket; "
+           "printf '[Service]\nExecStart=sleep infinity\n' >asks@.service; "
+           "systemctl --user daemon-reload; systemctl --user start mine.service asks.socket")
+    begun = ["backup.service", "named.service", "once.service", "asks@*.service"]
     try:
         m.log_in("dwerg")
-        m.user("systemctl --user restart mine.service; systemd-run --user --unit=backup sleep 1000")
+        # One has a name on the bus that nobody can start it by, and one never gets done.
+        m.user("systemctl --user restart mine.service; systemd-run --user --unit=backup sleep 1000; "
+               "systemd-run --user --unit=named --service-type=dbus -p BusName=org.example.Named "
+               "python3 -c 'import dbus, dbus.service, time; name = dbus.service.BusName(\"org.example.Named\", dbus.SessionBus()); time.sleep(1000)'; "
+               "systemd-run --user --no-block --unit=once --service-type=oneshot sleep 1000; "
+               "python3 -c 'import os, socket; socket.socket(socket.AF_UNIX).connect(os.environ[\"XDG_RUNTIME_DIR\"] + \"/asks\")'")
+        m.until("all of them run", f"[ $(systemctl --user list-units --plain --no-legend --state=active,activating {shlex.join(begun)} | wc -l) = {len(begun)} ]")
+        pids = f"systemctl --user show -P MainPID $(systemctl --user list-units --plain --no-legend {shlex.join(begun)} | cut -d' ' -f1) | grep ."
+        before = m.user(pids).split()
         m.check_parts()
         a_logout(m)
         m.wait_for_login_screen()
         m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
-        assert m.user("systemctl --user is-active mine.service backup.service").split() == ["active"] * 2
-        # The second one began in the session, and is the user's.
-        backup = m.user("systemctl --user show -P MainPID backup.service")
-        ours = [one for one in m.ours() if one.split()[0] != backup]
+        assert m.user("systemctl --user is-active mine.service") == "active"
+        assert m.user(pids).split() == before
+        ours = [one for one in m.ours() if one.split()[0] not in before]
         assert not ours, ours
     finally:
-        m.user("systemctl --user stop mine.service backup.service; rm ~/.config/systemd/user/mine.service; systemctl --user daemon-reload")
+        m.user("systemctl --user stop mine.service asks.socket 'asks@*.service' backup.service named.service once.service; "
+               "cd ~/.config/systemd/user; rm mine.service asks.socket asks@.service; systemctl --user daemon-reload")
 
 
 def the_second_gpu_stays_closed(m):

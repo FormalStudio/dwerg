@@ -49,22 +49,26 @@ impl Startups {
 
     /// Those the user has chosen.
     pub fn own(&self) -> io::Result<Vec<Startup>> {
-        let mut found = read(&self.own)?;
-        found.retain(|_, one| one.is_some());
+        let mut found = BTreeMap::new();
+        read(&self.own, &mut |id, one| drop(found.insert(id, one)))?;
         Ok(found.into_values().flatten().collect())
     }
 
-    /// All there are, those of the system too. A file of the user's stands for the system's of the same name.
-    /// A folder that cannot be read keeps no other from its turn.
+    /// All there are, those of the system too.
     pub fn all(&self) -> Vec<Startup> {
         let mut all = BTreeMap::new();
+        self.each(|id, one| drop(all.insert(id, one)));
+        all.into_values().flatten().collect()
+    }
+
+    /// Tells of each file as soon as it is read, with nothing for one that starts no program. A later one stands for an
+    /// earlier one of the same id. A folder that cannot be read keeps no other from its turn.
+    pub fn each(&self, mut tell: impl FnMut(String, Option<Startup>)) {
         for folder in self.system.iter().rev().chain([&self.own]) {
-            match read(folder) {
-                Ok(found) => all.extend(found),
-                Err(error) => tracing::warn!("{} cannot be read: {error}", folder.display()),
+            if let Err(error) = read(folder, &mut tell) {
+                tracing::warn!("{} cannot be read: {error}", folder.display());
             }
         }
-        all.into_values().flatten().collect()
     }
 
     /// Has an installed app start with the desktop, by its desktop file. Returns the id.
@@ -121,21 +125,20 @@ fn id(file: &Path) -> Option<String> {
 }
 
 /// What the files of a folder say. Nothing for one that says that there is no such program.
-fn read(folder: &Path) -> io::Result<BTreeMap<String, Option<Startup>>> {
+fn read(folder: &Path, tell: &mut impl FnMut(String, Option<Startup>)) -> io::Result<()> {
     let files = match fs::read_dir(folder) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
         files => files?,
     };
-    let mut found = BTreeMap::new();
     for file in files {
         let file = file?.path();
         let Some(id) = id(&file) else { continue };
         match text(&file) {
-            Ok(text) => drop(found.insert(id.clone(), startup(id, &text))),
+            Ok(text) => tell(id.clone(), startup(id, &text)),
             Err(error) => tracing::warn!("{} cannot be read: {error}", file.display()),
         }
     }
-    Ok(found)
+    Ok(())
 }
 
 /// What a file says that is one. A pipe in its place would never end, and a device might not either.

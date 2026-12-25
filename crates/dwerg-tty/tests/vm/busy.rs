@@ -49,15 +49,31 @@ fn a_busy_machine_makes_no_frame_late() {
     budget!("display", "missed-on-a-busy-machine", missed);
 }
 
+/// Four times it does not come to rest, and three times it gets its priority back.
+fn does_not_rest(how: &str) {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &[&format!("DWERG_TTY_TEST={how}")]);
+    seat.lit(1);
+    let pid = Seat::pid();
+    for time in 1..=4 {
+        until(&format!("it is before others for the {time}. time"), || policy().contains("SCHED_RR").then_some(()));
+        until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
+    }
+    // Longer than it was ordinary before.
+    std::thread::sleep(Duration::from_secs(13));
+    assert!(policy().contains("SCHED_OTHER"), "{}", policy());
+    assert_eq!(Seat::pid(), pid, "the kernel has ended it");
+    assert_eq!(seat.displays()["realtime"], false);
+}
+
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
-fn a_main_thread_that_does_not_rest_is_an_ordinary_one_again() {
-    let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=loop"]);
-    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
-    until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
-    // Past the hard limit too, where the kernel would have ended it.
-    std::thread::sleep(Duration::from_secs(1));
-    seat.lit(1);
-    assert_eq!(seat.displays()["realtime"], false);
+fn a_main_thread_that_stays_in_the_kernel_is_an_ordinary_one_for_a_while() {
+    does_not_rest("kernel");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_main_thread_that_does_not_rest_is_an_ordinary_one_for_a_while() {
+    does_not_rest("loop");
 }

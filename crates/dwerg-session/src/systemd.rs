@@ -53,6 +53,8 @@ pub trait Service {
     fn main_pid(&self) -> Result<u32>;
     #[zbus(property(emits_changed_signal = "false"))]
     fn bus_name(&self) -> Result<String>;
+    #[zbus(property(emits_changed_signal = "false"), name = "Type")]
+    fn kind(&self) -> Result<String>;
 }
 
 /// Of GDM 51. Each call is taken for the login that the calling process belongs to.

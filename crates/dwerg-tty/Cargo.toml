@@ -34,6 +34,8 @@ dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol.workspace = true
 dwerg-test.workspace = true
 tracing-subscriber.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
 
 [lints]
 workspace = true

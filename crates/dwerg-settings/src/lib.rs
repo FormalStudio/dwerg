@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+pub mod keys;
 mod list;
 mod parse;
 mod pins;
@@ -37,6 +38,7 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
@@ -92,8 +94,22 @@ record::table! {
         pub clock: Clock,
         /// The dash and the dock.
         pub dock: Dock,
-        /// All windows at once, with the dash and the search.
+        /// The overview.
         pub overview: Overview,
+        /// The key bindings.
+        pub keys: Keys,
+        /// Keyboards.
+        pub keyboard: Keyboard,
+        /// Gestures on a touchpad.
+        pub gestures: Gestures,
+        /// Touchpads.
+        pub touchpad: Touchpad,
+        /// Mice.
+        pub mouse: Mouse,
+        /// Pointing sticks.
+        pub pointing_stick: PointingStick,
+        /// Single devices.
+        pub input: Input,
     }
 }
 
@@ -214,6 +230,22 @@ mod tests {
         let told: Vec<_> = mistakes.iter().map(|mistake| (&mistake.origin, &*mistake.key, mistake.line)).collect();
         let [z, a] = ["z", "a"].map(|name| Origin::Plugin(name.into()));
         assert_eq!(told, [(&z, "privacy.allowed-programs", Some(4)), (&a, "motion.reduced", Some(4))]);
+    }
+
+    #[test]
+    fn a_plugin_binds_no_program_and_changes_no_key() {
+        let calm = Origin::Plugin("calm".into());
+        for text in [
+            "[[keys.command]]\nshortcut = \"Super+x\"\ncommand = \"foot\"",
+            "keys.super = \"none\"",
+            "keys.super-right = \"none\"",
+            "keys.close = []",
+        ] {
+            let layers = [(calm.clone(), text.to_owned())];
+            let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+            assert_eq!(settings.keys, Settings::default().keys, "{text}");
+            assert!(matches!(&mistakes[..], [one] if one.error == "a plugin may not set it"), "{text}: {mistakes:?}");
+        }
     }
 
     #[test]

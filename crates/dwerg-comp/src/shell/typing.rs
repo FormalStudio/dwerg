@@ -127,8 +127,7 @@ impl State {
             self.stop_repeat();
         }
         if self.borrower().is_none() {
-            // The app was not told of a modifier that went up here.
-            return self.tell_modifiers();
+            return;
         }
         self.shell_was_used();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };

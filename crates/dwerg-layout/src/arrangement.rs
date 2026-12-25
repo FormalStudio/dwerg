@@ -44,6 +44,12 @@ pub enum Node {
     },
 }
 
+/// The parts of a split with their shares.
+pub(crate) type Parts = Vec<(f64, Node)>;
+
+/// Gets a split and the number of one of its parts, and says whether that was the one it wants.
+type Takes<'a> = dyn FnMut(&mut Axis, &mut Parts, usize) -> bool + 'a;
+
 /// How the parts of a split lie.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {
@@ -66,10 +72,27 @@ pub enum Side {
     Bottom,
 }
 
+impl Axis {
+    /// The other one.
+    pub(crate) fn across(self) -> Self {
+        if self == Self::Horizontal { Self::Vertical } else { Self::Horizontal }
+    }
+}
+
 impl Side {
     /// The direction it lies in.
     pub fn axis(self) -> Axis {
         if matches!(self, Self::Left | Self::Right) { Axis::Horizontal } else { Axis::Vertical }
+    }
+
+    /// The one across from it.
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
     }
 
     /// Whether what lies there comes later in a split.
@@ -185,6 +208,60 @@ impl Node {
         holes
     }
 
+    /// The split that has the leaf of a window as one of its parts, and which one that is.
+    pub(crate) fn parent_mut(&mut self, id: WindowId) -> Option<(Axis, &mut Parts, usize)> {
+        let Self::Split { axis, parts } = self else { return None };
+        if let Some(at) = parts.iter().position(|(_, part)| *part == Self::Window(id)) {
+            return Some((*axis, parts, at));
+        }
+        parts.iter_mut().find_map(|(_, part)| part.parent_mut(id))
+    }
+
+    fn at_split(&mut self, id: WindowId, takes: &mut Takes) -> bool {
+        let Self::Split { axis, parts } = self else { return false };
+        let Some(at) = parts.iter().position(|(_, part)| part.contains(id)) else { return false };
+        parts[at].1.at_split(id, takes) || takes(axis, parts, at)
+    }
+
+    /// Turns every split.
+    pub(crate) fn turn(&mut self) {
+        if let Self::Split { axis, parts } = self {
+            *axis = axis.across();
+            parts.iter_mut().for_each(|(_, part)| part.turn());
+        }
+    }
+
+    /// Halves the place of `beside` like [`Arrangement::split`], within its split when that lies the same way.
+    pub(crate) fn halve(&mut self, beside: WindowId, side: Side, id: WindowId) {
+        if let Some((axis, parts, at)) = self.parent_mut(beside)
+            && axis == side.axis()
+        {
+            let share = parts[at].0 / 2.;
+            parts[at].0 = share;
+            parts.insert(at + usize::from(side.is_after()), (share, Self::Window(id)));
+        } else if let Some(leaf) = self.leaf_mut(beside) {
+            leaf.divide(side, id);
+        }
+    }
+
+    /// Puts a window under all others, with as much of the height as they have on average.
+    pub(crate) fn append(&mut self, id: WindowId) {
+        if let Self::Split { axis: Axis::Vertical, parts } = self {
+            let count = parts.len() as f64;
+            parts.iter_mut().for_each(|(share, _)| *share *= count / (count + 1.));
+            parts.push((1. / (count + 1.), Self::Window(id)));
+        } else {
+            self.divide(Side::Bottom, id);
+        }
+    }
+
+    /// Gives half of its place to a window on that side.
+    fn divide(&mut self, side: Side, id: WindowId) {
+        let was = std::mem::replace(self, Self::Hole);
+        let (first, second) = if side.is_after() { (was, Self::Window(id)) } else { (Self::Window(id), was) };
+        *self = Self::split(side.axis(), 0.5, first, second);
+    }
+
     fn rename(&mut self, to: &mut dyn FnMut(WindowId) -> WindowId) {
         match self {
             Self::Window(id) => *id = to(*id),
@@ -271,8 +348,7 @@ impl Arrangement {
     /// Halves the place of `beside` and puts a window on that side of it. Changes nothing when `beside` has no leaf.
     pub fn split(&mut self, beside: WindowId, side: Side, id: WindowId) {
         if let Some(leaf) = self.nodes_mut().into_iter().find_map(|node| node.leaf_mut(beside)) {
-            let (first, second) = if side.is_after() { (beside, id) } else { (id, beside) };
-            *leaf = Node::split(side.axis(), 0.5, Node::Window(first), Node::Window(second));
+            leaf.divide(side, id);
         }
     }
 
@@ -284,6 +360,11 @@ impl Arrangement {
             _ => id,
         };
         self.nodes_mut().into_iter().for_each(|node| node.rename(to));
+    }
+
+    /// Hands over the splits that a window is in, the smallest one first, until one is taken. Says whether one was.
+    pub(crate) fn at_split(&mut self, id: WindowId, takes: &mut Takes) -> bool {
+        self.nodes_mut().into_iter().any(|node| node.at_split(id, takes))
     }
 
     /// Brings the windows in line with an order: in a tree the places stay and the windows fill them, in a strip the
