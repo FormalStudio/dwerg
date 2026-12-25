@@ -170,6 +170,7 @@ impl State {
     }
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
@@ -211,6 +212,7 @@ impl State {
             return;
         }
         self.apply(Command::ActivateWindow(window));
+        let window = if resize { window } else { self.desktop.layout().whole_of(window) };
         let at = Point::new(rect.x + (rect.width / 2.).round(), rect.y + (rect.height / 2.).round());
         self.put_pointer_near(at);
         let does = if resize { Does::Chooses } else { Does::Tugs };

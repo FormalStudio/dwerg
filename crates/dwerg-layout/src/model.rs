@@ -222,6 +222,8 @@ pub struct Window {
     /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
     /// says of itself later.
     pub loose: bool,
+    /// Whether it has to be answered before the window it is a dialog of can be used again.
+    pub modal: bool,
     /// How many windows were opened, or were put among others by the user, before it. Without room for all the last floats.
     pub opened: u32,
 }
@@ -308,4 +310,6 @@ pub struct NewWindow {
     pub listed: bool,
     /// Whether a rule says that it floats where windows are laid out, or that it does not. None to go by what it is.
     pub floats: Option<bool>,
+    /// Whether it has to be answered before its parent can be used again.
+    pub modal: bool,
 }

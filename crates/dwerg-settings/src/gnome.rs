@@ -474,6 +474,7 @@ raise-on-click=false
 resize-with-right-button=true
 
 [org/gnome/mutter]
+attach-modal-dialogs=false
 center-new-windows=false
 
 [org/gnome/shell]
@@ -509,6 +510,7 @@ y={'a': <1>}
             "windows.focus = \"sloppy\"",
             "windows.raise = 250",
             "windows.centre-new = false",
+            "windows.attach-dialogs = false",
             "windows.modifier = \"alt\"",
             "windows.modifier-resizes = true",
             "workspaces.count = 3",
