@@ -37,7 +37,7 @@ fn a_display_that_is_switched_off_has_no_pipe_and_the_other_goes_on() {
     let _awake = Awake::start();
     moves(&seat, &[1, 2]);
     let missed = Flips::missed(1, || {
-        for _ in 0..5 {
+        for _ in 0..10 {
             seat.act(&Command::Power { output: 2, on: false });
             wait_for(&card, &[true, false]);
             assert_eq!(card.planes(), 1, "the kernel still has a picture for it");
