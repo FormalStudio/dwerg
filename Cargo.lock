@@ -1435,6 +1435,7 @@ dependencies = [
  "dwerg-scene",
  "dwerg-settings",
  "image",
+ "input",
  "libc",
  "rustix 1.1.7",
  "serde",
@@ -1521,6 +1522,7 @@ version = "0.1.0"
 dependencies = [
  "rustix 1.1.7",
  "serde",
+ "shlex",
  "tempfile",
  "thiserror 2.0.24",
  "toml 0.9.12+spec-1.1.0",
@@ -1562,6 +1564,8 @@ dependencies = [
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
+ "dwerg-settings",
+ "libc",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",
@@ -1599,6 +1603,8 @@ dependencies = [
  "smithay",
  "tracing",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

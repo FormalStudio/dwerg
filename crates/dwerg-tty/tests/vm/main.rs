@@ -6,8 +6,12 @@
 mod away;
 mod busy;
 mod driver;
+mod hands;
 mod hotplug;
 mod scanout;
 mod seat;
 mod session;
+#[path = "../../../../tests/desk/input/uinput.rs"]
+#[allow(dead_code, reason = "tests/desk uses the rest")]
+mod uinput;
 mod vkms;

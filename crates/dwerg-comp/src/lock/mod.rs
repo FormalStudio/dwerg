@@ -91,7 +91,9 @@ impl State {
         self.dismiss_menus(false);
         self.cancel_drag();
         self.end_drag();
-        self.stop_hands();
+        self.swipe_ended(true);
+        self.pinch_ended(true);
+        self.overview_press_cancelled(|_| true);
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if let Some(pointer) = self.seats.pointer_handle() {
             // What an app has the pointer carry ends here, and its source hears of it.
@@ -101,6 +103,7 @@ impl State {
         if let Some(keyboard) = self.seats.keyboard_handle() {
             keyboard.unset_grab(self);
         }
+        self.layout_of_lock(true);
         self.refresh_focus();
         self.look_below_pointer();
         self.swallow_buttons();
@@ -116,6 +119,7 @@ impl State {
         self.tell_locked(false);
         self.finish_lock_surfaces();
         self.lock_captures();
+        self.layout_of_lock(false);
         self.refresh_focus();
         self.redraw_all();
     }

@@ -91,7 +91,7 @@ pub(crate) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
 
 impl State {
     /// The output a surface opens on: after a key the focused window's, else the pointer's.
-    fn output_for(&self, reason: Reason) -> Option<OutputId> {
+    pub(crate) fn output_for(&self, reason: Reason) -> Option<OutputId> {
         let focused = self.desktop.layout().focus().filter(|_| reason == Reason::Key);
         focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
     }

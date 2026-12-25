@@ -25,6 +25,14 @@ pub enum Kind {
     Colour,
     /// The path of a file or a folder.
     File,
+    /// A key with the ones held beside it, like `Super+Shift+Left`.
+    Shortcut,
+    /// A program and what it is given, in words as for a shell.
+    Command,
+    /// A keyboard layout, like `us(intl)`.
+    KeyboardLayout,
+    /// An option of XKB's, like `caps:escape`.
+    KeyboardOption,
     /// One of these.
     Choice(Vec<Choice>),
     /// One of these kinds, tried in this order.
@@ -85,6 +93,10 @@ impl Kind {
             Self::Text => "a text".into(),
             Self::Colour => "a colour like \"#36363a\"".into(),
             Self::File => "a path".into(),
+            Self::Shortcut => "a shortcut like \"Super+Shift+Left\"".into(),
+            Self::Command => "a program and what it is given, like \"foot -e nano\"".into(),
+            Self::KeyboardLayout => "a layout like \"es\" or \"us(intl)\"".into(),
+            Self::KeyboardOption => "an option like \"caps:escape\"".into(),
             Self::Choice(choices) => {
                 choices.iter().map(|choice| format!("{:?}", choice.value)).collect::<Vec<_>>().join(" or ")
             }

@@ -18,7 +18,7 @@ use dwerg_protocol::client::{
 };
 use rustix::fs::MemfdFlags;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
     backend::{ObjectId, WaylandError},
     protocol::{
         wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device,
@@ -73,6 +73,16 @@ use wayland_protocols::{
             zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
             zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_locked_pointer_v1::ZwpLockedPointerV1,
+            zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+        },
+        pointer_gestures::zv1::client::{
+            zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
+            zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+            zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+        },
+        pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
         },
@@ -81,6 +91,9 @@ use wayland_protocols::{
             zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
             zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
             zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+        relative_pointer::zv1::client::{
+            zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
         },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
@@ -261,7 +274,18 @@ impl App {
 
     /// Sends everything and waits until the compositor has done it.
     pub fn sync(&mut self) {
-        self.queue.roundtrip(&mut self.heard).unwrap();
+        loop {
+            match self.queue.roundtrip(&mut self.heard) {
+                // There is no room yet after very many requests.
+                Err(DispatchError::Backend(WaylandError::Io(error))) if error.kind() == ErrorKind::WouldBlock => {
+                    std::thread::yield_now();
+                }
+                done => {
+                    done.unwrap();
+                    return;
+                }
+            }
+        }
     }
 
     /// Sends everything and does not wait.
@@ -284,7 +308,7 @@ impl App {
     /// The interface and code of the protocol error that the requests so far have to lead to.
     pub fn error(&mut self) -> (String, u32) {
         match self.queue.roundtrip(&mut self.heard) {
-            Err(wayland_client::DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
+            Err(DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
             other => panic!("no protocol error: {other:?}"),
         }
     }
@@ -697,6 +721,16 @@ keep! {
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
+    WpPointerWarpV1,
+    ZwpConfinedPointerV1,
+    ZwpLockedPointerV1,
+    ZwpPointerConstraintsV1,
+    ZwpRelativePointerManagerV1,
+    ZwpRelativePointerV1,
+    ZwpPointerGestureHoldV1,
+    ZwpPointerGesturePinchV1,
+    ZwpPointerGestureSwipeV1,
+    ZwpPointerGesturesV1,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,

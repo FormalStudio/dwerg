@@ -20,6 +20,7 @@ use crate::{
     desktop::DesktopState,
     fifo::Fifo,
     frame::Frames,
+    input::Input,
     layers::Layers,
     lock::Lock,
     output::Outputs,
@@ -117,6 +118,7 @@ pub struct State {
     pub(crate) lock: Lock,
     pub(crate) buses: Buses,
     pub(crate) seats: Seats,
+    pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
     pub(crate) protocols: Protocols,
 }
@@ -150,7 +152,8 @@ impl State {
         self.access.set_grants(grants(&settings));
         let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
         let same_theme = themes(&settings) == themes(&self.settings);
-        self.settings = Arc::new(settings);
+        let before = std::mem::replace(&mut self.settings, Arc::new(settings));
+        self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
         }
@@ -234,6 +237,7 @@ impl Compositor {
             lock: Lock::default(),
             buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
+            input: Input::new(&dh),
             desktop,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
@@ -242,6 +246,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.input_changed(None);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]

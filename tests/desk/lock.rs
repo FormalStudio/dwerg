@@ -3,6 +3,7 @@
 
 mod process;
 mod screen;
+mod typing;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
 use dwerg_protocol::client::dwerg_shell_v1::Role;

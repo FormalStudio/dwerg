@@ -1,0 +1,107 @@
+//! Keys that do something at the lock, the layout it is typed with, and an app that has the pointer to itself.
+
+use dwerg_comp::control::Command;
+use dwerg_protocol::client::dwerg_shell_v1::Role;
+use dwerg_test::{Client, Desk};
+use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{
+    Lifetime, ZwpPointerConstraintsV1,
+};
+
+use super::{RED, SUPER, key, lock, point, secret, tap};
+use crate::windows::{app, client::App, shell, window_at};
+
+/// `KEY_L`, `KEY_Z` and `KEY_SPACE` of `linux/input-event-codes.h`.
+const L: u32 = 38;
+const Z: u32 = 44;
+const SPACE: u32 = 57;
+
+fn with_super(desk: &Desk, code: u32) {
+    key(desk, SUPER, true);
+    tap(desk, code);
+    key(desk, SUPER, false);
+}
+
+fn layouts(desk: &Desk, list: &str, per_window: bool) {
+    let toml = format!("[keyboard]\nlayouts = [{list}]\nlayout-per-window = {per_window}");
+    desk.control(&Command::Settings { toml });
+}
+
+/// Which of the layouts an app types with.
+fn group(app: &mut App) -> String {
+    app.sync();
+    let modifiers = app.last(&app.keyboard, "Modifiers").unwrap();
+    modifiers.split("group: ").nth(1).unwrap().split([' ', '}']).next().unwrap().to_owned()
+}
+
+#[test]
+fn the_key_locks_over_whatever_is_open() {
+    let desk = Desk::start(&["640x480"]);
+    // It never connects, and the session is locked all the same.
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    let mut shell = shell(&desk);
+    for role in [None, Some(Role::Popup), Some(Role::Dialog)] {
+        let part = role.map(|role| {
+            let part = shell.part(role, "open", None, (300, 200));
+            shell.fill(&part, (300, 200), RED);
+            part.role.open();
+            part.surface.commit();
+            shell.sync();
+            part
+        });
+        with_super(&desk, L);
+        assert!(desk.report().locked.0, "{role:?}");
+        with_super(&desk, L);
+        desk.control(&Command::Lock(false));
+        drop(part);
+    }
+}
+
+#[test]
+fn the_lock_begins_with_the_first_layout_and_leaves_the_sessions_alone() {
+    for (per_window, after) in [(false, "2"), (true, "0")] {
+        let desk = Desk::start(&["640x480"]);
+        layouts(&desk, "\"us\", \"es\", \"gr\"", per_window);
+        let mut app = app(&desk);
+        secret(&desk, &mut app);
+        with_super(&desk, SPACE);
+        assert_eq!(group(&mut app), "1");
+        lock(&desk);
+        let mut screen = App::new(desk.connect_as(Client::Lock).connection.clone());
+        let part = screen.part(Role::Lock, "", Some(0), (0, 0));
+        screen.fill(&part, (640, 480), RED);
+        assert_eq!(group(&mut screen), "0");
+        with_super(&desk, SPACE);
+        with_super(&desk, SPACE);
+        assert_eq!(group(&mut screen), "2", "it can be changed there");
+        window_at(&desk, &mut app, "other", (0., 0.), (100, 100), RED);
+        assert_eq!(group(&mut screen), "2", "the layout of another window is not the lock's");
+        layouts(&desk, "\"gr\", \"us\", \"es\"", per_window);
+        assert_eq!(group(&mut screen), "0", "Greek at its new place");
+        desk.control(&Command::Lock(false));
+        assert_eq!(group(&mut app), after, "Spanish at its new place, or the first for a window that is new");
+    }
+}
+
+#[test]
+fn an_app_that_has_the_pointer_to_itself_loses_it() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = secret(&desk, &mut app);
+    point(&desk, 100., 100.);
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let held = constraints.lock_pointer(&window.surface, &app.pointer, None, Lifetime::Persistent, &app.handle, ());
+    app.sync();
+    assert!(app.last(&held, "Locked").is_some());
+    app.forget();
+    lock(&desk);
+    app.sync();
+    assert!(app.last(&held, "Unlocked").is_some());
+    point(&desk, 300., 300.);
+    tap(&desk, Z);
+    app.sync();
+    assert_eq!(desk.report().pointer, (300., 300.));
+    assert!(app.last(&held, "Locked").is_none() && app.last(&app.keyboard, "Key {").is_none());
+    desk.control(&Command::Lock(false));
+    app.sync();
+    assert!(app.last(&held, "Locked").is_some(), "it has it again");
+}
