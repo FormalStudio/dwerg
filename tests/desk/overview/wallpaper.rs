@@ -1,12 +1,14 @@
 //! The wallpaper, from its file to every output and workspace.
 
 use std::{
+    fs,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden};
+use rustix::fs::{CWD, FileType, Mode, mknodat};
 
 use super::{SUPER, TWO, key, rest, view};
 use crate::{costs::has_read, windows::ms};
@@ -163,25 +165,32 @@ fn one_picture_over_all_displays_reaches_the_last_pixel() {
     assert_eq!([picture.at(1279, 400), picture.at(640, 799), picture.at(1279, 799)], [[255; 4]; 3]);
 }
 
-/// The display is gone before the worker has made the picture for it, which takes longer than all fades.
+/// The display is gone before the worker has made the picture for it: a pipe in the file's place holds it up until then.
 #[test]
 fn a_picture_for_a_display_that_is_gone_is_let_go() {
     const COLOR: [u8; 4] = [200, 160, 80, 255];
     let desk = Desk::start(&["320x200"]);
-    hang(&desk, "first.png", (640, 400), |_, _| COLOR);
+    let path = hang(&desk, "first.png", (640, 400), |_, _| COLOR);
     becomes(&desk, 1, (160, 100), COLOR);
     rest(&desk);
-    let before = desk.report().sent[1];
-    desk.control(&Command::Connect { output: "3840x2160".into() });
+    let (aside, pipe) = (desk.dir().join("aside.png"), desk.dir().join("pipe"));
+    mknodat(CWD, &pipe, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+    fs::rename(&path, &aside).unwrap();
+    fs::rename(&pipe, &path).unwrap();
+    let all = desk.report().sent[1] + 1280 * 800 * 4;
+    desk.control(&Command::Connect { output: "1280x800".into() });
     desk.advance(ms(1));
+    // This waits until the worker has it open too.
+    let held = fs::File::options().write(true).open(&path).unwrap();
     desk.control(&Command::Disconnect { output: 2 });
-    desk.advance(ms(1000));
+    fs::rename(&aside, &path).unwrap();
+    drop(held);
+    // The clock stands still, or the end of a fade would let go of it as well.
     let begin = Instant::now();
-    while desk.report().sent[1] < before + 3840 * 2160 * 4 {
+    while desk.report().sent[1] < all {
         assert!(begin.elapsed() < Duration::from_secs(60), "it does not come");
-        desk.advance(ms(1));
+        desk.advance(ms(0));
     }
-    desk.advance(ms(1));
     assert_eq!(desk.report().wallpapers, 1);
 }
 
@@ -236,7 +245,7 @@ fn a_file_that_is_no_picture_is_a_line_in_the_log() {
     hang(&desk, "first.png", (320, 200), |_, _| COLOR);
     becomes(&desk, 1, (160, 100), COLOR);
     let path = desk.dir().join("broken.png");
-    std::fs::write(&path, b"\x89PNG\r\n\x1a\nno more").unwrap();
+    fs::write(&path, b"\x89PNG\r\n\x1a\nno more").unwrap();
     for path in [path, desk.dir().join("nowhere.jpg")] {
         desk.control(&Command::Wallpaper { path: Some(path.clone()) });
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
