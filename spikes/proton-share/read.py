@@ -19,7 +19,7 @@ for d in sys.argv[1:]:
     for l in open(f"{d}/card.csv", errors="replace") if os.path.exists(f"{d}/card.csv") else []:
         v = [x.strip() for x in l.split(",")]
         if len(v) == len(NAMES) and num(v[2]) is not None: card.append(dict(zip(NAMES, v)))
-    card = card[-13:-2]   # the part that counts: the warm-up and the end are left out
+    card = [c for c in card if (num(c['busy']) or 0) > 80][3:-1]   # the scene itself, without start and end
     if card:
         m = lambda k: median(num(c[k]) or 0 for c in card)
         line += f"; card {m('busy'):.0f}% busy {m('gr'):.0f}/{m('mem'):.0f} MHz {m('watts'):.0f} of {m('limit'):.0f} W (max {m('max'):.0f}) {m('temp'):.0f} C"
