@@ -242,6 +242,11 @@ impl Anchor {
 }
 
 impl Desktop {
+    /// Whether windows on a workspace stay where they are put.
+    pub fn is_free(&self, workspace: WorkspaceId) -> bool {
+        self.layout(workspace).is_some_and(is_free)
+    }
+
     /// The layout a workspace has.
     pub fn layout(&self, workspace: WorkspaceId) -> Option<&'static dyn Layout> {
         self.laid.get(&workspace).map(|laid| laid.layout)

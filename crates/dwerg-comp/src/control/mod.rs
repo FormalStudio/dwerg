@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
     Devices,
+    /// Have the devices closed, as when another session gets the seat.
+    CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
@@ -376,6 +378,8 @@ pub struct Report {
     pub limits: Vec<(u32, [f64; 4])>,
     /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
     pub places: Vec<(u32, [f64; 4])>,
+    /// How long each answer to a size took while a border was pulled, in nanoseconds: number of the window, then that.
+    pub answers: Vec<(u32, u64)>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
     /// The windows that are taken for games.
@@ -584,6 +588,7 @@ impl State {
             Command::Devices => {
                 self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
+            Command::CloseDevices => self.close_devices(),
             Command::Touch(touch) => self.hands_did(match touch {
                 Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
                 Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },
@@ -730,6 +735,7 @@ impl State {
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
             places: self.desktop.layout().windows().map(place).collect(),
+            answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
