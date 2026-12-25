@@ -7,14 +7,12 @@ use dwerg_layout::{Command, OutputId, Point, Rect, Spot, Tile, WindowId, Workspa
 use dwerg_scene::{Color, Content, Node, NodeId, RectValue, Value};
 
 use super::snap::{Snap, snap};
-use crate::{State, TimerId};
+use crate::{State, TimerId, accent::ACCENT};
 
 /// How long the hand is at an edge until the mark comes, and until the upper edge stands for the upper half.
 const COMES: Duration = Duration::from_millis(200);
 const TURNS: Duration = Duration::from_millis(600);
 const GROWS: Style = Style::new(250, Curve::EaseOutQuad);
-/// GNOME's blue.
-const ACCENT: Color = Color { r: 0.208, g: 0.518, b: 0.894, a: 1. };
 
 /// Where the window in the hand would go.
 pub(super) struct Mark {

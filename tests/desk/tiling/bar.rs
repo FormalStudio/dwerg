@@ -115,7 +115,7 @@ fn a_window_that_opens_out_of_view_lights_its_part() {
     let mut tiles = strip(&[SCREEN], 4, 1);
     let lit = |tiles: &Tiles| {
         let picture = tiles.desk.capture(1);
-        let is_lit = |x: &u32| picture.at(*x, BAR.2)[..3] == [98, 160, 234];
+        let is_lit = |x: &u32| picture.at(*x, BAR.2)[..3] == [97, 159, 234];
         let first = (BAR.0..BAR.1).find(is_lit);
         first.map(|first| (first - BAR.0, (BAR.0..BAR.1).rfind(is_lit).unwrap() + 1 - BAR.0))
     };
@@ -150,4 +150,133 @@ fn how_the_bar_looks() {
     tiles.use_window(4);
     tiles.desk.advance(ms(1_000));
     golden!("2S", "bar", tiles.desk.capture(1));
+}
+
+/// How much of the bar's dark edge there is at the left of it, from 0 to 1, whichever window is behind.
+fn covers(tiles: &Tiles) -> f64 {
+    let pixel = tiles.desk.capture(1).at(BAR.0 + 12, BAR.2 - 5).map(f64::from);
+    let of = |window: u32| {
+        let ways: Vec<_> = rgba(window).iter().zip([20.4, 20.4, 23.]).map(|(from, to)| to - f64::from(*from)).collect();
+        let is: Vec<_> = rgba(window).iter().zip(pixel).map(|(from, is)| is - f64::from(*from)).collect();
+        let share =
+            ways.iter().zip(&is).map(|(way, is)| way * is).sum::<f64>() / ways.iter().map(|w| w * w).sum::<f64>();
+        let off = ways.iter().zip(&is).map(|(way, is)| (way * share - is).abs()).sum::<f64>();
+        (off, share)
+    };
+    let (off, share) = COLORS.map(of).into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+    assert!(off < 6., "{pixel:?} is no window under the bar");
+    share / 0.72
+}
+
+/// Goes on until a bar that is there has begun to fade.
+fn until_it_fades(tiles: &Tiles) {
+    for _ in 0..300 {
+        tiles.desk.advance(ms(8));
+        if covers(tiles) < 0.97 {
+            return;
+        }
+    }
+    panic!("the bar stays");
+}
+
+#[test]
+fn a_bar_that_fades_turns_round_when_the_strip_moves_again() {
+    let mut tiles = strip(&[SCREEN], 8, 1);
+    tiles.use_window(4);
+    tiles.desk.advance(ms(500));
+    let nodes = tiles.desk.report().scene;
+    until_it_fades(&tiles);
+    tiles.desk.advance(ms(92));
+    let mut before = covers(&tiles);
+    assert!((0.05..0.8).contains(&before), "in the middle of it: {before}");
+    tiles.use_window(6);
+    for frame in 0..30 {
+        let now = covers(&tiles);
+        assert!(now >= before - 0.02, "it dips in frame {frame}: {before} and then {now}");
+        before = now;
+        tiles.desk.advance(ms(8));
+    }
+    assert!(before > 0.97, "{before}");
+    assert_eq!(tiles.desk.report().scene, nodes, "it is the same one");
+    // The timer that would have taken it away is gone too.
+    tiles.desk.advance(ms(400));
+    assert!(covers(&tiles) > 0.97);
+    tiles.rest();
+    assert!(!is_there(&tiles));
+}
+
+#[test]
+fn nothing_is_left_of_a_bar_whose_display_goes_while_it_fades() {
+    let left = |fades: bool| {
+        let mut tiles = strip(&[SCREEN, SCREEN], 8, 1);
+        tiles.use_window(4);
+        tiles.answer();
+        tiles.desk.advance(ms(500));
+        until_it_fades(&tiles);
+        if !fades {
+            tiles.rest();
+        }
+        tiles.desk.control(&Command::Disconnect { output: 1 });
+        tiles.desk.advance(ms(16));
+        tiles.answer();
+        tiles.rest();
+        let without = tiles.desk.report().scene;
+        tiles.desk.control(&Command::Connect { output: SCREEN.into() });
+        tiles.answer();
+        tiles.rest();
+        (without, tiles.desk.report().scene)
+    };
+    assert_eq!(left(true), left(false));
+}
+
+#[test]
+fn with_reduced_motion_the_bar_is_at_its_place_and_only_fades() {
+    let mut tiles = strip(&[SCREEN], 8, 1);
+    tiles.desk.control(&Command::Settings { toml: "tiling.layout = \"scrolling\"\nmotion.reduced = true".into() });
+    tiles.rest();
+    assert!(!is_there(&tiles));
+    tiles.use_window(6);
+    tiles.desk.advance(ms(80));
+    let part = covers(&tiles);
+    assert!((0.05..0.95).contains(&part), "it comes slowly: {part}");
+    tiles.desk.advance(ms(100));
+    let at = view(&tiles);
+    // The strip is where the fifth column begins.
+    assert!((at.0 - 2. - 4. * 640. * SCALE).abs() <= 2., "{at:?}");
+    for _ in 0..10 {
+        tiles.desk.advance(ms(80));
+        assert_eq!(view(&tiles), at);
+    }
+    until_it_fades(&tiles);
+    tiles.rest();
+    assert!(!is_there(&tiles));
+}
+
+#[test]
+fn on_a_fractional_scale_the_columns_are_on_whole_pixels_with_equal_gaps() {
+    // Seven columns do not go into the bar without a remainder.
+    for (output, scale) in [("1600x1000@60*1.25", 1.25), ("1920x1200@60*1.5", 1.5)] {
+        let mut tiles = strip(&[output], 7, 1);
+        tiles.use_window(2);
+        tiles.use_window(4);
+        tiles.desk.advance(ms(900));
+        let picture = tiles.desk.capture(1);
+        let device = |length: f64| (length * scale).round() as u32;
+        let (left, width) = (device(400.), device(480.));
+        let middle = picture.height - device(8.) - device(12.) / 2;
+        // At the right the view is not over the columns, nor are the rounded ends in the middle of them.
+        let row: Vec<_> = (left + width / 2..left + width - device(4.)).map(|x| picture.at(x, middle)).collect();
+        let mut runs: Vec<([u8; 4], u32)> = Vec::new();
+        for pixel in row {
+            match runs.last_mut() {
+                Some((same, count)) if *same == pixel => *count += 1,
+                _ => runs.push((pixel, 1)),
+            }
+        }
+        println!("{scale}: {runs:?}");
+        let light = |pixel: [u8; 4]| pixel[0].min(pixel[1]).min(pixel[2]) > 100;
+        let gaps: Vec<_> = runs.iter().filter(|(pixel, _)| !light(*pixel)).map(|(_, count)| *count).collect();
+        let whole = &gaps[..gaps.len() - 1];
+        assert!(whole.len() >= 2 && whole.iter().all(|gap| *gap == device(2.)), "{scale}: {gaps:?} in {runs:?}");
+    }
 }
