@@ -26,7 +26,7 @@ pub(crate) struct Laid {
     /// What other layouts left behind here.
     kept: Vec<(&'static dyn Layout, Shelf)>,
     /// Where the windows with a leaf are on the desktop, in a strip with the view at its start.
-    places: BTreeMap<WindowId, (Rect, Edges)>,
+    pub(crate) places: BTreeMap<WindowId, (Rect, Edges)>,
     /// Goes up with each question, and with all that happens without one ([`Laid::knows`]). An answer to an older one
     /// comes too late.
     question: u32,
@@ -218,7 +218,7 @@ impl Laid {
     }
 
     /// Where a window is, with the strip where it is.
-    fn place(&self, id: WindowId) -> Option<(Rect, Edges)> {
+    pub(crate) fn place(&self, id: WindowId) -> Option<(Rect, Edges)> {
         let view = self.now.strip.as_ref().map_or(0., |strip| strip.view);
         self.places.get(&id).map(|(rect, edges)| (Rect { x: rect.x - view, ..*rect }, *edges))
     }
