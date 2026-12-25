@@ -1,8 +1,20 @@
 //! Three layouts for the tests of the model: a tree, a strip, and one that answers anything.
 
-use dwerg_layout::{Arrangement, Ask, Axis, Column, Event, Field, Layout, Node, Place, Side, WindowId};
+use std::{cell::RefCell, collections::BTreeMap};
+
+use dwerg_layout::{Arrangement, Ask, Axis, Column, Event, Field, Layout, Node, Place, Side, WindowId, WorkspaceId};
 
 use super::{Random, w};
+
+thread_local! {
+    /// The questions that [`Halves`] was asked last on this thread.
+    static ASKED: RefCell<BTreeMap<WorkspaceId, u32>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+/// The number of the last question about each workspace since this was called before.
+pub fn asked() -> BTreeMap<WorkspaceId, u32> {
+    ASKED.take()
+}
 
 /// A new window halves the place of the one it goes beside, along its longer side.
 #[derive(Debug)]
@@ -14,6 +26,9 @@ impl Layout for Halves {
     }
 
     fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
+        if let Some(question) = field.question {
+            ASKED.with_borrow_mut(|asked| asked.insert(field.workspace, question));
+        }
         let mut next = if let Arrangement::Fill(_) = last { last.clone() } else { Arrangement::Fill(Node::Hole) };
         match *event {
             Event::Opened(id) => match field.beside {
@@ -32,7 +47,7 @@ impl Layout for Halves {
             Event::Put(id, Place::Swap(other)) => next.swap(id, other),
             Event::Asked(id, Ask::Move(side)) => {
                 let read = next.windows();
-                let at = read.iter().position(|other| *other == id).unwrap();
+                let Some(at) = read.iter().position(|other| *other == id) else { return next };
                 let beside = if side.is_after() { Some(at + 1) } else { at.checked_sub(1) };
                 if let Some(other) = beside.and_then(|at| read.get(at)) {
                     next.swap(id, *other);
@@ -77,7 +92,8 @@ impl Layout for Row {
             Event::Closed(id) => next.remove(id),
             Event::Put(id, place) => match place {
                 Place::Swap(other) => next.swap(id, other),
-                Place::Column(at) => {
+                Place::Column(number) => {
+                    let at = field.column(&next, id, number);
                     next.remove(id);
                     insert(&mut next, at, id);
                 }
@@ -94,7 +110,7 @@ impl Layout for Row {
             },
             Event::Asked(id, Ask::Column(side)) => {
                 let Arrangement::Strip(columns) = &next else { return next };
-                let at = column(columns, id).unwrap();
+                let Some(at) = column(columns, id) else { return next };
                 let beside = if side.is_after() { Some(at + 1) } else { at.checked_sub(1) };
                 let other = beside.and_then(|at| columns.get(at)).and_then(|column| column.node.windows().pop());
                 if let Some(other) = other {
@@ -102,7 +118,7 @@ impl Layout for Row {
                     next.split(other, Side::Bottom, id);
                 }
             }
-            Event::Asked(..) | Event::Area { .. } => {}
+            Event::Asked(..) | Event::Area { .. } | Event::Limits(_) => {}
         }
         next
     }
@@ -112,7 +128,7 @@ impl Layout for Row {
 #[derive(Debug)]
 pub struct Wild;
 
-fn wild(random: &mut Random, deep: u32) -> Node {
+pub fn wild(random: &mut Random, deep: u32) -> Node {
     match random.below(if deep == 0 { 3 } else { 6 }) {
         0 => Node::Hole,
         1 | 2 => Node::Window(w(1 + random.below(16))),

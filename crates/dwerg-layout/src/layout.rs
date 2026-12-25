@@ -2,16 +2,24 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use crate::{Arrangement, Free, OutputId, Rect, Side, Size, Tile, WindowId};
+use crate::{Arrangement, Free, OutputId, Rect, Side, Size, Tile, WindowId, WorkspaceId};
 
 /// A way to arrange the windows of a workspace.
 ///
 /// It has no state: what it needs is in the arrangement it gets. It is asked for each change and never while something
 /// moves. What it answers is made usable, whatever it is: a window has the first of its leaves only, one that is not
 /// there has none, and one that was left out floats.
+///
+/// It answers at once. One that has to ask somebody else first answers with what will do until then, and sends what it
+/// hears as [`Command::Arrange`](crate::Command::Arrange).
 pub trait Layout: fmt::Debug + Sync {
-    /// Its name in the settings. Two layouts with the same name are the same one.
+    /// Its name in the settings.
     fn name(&self) -> &str;
+
+    /// What tells it from every other layout, for when two have the same name. Only this is compared.
+    fn id(&self) -> &str {
+        self.name()
+    }
 
     /// The next arrangement. `last` may come from any other layout, and is [`Arrangement::default`] when the workspace had
     /// none.
@@ -20,7 +28,7 @@ pub trait Layout: fmt::Debug + Sync {
 
 impl PartialEq for dyn Layout {
     fn eq(&self, other: &Self) -> bool {
-        self.name() == other.name()
+        self.id() == other.id()
     }
 }
 
@@ -40,6 +48,8 @@ pub enum Event {
         /// The old one.
         was: Rect,
     },
+    /// A window that has a leaf has another smallest or largest size.
+    Limits(WindowId),
 }
 
 /// Where in an arrangement a window is put.
@@ -49,7 +59,9 @@ pub enum Place {
     Beside(WindowId, Side),
     /// Where that window is. The two change places.
     Swap(WindowId),
-    /// A column of its own, in front of the one with this number, counted from 0.
+    /// A column of its own, in front of the one with this number, or at the end. Counted from 0 among the columns that
+    /// have a window to show, with that of the window itself as long as it is there: what the user sees and points at.
+    /// [`Field::column`] says where that is in the arrangement.
     Column(usize),
 }
 
@@ -116,6 +128,11 @@ impl Default for Tiling {
 /// What a layout and the way from its arrangement to rectangles need to know of a workspace.
 #[derive(Clone, Debug)]
 pub struct Field<'a> {
+    /// The workspace.
+    pub workspace: WorkspaceId,
+    /// The number of this question, for a layout that answers it once more later. None when nothing happened and somebody
+    /// only wants to know what would be ([`Desktop::first_size`](crate::Desktop::first_size)).
+    pub question: Option<u32>,
     /// The work area without the outer gap, on the desktop.
     pub area: Rect,
     /// The settings.
@@ -140,8 +157,9 @@ pub struct Occupant {
     pub away: bool,
     /// What it covers instead of its place, when it is fullscreen or maximized.
     pub cover: Option<Rect>,
-    /// Whether it can be seen on its workspace: it is not minimized, and no maximized or fullscreen window lies over it.
-    pub seen: bool,
-    /// The place it wants among free windows, with the size as shares of the work area.
+    /// How many windows were raised before it, when it can be seen on its workspace: it is not minimized, and no maximized
+    /// or fullscreen window lies over it.
+    pub front: Option<usize>,
+    /// The place it is to have among free windows, with the size as shares of the work area.
     pub tile: Option<(Tile, Size)>,
 }

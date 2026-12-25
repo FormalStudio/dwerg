@@ -7,75 +7,14 @@ mod common;
 use common::{
     connect, desktop,
     layouts::{Halves, Row},
-    o, output, row, rules, w, window,
+    o, output, row, rules,
+    tiles::*,
+    w, window,
 };
 use dwerg_layout::{
     Arrangement, Ask, Change, Command, Count, Desktop, Displays, Edges, Event, Field, Follow, Free, Layout, Level,
     NewWindow, Output, Place, Point, Rect, Rules, Side, Size, Spot, Tile, Tiling, WindowState,
 };
-
-const NONE: Edges = Edges { left: false, right: false, top: false, bottom: false };
-const LEFT: Edges = Edges { left: true, ..NONE };
-const RIGHT: Edges = Edges { right: true, ..NONE };
-const TOP: Edges = Edges { top: true, ..NONE };
-
-/// One output with a work area of 1920 x 1048 at 0, 32, and windows 1 to `count` in a layout.
-fn laid(layout: &'static dyn Layout, count: u32) -> Desktop {
-    with(Tiling { layout, ..Tiling::default() }, count)
-}
-
-fn with(tiling: Tiling, count: u32) -> Desktop {
-    let mut desktop = desktop(1, Rules { tiling, ..Rules::default() });
-    (1..=count).for_each(|raw| open(&mut desktop, raw));
-    desktop
-}
-
-fn open(desktop: &mut Desktop, raw: u32) {
-    desktop.apply(Command::AddWindow(window(raw)));
-}
-
-fn put(desktop: &mut Desktop, raw: u32, spot: Spot) -> Vec<Change> {
-    let on = desktop.window(w(raw)).unwrap().workspace;
-    desktop.apply(Command::Put { window: w(raw), on, spot })
-}
-
-fn pull(desktop: &mut Desktop, raw: u32, sides: Edges, x: f64, y: f64) {
-    desktop.apply(Command::Pull { window: w(raw), sides, to: Point::new(x, y) });
-}
-
-fn state(desktop: &mut Desktop, raw: u32, state: WindowState) {
-    desktop.apply(Command::SetState { window: w(raw), state });
-}
-
-fn minimized(desktop: &mut Desktop, raw: u32, minimized: bool) {
-    let was = desktop.window(w(raw)).unwrap().state;
-    state(desktop, raw, WindowState { minimized, ..was });
-}
-
-/// Left and right edge.
-fn x(desktop: &Desktop, raw: u32) -> (f64, f64) {
-    let rect = desktop.window(w(raw)).unwrap().rect;
-    (rect.x, rect.x + rect.width)
-}
-
-/// Upper and lower edge.
-fn y(desktop: &Desktop, raw: u32) -> (f64, f64) {
-    let rect = desktop.window(w(raw)).unwrap().rect;
-    (rect.y, rect.y + rect.height)
-}
-
-fn pulled(desktop: &Desktop, raw: u32, sides: Edges) -> Vec<u32> {
-    desktop.pulled(w(raw), sides).into_iter().map(|id| id.raw()).collect()
-}
-
-fn order(desktop: &Desktop) -> Vec<u32> {
-    desktop.order(row(desktop, 1)[0]).iter().map(|id| id.raw()).collect()
-}
-
-fn choose(desktop: &mut Desktop, layout: &'static dyn Layout) {
-    let workspace = row(desktop, 1)[0];
-    desktop.apply(Command::SetLayout { workspace, layout: Some(layout) });
-}
 
 #[test]
 fn two_halves_resize_together_down_to_their_smallest_sizes() {
@@ -558,4 +497,178 @@ fn windows_in_a_column_share_its_height() {
     assert_eq!((y(&desktop, 2), y(&desktop, 3)), ((32., 700.), (700., 1080.)));
     let Arrangement::Strip(columns) = desktop.arrangement(row(&desktop, 1)[0]).unwrap() else { panic!() };
     assert!(columns.iter().all(|column| !column.by_hand));
+}
+
+#[test]
+fn a_window_that_no_display_has_room_for_costs_nobody_a_place() {
+    let mut desktop = laid(&Halves, 0);
+    open_large(&mut desktop, 1, 2000., 0.);
+    (2..=4).for_each(|raw| open(&mut desktop, raw));
+    assert_eq!((placed(&desktop, 4), x(&desktop, 2)), (vec![2, 3, 4], (0., 960.)));
+    // Also when one becomes so large later.
+    let limits = |width| Command::SetLimits { window: w(2), min_size: Size::new(width, 0.), max_size: None };
+    let rects = [x(&desktop, 3), x(&desktop, 4)];
+    desktop.apply(limits(2000.));
+    assert_eq!(placed(&desktop, 4), [3, 4]);
+    desktop.apply(limits(0.));
+    assert_eq!((placed(&desktop, 4), [x(&desktop, 3), x(&desktop, 4)]), (vec![2, 3, 4], rects));
+}
+
+#[test]
+fn as_few_windows_as_possible_go_without_room_and_the_one_opened_last_first() {
+    let mut desktop = laid(&Halves, 0);
+    open_large(&mut desktop, 1, 700., 0.);
+    open_large(&mut desktop, 2, 900., 0.);
+    // It stands first and is the last to come.
+    open_large(&mut desktop, 3, 700., 0.);
+    put(&mut desktop, 3, Spot::At(Place::Beside(w(1), Side::Left)));
+    open_large(&mut desktop, 4, 300., 0.);
+    put(&mut desktop, 4, Spot::At(Place::Beside(w(2), Side::Right)));
+    assert_eq!(placed(&desktop, 4), [1, 2, 4]);
+    assert_eq!(x(&desktop, 1).0, 0.);
+}
+
+#[test]
+fn a_client_hears_that_another_edge_is_tiled_also_when_nothing_but_its_place_is_different() {
+    let mut desktop = with(Tiling { layout: &Halves, gap: 10., ..Tiling::default() }, 1);
+    let all = Edges { left: true, right: true, top: true, bottom: true };
+    assert_eq!(desktop.tiled(w(1)), all);
+    let changes = desktop.apply(Command::AddWindow(window(2)));
+    assert_eq!(desktop.tiled(w(1)), Edges { right: false, ..all });
+    assert!(changes.contains(&Change::Window(w(1))), "{changes:?}");
+}
+
+#[test]
+fn a_tile_has_the_name_of_where_it_is() {
+    let mut desktop = laid(&Free, 1);
+    assert_eq!(desktop.tile(w(1)), None);
+    for tile in [
+        Tile::Left,
+        Tile::Right,
+        Tile::Top,
+        Tile::Bottom,
+        Tile::TopLeft,
+        Tile::TopRight,
+        Tile::BottomLeft,
+        Tile::BottomRight,
+    ] {
+        put(&mut desktop, 1, Spot::Edge(tile));
+        assert_eq!(desktop.tile(w(1)), Some(tile));
+        desktop.apply(Command::Hold(Some(w(1))));
+        assert_eq!(desktop.tile(w(1)), None);
+        desktop.apply(Command::Hold(None));
+    }
+    // Under another layout it has none.
+    choose(&mut desktop, &Halves);
+    assert_eq!(desktop.tile(w(1)), None);
+}
+
+#[test]
+fn a_window_is_snapped_to_what_is_in_front() {
+    let mut desktop = laid(&Free, 2);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    put(&mut desktop, 2, Spot::Edge(Tile::Right));
+    open(&mut desktop, 3);
+    put(&mut desktop, 3, Spot::Edge(Tile::Left));
+    pull(&mut desktop, 3, RIGHT, 1200., 0.);
+    open(&mut desktop, 4);
+    put(&mut desktop, 4, Spot::Edge(Tile::Right));
+    assert_eq!((x(&desktop, 4), pulled(&desktop, 3, RIGHT)), ((1200., 1920.), vec![3, 4]));
+    // With the other two in front it is theirs.
+    desktop.apply(Command::ActivateWindow(w(1)));
+    open(&mut desktop, 5);
+    put(&mut desktop, 5, Spot::Edge(Tile::Right));
+    assert_eq!((x(&desktop, 5), pulled(&desktop, 1, RIGHT)), ((960., 1920.), vec![1, 5]));
+    assert_eq!(pulled(&desktop, 3, RIGHT), [3, 4]);
+}
+
+#[test]
+fn two_windows_have_their_border_again_when_the_one_over_one_of_them_closes() {
+    let mut desktop = laid(&Free, 3);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    put(&mut desktop, 2, Spot::Edge(Tile::Right));
+    pull(&mut desktop, 1, RIGHT, 1200., 0.);
+    put(&mut desktop, 3, Spot::Edge(Tile::Left));
+    assert_eq!((pulled(&desktop, 3, RIGHT), pulled(&desktop, 1, RIGHT)), (vec![2, 3], vec![1]));
+    desktop.apply(Command::RemoveWindow(w(3)));
+    assert_eq!(pulled(&desktop, 1, RIGHT), [1, 2]);
+    assert_eq!((x(&desktop, 1), x(&desktop, 2)), ((0., 1200.), (1200., 1920.)));
+
+    // Two lie under it, and the one in front of the other is what is seen.
+    let mut desktop = laid(&Free, 4);
+    for (raw, tile) in [(1, Tile::Left), (2, Tile::Right), (3, Tile::Left), (4, Tile::Left)] {
+        put(&mut desktop, raw, Spot::Edge(tile));
+    }
+    for (behind, seen) in [(1, 3), (3, 1)] {
+        let mut desktop = desktop.clone();
+        for raw in [behind, seen, 2, 4] {
+            desktop.apply(Command::ActivateWindow(w(raw)));
+        }
+        desktop.apply(Command::RemoveWindow(w(4)));
+        let mut both = vec![2, seen];
+        both.sort();
+        assert_eq!((pulled(&desktop, 2, LEFT), pulled(&desktop, behind, RIGHT)), (both, vec![behind]));
+    }
+
+    // One of three in a group.
+    let mut desktop = laid(&Free, 3);
+    for (raw, tile) in [(1, Tile::TopLeft), (2, Tile::BottomLeft), (3, Tile::Right)] {
+        put(&mut desktop, raw, Spot::Edge(tile));
+    }
+    pull(&mut desktop, 3, LEFT, 700., 0.);
+    desktop.apply(Command::RemoveWindow(w(1)));
+    // Its place stays open.
+    assert_eq!((x(&desktop, 2), y(&desktop, 2), x(&desktop, 3)), ((0., 700.), (556., 1080.), (700., 1920.)));
+    assert_eq!(pulled(&desktop, 2, RIGHT), [2, 3]);
+}
+
+#[test]
+fn a_window_that_floats_for_want_of_room_does_not_float_by_choice_once_it_was_moved() {
+    let mut desktop = laid(&Halves, 2);
+    open_large(&mut desktop, 3, 1800., 900.);
+    let there = Rect::new(100., 100., 1800., 900.);
+    desktop.apply(Command::Hold(Some(w(3))));
+    desktop.apply(Command::SetRect { window: w(3), rect: there });
+    put(&mut desktop, 3, Spot::Own);
+    assert_eq!((desktop.window(w(3)).unwrap().rect, desktop.floats(w(3))), (there, false));
+    desktop.apply(Command::RemoveWindow(w(1)));
+    assert_eq!(placed(&desktop, 3), [2, 3]);
+    // One that has a place and is taken out of it does.
+    desktop.apply(Command::Hold(Some(w(3))));
+    put(&mut desktop, 3, Spot::Own);
+    assert!(desktop.floats(w(3)));
+}
+
+#[test]
+fn windows_keep_their_places_while_there_is_no_display() {
+    let tiling = Tiling { layout: &Halves, displays: vec![(o(1), &Row)], ..Tiling::default() };
+    let mut desktop = desktop(0, Rules { tiling, ..Rules::default() });
+    let small = Output { rect: Rect::new(0., 0., 1366., 768.), ..output(1) };
+    desktop.apply(Command::SetOutputs(vec![small.clone()]));
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    let on = first(&desktop);
+    let was: Vec<_> = desktop.all_windows().cloned().collect();
+    let arrangement = desktop.arrangement(on).cloned();
+    let changes = desktop.apply(Command::SetOutputs(Vec::new()));
+    assert!(!changes.iter().any(|change| matches!(change, Change::Place(_) | Change::Window(_))), "{changes:?}");
+    assert!(desktop.all_windows().eq(&was) && desktop.arrangement(on) == arrangement.as_ref());
+    desktop.apply(Command::SetOutputs(vec![small]));
+    assert!(desktop.all_windows().eq(&was) && desktop.arrangement(on) == arrangement.as_ref());
+}
+
+#[test]
+fn a_dialog_goes_along_with_a_window_that_is_snapped_and_back() {
+    let mut desktop = laid(&Free, 1);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), size: Size::new(400., 300.), ..window(2) }));
+    let was = desktop.window(w(2)).unwrap().rect;
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    assert_eq!((x(&desktop, 1), x(&desktop, 2)), ((0., 960.), (280., 680.)));
+    // What the user does with it counts from there.
+    let there = Rect { x: 300., y: 400., ..was };
+    desktop.apply(Command::SetRect { window: w(2), rect: there });
+    pull(&mut desktop, 1, RIGHT, 1160., 0.);
+    assert_eq!((x(&desktop, 2), y(&desktop, 2)), ((400., 800.), (400., 700.)));
+    // Nothing of it would be left in the picture.
+    desktop.apply(Command::SetRect { window: w(2), rect: Rect { x: 0., y: 1200., ..was } });
+    assert_eq!(y(&desktop, 2), (780., 1080.));
 }

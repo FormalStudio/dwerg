@@ -92,8 +92,7 @@ pub struct Workspace {
     pub windows: Vec<WindowId>,
 }
 
-/// What a window is at the moment. Every combination is possible; fullscreen counts before maximized, and that before
-/// a tile.
+/// What a window is at the moment. Every combination is possible, and fullscreen counts before maximized.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
     /// Not shown, but in the switcher.
@@ -106,9 +105,6 @@ pub struct WindowState {
     pub level: Level,
     /// On every workspace of its output: it is always on the active one, and comes along when that changes.
     pub sticky: bool,
-    /// At an edge or in a corner of the work area, where the windows of its workspace lie free. Kept while they are laid
-    /// out.
-    pub tile: Option<Tile>,
 }
 
 /// What a window is over. Within a level the one used last is in front.
@@ -123,7 +119,8 @@ pub enum Level {
     OverFullscreen,
 }
 
-/// The half or the quarter of the work area a window has. A border that was pulled makes it another share.
+/// The half or the quarter of the work area that a window has among free windows. A border that was pulled makes it
+/// another share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
     /// The left half.
@@ -208,6 +205,9 @@ pub struct Window {
     pub rect: Rect,
     /// The place and size of its own it goes back to from maximized, fullscreen or a tile of any layout.
     pub restore: Option<Rect>,
+    /// For a dialog of a window that has a tile: how it lies to that one. It goes along with it, and its place is found
+    /// from this.
+    pub over: Option<Over>,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.
@@ -221,6 +221,47 @@ pub struct Window {
     pub loose: bool,
     /// How many windows were opened before it.
     pub opened: u32,
+}
+
+/// Where a dialog lies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    /// The window it goes along with.
+    pub window: WindowId,
+    /// From the middle of that window to the dialog's upper left corner.
+    pub at: Point,
+}
+
+impl Over {
+    /// How a place lies to a window.
+    pub(crate) fn new(window: &Window, place: Rect) -> Self {
+        let middle = middle(window);
+        Self { window: window.id, at: Point::new(place.x - middle.x, place.y - middle.y) }
+    }
+
+    /// The place that lies like this to a window.
+    pub(crate) fn place(self, window: &Window, size: Size) -> Rect {
+        let middle = middle(window);
+        Rect::new(middle.x + self.at.x, middle.y + self.at.y, size.width, size.height)
+    }
+}
+
+/// On a whole pixel.
+fn middle(window: &Window) -> Point {
+    let middle = window.rect.center();
+    Point::new(middle.x.floor(), middle.y.floor())
+}
+
+impl Window {
+    /// Whether nothing but the place is different.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        *self == Self { rect: self.rect, restore: self.restore, over: self.over, ..other.clone() }
+    }
+
+    /// Its own place and size, whatever the desktop gives it now.
+    pub(crate) fn own(&mut self) -> &mut Rect {
+        self.restore.as_mut().unwrap_or(&mut self.rect)
+    }
 }
 
 /// What is known of a window before it has a place.

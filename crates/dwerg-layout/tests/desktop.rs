@@ -342,7 +342,7 @@ fn a_window_goes_back_to_its_place_from_whatever_it_was() {
     let on = row(&desktop, 1)[0];
     desktop.apply(Command::Put { window: w(1), on, spot: Spot::Edge(Tile::Right) });
     assert_eq!(rect(&desktop, 1), Rect::new(960., 32., 960., 1048.));
-    state(&mut desktop, 1, WindowState { maximized: true, tile: Some(Tile::Right), ..Default::default() });
+    state(&mut desktop, 1, WindowState { maximized: true, ..Default::default() });
     assert_eq!(rect(&desktop, 1), area);
     state(&mut desktop, 1, WindowState { maximized: true, fullscreen: true, ..Default::default() });
     assert_eq!(rect(&desktop, 1), Rect::new(0., 0., 1920., 1080.));
@@ -353,6 +353,8 @@ fn a_window_goes_back_to_its_place_from_whatever_it_was() {
     desktop.apply(Command::SetOutput(small));
     assert_eq!(rect(&desktop, 1), Rect::new(0., 32., 1000., 668.));
     state(&mut desktop, 1, WindowState::default());
+    assert_eq!((rect(&desktop, 1), desktop.tile(w(1))), (Rect::new(500., 32., 500., 668.), Some(Tile::Right)));
+    desktop.apply(Command::Put { window: w(1), on, spot: Spot::Own });
     assert_eq!((rect(&desktop, 1), desktop.window(w(1)).unwrap().restore), (Rect::new(200., 100., 800., 600.), None));
 }
 
@@ -499,19 +501,22 @@ fn a_window_with_a_place_takes_no_size_by_itself() {
     let mut desktop = desktop(1, Rules::default());
     open(&mut desktop, 1);
     let own = rect(&desktop, 1);
-    let sides = |left, right| Edges { left, right, top: true, bottom: true };
-    let tile = |tile| WindowState { tile: Some(tile), ..Default::default() };
+    let on = row(&desktop, 1)[0];
+    for tile in [Tile::Left, Tile::Right] {
+        desktop.apply(Command::Put { window: w(1), on, spot: Spot::Edge(tile) });
+        assert_eq!((desktop.tile(w(1)), rect(&desktop, 1).size()), (Some(tile), Size::new(960., 1048.)));
+        let sides = Edges { left: tile == Tile::Left, right: tile == Tile::Right, top: true, bottom: true };
+        assert_eq!((desktop.is_placed(w(1)), desktop.tiled(w(1))), (true, sides));
+        assert!(desktop.apply(Command::SetSize { window: w(1), size: Size::new(10., 10.) }).is_empty());
+    }
+    desktop.apply(Command::Put { window: w(1), on, spot: Spot::Own });
     let whole = WindowState { maximized: true, ..Default::default() };
     let game = WindowState { fullscreen: true, ..Default::default() };
-    for (new, tiled, size) in [
-        (WindowState::default(), Edges::default(), None),
-        (tile(Tile::Left), sides(true, false), Some(Size::new(960., 1048.))),
-        (tile(Tile::Right), sides(false, true), Some(Size::new(960., 1048.))),
-        (whole, Edges::default(), Some(Size::new(1920., 1048.))),
-        (game, Edges::default(), Some(Size::new(1920., 1080.))),
-    ] {
+    for (new, size) in
+        [(WindowState::default(), None), (whole, Some(Size::new(1920., 1048.))), (game, Some(Size::new(1920., 1080.)))]
+    {
         state(&mut desktop, 1, new);
-        assert_eq!((desktop.is_placed(w(1)), desktop.tiled(w(1))), (size.is_some(), tiled), "{new:?}");
+        assert_eq!((desktop.is_placed(w(1)), desktop.tiled(w(1))), (size.is_some(), Edges::default()), "{new:?}");
         // One that opens now gets the same.
         assert_eq!(desktop.first_size(&NewWindow { state: new, ..window(2) }), size, "{new:?}");
         if size.is_some() {

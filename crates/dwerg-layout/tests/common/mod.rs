@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
 pub mod layouts;
+pub mod tiles;
 
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Insets, NewWindow, Output, OutputId, Rect, Rules, Size, WindowId,

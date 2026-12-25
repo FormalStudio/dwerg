@@ -2,13 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use crate::WindowId;
+use crate::{Rect, Size, Tile, WindowId};
 
 /// How the windows of a workspace share it. Never says a pixel: [`Field::resolve`](crate::Field::resolve) does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Arrangement {
     /// Windows lie where the user put them. What is snapped together is a group, a tree over the whole work area with
-    /// room left open in it. The one in front is the last.
+    /// room left open in it. Which of them is in front follows from the windows and not from their order here.
     Free {
         /// The groups, each with a window at least.
         groups: Vec<Node>,
@@ -94,10 +94,25 @@ impl Node {
 
     /// The windows in it, left before right and upper before lower.
     pub fn windows(&self) -> Vec<WindowId> {
+        let mut windows = Vec::new();
+        self.read(&mut windows);
+        windows
+    }
+
+    fn read(&self, windows: &mut Vec<WindowId>) {
         match self {
-            Self::Window(id) => vec![*id],
-            Self::Hole => Vec::new(),
-            Self::Split { parts, .. } => parts.iter().flat_map(|(_, part)| part.windows()).collect(),
+            Self::Window(id) => windows.push(*id),
+            Self::Hole => {}
+            Self::Split { parts, .. } => parts.iter().for_each(|(_, part)| part.read(windows)),
+        }
+    }
+
+    /// Whether a window has a leaf in it.
+    pub fn contains(&self, id: WindowId) -> bool {
+        match self {
+            Self::Window(other) => *other == id,
+            Self::Hole => false,
+            Self::Split { parts, .. } => parts.iter().any(|(_, part)| part.contains(id)),
         }
     }
 
@@ -110,30 +125,57 @@ impl Node {
         }
     }
 
-    /// The same without the windows that are not to be kept. Their room stays open when there may be holes, and else
-    /// the others share it in proportion. None when nothing is left.
-    pub(crate) fn kept(self, holes: bool, keep: &mut dyn FnMut(WindowId) -> bool) -> Option<Self> {
-        let hole = holes.then_some(Self::Hole);
+    /// The part of a place that a window has by the shares.
+    fn place(&self, id: WindowId, place: Rect) -> Option<Rect> {
         match self {
-            Self::Window(id) if keep(id) => Some(Self::Window(id)),
-            Self::Window(_) | Self::Hole => hole,
+            Self::Window(other) => (*other == id).then_some(place),
+            Self::Hole => None,
             Self::Split { axis, parts } => {
-                let left = |(share, part): (f64, Self)| Some((usable(share), part.kept(holes, keep)?));
-                let mut parts: Vec<_> = parts.into_iter().filter_map(left).collect();
-                if parts.iter().all(|(_, part)| *part == Self::Hole) {
-                    return hole;
-                }
-                if parts.len() == 1 {
-                    return parts.pop().map(|(_, part)| part);
-                }
-                let sum: f64 = parts.iter().map(|(share, _)| share).sum();
-                // Not again and again, or the shares would drift.
-                if (sum - 1.).abs() > 1e-9 {
-                    parts.iter_mut().for_each(|(share, _)| *share /= sum);
-                }
-                Some(Self::Split { axis, parts })
+                let mut from = 0.;
+                parts.iter().find_map(|(share, part)| {
+                    let at = from;
+                    from += share;
+                    let place = match axis {
+                        Axis::Horizontal => Rect { x: place.x + at * place.width, width: share * place.width, ..place },
+                        Axis::Vertical => {
+                            Rect { y: place.y + at * place.height, height: share * place.height, ..place }
+                        }
+                    };
+                    part.place(id, place)
+                })
             }
         }
+    }
+
+    /// Takes the windows out that are not to be kept. Their room stays open when there may be holes, and else the others
+    /// share it in proportion. False when nothing is left that takes room.
+    pub(crate) fn keep(&mut self, holes: bool, keep: &mut dyn FnMut(WindowId) -> bool) -> bool {
+        match self {
+            Self::Window(id) if keep(*id) => return true,
+            Self::Window(_) | Self::Hole => {}
+            Self::Split { parts, .. } => {
+                parts.retain_mut(|(share, part)| {
+                    *share = usable(*share);
+                    part.keep(holes, keep)
+                });
+                if parts.iter().any(|(_, part)| *part != Self::Hole) {
+                    if parts.len() == 1 {
+                        if let Some((_, part)) = parts.pop() {
+                            *self = part;
+                        }
+                        return true;
+                    }
+                    let sum: f64 = parts.iter().map(|(share, _)| share).sum();
+                    // Not again and again, or the shares would drift.
+                    if (sum - 1.).abs() > 1e-9 {
+                        parts.iter_mut().for_each(|(share, _)| *share /= sum);
+                    }
+                    return true;
+                }
+            }
+        }
+        *self = Self::Hole;
+        holes
     }
 
     fn rename(&mut self, to: &mut dyn FnMut(WindowId) -> WindowId) {
@@ -171,12 +213,27 @@ impl Arrangement {
 
     /// The windows with a leaf, in the order they are read.
     pub fn windows(&self) -> Vec<WindowId> {
-        self.nodes().into_iter().flat_map(Node::windows).collect()
+        let mut windows = Vec::new();
+        self.nodes().into_iter().for_each(|node| node.read(&mut windows));
+        windows
     }
 
     /// Whether a window has a leaf.
     pub fn contains(&self, id: WindowId) -> bool {
-        self.windows().contains(&id)
+        match self {
+            Self::Free { groups } => groups.iter().any(|group| group.contains(id)),
+            Self::Fill(node) => node.contains(id),
+            Self::Strip(columns) => columns.iter().any(|column| column.node.contains(id)),
+        }
+    }
+
+    /// The place of a window that is snapped among free windows: the half or quarter that it is nearest to, and its share
+    /// of the work area.
+    pub(crate) fn tile(&self, id: WindowId) -> Option<(Tile, Size)> {
+        let Self::Free { groups } = self else { return None };
+        let whole = Rect::new(0., 0., 1., 1.);
+        let place = groups.iter().find_map(|group| group.place(id, whole))?;
+        Some((Tile::nearest(place, whole), place.size()))
     }
 
     /// Takes the leaf of a window away. The others in its split share its room in proportion, or in a group it stays
@@ -190,19 +247,13 @@ impl Arrangement {
     pub(crate) fn keep(&mut self, keep: &mut dyn FnMut(WindowId) -> bool) {
         let mut seen = BTreeSet::new();
         let keep = &mut |id| keep(id) && seen.insert(id);
-        match std::mem::take(self) {
-            Self::Free { groups } => {
-                let groups = groups.into_iter().filter_map(|group| group.kept(true, keep));
-                *self = Self::Free { groups: groups.filter(|group| *group != Node::Hole).collect() };
-            }
-            Self::Fill(node) => *self = Self::Fill(node.kept(false, keep).unwrap_or(Node::Hole)),
-            Self::Strip(columns) => {
-                let left = |column: Column| {
-                    let width = usable(column.width).clamp(0.05, 1.);
-                    Some(Column { width, node: column.node.kept(false, keep)?, ..column })
-                };
-                *self = Self::Strip(columns.into_iter().filter_map(left).collect());
-            }
+        match self {
+            Self::Free { groups } => groups.retain_mut(|group| group.keep(true, keep) && *group != Node::Hole),
+            Self::Fill(node) => drop(node.keep(false, keep)),
+            Self::Strip(columns) => columns.retain_mut(|column| {
+                column.width = usable(column.width).clamp(0.05, 1.);
+                column.node.keep(false, keep)
+            }),
         }
     }
 

@@ -51,7 +51,7 @@ fn pull(answers: &[Option<u64>], long: u64) -> Pull {
             assert!(has.x >= border.shown().x, "{i} at {now} has {has:?}, not {:?}", border.shown());
         }
         assert!(border.due().is_none_or(|due| due > ms(now)));
-        pull.settled = pull.settled.or((now >= long && border.is_settled()).then(|| (now - long) as usize));
+        pull.settled = pull.settled.or((now >= long && border.is_settled(ms(now))).then(|| (now - long) as usize));
         pull.shown.push(border.shown().x);
     }
     assert!(pull.shown.is_sorted(), "the border went back");
@@ -86,7 +86,8 @@ fn nobody_waits_twice_for_an_app_that_is_late() {
     assert!(late.settled.unwrap() <= 600);
 
     let never = pull(&[Some(10), None], 1000);
-    assert_eq!((never.sent[1], never.settled), (1, None));
+    // One that never answers is not waited for in the end either.
+    assert_eq!((never.sent[1], never.settled), (1, Some(11)));
     assert!(lag(&never, 1000) <= 22., "{}", lag(&never, 1000));
 }
 
@@ -111,7 +112,7 @@ fn an_app_that_is_in_time_again_is_waited_for_again() {
     assert_eq!((border.next(ms(162)), border.shown()), (vec![], at(20)));
     // One that is gone holds nobody up.
     border.remove(w(2));
-    assert_eq!((border.next(ms(163)), border.shown(), border.is_settled()), (vec![], at(30), true));
+    assert_eq!((border.next(ms(163)), border.shown(), border.is_settled(ms(163))), (vec![], at(30), true));
 }
 
 #[test]

@@ -91,7 +91,12 @@ impl Desktop {
             let same = same && from.rect.size() == to.rect.size();
             let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
             let held = self.held.as_mut().filter(|held| held.window == id).map(|held| &mut held.rect);
-            let own = self.windows.get_mut(&id).map(|window| window.restore.as_mut().unwrap_or(&mut window.rect));
+            let own = self.windows.get_mut(&id).map(|window| {
+                if window.restore.is_some() {
+                    window.rect = Rect { x: window.rect.x + x, y: window.rect.y + y, ..window.rect };
+                }
+                window.own()
+            });
             for rect in own.into_iter().chain(held) {
                 *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
                 if !same {
@@ -143,6 +148,7 @@ impl Desktop {
             }
         }
         if set.is_empty() {
+            self.unseen = if self.led == OutputId::UNSEEN { self.unseen } else { self.led };
             set.push(Output { id: OutputId::UNSEEN, ..self.screens[&self.led].output.clone() });
         }
         self.order = set.iter().map(|output| output.id).collect();

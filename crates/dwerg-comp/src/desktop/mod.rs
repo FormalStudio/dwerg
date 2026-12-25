@@ -256,7 +256,7 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Tile, WindowState};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
     use dwerg_scene::{Content, Node, Snap};
 
     use super::*;
@@ -386,11 +386,13 @@ mod tests {
         shown.open(1, None, false);
         let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].node).unwrap().snap;
         assert_eq!(snap(&shown), Snap::Size);
-        for (maximized, tile) in [(true, None), (false, Some(Tile::Left))] {
-            let state = WindowState { maximized, tile, ..WindowState::default() };
-            shown.apply(Command::SetState { window: id(1), state });
+        let on = shown.desktop.layout.window(id(1)).unwrap().workspace;
+        let put = |spot| Command::Put { window: id(1), on, spot };
+        let maximized = WindowState { maximized: true, ..WindowState::default() };
+        for command in [Command::SetState { window: id(1), state: maximized }, put(Spot::Edge(Tile::Left))] {
+            shown.apply(command);
             assert_eq!(snap(&shown), Snap::Edges);
-            shown.apply(Command::SetState { window: id(1), state: WindowState::default() });
+            shown.apply(put(Spot::Own));
             assert_eq!(snap(&shown), Snap::Size);
         }
     }
