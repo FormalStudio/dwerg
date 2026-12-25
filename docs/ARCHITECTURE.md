@@ -328,7 +328,9 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    last two seconds. Enter, a shortcut or a click ends that, and the count begins anew. So `code .` in a terminal brings the
    editor that runs to the front. A window that is held back for this waits, and says nothing: two seconds after the last
    key of text it comes in front, so that `wl-paste` in tmux gets the clipboard and lets its editor go on. When the user has
-   gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready.
+   gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready. For a time that is
+   known only from the process, text is no use of another app in the sense of the second point: it has the window wait, and
+   that is all. Otherwise a letter between the start of `wl-paste` and its window would hold that back for good.
 4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, and the
    second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window

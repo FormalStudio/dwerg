@@ -201,6 +201,7 @@ fn opens(two: &mut Two, app: &mut App, token: Option<&str>) {
 const A: u32 = 30;
 const O: u32 = 24;
 const ENTER: u32 = 28;
+const DOWN: u32 = 108;
 const CONTROL: u32 = 29;
 
 fn press_key(two: &Two) {
@@ -324,6 +325,21 @@ fn a_window_that_waits_stays_behind_when_the_user_goes_elsewhere_and_says_that_i
     two.first.sync();
     two.desk.advance(ms(2_000));
     assert_eq!(two.state(), (1, vec![3]));
+}
+
+#[test]
+fn a_letter_between_the_start_of_a_program_and_its_window_has_it_wait_and_anything_else_keeps_it_behind() {
+    // This process began before all of it, and its window has no token.
+    for (code, in_front) in [(A, true), (ENTER, false), (DOWN, false)] {
+        let mut two = two();
+        press(&two, code, 1);
+        press(&two, A, 3);
+        let mut started = app(&two.desk);
+        opens(&mut two, &mut started, None);
+        assert_eq!(two.state(), (2, if in_front { vec![] } else { vec![3] }));
+        two.desk.advance(ms(2_000));
+        assert_eq!(two.state(), if in_front { (3, vec![]) } else { (2, vec![3]) });
+    }
 }
 
 #[test]
