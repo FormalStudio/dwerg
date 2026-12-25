@@ -7,10 +7,11 @@
 mod autostart;
 mod environment;
 mod leader;
+mod report;
 mod restore;
 mod systemd;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write as _, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand};
 
@@ -27,6 +28,8 @@ enum What {
     /// The session itself, once the user's login shell has read its files.
     #[command(hide = true)]
     Lead,
+    /// Writes how the desktop does on this machine. It names no window, app, file or person.
+    Report,
     /// Takes back what the session did to the user's systemd.
     #[command(hide = true)]
     Restore,
@@ -45,6 +48,10 @@ fn main() -> ExitCode {
     let done = match Arguments::parse().what {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
+        Some(What::Report) => report::report().map(|text| {
+            // A reader that has seen enough closes the pipe.
+            std::io::stdout().write_all(text.as_bytes()).ok();
+        }),
         Some(What::Restore) => restore::restore(),
     };
     match done {
