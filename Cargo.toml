@@ -142,9 +142,10 @@ dwerg-test = [
 # drm-ffi 0.9.1 overruns a list that grows while it is read, as that of the framebuffers does when two threads use a card. It
 # goes when a release has the fix: https://github.com/Smithay/drm-rs/issues/256
 drm-ffi = { path = "vendor/drm-ffi" }
-# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
-wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
-wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
+# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only. It also asks a global's filter
+# before a global made later is announced to the clients there are.
+wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
+wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.
 gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
 gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
