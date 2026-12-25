@@ -173,8 +173,10 @@ mod tests {
 
     #[test]
     fn what_is_no_list_of_names_counts_as_none() {
-        with_pin("[dock", &put("c", None), &[]).unwrap_err();
-        for text in ["dock = 3", "[dock]\npinned = \"a\"", "[dock]\npinned = [\"a\", 1]"] {
+        for text in ["[dock", "dock = 3", "[[dock]]"] {
+            with_pin(text, &put("c", None), &[]).unwrap_err();
+        }
+        for text in ["[dock]\npinned = \"a\"", "[dock]\npinned = [\"a\", 1]"] {
             assert_eq!(with_pin(text, &put("c", None), &strings(&["x"])).unwrap().0, ["x", "c"]);
         }
         let elsewhere = "[dock]\npinned = [\"mine.A\"]\nrunning = 3\n[dock2]\n";

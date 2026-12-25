@@ -113,8 +113,8 @@ impl Settings {
     /// Reads layers over the defaults, each as the text of a TOML file. A later one wins over those before it.
     ///
     /// Each key stands on its own: a wrong value leaves its key as it was in `last`, and one that is unknown, or that a
-    /// plugin may not set, counts for nothing. Where the text is no TOML that costs what is written there, and a key
-    /// that is nowhere else stays as it was. All of that is told, a hundred times at most for each layer.
+    /// plugin may not set, counts for nothing. Of a text that is no TOML nothing counts, and all stays as it was in
+    /// `last`. All of that is told, a hundred times at most for each layer.
     pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>, last: &Self) -> (Self, Vec<Mistake>) {
         let (mut read, mut mistakes) = (Vec::new(), Vec::new());
         for (origin, text) in layers {

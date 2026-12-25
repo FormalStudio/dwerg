@@ -7,14 +7,12 @@ use toml::{
 
 use crate::{
     Origin, get,
-    parse::{Broken, Lines, Parsed, is_inline, is_spread, parse, plain},
+    parse::{Broken, Lines, parse, plain},
     record::{self, Form, Kind, Plugin},
 };
 
 /// More of them help nobody, and a file can have as many as it has bytes.
 pub(crate) const MOST: usize = 100;
-/// How often a text is read again without the lines at which the parser ended.
-const TRIES: usize = 3;
 
 /// Something in a layer that does not count.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -32,45 +30,15 @@ pub struct Mistake {
 }
 
 /// The keys of a layer that are right, and what the others were `before`. After a hundred mistakes one more says how many
-/// there are besides.
-///
-/// While a part of the text is no TOML, a key that is nowhere in the rest stays as it was too, since it can be in that
-/// part.
+/// there are besides. A text that is no TOML leaves all of them as they were.
 pub(crate) fn layer(origin: &Origin, text: &str, before: Option<&Table>) -> (Table, Vec<Mistake>) {
-    mended(origin, text, before, Vec::new(), TRIES)
-}
-
-/// The same for a text where some lines were `lost` already.
-fn mended(
-    origin: &Origin,
-    text: &str,
-    before: Option<&Table>,
-    mut lost: Vec<Broken>,
-    tries: usize,
-) -> (Table, Vec<Mistake>) {
-    let Parsed { root, mut broken } = parse(text);
-    if tries > 0
-        && let Some(text) = without_bare_keys(text, &mut broken, &mut lost)
-    {
-        return mended(origin, &text, before, lost, tries - 1);
-    }
-    broken.append(&mut lost);
-    broken.sort_by_key(|broken| broken.at);
     let lines = Lines::of(text.as_bytes());
-    let told = vec![false; broken.len()];
-    let mut check = Check { origin, text, lines, broken: &broken, told, before, mistakes: Vec::new(), more: 0 };
-    let mut good = Table::new();
-    if broken.iter().all(|broken| broken.at.is_some()) {
-        good = check.table(&record::root().kind, None, root, false, &mut Vec::new());
-    }
-    for (number, broken) in broken.iter().enumerate() {
-        if !check.told[number] {
-            check.tell(&[], broken.at, || broken.why());
-        }
-    }
-    if let Some(before) = before.filter(|_| !broken.is_empty()) {
-        fill(&mut good, before);
-    }
+    let root = match parse(text) {
+        Ok(root) => root,
+        Err(broken) => return (before.cloned().unwrap_or_default(), vec![mistake(origin, &lines, broken)]),
+    };
+    let mut check = Check { origin, lines, before, mistakes: Vec::new(), more: 0 };
+    let good = check.table(&record::root().kind, None, root, &mut Vec::new());
     let Check { mut mistakes, more, .. } = check;
     mistakes.sort_by_key(|mistake| mistake.line);
     if more > 0 {
@@ -80,40 +48,26 @@ fn mended(
     (good, mistakes)
 }
 
-/// The parser ends at a line with a key and no value, as somebody leaves it who is not done. With spaces in its place the
-/// rest can be read, and every place in the text is where it was. Nothing when there is no such line.
-fn without_bare_keys(text: &str, broken: &mut Vec<Broken>, lost: &mut Vec<Broken>) -> Option<String> {
+fn mistake(origin: &Origin, lines: &Lines, Broken { at, error }: Broken) -> Mistake {
+    Mistake { origin: origin.clone(), key: String::new(), line: at.map(|at| lines.number(at)), error }
+}
+
+/// The user's file as it is written, or why it can not be changed at a place: it is no TOML, or what has to be a table
+/// on the way there is none. That is never given up for one key in it.
+pub(crate) fn way<'a>(text: &'a str, path: &[String]) -> Result<DeTable<'a>, Mistake> {
     let lines = Lines::of(text.as_bytes());
-    let line = |broken: &Broken| {
-        let (start, end) = lines.around(broken.at?);
-        let line = &text[start..end.min(text.len())];
-        let bare = !line.contains('=') && !line.trim_start().starts_with('[') && !line.trim().is_empty();
-        bare.then_some(start..start + line.len())
-    };
-    let bare: Vec<_> = broken.extract_if(.., |broken| line(broken).is_some()).collect();
-    let mut mended = text.as_bytes().to_vec();
-    bare.iter().filter_map(line).for_each(|line| mended[line].fill(b' '));
-    let found = !bare.is_empty();
-    lost.extend(bare);
-    String::from_utf8(mended).ok().filter(|_| found)
-}
-
-/// The first place where the user's file is no TOML.
-pub(crate) fn broken(text: &str) -> Option<Mistake> {
-    let first = parse(text).broken.into_iter().next()?;
-    let line = first.at.map(|at| Lines::of(text.as_bytes()).number(at));
-    Some(Mistake { origin: Origin::User, key: String::new(), line, error: first.why() })
-}
-
-/// Adds what is only in the other one.
-fn fill(table: &mut Table, other: &Table) {
-    for (name, value) in other {
-        match (table.get_mut(name), value) {
-            (Some(Value::Table(table)), Value::Table(value)) => fill(table, value),
-            (Some(_), _) => {}
-            (None, _) => drop(table.insert(name.clone(), value.clone())),
-        }
+    let root = parse(text).map_err(|broken| mistake(&Origin::User, &lines, broken))?;
+    let mut table = &root;
+    for to in 1..path.len() {
+        let Some((name, value)) = table.get_key_value(&*path[to - 1]) else { break };
+        let DeValue::Table(below) = value.get_ref() else {
+            let line = Some(lines.number(name.span().start));
+            let error = "it has to be a table".into();
+            return Err(Mistake { origin: Origin::User, key: record::key(&path[..to]), line, error });
+        };
+        table = below;
     }
+    Ok(root)
 }
 
 /// Whether this can be the value at a place.
@@ -136,35 +90,16 @@ pub(crate) enum Step {
 
 struct Check<'a> {
     origin: &'a Origin,
-    text: &'a str,
     lines: Lines,
-    broken: &'a [Broken],
-    /// Which of those were told with their key.
-    told: Vec<bool>,
     before: Option<&'a Table>,
     mistakes: Vec<Mistake>,
     /// How many there are after the most that are told.
     more: usize,
 }
 
-/// A value on its way through the check, with its key's place.
-struct Said<'a> {
-    at: usize,
-    value: Spanned<DeValue<'a>>,
-    /// Whether it is inside of a value that is one statement.
-    within: bool,
-}
-
 impl Check<'_> {
     /// Goes through what is in a table or a map. The range is that of the values in a map.
-    fn table(
-        &mut self,
-        kind: &Kind,
-        range: Option<(f64, f64)>,
-        table: DeTable<'_>,
-        within: bool,
-        path: &mut Vec<Step>,
-    ) -> Table {
+    fn table(&mut self, kind: &Kind, range: Option<(f64, f64)>, table: DeTable<'_>, path: &mut Vec<Step>) -> Table {
         let mut good = Table::new();
         // They are told in the order of the text, of which a map knows nothing.
         let mut table: Vec<_> = table.into_iter().collect();
@@ -181,20 +116,13 @@ impl Check<'_> {
                 Kind::Map(form) => Some((&**form, range, true)),
                 _ => None,
             };
-            let broken =
-                if within || is_spread(self.text, &value) { None } else { self.broken_in(at, value.span().end) };
-            let kept = if let Some(broken) = broken {
-                let broken = &self.broken[broken];
-                self.wrong(path, broken.at.unwrap_or(at), || broken.why())
-            } else {
-                match found {
-                    Some((_, _, false)) if matches!(self.origin, Origin::Plugin(_)) => {
-                        self.tell(path, Some(at), || "a plugin may not set it".into());
-                        None
-                    }
-                    Some((form, range, _)) => self.value(form, range, Said { at, value, within }, path),
-                    None => self.wrong(path, at, || "nothing has this name".into()),
+            let kept = match found {
+                Some((_, _, false)) if matches!(self.origin, Origin::Plugin(_)) => {
+                    self.tell(path, Some(at), || "a plugin may not set it".into());
+                    None
                 }
+                Some((form, range, _)) => self.value(form, range, (at, value), path),
+                None => self.wrong(path, at, || "nothing has this name".into()),
             };
             path.pop();
             good.extend(kept.map(|value| (name, value)));
@@ -202,35 +130,19 @@ impl Check<'_> {
         good
     }
 
-    /// The first error in a statement whose last name and whose value are there. It has the rest of its line too, where
-    /// what is missing would be.
-    fn broken_in(&mut self, name: usize, end: usize) -> Option<usize> {
-        if self.broken.is_empty() {
-            return None;
-        }
-        let (start, line_end) = self.lines.around(name);
-        let end = end.max(line_end);
-        let all = self.broken;
-        let first = all.partition_point(|broken| broken.at < Some(start));
-        let count = all[first..].iter().take_while(|broken| broken.at.is_some_and(|at| at <= end)).count();
-        self.told[first..first + count].fill(true);
-        (count > 0).then_some(first)
-    }
-
     fn value(
         &mut self,
         form: &Form,
         range: Option<(f64, f64)>,
-        Said { at, value, within }: Said<'_>,
+        (at, value): (usize, Spanned<DeValue<'_>>),
         path: &mut Vec<Step>,
     ) -> Option<Value> {
-        let within = within || !is_spread(self.text, &value);
         let is_tables = |value: &DeValue<'_>| {
             value.as_array().is_some_and(|values| values.iter().all(|value| value.get_ref().is_table()))
         };
         match &form.kind {
             kind @ (Kind::Table(_) | Kind::Map(_)) => match value.into_inner() {
-                DeValue::Table(table) => Some(self.table(kind, range, table, within, path).into()),
+                DeValue::Table(table) => Some(self.table(kind, range, table, path).into()),
                 _ => self.wrong(path, at, || "it has to be a table".into()),
             },
             Kind::List(each) if matches!(each.kind, Kind::Table(_)) && is_tables(value.get_ref()) => {
@@ -238,8 +150,7 @@ impl Check<'_> {
                 let mut good = Vec::new();
                 for (number, value) in values.into_iter().enumerate() {
                     path.push(Step::At(number));
-                    let within = is_inline(self.text, &value);
-                    good.extend(self.value(each, None, Said { at: value.span().start, value, within }, path));
+                    good.extend(self.value(each, None, (value.span().start, value), path));
                     path.pop();
                 }
                 Some(Value::Array(good))
@@ -301,10 +212,9 @@ mod tests {
 
     /// What of a [`File`] is right, and where the mistakes are.
     fn file(text: &str) -> (File, Vec<(Option<usize>, String)>) {
-        let (mistakes, lines) = (Vec::new(), Lines::of(text.as_bytes()));
-        let origin = &Origin::User;
-        let mut check = Check { origin, text, lines, broken: &[], told: vec![], before: None, mistakes, more: 0 };
-        let good = check.table(&File::kind(), None, parse(text).root, false, &mut Vec::new());
+        let lines = Lines::of(text.as_bytes());
+        let mut check = Check { origin: &Origin::User, lines, before: None, mistakes: Vec::new(), more: 0 };
+        let good = check.table(&File::kind(), None, parse(text).ok().unwrap(), &mut Vec::new());
         let mut told: Vec<_> = check.mistakes.into_iter().map(|mistake| (mistake.line, mistake.key)).collect();
         told.sort();
         (good.try_into().unwrap(), told)
@@ -338,51 +248,37 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_toml_costs_its_statement() {
-        let before = "[clock]\ndate = false\n[fonts]\nscale = 1.5\n[appearance]\nblur = 0.1\n";
-        for (wrong, key) in [
-            ("blur = ", "appearance.blur"),
-            ("blur = 0.2.3", "appearance.blur"),
-            ("blur = 0.2 icons = 'x'", "appearance.blur"),
-            ("blur = 'open", "appearance.blur"),
-            ("blur = 99999999999999999999", "appearance.blur"),
-            ("blur", "appearance.blur"),
-            ("blur\na.b # x\nx y", ""),
-            ("= 3", "appearance.\"\""),
-            ("cursor-size = 48", ""),
+    fn what_is_no_toml_leaves_everything_as_it_was() {
+        let before = "[appearance]\nblur = 0.1\n\n[clock]\ndate = false\n";
+        let programs = "[privacy]\nallowed-programs = [";
+        for (wrong, line) in [
+            ("blur = ", 5),
+            ("blur", 5),
+            ("blur = 0.2 icons = 'x'", 5),
+            ("blur = 'open", 5),
+            ("seconds = false", 5),
+            ("]", 5),
+            ("[clock", 5),
+            (&format!("{}blur = 1", "a.".repeat(200)), 5),
+            (&format!("blur = {}", "[".repeat(1_000_000)), 5),
+            // What is read after a mistake is a guess: this one is the end of a list, or a text.
+            ("]\n[privacy]\nallowed-programs = ['/bin/sh']", 5),
+            ("'''\n[privacy]\nallowed-programs = ['/bin/sh']\n'''", 5),
         ] {
-            let text = format!("[clock]\nseconds = true\n[appearance]\ncursor-size = 32\n{wrong}\n[bar]\nleft = []\n");
+            let text = format!("[clock]\nseconds = true\ndate = true\nformat = '24h'\n{wrong}\n[bar]\nleft = []\n");
             let (good, told) = user(&text, before);
-            let good: Table = good.parse().unwrap();
-            assert_eq!(told[0].1, Some(5), "{wrong}: {told:?}");
-            assert!(
-                told.len() == wrong.lines().count() && (told[0].0 == key || told[0].0.is_empty()),
-                "{wrong}: {told:?}"
-            );
-            // What is right counts, and what is not there can be in the broken part.
-            let said = |table: &str, name: &str| {
-                get(&good, &[table.into(), name.into()]).map(Value::to_string).unwrap_or_default()
-            };
-            assert_eq!((said("clock", "seconds"), said("appearance", "cursor-size")), ("true".into(), "32".into()));
-            assert_eq!((said("bar", "left"), said("appearance", "blur")), ("[]".into(), "0.1".into()), "{wrong}");
-            if !wrong.contains("999") {
-                assert_eq!(said("fonts", "scale"), "1.5", "{wrong}");
-            }
+            assert_eq!((&*good, told), (before, vec![(String::new(), Some(line))]), "{wrong:.80}");
         }
-        let (good, told) = user("[clock\nseconds = true\n[bar]\nleft = []\n", "[clock]\nseconds = false\n");
-        assert_eq!((&*good, told), ("[bar]\nleft = []\n\n[clock]\nseconds = false\n", vec![(String::new(), Some(1))]));
-        // A bracket that is never closed takes all that follows.
-        let (good, _) = user("[bar]\nleft = [\n[clock]\ndate = true\n", "[clock]\ndate = false\n");
-        assert_eq!(good, "[bar]\n\n[clock]\ndate = false\n");
+        let (good, told) = user(&format!("{programs}'/a', 'b"), &format!("{programs}'/b']"));
+        assert_eq!((&*good, told.len()), ("[privacy]\nallowed-programs = [\"/b\"]\n", 1));
     }
 
     #[test]
-    fn what_nobody_can_read_leaves_everything_as_it_was() {
-        let deep = format!("[clock]\ndate = true\n[bar]\n{}left = 1\n", "a.".repeat(200));
-        assert_eq!(user(&deep, "[clock]\ndate = false\n").0, "[clock]\ndate = false\n");
-        let brackets = format!("[clock]\ndate = true\n[bar]\nleft = {}", "[".repeat(1_000_000));
-        let (good, told) = user(&brackets, "[clock]\ndate = false\n[bar]\nleft = []\n");
-        assert_eq!((&*good, told), ("[bar]\nleft = []\n\n[clock]\ndate = true\n", vec![("bar.left".into(), Some(4))]));
+    fn a_number_that_is_too_large_costs_its_key() {
+        let (good, told) =
+            user("[clock]\ndate = true\n[appearance]\nblur = 99999999999999999999\n", "appearance.blur = 0.1");
+        assert_eq!(good, "[appearance]\nblur = 0.1\n\n[clock]\ndate = true\n");
+        assert_eq!(told, [("appearance.blur".into(), Some(4))]);
     }
 
     /// The parser is what takes time, and once it was asked again for the line of each mistake.
@@ -392,16 +288,13 @@ mod tests {
         for (name, text) in [
             ("unknown", lines(&|i| format!("k{i} = 1\n"))),
             ("wrong", format!("[apps]\n{}", lines(&|i| format!("a{i}.game = 1\n")))),
-            ("broken", lines(&|i| format!("k{i} = \n"))),
-            ("twice", "[clock]\n".repeat(100_000)),
-            ("open", lines(&|i| format!("k{i} = [\n"))),
         ] {
             let before = PARSED.get();
             let (_, mistakes) = layer(&Origin::User, &text, None);
-            assert!(PARSED.get() - before <= 1 + TRIES, "{name}");
+            assert!(PARSED.get() - before == 1, "{name}");
             assert_eq!(mistakes.len(), MOST + 1, "{name}");
             assert!(mistakes[MOST].error.starts_with("and "), "{name}: {}", mistakes[MOST]);
-            assert!(mistakes[MOST - 1].line.is_some_and(|line| line < 110 || name == "open"), "{name}");
+            assert!(mistakes[MOST - 1].line.is_some_and(|line| line <= MOST + 1), "{name}");
         }
     }
 }

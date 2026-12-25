@@ -107,11 +107,11 @@ table! {
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
         pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
-            words: "record screen type clipboard permission", plugin: Plugin::Never,
+            words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
         /// Sandboxed apps that may draw over others, by app id.
         pub allowed_overlays: Vec<String> = Vec::new() => Privacy / Advanced: "Allowed Overlays" {
-            words: "game flatpak permission", plugin: Plugin::Never,
+            words: "game flatpak permission", plugin: Plugin::Never, opens: true,
         },
     }
 
