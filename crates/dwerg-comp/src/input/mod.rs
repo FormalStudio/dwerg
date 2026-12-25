@@ -36,7 +36,7 @@ use crate::{
     seat::{Holder, XKB_KEYS},
 };
 use bindings::{Bindings, Does, Super};
-pub use event::HandEvent;
+pub use event::{HandEvent, ToolDid, ToolEvent};
 pub(crate) use hold::kept_in;
 pub(crate) use scroll::CLICK;
 pub use scroll::Scroll;
