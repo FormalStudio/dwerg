@@ -62,8 +62,30 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 * **Why the windows wait for the flip:** setting up a link takes from a tenth of a second to a few. Until the light is on, a window that has left would be nowhere. So it stays where it is, usable, and changes display in one frame.
 * **The limit is 500 ms** for step 3. After it the display is lit with what there is. Without a wallpaper it shows the background colour of the theme and the wallpaper fades in. Without a panel its room is already kept, so no window moves when it comes, and it fades in. The display is in use either way.
 * **What the staying displays see:** a workspace that is shown there and belongs to the new one leaves by the normal switch, sideways, to the one shown there last. One that is not shown leaves unseen.
-* **The first display of a session** goes the same way with no limit on the panel's side: there is nothing else to look at.
+* **The first display of a session** goes the same way with a limit of 5 s, since the shell is only being started then and there is nothing else to look at. There is one, so that a shell that does not come leaves no dark screen. Every other display waits 500 ms also then, and none waits for a shell whose process has ended.
+* **The displays that a session begins with** are in the backend's order, whichever is lit first: the built-in one is the primary one unless the settings name another. That order stands once each of them is lit or stays away, and one that comes later is behind them.
 * **While the session is locked** the new display shows [the lock](#the-lock) and nothing else.
+
+### Who says what
+
+The backend knows the kernel, and the compositor knows what a picture is. For a display that comes they say this to each other, on the main thread, and neither waits for the other in a call:
+
+| | Who | What |
+| --- | --- | --- |
+| 1 | backend | `State::output_comes(info)`: a mode has passed the test, the buffers are there, here are its size, scale and device. It is in no list of outputs yet |
+| 2 | compositor | makes its nodes, tells **the shell alone** of the output, and draws once the wallpaper and the panel are there, at the latest 500 ms after it heard of the display first |
+| 3 | compositor | `Backend::light(output, Some(frame))`, "ready with this one", or `None`, "go without", which lights it black. The second is for a frame that cannot be made: one without wallpaper or panel is still a frame |
+| 4 | backend | hands it to the `display` thread with the mode |
+| 5 | backend | `State::set_outputs` with the display in it, when the kernel says that it is lit. Now the model has it, and apps see its `wl_output` |
+
+* **The mode is refused when it is set:** the next one is tested, and 1 comes again with another size. What was drawn for the last one is void, and what does not depend on the size, as the panel, stays. The 500 ms still count from the first time, but the kernel can take most of them to refuse a mode, so each new one has 150 ms at least.
+* **It takes no mode, the cable is pulled, or another session gets the card:** `State::output_stays_away(output)`. The compositor takes the output from the shell and gives back nodes, buffers and the timer. It says `light` for it no more, and one that is under way does nothing.
+* **The lock comes in between.** The compositor locks, tells the backend with `Backend::lock`, and says `light` again for each display that was ready, with the lock's picture or a black one until that has drawn. The backend drops the first picture. One that its thread has already is compared by its number right before the commit, as every frame is, and the mode is set with black in place of an old one.
+  Only a commit the kernel already has shows the old one, and there is no window in it.
+* **A display that is held** comes with the same number and in the same way. Its windows are still in the model, and 3 leaves them out. If the wait for it ends while it is on its way, the model gives it up, and it goes on as one that is new. When it comes in another mode, neither the model nor any client hears of that before it is lit, for it may still stay away. Its first picture then has the wallpaper stretched to the new size and no panel, which fades in as one that is late.
+* **The driver does not take the picture** though it takes the mode: it is asked once more with a black one, and only then is the mode refused.
+* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread. When a staying display has a frame planned, it is drawn right after that one, where there is the most room, or after 50 ms if none comes, and the rest is on the `display` thread. The GPU's part of it is in the plan like a frame, and for 500 ms the new display's frames take only what the others [leave](../ARCHITECTURE.md#from-a-finger-to-the-screen).
+* **No first picture** is asked for a display that comes while the screens are off, nor for one that is lit again in its place. They are lit by the other rules.
 
 ## A display goes
 
@@ -138,13 +160,14 @@ While a display is held it counts as there, so no layout changes for a link that
 | Focus | stays with its window, and the first key pressed for it ends the wait | stays |
 | Pointer | stays while the display is held. Then it goes to the display that takes the workspaces, at the same relative place | stays |
 | Popup or menu | an app's gets `popup_done` when its window moves, the shell's closes with the reason `desktop` | stays open |
-| Drag of a window or of an object | goes on at the pointer's new place. The other windows move after it has ended | goes on. What is to move waits until the button is up |
-| Swipe, or a border being pulled | ends as if the fingers were lifted | goes on, and the change waits for its end |
+| Drag of a window or of an object | goes on at the pointer's new place, in one step with the other windows there, which nobody sees until then | goes on. What is to move waits until the button is up |
+| Border being pulled | goes on at the window's new place | goes on, and the change waits for its end |
+| Swipe | ends as if the fingers were lifted | goes on, and the change waits for its end |
 | Overview | stays open, and the previews move in it by its own motion. A new display opens in it as well | stays open |
 | Switcher, dialog, picker | opens again on the display in use, with its content | stays |
 
 **A hand** is one of the compositor's own grabs: a window that is moved or resized, a border that is pulled, a drag of an object, a swipe, a preview dragged in the overview. A button that an app or a game has does not count, or one held in a game would block every change for as long as it is held. An app's popup does not either.
-It holds up the change of the model only. Preparing and lighting a display goes on meanwhile.
+It holds up the change of the model only. Preparing and lighting a display goes on meanwhile: it has its wallpaper and its panel, and apps, windows and the pointer have it once the hand has let go. A lock takes the hand off everything.
 
 ## When displays are not steady
 
@@ -163,7 +186,7 @@ It holds up the change of the model only. Preparing and lighting a display goes 
 | The session is not on the seat, or it goes in the middle of a step | What has not begun is thrown away. What the driver says while the card is another session's is no refusal. The displays that are there stay outputs, and are lit again when the session is back |
 | The graphics card goes | The displays go with it. If it is the only one and does not come back within 10 s, that is logged and the session ends cleanly |
 
-The 500 ms, 1.5 s, 3 s and 5 s are starting values without a measurement behind them, in one place in the code and in no settings. 2A logs how long each link takes and how long each loss lasts, and the owner's monitor and dock decide.
+The 500 ms, 1.5 s, 3 s and 5 s are starting values without a measurement behind them, in no settings (`output/coming.rs` and `output/held.rs` in `dwerg-comp`). 2A logs how long each link takes and how long each loss lasts, and the owner's monitor and dock decide.
 
 ## Which monitor it is
 
@@ -247,6 +270,8 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 ## Lid, sleep, and no display at all
 
 * **Lid closed with a monitor:** the panel goes at once, without the wait. Its workspaces move first and then it is switched off. **Opened:** it is known, with its mode and wallpaper, so nothing is probed and it is lit in one step.
+* **The monitor's link drops while the lid is closed:** it is held like any other and the panel stays dark, so nothing moves for a moment without a link. When the wait is over the panel is the display, and 3 s after the loss the lid counts as [alone](../ARCHITECTURE.md#when-something-crashes). While all displays are off nobody looks, so it stays as it is. A lock leaves the wait without an end, so with one the panel is there at once, or when the displays go on again. A panel that was held when the lid closed is waited for no more.
+* **A monitor on its way** counts as one that is there for what the lid does. If it stays away, the 3 s begin then.
 * **Lid closed without one:** `power.lid`, which suspends, and again 30 s after a wake while it is still closed. No set changes and nothing moves.
 * **Lid closed and cable pulled, in any order:** either way the end is "no display". The machine suspends, and the windows are still at home.
 * **Sleep:** [the lock](#the-lock) is first on every display that is on (2K). On waking, each display that is there is lit at once with the lock, a new one at the office too, and takes what is its own. What is missing is [looked at later](#when-displays-are-not-steady), at the latest when the session is unlocked, so the user never sees windows move.
@@ -315,6 +340,8 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 * A lock at any step: no frame from before it is handed over after it, and no windows in any commit that sets a mode.
 * Any mix of alike monitors gives each number to one monitor.
 
+The 10,000 rows are run by each part for itself: the waits (`output/held.rs`), the pipes (`dwerg-tty/src/displays/tests.rs`) and the model (`crates/dwerg-layout/tests`). All of it together, with hands, keys and locks, is run for 40 rows of 12 events in `tests/desk/displays/random.rs`.
+
 **The desktop,** `tests/desk/displays.rs`, with the headless backend, which gets a time for a probe and for a link:
 
 * A film of both displays from one run: connect, disconnect, and a loss of 0.2, 1.4 and 1.6 s, with a client that animates on the staying one, whose pictures are the same as without the change.
@@ -328,7 +355,7 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 * Both tables of [where workspaces go](#where-workspaces-go), a row at a time, with a window opened, moved and closed meanwhile.
 * A backend that refuses modes: the steps of [a refusal](#the-displays-that-stay), and the staying display's frames count on.
 
-**In the VM,** on the real path through the kernel, `dev/vm/displays`. `vkms` has had connectors that can be connected and disconnected through configfs since Linux 6.19 (`connectors/*/status`). Three connectors, real clients, the overview opened and swiped by `uinput`, and 2,000 random changes at distances of 0 to 0.3 s, with the waits shortened to a tenth, which is about five minutes.
+**In the VM,** on the real path through the kernel, `crates/dwerg-tty/tests/vm`. `vkms` has had connectors that can be connected and disconnected through configfs since Linux 6.19 (`connectors/*/status`). Three connectors, real clients, the overview opened and swiped by `uinput`, and 2,000 random changes at distances of 0 to 0.3 s, with the waits shortened to a tenth, which is about five minutes.
 The staying display's flips are counted by their sequence numbers, against a run without changes on the same machine. Beside it a real suspend with the connector changed while it sleeps.
 **What `vkms` cannot say:** its connectors have no EDID, so identity is given by the test, through the backend. It trains no link, holds no lock for long and never touches a staying display. That is seen on hardware only.
 

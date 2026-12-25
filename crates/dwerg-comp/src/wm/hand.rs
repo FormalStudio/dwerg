@@ -413,6 +413,11 @@ impl State {
         Some(Before { window: self.held_at()?, display })
     }
 
+    /// Where the hand is that has a window or its border.
+    pub(crate) fn window_held_at(&self) -> Option<Point> {
+        self.wm.hold.as_ref().map(|hold| hold.at)
+    }
+
     fn held_at(&self) -> Option<Point> {
         let window = self.desktop.layout().window(self.wm.hold.as_ref()?.window)?;
         Some(corner(window.rect))

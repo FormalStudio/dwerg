@@ -243,7 +243,20 @@ mod tests {
             let needs = steps.needs(PERIOD);
             let margin = if ahead { latch::ahead(PERIOD) } else { needs };
             let (device, pending, free, usual, at_once) = (DeviceId(0), None, last, thread + gpu, false);
-            let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once };
+            let job = Job {
+                output,
+                device,
+                pace,
+                pending,
+                free,
+                thread,
+                gpu,
+                usual,
+                needs,
+                margin,
+                at_once,
+                gives_way: false,
+            };
             let plan = latch::plan(now, &Busy::default(), &[job])[0];
             // The panel's own step after the one before.
             let step = PERIOD / 2;

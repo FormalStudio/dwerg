@@ -99,9 +99,10 @@ impl State {
         }
     }
 
+    /// The next output on a side. One that is held shows nothing, and is passed over.
     pub(crate) fn output_beside(&self, own: OutputId, side: Side) -> Option<OutputId> {
         let others = self.desktop.layout().outputs().map(|output| (output.id, output.rect));
-        beside(self.outputs.rect(own)?, side, others.filter(|(id, _)| *id != own))
+        beside(self.outputs.rect(own)?, side, others.filter(|(id, _)| *id != own && !self.outputs.is_held(*id)))
     }
 
     /// The workspace this many after that of a window, on its output.

@@ -69,6 +69,7 @@ pub struct ScriptedClient {
     pub handle: QueueHandle<Heard>,
     /// `wl_compositor`.
     pub compositor: WlCompositor,
+    registry: WlRegistry,
     /// The outputs in the order they were announced.
     pub outputs: Vec<WlOutput>,
     /// `wl_seat`. The client has its pointer, keyboard, touch and swipes, and keeps what they say in [`Heard`].
@@ -170,6 +171,7 @@ impl ScriptedClient {
             dialogs: named("xdg_wm_dialog_v1").first().map(|(name, _)| registry.bind(*name, 1, &handle, ())),
             outputs: named("wl_output").iter().map(|o| registry.bind(o.0, 4, &handle, ())).collect(),
             shell: named("dwerg_shell_v1").first().map(|(name, version)| registry.bind(*name, *version, &handle, ())),
+            registry,
             connection,
             handle,
             heard,
@@ -177,6 +179,21 @@ impl ScriptedClient {
         };
         client.sync();
         client
+    }
+
+    /// Waits for one more output, and gives its place in `outputs`.
+    pub fn next_output(&mut self, bound: usize) -> usize {
+        let last = loop {
+            let there: Vec<_> = self.heard.globals.iter().filter(|global| global.1 == "wl_output").collect();
+            if there.len() > bound
+                && let Some(last) = there.last()
+            {
+                break last.0;
+            }
+            self.wait();
+        };
+        self.outputs.push(self.registry.bind(last, 4, &self.handle, ()));
+        self.outputs.len() - 1
     }
 
     /// Whether a global of this interface was announced.
