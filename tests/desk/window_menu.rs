@@ -213,12 +213,19 @@ fn each_row_is_what_it_says() {
 fn a_new_window_opens_where_the_menu_has_its_app() {
     for count in ["", "workspaces.count = 3\n"] {
         let settings = format!("{count}appearance.style = \"dark\"");
-        let stage = Scene { outputs: &["960x640", "960x640"], settings: &settings, ..Scene::default() }.open();
+        // The first workspace stays for the other window.
+        let windows = &["Files", "Notes"];
+        let stage = Scene { outputs: &["960x640", "960x640"], settings: &settings, windows, ..Scene::default() }.open();
+        // Here only the shell follows the file.
+        let tell = || drop(stage.desk.control(&Command::Settings { toml: stage.settings() }));
+        tell();
+        stage.settle();
         // Has the app open where its window is, and opens another one of it.
         let opens = |home: &str, style: [&str; 2]| {
             choose(&stage, 6);
             stage.desk.until("the rule is written", |_| stage.settings().contains(home));
             stage.follow(&stage.settings().replace(style[0], style[1]));
+            tell();
             go(&stage, PREVIOUS);
             let window = stage.app.borrow_mut().window("org.example.Notes", (400, 300), 0xff20_2020);
             stage.app.borrow_mut().sync();
