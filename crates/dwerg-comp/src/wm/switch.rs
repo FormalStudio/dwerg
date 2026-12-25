@@ -12,8 +12,8 @@ use dwerg_settings::{
 };
 use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
-use super::{held::Held, mark::ACCENT};
-use crate::{State, TimerId};
+use super::held::Held;
+use crate::{State, TimerId, accent::ACCENT};
 
 /// The surface of the shell that shows the windows.
 pub(super) const NAME: &str = "switcher";

@@ -227,6 +227,7 @@ impl State {
         {
             self.window_leaves_hand(window);
         }
+        let new = if let Command::AddWindow(new) = &command { Some(new.id) } else { None };
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             // A workspace without windows can have got another layout.
@@ -256,6 +257,7 @@ impl State {
                 }
             }
         }
+        new.into_iter().for_each(|window| self.opened_out_of_view(window));
         self.look_at_place_of_held();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
