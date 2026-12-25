@@ -2,6 +2,7 @@
 
 use std::{fs::File, io::Write as _, os::fd::AsFd as _};
 
+use dwerg_protocol::hotkey::client::xx_hotkey_manager_v1::{Modifiers, XxHotkeyManagerV1 as Manager};
 use dwerg_test::{Client, Role};
 use wayland_client::{Proxy, protocol::wl_keyboard::KeymapFormat};
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -18,7 +19,10 @@ use wayland_protocols_misc::{
     },
 };
 
-use super::*;
+use super::{
+    hotkeys::{F9, NONE, SYM_F9, SYM_X, wants},
+    *,
+};
 use crate::windows::{BLUE, GREEN, RED, app, client::App, shell, window_at};
 
 /// One key, which types a face.
@@ -52,7 +56,7 @@ pub fn types(program: &mut App, keyboard: &ZwpVirtualKeyboardV1, key: u32) {
 }
 
 /// What a keyboard was told since the last time, without what differs from run to run.
-fn told(app: &mut App, keyboard: &impl Proxy) -> Vec<String> {
+pub fn told(app: &mut App, keyboard: &impl Proxy) -> Vec<String> {
     app.sync();
     let short = |event: &str| {
         let name = event.split(' ').next().unwrap();
@@ -68,7 +72,7 @@ fn told(app: &mut App, keyboard: &impl Proxy) -> Vec<String> {
 }
 
 /// An app with the focus, and the layout it was given at the start.
-fn focused(desk: &Desk) -> (App, String) {
+pub fn focused(desk: &Desk) -> (App, String) {
     let mut app = app(desk);
     let ears = app.keyboard.clone();
     let layout = told(&mut app, &ears).into_iter().find(|event| event.starts_with("Keymap")).unwrap();
@@ -103,6 +107,46 @@ fn what_a_program_types_goes_to_the_app_and_is_no_key_of_the_desktop() {
     keyboard.destroy();
     program.sync();
     assert_eq!(told(&mut app, &ears), ["Key 30 up", "Modifiers 0 0"]);
+}
+
+#[test]
+fn a_program_that_types_sets_off_no_hotkey_alone_or_together_with_the_user() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut editor, _) = focused(&desk);
+    let (mut discord, mut program) = (app(&desk), shell(&desk));
+    let manager = discord.bind::<Manager>();
+    let (talk, _) = wants(&mut discord, &manager, SYM_F9, NONE);
+    let (cut, _) = wants(&mut discord, &manager, SYM_X, Modifiers::Ctrl);
+    let mut fired = || {
+        discord.sync();
+        let fired = [&talk, &cut].map(|hotkey| discord.told(hotkey).len());
+        discord.forget();
+        fired
+    };
+    let keyboard = keyboard(&mut program, None);
+    let ears = editor.keyboard.clone();
+    types(&mut program, &keyboard, F9);
+    keyboard.key(0, CTRL, 1);
+    keyboard.modifiers(HOLDS_CTRL, 0, 0, 0);
+    types(&mut program, &keyboard, X);
+    assert_eq!(fired(), [0, 0], "all of it is the program's");
+    told(&mut editor, &ears);
+
+    press(&desk, &[X]);
+    assert_eq!(fired(), [0, 0], "the program holds Ctrl and the user presses the last key");
+    assert_eq!(told(&mut editor, &ears), ["Modifiers 0 0", "Key 45 down", "Key 45 up"]);
+    keyboard.key(0, CTRL, 0);
+    keyboard.modifiers(0, 0, 0, 0);
+    program.sync();
+
+    key(&desk, CTRL, true);
+    types(&mut program, &keyboard, X);
+    assert_eq!(fired(), [0, 0], "the user holds Ctrl and the program presses the last key");
+    key(&desk, X, true);
+    key(&desk, X, false);
+    key(&desk, CTRL, false);
+    press(&desk, &[F9]);
+    assert_eq!(fired(), [2, 2], "the user's own keys do");
 }
 
 #[test]
@@ -191,10 +235,10 @@ fn an_input_method_has_the_keys_before_the_app_and_writes_into_its_field() {
     assert!(app.last(&field, "CommitString").is_some_and(|event| event.contains("あ")));
 }
 
-type Method = (ZwpInputMethodV2, ZwpInputMethodKeyboardGrabV2, ZwpVirtualKeyboardV1);
+pub type Method = (ZwpInputMethodV2, ZwpInputMethodKeyboardGrabV2, ZwpVirtualKeyboardV1);
 
 /// An input method that has the keys, and a keyboard of the same program.
-fn method(program: &mut App) -> Method {
+pub fn method(program: &mut App) -> Method {
     let method = program.bind::<ZwpInputMethodManagerV2>().get_input_method(&program.seat, &program.handle, ());
     let hears = method.grab_keyboard(&program.handle, ());
     (method, hears, keyboard(program, None))
@@ -228,7 +272,7 @@ fn tries(
 }
 
 /// Uses a field with a text of this kind in what has the keyboard.
-fn field(app: &mut App, purpose: ContentPurpose) -> ZwpTextInputV3 {
+pub fn field(app: &mut App, purpose: ContentPurpose) -> ZwpTextInputV3 {
     let field = app.bind::<ZwpTextInputManagerV3>().get_text_input(&app.seat, &app.handle, ());
     app.sync();
     field.enable();
@@ -283,7 +327,7 @@ fn a_program_that_types_has_nothing_of_a_locked_session_and_works_on_after_it() 
 }
 
 /// The shell with a part that has the keyboard.
-fn opens(desk: &Desk, role: Role) -> App {
+pub fn opens(desk: &Desk, role: Role) -> App {
     let mut shell = shell(desk);
     let part = shell.part(role, "field", None, (300, 200));
     shell.fill(&part, (300, 200), BLUE);
@@ -319,9 +363,13 @@ fn a_field_of_the_shells_is_closed_to_programs_when_it_asks_for_a_password() {
 #[test]
 fn a_field_for_a_password_tells_an_input_method_nothing() {
     use ContentPurpose::{Normal, Password};
-    for (role, purpose, tells) in
-        [(Role::Popup, Normal, true), (Role::Popup, Password, false), (Role::Dialog, Normal, false)]
-    {
+    for (role, hint, purpose, tells) in [
+        (Role::Popup, ContentHint::None, Normal, true),
+        (Role::Popup, ContentHint::None, Password, false),
+        (Role::Popup, ContentHint::HiddenText, Normal, false),
+        (Role::Popup, ContentHint::SensitiveData, Normal, false),
+        (Role::Dialog, ContentHint::None, Normal, false),
+    ] {
         let desk = Desk::start(&["640x480"]);
         let mut program = shell(&desk);
         let (method, ..) = method(&mut program);
@@ -330,10 +378,43 @@ fn a_field_for_a_password_tells_an_input_method_nothing() {
         asks.sync();
         input.enable();
         input.set_surrounding_text("secret".into(), 6, 6);
-        input.set_content_type(ContentHint::None, purpose);
+        input.set_content_type(hint, purpose);
         input.commit();
         asks.sync();
         program.sync();
-        assert_eq!(program.last(&method, "SurroundingText").is_some(), tells, "{role:?}, {purpose:?}");
+        assert_eq!(program.last(&method, "SurroundingText").is_some(), tells, "{role:?}, {hint:?}, {purpose:?}");
+    }
+}
+
+#[test]
+fn a_field_for_a_password_in_an_app_tells_an_input_method_nothing_and_not_what_is_typed() {
+    use ContentPurpose::{Normal, Password, Pin};
+    for (hint, purpose, open) in [
+        (ContentHint::None, Normal, true),
+        (ContentHint::None, Password, false),
+        (ContentHint::None, Pin, false),
+        (ContentHint::HiddenText, Normal, false),
+        (ContentHint::SensitiveData, Normal, false),
+    ] {
+        let desk = Desk::start(&["640x480"]);
+        let (mut app, _) = focused(&desk);
+        let ears = app.keyboard.clone();
+        let mut program = shell(&desk);
+        let (method, hears, _keyboard) = method(&mut program);
+        app.sync();
+        let input = app.bind::<ZwpTextInputManagerV3>().get_text_input(&app.seat, &app.handle, ());
+        app.sync();
+        app.forget();
+        input.enable();
+        input.set_surrounding_text("secret".into(), 6, 6);
+        input.set_content_type(hint, purpose);
+        input.commit();
+        app.sync();
+        press(&desk, &[S]);
+        program.sync();
+        let knows = ["Activate", "SurroundingText", "ContentType"].map(|event| program.last(&method, event).is_some());
+        assert_eq!(knows, [open; 3], "{hint:?}, {purpose:?}");
+        assert_eq!(told(&mut program, &hears).contains(&"Key 31 down".to_owned()), open, "{hint:?}, {purpose:?}");
+        assert_eq!(told(&mut app, &ears).contains(&"Key 31 down".to_owned()), !open, "{hint:?}, {purpose:?}");
     }
 }

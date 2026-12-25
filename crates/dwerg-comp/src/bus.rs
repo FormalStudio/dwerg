@@ -32,6 +32,9 @@ impl Teller {
 pub trait Bus {
     /// Every display shows the lock, or the session is there again.
     fn locked(&mut self, locked: bool);
+
+    /// The input method does not answer, and typing goes on without it. For the user.
+    fn input_method_hangs(&mut self);
 }
 
 /// The buses, once there are any.
@@ -54,6 +57,12 @@ impl State {
     pub(crate) fn tell_locked(&mut self, locked: bool) {
         if let Some(bus) = &mut self.buses.0 {
             bus.locked(locked);
+        }
+    }
+
+    pub(crate) fn tell_method_hangs(&mut self) {
+        if let Some(bus) = &mut self.buses.0 {
+            bus.input_method_hangs();
         }
     }
 }

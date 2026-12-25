@@ -1,8 +1,11 @@
 use std::{
     ffi::OsString,
-    os::unix::net::UnixStream,
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -12,11 +15,11 @@ use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
-            Display, DisplayHandle,
+            Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
         },
     },
-    wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
+    wayland::{Dispatch2, GlobalDispatch2, compositor::CompositorClientState, socket::ListeningSocketSource},
 };
 
 use crate::{
@@ -98,6 +101,8 @@ pub(crate) struct ClientState {
     pub kind: Kind,
     /// It has had a window.
     pub had_window: AtomicBool,
+    /// Our end of its connection, to ask the kernel about, until it goes.
+    pub socket: Mutex<Option<OwnedFd>>,
 }
 
 impl ClientData for ClientState {
@@ -106,6 +111,10 @@ impl ClientData for ClientState {
     fn disconnected(&self, client: ClientId, reason: DisconnectReason) {
         if let DisconnectReason::ProtocolError(error) = reason {
             tracing::warn!(?client, kind = ?self.kind, %error, "a client was disconnected");
+        }
+        // It hears that it was disconnected when the last end is closed.
+        if let Ok(mut socket) = self.socket.lock() {
+            socket.take();
         }
     }
 }
@@ -157,7 +166,8 @@ impl State {
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
         let kept = CompositorClientState::default();
-        let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false) });
+        let socket = Mutex::new(stream.as_fd().try_clone_to_owned().ok());
+        let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false), socket });
         match self.display.insert_client(stream, data.clone()) {
             Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
             Ok(client) => self.remember_client(client.id(), &data.kind),
@@ -193,7 +203,41 @@ impl State {
     }
 }
 
-smithay::delegate_dispatch2!(State);
+impl<I: Resource, Data: Dispatch2<I, Self>> Dispatch<I, Data> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        object: &I,
+        request: I::Request,
+        data: &Data,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        state.client_said(client);
+        data.request(state, client, object, request, display, init);
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, object: &I, data: &Data) {
+        data.destroyed(state, client, object);
+    }
+}
+
+impl<I: Resource, Data: GlobalDispatch2<I, Self>> GlobalDispatch<I, Data> for State {
+    fn bind(
+        state: &mut Self,
+        display: &DisplayHandle,
+        client: &Client,
+        object: New<I>,
+        data: &Data,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        data.bind(state, display, client, object, init);
+    }
+
+    fn can_view(client: Client, data: &Data) -> bool {
+        data.can_view(&client)
+    }
+}
 
 /// The compositor with its event loop. The binary runs it; a test or wlcs can turn it by hand.
 pub struct Compositor {

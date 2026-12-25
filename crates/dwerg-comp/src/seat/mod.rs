@@ -9,6 +9,7 @@ mod behind;
 mod cursor;
 mod fingers;
 mod holder;
+mod silent;
 pub(crate) mod tablet;
 mod text_input;
 mod theme;
@@ -38,6 +39,7 @@ use crate::{
     lock,
     surface::{root_of, takes_input},
 };
+use typed::Hears;
 
 pub(crate) use holder::Holder;
 
@@ -534,22 +536,27 @@ impl State {
                 self.forget_commits();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
-            let to_method = self.goes_to_method(key, pressed);
-            if !to_method {
+            let hears = self.who_hears(key, pressed);
+            if hears == Hears::App {
                 self.reads_by_seat();
             }
             let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {
                 (key.modified_sym(), *modifiers)
             });
-            let Some(((key, modifiers), changed)) = typed else { return false };
-            if to_method {
-                // It does not hear of keys that others took, and those can have changed what is held.
-                keyboard.input_forward(self, code, state, serial, time, true);
-            } else {
-                keyboard.input_forward_bypassing_grab(self, code, state, serial, time, changed);
+            let Some((typed, changed)) = typed else { return false };
+            if hears != Hears::App {
+                self.seats.typed.holds |= changed;
+            }
+            match hears {
+                Hears::Method => {
+                    self.keep_key(key, pressed, typed);
+                    keyboard.input_forward(self, code, state, serial, time, changed);
+                }
+                Hears::App => keyboard.input_forward_bypassing_grab(self, code, state, serial, time, changed),
+                Hears::Nobody => self.reads_by_seat(),
             }
             if pressed {
-                self.key_typed(key, modifiers);
+                self.key_typed(typed.0, typed.1);
             }
             self.look_at_layout();
             self.look_at_num_lock();

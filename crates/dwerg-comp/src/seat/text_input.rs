@@ -91,7 +91,7 @@ impl TextInputActivation for State {
         self.field_changed();
     }
 
-    fn input_method_may_use(&mut self, surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
-        self.field_is_for_methods(surface, hint, purpose)
+    fn input_method_may_use(&mut self, _: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
+        self.field_is_for_methods(hint, purpose)
     }
 }
