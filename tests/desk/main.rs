@@ -9,6 +9,7 @@
 //! | `idle`, `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
+//! | `osd` | 2F |
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
@@ -36,6 +37,7 @@ mod input;
 mod latch;
 mod lock;
 mod memory;
+mod osd;
 mod overview;
 mod panel;
 mod previews;
