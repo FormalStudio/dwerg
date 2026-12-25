@@ -62,7 +62,9 @@ impl ShellProcess {
 fn in_a_scope(program: &OsString, says: UnixStream) -> Command {
     let mut command = Command::new("systemd-run");
     let options = ["--user", "--scope", "--quiet", "--collect", "--slice=session.slice", "--description=Dwerg's shell"];
-    command.args(options).args(["--", "sh", "-c", r#"echo >&0; exec "$0" "$@" </dev/null"#]).arg(program);
+    // A shell that hangs does not see that the compositor has gone.
+    let bound = "--property=PartOf=dwerg.service";
+    command.args(options).args([bound, "--", "sh", "-c", r#"echo >&0; exec "$0" "$@" </dev/null"#]).arg(program);
     command.stdin(OwnedFd::from(says));
     command
 }
@@ -73,13 +75,11 @@ fn has_systemd() -> bool {
     of.is_some_and(|dir| Path::new(&dir).join("systemd/private").exists())
 }
 
-/// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
+/// Has the kernel end this process before the compositor when memory runs out, as far behind it as systemd puts the apps.
 fn may_be_killed(pid: u32) -> io::Result<()> {
     let own = std::fs::read_to_string("/proc/self/oom_score_adj")?;
-    if own.trim().parse::<i32>().is_ok_and(|own| own < 0) {
-        std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0")?;
-    }
-    Ok(())
+    let own: i32 = own.trim().parse().map_err(io::Error::other)?;
+    std::fs::write(format!("/proc/{pid}/oom_score_adj"), (own + 100).clamp(0, 1000).to_string())
 }
 
 impl State {
