@@ -4,6 +4,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
+use dwerg_bus::Places;
 use dwerg_comp::{
     ClockKind, Compositor, Options,
     backend::{
@@ -55,11 +56,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pointer = !matches!(backend, Backend::Nested);
     let lock = vec![lock, "--lock".into()];
     let options = Options { socket, pointer, wallpaper, shell, lock, ..Default::default() };
-    let compositor = Compositor::new(options, |handle| match backend {
+    let mut compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),
         Backend::Headless => Headless::open(&output, ClockKind::Real),
     })?;
+    // In a window or without a display it is a guest of somebody else's session.
+    if matches!(backend, Backend::Tty) {
+        let session = std::env::var("XDG_SESSION_ID").ok();
+        compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
+    }
     compositor.run()?;
     Ok(())
 }

@@ -17,6 +17,7 @@ dwerg-scene = { path = "crates/dwerg-scene" }
 dwerg-render = { path = "crates/dwerg-render" }
 dwerg-protocol = { path = "crates/dwerg-protocol" }
 dwerg-comp = { path = "crates/dwerg-comp" }
+dwerg-bus = { path = "crates/dwerg-bus" }
 dwerg-tty = { path = "crates/dwerg-tty" }
 dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
@@ -108,7 +109,8 @@ dwerg-comp = [
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json", "thiserror", "tracing"]
-dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
+dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
+dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",

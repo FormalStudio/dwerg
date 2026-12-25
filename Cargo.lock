@@ -1399,6 +1399,7 @@ name = "dwerg"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dwerg-bus",
  "dwerg-comp",
  "dwerg-tty",
  "tracing-subscriber",
@@ -1407,6 +1408,19 @@ dependencies = [
 [[package]]
 name = "dwerg-anim"
 version = "0.1.0"
+
+[[package]]
+name = "dwerg-bus"
+version = "0.1.0"
+dependencies = [
+ "async-io",
+ "dwerg-comp",
+ "dwerg-test",
+ "rustix 1.1.7",
+ "tempfile",
+ "tracing",
+ "zbus 5.19.0",
+]
 
 [[package]]
 name = "dwerg-comp"
