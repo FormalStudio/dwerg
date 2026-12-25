@@ -8,6 +8,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 mod bar;
 mod choice;
 mod direction;
+mod drops;
 mod hands;
 mod said;
 mod shown;

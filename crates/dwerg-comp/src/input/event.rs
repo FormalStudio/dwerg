@@ -151,6 +151,7 @@ impl State {
                     self.key_was_aimed();
                     self.input.waiting.note(&event, ours, now);
                 }
+                self.aim_again();
             }
             E::KeyLost { key } => {
                 self.end_held(Reason::Desktop);

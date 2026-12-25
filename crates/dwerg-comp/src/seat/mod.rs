@@ -313,7 +313,8 @@ impl State {
         let held = self.held_pointer();
         let at = self.seats.pointer;
         // No surface hears of the pointer while something is carried.
-        let under = held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window()));
+        let under =
+            held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window() && !self.has_preview()));
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
         let seen = under.filter(|(surface, _)| !self.is_preview(surface));
         let tool = self.below_tool(at, seen.as_ref());

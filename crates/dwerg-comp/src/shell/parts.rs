@@ -418,7 +418,8 @@ impl State {
 
     /// A point of a window's preview on an output, which follows its motion, in a node that follows its workspace.
     fn at_window(&self, window: WindowId, on: OutputId, attach: Attach) -> Option<(Node, RectValue)> {
-        if self.window_output(window) != Some(on) {
+        // One in the hand wears none.
+        if self.window_output(window) != Some(on) || self.desktop.is_lifted(window) {
             return None;
         }
         let (across, down) = if attach == Attach::WindowBottom { (0.5, 1.) } else { (1., 0.) };

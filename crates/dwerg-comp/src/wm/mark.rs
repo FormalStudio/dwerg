@@ -6,17 +6,20 @@ use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{Command, OutputId, Point, Rect, Spot, Tile, WindowId, WorkspaceId};
 use dwerg_scene::{Color, Content, Node, NodeId, RectValue, Value};
 
-use super::snap::{Snap, snap};
-use crate::{State, TimerId, accent::ACCENT};
+use super::{
+    hand::Hold,
+    snap::{Snap, snap},
+};
+use crate::{State, TimerId, accent::ACCENT, seat::Holder};
 
-/// How long the hand is at an edge until the mark comes, and until the upper edge stands for the upper half.
+/// How long the hand is at a place until the mark comes, and until the upper edge stands for the upper half.
 const COMES: Duration = Duration::from_millis(200);
 const TURNS: Duration = Duration::from_millis(600);
 const GROWS: Style = Style::new(250, Curve::EaseOutQuad);
 
 /// Where the window in the hand would go.
 pub(super) struct Mark {
-    /// The edge the hand is at.
+    /// What the hand is at.
     edge: Snap,
     /// What it stands for by now.
     pub to: Snap,
@@ -37,7 +40,11 @@ struct Shown {
 impl State {
     /// The hand has a window at this point.
     pub(super) fn aim(&mut self, window: WindowId, at: Point) {
-        let edge = self.output_at(at).and_then(|output| Some((output, self.edge(output, at)?)));
+        let output = self.output_at(at);
+        let edge = output.and_then(|output| Some((output, self.edge(output, window, at)?)));
+        if let Some(output) = output {
+            self.drift_from(output, window, at);
+        }
         let before = self.wm.mark.take();
         if before.as_ref().map(|mark| (mark.output, mark.edge)) == edge {
             self.wm.mark = before;
@@ -58,12 +65,33 @@ impl State {
         }
     }
 
-    /// What the edge under the hand makes of a window. Among windows that are laid out only the panel does something.
-    fn edge(&self, output: OutputId, at: Point) -> Option<Snap> {
+    /// What the place of the hand makes of a window. The keys only put it among others.
+    fn edge(&self, output: OutputId, window: WindowId, at: Point) -> Option<Snap> {
         let layout = self.desktop.layout();
-        let edge = snap(layout.output(output)?, at)?;
-        let free = layout.active_workspace(output).is_some_and(|on| layout.is_free(on));
-        (free || edge == Snap::Maximized).then_some(edge)
+        let on = layout.active_workspace(output)?;
+        let edge =
+            snap(layout.output(output)?, at, self.settings.tiling.edges).filter(|_| !self.holds_window(Holder::Keys));
+        if layout.is_free(on) || edge == Some(Snap::Maximized) {
+            return edge;
+        }
+        // The user points at what is seen, and a strip may still be on its way.
+        let at = Point::new(at.x - self.strip_left(on), at.y);
+        let place = layout.over(window, on, at).filter(|_| self.is_for_a_tile(window))?;
+        Some(Snap::Place(place))
+    }
+
+    /// Whether a window in the hand goes among those that are laid out. Ctrl turns it round, except for the keys, which go
+    /// in small steps with it.
+    pub(super) fn is_for_a_tile(&self, window: WindowId) -> bool {
+        let ctrl = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
+        self.desktop.layout().floats(window) == (ctrl && !self.holds_window(Holder::Keys))
+    }
+
+    /// A key went down or up, and may have been Ctrl.
+    pub(crate) fn aim_again(&mut self) {
+        if let Some((window, at)) = self.wm.hold.as_ref().and_then(Hold::carried) {
+            self.aim(window, at);
+        }
     }
 
     fn show_mark(&mut self, window: WindowId) {
@@ -73,9 +101,12 @@ impl State {
         let layout = self.desktop.layout();
         let on = layout.active_workspace(output).zip(self.outputs.rect(output));
         let Some((on, screen)) = on else { return };
-        let Some((from, rect)) =
-            layout.window(window).map(|window| window.rect).zip(self.goes_to(window, (output, on), to))
-        else {
+        let from = layout.window(window).map(|window| window.rect);
+        let Some((from, rect)) = from.zip(self.goes_to(window, (output, on), to)) else {
+            // There is no room for it.
+            if let Some(shown) = self.wm.mark.as_mut().and_then(|mark| mark.shown.take()) {
+                self.fade_mark(shown);
+            }
             return;
         };
         let sides = |rect: Rect| [rect.x - screen.x, rect.y - screen.y, rect.width, rect.height];
@@ -117,6 +148,7 @@ impl State {
                 let there = layout.imagine(Command::Put { window, on, spot: Spot::Edge(tile) });
                 there.window(window).map(|window| window.rect)
             }
+            Snap::Place(place) => layout.lands(window, on, place),
         }
     }
 
