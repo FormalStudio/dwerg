@@ -826,6 +826,18 @@ impl Desktop {
         let on = self.windows.get(&id).filter(|_| self.is_laid_out(id)).map(|window| window.workspace);
         if let Some(on) = on {
             self.arrange(on, Event::Asked(id, ask), Luggage { window: id, width: None, tile: None });
+            self.go_on_from_view(on, id);
+        }
+    }
+
+    /// Has a strip go by where a column is seen now. It can have been shown elsewhere than at the place that is kept for it,
+    /// and would go back there with the next one that is used.
+    fn go_on_from_view(&mut self, on: WorkspaceId, id: WindowId) {
+        let Some(laid) = self.laid.get_mut(&on) else { return };
+        let follows = laid.now.rest.as_ref().is_some_and(|rest| rest.by.at == At::Middle);
+        let left = laid.now.strip.as_ref().and_then(|strip| Some(strip.column(id)?.x - strip.view));
+        if let Some(left) = left.filter(|_| !follows) {
+            Arc::make_mut(laid).moved = Some(Anchor { window: id, at: At::Left(left) });
         }
     }
 
