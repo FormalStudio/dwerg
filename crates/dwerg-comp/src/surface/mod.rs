@@ -609,6 +609,7 @@ impl CompositorHandler for State {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        self.simplify_regions(surface);
         self.note_commit(surface);
         self.note_drawn(surface);
         self.commit_cursor(surface);

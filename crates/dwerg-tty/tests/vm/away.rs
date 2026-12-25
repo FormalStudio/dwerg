@@ -24,7 +24,7 @@ fn moves(seat: &Seat, outputs: &[u32]) {
     });
 }
 
-fn switch(to: u32) {
+pub fn switch(to: u32) {
     run("chvt", &[&to.to_string()]);
     until("the other terminal can be seen", || (terminal() == to).then_some(()));
 }

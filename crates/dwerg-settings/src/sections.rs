@@ -2,7 +2,10 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::record::{Colour, Plugin, choices, table};
+use crate::{
+    keys::{HotCorner, SCROLL},
+    record::{Colour, Plugin, choices, table},
+};
 
 fn list(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -103,6 +106,14 @@ table! {
         pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), unit: "px", words: "dash" },
     }
 
+    /// The overview.
+    pub struct Overview {
+        /// The corner of a display that opens it when the pointer is pushed into it.
+        pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Shown: "Hot Corner" {
+            words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
@@ -119,6 +130,12 @@ table! {
     pub struct App {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
+        /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
+        pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
+            words: "game mouse confine fullscreen",
+        },
+        /// How far it scrolls, as a factor on what others do.
+        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
     }
 }
 
