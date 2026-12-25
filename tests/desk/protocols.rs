@@ -5,6 +5,6 @@ mod blur;
 mod buffers;
 mod capture;
 mod clipboard;
-mod cursor;
+pub mod cursor;
 mod list;
 mod presentation;

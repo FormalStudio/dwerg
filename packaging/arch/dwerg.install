@@ -1,0 +1,32 @@
+# Before the program is gone that can do it, each user's GNOME gets the settings back that a session of Dwerg's had to leave.
+pre_remove() {
+    local user uid home shell
+    while IFS=: read -r user _ uid _ _ home shell; do
+        case $shell in */nologin | */false) continue ;; esac
+        if [ "$uid" -ge 1000 ] && [ "$uid" -lt 60000 ] && [ -d "$home" ]; then
+            _give_back "$user" "$uid"
+        fi
+    done < <(getent passwd)
+}
+
+# With the variables of a login, since one of them can name the folder in which it is written down. The user's own files run
+# there too: what they print may not reach root's terminal as it is, and what they leave running may not be waited for.
+_give_back() {
+    local runtime=/run/user/$2 own= run=/usr/bin/dwerg-give-back out said
+    if [ ! -d "$runtime" ]; then
+        own=$(mktemp -d) && chown "$1" "$own" && runtime=$own
+    fi
+    if [ -S "$runtime/bus" ]; then
+        run="DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus $run"
+    else
+        run="/usr/bin/dbus-run-session -- $run"
+    fi
+    out=$(mktemp)
+    timeout --kill-after 5 30 runuser -l "$1" -c "exec env XDG_RUNTIME_DIR=$runtime $run" >"$out" 2>&1 </dev/null
+    said=$(grep -a '^dwerg-give-back: ' "$out" | tail -n 1 | head -c 1000 | LC_ALL=C tr -cd '\40-\176')
+    rm -f "$out"
+    [ -z "$own" ] || rm -rf "$own"
+    if [ -n "$said" ]; then
+        printf '%s\n' "$1: $said" "$1: to give them back, install dwerg again, and without a session of it run: dwerg-give-back"
+    fi
+}

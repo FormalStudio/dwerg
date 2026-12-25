@@ -100,6 +100,8 @@ table! {
         pub floating: Option<bool> = None => Windows / Shown: "Floating",
         /// Whether it is over other windows.
         pub on_top: Option<bool> = None => Windows / Shown: "Always on Top",
+        /// Whether it is on every workspace.
+        pub every_workspace: Option<bool> = None => Windows / Shown: "Always on Visible Workspace",
     }
 
     /// The switcher of apps and windows.
@@ -422,6 +424,8 @@ mod tests {
         assert_eq!(of("chat.Signal", "Ann"), [(Some(4), None)]);
         assert_eq!(of("chat.Signal", "A call with Ann"), [(Some(4), None), (None, Some(true))]);
         assert_eq!(of("org.a.B", "Ann"), []);
+        let half = Windows { rule: vec![Rule { title: Some("Ann".into()), ..Rule::default() }], ..Windows::default() };
+        assert_eq!(half.rules_for("org.a.B", "Ann").count(), 0, "it names no app");
     }
 
     #[test]

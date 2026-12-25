@@ -30,7 +30,12 @@ use smithay::{
     },
 };
 
-use crate::{State, TimerId, shell_process::hang::xdg_shell, surface::geometry, wm::asked::Opens};
+use crate::{
+    State, TimerId,
+    shell_process::hang::xdg_shell,
+    surface::geometry,
+    wm::{asked::Opens, rules::Video},
+};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -46,8 +51,12 @@ struct Entry {
     sizeless: bool,
     /// It is a game's and as large as its output, so it counts as fullscreen and hears nothing of that.
     borderless: bool,
-    /// Its title says that it is a video, and it lies over other windows for that alone.
-    video: bool,
+    /// It has had its first picture, and the user's rules have counted.
+    ruled: bool,
+    /// The sides that a rule gives it, unless its first configure said other ones.
+    told: [Option<f64>; 2],
+    /// What it has by its title, when that is a video's.
+    video: Option<Video>,
     /// Configures so far.
     configures: u64,
     sight: Sight,
@@ -134,9 +143,33 @@ impl Xdg {
         self.windows.iter().find(|(_, entry)| entry.toplevel.wl_surface() == surface).map(|(id, _)| *id)
     }
 
-    /// Says whether a window is a video by its title, and answers whether it was.
-    pub(crate) fn set_video(&mut self, window: WindowId, is: bool) -> bool {
-        self.windows.get_mut(&window).is_some_and(|entry| std::mem::replace(&mut entry.video, is))
+    /// What a window has as a video.
+    pub(crate) fn video(&self, window: WindowId) -> Option<Video> {
+        self.windows.get(&window)?.video
+    }
+
+    /// See [`Xdg::video`].
+    pub(crate) fn set_video(&mut self, window: WindowId, video: Option<Video>) {
+        self.windows.entry(window).and_modify(|entry| entry.video = video);
+    }
+
+    /// All windows that are videos.
+    pub(crate) fn videos(&self) -> Vec<(WindowId, Video)> {
+        self.windows.iter().filter_map(|(id, entry)| Some((*id, entry.video?))).collect()
+    }
+
+    /// Whether the user's rules have counted for a window.
+    pub(crate) fn is_ruled(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.ruled)
+    }
+
+    /// Gives a new window the sides that a rule has for it. An app that was asked for one and took another has chosen.
+    pub(crate) fn size_by_rule(&mut self, new: &mut NewWindow, sides: [Option<f64>; 2]) {
+        let Some(entry) = self.windows.get_mut(&new.id) else { return };
+        let is_new = |at: usize| sides[at].filter(|_| new.size == Size::default() || entry.told[at] != sides[at]);
+        new.size = Size::new(is_new(0).unwrap_or(new.size.width), is_new(1).unwrap_or(new.size.height));
+        new.sized = sides != [None; 2];
+        entry.told = sides;
     }
 
     /// The object that its app answers with.
@@ -331,6 +364,7 @@ impl State {
             if answered && chooses {
                 self.took_size(id, geometry.size());
             }
+            self.fit_videos();
         }
         self.move_tree(root, Point::new(-geometry.x, -geometry.y));
     }
@@ -377,16 +411,20 @@ impl State {
         let allowed = new.focus && new.listed;
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
+        // The layout gives it no focus on a workspace that nobody sees, and so it asks for attention.
         let opens = if new.workspace.is_some_and(|on| self.is_out_of_sight(on)) { Opens::Behind } else { opens };
         new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
         let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
-        // What its first configure said. One that is maximized for its own size has one to go back to.
+        // What its first configure said. One that is maximized for its own size has one to go back to, and so has one that
+        // a rule gives a size.
         let told = NewWindow { size: Size::default(), ..new.clone() };
-        let sizeless = !borderless && self.desktop.layout().first_size(&told).is_some();
+        let is_open = self.xdg.windows.get(&id).is_some_and(|entry| entry.told.contains(&None));
+        let sizeless = !borderless && is_open && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
+        entry.ruled = true;
         #[cfg(feature = "test-control")]
         if self.xdg.wishes.remove(&self.xdg.info(id).app_id).is_some() {
             self.xdg.still.insert(id);
@@ -413,6 +451,7 @@ impl State {
             place: None,
             parent,
             size,
+            sized: false,
             min_size,
             max_size,
             state,
@@ -491,9 +530,13 @@ impl State {
     /// The first configure of a window, or another one for what it asked for before its first picture.
     fn configure_unmapped(&mut self, id: WindowId) {
         let Some(new) = self.new_window(id, Size::default()) else { return };
-        let size = self.desktop.layout().first_size(&new).unwrap_or(new.size);
+        let size = self.desktop.layout().first_size(&new);
         let bounds = self.bounds(new.output, new.state.fullscreen);
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
+        if size.is_some() {
+            entry.told = [None; 2];
+        }
+        let size = size.unwrap_or(new.size);
         let root = entry.toplevel.wl_surface().clone();
         entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size }, bounds);
         self.scale_for(&root);
@@ -613,7 +656,9 @@ impl XdgShellHandler for State {
                 resize: None,
                 sizeless: false,
                 borderless: false,
-                video: false,
+                ruled: false,
+                told: [None; 2],
+                video: None,
                 configures: 0,
                 sight: Sight::default(),
             };

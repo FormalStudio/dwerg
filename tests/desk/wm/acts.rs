@@ -1,6 +1,6 @@
 //! What keys and the window menu do with a window.
 
-use dwerg_comp::control::{Command, Touch};
+use dwerg_comp::control::{Command, Pen, Touch};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
     dwerg_surface_v1::Placement,
@@ -8,6 +8,7 @@ use dwerg_protocol::client::{
 use dwerg_test::{Desk, Role};
 
 use super::{ESCAPE, button, place, pointer, seen};
+use crate::input::pen::{tablets, tool};
 use crate::windows::{
     BLUE, GREEN, app,
     client::{App, Part, Window},
@@ -309,6 +310,19 @@ fn of_two_requests_after_each_other_the_last_one_leaves_a_menu() {
         two.paints(&third);
         assert_eq!(two.open(), []);
     }
+}
+
+#[test]
+fn a_press_of_a_pen_opens_the_menu_of_an_app_that_knows_tablets_once() {
+    let mut two = two(&["1280x800"]);
+    let seat = tablets(&mut two.app);
+    two.desk.control(&Command::Pen(Pen::Near { x: 150., y: 150. }));
+    let tool = tool(&mut two.app, &seat);
+    two.desk.control(&Command::Pen(Pen::Tip { down: true }));
+    two.app.sync();
+    let pressed = two.app.serial(&tool);
+    assert_eq!(two.asks(0, pressed), 1);
+    assert_eq!(two.asks(0, pressed), 0);
 }
 
 #[test]

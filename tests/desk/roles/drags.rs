@@ -365,6 +365,43 @@ fn a_finger_carries_and_drops_and_the_mouse_does_not_pull_at_it() {
     assert!(told[0].starts_with("Over { surface: Some(") && told[1] == "Dropped", "{told:?}");
 }
 
+/// What two fingers did on a screen, by the milliseconds since the one before: the first one holds the thing still over
+/// the place that takes it, and the second one scrolls beside it and is lifted first.
+const TWO_FINGERS: [(u64, Touch); 9] = [
+    (16, Touch::Move { finger: 0, x: CORNER.0 + 240., y: CORNER.1 + 150. }),
+    (120, Touch::Down { finger: 1, x: CORNER.0 + 100., y: CORNER.1 + 160. }),
+    (16, Touch::Move { finger: 1, x: CORNER.0 + 100., y: CORNER.1 + 140. }),
+    (8, Touch::Move { finger: 0, x: CORNER.0 + 250., y: CORNER.1 + 150. }),
+    (8, Touch::Move { finger: 1, x: CORNER.0 + 101., y: CORNER.1 + 100. }),
+    (16, Touch::Move { finger: 1, x: CORNER.0 + 101., y: CORNER.1 + 60. }),
+    (16, Touch::Up { finger: 1 }),
+    (200, Touch::Down { finger: 1, x: CORNER.0 + 20., y: CORNER.1 + 20. }),
+    (40, Touch::Up { finger: 1 }),
+];
+
+#[test]
+fn a_second_finger_works_on_while_the_first_one_carries() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    desk.touch(Touch::Down { finger: 0, x: CORNER.0 + 50., y: CORNER.1 + 50. });
+    let touch = scene.shell.touch.clone();
+    let drag = scene.carry(&desk, &touch);
+    scene.shell.forget();
+    for (wait, touch) in TWO_FINGERS {
+        desk.advance(ms(wait));
+        desk.touch(touch);
+    }
+    desk.frame();
+    assert!(is_red(&desk, CORNER.0 + 250., CORNER.1 + 150.), "the first one has it");
+    scene.shell.sync();
+    let told = scene.shell.told(&touch);
+    let of = |kind: &str| told.iter().filter(|event| event.starts_with(kind)).count();
+    assert_eq!([of("Down"), of("Motion"), of("Up"), of("Cancel")], [2, 3, 2, 0], "{told:?}");
+    desk.touch(Touch::Up { finger: 0 });
+    let told = scene.told(&drag);
+    assert!(told[0].starts_with("Over { surface: Some(") && told.last().unwrap() == "Dropped", "{told:?}");
+}
+
 #[test]
 fn a_target_that_goes_away_under_a_hand_that_rests_takes_nothing() {
     let desk = Desk::start(&["640x480"]);

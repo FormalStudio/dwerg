@@ -3,7 +3,7 @@
 use dwerg_ui::{
     gpui::{
         App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString,
-        Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+        Stateful, StatefulInteractiveElement, Styled, Window, div, px, size,
     },
     style::{Style, Type},
 };
@@ -45,6 +45,21 @@ pub fn card([title, name, text]: Texts, buttons: [Stateful<Div>; 2], style: &Sty
         .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
         .child(style.text(div(), Type::Body).id("text").flex_1().min_h_0().overflow_y_scroll().child(text))
         .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
+}
+
+/// Makes the window of a dialog as high as this and opens it when it has been drawn like that. `all` is the dialog's own
+/// focus, which it begins with: keys reach nothing in a window without one, and none of them may press a button that the
+/// user has not gone to.
+pub fn open(
+    height: Pixels,
+    all: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    opens: impl FnOnce(&mut App) + 'static,
+) {
+    window.resize(size(WIDTH, height));
+    all.focus(window, cx);
+    window.on_next_frame(move |_, cx| opens(cx));
 }
 
 /// As high as its texts need.

@@ -1,6 +1,7 @@
 //! A window in the hand, or its border.
 
 use dwerg_layout::{Command, Edges, OutputId, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
@@ -178,6 +179,7 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
+        self.end_held(Reason::Desktop);
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });

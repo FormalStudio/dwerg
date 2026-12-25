@@ -1,8 +1,11 @@
 use std::{
     ffi::OsString,
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd as _, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{Arc, Mutex, atomic::AtomicBool},
     time::Duration,
 };
 
@@ -12,11 +15,11 @@ use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
         wayland_server::{
-            Display, DisplayHandle,
+            Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource,
             backend::{ClientData, ClientId, DisconnectReason},
         },
     },
-    wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
+    wayland::{Dispatch2, GlobalDispatch2, compositor::CompositorClientState, socket::ListeningSocketSource},
 };
 
 use crate::{
@@ -98,7 +101,9 @@ pub(crate) struct ClientState {
     pub kind: Kind,
     /// It has had a window.
     pub had_window: AtomicBool,
-    /// Its process, which keeps its number for us.
+    /// Our end of its connection, to ask the kernel about, until it goes.
+    pub socket: Mutex<Option<OwnedFd>>,
+    /// Its process, which keeps its number for us. None for the shell and the lock.
     pub process: Option<OwnedFd>,
 }
 
@@ -108,6 +113,10 @@ impl ClientData for ClientState {
     fn disconnected(&self, client: ClientId, reason: DisconnectReason) {
         if let DisconnectReason::ProtocolError(error) = reason {
             tracing::warn!(?client, kind = ?self.kind, %error, "a client was disconnected");
+        }
+        // It hears that it was disconnected when the last end is closed.
+        if let Ok(mut socket) = self.socket.lock() {
+            socket.take();
         }
     }
 }
@@ -158,11 +167,15 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
+        // What the compositor starts has one of a pair of sockets, whose other end is the compositor's own by its credentials.
+        let is_ours = matches!(kind, Kind::Shell | Kind::Lock);
+        let socket = Mutex::new(stream.as_fd().try_clone_to_owned().ok());
         let data = Arc::new(ClientState {
             compositor: CompositorClientState::default(),
             kind,
             had_window: AtomicBool::new(false),
-            process: access::process(&stream),
+            socket,
+            process: if is_ours { None } else { access::process(&stream) },
         });
         match self.display.insert_client(stream, data.clone()) {
             Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
@@ -200,7 +213,41 @@ impl State {
     }
 }
 
-smithay::delegate_dispatch2!(State);
+impl<I: Resource, Data: Dispatch2<I, Self>> Dispatch<I, Data> for State {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        object: &I,
+        request: I::Request,
+        data: &Data,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        state.client_said(client);
+        data.request(state, client, object, request, display, init);
+    }
+
+    fn destroyed(state: &mut Self, client: ClientId, object: &I, data: &Data) {
+        data.destroyed(state, client, object);
+    }
+}
+
+impl<I: Resource, Data: GlobalDispatch2<I, Self>> GlobalDispatch<I, Data> for State {
+    fn bind(
+        state: &mut Self,
+        display: &DisplayHandle,
+        client: &Client,
+        object: New<I>,
+        data: &Data,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        data.bind(state, display, client, object, init);
+    }
+
+    fn can_view(client: Client, data: &Data) -> bool {
+        data.can_view(&client)
+    }
+}
 
 /// The compositor with its event loop. The binary runs it; a test or wlcs can turn it by hand.
 pub struct Compositor {
@@ -268,7 +315,7 @@ impl Compositor {
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
             buses: Buses::default(),
-            seats: Seats::new(&dh, options.pointer),
+            seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
             desktop,
             wm: Wm::default(),
@@ -338,6 +385,7 @@ impl State {
         self.look_below_pointer();
         self.look_at_questions();
         self.look_at_inhibitors();
+        self.look_at_methods();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {

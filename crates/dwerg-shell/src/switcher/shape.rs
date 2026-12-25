@@ -28,6 +28,15 @@ pub struct Content {
     pub windows: bool,
     /// Pictures of the windows of the selected app under the tiles.
     pub thumbnails: usize,
+    /// The one of them that is selected.
+    pub window: usize,
+}
+
+/// Things beside each other, of which those at the ends can be out of view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub places: Vec<Bounds<Pixels>>,
+    pub view: Bounds<Pixels>,
 }
 
 /// Where all of it is in the picture.
@@ -35,14 +44,11 @@ pub struct Content {
 pub struct Shape {
     /// How large what is in a tile is.
     pub face: Pixels,
-    /// The tiles, of which those at the ends can be beside the list.
-    pub tiles: Vec<Bounds<Pixels>>,
-    /// What is seen of the tiles.
-    pub view: Bounds<Pixels>,
+    pub tiles: Row,
     /// The icons of windows, which lie under everything else in the picture: a piece of it can only be drawn over a window
     /// when it is nowhere below it.
     pub badges: Vec<Bounds<Pixels>>,
-    pub thumbnails: Vec<Bounds<Pixels>>,
+    pub thumbnails: Row,
     /// The card without the thumbnails and with them.
     pub list: Bounds<Pixels>,
     pub card: Bounds<Pixels>,
@@ -50,29 +56,59 @@ pub struct Shape {
     pub size: Size<Pixels>,
 }
 
-fn row(count: usize, wide: Pixels) -> Pixels {
-    (wide + APART) * count as f32 - APART
+/// How much room so many of this width take beside each other.
+fn length(count: usize, wide: Pixels) -> Pixels {
+    ((wide + APART) * count as f32 - APART).max(px(0.))
+}
+
+impl Row {
+    /// So many of this width. The selected one is in the middle, unless that leaves room at an end.
+    fn new(count: usize, wide: Pixels, selected: usize, view: Bounds<Pixels>) -> Self {
+        let (seen, each) = (view.size.width, wide + APART);
+        let most = (length(count, wide) - seen).max(px(0.));
+        let by = (each * selected as f32 + wide / 2. - seen / 2.).clamp(px(0.), most).floor();
+        let place =
+            |i| Bounds::new(point(view.left() + each * i as f32 - by, view.top()), size(wide, view.size.height));
+        Self { places: (0..count).map(place).collect(), view }
+    }
+
+    /// Whether all of one is seen.
+    pub fn shows(&self, place: Bounds<Pixels>) -> bool {
+        place.left() >= self.view.left() && place.right() <= self.view.right()
+    }
+
+    /// Where one is in the view.
+    pub fn in_view(&self, i: usize) -> Bounds<Pixels> {
+        let place = self.places[i];
+        Bounds { origin: place.origin - self.view.origin, ..place }
+    }
+
+    /// How far it goes on beyond the two ends of the view.
+    pub fn hidden(&self) -> [Pixels; 2] {
+        let ends = self.places.first().zip(self.places.last());
+        ends.map_or([px(0.); 2], |(first, last)| [self.view.left() - first.left(), last.right() - self.view.right()])
+    }
 }
 
 impl Shape {
     /// In a card that is at most this wide, with labels of this height.
     pub fn new(content: Content, most: Pixels, label: Pixels) -> Self {
-        let Content { tiles: count, selected, windows, thumbnails } = content;
+        let Content { tiles: count, selected, windows, thumbnails, window } = content;
         let label = label.ceil();
         let sizes: &[_] = if windows { &WINDOWS } else { &ICONS };
         let inner = most - AROUND * 2.;
         // As wide as it is high, so that there is room for a name.
         let tile = |face: Pixels| face + label + INSIDE * 2.;
-        let fits = sizes.iter().copied().find(|face| row(count, tile(*face)) <= inner);
+        let fits = sizes.iter().copied().find(|face| length(count, tile(*face)) <= inner);
         let face = fits.or(sizes.last().copied()).unwrap_or_default();
-        let (tile, all) = (tile(face), row(count, tile(face)));
+        let (tile, all) = (tile(face), length(count, tile(face)));
         let wide = all.min(inner);
         let list = size(wide + AROUND * 2., tile + AROUND * 2.);
 
         let room = (inner + APART) / thumbnails.max(1) as f32 - APART - INSIDE * 2.;
         let shown = room.floor().clamp(SMALLEST, THUMBNAIL);
         let cell = size(shown + INSIDE * 2., (shown * HIGH).round() + INSIDE * 3. + label);
-        let strip = row(thumbnails, cell.width).min(inner);
+        let strip = length(thumbnails, cell.width).min(inner);
         let (across, down) = match thumbnails {
             0 => (list.width, list.height),
             _ => (list.width.max(strip + AROUND * 2.), list.height + cell.height + AROUND),
@@ -80,36 +116,17 @@ impl Shape {
         let left = ((across - list.width) / 2.).floor();
         let list = Bounds::new(point(left, px(0.)), list);
         let view = Bounds::new(list.origin + point(AROUND, AROUND), size(wide, tile));
-        // The selected one is in the middle, unless that leaves room at an end.
-        let by = ((tile + APART) * selected as f32 + tile / 2. - wide / 2.).clamp(px(0.), all - wide).floor();
-        let tiles = (0..count).map(|i| {
-            let x = view.left() + (tile + APART) * i as f32 - by;
-            Bounds::new(point(x, view.top()), size(tile, tile))
-        });
+        let tiles = Row::new(count, tile, selected, view);
         let badge = (face * BADGE).round();
-        let badges = (0..if windows { count } else { 0 }).map(|i| {
-            // Beside the edge of the card, whose pieces can be drawn a little larger.
-            Bounds::new(point((badge + px(2.)) * i as f32, down + px(2.)), size(badge, badge))
-        });
-        let start = ((across - strip) / 2.).floor();
-        let under = (0..thumbnails).map(|i| {
-            let x = start + (cell.width + APART) * i as f32;
-            Bounds::new(point(x, list.bottom()), cell)
-        });
+        // Each is under its tile, so that they need no more width than the card. Not at the edge of that, whose pieces can be
+        // drawn a little larger.
+        let under = |tile: &Bounds<Pixels>| Bounds::new(point(tile.left(), down + px(2.)), size(badge, badge));
+        let badges: Vec<_> = tiles.places.iter().take(if windows { count } else { 0 }).map(under).collect();
+        let under = Bounds::new(point(((across - strip) / 2.).floor(), list.bottom()), size(strip, cell.height));
+        let thumbnails = Row::new(thumbnails, cell.width, window, under);
         let card = Bounds::new(point(px(0.), px(0.)), size(across, down));
-        let (thumbnails, badges): (Vec<_>, Vec<_>) = (under.collect(), badges.collect());
-        let right = badges.last().map_or(across, |last| last.right().max(across));
         let bottom = badges.last().map_or(down, Bounds::bottom);
-        Self {
-            face,
-            tiles: tiles.collect(),
-            view,
-            badges,
-            thumbnails,
-            list,
-            card,
-            size: size(right.ceil(), bottom.ceil()),
-        }
+        Self { face, tiles, badges, thumbnails, list, card, size: size(across.ceil(), bottom.ceil()) }
     }
 
     /// Where the icon of an app or the picture of a window is in its tile.
@@ -129,24 +146,13 @@ impl Shape {
         let wide = cell.size.width - INSIDE * 2.;
         Bounds::new(cell.origin + point(INSIDE, INSIDE), size(wide, (wide * HIGH).round()))
     }
-
-    /// Whether all of a tile is seen.
-    pub fn shows(&self, tile: Bounds<Pixels>) -> bool {
-        tile.left() >= self.view.left() && tile.right() <= self.view.right()
-    }
-
-    /// How far tiles go on beyond the two ends of the list.
-    pub fn hidden(&self) -> [Pixels; 2] {
-        let ends = self.tiles.first().zip(self.tiles.last());
-        ends.map_or([px(0.); 2], |(first, last)| [self.view.left() - first.left(), last.right() - self.view.right()])
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const APPS: Content = Content { tiles: 3, selected: 1, windows: false, thumbnails: 0 };
+    const APPS: Content = Content { tiles: 3, selected: 1, windows: false, thumbnails: 0, window: 0 };
     const LABEL: Pixels = px(19.);
 
     fn shape(content: Content, most: f32) -> Shape {
@@ -157,8 +163,9 @@ mod tests {
     fn three_apps_are_as_large_as_in_gnome() {
         let shape = shape(APPS, 1896.);
         assert_eq!((shape.size, shape.face), (size(px(431.), px(153.)), px(96.)));
-        assert_eq!(shape.tiles[0], Bounds::new(point(px(13.), px(13.)), size(px(127.), px(127.))));
-        assert_eq!(shape.tiles[1].left() - shape.tiles[0].left(), px(139.));
+        let tiles = &shape.tiles.places;
+        assert_eq!(tiles[0], Bounds::new(point(px(13.), px(13.)), size(px(127.), px(127.))));
+        assert_eq!(tiles[1].left() - tiles[0].left(), px(139.));
     }
 
     #[test]
@@ -170,8 +177,8 @@ mod tests {
         );
         let ends = |selected| {
             let shape = shape(Content { tiles: 60, selected, ..APPS }, 1896.);
-            assert!(shape.size.width <= px(1896.) && shape.shows(shape.tiles[selected]));
-            shape.hidden().map(|hidden| hidden > px(0.))
+            assert!(shape.size.width <= px(1896.) && shape.tiles.shows(shape.tiles.places[selected]));
+            shape.tiles.hidden().map(|hidden| hidden > px(0.))
         };
         assert_eq!([0, 30, 59].map(ends), [[false, true], [true, true], [true, false]]);
     }
@@ -180,14 +187,26 @@ mod tests {
     fn thumbnails_are_under_the_list_which_stays_where_it_is() {
         let with = |thumbnails| shape(Content { thumbnails, ..APPS }, 1896.);
         let (two, many) = (with(2), with(12));
-        assert_eq!(two.thumbnails[0].size.width, px(268.));
+        assert_eq!(two.thumbnails.places[0].size.width, px(268.));
         // The compositor puts the middle of the list in the middle of the display, so the rest is as wide on both sides.
         for shape in [&two, &many] {
             assert!((shape.list.center().x - shape.card.center().x).abs() <= px(1.));
-            assert!(shape.thumbnails.iter().all(|cell| cell.left() >= px(13.) && cell.right() <= shape.card.right()));
-            assert!(shape.thumbnails[0].top() >= shape.tiles[0].bottom() && shape.size.width <= px(1896.));
+            let (cells, tiles) = (&shape.thumbnails.places, &shape.tiles.places);
+            assert!(cells.iter().all(|cell| cell.left() >= px(13.) && cell.right() <= shape.card.right()));
+            assert!(cells[0].top() >= tiles[0].bottom() && shape.size.width <= px(1896.));
         }
-        assert!(many.thumbnails[0].size.width < px(268.));
+        assert!(many.thumbnails.places[0].size.width < px(268.));
+    }
+
+    #[test]
+    fn thumbnails_that_do_not_fit_go_by_with_the_selected_one() {
+        let ends = |window| {
+            let shape = shape(Content { thumbnails: 60, window, ..APPS }, 1896.);
+            let row = &shape.thumbnails;
+            assert!(shape.size.width <= px(1896.) && row.shows(row.places[window]) && row.view.left() == px(13.));
+            row.hidden().map(|hidden| hidden > px(0.))
+        };
+        assert_eq!([0, 30, 59].map(ends), [[false, true], [true, true], [true, false]]);
     }
 
     #[test]
@@ -197,6 +216,9 @@ mod tests {
         assert!(
             shape.badges.iter().all(|badge| badge.top() > shape.card.bottom() && badge.right() <= shape.size.width)
         );
-        assert_eq!(shape.badge(shape.tiles[0]).bottom_right(), shape.face(shape.tiles[0]).bottom_right());
+        // The compositor gives no more than there is, and a picture that has less room than it needs is not shown.
+        assert!(self::shape(Content { tiles: 200, windows: true, ..APPS }, 776.).size.width <= px(776.));
+        let tile = shape.tiles.places[0];
+        assert_eq!(shape.badge(tile).bottom_right(), shape.face(tile).bottom_right());
     }
 }
