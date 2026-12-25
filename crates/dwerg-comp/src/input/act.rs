@@ -57,7 +57,7 @@ impl State {
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
             Action::RestoreShortcuts => self.restore_shortcuts(),
-            // Each is of the package that the test of the table names beside it.
+            // The record of each says which package it waits for.
             Action::Switch { .. }
             | Action::Move
             | Action::Resize

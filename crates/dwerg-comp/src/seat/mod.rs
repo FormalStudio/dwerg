@@ -45,7 +45,6 @@ pub(crate) struct Pressed {
     /// None when it was the empty desktop.
     pub client: Option<ClientId>,
     pub first: Serial,
-    pub last: Serial,
 }
 
 /// The one seat.
@@ -82,6 +81,12 @@ pub struct Seats {
 }
 
 impl Seats {
+    /// Whether a button or a finger is down.
+    pub(crate) fn are_down(&self) -> bool {
+        let buttons = !self.pressed_buttons.is_empty() || !self.swallowed_buttons.is_empty();
+        buttons || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
+    }
+
     pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
@@ -178,7 +183,7 @@ impl State {
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() {
+        if self.drags() || self.has_window() {
             return None;
         }
         self.under(at).filter(|(surface, _)| self.menus_let(surface))
@@ -196,6 +201,9 @@ impl State {
         self.set_pointer(to);
         if self.pointer_holds() {
             self.drag_moved(to);
+        }
+        if self.pointer_has_window() {
+            self.window_dragged(to);
         }
         self.pointer_drags(to);
         self.seats.sent = None;
@@ -331,17 +339,27 @@ impl State {
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
+        if !pressed {
+            self.hand_rests();
+        }
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
             return self.drop_drag();
-        } else if pressed && self.drags() {
+        } else if !pressed && self.holds_window(Holder::Button(button)) {
+            self.seats.swallowed_buttons.remove(&button);
+            return self.drop_window();
+        } else if pressed && (self.drags() || self.has_window()) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         // What was pressed on before keeps the pointer until all buttons are up.
         let begins = pressed && !pointer.is_grabbed();
         if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
+            self.seats.swallowed_buttons.insert(button);
+            return;
+        }
+        if begins && self.window_grabbed(button) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
@@ -371,16 +389,24 @@ impl State {
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
-            self.note_press(pointer.current_focus().as_ref(), event.serial);
+            self.note_touch(pointer.current_focus().as_ref(), event.serial);
         }
     }
 
+    /// A button or a finger went down.
+    fn note_touch(&mut self, on: Option<&WlSurface>, serial: Serial) {
+        self.typing_ends();
+        self.note_press(on, serial);
+        self.app_acted_on(on, false);
+    }
+
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
+        self.app_used(on);
         let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
         self.client_was_used(client.as_ref());
-        self.seats.pressed = Some(Pressed { client, first, last });
+        self.seats.pressed = Some(Pressed { client, first });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
@@ -390,8 +416,8 @@ impl State {
 
     /// A button came up that no finger let go of. What the desktop would do for a click or a drop is not done.
     pub(crate) fn button_lost(&mut self, button: u32) {
-        if self.holds(Holder::Button(button)) {
-            self.cancel_drag();
+        if self.holds(Holder::Button(button)) || self.holds_window(Holder::Button(button)) {
+            self.empty_hands();
         }
         self.overview_press_cancelled(|hand| hand == Hand::Button(button));
         self.pointer_button(button, false);
@@ -424,7 +450,7 @@ impl State {
             self.key_was_let_go(key);
         }
         let ended = pressed
-            && (key == ESCAPE && self.cancel_drag()
+            && (key == ESCAPE && self.empty_hands()
                 || self.key_is_bound(key)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
@@ -434,12 +460,20 @@ impl State {
                 self.forget_commits();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
-            keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
+            let mut typed = None;
+            keyboard.input::<(), _>(self, code, state, serial, time, |_, modifiers, key| {
+                typed = Some((key.modified_sym(), *modifiers));
+                FilterResult::Forward
+            });
+            if let Some((key, modifiers)) = typed.filter(|_| pressed) {
+                self.key_typed(key, modifiers);
+            }
             self.look_at_layout();
             self.look_at_num_lock();
             return false;
         }
         if pressed {
+            self.typing_ends();
             self.seats.taken_keys.insert(key);
         }
         let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {

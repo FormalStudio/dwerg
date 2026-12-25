@@ -3,7 +3,7 @@
 //! All of it hangs from two progresses, the overview and the switch between the workspaces of an output. When the layout
 //! changes in the overview, what has another place goes there from where it is, with the speed it has.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::{Curve, Motion, Release, Sample, Style, Time};
 use dwerg_layout::{Change, Desktop, OutputId, Picker, Point, Rect, Size, View, WindowId, WorkspaceId};
@@ -63,7 +63,7 @@ pub(super) struct Screen {
 pub(super) struct Space {
     pub id: WorkspaceId,
     /// One in each of [`WINDOW_LAYERS`].
-    nodes: [NodeId; 3],
+    pub nodes: [NodeId; 3],
     /// What clips the wallpaper, which is in it.
     pub back: NodeId,
     place: Place,
@@ -85,12 +85,31 @@ struct Place {
 pub(super) struct Shown {
     pub node: NodeId,
     pub output: OutputId,
-    workspace: WorkspaceId,
-    layer: usize,
+    pub workspace: WorkspaceId,
+    /// Which of [`WINDOW_LAYERS`].
+    pub layer: usize,
     size: Size,
     x: Number,
     y: Number,
     scale: Number,
+}
+
+/// Where the screen has a window on the desktop.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Seen {
+    pub rect: Rect,
+    /// The size of its picture when that is stretched to the rectangle.
+    pub picture: Option<Size>,
+}
+
+impl Seen {
+    /// Across and down.
+    fn stretch(&self) -> (f64, f64) {
+        let share = |to: f64, from: f64| if from > 0. { to / from } else { 1. };
+        self.picture.map_or((1., 1.), |picture| {
+            (share(self.rect.width, picture.width), share(self.rect.height, picture.height))
+        })
+    }
 }
 
 type Follows = (ProgressId, ProgressId);
@@ -294,27 +313,44 @@ impl DesktopState {
         self.arrange(scene, now);
     }
 
+    /// Has the nodes follow what the screen has elsewhere than the layout: these windows before, others now.
+    pub(super) fn show_again(&mut self, scene: &mut Scene, before: impl Iterator<Item = WindowId>, now: Time) {
+        if self.play {
+            return self.arrange(scene, now);
+        }
+        let windows: BTreeSet<_> = before.chain(self.seen.keys().copied()).collect();
+        windows.into_iter().for_each(|id| self.put_window(scene, id));
+    }
+
+    /// Where the screen has a window on the desktop.
+    pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
+        let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture: None });
+        self.seen.get(&id).copied().or_else(own)
+    }
+
     /// A window that is nowhere but on the desktop has another place there.
     fn put_window(&mut self, scene: &mut Scene, id: WindowId) {
-        let Some((window, shown)) = self.layout.window(id).zip(self.windows.get_mut(&id)) else { return };
+        let Some((seen, shown)) = self.seen(id).zip(self.windows.get_mut(&id)) else { return };
         let Some(on) = self.layout.output(shown.output) else { return };
         if is_sticky(&self.layout, id) {
             return self.arrange(scene, Time::ZERO);
         }
-        shown.size = window.rect.size();
-        shown.x = Number::new(vec![Aim::Fixed(window.rect.x - on.rect.x)]);
-        shown.y = Number::new(vec![Aim::Fixed(window.rect.y - on.rect.y)]);
+        let (x, y) = (seen.rect.x - on.rect.x, seen.rect.y - on.rect.y);
+        shown.size = seen.rect.size();
+        (shown.x, shown.y) = (Number::new(vec![Aim::Fixed(x)]), Number::new(vec![Aim::Fixed(y)]));
         if let Some(node) = scene.node_mut(shown.node) {
-            node.rect =
-                Rect::new(window.rect.x - on.rect.x, window.rect.y - on.rect.y, window.rect.width, window.rect.height)
-                    .into();
+            let (size, stretch) = (seen.picture.unwrap_or(seen.rect.size()), seen.stretch());
+            node.rect = Rect::new(x, y, size.width, size.height).into();
+            node.transform.stretch = (stretch.0.into(), stretch.1.into());
         }
+        self.spread(scene, id);
     }
 
     /// Lays out everything on every output.
     pub(super) fn arrange(&mut self, scene: &mut Scene, now: Time) {
         let outputs: Vec<_> = self.layout.outputs().map(|output| output.id).collect();
         outputs.into_iter().for_each(|output| self.arrange_output(scene, output, now));
+        self.spread_all(scene);
     }
 
     /// Whether a switch of an output is on its way, or under a finger.
@@ -432,15 +468,17 @@ impl DesktopState {
                 continue;
             };
             let Some(window) = self.layout.window(id) else { continue };
-            let size = window.rect.size();
+            let Some(seen) = self.seen(id) else { continue };
+            let (size, stretch) = (seen.rect.size(), seen.stretch());
             let layer = Layer::of_window(self.layout.level(id), self.layout.is_over_panel(id), rested);
             let layer = WINDOW_LAYERS.iter().position(|other| *other == layer).unwrap_or(0);
             let parent = space.nodes[layer];
             let desktop = plans[0].windows.get(&id).copied();
-            let home =
-                desktop.unwrap_or(Rect { x: window.rect.x - shape.0.x, y: window.rect.y - shape.0.y, ..window.rect });
+            let own = Rect { x: seen.rect.x - shape.0.x, y: seen.rect.y - shape.0.y, ..seen.rect };
+            let home = desktop.filter(|_| !self.seen.contains_key(&id)).unwrap_or(own);
             let hovered = self.hovered == Some(id);
             let place = |view: usize| match plans[view].windows.get(&id) {
+                Some(_) if view == View::Desktop as usize => home,
                 Some(rect) if view == View::Windows as usize && hovered => {
                     let more = (rect.width + 2. * HOVER) / rect.width.max(1.);
                     rect.centered(Size::new(rect.width * more, rect.height * more))
@@ -491,7 +529,7 @@ impl DesktopState {
             let (x, y, scale) = (number(x, 0), number(y, 1), number(scale, 2));
             // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is
             // dragged.
-            let snap = if self.layout.is_placed(id) { Snap::Edges } else { Snap::Size };
+            let placed = self.layout.is_placed(id);
             let node = match known {
                 Some(shown) => {
                     if (shown.workspace, shown.layer, shown.output) != (on, layer, output) {
@@ -512,13 +550,18 @@ impl DesktopState {
                 node.rect = RectValue {
                     x: value(&shown.x),
                     y: value(&shown.y),
-                    width: size.width.into(),
-                    height: size.height.into(),
+                    width: (size.width / stretch.0).into(),
+                    height: (size.height / stretch.1).into(),
                 };
                 node.transform.origin = Point::default();
                 node.transform.scale = value(&shown.scale);
+                node.transform.stretch = (stretch.0.into(), stretch.1.into());
                 node.visible = desktop.is_some();
-                node.snap = snap;
+                node.snap = match node.snap {
+                    _ if placed => Snap::Edges,
+                    Snap::SizeFrom { .. } => node.snap,
+                    _ => Snap::Size,
+                };
                 let shows = |view| if view == 0 || listed { 1. } else { 0. };
                 let shows = Number::new((0..plans.len()).map(|view| Aim::Fixed(shows(view))).collect());
                 node.opacity = value(&shows);
@@ -571,6 +614,12 @@ impl DesktopState {
         if let Some(node) = scene.node_mut(space.back) {
             node.radius = Corners::<f64>::from(0.).map(|_| radius.clone());
         }
+    }
+
+    /// The node that the windows of a workspace are in, unless they are over the panel.
+    pub(crate) fn windows_of(&self, workspace: WorkspaceId) -> Option<NodeId> {
+        let mut spaces = self.screens.values().flat_map(|screen| &screen.spaces);
+        spaces.find(|space| space.id == workspace).map(|space| space.nodes[0])
     }
 
     /// The nodes whose children are the wallpaper: one of each workspace, one for an output without any, and the blurred

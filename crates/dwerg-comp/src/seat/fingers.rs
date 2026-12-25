@@ -47,7 +47,7 @@ impl State {
         self.seats.fingers.insert(finger, Down { serial, at, on });
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
-        self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
+        self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
     }
@@ -56,6 +56,9 @@ impl State {
     pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
+        }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            return self.window_dragged(to);
         }
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
@@ -68,6 +71,7 @@ impl State {
     /// A finger was lifted from a screen.
     pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
+        self.hand_rests();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
@@ -76,6 +80,9 @@ impl State {
         if self.holds(Holder::Finger(slot(finger))) {
             self.drop_drag();
         }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            self.drop_window();
+        }
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);
@@ -83,7 +90,8 @@ impl State {
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub(crate) fn touch_cancelled(&mut self) {
-        self.cancel_drag();
+        self.hand_rests();
+        self.empty_hands();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));
         self.lose_fingers();
@@ -98,10 +106,10 @@ impl State {
         }
     }
 
-    /// The finger that was put down with a serial, and where.
-    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point)> {
+    /// The finger that was put down with a serial, where, and on what.
+    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
-        fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at))
+        fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at, down.on.as_ref()))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.

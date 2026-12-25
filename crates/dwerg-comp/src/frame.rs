@@ -273,6 +273,7 @@ impl State {
         // What is let go of now belongs to this frame, and plans no other one.
         progress.stage = Stage::Drawn;
         self.release_due(output, shown_at);
+        self.pull_with_frame();
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
@@ -540,12 +541,24 @@ impl State {
         self.replan();
     }
 
+    /// The trees that an output shows a part of and whose own output has the rest. That one gives them their pace.
+    fn paced_elsewhere(&self, output: OutputId) -> Vec<WlSurface> {
+        let guests = self.desktop.guests(output).filter_map(|id| {
+            let (root, home) = (self.xdg.surface(id)?, self.frames.outputs.get(&self.window_output(id)?)?);
+            let (_, nodes) = self.surfaces.trees().find(|(other, _)| *other == root)?;
+            home.shows(&nodes).then(|| root.clone())
+        });
+        guests.collect()
+    }
+
     fn take_feedback(&mut self, output: OutputId) {
+        let elsewhere = self.paced_elsewhere(output);
         let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
         let mut feedback = OutputPresentationFeedback::new(on);
-        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
+        let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
+        for (surface, _) in shown {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
@@ -560,6 +573,7 @@ impl State {
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
         let refresh = self.backend.refresh(output);
+        let elsewhere = self.paced_elsewhere(output);
         if let Some(Stage::Failed(again)) = self.frames.outputs.get(&output).map(|progress| progress.stage) {
             self.cancel(again);
         }
@@ -576,7 +590,8 @@ impl State {
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
-        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
+        let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
+        for (surface, _) in shown {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
         if presented.seen {
@@ -591,7 +606,10 @@ impl State {
     /// so a client that commits all the time still draws no more often.
     pub(crate) fn frame_unseen(&mut self, root: &WlSurface, nodes: &[NodeId], wait: Duration) {
         let (shown, now) = (self.frames.shows(nodes), self.now());
-        self.fifo.note_shown(root, shown, now);
+        let watched = shown || self.is_captured(root);
+        if self.fifo.note_shown(root, watched, now) {
+            self.window_in_sight(root, watched);
+        }
         if shown || !wants_frame(root) {
             return self.forget_unseen(root);
         }

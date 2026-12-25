@@ -1,7 +1,8 @@
 //! The compositor with its test control socket, as [`Desk`](dwerg_test::Desk) starts it:
-//! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`.
+//! `dwerg-desk <control socket> <wayland socket> <real|virtual> <output>... [-- <shell> <argument>...]`. The settings are
+//! `settings.toml` beside the control socket.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, path::PathBuf};
 
 use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
@@ -11,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).init();
     let mut arguments = std::env::args_os().skip(1);
     let mut next = || arguments.next().ok_or("too few arguments");
-    let control = next()?.into();
+    let control = PathBuf::from(next()?);
     let socket = next()?.to_string_lossy().into_owned();
     let clock = if next()? == "virtual" { ClockKind::Virtual } else { ClockKind::Real };
     let mut outputs = Vec::new();
@@ -23,7 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             outputs.push(argument.to_string_lossy().parse()?);
         }
     }
-    let options = Options { socket: Some(socket), clock, shell, control: Some(control), ..Default::default() };
+    let settings = Some(control.with_file_name("settings.toml"));
+    let options =
+        Options { socket: Some(socket), clock, shell, settings, control: Some(control), ..Default::default() };
     Compositor::new(options, |_| Headless::open(&outputs, clock))?.run()?;
     Ok(())
 }

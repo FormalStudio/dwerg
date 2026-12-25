@@ -91,13 +91,16 @@ impl Fifo {
         self.seen.remove(&output);
     }
 
-    /// Whether a tree of surfaces is in a frame.
-    pub(crate) fn note_shown(&mut self, root: &WlSurface, shown: bool, now: Time) {
+    /// Whether somebody sees a tree of surfaces. Says whether that is news.
+    pub(crate) fn note_shown(&mut self, root: &WlSurface, shown: bool, now: Time) -> bool {
         if shown {
-            self.hidden.remove(root);
-        } else {
-            self.hidden.entry(root.clone()).or_insert(now);
+            return self.hidden.remove(root).is_some();
         }
+        let news = !self.hidden.contains_key(root);
+        if news {
+            self.hidden.insert(root.clone(), now);
+        }
+        news
     }
 }
 
