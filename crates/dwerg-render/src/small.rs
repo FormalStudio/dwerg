@@ -81,6 +81,21 @@ impl Small {
     }
 }
 
+/// Whether a picture of which so many texels fall on a pixel of the screen is drawn from its mipmaps.
+pub(crate) fn is_for(texels: f64) -> bool {
+    texels > 2.001
+}
+
+/// How many texels of the picture the filter takes one of them beyond its place then, along each axis of the texture. It is
+/// in one texel of the coarser of the two mipmaps that are mixed, which goes on to half of the next one.
+pub(crate) fn reach(size: (f64, f64), texels: f64) -> (f64, f64) {
+    let first = (half(size.0 as i32), half(size.1 as i32));
+    // Drivers do not work out the level to the last bit.
+    let level = ((texels / 2.).log2() + 0.01).ceil().clamp(0., f64::from(levels(first) - 1)) as u32;
+    let side = |whole: f64, first: i32| whole / f64::from((first >> level).max(1));
+    (1.5 * side(size.0, first.0), 1.5 * side(size.1, first.1))
+}
+
 fn mipmaps(gles: &mut GlesRenderer, of: &GlesTexture) -> Result<(), GlesError> {
     gles.with_context(|gl| {
         // SAFETY: the context is current and the texture belongs to it.
