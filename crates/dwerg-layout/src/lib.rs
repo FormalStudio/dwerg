@@ -13,22 +13,35 @@
 //!   output is connected, windows wait on one that nobody sees and come back with the next.
 //! * Each output shows one of its workspaces, and has them as [`Rules`] say.
 //! * The focus is on a window that can be seen and is in the lists, or on none. A dialog is over its parent.
+//! * A window has one leaf at most, in the [`Arrangement`] of its workspace. Windows that a [`Layout`] arranges do not
+//!   overlap, and none is smaller than it can be. One without room floats.
 //! * The [`Change`]s name everything that is different, once, and nothing that is not.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod arrangement;
 mod desktop;
+mod free;
 mod geometry;
+mod laid;
+mod layout;
 mod model;
 mod overview;
+mod resolve;
 mod rules;
 mod stacking;
+mod together;
 mod workspaces;
 
-pub use desktop::{Change, Command, Desktop};
+pub use arrangement::{Arrangement, Axis, Column, Node, Side};
+pub use desktop::{Change, Command, Desktop, Spot};
+pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
+pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Tiling};
 pub use model::{
-    Edges, Level, NewWindow, Output, OutputId, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Edges, Given, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 pub use overview::{Picker, Placement, Strip, View};
+pub use resolve::{Extent, Resolved, Scroll};
 pub use rules::{Count, Displays, Pin, Rules};
+pub use together::Together;

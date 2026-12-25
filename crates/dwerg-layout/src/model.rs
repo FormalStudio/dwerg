@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use crate::{Insets, Point, Rect, Size};
+use crate::{Insets, Point, Rect, Side, Size};
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -92,8 +92,7 @@ pub struct Workspace {
     pub windows: Vec<WindowId>,
 }
 
-/// What a window is at the moment. Every combination is possible; fullscreen counts before maximized, and that before
-/// a tile.
+/// What a window is at the moment. Every combination is possible, and fullscreen counts before maximized.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WindowState {
     /// Not shown, but in the switcher.
@@ -106,8 +105,6 @@ pub struct WindowState {
     pub level: Level,
     /// On every workspace of its output: it is always on the active one, and comes along when that changes.
     pub sticky: bool,
-    /// At an edge of the work area.
-    pub tile: Option<Tile>,
 }
 
 /// What a window is over. Within a level the one used last is in front.
@@ -122,13 +119,61 @@ pub enum Level {
     OverFullscreen,
 }
 
-/// The half of the work area a window fills.
+/// The half or the quarter of the work area that a window has among free windows. A border that was pulled makes it
+/// another share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
-    /// The left one.
+    /// The left half.
     Left,
-    /// The right one.
+    /// The right half.
     Right,
+    /// The upper half.
+    Top,
+    /// The lower half.
+    Bottom,
+    /// The upper left quarter.
+    TopLeft,
+    /// The upper right quarter.
+    TopRight,
+    /// The lower left quarter.
+    BottomLeft,
+    /// The lower right quarter.
+    BottomRight,
+}
+
+impl Tile {
+    /// Where it lies from side to side and from top to bottom. A half has one of the two.
+    pub(crate) fn sides(self) -> (Option<Side>, Option<Side>) {
+        let x = match self {
+            Self::Left | Self::TopLeft | Self::BottomLeft => Some(Side::Left),
+            Self::Right | Self::TopRight | Self::BottomRight => Some(Side::Right),
+            Self::Top | Self::Bottom => None,
+        };
+        let y = match self {
+            Self::Top | Self::TopLeft | Self::TopRight => Some(Side::Top),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(Side::Bottom),
+            Self::Left | Self::Right => None,
+        };
+        (x, y)
+    }
+
+    /// The one that is nearest to a place in the area.
+    pub(crate) fn nearest(place: Rect, area: Rect) -> Self {
+        let (middle, of) = (place.center(), area.center());
+        let (left, top) = (middle.x < of.x, middle.y < of.y);
+        let high = place.height > 0.9 * area.height;
+        let wide = place.width > 0.9 * area.width && !high;
+        match (left, top) {
+            (true, _) if high => Self::Left,
+            (false, _) if high => Self::Right,
+            (_, true) if wide => Self::Top,
+            (_, false) if wide => Self::Bottom,
+            (true, true) => Self::TopLeft,
+            (false, true) => Self::TopRight,
+            (true, false) => Self::BottomLeft,
+            (false, false) => Self::BottomRight,
+        }
+    }
 }
 
 /// The sides of a window that touch an edge of the work area or a neighbour, where it needs no corners and no shadow.
@@ -158,14 +203,79 @@ pub struct Window {
     /// Where it belongs on the desktop, without its shadow. Never where it is during a motion. It may lie partly or
     /// wholly outside of its output, which is always that of its workspace and never found from this.
     pub rect: Rect,
-    /// The place and size it goes back to from maximized, fullscreen or a tile.
+    /// The place and size of its own it goes back to from maximized, fullscreen or a tile of any layout.
     pub restore: Option<Rect>,
+    /// Where the user put it, for as long as it is on another output, or on that one with another size. Its place there is
+    /// found from this, and it is back at its own when the output is.
+    pub given: Option<Given>,
+    /// For a dialog of a window that has a tile: how it lies to that one. It goes along with it, and its place is found
+    /// from this.
+    pub over: Option<Over>,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.
     pub max_size: Option<Size>,
     /// Whether the dash, the switcher and the overview have it. One in no list is drawn, but never has the focus.
     pub listed: bool,
+    /// Whether the user or a rule said that it floats where windows are laid out, or that it does not.
+    pub floats: Option<bool>,
+    /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
+    /// says of itself later.
+    pub loose: bool,
+    /// How many windows were opened before it.
+    pub opened: u32,
+}
+
+/// Where the user put a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Given {
+    /// Its place within the output.
+    pub place: Rect,
+    /// The output.
+    pub output: OutputId,
+    /// The size that one had.
+    pub size: Size,
+}
+
+/// Where a dialog lies.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Over {
+    /// The window it goes along with.
+    pub window: WindowId,
+    /// From the middle of that window to the dialog's upper left corner.
+    pub at: Point,
+}
+
+impl Over {
+    /// How a place lies to a window.
+    pub(crate) fn new(window: &Window, place: Rect) -> Self {
+        let middle = middle(window);
+        Self { window: window.id, at: Point::new(place.x - middle.x, place.y - middle.y) }
+    }
+
+    /// The place that lies like this to a window.
+    pub(crate) fn place(self, window: &Window, size: Size) -> Rect {
+        let middle = middle(window);
+        Rect::new(middle.x + self.at.x, middle.y + self.at.y, size.width, size.height)
+    }
+}
+
+/// On a whole pixel.
+fn middle(window: &Window) -> Point {
+    let middle = window.rect.center();
+    Point::new(middle.x.floor(), middle.y.floor())
+}
+
+impl Window {
+    /// Whether nothing but the place is different.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        *self == Self { rect: self.rect, restore: self.restore, given: self.given, over: self.over, ..other.clone() }
+    }
+
+    /// Its own place and size, whatever the desktop gives it now.
+    pub(crate) fn own(&mut self) -> &mut Rect {
+        self.restore.as_mut().unwrap_or(&mut self.rect)
+    }
 }
 
 /// What is known of a window before it has a place.
@@ -192,4 +302,6 @@ pub struct NewWindow {
     pub focus: bool,
     /// Whether the dash, the switcher and the overview have it. An app's own notification or a tool palette asks for none of them.
     pub listed: bool,
+    /// Whether a rule says that it floats where windows are laid out, or that it does not. None to go by what it is.
+    pub floats: Option<bool>,
 }
