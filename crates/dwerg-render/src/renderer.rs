@@ -150,6 +150,7 @@ impl Renderer {
     /// Draws with a renderer that a backend made. Compiles all shaders there are.
     pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
         let tools = Rc::new(Tools::new(&mut gles)?);
+        Small::prepare(&mut gles)?;
         let (pictures, seen) = (BTreeMap::new(), BTreeMap::new());
         Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, shown: BTreeMap::new(), frames: 0, failed: false })
     }
