@@ -5,7 +5,6 @@
 
 use std::path::PathBuf;
 
-use dwerg_settings::{Origin, Settings};
 use dwerg_shell::{
     Shell,
     model::{Desktop, Layout, Overview},
@@ -25,13 +24,11 @@ fn main() {
     // A glyph keeps the name for as long as the program runs.
     let (asks, icons): (Vec<&str>, _) =
         arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
-    let written = std::fs::read_to_string(&file).expect("the settings");
-    let (settings, mistakes) = Settings::from_layers([(Origin::User, written)], &Settings::default());
-    mistakes.iter().for_each(|mistake| tracing::error!("{mistake}"));
     gpui_platform::application().run(move |cx: &mut App| {
+        let (settings, changes) = dwerg_shell::settings::read(&file);
         let shown = Shown {
             desktop: cx.new(|_| Desktop::default()),
-            clock: cx.new(|_| Clock { spoken: text.clone(), text }),
+            clock: cx.new(|_| Clock::still(text)),
             status: cx.new(|_| match icons.is_empty() {
                 true => Status::default(),
                 false => {
@@ -41,6 +38,7 @@ fn main() {
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
+        changes.reach(&shell, cx);
         let mut two = asks.contains(&"focus-layouts");
         if two {
             let layouts = [("en", "English"), ("es", "Spanish")];

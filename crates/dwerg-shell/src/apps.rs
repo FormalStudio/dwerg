@@ -53,6 +53,8 @@ pub struct Apps {
     /// The last change on its way there, and how many there were.
     saves: Task<()>,
     changes: usize,
+    /// Whether one of them is not there yet.
+    saving: bool,
     /// Until they are read there is no telling which pins are apps.
     installed: Option<AllApps>,
     /// Those that are pinned and all that run, also when the dash leaves the latter out.
@@ -70,6 +72,7 @@ impl Apps {
                 file,
                 saves: Task::ready(()),
                 changes: 0,
+                saving: false,
                 installed: None,
                 entries: Vec::new(),
             }
@@ -101,6 +104,17 @@ impl Apps {
         })
         .detach();
         this
+    }
+
+    /// Has other settings. Pins that are on their way into the file are newer than those that come from it.
+    pub fn set_dock(&mut self, dock: &Dock, cx: &mut Context<Self>) {
+        let pinned = if self.saving { self.dock.pinned.clone() } else { dock.pinned.clone() };
+        let same = self.dock.running == dock.running;
+        self.dock = Dock { pinned, ..dock.clone() };
+        self.refresh(cx);
+        if !same {
+            cx.notify();
+        }
     }
 
     /// Those in the dash: the pinned ones and then the others, in the order they were opened in.
@@ -200,21 +214,27 @@ impl Apps {
         self.refresh(cx);
         let Some(file) = self.file.clone() else { return };
         self.changes += 1;
+        self.saving = true;
         let (number, before) = (self.changes, std::mem::replace(&mut self.saves, Task::ready(())));
         self.saves = cx.spawn(async move |apps, cx| {
             before.await;
             let shown = file.display().to_string();
-            match cx.background_spawn(async move { write_pin(&file, &change, &unsaid) }).await {
-                // The user may have changed others in the file.
-                Ok(pinned) => drop(apps.update(cx, |apps, cx| {
-                    if apps.changes == number {
+            let written = cx.background_spawn(async move { write_pin(&file, &change, &unsaid) }).await;
+            // Some have a file that a program makes for them. The pins are then as they are until that file changes.
+            if let Err(error) = &written {
+                tracing::error!("the change of a pinned app is not saved in {shown}: {error}");
+            }
+            let last = apps.update(cx, |apps, cx| {
+                if apps.changes == number {
+                    apps.saving = false;
+                    // The user may have changed others in the file.
+                    if let Ok(pinned) = written {
                         apps.dock.pinned = pinned;
                         apps.refresh(cx);
                     }
-                })),
-                // Some have a file that a program makes for them. The pins are then as they are until the session ends.
-                Err(error) => tracing::error!("the change of a pinned app is not saved in {shown}: {error}"),
-            }
+                }
+            });
+            last.ok();
         });
     }
 

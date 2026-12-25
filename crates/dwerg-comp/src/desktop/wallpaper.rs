@@ -27,6 +27,8 @@ type Pixel = (i32, i32);
 #[derive(Debug, Default)]
 pub(super) struct Wallpaper {
     path: Option<PathBuf>,
+    /// The one while the settings name none.
+    usual: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
     change: u64,
     /// The pictures of the one in use, by their size.
@@ -95,9 +97,18 @@ fn cut(picture: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
 }
 
 impl State {
-    /// Shows a picture behind the windows, or none. It is there as soon as it is read, and until then what was there is.
+    /// Has this picture behind the windows while the settings name none, or a plain colour.
     pub fn set_wallpaper(&mut self, path: Option<PathBuf>) {
+        self.desktop.wallpaper.usual = path;
+        self.show_wallpaper();
+    }
+
+    /// Shows the picture that the settings have for the style of now. It is there as soon as it is read, and until then
+    /// what was there is.
+    pub(crate) fn show_wallpaper(&mut self) {
+        let path = self.settings.appearance.picture().map(Path::to_owned);
         let wallpaper = &mut self.desktop.wallpaper;
+        let path = path.or_else(|| wallpaper.usual.clone());
         if wallpaper.path == path {
             return;
         }

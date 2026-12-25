@@ -1393,6 +1393,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dwerg-comp",
+ "dwerg-settings",
  "dwerg-tty",
  "tracing-subscriber",
 ]

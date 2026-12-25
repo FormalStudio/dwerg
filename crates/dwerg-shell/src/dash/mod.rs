@@ -263,6 +263,12 @@ impl Dash {
         dash
     }
 
+    /// Has icons of another size at most, and room for those of the style.
+    pub fn set_largest(&mut self, largest: Option<u32>, cx: &mut Context<Self>) {
+        self.largest = largest;
+        self.refresh(cx);
+    }
+
     /// The display it is on.
     pub fn display(&self) -> DisplayId {
         self.display

@@ -19,6 +19,7 @@ pub mod panel;
 mod parts;
 mod previews;
 mod search;
+pub mod settings;
 mod shell;
 pub mod surface;
 mod words;

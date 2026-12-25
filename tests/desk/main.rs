@@ -10,6 +10,7 @@
 //! | `overview` | 1F |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
+//! | `settings` | 2G |
 //! | `roles`, `windows` | 1C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
@@ -29,6 +30,7 @@ mod previews;
 mod protocols;
 mod roles;
 mod search;
+mod settings;
 mod shell;
 mod stage;
 mod windows;

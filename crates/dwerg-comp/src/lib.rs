@@ -38,6 +38,7 @@ pub mod output;
 pub mod process;
 pub mod protocols;
 pub mod seat;
+mod settings;
 pub mod shell;
 pub mod shell_process;
 mod state;

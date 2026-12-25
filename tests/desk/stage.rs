@@ -105,6 +105,16 @@ impl Scene<'_> {
 }
 
 impl Stage {
+    /// Puts other settings into the file that the shell follows, and waits until it has drawn with them.
+    pub fn follow(&self, text: &str) {
+        let before: u64 = self.desk.report().surfaces.iter().map(|surface| surface.commits).sum();
+        std::fs::write(self.folder.path().join("settings.toml"), text).unwrap();
+        self.desk.until("the shell has the settings", |report| {
+            report.surfaces.iter().map(|surface| surface.commits).sum::<u64>() != before
+        });
+        self.rest(|_| true);
+    }
+
     /// Waits until something is so and the shell has nothing more to draw.
     pub fn rest(&self, so: impl Fn(&Report) -> bool) {
         let changes = |report: &Report| {

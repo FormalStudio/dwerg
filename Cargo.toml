@@ -105,7 +105,7 @@ dwerg-comp = [
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
-dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
+dwerg = ["dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
