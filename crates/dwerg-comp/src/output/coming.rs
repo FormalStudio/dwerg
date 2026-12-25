@@ -38,6 +38,9 @@ pub(super) struct Coming {
     behind: bool,
     /// It is looked at in this turn of the event loop.
     asked: bool,
+    /// What it is when it is lit. The layout and the clients have one that is held as it was until then, for it may still stay
+    /// away. None for one that they do not have.
+    pub(super) info: Option<OutputInfo>,
 }
 
 impl State {
@@ -79,15 +82,17 @@ impl State {
     pub(super) fn comes_until(&mut self, info: OutputInfo, until: Time) {
         let id = info.id;
         tracing::info!(?id, size = ?info.size, scale = info.scale, "a display comes");
-        self.put_output(info);
-        self.place_outputs(&self.outputs.ids());
+        let held = self.outputs.held.holds(id).then(|| info.clone());
+        if held.is_none() {
+            self.put_output(info);
+        }
         let timer = self.at(until, move |state| {
             if state.outputs.is_waiting(id) {
                 state.light(id);
             }
         });
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
-            entry.coming = Some(Coming { until, timer: Some(timer), ..Coming::default() });
+            entry.coming = Some(Coming { until, timer: Some(timer), info: held, ..Coming::default() });
         }
         self.want_wallpaper();
         self.look_soon(id);
@@ -171,7 +176,8 @@ impl State {
     }
 
     fn light_now(&mut self, output: OutputId) {
-        let whole = !self.has_shell() || self.shell_has(Role::Panel, output);
+        let there = self.shell_has(Role::Panel, output) && self.other_mode(output).is_none();
+        let whole = !self.has_shell() || there;
         // The timer of one that was locked meanwhile may go on.
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
@@ -180,20 +186,36 @@ impl State {
             self.cancel(timer);
         }
         self.lay_committed();
-        let first = self.first_picture(output);
+        let first = match self.other_mode(output) {
+            Some((was, will)) => {
+                self.resize_output_nodes(output, will.size, will.scale);
+                let first = self.first_picture(output, false);
+                self.resize_output_nodes(output, was.size, was.scale);
+                first
+            }
+            None => self.first_picture(output, true),
+        };
         self.backend.light(output, first.as_ref());
         if let Some(frame) = &first {
             self.keep_buffers(frame);
         }
     }
 
+    /// What a display that is held was and will be, if it comes back in another mode.
+    fn other_mode(&self, output: OutputId) -> Option<(OutputInfo, OutputInfo)> {
+        let entry = self.outputs.entries.get(&output)?;
+        let will = entry.coming.as_ref()?.info.as_ref().filter(|info| !info.is_like(&entry.info))?;
+        Some((entry.info.clone(), will.clone()))
+    }
+
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
-    fn first_picture(&mut self, output: OutputId) -> Option<Frame> {
+    fn first_picture(&mut self, output: OutputId, panel: bool) -> Option<Frame> {
         if let Some(nodes) = self.locked_nodes(output) {
             return self.scene.sample_from(output, self.now(), &nodes, PLAIN);
         }
         let mut hidden = Vec::new();
-        for layer in Layer::ALL.into_iter().filter(|layer| ![Layer::Background, Layer::Panel].contains(layer)) {
+        let is_shown = |layer: &Layer| *layer == Layer::Background || panel && *layer == Layer::Panel;
+        for layer in Layer::ALL.into_iter().filter(|layer| !is_shown(layer)) {
             let node = self.desktop.layer(output, layer);
             if let Some((id, node)) = node.and_then(|id| Some((id, self.scene.node_mut(id)?)))
                 && std::mem::replace(&mut node.visible, false)

@@ -6,11 +6,11 @@ use dwerg_comp::control::{Client, Command};
 use dwerg_protocol::client::dwerg_shell_v1::Role;
 use dwerg_test::Desk;
 
-use super::{A, BLUE, key, lose_and, ms, on, two};
+use super::{A, BLUE, key, lose_and, ms, on, place, two};
 use crate::windows::{
     app,
     client::{App, Part, Window},
-    rgba, shell,
+    rgba, shell, window_at,
 };
 
 pub(super) const GREEN: u32 = 0xff2e_c27e;
@@ -284,6 +284,80 @@ fn a_display_that_is_back_in_time_shows_its_windows_after_its_first_picture() {
     assert!(desk.capture(2).bounds(rgba(BLUE)).is_some());
     app.sync();
     assert_eq!(app.told(&window.xdg), [""; 0]);
+}
+
+/// What the pointer of an app was told since the last call.
+fn hears(app: &mut App) -> Vec<String> {
+    app.sync();
+    let told = app.told(&app.pointer).into_iter().map(str::to_owned).collect();
+    app.forget();
+    told
+}
+
+#[test]
+fn a_display_that_comes_moves_none_of_those_that_are_lit() {
+    // The second one is lit first, or last.
+    for turn in [[2, 1], [1, 2]] {
+        let desk = Desk::start(&[]);
+        come(&desk, "1280x800");
+        come(&desk, "800x600");
+        desk.advance(ms(5100));
+        turn.into_iter().for_each(|output| drop(desk.control(&Command::Lit { output })));
+        let mut app = app(&desk);
+        let _window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
+        desk.control(&Command::Pointer { x: 200., y: 400. });
+        desk.advance(ms(100));
+        hears(&mut app);
+        come(&desk, "640x480");
+        desk.control(&Command::Pointer { x: 201., y: 400. });
+        let told = hears(&mut app);
+        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{turn:?}: {told:?}");
+    }
+}
+
+#[test]
+fn a_held_display_that_comes_in_another_mode_moves_nothing_before_it_is_lit() {
+    for size in [None, Some((640, 480))] {
+        let desk = Desk::start(&["1280x800", "1280x800"]);
+        let mut app = app(&desk);
+        desk.control(&Command::Pointer { x: 1500., y: 400. });
+        let _window = window_at(&desk, &mut app, "app", (1400., 300.), (300, 200), BLUE);
+        desk.advance(ms(100));
+        desk.control(&Command::Lose { output: 1 });
+        desk.advance(ms(100));
+        desk.control(&Command::ComeBack { output: 1 });
+        if let Some(size) = size {
+            desk.control(&Command::Refuse { output: 1, size });
+        }
+        hears(&mut app);
+        desk.control(&Command::Pointer { x: 1501., y: 400. });
+        let told = hears(&mut app);
+        assert!(told.iter().any(|event| event.contains("surface_x: 101")), "{size:?}: {told:?}");
+        pictures(&desk);
+        let width = size.map_or(1280, |(width, _)| width);
+        assert_eq!(desk.capture(1).width, width as u32);
+        desk.control(&Command::Lit { output: 1 });
+        assert_eq!(place(&desk)[0], 1400. - 1280. + f64::from(width), "it goes along then");
+    }
+}
+
+#[test]
+fn a_window_on_a_held_display_hears_nothing_of_a_mode_that_is_never_lit() {
+    let (desk, mut app, window) = two();
+    window.toplevel.set_maximized();
+    app.sync();
+    app.ack(&window.xdg);
+    app.paint(&window.surface, (1280, 800), BLUE);
+    window.surface.commit();
+    desk.advance(ms(500));
+    app.sync();
+    app.forget();
+    lose_and(&desk, &Command::ComeBack { output: 2 });
+    desk.control(&Command::Refuse { output: 2, size: (640, 480) });
+    desk.control(&Command::StayAway { output: 2 });
+    desk.control(&Command::Connect { output: "800x600".into() });
+    app.sync();
+    assert_eq!(app.told(&window.toplevel), [""; 0]);
 }
 
 #[test]

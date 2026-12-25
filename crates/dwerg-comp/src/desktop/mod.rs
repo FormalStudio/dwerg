@@ -277,11 +277,10 @@ impl State {
     }
 
     /// An output has another size or scale. Its workspaces follow with the layout.
-    pub(crate) fn resize_output_nodes(&mut self, output: OutputId) {
-        let (Some(info), Some(rect)) = (self.outputs.info(output), self.outputs.rect(output)) else { return };
-        self.scene.set_output(output, info.size, info.scale, PLAIN);
-        self.desktop.resize_layers(&mut self.scene, output, rect.size());
-        self.want_wallpaper();
+    pub(crate) fn resize_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
+        self.scene.set_output(output, size, scale, PLAIN);
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        self.desktop.resize_layers(&mut self.scene, output, Size::new(logical(size.0), logical(size.1)));
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.

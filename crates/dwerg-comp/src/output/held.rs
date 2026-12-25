@@ -187,7 +187,10 @@ impl State {
             .and_then(|id| self.outputs.rect(id));
         // One that is on its way back goes on with that, as one that is new.
         let held = self.outputs.entries.iter_mut().filter(|(id, _)| self.outputs.held.holds(**id));
-        let coming = held.filter_map(|(_, entry)| Some((entry.info.clone(), entry.coming.take()?)));
+        let coming = held.filter_map(|(_, entry)| {
+            let mut coming = entry.coming.take()?;
+            Some((coming.info.take()?, coming))
+        });
         let coming: Vec<_> = coming.collect();
         self.outputs.held.waits.end();
         self.outputs.held.over = false;

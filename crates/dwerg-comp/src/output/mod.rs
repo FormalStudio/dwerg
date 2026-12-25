@@ -336,11 +336,10 @@ impl State {
 
     /// Makes what the shell and the scene know of a display, or brings it up to another mode.
     fn put_output(&mut self, info: OutputInfo) {
-        let id = info.id;
-        let logical = |pixels: i32| (f64::from(pixels) / info.scale).round();
-        let (width, height) = (logical(info.size.0), logical(info.size.1));
-        let mode = Mode { size: info.size.into(), refresh: info.refresh };
-        let scale = Scale::Fractional(info.scale);
+        let OutputInfo { id, size, scale, refresh, .. } = info;
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        let (width, height) = (logical(size.0), logical(size.1));
+        let (mode, by) = (Mode { size: size.into(), refresh }, Scale::Fractional(scale));
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
             let same = entry.info.is_like(&info);
             // It can hang on another connector now.
@@ -350,9 +349,10 @@ impl State {
             }
             (entry.rect.width, entry.rect.height) = (width, height);
             entry.output.delete_mode(Mode { size: before.size.into(), refresh: before.refresh });
-            entry.output.change_current_state(Some(mode), None, Some(scale), None);
+            entry.output.change_current_state(Some(mode), None, Some(by), None);
             entry.output.set_preferred(mode);
-            self.resize_output_nodes(id);
+            self.resize_output_nodes(id, size, scale);
+            self.want_wallpaper();
             self.surfaces_resized(id);
             self.arrange_layers(id);
             self.redraw(id);
@@ -372,10 +372,10 @@ impl State {
         // Where it is follows with all others.
         let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
         let rect = Rect::new(x, 0., width, height);
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((x as i32, 0).into()));
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(by), Some((x as i32, 0).into()));
         output.set_preferred(mode);
         let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
-        self.add_output_nodes(id, info.size, info.scale);
+        self.add_output_nodes(id, size, scale);
         let globals = Globals { own, others: None };
         let entry = Entry { info, rect, reserved: Reserved::default(), output, globals, coming: None, apart: false };
         self.outputs.entries.insert(id, entry);
@@ -383,11 +383,11 @@ impl State {
         self.offer_sync();
     }
 
-    /// Puts these outputs beside each other in their order, and those on their way to the right of them.
+    /// Puts these outputs beside each other in their order, and all others to the right of them.
     fn place_outputs(&mut self, order: &[OutputId]) {
-        let coming = self.outputs.with_coming().into_iter().filter(|id| !order.contains(id));
+        let others = self.outputs.with_coming().into_iter().filter(|id| !order.contains(id));
         let mut x = 0.;
-        for id in order.iter().copied().chain(coming.collect::<Vec<_>>()) {
+        for id in order.iter().copied().chain(others.collect::<Vec<_>>()) {
             let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
             if entry.rect.x != x {
                 entry.rect.x = x;
