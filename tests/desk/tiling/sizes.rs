@@ -37,6 +37,7 @@ fn a_column_that_grows_pushes_the_next_one_with_its_edge() {
 #[test]
 fn a_tile_that_is_late_stays_as_it_is_when_it_only_moves() {
     let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 2);
+    tiles.answer();
     tiles.use_window(1);
     tiles.rest();
     let seen = |tiles: &Tiles| tiles.desk.capture(1).bounds(rgba(BLUE)).map(|bounds| bounds[2]);

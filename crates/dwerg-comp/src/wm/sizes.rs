@@ -89,6 +89,8 @@ impl State {
 
     /// Sends a window from where it was seen to its place.
     fn reshape(&mut self, id: WindowId, from: OutputId, was: [Sample; 4], now: Time) {
+        // What was left of an earlier way is in where it was seen.
+        self.desktop.send(&mut self.scene, id, (Motion::at(0.), Motion::at(0.)));
         let place = self.desktop.frame(&self.scene, id, now);
         let Some((inside, (output, place))) = self.window_inside(id).zip(place) else { return };
         let goes =
