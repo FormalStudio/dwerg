@@ -32,6 +32,8 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    input::hotkeys::Down,
+    lock,
     surface::{root_of, takes_input},
 };
 
@@ -44,8 +46,8 @@ pub(crate) const XKB_KEYS: u32 = 8;
 
 /// Presses, keys and fingers that all went to one client.
 pub(crate) struct Pressed {
-    /// None when it was the empty desktop.
-    pub client: Option<ClientId>,
+    /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
+    pub clients: Vec<ClientId>,
     pub first: Serial,
 }
 
@@ -163,7 +165,6 @@ impl State {
     pub(crate) fn under(&self, at: Point) -> Option<(WlSurface, Point)> {
         let output = self.output_at(at)?;
         let origin = self.outputs.rect(output)?;
-        let modal = self.shell_modal();
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
             let Some((root, shown)) = surfaces.get(&node) else { return false };
@@ -172,13 +173,23 @@ impl State {
             let is_there = self.xdg.window(&base).is_none_or(|id| self.desktop.layout().is_shown(id));
             takes_input(&shown.surface, shown.at(point))
                 && is_there
-                && modal.is_none_or(|modal| base == *modal)
+                && self.modal_lets(&base)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
         };
-        let (node, point) = self.scene.hit(output, self.now(), Point::new(at.x - origin.x, at.y - origin.y), takes)?;
-        let (_, shown) = surfaces.get(&node)?;
-        Some((shown.surface.clone(), shown.at(point)))
+        let (now, at) = (self.now(), Point::new(at.x - origin.x, at.y - origin.y));
+        // What is drawn is what takes input.
+        let frame = match self.locked_nodes(output) {
+            Some(nodes) => self.scene.sample_from(output, now, &nodes, lock::PLAIN),
+            None => self.scene.sample(output, now),
+        };
+        let (node, point) = self.scene.hit_in(&frame?, at, takes)?;
+        let (root, shown) = surfaces.get(&node)?;
+        let point = match self.unfolded_corner(root) {
+            Some(corner) => Point::new(at.x - corner.x - shown.corner().x, at.y - corner.y - shown.corner().y),
+            None => shown.at(point),
+        };
+        Some((shown.surface.clone(), point))
     }
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
@@ -193,7 +204,7 @@ impl State {
     pub(crate) fn menus_let(&self, surface: &WlSurface) -> bool {
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
         let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
-        holder.is_none_or(same) || self.shell_typist().is_some_and(same)
+        self.is_locked() || holder.is_none_or(same) || self.shell_typist().is_some_and(same)
     }
 
     /// The pointer moved to a place on the desktop.
@@ -306,6 +317,11 @@ impl State {
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
     fn press(&mut self, at: Point, hand: Hand) -> bool {
+        if self.is_locked() {
+            self.seats.used = None;
+            self.lock_used();
+            return true;
+        }
         // What holds the pointer gets the press, whatever is drawn there.
         let held = if matches!(hand, Hand::Button(_)) { self.pointer_holder().cloned() } else { None };
         let under = held.or_else(|| self.under(at).map(|(surface, _)| surface));
@@ -338,6 +354,10 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
+        let (down, serial) = (Down::Button(button), SERIAL_COUNTER.next_serial());
+        if if pressed { self.sets_off_hotkey(down, serial) } else { self.ends_hotkey(down, serial) } {
+            return;
+        }
         self.look_below_pointer();
         if !pressed {
             self.hand_rests();
@@ -405,11 +425,15 @@ impl State {
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
         self.app_used(on);
-        let client = on.and_then(Resource::client).map(|client| client.id());
-        let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
+        self.note_use(on.and_then(Resource::client).map(|client| client.id()).into_iter().collect(), last);
+    }
+
+    /// The clients heard of the press with this serial.
+    pub(crate) fn note_use(&mut self, clients: Vec<ClientId>, last: Serial) {
+        let before = self.seats.pressed.as_ref().filter(|before| before.clients == clients);
         let first = before.map_or(last, |before| before.first);
-        self.client_was_used(client.as_ref());
-        self.seats.pressed = Some(Pressed { client, first });
+        self.clients_were_used(&clients);
+        self.seats.pressed = Some(Pressed { clients, first });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
@@ -419,7 +443,7 @@ impl State {
 
     /// Whether a client was pressed on last, and the serial it gives is of that.
     pub(crate) fn was_pressed_on(&self, client: &ClientId, serial: Serial) -> bool {
-        let pressed = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
+        let pressed = self.pressed().filter(|pressed| pressed.clients.contains(client));
         pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
     }
 
@@ -457,11 +481,15 @@ impl State {
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
             self.key_was_let_go(key);
+            self.ends_hotkey(Down::Key(key), serial);
+        } else if self.is_locked() {
+            self.lock_used();
         }
         let ended = pressed
             && (key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
+                || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
@@ -517,13 +545,16 @@ impl State {
         self.leave_covered_layer();
         self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
-        let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
+        let locked = self.is_locked();
+        let below = self.shell_focus();
+        let below = if locked { below } else { below.or_else(|| self.layer_focus()).or_else(window) };
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;
             self.dismiss_menus(false);
         }
-        let focus = self.menu().cloned().or(below).filter(Resource::is_alive);
+        let menu = self.menu().filter(|_| !locked).cloned();
+        let focus = menu.or(below).filter(Resource::is_alive);
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
@@ -560,6 +591,12 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
+        if let CursorImageStatus::Surface(surface) = &image
+            && self.is_locked()
+            && !self.is_locks(surface)
+        {
+            return;
+        }
         self.set_cursor(image);
     }
 

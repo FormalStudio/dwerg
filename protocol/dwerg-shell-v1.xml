@@ -122,9 +122,35 @@
 
     <request name="unlock">
       <description summary="the user has proved who they are">
-        The lock surfaces close and the session is there again. The process then ends by itself.
+        The lock surfaces get finished and the session is there again. The process then ends by itself, and not before:
+        what it said last can be lost with its connection.
       </description>
     </request>
+
+    <request name="trying">
+      <description summary="somebody tries to get in">
+        No other try may begin for so long, since a wrong one has to wait. 0 says that the try is over. More than a
+        minute counts as a minute, unless PAM named the time.
+
+        If this process ends before it said so, the try counts as a wrong one, and the next process finds what is left
+        of the time in DWERG_LOCK_WAIT, in milliseconds.
+      </description>
+      <arg name="milliseconds" type="uint"/>
+      <arg name="named" type="uint" summary="1 when PAM named the time"/>
+    </request>
+
+    <request name="wrong">
+      <description summary="a password or a fingerprint was wrong">
+        Answered with wait. The compositor counts them until the session is unlocked, whichever process they came from.
+      </description>
+    </request>
+
+    <event name="wait">
+      <description summary="when the next try may begin">
+        In so long, which is 0 for the first three.
+      </description>
+      <arg name="milliseconds" type="uint"/>
+    </event>
 
     <event name="covered">
       <description summary="every output shows the lock">
@@ -737,6 +763,17 @@
     <enum name="question">
       <description summary="what an app wants that the user has to allow"/>
       <entry name="shortcuts" value="0" summary="all keys, the desktop's too, while it has the keyboard"/>
+      <entry name="overlays" value="1" summary="to draw over other windows and see which game runs"/>
+    </enum>
+
+    <enum name="answer">
+      <description summary="what the user said to a question">
+        A question that was closed is asked once more when the app has been started again, and counts as denied when that
+        one is closed too.
+      </description>
+      <entry name="deny" value="0"/>
+      <entry name="allow" value="1"/>
+      <entry name="closed" value="2" summary="with Escape, without a choice"/>
     </enum>
 
     <enum name="error">
@@ -825,7 +862,7 @@
         Ignored for a serial that is not open, since the answer can cross question_gone. The compositor keeps it.
       </description>
       <arg name="serial" type="uint"/>
-      <arg name="allowed" type="uint" summary="1 for yes. Everything else is no"/>
+      <arg name="answer" type="uint" enum="answer" summary="what is not one of the entries counts as deny"/>
     </request>
 
     <event name="output">

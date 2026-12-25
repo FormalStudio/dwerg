@@ -388,7 +388,7 @@ impl Host {
 pub struct Flips(&'static Path);
 
 impl Flips {
-    fn trace() -> Self {
+    pub fn trace() -> Self {
         let dir = Path::new("/sys/kernel/tracing");
         fs::write(dir.join("trace_clock"), "mono").unwrap();
         fs::write(dir.join("buffer_size_kb"), "8192").unwrap();
@@ -429,7 +429,7 @@ impl Flips {
     }
 
     /// The pipe and the refresh each flip was at, since the last call.
-    fn take(&self) -> Vec<(u32, u32)> {
+    pub fn take(&self) -> Vec<(u32, u32)> {
         let trace = fs::read_to_string(self.0.join("trace")).unwrap();
         fs::write(self.0.join("trace"), "").unwrap();
         let number = |line: &str, name: &str| -> Option<u32> {

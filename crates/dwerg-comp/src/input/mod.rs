@@ -9,6 +9,7 @@ pub mod devices;
 mod event;
 mod gestures;
 mod hold;
+pub(crate) mod hotkeys;
 mod inhibit;
 mod layouts;
 mod num_lock;
@@ -22,13 +23,10 @@ use std::{
 
 use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
-use dwerg_settings::{
-    Action, Mouse, PointingStick, Settings, Touchpad,
-    keys::{Modifiers, Works},
-};
+use dwerg_settings::{Action, Mouse, PointingStick, Settings, Touchpad, keys::Works};
 use smithay::reexports::wayland_server::DisplayHandle;
 
-use crate::{State, TimerId};
+use crate::{State, TimerId, access::Access};
 use bindings::{Bindings, Does, Super};
 pub use event::HandEvent;
 pub(crate) use hold::kept_in;
@@ -46,12 +44,15 @@ pub struct Input {
     corner: corner::Pushed,
     hold: Option<hold::Held>,
     inhibit: inhibit::Inhibit,
+    hotkeys: hotkeys::Hotkeys,
     _globals: hold::Globals,
     pinch: Option<gestures::Pinch>,
     /// A short and a long name for each layout there is.
     layouts: Vec<(String, String)>,
     /// The layout in use, by its place in the list.
     layout: u32,
+    /// The one that was in use when the session was locked.
+    before_lock: Option<u32>,
     /// That of each window that was in use, when each has its own.
     of_windows: BTreeMap<WindowId, u32>,
     /// The window in use last.
@@ -73,7 +74,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub(crate) fn new(display: &DisplayHandle) -> Self {
+    pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
         Self {
             _globals: hold::Globals::new(display),
             bindings: Bindings::default(),
@@ -83,9 +84,11 @@ impl Input {
             corner: corner::Pushed::default(),
             hold: None,
             inhibit: inhibit::Inhibit::new(display),
+            hotkeys: hotkeys::Hotkeys::new(display, access),
             pinch: None,
             layouts: Vec::new(),
             layout: 0,
+            before_lock: None,
             of_windows: BTreeMap::new(),
             window: None,
             names: None,
@@ -131,6 +134,7 @@ impl State {
             // SAFETY: nothing of the keymap is kept.
             Bindings::new(unsafe { xkb.keymap() }, &settings.keys)
         });
+        self.revoke_hotkeys();
     }
 
     /// Super is held for something else than for itself.
@@ -142,7 +146,7 @@ impl State {
 
     /// Over what an action would have to work now.
     fn works_over(&self) -> Works {
-        if self.shell_modal().is_some() {
+        if self.is_modal() {
             Works::Always
         } else if self.shell_popup().is_some() {
             Works::OverPopups
@@ -186,12 +190,12 @@ impl State {
             return over != Works::Always && !is_apps;
         }
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
-        let held = keyboard.modifier_state();
-        if let Some(terminal) = terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some()) {
+        let state = keyboard.modifier_state();
+        if let Some(terminal) = terminal(key).filter(|_| state.ctrl && state.alt && self.input.devices.is_some()) {
             self.switch_terminal(terminal);
             return true;
         }
-        let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
+        let held = hotkeys::held(&state);
         let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
         match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
         {

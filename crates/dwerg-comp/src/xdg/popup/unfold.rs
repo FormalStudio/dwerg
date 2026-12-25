@@ -9,7 +9,7 @@ use smithay::{
 };
 
 use super::Popup;
-use crate::{State, shell::rests_at};
+use crate::{State, shell::rests_at, surface::geometry};
 
 /// How much of a popup there is to see, on its way.
 #[derive(Clone, Copy, Default)]
@@ -61,6 +61,21 @@ pub(in crate::xdg) struct Leaving {
 impl State {
     fn is_shells(&self, popup: &Popup) -> bool {
         self.shell_output(&self.xdg.base(popup.popup.wl_surface())).is_some()
+    }
+
+    /// Where the corner of a menu of the shell is on its output when it has unfolded. The pointer is told where it is from
+    /// there: from the corner that is drawn, one that rests would move over a menu that grows, and take it from the keys.
+    pub(crate) fn unfolded_corner(&self, root: &WlSurface) -> Option<Point> {
+        let mut at = Some(self.xdg.popup(root)?);
+        let inside = geometry(root)?;
+        let mut corner = Point::new(-inside.x, -inside.y);
+        while let Some(i) = at {
+            let popup = &self.xdg.popups[i];
+            let rect = self.scene.node(popup.node?).filter(|_| self.is_shells(popup))?.rect.at_rest();
+            corner = Point::new(corner.x + rect.x, corner.y + rect.y);
+            at = popup.parent.as_ref().and_then(|parent| self.xdg.popup(parent));
+        }
+        Some(corner)
     }
 
     /// Its size before it opens and after it closed.

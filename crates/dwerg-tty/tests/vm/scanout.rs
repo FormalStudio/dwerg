@@ -170,6 +170,7 @@ fn what_the_user_asks_for_ends_scanout_until_it_has_gone() {
     });
     asked(&rows, "the overview");
     let mut lock = play.seat.connect_as(Client::Lock);
+    play.seat.act(&Command::Lock(true));
     let rows = play.rows(|| {
         let screen = lock.surface(Role::Lock, "", Some(0), SIZE);
         lock.fill(&screen, 0xff00_0000);

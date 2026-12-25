@@ -192,6 +192,9 @@ impl Dispatch2<DwergSurfaceV1, State> for Object {
                     return object.post_error(Error::InvalidSerial, "no configure had this serial");
                 }
                 s.acknowledged = true;
+                if s.role == Role::Lock {
+                    state.lock_answered();
+                }
             }
             Request::ClearDropTargets => s.pending.targets = Some(Vec::new()),
             Request::AddDropTarget { target, x, y, width, height } => {

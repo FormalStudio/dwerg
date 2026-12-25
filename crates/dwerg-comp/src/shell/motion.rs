@@ -113,7 +113,7 @@ impl State {
             return;
         }
         // Under a lock or a dialog it would have the keys of what is over it.
-        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.shell_modal().is_some() {
+        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.is_modal() {
             return;
         }
         let s = &mut self.shell.surfaces[i];

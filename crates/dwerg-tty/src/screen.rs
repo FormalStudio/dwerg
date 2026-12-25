@@ -49,6 +49,17 @@ pub struct Flight {
     pub asked_for: bool,
     /// Whether something of it is on an overlay plane.
     pub overlaid: bool,
+    /// It was drawn for a lock that no frame was seen of.
+    locks: bool,
+}
+
+impl Flight {
+    /// When it was handed over and when it was drawn, of a frame that was seen at a moment.
+    pub fn made(&self, seen: Time) -> (Time, Time) {
+        // The flip can be heard of before the fence.
+        let done = if self.drawing { seen } else { self.done.min(seen) };
+        ((self.began + self.thread).min(done), done)
+    }
 }
 
 /// What came of drawing a frame.
@@ -122,6 +133,9 @@ pub struct Screen {
     pub call: Duration,
     /// The next frame is drawn whole and tries no plane, since the last one was not shown.
     whole: bool,
+    /// The session was locked, and no frame that was drawn since was seen. The next is handed over also when it looks like
+    /// the last, since only a frame that is seen says what the display shows.
+    pub locks: bool,
     /// Clients' buffers on its planes, by the number of the frame. The compositor has them as well, and lets go of them on
     /// whatever thread it is. With these the last one is always let go of here, and only then is the client told.
     buffers: Vec<(u64, Vec<Buffer>)>,
@@ -198,6 +212,7 @@ impl Screen {
             overlaid: false,
             call: Duration::ZERO,
             whole: false,
+            locks: false,
             buffers: Vec::new(),
             did: report::Display { mode: format!("{width}x{height}@{hertz:.3}"), ..Default::default() },
         }
@@ -275,6 +290,9 @@ impl Screen {
         self.vrr.saw(game, false);
         if !busy && !asking {
             self.vrr.sync(&self.info.name, &mut Display(compositor, self.connector));
+        }
+        if self.locks {
+            compositor.reset_buffer_ages();
         }
         let before = renderer.counters();
         let arranged = self.planes.arrange(renderer, frame)?;
@@ -425,6 +443,7 @@ impl Screen {
             tears: false,
             asked_for: drew.is_some(),
             overlaid: false,
+            locks: self.locks && drew.is_some(),
         };
         if !drawing {
             self.costs.note(flight.kind, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
@@ -489,6 +508,7 @@ impl Screen {
         if flight.asked_for {
             self.black = None;
             self.whole = false;
+            self.locks &= !flight.locks;
             self.buffers.retain(|(number, _)| *number >= self.number);
             self.overlaid = flight.overlaid;
             let in_time = at <= flight.shown_at + late;

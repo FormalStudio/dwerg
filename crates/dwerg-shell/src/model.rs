@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, Question as About};
+use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1, OutputFlags, OverviewState, Question as About};
 pub use dwerg_protocol::client::dwerg_desktop_v1::{WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
@@ -99,6 +99,8 @@ pub struct Seen {
 pub struct Question {
     /// What the answer names it by.
     pub serial: u32,
+    /// What it wants.
+    pub about: About,
     /// The app, which can be nothing.
     pub app_id: String,
     /// Whether a sandbox vouches for that. Otherwise the app says it itself.
@@ -251,8 +253,8 @@ impl Desktop {
                 return before != (going, moves);
             }
             // One of a kind that is not known gets no answer.
-            DesktopEvent::Question { serial, about: WEnum::Value(About::Shortcuts), app_id, vouched, way_back } => {
-                self.question = Some(Question { serial, app_id, vouched: vouched == 1, way_back });
+            DesktopEvent::Question { serial, about: WEnum::Value(about), app_id, vouched, way_back } => {
+                self.question = Some(Question { serial, about, app_id, vouched: vouched == 1, way_back });
                 return true;
             }
             DesktopEvent::QuestionGone { serial } => {
@@ -337,9 +339,9 @@ impl Desktop {
     }
 
     /// Answers the question of this serial, if it is still open.
-    pub fn answer(&mut self, serial: u32, yes: bool, cx: &mut Context<Self>) {
+    pub fn answer(&mut self, serial: u32, answer: Answer, cx: &mut Context<Self>) {
         if self.question.take_if(|open| open.serial == serial).is_some() {
-            self.command(|desktop| desktop.answer(serial, yes.into()));
+            self.command(|desktop| desktop.answer(serial, answer));
             cx.notify();
         }
     }

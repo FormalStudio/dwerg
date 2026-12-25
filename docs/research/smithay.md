@@ -7,8 +7,9 @@ which ShojiWM keeps using and which nothing here touches.
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
 * Head: `61d999a54f68ef52918d7b9f7e46505fdc57e621`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
-* wayland-rs: the fork's `b3c04229` stays. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
-  shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has neither of the fork's two fixes. So no `dwerg` branch there.
+* wayland-rs: the fork's `a7bbd722`. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
+  shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has none of the fork's three fixes. So no `dwerg` branch there.
+  The third, `a7bbd722`, is for the question about overlays: a global with a filter that is made while clients are connected was announced to all of them.
 
 ## The patches
 

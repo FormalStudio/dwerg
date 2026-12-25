@@ -227,3 +227,51 @@ fn a_frame_that_changed_nothing_moves_no_step() {
         assert!((steps - steps.round()).abs() < 0.001, "{steps}");
     }
 }
+
+/// A fullscreen game that commits at these moments, in microseconds after a frame was seen, and what is seen of it.
+fn plays(output: &str, commits: impl Iterator<Item = u64>) -> (Vec<u64>, Vec<Frame>) {
+    let mut app = Watched::start(output);
+    app.window.toplevel.set_app_id("steam_app_620".into());
+    app.window.toplevel.set_fullscreen(None);
+    app.at_60(60);
+    let begin = app.desk.report().now;
+    let mut committed = Vec::new();
+    for at in commits {
+        let now = app.desk.report().now;
+        app.desk.advance(Duration::from_nanos((begin + at * 1000).saturating_sub(now)));
+        app.draw();
+        app.client.sync();
+        committed.push(app.desk.report().now);
+    }
+    app.desk.advance(Duration::from_millis(30));
+    (committed, app.frames())
+}
+
+#[test]
+fn at_a_fixed_rate_a_game_is_shown_at_the_latch_and_no_second_frame_waits() {
+    // Four times in a refresh of 10 ms, from right after the flip on.
+    let commits = (0..50).flat_map(|n| [100, 2500, 5000, 7000].map(|at| 10_000 * n + at));
+    let (committed, frames) = plays("640x480@100+takes=0.2x0.5", commits);
+    assert!((50..=52).contains(&frames.len()), "{}", frames.len());
+    assert!(age(&frames) < 2., "{}", age(&frames));
+    let shown: Vec<_> = frames.iter().filter(|frame| frame.drawn_at > committed[3]).take(45).collect();
+    for pair in shown.windows(2) {
+        assert_eq!(pair[1].seen_at - pair[0].seen_at, 10 * MS);
+        let newest = committed.iter().rev().find(|at| **at <= pair[1].drawn_at).unwrap();
+        assert!(pair[1].seen_at - newest < 5 * MS, "an older picture was seen: {pair:?}");
+    }
+}
+
+#[test]
+fn at_a_variable_rate_a_game_is_shown_when_it_commits() {
+    for (step, count) in [(10_000, 50), (5000, 100)] {
+        let (committed, frames) = plays("640x480@240+vrr+takes=0.2x0.5", (1..=count).map(|n| n * step));
+        assert_eq!(frames.len() as u64, count);
+        for (frame, at) in frames.iter().zip(&committed) {
+            assert_eq!(frame.drawn_at, *at, "a timer was between them");
+        }
+        assert!(
+            gaps(&frames.iter().map(|f| (f.drawn_at, f.seen_at)).collect::<Vec<_>>()).all(|gap| gap == step * 1000)
+        );
+    }
+}

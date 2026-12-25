@@ -359,6 +359,7 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     app.window((640, 480), GREEN);
     let mut shell = shell(&desk);
     let popup = popup(&mut shell, "calendar", BLUE);
+    desk.control(&Command::Lock(true));
     let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
     let screen = lock.part(Role::Lock, "", Some(0), (640, 480));
     lock.fill(&screen, (640, 480), BLUE);
@@ -378,9 +379,7 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     assert!(shell.last(&shell.keyboard, "Key {").is_none());
     assert!(shell.last(&popup.role, "Opened").is_none(), "nothing opens under it");
 
-    screen.surface.attach(None, 0, 0);
-    screen.surface.commit();
-    lock.sync();
+    desk.control(&Command::Lock(false));
     app.sync();
     assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
 }

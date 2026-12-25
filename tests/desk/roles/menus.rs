@@ -244,6 +244,42 @@ fn the_pointer_is_on_a_menu_when_that_has_grown_under_it_and_off_it_when_it_clos
     assert!(shell.last(&shell.pointer, "Leave").is_some(), "though it can still be seen");
 }
 
+/// A menu that is opened with a key would take one that moves for the user's hand.
+#[test]
+fn a_pointer_that_rests_does_not_move_over_a_menu_that_grows_under_it() {
+    for output in ["640x480@1000", "800x600@1000*1.25"] {
+        let desk = Desk::start(&[output]);
+        let mut shell = shell(&desk);
+        let part = parent(&desk, &mut shell);
+        point(&desk, 210., 105.);
+        shell.sync();
+        shell.forget();
+        let place = shell.below((200, 100), (10, 10, 20, 20));
+        let menu = hang(&mut shell, &part, &place, (200, 100), WHITE, true);
+        rest(&desk);
+        shell.sync();
+        // The menu has its corner at 180, 38.
+        let told = shell.told(&shell.pointer);
+        let [enter] = told.iter().filter(|event| event.starts_with("Enter")).collect::<Vec<_>>()[..] else {
+            panic!("{told:?}")
+        };
+        assert!(enter.contains(&menu.surface.id().to_string()) && enter.contains("surface_x: 30.0, surface_y: 67.0"));
+        assert!(!told.iter().any(|event| event.starts_with("Motion")), "{told:?}");
+
+        // Another one from the middle of that, whose corner is at 190, 68.
+        shell.forget();
+        let below = shell.below((100, 60), (10, 10, 20, 20));
+        let submenu = shell.bare_popup(Some(&menu.xdg), &below);
+        submenu.popup.grab(&shell.seat, 0);
+        shell.show_popup(&submenu, (100, 60), BLUE);
+        rest(&desk);
+        shell.sync();
+        let enter = shell.last(&shell.pointer, "Enter").unwrap();
+        assert!(enter.contains("surface_x: 20.0, surface_y: 37.0"), "{enter}");
+        assert_eq!(shell.last(&shell.pointer, "Motion"), None);
+    }
+}
+
 #[test]
 fn a_menu_goes_with_its_output_and_those_of_apps_have_no_motion() {
     let desk = Desk::start(&["640x480@1000", "640x480"]);

@@ -23,13 +23,7 @@ use smithay::{
 };
 
 use self::place::{Item, Wish, arrange};
-use crate::{
-    State,
-    access::{Access, Restricted},
-    desktop,
-    output::Reserver,
-    surface::surface_size,
-};
+use crate::{State, access::Access, desktop, output::Reserver, surface::surface_size};
 
 struct Entry {
     layer: LayerSurface,
@@ -55,7 +49,7 @@ pub struct Layers {
 
 impl Layers {
     pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
-        let state = WlrLayerShellState::new_with_filter::<State, _>(display, access.filter(Restricted::LayerShell));
+        let state = WlrLayerShellState::new_with_filter::<State, _>(display, access.filter_unsandboxed());
         Self { state, all: Vec::new(), pressed: None }
     }
 
@@ -131,7 +125,10 @@ impl State {
     /// A launcher asks for the keyboard on demand and has it at once. It does not get it later when somebody else has it
     /// now: the lock, the shell, a menu or a surface that wants it always.
     fn layer_appeared(&mut self, root: &WlSurface, on: OutputId, wish: Wish) {
-        let taken = self.shell_focus().is_some() || self.menu().is_some() || self.exclusive_layer().is_some();
+        let taken = self.is_locked()
+            || self.shell_focus().is_some()
+            || self.menu().is_some()
+            || self.exclusive_layer().is_some();
         if wish.keyboard == KeyboardInteractivity::OnDemand && self.is_over_windows(on, wish.layer) && !taken {
             self.layers.pressed = Some(root.clone());
         }

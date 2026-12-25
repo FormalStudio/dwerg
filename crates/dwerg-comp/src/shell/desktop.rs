@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_surface_v1::Reason,
 };
 use smithay::{
@@ -250,7 +250,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
             Request::SetLayout { index } => state.set_layout(index),
-            Request::Answer { serial, allowed } => state.answered(serial, allowed == 1),
+            Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
