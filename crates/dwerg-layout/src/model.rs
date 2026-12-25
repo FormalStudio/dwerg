@@ -294,6 +294,8 @@ pub struct NewWindow {
     pub parent: Option<WindowId>,
     /// The size it came with.
     pub size: Size,
+    /// Whether that is one the user wants, so that a large one is no reason to open maximized.
+    pub sized: bool,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.

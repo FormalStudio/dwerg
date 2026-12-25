@@ -1,19 +1,21 @@
 //! What the user's file says of windows.
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Level};
+use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, WindowState};
 use dwerg_test::Desk;
-use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgToplevel};
 
-use super::{BLUE, GREEN, LEFT, app, asked, button, ms, place, pointer};
+use super::{
+    BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, drag, ms, place, pointer, pull,
+    switch::{ALT, F9, PAGE_DOWN, PAGE_UP, SUPER, TAB, key, tap, used},
+};
 use crate::windows::{
     click,
     client::{App, Window},
-    window_at,
+    shell, window_at,
 };
 
 const RIGHT: u32 = 273;
-const ALT: u32 = 56;
-const SUPER: u32 = 125;
 
 fn settings(desk: &Desk, toml: &str) {
     desk.control(&Command::Settings { toml: toml.into() });
@@ -34,11 +36,11 @@ fn in_front(desk: &Desk, x: u32, y: u32) -> &'static str {
 
 /// The window used last, and the one of [`two`] in front.
 fn used_and_in_front(desk: &Desk) -> (u32, &'static str) {
-    (desk.report().windows.last().unwrap().0, in_front(desk, 350, 150))
+    (used(desk), in_front(desk, 350, 150))
 }
 
-/// Opens a window that says these things of itself before it has a size.
-fn opens(app: &mut App, name: &str, says: impl Fn(&XdgToplevel)) -> Window {
+/// A window that says these things of itself, and knows its first size.
+fn begins(app: &mut App, name: &str, says: impl Fn(&XdgToplevel)) -> Window {
     let surface = app.surface();
     let xdg = app.wm.get_xdg_surface(&surface, &app.handle, ());
     let toplevel = xdg.get_toplevel(&app.handle, ());
@@ -47,13 +49,63 @@ fn opens(app: &mut App, name: &str, says: impl Fn(&XdgToplevel)) -> Window {
     surface.commit();
     app.sync();
     app.ack(&xdg);
-    let window = Window { surface, xdg, toplevel };
-    let (width, height) = asked(app, &window);
-    let size = (if width == 0 { 300 } else { width }, if height == 0 { 200 } else { height });
+    Window { surface, xdg, toplevel }
+}
+
+/// Its first picture.
+fn shows(app: &mut App, window: &Window, size: (i32, i32)) {
     app.paint(&window.surface, size, BLUE);
     window.surface.commit();
     app.sync();
+}
+
+/// Opens a window in the size it is asked for, where it is asked for one.
+fn opens(app: &mut App, name: &str, says: impl Fn(&XdgToplevel)) -> Window {
+    let window = begins(app, name, says);
+    let (width, height) = asked(app, &window);
+    shows(app, &window, (if width == 0 { 300 } else { width }, if height == 0 { 200 } else { height }));
     window
+}
+
+/// Whether a green window that is used after it lies under the blue one in the middle.
+fn is_over_the_next(desk: &Desk, app: &mut App) -> bool {
+    let next = window_at(desk, app, "green", (400., 250.), (300, 200), GREEN);
+    desk.advance(ms(500));
+    let front = in_front(desk, 600, 400);
+    next.toplevel.destroy();
+    next.xdg.destroy();
+    next.surface.destroy();
+    app.sync();
+    desk.advance(ms(500));
+    front == "blue"
+}
+
+/// Whether the blue window in the middle is seen on the next workspace as well.
+fn is_on_the_next(desk: &Desk) -> bool {
+    let goes = |code: u32| {
+        key(desk, SUPER, true);
+        tap(desk, code);
+        key(desk, SUPER, false);
+        desk.advance(ms(2000));
+    };
+    goes(PAGE_DOWN);
+    let is_there = in_front(desk, 600, 400) == "blue";
+    goes(PAGE_UP);
+    is_there
+}
+
+fn video(toplevel: &XdgToplevel) {
+    toplevel.set_title("Picture-in-Picture".into());
+}
+
+/// A window that has taken a state or lost one draws itself in this size.
+fn draws(desk: &Desk, app: &mut App, window: &Window, size: (i32, i32)) {
+    app.sync();
+    app.ack(&window.xdg);
+    app.paint(&window.surface, size, BLUE);
+    window.surface.commit();
+    app.sync();
+    desk.advance(ms(500));
 }
 
 #[test]
@@ -66,6 +118,8 @@ fn the_focus_comes_with_a_pointer_that_rests_and_the_window_in_front_later() {
     assert_eq!(used_and_in_front(&desk), (2, "green"), "only a click does it");
 
     settings(&desk, "windows = { focus = \"sloppy\", raise = 300 }");
+    pointer(&desk, 500., 150.);
+    desk.advance(ms(100));
     pointer(&desk, 160., 150.);
     desk.advance(ms(20));
     pointer(&desk, 170., 150.);
@@ -89,6 +143,7 @@ fn the_focus_comes_with_a_pointer_that_rests_and_the_window_in_front_later() {
     assert!(app.told(&app.keyboard).is_empty(), "the bare desktop takes it from nobody");
 
     settings(&desk, "windows.focus = \"mouse\"");
+    pointer(&desk, 150., 150.);
     pointer(&desk, 910., 700.);
     desk.advance(ms(100));
     app.sync();
@@ -122,6 +177,130 @@ fn a_hand_that_holds_something_takes_the_focus_nowhere() {
     desk.advance(ms(1000));
     assert_eq!(used_and_in_front(&desk), (2, "green"));
     button(&desk, false);
+    pointer(&desk, 151., 150.);
+    desk.advance(ms(100));
+    assert_eq!(used_and_in_front(&desk), (1, "green"), "it goes there when it is free again");
+}
+
+#[test]
+fn only_a_pointer_that_goes_to_another_window_takes_the_focus_there() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "windows.focus = \"sloppy\"");
+    let mut app = app(&desk);
+    let rests_at = |x: f64, y: f64| {
+        pointer(&desk, x, y);
+        desk.advance(ms(100));
+        used(&desk)
+    };
+    let _one = window_at(&desk, &mut app, "one", (100., 100.), (300, 200), BLUE);
+    rests_at(150., 150.);
+    let _two = window_at(&desk, &mut app, "two", (700., 400.), (300, 200), GREEN);
+    assert_eq!(used(&desk), 2);
+    assert_eq!(rests_at(151., 150.), 2, "it was in the first window all the time");
+
+    // Pressed on the way, and what that opens is in use.
+    pointer(&desk, 750., 450.);
+    button(&desk, true);
+    desk.advance(ms(100));
+    button(&desk, false);
+    let _three = window_at(&desk, &mut app, "three", (100., 500.), (300, 200), GREEN);
+    assert_eq!((used(&desk), rests_at(751., 450.)), (3, 3));
+
+    // One opens under the pointer, behind the one in use.
+    assert_eq!(rests_at(1100., 200.), 3);
+    desk.control(&Command::Wish {
+        app: "four".into(),
+        place: Some((1000., 100.)),
+        level: Level::Normal,
+        listed: true,
+        focus: false,
+    });
+    let _four = opens(&mut app, "four", |_| {});
+    assert_eq!((used(&desk), rests_at(1101., 200.)), (3, 3));
+    assert_eq!([rests_at(150., 150.), rests_at(1100., 200.)], [1, 4]);
+}
+
+#[test]
+fn a_window_comes_to_the_front_that_long_after_it_got_the_focus_last() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "windows = { focus = \"sloppy\", raise = 1000 }");
+    let mut app = app(&desk);
+    let _windows = two(&desk, &mut app);
+    for (x, wait) in [(150., 100), (550., 800), (150., 200)] {
+        pointer(&desk, x, 150.);
+        desk.advance(ms(wait));
+    }
+    assert_eq!(used_and_in_front(&desk), (1, "green"));
+    desk.advance(ms(900));
+    assert_eq!(used_and_in_front(&desk), (1, "blue"));
+}
+
+#[test]
+fn the_pointer_takes_the_focus_nowhere_while_it_is_for_something_else() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "windows.focus = \"mouse\"");
+    let mut app = app(&desk);
+    let [_blue, green] = two(&desk, &mut app);
+    let crosses = |how: &str| {
+        pointer(&desk, 550., 151.);
+        pointer(&desk, 150., 150.);
+        desk.advance(ms(100));
+        assert_eq!(used(&desk), 2, "{how}");
+    };
+    // Not afterwards either, until it goes to another window.
+    let is_over = |how: &str| {
+        pointer(&desk, 151., 150.);
+        desk.advance(ms(100));
+        assert_eq!(used(&desk), 2, "after {how}");
+        pointer(&desk, 550., 150.);
+        desk.advance(ms(100));
+    };
+
+    click(&desk, 550., 150.);
+    app.sync();
+    let menu = app.bare_popup(Some(&green.xdg), &app.below((50, 50), (10, 10, 50, 10)));
+    menu.popup.grab(&app.seat, app.serial(&app.pointer));
+    app.show_popup(&menu, (50, 50), GREEN);
+    crosses("a menu");
+    assert!(app.last(&menu.popup, "PopupDone").is_none());
+    menu.popup.destroy();
+    menu.xdg.destroy();
+    menu.surface.destroy();
+    app.sync();
+    is_over("a menu");
+
+    key(&desk, ALT, true);
+    tap(&desk, TAB);
+    crosses("the switcher");
+    tap(&desk, ESCAPE);
+    key(&desk, ALT, false);
+    is_over("the switcher");
+
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(1000));
+    pointer(&desk, 5., 400.);
+    desk.advance(ms(100));
+    for x in [300, 500, 640, 800] {
+        pointer(&desk, x.into(), 400.);
+        desk.advance(ms(100));
+    }
+    desk.control(&Command::Overview { view: 0 });
+    desk.advance(ms(1000));
+    assert_eq!(used(&desk), 2, "the overview");
+
+    // The lock comes while it is on its way.
+    pointer(&desk, 550., 150.);
+    desk.advance(ms(100));
+    pointer(&desk, 150., 150.);
+    desk.control(&Command::Lock(true));
+    desk.advance(ms(100));
+    desk.control(&Command::Lock(false));
+    app.sync();
+    app.forget();
+    tap(&desk, F9);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Key { ").is_some(), "the window has it again");
+    assert_eq!(used(&desk), 2, "the lock");
 }
 
 #[test]
@@ -215,12 +394,12 @@ fn a_window_opens_as_the_rules_of_its_app_have_it() {
     assert_eq!(desk.report().windows.last().unwrap().0, 4);
     assert_eq!(place(&desk, 5), [190., 50., 900., 700.]);
     assert_ne!(in_front(&desk, 200, 100), "blue", "it is on no display");
-    // Its dialog is where it is, whatever the rules say of that.
+    // Its dialog is where it is and as large as it wants, whatever the rules say of that.
     let _dialog = opens(&mut app, "org.example.Player", |toplevel| {
         toplevel.set_title("Film dialog".into());
         toplevel.set_parent(Some(&notes.toplevel));
     });
-    assert_eq!(place(&desk, 6), [390., 200., 500., 400.]);
+    assert_eq!(place(&desk, 6), [490., 300., 300., 200.]);
 }
 
 #[test]
@@ -269,30 +448,369 @@ fn a_video_in_a_window_of_its_own_stays_over_the_one_in_use_until_it_would_hide_
 }
 
 #[test]
-fn a_video_that_gets_large_or_has_a_dialog_is_a_window_like_the_others() {
+fn a_video_is_like_the_others_for_as_long_as_it_is_large_or_has_a_dialog() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
-    let video = |toplevel: &XdgToplevel| toplevel.set_title("Picture-in-Picture".into());
-    let in_front_of_next = |app: &mut App| {
-        let next = window_at(&desk, app, "green", (400., 250.), (300, 200), GREEN);
+    let first = opens(&mut app, "browser", video);
+    let is_kept = |app: &mut App, how: &str| {
+        let is = is_over_the_next(&desk, app);
+        assert_eq!(is_on_the_next(&desk), is, "{how}");
+        is
+    };
+    assert!(is_kept(&mut app, "it opens"));
+    draws(&desk, &mut app, &first, (1100, 700));
+    assert!(!is_kept(&mut app, "large"));
+    draws(&desk, &mut app, &first, (1000, 690));
+    assert!(!is_kept(&mut app, "less, and large all the same"));
+    draws(&desk, &mut app, &first, (700, 500));
+    assert!(is_kept(&mut app, "small again"));
+
+    for fullscreen in [false, true] {
+        let to = |on: bool| match (fullscreen, on) {
+            (false, true) => first.toplevel.set_maximized(),
+            (false, false) => first.toplevel.unset_maximized(),
+            (true, true) => first.toplevel.set_fullscreen(None),
+            (true, false) => first.toplevel.unset_fullscreen(),
+        };
+        to(true);
+        app.sync();
+        answer(&mut app, &first, BLUE);
         desk.advance(ms(500));
-        let front = in_front(&desk, 600, 400);
-        next.toplevel.destroy();
-        next.xdg.destroy();
-        next.surface.destroy();
+        assert!(!is_kept(&mut app, &format!("fullscreen: {fullscreen}")));
+        to(false);
+        draws(&desk, &mut app, &first, (700, 500));
+        assert!(is_kept(&mut app, "back again"), "fullscreen: {fullscreen}");
+    }
+
+    let dialog = opens(&mut app, "browser", |toplevel| toplevel.set_parent(Some(&first.toplevel)));
+    assert!(!is_kept(&mut app, "a dialog"));
+    dialog.toplevel.set_parent(None);
+    app.sync();
+    assert!(is_kept(&mut app, "it is none any more"));
+    dialog.toplevel.set_parent(Some(&first.toplevel));
+    app.sync();
+    assert!(!is_kept(&mut app, "it is one again"));
+    dialog.toplevel.destroy();
+    app.sync();
+    assert!(is_kept(&mut app, "the dialog is gone"));
+}
+
+#[test]
+fn a_video_is_what_the_user_makes_of_it() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut shell = shell(&desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    let mut app = app(&desk);
+    let window = opens(&mut app, "browser", video);
+    let there = |app: &mut App| (is_over_the_next(&desk, app), is_on_the_next(&desk));
+    let small_again = |app: &mut App| {
+        window.toplevel.set_fullscreen(None);
+        app.sync();
+        answer(app, &window, BLUE);
+        desk.advance(ms(500));
+        window.toplevel.unset_fullscreen();
+        draws(&desk, app, &window, (300, 200));
+    };
+    let mut says = |state: WindowState, on: u32| {
+        model.set_window_state(1, state, on);
+        shell.sync();
+    };
+    assert_eq!(there(&mut app), (true, true));
+    says(WindowState::Above, 0);
+    assert_eq!(there(&mut app), (false, true));
+    small_again(&mut app);
+    assert_eq!(there(&mut app), (false, true), "it stays the user's");
+    says(WindowState::Sticky, 0);
+    small_again(&mut app);
+    assert_eq!(there(&mut app), (false, false));
+    // And a large one is on top when the user has it there.
+    says(WindowState::Above, 1);
+    draws(&desk, &mut app, &window, (1100, 700));
+    assert_eq!(there(&mut app), (true, false));
+}
+
+#[test]
+fn a_video_stays_in_the_hand_that_makes_it_large() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = opens(&mut app, "browser", video);
+    desk.advance(ms(500));
+    let [left, top, width, height] = place(&desk, 1);
+    pull(&desk, &mut app, &window, (left + width - 2., top + height - 2.), ResizeEdge::BottomRight);
+    for (x, y) in [(1200., 780.), (1240., 790.)] {
+        drag(&desk, x, y);
+        app.sync();
+        answer(&mut app, &window, BLUE);
+        desk.advance(ms(100));
+    }
+    assert_eq!(place(&desk, 1), [left, top, 1242. - left, 792. - top]);
+    button(&desk, false);
+    app.sync();
+}
+
+#[test]
+fn a_video_that_says_it_is_small_covers_nothing_by_that() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let covers = |app: &mut App| {
+        desk.advance(ms(500));
+        let _green = window_at(&desk, app, "green", (100., 100.), (300, 200), GREEN);
+        desk.advance(ms(500));
+        in_front(&desk, 200, 200) == "blue"
+    };
+    let window = app.bare_window();
+    window.toplevel.set_app_id("app".into());
+    video(&window.toplevel);
+    app.sync();
+    window.xdg.set_window_geometry(500, 300, 200, 150);
+    app.paint(&window.surface, (1280, 800), BLUE);
+    window.surface.commit();
+    app.sync();
+    assert!(!covers(&mut app));
+
+    // Nor when it does so later, and with a part of it.
+    let small = opens(&mut app, "app", video);
+    let part = app.surface();
+    let below = app.subcompositor.get_subsurface(&part, &small.surface, &app.handle, ());
+    below.set_position(-500, -400);
+    below.set_desync();
+    small.xdg.set_window_geometry(0, 0, 300, 200);
+    small.surface.commit();
+    app.paint(&part, (1200, 780), BLUE);
+    part.commit();
+    app.sync();
+    assert!(!covers(&mut app));
+}
+
+#[test]
+fn what_a_rule_says_of_a_video_is_the_rules() {
+    for (rule, on_top, everywhere) in [
+        ("floating = true", true, true),
+        ("on-top = true", true, true),
+        ("on-top = false", false, true),
+        ("every-workspace = false", true, false),
+        ("every-workspace = true", true, true),
+    ] {
+        let desk = Desk::start(&["1280x800"]);
+        settings(&desk, &format!("[[windows.rule]]\napp = \"browser\"\n{rule}"));
+        let mut app = app(&desk);
+        let window = opens(&mut app, "browser", video);
+        assert_eq!((is_over_the_next(&desk, &mut app), is_on_the_next(&desk)), (on_top, everywhere), "{rule}");
+        window.toplevel.set_maximized();
+        app.sync();
+        answer(&mut app, &window, BLUE);
+        desk.advance(ms(500));
+        let is = (is_over_the_next(&desk, &mut app), is_on_the_next(&desk));
+        assert_eq!(is, (rule == "on-top = true", rule == "every-workspace = true"), "large with {rule}");
+    }
+}
+
+#[test]
+fn a_video_is_known_by_its_title_in_every_language() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "[[windows.rule]]\napp = \"radio\"\nevery-workspace = true");
+    let mut app = app(&desk);
+    for (name, title, on_top, everywhere) in [
+        ("browser", "Imagen en imagen", true, true),
+        ("browser", "ピクチャーインピクチャー", true, true),
+        ("browser", "Picture in picture - Notes", false, false),
+        ("browser", "# By dev/video-titles.py", false, false),
+        ("radio", "Radio", false, true),
+    ] {
+        let window = opens(&mut app, name, |toplevel| toplevel.set_title(title.into()));
+        desk.advance(ms(500));
+        assert_eq!((is_over_the_next(&desk, &mut app), is_on_the_next(&desk)), (on_top, everywhere), "{title}");
+        window.toplevel.destroy();
         app.sync();
         desk.advance(ms(500));
-        front
-    };
-    let first = opens(&mut app, "browser", video);
-    assert_eq!(in_front_of_next(&mut app), "blue");
-    app.paint(&first.surface, (1100, 700), BLUE);
-    first.surface.commit();
-    app.sync();
-    assert_eq!(in_front_of_next(&mut app), "green");
+    }
+}
 
-    let second = opens(&mut app, "browser", video);
-    assert_eq!(in_front_of_next(&mut app), "blue");
-    let _dialog = opens(&mut app, "browser", |toplevel| toplevel.set_parent(Some(&second.toplevel)));
-    assert_eq!(in_front_of_next(&mut app), "green");
+#[test]
+fn one_that_opens_large_and_says_it_is_a_video_has_a_tile_and_keeps_it() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "tiling.layout = \"dwindle\"");
+    let mut app = app(&desk);
+    let small = opens(&mut app, "browser", video);
+    assert_eq!(sizes(&desk, &app, &small, 1), [(300, 200); 2], "it floats");
+    let large = app.bare_window();
+    video(&large.toplevel);
+    app.sync();
+    app.paint(&large.surface, (1200, 780), BLUE);
+    large.surface.commit();
+    app.sync();
+    answer(&mut app, &large, BLUE);
+    let whole = place(&desk, 2);
+    assert!(whole[2] > 1200. && whole[3] > 780., "{whole:?}");
+    let other = opens(&mut app, "other", |_| {});
+    answer(&mut app, &large, BLUE);
+    answer(&mut app, &other, BLUE);
+    assert_eq!(place(&desk, 2)[2], 640., "it shares the display");
+    desk.advance(ms(500));
+    assert_eq!(place(&desk, 2)[2], 640.);
+}
+
+/// The size a window was asked for, and the one it has.
+fn sizes(desk: &Desk, app: &App, window: &Window, number: u32) -> [(i32, i32); 2] {
+    let [_, _, width, height] = place(desk, number);
+    [asked(app, window), (width as i32, height as i32)]
+}
+
+#[test]
+fn a_window_has_the_size_of_its_rule() {
+    let desk = Desk::start(&["1280x800"]);
+    let rule = |app: &str, more: &str| format!("[[windows.rule]]\napp = {app:?}\n{more}\n");
+    settings(
+        &desk,
+        &[
+            rule("large", "width = 1200\nheight = 740"),
+            rule("late", "title = \"Film\"\nwidth = 500\nheight = 400"),
+            rule("back", "width = 500\nheight = 400\nstate = \"maximised\""),
+            rule("own", "width = 500\nheight = 400"),
+            rule("wide", "width = 500"),
+        ]
+        .concat(),
+    );
+    let mut app = app(&desk);
+    let large = opens(&mut app, "large", |_| {});
+    assert_eq!(sizes(&desk, &app, &large, 1), [(1200, 740); 2], "it is not maximised by that");
+
+    // Its title comes after its first commit, so it is asked with its first picture.
+    let late = app.bare_window();
+    late.toplevel.set_app_id("late".into());
+    late.toplevel.set_title("Film".into());
+    app.sync();
+    app.paint(&late.surface, (300, 200), BLUE);
+    late.surface.commit();
+    app.sync();
+    assert_eq!(sizes(&desk, &app, &late, 2), [(500, 400); 2]);
+
+    let back = opens(&mut app, "back", |_| {});
+    assert_eq!(sizes(&desk, &app, &back, 3), [(1280, 800); 2]);
+    back.toplevel.unset_maximized();
+    app.sync();
+    assert_eq!(asked(&app, &back), (500, 400));
+
+    // An app that was asked and has another one in mind.
+    let own = begins(&mut app, "own", |_| {});
+    assert_eq!(asked(&app, &own), (500, 400));
+    shows(&mut app, &own, (320, 240));
+    assert_eq!(sizes(&desk, &app, &own, 4), [(320, 240); 2]);
+    let wide = begins(&mut app, "wide", |_| {});
+    assert_eq!(asked(&app, &wide), (500, 0));
+    shows(&mut app, &wide, (500, 200));
+    assert_eq!(sizes(&desk, &app, &wide, 5), [(500, 200); 2]);
+}
+
+#[test]
+fn a_dialog_is_as_large_as_it_wants_and_lies_over_its_window() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(
+        &desk,
+        "tiling.layout = \"dwindle\"\n[[windows.rule]]\napp = \"files\"\nwidth = 900\nheight = 600\nfloating = false\n\
+         [[windows.rule]]\napp = \"player\"\nfloating = true",
+    );
+    let mut app = app(&desk);
+    let main = opens(&mut app, "files", |_| {});
+    let dialog = begins(&mut app, "files", |toplevel| toplevel.set_parent(Some(&main.toplevel)));
+    assert_eq!(asked(&app, &dialog), (0, 0));
+    shows(&mut app, &dialog, (300, 200));
+    assert!(place(&desk, 1)[2] > 1200., "a tile");
+    assert_eq!(place(&desk, 2)[2..], [300., 200.]);
+    let player = begins(&mut app, "player", |_| {});
+    assert_eq!(asked(&app, &player), (0, 0));
+    shows(&mut app, &player, (300, 200));
+    assert_eq!(place(&desk, 3)[2..], [300., 200.]);
+}
+
+#[test]
+fn the_last_rule_that_names_a_place_has_it() {
+    let desk = Desk::start(&["1280x800", "1000x800"]);
+    settings(
+        &desk,
+        r#"
+        workspaces.count = 3
+        [[windows.rule]]
+        app = "*"
+        workspace = 2
+        [[windows.rule]]
+        app = "video"
+        output = "Headless 2"
+        [[windows.rule]]
+        app = "both"
+        output = "HEADLESS-2"
+        workspace = 1
+        [[windows.rule]]
+        app = "gone"
+        output = "DP-9"
+        [[windows.rule]]
+        app = "back"
+        output = "HEADLESS-2"
+        [[windows.rule]]
+        app = "back"
+        workspace = 1
+        "#,
+    );
+    let mut app = app(&desk);
+    let mut left = |name: &str, number: u32| {
+        let _window = opens(&mut app, name, |_| {});
+        desk.advance(ms(500));
+        (place(&desk, number)[0] >= 1280., used(&desk) == number)
+    };
+    assert_eq!(left("other", 1), (false, true), "alone, so it is the last one used");
+    assert_eq!(left("video", 2), (true, true), "a later rule names a display");
+    assert_eq!(left("both", 3), (true, true));
+    assert_eq!(left("gone", 4), (false, false), "a display that is not there says nothing");
+    assert_eq!(left("back", 5), (false, true), "on the first workspace of the primary display");
+}
+
+/// The shell's model of the desktop.
+fn model(desk: &Desk) -> (App, DwergDesktopV1) {
+    let mut shell = shell(desk);
+    let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
+    (shell, model)
+}
+
+#[test]
+fn a_window_on_a_workspace_that_nobody_sees_asks_to_be_looked_at() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "workspaces.count = 3\n[[windows.rule]]\napp = \"chat\"\nworkspace = 2");
+    let (mut shell, model) = model(&desk);
+    let workspaces = shell.told(&model).into_iter().filter(|told| told.starts_with("Workspace {")).count();
+    assert_eq!(workspaces, 3);
+    let mut app = app(&desk);
+    for (name, number, asks) in [("notes", 1, false), ("chat", 2, true)] {
+        let _window = opens(&mut app, name, |_| {});
+        shell.sync();
+        let line = format!("Window {{ window: {number},");
+        assert_eq!(shell.last(&model, &line).unwrap().contains("Urgent"), asks, "{name}");
+    }
+    assert_eq!(used(&desk), 1);
+}
+
+#[test]
+fn a_rule_counts_once_for_each_window() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(
+        &desk,
+        "[[windows.rule]]\napp = \"mail\"\nstate = \"minimised\"\nwidth = 700\nheight = 500\non-top = true\n\
+         [[windows.rule]]\napp = \"game\"\nstate = \"fullscreen\"",
+    );
+    let mut app = app(&desk);
+    let mail = opens(&mut app, "mail", |_| {});
+    desk.advance(ms(500));
+    assert_ne!(in_front(&desk, 640, 400), "blue", "it is out of the way");
+    mail.surface.attach(None, 0, 0);
+    mail.surface.commit();
+    app.sync();
+    mail.surface.commit();
+    app.sync();
+    assert_eq!(asked(&app, &mail), (0, 0));
+    draws(&desk, &mut app, &mail, (300, 200));
+    assert_eq!(in_front(&desk, 640, 400), "blue", "it comes back because its app wants it seen");
+    assert!(!is_over_the_next(&desk, &mut app));
+
+    let game = opens(&mut app, "game", |_| {});
+    assert_eq!(asked(&app, &game), (1280, 800));
 }

@@ -263,6 +263,8 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     assert_eq!(desktop.focus(), Some(w(1)));
     state(&mut desktop, 2, WindowState { minimized: true, ..Default::default() });
     assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
+    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(4) }));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
 }
 
 #[test]
@@ -277,6 +279,11 @@ fn a_window_can_open_on_a_workspace_that_is_not_shown() {
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1]|2 3|".into(), Some(w(1))));
     go(&mut desktop, 1, 1);
     assert_eq!(desktop.focus(), Some(w(3)), "the one in front");
+    // Also where the one in front there is a game: nobody is in it.
+    go(&mut desktop, 1, 0);
+    state(&mut desktop, 3, WindowState { fullscreen: true, ..Default::default() });
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(second), ..window(4) }));
+    assert_eq!(shape(&desktop, 1), "[1]|2 3 4|");
 }
 
 #[test]
@@ -764,6 +771,8 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     assert!(!opened(1., &|new| NewWindow { place, ..new }).state.maximized, "it knows its place");
     let state = WindowState { fullscreen: true, ..WindowState::default() };
     assert!(!opened(1., &|new| NewWindow { state, ..new }).state.maximized, "it was told to be that large");
+    let wanted = opened(0.9, &|new| NewWindow { sized: true, ..new });
+    assert!(!wanted.state.maximized && wanted.rect.size() == Size::new(area.width, (area.height * 0.9).round()));
 }
 
 #[test]

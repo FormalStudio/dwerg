@@ -22,7 +22,7 @@ impl Desktop {
         let area = screen.output.work_area();
         // Fullscreen and in a layout it has the size it was given, which says nothing of its own.
         let own = !new.state.fullscreen && self.is_free(workspace);
-        let fills = own && wanted.is_none() && parent.is_none() && fills(&new, area);
+        let fills = own && !new.sized && wanted.is_none() && parent.is_none() && fills(&new, area);
         let rect = wanted.unwrap_or_else(|| {
             let over = parent.map_or(area, |parent| parent.rect);
             let most = if fills { FILLS.sqrt() } else { f64::INFINITY };

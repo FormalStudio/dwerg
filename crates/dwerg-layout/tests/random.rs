@@ -161,7 +161,7 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
-            Command::Press(_) => self.presses = true,
+            Command::Press { .. } => self.presses = true,
             Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
@@ -204,6 +204,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
                 focus: !random.one_in(4),
                 listed: !random.one_in(5),
                 floats: random.one_in(5).then(|| random.one_in(2)),
+                sized: random.one_in(4),
                 ..window(id.raw())
             })
         }
@@ -229,7 +230,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             Command::Pull { window: id, sides, to: Point::new(to.x, to.y) }
         }
         46 => Command::EndPull,
-        47 => Command::Press(id),
+        47 => Command::Press { window: id, raise: random.one_in(2) },
         48 => Command::EndPress,
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),

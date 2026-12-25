@@ -257,11 +257,17 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
+* Every `[[windows.rule]]` that fits counts, a later one over an earlier one. Of workspace and output the last rule that names one of them decides both, and one that names both means that
+  workspace of that display. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
+* An app chooses its own id and title, so any app can be the one a rule is for. The most it gains is what the rule gives: a place on top or on every workspace, and no permission.
+* A window with the title that Firefox or Chromium give a video in a window of its own, in any language, is on top and on every workspace without a rule. Any app can say that title, so it is
+  a window like the others while it covers more than half of a display or has a dialog. The window menu and a rule decide over it. `dev/video-titles.py` collects the titles.
+* `windows.focus = "sloppy"` and `"mouse"` go by the pointer's way to another window. A window that opens or moves under a pointer that lies still takes the focus from nobody.
 * A layout is chosen for a display with `layout` in its [`[[display]]`](#displays), and for a workspace over that. A choice made on a workspace without a fixed number lives as long as the workspace. [tiling.md](tiling.md) has the rest.
 * The corners are for windows that drew square ones. What an app has rounded itself stays, so a radius of another size does not change GTK's windows.
 
