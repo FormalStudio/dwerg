@@ -57,6 +57,8 @@ fn main() {
     loop {
         let new: Vec<_> = client.heard.keyboard.drain(..).filter_map(pressed).collect();
         if new.contains(&ENTER) {
+            // Without this it was a finger, and what is typed next is nobody's.
+            lock.trying(1000, 0);
             break;
         }
         if new.is_empty() {
