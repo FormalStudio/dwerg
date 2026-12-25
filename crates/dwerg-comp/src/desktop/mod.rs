@@ -201,6 +201,17 @@ impl State {
     /// Does something to the layout, and brings the scene, the focus and the shell's model up to it. The one way to change
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
+        // Windows that open and close by themselves have other commands.
+        let goes = matches!(command, Command::ActivateWindow(_) | Command::ActivateWorkspace(_));
+        let from = self.desktop.layout.focus();
+        self.apply_for_an_app(command);
+        if goes {
+            self.user_went(from, self.desktop.layout.focus());
+        }
+    }
+
+    /// The same for what an app has asked for, which the user need not have wanted.
+    pub(crate) fn apply_for_an_app(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
         let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
         if picked {

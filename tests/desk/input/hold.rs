@@ -470,9 +470,9 @@ fn a_region_of_very_many_rectangles_counts_as_the_one_around_them_and_costs_as_m
     assert_eq!(names(&mut app, &confined), ["Confined"]);
     let begin = std::time::Instant::now();
     for _ in 0..50 {
-        desk.control(&Command::PointerBySteps { x: 1., y: 0., times: 10 });
+        often(&desk, 10, Command::PointerBy { x: 1., y: 0. });
         app.sync();
-        desk.control(&Command::PointerBySteps { x: -1., y: 0., times: 10 });
+        often(&desk, 10, Command::PointerBy { x: -1., y: 0. });
         app.sync();
     }
     // At 33 ms for each, as it was, these would take half a minute.

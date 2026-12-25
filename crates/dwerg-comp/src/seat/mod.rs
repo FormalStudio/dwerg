@@ -65,8 +65,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
-    /// The fingers that are down, with the serial of that, the place on the desktop and the surface there.
-    fingers: BTreeMap<u32, (Serial, Point, Option<WlSurface>)>,
+    /// The fingers that are down.
+    fingers: BTreeMap<u32, fingers::Down>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -83,6 +83,12 @@ pub struct Seats {
 }
 
 impl Seats {
+    /// Whether a button or a finger is down.
+    pub(crate) fn are_down(&self) -> bool {
+        let buttons = !self.pressed_buttons.is_empty() || !self.swallowed_buttons.is_empty();
+        buttons || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
+    }
+
     pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
@@ -115,6 +121,10 @@ impl Seats {
 }
 
 impl Seats {
+    pub(crate) fn seat(&self) -> &Seat<State> {
+        &self.seat
+    }
+
     pub(crate) fn pointer_handle(&self) -> Option<PointerHandle<State>> {
         self.seat.get_pointer()
     }
@@ -329,6 +339,9 @@ impl State {
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
+        if !pressed {
+            self.hand_rests();
+        }
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -387,7 +400,7 @@ impl State {
     fn note_touch(&mut self, on: Option<&WlSurface>, serial: Serial) {
         self.typing_ends();
         self.note_press(on, serial);
-        self.app_acted_on(on);
+        self.app_acted_on(on, false);
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
@@ -395,6 +408,7 @@ impl State {
         let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
+        self.client_was_used(client.as_ref());
         self.seats.pressed = Some(Pressed { client, first });
     }
 
@@ -431,8 +445,7 @@ impl State {
     /// A wheel turned, or two fingers moved.
     pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
         let Some(pointer) = self.seats.pointer_handle() else { return };
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        self.send_scroll(&pointer, frame);
     }
 
     /// A key went down or up, with its number from `linux/input-event-codes.h`.

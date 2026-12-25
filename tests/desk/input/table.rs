@@ -35,7 +35,6 @@ const WAITING: &[(&str, &[&str])] = &[
     ),
     ("2S", &["choose-layout", "float", "move-left", "move-right", "move-up", "move-down"]),
     ("2K", &["lock"]),
-    ("2B, with the apps that inhibit shortcuts", &["restore-shortcuts"]),
     ("3B", &["stop-input-capture"]),
     ("4D", &["zoom", "zoom-in", "zoom-out"]),
 ];
@@ -116,7 +115,9 @@ fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
         assert!(Action::named(name).is_some(), "{name}");
     }
     let (mut now, mut rows) = (scene(), 0);
-    for action in Action::all().filter(|action| action.scope() != Scope::Tiled) {
+    // `inhibit.rs` has an app to take the shortcuts back from.
+    let here = |action: &Action| action.scope() != Scope::Tiled && *action != Action::RestoreShortcuts;
+    for action in Action::all().filter(here) {
         let (comes, before) =
             if waits(action) || unheard(action) { (String::new(), &[][..]) } else { comes_of(action) };
         for shortcut in action.default_shortcuts() {

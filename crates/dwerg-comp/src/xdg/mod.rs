@@ -23,13 +23,13 @@ use smithay::{
     wayland::{
         compositor::with_states,
         shell::xdg::{
-            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+            PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
         },
     },
 };
 
-use crate::{State, TimerId, surface::geometry, wm::asked::Opens};
+use crate::{State, TimerId, shell_process::hang::xdg_shell, surface::geometry, wm::asked::Opens};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -106,7 +106,7 @@ pub struct Wish {
 impl Xdg {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
-            state: XdgShellState::new::<State>(display),
+            state: xdg_shell(display),
             windows: BTreeMap::new(),
             last: 0,
             popups: Vec::new(),
@@ -140,6 +140,11 @@ impl Xdg {
             })
             .unwrap_or_default()
         })
+    }
+
+    /// Whether the size that a window wants without a state is not known.
+    pub(crate) fn is_sizeless(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.sizeless)
     }
 
     /// Whether a window was asked for a size and no picture of that is seen yet.
@@ -358,8 +363,9 @@ impl State {
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
         new.focus &= opens == Opens::InFront;
-        // A dialog is seen on its window.
-        let asks = allowed && opens == Opens::Behind && new.parent.is_none();
+        // A dialog is seen on its window, if that is.
+        let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
+        let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
         // What its first configure said. One that is maximized for its own size has one to go back to.
         let told = NewWindow { size: Size::default(), ..new.clone() };
         let sizeless = !borderless && self.desktop.layout().first_size(&told).is_some();
@@ -371,10 +377,10 @@ impl State {
         }
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
-        if allowed && opens == Opens::Later {
-            self.waits_for_front(id);
-        } else if asks {
-            self.ask_for_attention(id);
+        match opens {
+            Opens::Later(by) if allowed => self.waits_for_front(id, by),
+            _ if asks => self.ask_for_attention(id),
+            _ => {}
         }
     }
 
@@ -568,6 +574,14 @@ impl State {
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg.state
+    }
+
+    fn new_client(&mut self, client: ShellClient) {
+        self.client_can_answer(client);
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.client_answers(&client);
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {

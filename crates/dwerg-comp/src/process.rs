@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     process::{Child, Command},
+    str::FromStr,
     time::Duration,
 };
 
@@ -25,15 +26,24 @@ pub(crate) fn since_boot() -> Duration {
     Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
 }
 
+/// A number that the kernel has of a process, counted from its state.
+fn stat<T: FromStr>(process: i32, at: usize) -> Option<T> {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
+    // The name before it is in brackets and can have any letter in it.
+    stat.rsplit_once(')')?.1.split_whitespace().nth(at)?.parse().ok()
+}
+
 /// Whether a process started at that time or later, as exact as the kernel says it.
 pub(crate) fn started_since(process: i32, since: Duration) -> bool {
-    let started = || {
-        let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).ok()?;
-        // The name before it is in brackets and can have any letter in it.
-        stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse::<f64>().ok()
-    };
     let ticks = clock_ticks_per_second() as f64;
-    started().is_some_and(|started| (started + 1.) / ticks > since.as_secs_f64())
+    stat::<f64>(process, 19).is_some_and(|started| (started + 1.) / ticks > since.as_secs_f64())
+}
+
+/// Whether a process was started by another one, or by one that was. A process whose parent has ended is of nobody.
+pub(crate) fn descends(process: i32, from: i32) -> bool {
+    let parents = std::iter::successors(stat(process, 1), |process| stat(*process, 1));
+    // One that ends on the way can leave its number to another, so there is no end to be sure of.
+    parents.take(100).take_while(|parent: &i32| *parent > 1).any(|parent| parent == from)
 }
 
 /// How much of the environment of a process is looked through. An app says itself how long it is.
@@ -85,6 +95,7 @@ mod tests {
         assert!(
             started_since(child, before) && !started_since(own, before) && !started_since(child, since_boot() + LATER)
         );
+        assert!(descends(child, own) && !descends(own, child) && !descends(own, own));
         assert_eq!(variable(child, "DWERG_TEST").as_deref(), Some("a=b"));
         assert_eq!((variable(child, "DWERG"), variable(child, "DWERG_TEST_OTHER")), (None, None));
         drop(cat.stdin.take());

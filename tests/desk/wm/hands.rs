@@ -397,6 +397,33 @@ fn a_window_that_has_its_place_from_a_state_is_not_taken() {
 }
 
 #[test]
+fn a_window_dropped_before_it_has_a_size_comes_to_lie_where_the_hand_let_go() {
+    for drops in [true, false] {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        let window = app.bare_window();
+        window.toplevel.set_maximized();
+        window.surface.commit();
+        app.sync();
+        answer(&mut app, &window, BLUE);
+        desk.advance(ms(500));
+        grab(&desk, &mut app, &window, 960., 400.);
+        pointer(&desk, 960., 500.);
+        if drops {
+            button(&desk, false);
+            pointer(&desk, 100., 100.);
+        }
+        app.sync();
+        app.ack(&window.xdg);
+        app.paint(&window.surface, (400, 300), BLUE);
+        window.surface.commit();
+        app.sync();
+        // The hand was at three quarters of its width, and is on it, however low that was.
+        assert_eq!(place(&desk, 1), [660., 201., 400., 300.]);
+    }
+}
+
+#[test]
 fn no_window_is_taken_in_the_overview() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
@@ -426,4 +453,36 @@ fn a_window_is_not_made_so_high_that_it_goes_under_the_panel() {
     button(&desk, false);
     app.sync();
     assert_eq!(place(&desk, 1), [400., 32., 300., 468.]);
+}
+
+#[test]
+fn a_window_stays_in_the_hand_when_another_display_goes() {
+    for (goes, from, to) in [(2, 1600., 400.), (1, 400., 1600.)] {
+        let desk = Desk::start(&["1280x800", "1280x800"]);
+        let mut app = app(&desk);
+        let window = window_at(&desk, &mut app, "app", (from, 300.), (300, 200), BLUE);
+        grab(&desk, &mut app, &window, from + 50., 320.);
+        pointer(&desk, to, 320.);
+        desk.control(&Command::Disconnect { output: goes });
+        assert_eq!(place(&desk, 1), [to - 50., 300., 300., 200.]);
+        desk.control(&Command::PointerBy { x: 20., y: 0. });
+        button(&desk, false);
+        assert_eq!(place(&desk, 1)[0], to - 30.);
+    }
+}
+
+#[test]
+fn a_window_that_gets_a_state_by_a_key_is_out_of_the_hand() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
+    grab(&desk, &mut app, &window, 150., 120.);
+    pointer(&desk, 250., 220.);
+    for (code, pressed) in [(125, true), (103, true), (103, false), (125, false)] {
+        desk.control(&Command::Key { code, pressed });
+    }
+    assert_eq!(place(&desk, 1), [0., 0., 1280., 800.]);
+    pointer(&desk, 350., 420.);
+    button(&desk, false);
+    assert_eq!(place(&desk, 1), [0., 0., 1280., 800.]);
 }
