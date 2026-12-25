@@ -371,3 +371,42 @@ fn nativedesktop() {
         terminal: false,
     });
 }
+
+/// The program that copied takes a second to answer. What is typed meanwhile belongs behind what is pasted.
+#[test]
+fn nativedesktop_types_behind_a_paste_that_is_slow() {
+    let desk = Desk::with(DeskOptions { outputs: vec!["1280x800".into()], clock: ClockKind::Real, shell: Vec::new() });
+    let home = tempfile::tempdir().unwrap();
+    let output = File::create(home.path().join("log")).unwrap();
+    let mut command = of(&desk, "dbus-run-session");
+    command.arg("--").arg(root().join("target/apps/debug/nativedesktop-app")).env("HOME", home.path());
+    command.stdin(Stdio::null()).stdout(output.try_clone().unwrap()).stderr(output);
+    // `wl-copy` has `cat` write what it was given on its standard input.
+    let (slow, text) = (home.path().join("cat"), home.path().join("text"));
+    std::fs::write(&slow, "#!/bin/sh\nsleep 1\nexec /usr/bin/cat \"$@\"\n").unwrap();
+    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(&text, FOREIGN).unwrap();
+    let path = format!("{}:/usr/bin", home.path().display());
+    let _app = Running { child: command.spawn().unwrap(), home };
+    until("its window is ready", || {
+        desk.report().windows.iter().any(|window| window.2.contains("ready")).then_some(())
+    });
+    still(&desk);
+    let [left, top, ..] = desk.report().places[0].1;
+    point(&desk, (left + 30., top + 90.));
+    button(&desk, LEFT, true);
+    button(&desk, LEFT, false);
+    pause(300);
+    let mut copy = of(&desk, "wl-copy");
+    copy.args(["--type", "text/plain;charset=utf-8"]).env("PATH", path).stdin(File::open(&text).unwrap());
+    assert!(copy.status().unwrap().success());
+    until("the app has the keyboard again", || (desk.report().windows.len() == 1).then_some(()));
+    key(&desk, &[CONTROL, V]);
+    write(&desk, " 4");
+    pause(3000);
+    key(&desk, &[CONTROL, 30]);
+    pause(200);
+    key(&desk, &[CONTROL, C]);
+    pause(1000);
+    assert_eq!(pasted(&desk), format!("{FOREIGN} 4"));
+}
