@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_bus::Places;
 use dwerg_comp::{Compositor, Options, backend::BackendError};
 use rustix::{
     fs::{Mode, OFlags},
@@ -48,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "loop" => Some(spin),
         _ => None,
     };
-    let compositor = Compositor::new(options, |handle| {
+    let mut compositor = Compositor::new(options, |handle| {
         if let Some(stall) = stalls {
             let mut before = false;
             let look = move |_, _: &mut (), _: &mut _| {
@@ -64,6 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         dwerg_tty::open(handle)
     })?;
+    let session = std::env::var("XDG_SESSION_ID").ok();
+    compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
     compositor.run()?;
     Ok(())
 }

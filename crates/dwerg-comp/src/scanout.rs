@@ -79,7 +79,8 @@ impl State {
                 let shown = layout.active_workspace(output);
                 let mut windows = layout.workspaces(output).filter(|w| Some(w.id) == shown).flat_map(|w| &w.windows);
                 let has_one = windows.any(|id| layout.window(*id).is_some_and(|window| window.state.fullscreen));
-                if has_one && self.desktop.has_overview() { Scanout::Asked } else { Scanout::Desktop }
+                let asked = self.desktop.has_overview() || self.is_locked();
+                if has_one && asked { Scanout::Asked } else { Scanout::Desktop }
             }
             Way::Scanout => Scanout::Shown,
             // Its first and last frames can have the window in its place, with a corner still round.
@@ -104,7 +105,6 @@ impl State {
                     (Layer::Popup, Scanout::Asked),
                     (Layer::Drag, Scanout::Asked),
                     (Layer::Dialog, Scanout::Asked),
-                    (Layer::Lock, Scanout::Asked),
                     (Layer::Fullscreen, Scanout::Several),
                 ];
                 rows.into_iter().find(|(layer, _)| is_in(*layer)).map_or(Scanout::Unlisted, |(_, row)| row)

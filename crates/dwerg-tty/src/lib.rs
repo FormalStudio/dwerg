@@ -834,7 +834,8 @@ impl Backend for Tty {
     fn light(&mut self, output: OutputId, frame: Option<&Frame>) {
         let Card { fd, gbm, renderer, displays, .. } = &mut self.card;
         let Some(screen) = displays.ready(output) else { return };
-        screen.first = None;
+        // The first frame after the lock is handed over also when it looks like this one, since it says what is seen.
+        (screen.first, screen.locks) = (None, true);
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
             let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
             match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
@@ -848,6 +849,7 @@ impl Backend for Tty {
     fn lock(&mut self) {
         self.lock.raise();
         self.card.displays.lock();
+        self.card.displays.screens_mut().for_each(|screen| screen.locks = true);
     }
 
     fn power(&mut self, output: OutputId, on: bool) {

@@ -136,7 +136,7 @@ impl State {
             4 => [gestures.four_vertical, gestures.four_horizontal],
             _ => [Gesture::None; 2],
         };
-        let takes = does != [Gesture::None; 2] && self.shell_modal().is_none();
+        let takes = does != [Gesture::None; 2] && !self.is_modal();
         if takes {
             self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(fingers, Point::default(), does));
         }
@@ -383,7 +383,7 @@ impl State {
 
     /// A press on the overview, on a window or behind them. False when it is not for the desktop.
     pub(crate) fn overview_pressed(&mut self, root: Option<&WlSurface>, at: Point, hand: Hand) -> bool {
-        if self.desktop.view == View::Desktop || self.shell_modal().is_some() {
+        if self.desktop.view == View::Desktop || self.is_modal() {
             return false;
         }
         let on = match root {
@@ -479,7 +479,7 @@ impl State {
     /// Goes back from the apps to the windows and from there to the desktop. The search has the key first, to clear what is
     /// typed.
     pub(crate) fn leave_overview(&mut self) -> bool {
-        let back = self.desktop.view != View::Desktop && self.shell_focus().is_none() && self.shell_modal().is_none();
+        let back = self.desktop.view != View::Desktop && self.shell_focus().is_none() && !self.is_modal();
         if back {
             self.show(if self.desktop.view == View::Apps { View::Windows } else { View::Desktop });
         }

@@ -41,7 +41,6 @@ impl State {
     /// Gives all keys to the app that has the keyboard, if it wants them and the user allows it. Once for each turn of the
     /// event loop.
     pub(crate) fn look_at_inhibitors(&mut self) {
-        self.withdraw_for_the_dead();
         let focus = self.keyboard_focus();
         let wants = focus.filter(|_| self.input.inhibit.taken_back.is_none());
         let wants = wants.and_then(|surface| self.seats.seat().keyboard_shortcuts_inhibitor_for_surface(&surface));
@@ -77,9 +76,12 @@ impl State {
             && active.is_some_and(|one| self.keyboard_focus().as_ref() == Some(one.wl_surface()))
     }
 
-    /// The user wants the keys of the desktop back.
+    /// The user wants the keys of the desktop back. An app that may have them can be without an inhibitor just now, and make
+    /// one again right after.
     pub(super) fn restore_shortcuts(&mut self) {
-        if let Some(from) = self.input.inhibit.active.as_ref().and_then(|one| self.who_has(one.wl_surface())) {
+        let active = self.input.inhibit.active.as_ref().map(|one| one.wl_surface().clone());
+        let from = active.or_else(|| self.keyboard_focus().filter(|on| self.has_yes(About::Shortcuts, on)));
+        if let Some(from) = from.and_then(|surface| self.who_has(&surface)) {
             self.input.inhibit.taken_back = Some(from);
             self.look_at_inhibitors();
         }

@@ -318,7 +318,7 @@ impl State {
             return popup.xdg_popup().post_error(error, "the parent is a popup without a grab");
         }
         let base = self.xdg.base(popup.wl_surface());
-        let kept_out = self.shell_modal().is_some_and(|modal| *modal != base);
+        let kept_out = !self.modal_lets(&base);
         if kept_out || !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
             return self.dismiss(i);
         }

@@ -205,7 +205,7 @@ impl State {
     /// desktop itself. What an app or a game has does not count, for that can be held for hours.
     fn hand_on(&self) -> Option<OutputId> {
         let at = self.window_held_at().or_else(|| self.object_held_at());
-        at.and_then(|at| self.output_at(at)).or_else(|| self.swiped()).filter(|_| !self.outputs.locked)
+        at.and_then(|at| self.output_at(at)).or_else(|| self.swiped()).filter(|_| !self.is_locked())
     }
 
     /// Whether the layout has to stay as it is for a hand. One on a display that is held sees nothing there, and goes along.
@@ -229,14 +229,14 @@ impl State {
     /// Whether somebody looks at the screens. While nobody does, a display that goes is only noted: it is off, and drops its link
     /// for that.
     pub(crate) fn screens_are_watched(&mut self) {
-        let (now, watched) = (self.now(), !self.outputs.locked && !self.outputs.dark);
+        let (now, watched) = (self.now(), !self.is_locked() && !self.outputs.dark);
         self.outputs.held.waits.watched(watched, now);
         self.wait_for_lost();
     }
 
     /// Somebody uses what is on an output. If they cannot see it, everything goes to where they can.
     fn is_looked_for(&mut self, output: Option<OutputId>) -> bool {
-        let held = output.is_some_and(|output| self.outputs.held.holds(output));
+        let held = output.is_some_and(|output| self.outputs.held.holds(output)) && !self.is_locked();
         if held {
             self.give_up_lost();
         }

@@ -242,6 +242,30 @@ fn a_lock_makes_a_picture_void_that_is_not_seen_yet() {
 }
 
 #[test]
+fn a_display_that_is_held_is_not_waited_for_by_the_lock_and_comes_back_with_it() {
+    let (desk, _app, _window) = two();
+    lose_and(&desk, &Command::Lock(true));
+    desk.frame();
+    assert_eq!(desk.report().locked, (true, true));
+    desk.advance(ms(60_000));
+    assert_eq!(on(&desk), 2, "nobody has seen that it is gone");
+    // What is typed is for the lock.
+    key(&desk, A);
+    assert_eq!(on(&desk), 2);
+    desk.control(&Command::ComeBack { output: 2 });
+    desk.advance(ms(501));
+    assert_eq!(pictures(&desk), [(2, true)]);
+    assert_eq!(desk.capture(2).bounds(BLACK), Some([0., 0., 1280., 800.]));
+    desk.control(&Command::Lit { output: 2 });
+    assert_eq!(desk.report().locked, (true, false));
+    desk.frame();
+    assert_eq!(desk.report().locked, (true, true), "with a frame of its own, though it looks the same");
+    desk.control(&Command::Lose { output: 2 });
+    desk.control(&Command::Lock(false));
+    assert_eq!(on(&desk), 1, "and then it is known at once");
+}
+
+#[test]
 fn a_display_that_is_back_in_time_shows_its_windows_after_its_first_picture() {
     let (desk, mut app, window) = two();
     lose_and(&desk, &Command::ComeBack { output: 2 });

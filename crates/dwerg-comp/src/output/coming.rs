@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use dwerg_anim::Time;
 use dwerg_layout::{Insets, OutputId};
-use dwerg_scene::{Color, Frame};
+use dwerg_scene::Frame;
 
 use dwerg_protocol::server::dwerg_shell_v1::Role;
 
 use super::Reserver;
-use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
+use crate::{State, TimerId, backend::OutputInfo, desktop::Layer, lock::PLAIN};
 
 /// How long a display waits for its wallpaper and its panel, from when it was named.
 const WAIT: Duration = Duration::from_millis(500);
@@ -21,8 +21,6 @@ const AGAIN: Duration = Duration::from_millis(150);
 const FIRST: Duration = Duration::from_secs(5);
 /// The height of a panel that nobody has seen yet.
 const PANEL: f64 = 32.;
-
-const BLACK: Color = Color { r: 0., g: 0., b: 0., a: 1. };
 
 /// What there is to know of a display until it is lit.
 #[derive(Default)]
@@ -131,7 +129,7 @@ impl State {
 
     /// Whether the first picture of a display would have all that belongs in it.
     fn is_prepared(&self, output: OutputId) -> bool {
-        if self.outputs.locked {
+        if self.is_locked() {
             return self.shell_has(Role::Lock, output);
         }
         self.has_wallpaper(output) && (!self.has_shell() || self.shell_has(Role::Panel, output))
@@ -157,10 +155,11 @@ impl State {
 
     /// Wallpaper and panel, or the lock. Never a window, also of a display that is held and has some.
     fn first_picture(&mut self, output: OutputId) -> Option<Frame> {
-        let locked = self.outputs.locked;
-        let keeps: &[Layer] = if locked { &[Layer::Lock] } else { &[Layer::Background, Layer::Panel] };
+        if let Some(nodes) = self.locked_nodes(output) {
+            return self.scene.sample_from(output, self.now(), &nodes, PLAIN);
+        }
         let mut hidden = Vec::new();
-        for layer in Layer::ALL.into_iter().filter(|layer| !keeps.contains(layer)) {
+        for layer in Layer::ALL.into_iter().filter(|layer| ![Layer::Background, Layer::Panel].contains(layer)) {
             let node = self.desktop.layer(output, layer);
             if let Some((id, node)) = node.and_then(|id| Some((id, self.scene.node_mut(id)?)))
                 && std::mem::replace(&mut node.visible, false)
@@ -174,7 +173,7 @@ impl State {
                 node.visible = true;
             }
         }
-        frame.map(|frame| if locked { Frame { background: BLACK, ..frame } } else { frame })
+        frame
     }
 
     /// A display is lit. What was not in its first picture comes in from now on.
@@ -196,22 +195,20 @@ impl State {
         self.panel_comes_late(output);
     }
 
-    /// The session is locked, or is not any more. Displays that were ready to be lit get a picture without anything of the
-    /// session, and losses are only noted. Once somebody is there again, what is still missing is taken for gone.
-    pub fn lock_outputs(&mut self, locked: bool) {
-        if std::mem::replace(&mut self.outputs.locked, locked) == locked {
-            return;
-        }
-        if locked {
-            self.backend.lock();
-        }
+    /// The session is locked. Displays that were ready to be lit get a picture without anything of the session, and losses are
+    /// only noted.
+    pub(crate) fn lock_outputs(&mut self) {
+        self.backend.lock();
         self.screens_are_watched();
-        if !locked {
-            self.give_up_lost();
-        }
-        let told = self.outputs.entries.iter().filter(|(_, entry)| entry.coming.as_ref().is_some_and(|c| c.told));
-        let told: Vec<_> = told.map(|(id, _)| *id).filter(|_| locked).collect();
-        told.into_iter().for_each(|id| self.light(id));
+        let told = self.outputs.with_coming().into_iter().filter(|id| self.outputs.has_first(*id));
+        told.collect::<Vec<_>>().into_iter().for_each(|id| self.light(id));
+        self.look_at_all_soon();
+    }
+
+    /// It is not locked any more. What is still missing is taken for gone, for somebody is there again.
+    pub(crate) fn unlock_outputs(&mut self) {
+        self.screens_are_watched();
+        self.give_up_lost();
         self.look_at_all_soon();
     }
 }

@@ -9,6 +9,7 @@ mod comes;
 mod driver;
 mod hands;
 mod hotplug;
+mod lock;
 mod power;
 mod scanout;
 mod seat;

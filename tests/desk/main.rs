@@ -6,6 +6,7 @@
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
 //! | `binary`, `frames`, `latch`, `shell` | the core owner |
+//! | `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
@@ -31,6 +32,7 @@ mod frames;
 mod guests;
 mod input;
 mod latch;
+mod lock;
 mod memory;
 mod overview;
 mod panel;

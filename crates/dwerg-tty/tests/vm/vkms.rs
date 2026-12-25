@@ -14,7 +14,7 @@ use std::{
 use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use smithay::{
     backend::allocator::Fourcc,
-    reexports::drm::{self, buffer::Buffer as _, control::Device as _},
+    reexports::drm::{self, Device as _, buffer::Buffer as _, control::Device as _},
 };
 
 /// What a plane is for, by its number in the kernel.

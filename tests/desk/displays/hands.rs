@@ -53,7 +53,11 @@ fn what_was_on_a_display_that_is_gone_comes_once_the_hand_has_let_go() {
         desk.control(&Command::Lose { output: 2 });
         desk.advance(ms(5000));
         assert_eq!((on(&desk), outputs(&desk)), (2, vec![1, 2]), "swipes: {swipes}");
-        if swipes { lift(&desk) } else { let_go(&desk) }
+        if swipes {
+            lift(&desk)
+        } else {
+            let_go(&desk)
+        }
         assert_eq!((on(&desk), outputs(&desk)), (1, vec![1]), "swipes: {swipes}");
     }
 }
@@ -152,4 +156,8 @@ fn a_lock_ends_what_a_hand_holds_up() {
     assert_eq!(outputs(&desk), [1]);
     desk.control(&Command::Lock(true));
     assert_eq!(outputs(&desk), [1, 2]);
+    assert_eq!(desk.report().locked, (true, false), "both have yet to show it");
+    desk.frame();
+    assert_eq!(desk.report().locked, (true, true));
+    assert_eq!(desk.capture(2).bounds([0, 0, 0, 255]), Some([0., 0., 800., 600.]));
 }

@@ -5,7 +5,7 @@ mod hands;
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};
-use dwerg_test::{Client, Desk, Role};
+use dwerg_test::{Desk, Role};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::windows::{
@@ -168,26 +168,22 @@ fn a_hand_on_one_app_carries_nothing_of_another() {
     assert_eq!((place(&desk, 1)[0], place(&desk, 2)[0]), (300., 600.));
 }
 
+/// The lock does so too, in `lock.rs`.
 #[test]
-fn a_window_goes_back_when_a_dialog_or_the_lock_comes() {
-    for role in [Role::Dialog, Role::Lock] {
-        let desk = Desk::start(&["1280x800"]);
-        let mut app = app(&desk);
-        let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
-        grab(&desk, &mut app, &window, 150., 120.);
-        pointer(&desk, 250., 320.);
-        assert_eq!(place(&desk, 1)[0], 200.);
-        let lock = role == Role::Lock;
-        let mut other = if lock { App::new(desk.connect_as(Client::Lock).connection.clone()) } else { shell(&desk) };
-        let part = other.part(role, "", lock.then_some(0), (1280, 800));
-        other.fill(&part, (1280, 800), GREEN);
-        if !lock {
-            part.role.open();
-            part.surface.commit();
-            other.sync();
-        }
-        assert_eq!(place(&desk, 1)[0], 100., "{role:?}");
-    }
+fn a_window_goes_back_when_a_dialog_comes() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
+    grab(&desk, &mut app, &window, 150., 120.);
+    pointer(&desk, 250., 320.);
+    assert_eq!(place(&desk, 1)[0], 200.);
+    let mut shell = shell(&desk);
+    let part = shell.part(Role::Dialog, "", None, (1280, 800));
+    shell.fill(&part, (1280, 800), GREEN);
+    part.role.open();
+    part.surface.commit();
+    shell.sync();
+    assert_eq!(place(&desk, 1)[0], 100.);
 }
 
 #[test]

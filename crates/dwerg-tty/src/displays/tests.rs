@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, btree_map};
 
 use smithay::reexports::drm::control::from_u32;
 
@@ -428,8 +428,8 @@ impl World {
             self.lit.retain(|id, _| known.contains(id));
             for id in known {
                 let asked = self.coming.remove(&id);
-                if !self.lit.contains_key(&id) {
-                    self.lit.insert(id, true);
+                if let btree_map::Entry::Vacant(new) = self.lit.entry(id) {
+                    new.insert(true);
                     let dark = !self.displays.shows(id);
                     self.check(dark || asked == Some(true), "a display is lit that nobody has heard of");
                 }

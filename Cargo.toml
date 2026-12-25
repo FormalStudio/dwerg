@@ -17,6 +17,7 @@ dwerg-scene = { path = "crates/dwerg-scene" }
 dwerg-render = { path = "crates/dwerg-render" }
 dwerg-protocol = { path = "crates/dwerg-protocol" }
 dwerg-comp = { path = "crates/dwerg-comp" }
+dwerg-bus = { path = "crates/dwerg-bus" }
 dwerg-tty = { path = "crates/dwerg-tty" }
 dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
@@ -53,8 +54,9 @@ jxl-oxide = { version = "0.12.6", default-features = false }
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
+pam-sys2 = "1"
 png = "0.18"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2"
@@ -75,6 +77,7 @@ wayland-scanner = "0.31"
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 xcursor = "0.3"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unused_must_use = "deny"
@@ -107,19 +110,20 @@ dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-prot
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
   "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "rustix", "serde", "serde_json",
-  "thiserror",
+  "tempfile", "thiserror",
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
   "dwerg-comp", "dwerg-render", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json",
   "thiserror", "tracing", "zbus",
 ]
-dwerg = ["dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
+dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
+dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
-  "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "clap", "tracing", "tracing-subscriber", "uuid", "wayland-client",
-  "wayland-protocols",
+  "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "libc", "pam-sys2", "rustix", "tracing",
+  "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
   "async-io", "chrono", "rustix", "zbus", "tracing", "thiserror", "serde",

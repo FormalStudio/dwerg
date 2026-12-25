@@ -12,6 +12,7 @@ use dwerg_protocol::client::{
     dwerg_desktop_v1::{self, DwergDesktopV1},
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
+    dwerg_lock_v1::DwergLockV1,
     dwerg_shell_v1::{DwergShellV1, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
@@ -133,7 +134,15 @@ impl ScriptedClient {
 
     /// One that has not come to this interface yet.
     pub fn connect_without(socket: &Path, interface: &str) -> Self {
-        let connection = Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap();
+        Self::without(Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap(), interface)
+    }
+
+    /// The same on a connection there is already.
+    pub fn new(connection: Connection) -> Self {
+        Self::without(connection, "")
+    }
+
+    fn without(connection: Connection, interface: &str) -> Self {
         let mut queue = connection.new_event_queue();
         let handle = queue.handle();
         let registry = connection.display().get_registry(&handle, ());
@@ -485,4 +494,5 @@ delegate_noop!(Heard: ignore WlSurface);
 delegate_noop!(Heard: ignore WlOutput);
 delegate_noop!(Heard: ignore DwergShellV1);
 delegate_noop!(Heard: ignore DwergDragV1);
+delegate_noop!(Heard: ignore DwergLockV1);
 delegate_noop!(Heard: ignore DwergInputMethodV1);

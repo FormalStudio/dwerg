@@ -1,23 +1,19 @@
 //! Starting the shell, and starting it again. Only the compositor can do that, since the shell gets one end of a socket
 //! from it (`docs/ARCHITECTURE.md`, "When something crashes").
 
-mod gpu;
+pub(crate) mod gpu;
 pub(crate) mod hang;
 mod scope;
 
 use std::{
     ffi::OsString,
     fmt, io,
-    os::unix::net::UnixStream,
     process::{Child, Command},
     time::Duration,
 };
 
 use dwerg_anim::Time;
-use rustix::{
-    io::FdFlags,
-    process::{Pid, PidfdFlags, pidfd_open},
-};
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
 pub(crate) use self::scope::in_a_scope;
@@ -121,18 +117,12 @@ impl State {
             (None, Command::new(program))
         };
         command.args(arguments).args(shell.plain.then_some(WITHOUT_PLUGINS));
-        let (ours, theirs) = UnixStream::pair()?;
-        // std makes both ends close on exec. The shell's end has to survive it, and no other process is started before
-        // it is closed here again.
-        rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
-        let socket = std::os::fd::AsRawFd::as_raw_fd(&theirs).to_string();
-        command.env("WAYLAND_DISPLAY", &shell.display).env("WAYLAND_SOCKET", socket).envs(gpu::environment());
         let is_dwerg = |desktops: String| desktops.split(':').any(|desktop| desktop == "Dwerg");
         if !self.ready.is_session() && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(is_dwerg) {
             // One in a window of the session is not the user's desktop, whose settings its shell would change.
             command.env_remove("XDG_CURRENT_DESKTOP");
         }
-        let mut child = process::start(&mut command)?;
+        let (mut child, ours) = process::start_client(&mut command, &shell.display)?;
         // One that ends unheard would never be started again.
         if let Err(error) = self.when_ended(child.id(), Self::shell_ended) {
             child.kill()?;

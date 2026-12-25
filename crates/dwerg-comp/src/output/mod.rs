@@ -100,8 +100,6 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
-    /// The session is locked.
-    locked: bool,
     /// The screens are to be off.
     pub(crate) dark: bool,
     _manager: OutputManagerState,
@@ -113,7 +111,6 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
-            locked: false,
             dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
         }
