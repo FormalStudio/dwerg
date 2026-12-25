@@ -7,10 +7,10 @@ pkgdesc='A Wayland desktop with a compositor of its own'
 arch=(x86_64 aarch64)
 url='https://github.com/FormalStudio/dwerg'
 license=(MIT)
-# What is only opened at run time is here as well: libglvnd, vulkan-icd-loader and wayland. libcap has the scriptlet's setcap.
+# What is only opened at run time is here as well: libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority.
 depends=(
-    dbus fontconfig freetype2 gcc-libs glibc libcap libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
-    mesa seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
+    dbus fontconfig freetype2 gcc-libs glibc libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
+    mesa rtkit seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
     xdg-desktop-portal-gtk
 )
 makedepends=(clang git pkgconf rustup wayland-protocols)
