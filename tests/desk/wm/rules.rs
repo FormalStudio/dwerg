@@ -292,11 +292,11 @@ fn the_pointer_takes_the_focus_nowhere_while_it_is_for_something_else() {
     pointer(&desk, 150., 150.);
     desk.control(&Command::Overview { view: 1 });
     desk.advance(ms(1000));
-    pointer(&desk, 5., 400.);
-    desk.advance(ms(100));
-    for x in [300, 500, 640, 800] {
+    assert_eq!(used(&desk), 2, "the overview that opens");
+    for x in [5, 300, 500, 640, 800] {
         pointer(&desk, x.into(), 400.);
         desk.advance(ms(100));
+        assert_eq!(used(&desk), 2, "the overview at {x}");
     }
     desk.control(&Command::Overview { view: 0 });
     desk.advance(ms(1000));
