@@ -111,10 +111,35 @@ class Machine:
         self.wait_for_login_screen()
         user = "org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User"
         g.root(f"busctl call {user} SetSession s {session} && busctl call {user} SetSessionType s wayland")
-        view = lab.Session(g, {}, self.log)
-        view.settle(g("clock")["t"], STILL | {"expect": False})
-        view.settle(g("key", keys="Return")["t"], STILL)
-        view.settle(g("type", text=lab.PASSWORD)["t"], STILL)
+        self.choose_name()
+        lab.Session(g, {}, self.log).settle(g("type", text=lab.PASSWORD)["t"], STILL)
+
+    def choose_name(self):
+        """Returns when GDM asks for the password. What is typed before that is lost. The names come after the rest of
+        their list, and only the process that asks tells that one was taken."""
+        now = self.shown()
+        while not self.guest.root("pgrep -f '[p]am/gdm-password' || true"):
+            self.guest("key", keys="Return")
+            now = self.shown(now)
+
+    def middle(self):
+        """What GDM has there, on whichever display. Its screen is empty at first and between the names and the password."""
+        for output in self.guest("hello")["outputs"]:
+            picture = Image.open(io.BytesIO(self.guest.picture(self.guest("shot", output=output["slot"])["size"]))).convert("RGB")
+            width, height = picture.size
+            part = picture.crop((width // 3, height // 3, width * 2 // 3, height * 2 // 3))
+            if not part.getcolors(1):
+                return part.tobytes()
+
+    def shown(self, before=None):
+        """Waits until something else is there, and stays."""
+        view = lab.Session(self.guest, {}, self.log)
+        for _ in range(60):
+            now = self.middle()
+            view.settle(self.guest("clock")["t"], STILL | {"expect": False})
+            if now and now != before and now == self.middle():
+                return now
+        raise AssertionError("GDM shows nothing more")
 
     def log_in(self, session):
         """Returns when the session has its display. Everything after that is its own picture."""
@@ -123,9 +148,14 @@ class Machine:
         g("record")
         g("key", keys="Return")
         own = g("wait-session", timeout=30000)["t"]
-        self.until("the session is complete", "systemctl --user is-active -q graphical-session.target")
+        self.wait_until_complete()
         lab.Session(g, {}, self.log).settle(g("clock")["t"], STILL | {"expect": False})
         return own
+
+    def wait_until_complete(self):
+        """GNOME's target is active before its shell has the display, and until then it hears no order to log out."""
+        self.until("the session is complete", "systemctl --user is-active -q graphical-session.target")
+        self.until("GDM has been told and its login screen is gone", "! loginctl list-sessions | grep -q ' greeter '", 60)
 
     def film(self, after):
         """The pictures that each display has shown since then."""
@@ -200,7 +230,6 @@ def dwerg_starts(m):
     assert (now["XDG_CURRENT_DESKTOP"], now["WAYLAND_DISPLAY"]) == ("Dwerg", "wayland-dwerg"), now
     assert not {"XDG_SESSION_ID", "XDG_SEAT", "XDG_VTNR", "NOTIFY_SOCKET"} & set(now), now
     m.check_parts()
-    assert not m.guest.root("loginctl list-sessions | grep ' greeter ' || true"), "GDM's login screen has not been told and is still there"
     a_logout(m)
 
 
@@ -469,11 +498,117 @@ def the_second_gpu_stays_closed(m):
     m.wait_for_login_screen()
 
 
+def commands():
+    """Those of the document, by their first word that says something."""
+    lines = re.findall(r"```sh\n(.*?)\n *```", (REPO / "docs/FIRST-LOGIN.md").read_text(), re.S)
+    return {next(name for name in ("pacman -U", "pacman -R", "keys.command", "report", "stop", "journalctl") if name in line): line.strip() for line in lines}
+
+
+def a_first_login(m):
+    """What docs/FIRST-LOGIN.md says, by keyboard, on a machine that has GNOME alone."""
+    say, view = commands(), None
+    still = lambda after, **more: view.settle(after, STILL | more)
+
+    def log_in(session, chooses=True):
+        """GDM has a gear only where there is something to choose."""
+        nonlocal view
+        m.wait_for_login_screen()
+        view = lab.Session(m.guest, {}, m.log)
+        m.choose_name()
+        if chooses:
+            m.guest("key", keys="Tab")
+            still(m.guest("key", keys="Return")["t"])
+            view.shot(f"first-choose-{session}")
+            for key in ["Down"] * ["Dwerg", "GNOME"].index(session) + ["Return", "Shift+Tab"]:
+                m.guest("key", keys=key)
+            still(m.guest("clock")["t"], expect=False)
+        view.shot(f"first-chosen-{session}")
+        still(m.guest("type", text=lab.PASSWORD)["t"])
+        m.guest("key", keys="Return")
+        m.guest("wait-session", timeout=30000)
+        m.wait_until_complete()
+        still(m.guest("clock")["t"], expect=False)
+        now = dict(line.split("=", 1) for line in m.environment())
+        assert now["XDG_CURRENT_DESKTOP"] == session, now
+        view.shot(f"first-{session}")
+
+    def leave_gnome():
+        m.user("gnome-session-quit --logout --no-prompt")
+        m.wait_for_login_screen()
+
+    def gnome():
+        """What is GNOME's or the user's, and what the user's systemd and GDM know."""
+        files = m.user("cd; find . -path ./.cache -prune -o -type f -print0 | sort -z | xargs -0 sha256sum")
+        files = {re.sub(r"-[0-9a-f]{8}\.log$", ".log", name): line for line in files.splitlines() for name in [line.split("  ", 1)[1]]}
+        links = m.guest.root("find /etc/systemd /home/lab/.config/systemd -type l 2>/dev/null | sort || true")
+        return {"settings": m.user("dconf dump /"), "environment": sorted(re.sub(r"(Xwaylandauth)\..*", r"\1", line) for line in m.environment()), "files": files, "enabled": links.splitlines(),
+                "apps": m.user("cat ~/.config/mimeapps.list; for kind in text/plain inode/directory text/html; do xdg-mime query default $kind; done")}
+
+    def in_a_terminal(command):
+        """In a session of Dwerg."""
+        m.guest("key", keys="Super+Return")
+        m.until("there is a terminal", "pgrep -u lab -t pts/0 bash")
+        # Until its window is there, the desktop has nothing in the middle.
+        while not m.middle():
+            time.sleep(.2)
+        still(m.guest("clock")["t"], expect=False)
+        still(m.guest("type", text=command, gap=20)["t"])
+        view.shot("first-terminal")
+        m.guest("key", keys="Return")
+
+    m.guest.root("rm /usr/local/share/wayland-sessions/dwerg.desktop; busctl call org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User SetSession s gnome")
+    # The lab keeps its journal in memory, where a user has none. Arch has it on the disk.
+    m.guest.root("rm /etc/systemd/journald.conf.d/*; systemctl restart systemd-journald; journalctl --flush")
+    # GNOME writes its own files at the first login.
+    log_in("GNOME", chooses=False)
+    leave_gnome()
+    log_in("GNOME", chooses=False)
+    first = gnome()["files"]
+    leave_gnome()
+    log_in("GNOME", chooses=False)
+    before = gnome()
+    # Some are written at each login, and one by the shell of a terminal.
+    its_own = {name for name in first | before["files"] if first.get(name) != before["files"].get(name)} | {"./.bash_history"}
+    subprocess.run([*m.guest.ssh, f"cat >/home/lab/{m.package.name}"], input=m.package.read_bytes(), check=True)
+    # The lab's user may not use sudo.
+    lab.say(m.guest.root(f"cd /home/lab; yes | {say['pacman -U']} 2>&1 | tail -3; rm {m.package.name}; pacman -Q dwerg"))
+    now = gnome()
+    assert {**now, "files": None} == {**before, "files": None}, now
+    m.user(say["keys.command"])
+    leave_gnome()
+    log_in("Dwerg")
+    in_a_terminal(f"{say['report']} >/tmp/report")
+    m.until("there is a report", "grep -q ' frames, ' /tmp/report")
+    m.user("pkill -x kgx")
+    in_a_terminal(say["stop"])
+    m.wait_for_login_screen()
+    log_in("Dwerg", chooses=False)
+    m.guest("key", keys="Ctrl+Alt+F3")
+    m.until("there is another terminal", "[ $(cat /sys/class/tty/tty0/active) = tty3 ] && pgrep -t tty3 agetty")
+    for text, begins in (("lab", "pgrep -t tty3 -x login"), (lab.PASSWORD, "pgrep -t tty3 -u lab bash"), (say["stop"], "true")):
+        time.sleep(1)
+        m.guest("type", text=text, gap=20)
+        m.guest("key", keys="Return")
+        m.until(f"it has taken {begins!r}", begins)
+    m.wait_for_login_screen()
+    m.until("GDM is in front", "[ $(cat /sys/class/tty/tty0/active) = tty1 ]")
+    log_in("GNOME")
+    after = gnome()
+    changed = {name for name in after["files"] | before["files"] if after["files"].get(name) != before["files"].get(name)}
+    changed = {name for name in changed - its_own if not name.startswith(("./.config/dwerg/", "./.local/state/dwerg/"))}
+    assert not changed, changed
+    before["files"] = after["files"]
+    for what in before:
+        assert after[what] == before[what], (what, set(before[what]) ^ set(after[what]))
+    said = m.user(say["journalctl"])
+    assert "Dwerg's compositor" in said, said
+    lab.say(m.guest.root(f"yes | {say['pacman -R']} 2>&1 | tail -3; ! pacman -Q dwerg 2>/dev/null"))
+    leave_gnome()
+    log_in("GNOME", chooses=False)
+
+
 def the_lock_asks_the_pam_of_the_system(m):
     """The lock that is shipped, with the services that are, and the account of the image. Each round begins with a new lock."""
-    if not m.guest.root("ls /etc/pam.d/dwerg 2>/dev/null || true"):
-        files = subprocess.run(["tar", "-c", "--owner=0", "--group=0", "-C", REPO / "packaging/pam", "."], stdout=subprocess.PIPE, check=True).stdout
-        subprocess.run([*m.guest.ssh, "tar -x --no-same-permissions -C /etc/pam.d"], input=files, check=True)
     m.log_in("dwerg")
     pid = m.user("systemctl --user show -P MainPID dwerg.service")
     session = m.guest.root(f"tr '\\0' '\\n' </proc/{pid}/environ | sed -n s/^XDG_SESSION_ID=//p").strip()
@@ -564,6 +699,8 @@ TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
+# It installs the package itself.
+WITHOUT_IT = [a_first_login]
 
 
 def build():
@@ -591,6 +728,9 @@ def main():
         if tests:
             with lab.Guest(host, "--cold", *options) as guest:
                 in_guest(guest, programs, args.package, args.large_pages, tests)
+    if args.package and wanted(WITHOUT_IT):
+        with lab.Guest(host, "--cold") as guest:
+            in_guest(guest, None, args.package, args.large_pages, WITHOUT_IT)
 
 
 def large_pages(guest):
@@ -629,11 +769,12 @@ def in_guest(guest, programs, package, large, tests):
         large_pages(guest)
     machine = Machine(guest, large)
     machine.package = package
-    if package:
-        machine.install_package(package)
-    else:
-        machine.install(programs)
-    machine.before = machine.environment()
+    if tests is not WITHOUT_IT:
+        if package:
+            machine.install_package(package)
+        else:
+            machine.install(programs)
+        machine.before = machine.environment()
     for test in tests:
         begin = time.time()
         try:
