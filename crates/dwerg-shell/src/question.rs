@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use dwerg_settings::write_app;
 use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -37,6 +38,9 @@ const READ: Duration = Duration::from_millis(500);
 
 /// The longest name that is looked at. More than this many letters do not fit in the line anyway.
 const LONGEST: usize = 200;
+
+/// The longest app id that is written into the user's file, as long as the name of a file can be.
+const LONGEST_ID: usize = 255;
 
 /// The dialog. It is kept closed while there is no question.
 pub struct Ask {
@@ -129,6 +133,24 @@ impl Ask {
         }
     }
 
+    /// Has the user's file say what a button said, for all sessions from now on. Escape is no such answer.
+    fn write_down(&self, yes: bool, cx: &App) {
+        let Some((question, _)) = &self.shown else { return };
+        let id = question.app_id.clone();
+        let is_open = self.desktop.read(cx).question.as_ref() == Some(question);
+        // An app that says no id, or none that a file name could be, is allowed for this session only.
+        if !is_open || id.is_empty() || id.len() > LONGEST_ID || id.contains(char::is_control) {
+            return;
+        }
+        let Some(file) = self.apps.read(cx).file().map(ToOwned::to_owned) else { return };
+        cx.background_spawn(async move {
+            if let Err(error) = write_app(&file, &id, "all-keys", Some(yes.into())) {
+                tracing::error!("the answer about {id} is not saved in {}: {error}", file.display());
+            }
+        })
+        .detach();
+    }
+
     /// Something is pressed, whatever it is. It goes no further when the user can have meant it for the app.
     fn pressed(&mut self, cx: &mut Context<Self>) {
         self.taken = self.since.is_some_and(|since| since.elapsed() >= READ);
@@ -181,6 +203,7 @@ impl Ask {
             .rounded(BUTTON_RADIUS)
             .on_click(cx.listener(move |ask, _, _, cx| {
                 if ask.taken {
+                    ask.write_down(yes, cx);
                     ask.answer(yes, cx);
                 }
             }))

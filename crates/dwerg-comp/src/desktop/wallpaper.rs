@@ -1,5 +1,7 @@
 //! The wallpaper: decoded and scaled on the worker, once for each size of a display, and faded in over what was there.
 
+mod kept;
+
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -19,6 +21,7 @@ use image::{
 };
 use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
 
+use self::kept::Kept;
 use super::upload::Pixels;
 use crate::State;
 
@@ -40,6 +43,8 @@ pub(super) struct Wallpaper {
     picture: Option<Picture>,
     /// The one while the settings name none.
     usual: Option<PathBuf>,
+    /// Where the pictures are kept as they are shown, or none for nowhere.
+    cache: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
     change: u64,
     /// The pictures of the one in use, by their size.
@@ -125,8 +130,35 @@ fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
     picture.ok_or_else(|| wrong("it has other channels than a picture".into()))
 }
 
+/// The picture for a display of each size: those that are in the cache folder, and the others are made and kept there.
+fn load(picture: &Picture, sizes: &[Pixel], cache: Option<&Path>) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
+    let (Either::That(path), Some(cache)) = (picture, cache) else { return make(picture, sizes) };
+    // What is wrong with the file is told when it is read.
+    let Ok(kept) = Kept::of(cache, path) else { return make(picture, sizes) };
+    let (mut all, mut missing) = (Vec::new(), Vec::new());
+    for size in sizes {
+        match kept.read(*size) {
+            Some(data) => all.push((*size, Pixels { size: (size.0 as u32, size.1 as u32), data })),
+            None => missing.push(*size),
+        }
+    }
+    if missing.is_empty() {
+        return Ok(all);
+    }
+    let made = make(picture, &missing)?;
+    // Another program can have written the file while it was read.
+    if Kept::of(cache, path).is_ok_and(|now| now == kept) {
+        let done = made.iter().try_for_each(|(size, pixels)| kept.keep(*size, &pixels.data));
+        if let Err(error) = done {
+            tracing::warn!(%error, folder = %cache.display(), "a wallpaper is not kept, and is made again each time");
+        }
+    }
+    all.extend(made);
+    Ok(all)
+}
+
 /// Fills a display of each size with the picture, and cuts off what is too wide or too high.
-fn load(picture: &Picture, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
+fn make(picture: &Picture, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
     let picture = match picture {
         Either::This(colour) => image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into(),
         Either::That(path) => read(path, MEMORY)?,
@@ -159,6 +191,11 @@ fn cut(picture: &DynamicImage, width: u32, height: u32) -> image::RgbaImage {
 }
 
 impl State {
+    /// Keeps the pictures in this folder as they are shown.
+    pub(crate) fn keep_wallpapers(&mut self, folder: Option<PathBuf>) {
+        self.desktop.wallpaper.cache = folder;
+    }
+
     /// Has this picture behind the windows while the settings name none, or a plain colour.
     pub fn set_wallpaper(&mut self, path: Option<PathBuf>) {
         self.desktop.wallpaper.usual = path;
@@ -216,9 +253,9 @@ impl State {
         let wallpaper = &mut self.desktop.wallpaper;
         let Some(picture) = wallpaper.picture.clone().filter(|_| !sizes.is_empty()) else { return };
         wallpaper.wanted.extend(&sizes);
-        let change = wallpaper.change;
+        let (change, cache) = (wallpaper.change, wallpaper.cache.clone());
         self.work(
-            move || load(&picture, &sizes).map_err(|error| (picture, error)),
+            move || load(&picture, &sizes, cache.as_deref()).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
                 Ok(pictures) => pictures.into_iter().for_each(|(size, pixels)| state.send_paper(change, size, pixels)),
                 Err((picture, error)) => tracing::warn!(?picture, %error, "the wallpaper could not be read"),
@@ -312,7 +349,7 @@ mod tests {
     use super::*;
 
     /// Red on the left half and blue on the right one.
-    fn picture(width: u32, height: u32) -> image::RgbaImage {
+    pub(super) fn picture(width: u32, height: u32) -> image::RgbaImage {
         let half = |x: u32| if x < width / 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
         image::RgbaImage::from_fn(width, height, |x, _| image::Rgba(half(x)))
     }
@@ -381,7 +418,7 @@ mod tests {
     #[test]
     fn a_colour_fills_a_display() {
         let colour = Either::This("#36363a".to_owned().try_into().unwrap());
-        let filled = &load(&colour, &[(3, 2)]).unwrap()[0].1;
+        let filled = &load(&colour, &[(3, 2)], None).unwrap()[0].1;
         assert_eq!((filled.size, &*filled.data), ((3, 2), &*[0x36, 0x36, 0x3a, 255].repeat(6)));
     }
 
@@ -389,7 +426,7 @@ mod tests {
     fn what_is_no_picture_is_an_error() {
         let file = std::env::temp_dir().join(format!("dwerg-no-picture-{}", std::process::id()));
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nand then nothing of the kind").unwrap();
-        let load = || load(&Either::That(file.clone()), &[(10, 10)]);
+        let load = || load(&Either::That(file.clone()), &[(10, 10)], None);
         assert!(load().is_err());
         // A JPEG XL that ends after its first bytes.
         std::fs::write(&file, &JPEG_XL[..20]).unwrap();
