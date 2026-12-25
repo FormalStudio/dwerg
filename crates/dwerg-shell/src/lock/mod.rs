@@ -183,7 +183,8 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
         if lock.read(cx).screens.contains_key(&display) {
             continue;
         }
-        let options = SurfaceOptions { role: Role::Lock, name: "", display: Some(display), size: size(px(0.), px(0.)) };
+        let options =
+            SurfaceOptions { role: Role::Lock, name: "".into(), display: Some(display), size: size(px(0.), px(0.)) };
         let shown = lock.clone();
         match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, window, cx)) {
             Ok(surface) => {

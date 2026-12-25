@@ -2,6 +2,7 @@
 //! to an app that knows no tablets.
 
 use dwerg_layout::Point;
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use smithay::{
     backend::input::TouchSlot,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -60,8 +61,8 @@ impl State {
         }
     }
 
-    /// Whatever is held goes back, a window as well. False when nothing is.
+    /// Whatever is held goes back, a window as well, and a switch ends where it began. False when there is nothing.
     pub(crate) fn empty_hands(&mut self) -> bool {
-        self.cancel_drag() | self.return_window()
+        self.cancel_drag() | self.return_window() | self.end_held(Reason::Desktop)
     }
 }

@@ -23,10 +23,18 @@ use std::{
 
 use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
-use dwerg_settings::{Action, Mouse, PointingStick, Settings, Touchpad, keys::Works};
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
+use dwerg_settings::{
+    Action, Mouse, PointingStick, Settings, Touchpad,
+    keys::{Modifiers, Works},
+};
 use smithay::reexports::wayland_server::DisplayHandle;
 
-use crate::{State, TimerId, access::Access, seat::Holder};
+use crate::{
+    State, TimerId,
+    access::Access,
+    seat::{Holder, XKB_KEYS},
+};
 use bindings::{Bindings, Does, Super};
 pub use event::{HandEvent, ToolDid, ToolEvent};
 pub(crate) use hold::kept_in;
@@ -146,7 +154,7 @@ impl State {
 
     /// Over what an action would have to work now.
     fn works_over(&self) -> Works {
-        if self.is_modal() || self.holds_window(Holder::Keys) {
+        if self.is_modal() || self.holds_window(Holder::Keys) || self.is_switching() {
             Works::Always
         } else if self.shell_popup().is_some() {
             Works::OverPopups
@@ -182,31 +190,72 @@ impl State {
         }
     }
 
+    pub(crate) fn held_modifiers(&self) -> Modifiers {
+        hotkeys::held(&self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default())
+    }
+
+    /// The action that a key is bound to with what is held now.
+    pub(crate) fn bound_action(&self, key: u32) -> Option<Action> {
+        match self.input.bindings.find(self.input.layout, key, self.held_modifiers(), self.key_scope())? {
+            Does::Action(action) => Some(*action),
+            _ => None,
+        }
+    }
+
+    /// The letter on a key, or the one it has on an American keyboard where that is none of these.
+    pub(crate) fn letter(&mut self, key: u32) -> Option<char> {
+        let layout = self.input.layout;
+        let keyboard = self.seats.keyboard_handle()?;
+        let own = keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            // SAFETY: nothing of the keymap is kept.
+            let keymap = unsafe { xkb.keymap() };
+            keymap.key_get_syms_by_level((key + XKB_KEYS).into(), layout, 0).first()?.key_char()
+        });
+        own.filter(char::is_ascii_alphabetic).or(match key {
+            16 => Some('q'),
+            17 => Some('w'),
+            _ => None,
+        })
+    }
+
+    /// The terminal that a key leads to with what is held now, whatever is open.
+    pub(crate) fn terminal_of(&self, key: u32) -> Option<i32> {
+        let held = self.held_modifiers();
+        terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some())
+    }
+
     /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
     pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
-        let over = self.works_over();
-        let is_apps = self.app_has_all_keys();
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
-            return over != Works::Always && !is_apps;
+            return self.works_over() != Works::Always && !self.app_has_all_keys();
         }
-        let Some(keyboard) = self.seats.keyboard_handle() else { return false };
-        let state = keyboard.modifier_state();
-        if let Some(terminal) = terminal(key).filter(|_| state.ctrl && state.alt && self.input.devices.is_some()) {
+        if let Some(terminal) = self.terminal_of(key) {
             self.switch_terminal(terminal);
             return true;
         }
-        let held = hotkeys::held(&state);
+        self.key_is_bound_with(key, self.held_modifiers())
+    }
+
+    /// The same as if these were held.
+    pub(crate) fn key_is_bound_with(&mut self, key: u32, held: Modifiers) -> bool {
+        let (over, is_apps) = (self.works_over(), self.app_has_all_keys());
         let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
         match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
         {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
-                if action.repeats() {
-                    self.repeat_key(key, move |state| _ = state.act_for_hands(action));
+                // A switch that did not begin has nothing to go on with.
+                if action.repeats() && (self.is_switching() || !matches!(action, Action::Switch { .. })) {
+                    self.repeat_key(key, move |state| match action {
+                        // This ends with the switch, during which the action itself would not work.
+                        Action::Switch { which, back } => state.switch(which, back),
+                        _ => _ = state.act_for_hands(action),
+                    });
                 }
                 true
             }
             Some(Does::Command(command)) if over <= Works::InOverview => {
-                self.end_choice(false);
+                self.end_held(Reason::Key);
                 self.run_command(&command);
                 true
             }
@@ -230,7 +279,8 @@ impl State {
         self.input.repeats = Some((key, timer));
     }
 
-    fn stop_key(&mut self) {
+    /// What a key that is down repeats is over.
+    pub(crate) fn stop_key(&mut self) {
         if let Some((_, timer)) = self.input.repeats.take() {
             self.cancel(timer);
         }

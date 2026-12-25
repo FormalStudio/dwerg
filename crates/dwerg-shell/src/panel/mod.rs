@@ -124,7 +124,7 @@ fn height(cx: &App) -> Pixels {
 /// Opens the bar of a display.
 pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
     let size = size(px(0.), height(cx));
-    let options = SurfaceOptions { role: Role::Panel, name: "", display: Some(display), size };
+    let options = SurfaceOptions { role: Role::Panel, name: "".into(), display: Some(display), size };
     let items = Items::new(&settings.bar);
     let panel = cx.new(|cx| Panel::new(shown, display, items, cx));
     let view = panel.clone();

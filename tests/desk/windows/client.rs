@@ -311,6 +311,8 @@ impl App {
                 }
                 done => {
                     done.unwrap();
+                    // What was answered to an event on the way.
+                    self.queue.flush().ok();
                     return;
                 }
             }

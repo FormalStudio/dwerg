@@ -23,7 +23,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Kind},
+    access::{self, Access, Kind},
     backend::{Backend, BackendError},
     bus::{Bus, Buses, Teller},
     desktop::DesktopState,
@@ -103,6 +103,8 @@ pub(crate) struct ClientState {
     pub had_window: AtomicBool,
     /// Our end of its connection, to ask the kernel about, until it goes.
     pub socket: Mutex<Option<OwnedFd>>,
+    /// Its process, which keeps its number for us. None for the shell and the lock.
+    pub process: Option<OwnedFd>,
 }
 
 impl ClientData for ClientState {
@@ -165,9 +167,16 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let kept = CompositorClientState::default();
+        // What the compositor starts has one of a pair of sockets, whose other end is the compositor's own by its credentials.
+        let is_ours = matches!(kind, Kind::Shell | Kind::Lock);
         let socket = Mutex::new(stream.as_fd().try_clone_to_owned().ok());
-        let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false), socket });
+        let data = Arc::new(ClientState {
+            compositor: CompositorClientState::default(),
+            kind,
+            had_window: AtomicBool::new(false),
+            socket,
+            process: if is_ours { None } else { access::process(&stream) },
+        });
         match self.display.insert_client(stream, data.clone()) {
             Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
             Ok(client) => self.remember_client(client.id(), &data.kind),

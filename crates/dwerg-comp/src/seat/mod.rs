@@ -462,6 +462,9 @@ impl State {
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
         self.app_used(on);
+        if let Some(window) = on.and_then(|on| self.xdg.window(&self.base_of(on))) {
+            self.app_was_used(window);
+        }
         self.note_use(on.and_then(Resource::client).map(|client| client.id()).into_iter().collect(), last);
     }
 
@@ -532,7 +535,7 @@ impl State {
             self.lock_used();
         }
         let ended = pressed
-            && (self.choice_takes(key)
+            && (self.key_goes_through(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
@@ -605,7 +608,7 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
-        self.look_at_choice();
+        self.look_at_place_of_held();
         self.leave_covered_layer();
         self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
@@ -618,7 +621,7 @@ impl State {
             self.dismiss_menus(false);
         }
         let menu = self.menu().filter(|_| !locked).cloned();
-        let focus = menu.or(below).filter(Resource::is_alive);
+        let focus = menu.or(below).filter(|focus| focus.is_alive() && !self.is_switching());
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
