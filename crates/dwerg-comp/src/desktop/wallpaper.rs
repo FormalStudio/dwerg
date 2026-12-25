@@ -27,6 +27,8 @@ const FADE: Style = Style::new(500, Curve::EaseOutQuad);
 /// The largest picture that is read, a side in pixels, and all that a decoder may take for it.
 const SIDE: u32 = 16_384;
 const MEMORY: u64 = 1 << 29;
+/// The largest file that is opened as one, in bytes.
+const LARGEST_FILE: u64 = 64 << 20;
 
 /// Behind the overview, in logical pixels.
 const RADIUS: f64 = 30.;
@@ -59,6 +61,10 @@ fn paper_of(node: &Node) -> Option<ContentId> {
 
 /// Reads a picture the right way up, unless that takes more memory than this.
 fn read(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
+    // What a decoder keeps of the file beside the picture is in no count.
+    if std::fs::metadata(path)?.len() > LARGEST_FILE {
+        return Err(ImageError::Limits(LimitError::from_kind(LimitErrorKind::InsufficientMemory)));
+    }
     if is_jpeg_xl(path)? {
         // Its decoder works in floats: GNOME's own wallpapers, 4096 pixels wide and high, take more than half a gigabyte.
         return read_jpeg_xl(path, memory * 2);
@@ -348,6 +354,17 @@ mod tests {
         0xff, 0x0a, 0x08, 0x70, 0x10, 0x50, 0x5c, 0x08, 0x08, 0x00, 0x01, 0x00, 0x44, 0x00, 0x4b, 0x18, 0x8b, 0x15,
         0xc2, 0x41, 0xc2, 0xe1, 0x05, 0x02, 0x00, 0x18, 0x61, 0x20, 0xb5, 0x21, 0x00,
     ];
+
+    #[test]
+    fn a_file_larger_than_any_picture_is_refused_unread() {
+        let file = std::env::temp_dir().join(format!("dwerg-large-file-{}.png", std::process::id()));
+        picture(4, 4).save(&file).unwrap();
+        assert!(read(&file, MEMORY).is_ok());
+        File::options().append(true).open(&file).unwrap().set_len(LARGEST_FILE + 1).unwrap();
+        let read = read(&file, MEMORY);
+        std::fs::remove_file(&file).unwrap();
+        assert!(matches!(read, Err(ImageError::Limits(_))));
+    }
 
     #[test]
     fn a_jpeg_xl_is_read_bare_and_in_a_box() {
