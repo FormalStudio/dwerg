@@ -35,7 +35,9 @@ pub fn raise() -> io::Result<()> {
         if libc::signal(libc::SIGXCPU, give_up as *const () as libc::sighandler_t) == libc::SIG_ERR {
             return Err(io::Error::last_os_error());
         }
-        done(libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &first))
+        done(libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &first))?;
+        // A program whose file gives it a right belongs to the administrator in /proc, and so does its core dump.
+        done(libc::prctl(libc::PR_SET_DUMPABLE, 1))
     }
 }
 
