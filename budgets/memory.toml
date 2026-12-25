@@ -10,5 +10,5 @@ limit = 70
 unit = "MB, the buffers of the same surfaces, which a GPU has in its own memory"
 
 [kept-popups-buffers-at-rest]
-limit = 30
+limit = 4
 unit = "MB, the same once nothing has been drawn for ten seconds"

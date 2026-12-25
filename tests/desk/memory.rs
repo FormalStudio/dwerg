@@ -50,6 +50,12 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     // They draw something new eleven seconds after they closed, and keep what they drew it into for ten.
     std::thread::sleep(Duration::from_secs(22));
     budget!("memory", "kept-popups-buffers-at-rest", buffers());
+    let name = POPUPS[0];
+    toggle(&desk, name);
+    std::thread::sleep(Duration::from_millis(400));
+    let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
+    let at = |place: f64, corner: f64| ((place + corner) * 2.) as u32;
+    assert_eq!(desk.capture(1).at(at(x, 6.), at(y, 100.)), GREEN, "{name} lost its picture with its buffers");
 }
 
 /// Each was closed for longer than a hidden window has its buffers, and has something new to show.

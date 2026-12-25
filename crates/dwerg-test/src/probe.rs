@@ -95,15 +95,18 @@ pub fn has_huge_pages(pid: u32) -> bool {
 /// How long rest is measured, since the budgets are for this long: a slower timer is not seen in less.
 const REST: Duration = Duration::from_secs(20);
 
+/// How many seconds have to be quiet before that. A window of GPUI gives its buffers back ten seconds after it last drew.
+const QUIET: u32 = 11;
+
 /// The threads of some processes that ran in 20 seconds in which the test did nothing, with how often they were given a
 /// processor. One that never let go of it counts once. Empty when all were at rest.
 ///
-/// Waits first for a second without any of it, for 20 at most, since what was done before ends in its own time.
+/// Waits first for [`QUIET`] seconds without any of it, for 40 at most, since what was done before ends in its own time.
 pub fn wakeups(pids: &[u32]) -> BTreeMap<String, u64> {
-    wakeups_after(pids, REST, Duration::from_secs(20))
+    wakeups_after(pids, REST, QUIET, Duration::from_secs(40))
 }
 
-fn wakeups_after(pids: &[u32], during: Duration, patience: Duration) -> BTreeMap<String, u64> {
+fn wakeups_after(pids: &[u32], during: Duration, quiet: u32, patience: Duration) -> BTreeMap<String, u64> {
     let ran = |during| {
         let before = threads(pids);
         std::thread::sleep(during);
@@ -114,7 +117,10 @@ fn wakeups_after(pids: &[u32], during: Duration, patience: Duration) -> BTreeMap
         threads(pids).into_iter().filter_map(ran).collect::<BTreeMap<_, _>>()
     };
     let begin = Instant::now();
-    while !ran(Duration::from_secs(1)).is_empty() && begin.elapsed() < patience {}
+    let mut seconds = 0;
+    while seconds < quiet && begin.elapsed() < patience {
+        seconds = if ran(Duration::from_secs(1)).is_empty() { seconds + 1 } else { 0 };
+    }
     ran(during)
 }
 
@@ -141,7 +147,7 @@ mod tests {
 
     fn ran_in(script: &str, during: Duration) -> u64 {
         let mut child = Command::new("bash").args(["-c", script]).spawn().unwrap();
-        let woken = wakeups_after(&[child.id()], during, Duration::from_secs(1));
+        let woken = wakeups_after(&[child.id()], during, 1, Duration::from_secs(1));
         child.kill().unwrap();
         child.wait().unwrap();
         woken.values().sum()
