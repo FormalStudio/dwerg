@@ -215,14 +215,9 @@ fn check(app: &App) {
 
     // What another program copied takes the place of what is chosen.
     assert!(of(&desk, "wl-copy").arg(FOREIGN).status().unwrap().success());
-    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard.
-    until("the app has the keyboard again", || {
-        let said = std::fs::read(&log).unwrap();
-        let said = String::from_utf8_lossy(&said);
-        let mut changes = said.lines().rev().filter(|line| line.contains("wl_keyboard"));
-        let last = changes.find(|line| line.contains(".enter(") || line.contains(".leave("))?;
-        last.contains(".enter(").then_some(())
-    });
+    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard. It says that it is done
+    // before its window goes, and what the app has heard of all that can be late.
+    until("the app has the keyboard again", || (desk.report().windows.len() == 1).then_some(()));
     key(&desk, &with(V));
     pause(300);
     write(&desk, " 4");
