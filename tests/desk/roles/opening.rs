@@ -134,7 +134,7 @@ fn a_dialog_takes_every_key_and_press_and_darkens_what_is_behind_it() {
     let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
     shell.fill(&dialog, (200, 100), BLUE);
     point(&desk, 20., 20.);
-    desk.frame();
+    desk.advance(ms(200));
     let light = [desk.capture(1).at(20, 20), desk.capture(2).at(20, 20)];
     app.sync();
     app.forget();
@@ -226,7 +226,7 @@ fn a_popup_that_closes_takes_no_input_any_more() {
     let popup = popup(&mut shell, "calendar", BLUE);
     point(&desk, 320., 100.);
     open(&mut shell, &popup);
-    desk.frame();
+    desk.advance(ms(200));
     shell.sync();
     assert!(shell.last(&shell.pointer, "Enter").is_some(), "it is under a pointer that rests");
     app.sync();

@@ -6,7 +6,7 @@ use wayland_client::Proxy;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 use crate::windows::{
-    BLUE, RED, app,
+    BLUE, RED, app, click,
     client::{App, Window},
     ms, rgba, shell, window_at,
 };
@@ -156,4 +156,23 @@ fn with_reduced_motion_windows_only_fade() {
     window.toplevel.set_minimized();
     app.sync();
     fades();
+}
+
+#[test]
+fn the_pointer_has_a_window_that_opens_under_it_and_none_that_is_minimized() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    desk.control(&Command::Pointer { x: 460., y: 310. });
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    app.sync();
+    assert_eq!(app.last(&app.pointer, "Enter").map(|_| ()), Some(()), "without a motion");
+    app.forget();
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(20));
+    let [left, top, ..] = blue(&desk.capture(1)).unwrap();
+    click(&desk, left + 20., top + 20.);
+    app.sync();
+    assert!(app.last(&app.pointer, "Leave").is_some() && app.last(&app.pointer, "Button").is_none());
 }
