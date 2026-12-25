@@ -9,6 +9,7 @@
 pub mod apps;
 pub mod dash;
 mod dialog;
+pub mod dialogs;
 mod focus;
 mod hanging;
 mod held;

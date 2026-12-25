@@ -697,10 +697,54 @@ def the_lock_asks_the_pam_of_the_system(m):
     m.wait_for_login_screen()
 
 
+def polkit_asks_who_the_user_is(m):
+    """The real pkexec: with the password, with a wrong one before it, and with none."""
+    m.log_in("dwerg")
+    view = lab.Session(m.guest, {}, m.log)
+    # Nobody has this one in a file for another reason.
+    wrong = "wr0ngpassw0rd"
+
+    def ask():
+        m.user("rm -f /tmp/said; systemd-run --user --quiet --collect sh -c '(pkexec id -u; echo ended $?) >/tmp/said 2>&1'")
+        m.until("polkit waits for the user", "pgrep -x pkexec")
+        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        # So long the dialog takes no Enter.
+        time.sleep(1)
+
+    def answer(text):
+        m.guest("type", text=text, gap=30)
+        m.guest("key", keys="Return")
+
+    def ends(with_what):
+        m.until("pkexec has ended", "grep -q ended /tmp/said")
+        said = m.user("cat /tmp/said")
+        assert said.endswith(with_what), said
+
+    ask()
+    view.shot("polkit")
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
+    ask()
+    answer(wrong)
+    time.sleep(4)
+    view.shot("polkit-wrong")
+    assert not m.user("grep ended /tmp/said"), "a wrong password was the end of it"
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
+    ask()
+    m.guest("key", keys="Escape")
+    ends("ended 126")
+    assert not m.guest.root(f"journalctl -b --no-pager | grep {wrong} || true"), "the journal has what was written"
+    m.guest.root("faillock --user lab --reset")
+    a_logout(m)
+
+
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
-         what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system]
+         what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system, polkit_asks_who_the_user_is]
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]

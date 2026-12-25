@@ -3,8 +3,9 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use dwerg_services::agents::polkit::Places;
 use dwerg_shell::{
-    Shell, lock,
+    Shell, dialogs, lock,
     model::Desktop,
     panel::{Clock, Shown, Status},
     settings,
@@ -67,8 +68,12 @@ fn main() -> ExitCode {
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
         };
+        let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
+        if let Err(error) = dialogs::auth::start(desktop, Places::default(), cx) {
+            tracing::error!("no dialog for polkit: {error:#}");
+        }
     });
     ExitCode::SUCCESS
 }

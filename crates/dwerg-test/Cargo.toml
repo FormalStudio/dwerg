@@ -38,8 +38,10 @@ wayland-protocols-misc = { workspace = true, features = ["client"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 
 [dev-dependencies]
+async-io.workspace = true
 libc.workspace = true
 dwerg-settings.workspace = true
+zbus.workspace = true
 
 [lints]
 workspace = true

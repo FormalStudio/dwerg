@@ -141,6 +141,8 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// Whether the user is asked for a password, and nothing else may ask then.
+    proves: bool,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -407,6 +409,17 @@ impl Desktop {
     /// Does one thing of the window menu.
     pub fn act_on(&self, window: u32, action: WindowAction) {
         self.command(|desktop| desktop.act_on_window(window, action));
+    }
+
+    /// The question to show now.
+    pub fn asks(&self) -> Option<&Question> {
+        self.question.as_ref().filter(|_| !self.proves)
+    }
+
+    /// Whether the user is asked for a password from now on.
+    pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
+        self.proves = proves;
+        cx.notify();
     }
 
     /// Answers the question of this serial, if it is still open.

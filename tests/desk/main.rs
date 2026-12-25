@@ -4,6 +4,7 @@
 //! | File | Package |
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
+//! | `auth` | 2L |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `lock` | 2K |
@@ -22,6 +23,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
 mod access;
+mod auth;
 mod bench;
 mod binary;
 mod costs;

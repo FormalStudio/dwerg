@@ -16,9 +16,9 @@ pub const WIDTH: Pixels = px(400.);
 pub const RADIUS: Pixels = px(18.);
 pub const PADDING: Pixels = px(24.);
 /// Between the texts and the buttons.
-const SPACING: Pixels = px(18.);
+pub const SPACING: Pixels = px(18.);
 const BUTTON_RADIUS: Pixels = px(12.);
-const BUTTON_GAP: Pixels = px(12.);
+pub const BUTTON_GAP: Pixels = px(12.);
 
 /// The longest name that is looked at. More than this many letters do not fit in the line anyway.
 const LONGEST: usize = 200;
@@ -94,7 +94,7 @@ pub fn button(
         .children(ring)
 }
 
-fn button_height(style: &Style) -> Pixels {
+pub fn button_height(style: &Style) -> Pixels {
     style.em(19.) + px(24.)
 }
 
