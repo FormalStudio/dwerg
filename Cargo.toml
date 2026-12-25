@@ -38,6 +38,9 @@ nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a327
 nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
+# The one FormalShell pin, for its service crates.
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
+
 anyhow = "1"
 async-io = "2"
 bitflags = "2"
@@ -47,6 +50,7 @@ clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
+futures-lite = "2"
 # Of libinput 1.30. What came with later ones is declared where it is used.
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -67,6 +71,8 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
 uuid = { version = "1", features = ["v5"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"

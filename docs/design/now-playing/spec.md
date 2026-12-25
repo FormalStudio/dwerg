@@ -485,15 +485,15 @@ Where a crate of FormalShell differs from the extension, the extension wins. The
 | Spectrum's bars | cairo in an `St.DrawingArea` every 33 ms | quads on a surface of 22 x 18, same step |
 | Audio stream | `pw-dump` to find, `pw-record` to read | PipeWire in the process: registry and one capture stream with the same properties. Not `fs-media`'s visualizer, which runs `cava` on the output's monitor |
 | Analysis | `spectrum.js` | written new from [Spectrum](#spectrum). `fs-media`'s curve has the same constants but 24 bands to 12,000 Hz, a gain floor of 0.04 and a noise floor; take 6, 10,000, 0.01 and none |
-| Players | `players.js` over `Gio.DBusProxy` | `fs-mpris` for the bus. Add: the process id, when it began to play, `SetPosition` for a place, the limit of 512, 0 for a missing length, position without `Rate`; read players side by side, as one that hangs now holds up the rest |
+| Players | `players.js` over `Gio.DBusProxy` | `media/mpris.rs`, written new, as `fs-mpris` reads one player after the other and one that hangs holds up the rest. From it: the types that players take for a time and an artist |
 | Choice of player | `players.js:_pick` | written new. `fs-media` takes the first that plays and falls back to players without a title |
 | Audio of a player | process id, then names | the same; `fs-media:stream_owner` only knows names |
-| Kopuz | `kopuz.js` and `grpc.js` | `fs-kopuz`. Add: the four sockets and the choice by title, shuffle and repeat with `SetMode`, crossfade, track kind, album id, event 12, nightly bus names, 20 s instead of 3 |
+| Kopuz | `kopuz.js` and `grpc.js` | `media/kopuz.rs` over `fs-kopuz`' HTTP/2 and protobuf. While its player is paused, a link that was lost is looked for with the player's next change only, so that nothing wakes up for it |
 | Cider | `cider.js` with libsoup | written new; FormalShell has none. Keep the check of the port's owner |
 | Cider's token | libsecret | the Secret Service, same schema, so his token stays valid |
 | Moving covers, lookup | `applemusic.js` with libsoup | `fs-media:applemusic`, the same origin and the **MIT notice**. Change: key as in `cacheKey`, `normalizeName` for all scripts, the player's own album id and storefront first |
 | Moving covers, frames | `ffmpeg` to raw frames, `ffprobe` | decoded in the process, 96 or 640 |
-| Still cover | glycin and GdkPixbuf | the shell's image worker, with the same limits |
+| Still cover | glycin and GdkPixbuf | `media/cover.rs` with `image`, on one of the shell's workers, with the same limits. PNG, JPEG and WebP |
 | Accent | `artwork.js:accentOf` | written new, step for step; test with the generated cover: `#eb663c` |
 | Name and icon of an app | `Shell.AppSystem`, `WindowTracker` | `dwerg-services`' desktop files; window class and process from the compositor |
 | Bring forward | `Main.activateWindow` | the compositor's request to activate a window |
