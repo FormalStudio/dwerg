@@ -165,21 +165,33 @@ It is the same scene, drawn once more with other content for some nodes. Not the
 
 ### For apps made with `nd`
 
-```rust
-/// Keeps this window out of screen shares and recordings, where the system can.
-pub fn private(mut self, private: bool) -> Self;            // on WindowOptions
+Built on NativeDesktop's branch `dwerg-activities`:
 
-/// What came of it. `Hidden`: out of every capture. `Unsupported`: this system has nothing for it.
-pub enum CapturePrivacy { Hidden, Unsupported }
-pub fn set_private(&mut self, private: bool) -> CapturePrivacy;   // on Window
+```rust
+impl WindowOptions {
+    /// Out of screen shares and recordings from the first frame, where the system can.
+    pub fn private(self) -> Self;
+}
+
+/// `Hidden`: left out of every capture. `Shown`: in them, because the app wants that.
+/// `Unsupported`: in them, and this system has nothing against it.
+pub enum CapturePrivacy { Hidden, Shown, Unsupported }
+
+impl App {
+    pub fn set_window_private(&mut self, id: WindowId, private: bool) -> CapturePrivacy;
+}
 ```
+
+* `Feature::PrivateWindows` answers ahead of time: true on Windows today.
+* **While a window is still opening** the answer only says what the system can do. An app asks again once it is open, before it promises anything.
+* **Drawn tabs share one window of the system,** which is hidden while any of them is private. A floating window has a setting of its own.
 
 | System | |
 | --- | --- |
-| Dwerg | the desktop file's line for a whole app, written by `nd package` from `[app] private = true`. A single window when a protocol is merged, `Unsupported` until then |
-| Windows 10 2004 on | [`SetWindowDisplayAffinity`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) with `WDA_EXCLUDEFROMCAPTURE`. Microsoft calls it no guarantee |
+| Dwerg | the desktop file's line for a whole app, written by `nd package` from `[app] private = true`. A single window when a protocol is merged, `Unsupported` until then, also in an app that is private as a whole: it cannot see that |
+| Windows 10 2004 on | [`SetWindowDisplayAffinity`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity) with `WDA_EXCLUDEFROMCAPTURE`. Microsoft calls it no guarantee. Built and type-checked, **not run on Windows yet** |
 | macOS | `Unsupported`. `sharingType = .none` is documented as a [value macOS no longer uses](https://developer.apple.com/documentation/appkit/nswindow/sharingtype-swift.enum/none). Only the one who captures can leave a window out |
-| Android | [`FLAG_SECURE`](https://developer.android.com/security/fraud-prevention/activities), which forbids the user's own screenshots as well |
+| Android | [`FLAG_SECURE`](https://developer.android.com/security/fraud-prevention/activities), which forbids the user's own screenshots as well. **Not built:** `nd` has no Android on its main branch. Its place is ready (`OsHooks::capture_privacy`) |
 | Other Linux desktops | `Unsupported`. KDE's users can set it in the window's menu |
 
 `nd` says so in the return value, so an app does not promise what is not kept.
