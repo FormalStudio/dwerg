@@ -1,6 +1,6 @@
-//! The real shell and what will be kept ready beside its bar and dash: five surfaces of the output in use and an OSD on
-//! each. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
-//! colour changes from blue to green.
+//! The real shell and what will be kept ready beside its bar, its dash and its emoji picker: four surfaces of the output in
+//! use and an OSD on each. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its
+//! buffers, its colour changes from blue to green.
 
 use std::time::Duration;
 
@@ -17,10 +17,9 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 4] = [
+const KEPT: [(Role, &str, f32, f32); 3] = [
     (Role::Popup, "quick-settings", 380., 480.),
     (Role::Popup, "calendar", 720., 560.),
-    (Role::Popup, "emoji", 360., 420.),
     (Role::Popup, "now-playing", 640., 420.),
 ];
 

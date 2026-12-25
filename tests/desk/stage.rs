@@ -74,7 +74,7 @@ impl Scene<'_> {
         std::fs::write(&file, self.settings).unwrap();
         let installed = folder.path().join("applications");
         std::fs::create_dir(&installed).unwrap();
-        // The container has no letters that are written from the right.
+        // The container has no letters that are written from the right, and no emoji.
         std::os::unix::fs::symlink(root().join("tests/fonts"), folder.path().join("fonts")).unwrap();
         for (name, icon) in self.apps {
             let started = folder.path().join(name);
@@ -86,6 +86,7 @@ impl Scene<'_> {
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
+        shell.push(format!("XDG_STATE_HOME={}", folder.path().join("state").display()).into());
         shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
         shell.extend(STATUS.map(Into::into));

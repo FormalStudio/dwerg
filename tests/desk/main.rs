@@ -7,6 +7,7 @@
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `idle`, `lock` | 2K |
+//! | `emoji` | 2I |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
@@ -29,6 +30,7 @@ mod costs;
 mod damage;
 mod dash;
 mod displays;
+mod emoji;
 mod frame_ring;
 mod frames;
 mod guests;

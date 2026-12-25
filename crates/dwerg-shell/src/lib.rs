@@ -10,6 +10,7 @@ pub mod apps;
 pub mod dash;
 mod desktop_menu;
 mod dialog;
+mod emoji;
 mod focus;
 mod hanging;
 mod held;
