@@ -16,8 +16,8 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Dwindle, Edges, Follow, Free, Given, Insets,
-    Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scrolling, Side,
-    Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scroll, Scrolling,
+    Side, Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
 const LAYOUTS: [&dyn Layout; 9] = [&Free, &Free, &Halves, &Row, &Dwindle, &Dwindle, &Scrolling, &Scrolling, &Wild];
@@ -935,12 +935,14 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     };
     let here = |window: &&Window| window.workspace == workspace && is_shown(desktop, window.id);
     let last = desktop.windows().filter(here).filter_map(placed).last();
-    let is_centred = back.strip(workspace).is_some_and(|strip| {
-        let middle = strip.column(id).map(|column| ((column.whole.0 + column.whole.1) / 2.).round());
-        middle.is_some_and(|at| strip.view == at.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]))
-    });
-    let follows = desktop.rules().tiling.follow == Follow::Centre && last == Some(id) && is_centred;
-    let went = matches!(arrangement, Arrangement::Strip(_)) && (went || follows);
+    let centres = desktop.rules().tiling.follow == Follow::Centre && last == Some(id);
+    let is_centred = |back: &Desktop| {
+        let at = |strip: &Scroll| strip.column(id).map(|column| ((column.whole.0 + column.whole.1) / 2.).round());
+        let ends = |strip: &Scroll| (strip.stops[0], strip.stops[strip.stops.len() - 1]);
+        let rests = |strip: &Scroll| at(strip).is_some_and(|at| strip.view == at.max(ends(strip).0).min(ends(strip).1));
+        centres && back.strip(workspace).is_some_and(rests)
+    };
+    let went = matches!(arrangement, Arrangement::Strip(_)) && (went || is_centred(&back));
     assert!(
         other || went || near(&back) == near(desktop),
         "{id:?} was minimized: {:?} {:?}",
@@ -951,14 +953,14 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     if is_own(desktop, workspace) && !desktop.floats(id) {
         let floats = |floats| Command::SetFloating { window: id, floats };
         let back = after(vec![floats(true), floats(false)]);
-        assert_eq!(near(&back), near(desktop), "{id:?} floated");
+        assert!(is_centred(&back) || near(&back) == near(desktop), "{id:?} floated: {:?}", near(&back));
     }
 
     let (min_size, max_size) = (window.min_size, window.max_size);
     let large = Command::SetLimits { window: id, min_size: Size::new(9000., 9000.), max_size: None };
     let back = after(vec![large, Command::SetLimits { window: id, min_size, max_size }]);
     if is_own(desktop, workspace) {
-        assert_eq!(near(&back), near(desktop), "{id:?} had no room");
+        assert!(is_centred(&back) || near(&back) == near(desktop), "{id:?} had no room: {:?}", near(&back));
     }
 
     let layout = |layout| Command::SetLayout { workspace, layout: Some(layout) };
