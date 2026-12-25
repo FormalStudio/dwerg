@@ -676,6 +676,21 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     assert!(!opened(1., &|new| NewWindow { parent: Some(w(9)), ..new }).state.maximized, "a dialog is none");
     let place = Some(Point::new(0., 0.));
     assert!(!opened(1., &|new| NewWindow { place, ..new }).state.maximized, "it knows its place");
+    let state = WindowState { fullscreen: true, ..WindowState::default() };
+    assert!(!opened(1., &|new| NewWindow { state, ..new }).state.maximized, "it was told to be that large");
+}
+
+#[test]
+fn a_window_alone_in_a_layout_is_not_maximized_by_the_size_it_was_given() {
+    let mut desktop = desktop(1, Rules::default());
+    let workspace = desktop.active_workspace(o(1)).unwrap();
+    desktop.apply(Command::SetLayout { workspace, layout: Some(&common::layouts::Row) });
+    let size = desktop.first_size(&window(1)).unwrap();
+    desktop.apply(Command::AddWindow(NewWindow { size, ..window(1) }));
+    let area = desktop.work_area(o(1)).unwrap();
+    assert!(
+        size.width * size.height > 0.8 * area.width * area.height && !desktop.window(w(1)).unwrap().state.maximized
+    );
 }
 
 /// Where a window is, on one display of that size.

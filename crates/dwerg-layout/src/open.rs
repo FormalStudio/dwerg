@@ -19,7 +19,9 @@ impl Desktop {
         let screen = &self.screens[&self.opens_on(&new)];
         let workspace = parent.map_or(screen.active, |parent| parent.workspace);
         let area = screen.output.work_area();
-        let fills = wanted.is_none() && parent.is_none() && fills(&new, area);
+        // Fullscreen and in a layout it has the size it was given, which says nothing of its own.
+        let own = !new.state.fullscreen && self.is_free(workspace);
+        let fills = own && wanted.is_none() && parent.is_none() && fills(&new, area);
         let rect = wanted.unwrap_or_else(|| {
             let over = parent.map_or(area, |parent| parent.rect);
             let most = if fills { FILLS.sqrt() } else { f64::INFINITY };
@@ -94,10 +96,16 @@ impl Desktop {
         at.moved_into(area)
     }
 
+    /// How it would be after this.
+    pub fn imagine(&self, command: Command) -> Self {
+        let mut desktop = Self { imagined: true, ..self.clone() };
+        desktop.apply(command);
+        desktop
+    }
+
     /// The size a window would be given if it opened now, or none when it may choose its own.
     pub fn first_size(&self, new: &NewWindow) -> Option<Size> {
-        let mut desktop = Self { imagined: true, ..self.clone() };
-        desktop.apply(Command::AddWindow(new.clone()));
+        let desktop = self.imagine(Command::AddWindow(new.clone()));
         desktop.windows.get(&new.id).filter(|window| window.restore.is_some()).map(|window| window.rect.size())
     }
 }
