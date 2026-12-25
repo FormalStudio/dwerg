@@ -34,6 +34,7 @@ use dwerg_comp::{
     latch::{self, Busy},
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, REHEARSAL, Renderer, Time};
+use dwerg_settings::Display;
 use rustix::fs::{Dev, OFlags};
 use smithay::{
     backend::{
@@ -595,6 +596,12 @@ impl Tty {
             Ok((Box::new(screen), place))
         });
         self.card.displays.prepared(what.connector, result);
+        self.vary();
+    }
+
+    /// Tells each display when its rate varies.
+    fn vary(&mut self) {
+        self.card.displays.varying().for_each(|(screen, when)| screen.vrr.set(when));
     }
 
     /// The compositor of a display is back from the thread that handed its frame over.
@@ -861,6 +868,13 @@ impl Backend for Tty {
     fn power_new(&mut self, on: bool) {
         self.card.displays.power_new(on);
         self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn set_displays(&mut self, said: &[Display]) {
+        if self.card.displays.set_said(said) {
+            self.vary();
+            self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+        }
     }
 
     fn shows(&self, output: OutputId) -> bool {

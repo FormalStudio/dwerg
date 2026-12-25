@@ -47,7 +47,8 @@ impl State {
     ///
     /// It ends with [`set_outputs`](Self::set_outputs), where the display is lit, or with
     /// [`output_stays_away`](Self::output_stays_away).
-    pub fn output_comes(&mut self, info: OutputInfo) {
+    pub fn output_comes(&mut self, mut info: OutputInfo) {
+        self.say_of(std::slice::from_mut(&mut info));
         let (now, id) = (self.now(), info.id);
         let first = self.outputs.held.is_new();
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());

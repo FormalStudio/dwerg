@@ -180,6 +180,9 @@ impl State {
         self.blur_changed();
         self.show_backdrops();
         self.rules_changed();
+        if before.display != self.settings.display {
+            self.displays_changed();
+        }
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
             self.arrange();
@@ -275,6 +278,7 @@ impl Compositor {
             display: dh,
         };
         state.rules_changed();
+        state.backend.set_displays(&settings.display);
         state.grant();
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);

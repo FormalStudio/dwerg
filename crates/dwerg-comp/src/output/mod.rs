@@ -3,6 +3,7 @@
 mod coming;
 mod held;
 mod identity;
+mod place;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -103,6 +104,8 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
+    /// Which of the settings' displays each is, by its place there.
+    pub(crate) said: BTreeMap<OutputId, usize>,
     /// Those that no app has heard of yet.
     fresh: BTreeSet<OutputId>,
     /// The screens are to be off.
@@ -116,6 +119,7 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
+            said: BTreeMap::new(),
             fresh: BTreeSet::new(),
             dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
@@ -220,6 +224,9 @@ impl State {
         self.note_lost(&all);
         self.settle_outputs(all);
         self.wait_for_lost();
+        if self.is_put_out() {
+            self.give_up_lost();
+        }
     }
 
     /// Gives the layout and the clients these outputs and the held ones, and takes all others away but those on their way.
@@ -227,10 +234,11 @@ impl State {
         let held =
             self.outputs.entries.values().map(|entry| &entry.info).filter(|info| self.outputs.held.holds(info.id));
         let held: Vec<_> = held.cloned().collect();
+        // Before they are there, so that no window gets a size of another scale or layout first.
+        self.say_of(&mut all);
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
-        self.displays_come(&all);
         let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
@@ -244,7 +252,7 @@ impl State {
         }
         left.extend(gone.into_iter().map(|(_, entry)| (entry.output, entry.globals)));
 
-        let order: Vec<_> = all.iter().map(|info| info.id).collect();
+        let mut order: Vec<_> = all.iter().map(|info| info.id).collect();
         let new: Vec<_> = order
             .iter()
             .copied()
@@ -268,6 +276,7 @@ impl State {
             }
         }
         self.place_outputs(&order);
+        self.primary_first(&mut order);
         self.offer_buffers();
         let set = order.iter().filter_map(|id| Some(self.outputs.entries.get(id)?.as_laid_out()));
         self.apply(Command::SetOutputs(set.collect()));
@@ -381,20 +390,6 @@ impl State {
         self.outputs.entries.insert(id, entry);
         self.measure_renderers();
         self.offer_sync();
-    }
-
-    /// Puts these outputs beside each other in their order, and those on their way to the right of them.
-    fn place_outputs(&mut self, order: &[OutputId]) {
-        let coming = self.outputs.with_coming().into_iter().filter(|id| !order.contains(id));
-        let mut x = 0.;
-        for id in order.iter().copied().chain(coming.collect::<Vec<_>>()) {
-            let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
-            if entry.rect.x != x {
-                entry.rect.x = x;
-                entry.output.change_current_state(None, None, None, Some((x as i32, 0).into()));
-            }
-            x += entry.rect.width;
-        }
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.

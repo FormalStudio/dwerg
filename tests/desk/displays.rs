@@ -3,6 +3,7 @@
 mod comes;
 mod hands;
 mod random;
+mod said;
 
 use std::time::Duration;
 

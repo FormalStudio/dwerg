@@ -37,6 +37,8 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
         Kind::Times => (*random.of(&["20:00-06:00", "09:30-17:05"])).into(),
+        Kind::Size => (*random.of(&["2560x1440", "640x480"])).into(),
+        Kind::Place => vec![random.below(9) as i64 * 100 - 400, random.below(9) as i64].into(),
         Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
         Kind::Shortcut => (*random.of(&["Super+Shift+Left", "Print", "Super++"])).into(),
         Kind::Command => (*random.of(&["foot", "sh -c 'echo a # b'"])).into(),

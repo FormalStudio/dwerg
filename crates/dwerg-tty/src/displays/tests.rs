@@ -1,6 +1,7 @@
 use std::collections::{BTreeSet, btree_map};
 
-use smithay::reexports::drm::control::from_u32;
+use dwerg_settings::Size;
+use smithay::reexports::drm::control::{Mode, from_u32};
 
 use super::*;
 use crate::monitor::to_ask;
@@ -74,6 +75,17 @@ fn takes(serial: usize, mode: usize) -> (bool, bool) {
     }
 }
 
+/// Which mode this is, in the order of [`Monitor::fake`].
+fn number(mode: &Mode) -> usize {
+    (1920 - usize::from(mode.size().0)) / 100
+}
+
+/// What is said of a monitor by its serial number.
+fn say(serial: usize, mode: Option<u16>, r#use: Use) -> Display {
+    let mode = mode.map(|mode| Size { width: 1920 - mode * 100, height: 1080 });
+    Display { serial: Some(serial.to_string()), mode, r#use, ..Display::default() }
+}
+
 enum Doing {
     Clear,
     Look(Vec<connector::Handle>, Vec<connector::Handle>),
@@ -92,6 +104,8 @@ struct World {
     links_failed: [bool; SOCKETS],
     pipes: u32,
     doing: Option<Doing>,
+    /// What the settings say of each monitor, by its serial number.
+    said: Vec<Display>,
     /// Another session had the card while the thread was at work.
     disturbed: bool,
     /// The driver switches off whatever it is told to.
@@ -143,6 +157,7 @@ impl World {
             links_failed: [false; SOCKETS],
             pipes,
             doing: None,
+            said: Vec::new(),
             disturbed: false,
             obeys: false,
             away: false,
@@ -304,7 +319,7 @@ impl World {
             Doing::Prepare(what) => {
                 let serial: usize = what.monitor.identity.serial.parse().unwrap();
                 let mut result = Err(Refusal::Driver("no mode".into()));
-                for mode in what.first..MODES {
+                for (place, mode) in what.monitor.modes.iter().map(number).enumerate().skip(what.first) {
                     let no_room = what.crowded && self.dice.one_in(2);
                     let so = takes(serial, mode).0 && !no_room;
                     result = match self.answer((serial, mode, what.crowded), so) {
@@ -319,7 +334,7 @@ impl World {
                                 flies: false,
                                 first: false,
                             },
-                            mode,
+                            place,
                         )),
                         Err(Refusal::Driver(_)) if what.crowded => Err(Refusal::Room),
                         Err(refusal) => Err(refusal),
@@ -421,6 +436,23 @@ impl World {
         }
     }
 
+    /// The user changes what is said of a monitor.
+    fn settings(&mut self) {
+        let mode = (!self.dice.one_in(3)).then(|| self.dice.below(MODES) as u16);
+        let r#use = if self.dice.one_in(2) { Use::Off } else { Use::Extend };
+        let serial = self.dice.below(HEADSET);
+        self.said.retain(|said| said.serial != Some(serial.to_string()));
+        self.said.push(say(serial, mode, r#use));
+        self.note(format!("of {serial} is said: mode {mode:?} and {:?}", r#use));
+        self.staying.retain(|at, _| self.sockets[*at] != Some(serial));
+        self.refusals.clear();
+        self.displays.set_said(&self.said);
+    }
+
+    fn is_said_off(&self, serial: usize) -> bool {
+        self.said.iter().any(|said| said.serial == Some(serial.to_string()) && said.r#use == Use::Off)
+    }
+
     /// The compositor hears what is different.
     fn hear(&mut self) {
         if self.displays.has_changed() {
@@ -484,7 +516,8 @@ impl World {
     /// Something happens.
     fn event(&mut self) {
         let before = self.sockets;
-        match self.dice.below(20) {
+        match self.dice.below(21) {
+            20 => self.settings(),
             16 => self.wish(),
             17 | 18 => self.answer_for(false),
             19 => self.lock(),
@@ -618,6 +651,8 @@ impl World {
                 && self.sockets[at] == Some(screen.own.serial)
                 // One that was never lit is known with a mode that nobody has seen it take.
                 && takes(screen.own.serial, screen.own.mode) == (true, true)
+                // One that is there only for want of another one goes when that comes.
+                && !self.is_said_off(screen.own.serial)
             {
                 self.staying.insert(at, screen.id);
             }
@@ -647,7 +682,12 @@ impl World {
         self.check(self.waits.is_empty(), "the compositor waits for a frame that nobody tells it of");
         self.check(self.coming.is_empty(), "the compositor waits for a display that does not come");
         let lit = |at: usize| self.displays.entries.get(&handle(at).into()).map(|entry| &entry.place);
-        let mut dark = 0;
+        let (mut dark, mut unused) = (0, 0);
+        let used = |at: usize| self.sockets[at].is_some_and(|serial| !self.is_said_off(serial));
+        let has_screen = |at: usize| matches!(lit(at), Some(Place::Screen(_)));
+        let is_used = (0..SOCKETS).any(|at| used(at) && has_screen(at));
+        let off = (0..SOCKETS).filter(|at| !used(*at) && has_screen(*at)).count();
+        self.check(off <= usize::from(!is_used), "a display is lit that is not to be used");
         for at in 0..SOCKETS {
             let is_right = match (self.sockets[at], lit(at)) {
                 (None | Some(HEADSET), place) => place.is_none(),
@@ -661,6 +701,10 @@ impl World {
                     let is_on = self.on.get(&screen.crtc.into()) == Some(&screen.id);
                     let shows = self.displays.shows(screen.id) == on;
                     screen.light == light && screen.known && told && (takes || !on) && is_on == on && shows
+                }
+                (Some(serial), Some(Place::Waits)) if self.is_said_off(serial) => {
+                    unused += usize::from(serial < HOPELESS);
+                    is_used || off == 1
                 }
                 (Some(_), Some(Place::Waits)) => {
                     dark += 1;
@@ -680,7 +724,7 @@ impl World {
         // Nobody knows that one is hopeless before it is to be lit, so it can have a pipe while it is off.
         let hopeless = self.displays.pipes().filter(|screen| screen.own.serial == HOPELESS).count();
         let pipes = self.pipes as usize - hopeless;
-        self.check(dark == wanted.saturating_sub(pipes), "a display is dark although there is a pipe");
+        self.check(dark == (wanted - unused).saturating_sub(pipes), "a display is dark although there is a pipe");
     }
 }
 
@@ -718,6 +762,76 @@ fn a_card_that_is_gone_is_not_asked_again() {
     world.finish();
     assert!(!world.begin());
     assert_eq!(world.displays.known().count(), 0);
+}
+
+/// Has everything done that is to be done, and says in which mode each display is lit.
+fn settled(world: &mut World) -> Vec<(usize, usize)> {
+    world.rest();
+    world.displays.lit().map(|screen| (screen.serial, screen.mode)).collect()
+}
+
+#[test]
+fn a_mode_of_the_settings_is_set_and_one_that_is_refused_gives_way_to_the_best() {
+    let mut world = World::new(1);
+    (world.sockets, world.obeys) = ([Some(0), Some(1), None], true);
+    let say_all = |world: &mut World, said: &[Display]| {
+        world.said = said.to_vec();
+        (world.refusals, world.staying) = Default::default();
+        world.displays.set_said(said);
+        settled(world)
+    };
+    // The driver does not set the best mode of the second one.
+    assert_eq!(say_all(&mut world, &[]), [(0, 0), (1, 1)]);
+    assert_eq!(say_all(&mut world, &[say(0, Some(2), Use::Extend)]), [(0, 2), (1, 1)]);
+    assert_eq!(say_all(&mut world, &[say(0, None, Use::Extend), say(1, Some(0), Use::Extend)]), [(0, 0), (1, 1)]);
+    let number = world.numbers.clone();
+    assert_eq!(say_all(&mut world, &[say(0, Some(1), Use::Extend)]), [(0, 1), (1, 1)]);
+    assert_eq!(world.numbers, number, "each is the same display in another mode");
+}
+
+#[test]
+fn what_the_settings_put_out_is_dark_until_it_is_the_only_one() {
+    let mut world = World::new(1);
+    (world.sockets, world.obeys) = ([Some(0), Some(1), None], true);
+    world.said = vec![say(0, None, Use::Off)];
+    world.displays.set_said(&world.said);
+    assert_eq!(settled(&mut world), [(1, 1)]);
+    let plug = |world: &mut World, sockets| {
+        (world.sockets, world.staying, world.news) = (sockets, BTreeMap::new(), true);
+        settled(world)
+    };
+    assert_eq!(plug(&mut world, [Some(0), None, None]), [(0, 0)]);
+    assert_eq!(plug(&mut world, [Some(0), None, Some(1)]), [(1, 1)]);
+}
+
+#[test]
+fn a_display_that_comes_takes_nothing_from_what_is_said_of_its_twin() {
+    let mut displays: Displays<Fake> = Displays::default();
+    let said = Display { model: Some("Model".into()), connector: Some("DP-1".into()), ..say(0, Some(1), Use::Extend) };
+    displays.set_said(&[said]);
+    let twin = |at: usize| {
+        let pipes = vec![from_u32(100).unwrap(), from_u32(101).unwrap()];
+        (handle(at), Found::Monitor(Box::new(Monitor::fake("0", &format!("DP-{at}"), 2, pipes))))
+    };
+    let first = |displays: &Displays<Fake>, at: usize| number(&displays.entries[&handle(at).into()].monitor.modes[0]);
+    assert!(matches!(displays.next(), Some(Step::Look { .. })));
+    displays.looked(vec![twin(0)], false);
+    assert_eq!(first(&displays, 0), 1, "it is the only one like that");
+    let Some(Step::Prepare(what)) = displays.next() else { panic!("it is not made ready") };
+    let own = Fake {
+        crtc: what.crtc,
+        id: what.id,
+        serial: 0,
+        mode: 1,
+        home: true,
+        overlaid: false,
+        flies: false,
+        first: false,
+    };
+    displays.prepared(what.connector, Ok((own, 0)));
+    displays.looked(vec![twin(1)], false);
+    assert_eq!([first(&displays, 0), first(&displays, 1)], [1, 1]);
+    assert!(matches!(displays.entries[&handle(0).into()].place, Place::Screen(_)), "the first one is not touched");
 }
 
 /// Two monitors of the same kind that say the same of themselves.

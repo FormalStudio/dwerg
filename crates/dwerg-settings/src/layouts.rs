@@ -1,11 +1,11 @@
 //! What is said of single displays and single workspaces, each a table in a list, and which one is for which monitor.
 
-use std::path::Path;
+use std::{cell::RefCell, path::Path};
 
 use toml::{Table, Value};
 
 use crate::{
-    record::{Plugin, table},
+    record::{Kind, Plugin, Setting, choices, table},
     sections::TilingLayout,
     write::{NotWritten, write},
 };
@@ -22,6 +22,30 @@ table! {
         pub serial: Option<String> = None => Displays / File: "Serial Number",
         /// Where it is connected, like `DP-1`. It decides between monitors that are alike.
         pub connector: Option<String> = None => Displays / File: "Connector",
+        /// Whether it is the primary one, with the dash and the numbered workspaces. The first that says so counts, while
+        /// it is there.
+        pub primary: bool = false => Displays / Shown: "Primary Display" { words: "main dash" },
+        /// What it is there for. The only display there is is always on.
+        pub r#use: Use = Use::Extend => Displays / Shown: "Use" { words: "projector turn disable join external" },
+        /// How much larger everything is drawn on it. Without it, as suits its size.
+        pub scale: Option<f64> = None => Displays / Shown: "Scale" {
+            range: Some((1., 4.)), words: "zoom dpi hidpi larger text size", plugin: Plugin::Read,
+        },
+        /// How many pixels it shows. Without it, as many as it prefers.
+        pub mode: Option<Size> = None => Displays / Shown: "Resolution" { words: "size pixels" },
+        /// How often in a second it shows a new picture. Without it, as often as it can.
+        pub rate: Option<f64> = None => Displays / Shown: "Refresh Rate" {
+            range: Some((1., 1000.)), unit: "Hz", words: "hertz frames smooth", plugin: Plugin::Read,
+        },
+        /// Where its upper left corner is among the others, in pixels of the desktop. Without it, to the right of them. Where
+        /// that would leave a gap they close up.
+        pub place: Option<Place> = None => Displays / Shown: "Arrangement" {
+            range: Some((-100_000., 100_000.)), words: "position left right above below order", plugin: Plugin::Read,
+        },
+        /// When it waits for a picture that is late. Without it, always on a built-in panel and for games on a monitor.
+        pub vrr: Option<Vary> = None => Displays / Shown: "Variable Refresh Rate" {
+            words: "freesync g-sync adaptive sync tearing",
+        },
         /// How windows share its workspaces. Without it, as everywhere.
         pub layout: Option<TilingLayout> = None => Windows / Shown: "Layout" { words: "tiling", plugin: Plugin::Read },
     }
@@ -32,6 +56,68 @@ table! {
         pub workspace: Option<u32> = None => Workspaces / Shown: "Workspace" { range: Some((1., 36.)) },
         /// How windows share it.
         pub layout: Option<TilingLayout> = None => Workspaces / Shown: "Layout",
+    }
+}
+
+choices! {
+    /// What a display is there for.
+    pub enum Use {
+        /// It has a part of the desktop of its own.
+        Extend = "extend": "Extend",
+        /// It is dark, as if it was not there.
+        Off = "off": "Off",
+    }
+
+    /// When a display waits for a picture that is late.
+    pub enum Vary {
+        /// At any time.
+        Always = "always": "Always",
+        /// While a game fills it.
+        Games = "games": "In Games",
+        /// Never.
+        Off = "off": "Off",
+    }
+}
+
+/// A width and a height in pixels, like `2560x1440`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Size {
+    /// From side to side.
+    pub width: u16,
+    /// From top to bottom.
+    pub height: u16,
+}
+
+impl TryFrom<String> for Size {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let number = |text: &str| text.trim().parse().ok().filter(|side| *side > 0);
+        let sides = text.split_once('x').and_then(|(width, height)| Some((number(width)?, number(height)?)));
+        sides.map(|(width, height)| Self { width, height }).ok_or("no width and height")
+    }
+}
+
+impl From<Size> for String {
+    fn from(Size { width, height }: Size) -> Self {
+        format!("{width}x{height}")
+    }
+}
+
+impl Setting for Size {
+    fn kind() -> Kind {
+        Kind::Size
+    }
+}
+
+/// How far to the right and how far down something is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Place(pub i32, pub i32);
+
+impl Setting for Place {
+    fn kind() -> Kind {
+        Kind::Place
     }
 }
 
@@ -89,32 +175,54 @@ pub fn of_monitors(said: &[Display], monitors: &[Monitor]) -> Vec<Option<usize>>
     found
 }
 
-/// Writes the layout of a display into the user's file, or with none that it has none of its own. `at` is its place
-/// among the `monitors` that are there. All else that is said of it stays.
+/// Something that a display has of its own, and its name in the file. With nothing it has it no more.
+pub type Said = (&'static str, Option<Value>);
+
+/// Writes what a display has of its own into the user's file, all at once. `at` is its place among the `monitors` that are
+/// there. All else that is said of it stays.
+///
+/// The answer is what the file said before. To write that is the way back, for one who cannot see anything in a new mode.
+pub fn write_display(file: &Path, monitors: &[Monitor], at: usize, values: &[Said]) -> Result<Vec<Said>, NotWritten> {
+    let Some(monitor) = monitors.get(at) else { return Err(NotWritten::Wrong("there is no such display".into())) };
+    let before = RefCell::new(Vec::new());
+    change(file, "display", |tables| {
+        let said: Vec<_> = tables.iter().map(|table| table.clone().try_into().unwrap_or_default()).collect();
+        let one = of_monitors(&said, monitors)[at];
+        let was = |name: &str| one.and_then(|one| tables[one].get(name).cloned());
+        *before.borrow_mut() = values.iter().map(|(name, _)| (*name, was(name))).collect();
+        if one.is_none() && values.iter().all(|(_, value)| value.is_none()) {
+            return;
+        }
+        let one = one.unwrap_or_else(|| {
+            tables.push(table_of(monitor));
+            tables.len() - 1
+        });
+        // The table stays, also when nothing else is seen in it: it can have keys that this version does not know.
+        for (name, value) in values {
+            match value {
+                Some(value) => drop(tables[one].insert((*name).into(), value.clone())),
+                None => drop(tables[one].remove(*name)),
+            }
+        }
+    })?;
+    Ok(before.into_inner())
+}
+
+/// What says which monitor a table is for.
+fn table_of(Monitor { make, model, serial, connector }: &Monitor) -> Table {
+    let all = [("make", make), ("model", model), ("serial", serial), ("connector", connector)];
+    let said = all.into_iter().filter(|(_, is)| !is.is_empty());
+    said.map(|(name, is)| (name.to_owned(), Value::from(is.clone()))).collect()
+}
+
+/// The same for its layout alone.
 pub fn write_display_layout(
     file: &Path,
     monitors: &[Monitor],
     at: usize,
     layout: Option<TilingLayout>,
 ) -> Result<(), NotWritten> {
-    let Some(monitor) = monitors.get(at) else { return Err(NotWritten::Wrong("there is no such display".into())) };
-    let layout = value(layout)?;
-    change(file, "display", |tables| {
-        let said: Vec<_> = tables.iter().map(|table| table.clone().try_into().unwrap_or_default()).collect();
-        match (of_monitors(&said, monitors)[at], &layout) {
-            (Some(one), Some(layout)) => drop(tables[one].insert(LAYOUT.into(), layout.clone())),
-            // The table stays, also when nothing else is seen in it: it can have keys that this version does not know.
-            (Some(one), None) => drop(tables[one].remove(LAYOUT)),
-            (None, Some(layout)) => {
-                let Monitor { make, model, serial, connector } = monitor;
-                let all = [("make", make), ("model", model), ("serial", serial), ("connector", connector)];
-                let said = all.into_iter().filter(|(_, is)| !is.is_empty());
-                let said = said.map(|(name, is)| (name.to_owned(), Value::from(is.clone())));
-                tables.push(said.chain([(LAYOUT.to_owned(), layout.clone())]).collect());
-            }
-            (None, None) => {}
-        }
-    })
+    write_display(file, monitors, at, &[(LAYOUT, value(layout)?)]).map(drop)
 }
 
 /// The same for the workspace with a number.
@@ -212,6 +320,27 @@ mod tests {
         assert_eq!(new, format!("[[display]]\n{which_and}"));
         assert_eq!(set(&new, 1, None), format!("[[display]]\n{which}"));
         assert_eq!(set("", 1, None), "");
+    }
+
+    #[test]
+    fn what_a_display_had_before_is_the_way_back() {
+        let monitors = [monitor("a", "DP-1")];
+        let mine = "[[display]]\nserial = \"a\"\nmode = \"1920x1080\" # it is old\n";
+        let new = [("mode", Some("2560x1440".into())), ("rate", Some(144.into()))];
+        let back = RefCell::new(Vec::new());
+        let with = after(mine, |file| write_display(file, &monitors, 0, &new).map(|before| drop(back.replace(before))));
+        assert!(with.contains("mode = \"2560x1440\" # it is old") && with.contains("rate = 144"), "{with}");
+        assert_eq!(*back.borrow(), [("mode", Some("1920x1080".into())), ("rate", None)]);
+        assert_eq!(after(&with, |file| write_display(file, &monitors, 0, &back.borrow()).map(drop)), mine);
+    }
+
+    #[test]
+    fn a_size_is_two_numbers() {
+        let size = |text: &str| Size::try_from(text.to_owned()).ok().map(String::from);
+        assert_eq!(size("2560 x 1440").as_deref(), Some("2560x1440"));
+        for wrong in ["", "2560", "2560x", "0x1440", "2560x1440@60", "-1x5", "70000x1"] {
+            assert_eq!(size(wrong), None, "{wrong}");
+        }
     }
 
     #[test]

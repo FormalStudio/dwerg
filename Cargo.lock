@@ -1635,6 +1635,7 @@ dependencies = [
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
+ "dwerg-settings",
  "dwerg-test",
  "libc",
  "libdisplay-info",

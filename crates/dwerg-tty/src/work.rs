@@ -502,7 +502,7 @@ fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
     for (place, mode) in what.monitor.modes.iter().enumerate().skip(what.first) {
         match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode)) {
             Ok(mut compositor) => {
-                let mut vrr = Vrr::new(what.monitor.builtin);
+                let mut vrr = Vrr::new(what.vary);
                 vrr.sync(&what.monitor.name, &mut Display(&mut compositor, what.connector));
                 return Ok(Box::new(Ready { compositor, mode: place, vrr }));
             }

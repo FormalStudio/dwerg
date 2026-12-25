@@ -198,7 +198,7 @@ By **maker, model and serial** from the EDID. The connector only decides when th
 
 The model's `OutputId` follows from this: **the same monitor has the same number for as long as the session lasts.** Pins and homes need nothing more. It is a pure function from what is known and what was found, and `[[display]]` in the settings is matched by it as well.
 
-**Places.** Each display's place is kept as it was set. When one is missing, the others close up so that they touch. The desktop begins at 0, 0, as X11 needs, so a display that comes on the left shifts the numbers of all others. That is a change of place only, which no Wayland app hears.
+**Places.** Each display's place is kept as it was set. When one is missing, or has another size than when it was set, the others close up so that they touch, each moving no further than it has to. One without a place is to the right of all others. The desktop begins at 0, 0, as X11 needs, so a display that comes on the left shifts the numbers of all others. That is a change of place only, which no Wayland app hears.
 
 ## The displays that stay
 
@@ -231,6 +231,10 @@ the other way stays. The scanner of `smithay-drm-extras` probes every connector.
 A display for which there is no pipe waits, and is prepared as soon as one is free.
 
 A staying display never gets another mode, rate or buffer format for the sake of a new one. That is the user's to choose.
+
+**A mode from the settings** is tried before all others. The size counts first, then the rate to half a hertz, and without a rate it is the highest of that size. If the monitor does not have it or the driver refuses it, the best mode is next, as if nothing was said, and it is tried again only when the settings change. The display goes and comes for it as one whose link dropped, so its windows stay. When the settings change, only the displays whose own mode or rate is said to be another one are set again. A new twin never takes what is said of the one that is there.
+
+**One that the settings put out** goes when another one is lit, without the wait. If all are put out, or the others go, the first of them is lit all the same.
 
 **When a driver touches them anyway.** With `ALLOW_MODESET` a driver may add other displays to a commit. The kernel knows which and does not tell: "Should add affected_crtc mask to the ATOMIC IOCTL as an output so compositors know what's going on" is a `FIXME` in `drm_atomic_check_only`. **So a test commit says whether it is possible, never whether it is seen.** From the drivers' sources (Linux master, 2026-12-24):
 

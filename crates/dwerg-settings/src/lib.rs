@@ -48,7 +48,10 @@ pub use check::Mistake;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
-pub use layouts::{Display, Monitor, WorkspaceLayout, of_monitors, write_display_layout, write_workspace_layout};
+pub use layouts::{
+    Display, Monitor, Place, Said, Size, Use, Vary, WorkspaceLayout, of_monitors, write_display, write_display_layout,
+    write_workspace_layout,
+};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{

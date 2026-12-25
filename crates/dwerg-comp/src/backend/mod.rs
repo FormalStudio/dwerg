@@ -7,6 +7,7 @@ use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Rect};
 use dwerg_render::{Counters, DeviceId, Image, Renderer};
 use dwerg_scene::{Frame, NodeId};
+use dwerg_settings::Display;
 use rustix::fs::Dev;
 use smithay::{
     backend::{allocator::format::FormatSet, drm::DrmDeviceFd},
@@ -243,6 +244,11 @@ pub trait Backend: std::any::Any {
     /// Whether displays that come from now on are lit. One that is not is an output all the same, and has gone off. Through
     /// [`State::power_new`](crate::State::power_new).
     fn power_new(&mut self, _on: bool) {}
+
+    /// What the settings say of displays. Those of `mode`, `rate`, `use` and `vrr` are the backend's to do, for displays that
+    /// come and for those that are there. A mode that the display refuses is given up for its best one. Once before the first
+    /// output is asked for, and whenever they change.
+    fn set_displays(&mut self, _said: &[Display]) {}
 
     /// Whether something of this session can be seen on an output, if only an old picture: until its pipe is off, and again from
     /// the moment that its mode is set. Of one that is gone, or gets another mode, [`shows_gone`](Self::shows_gone) says so. It
