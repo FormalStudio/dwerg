@@ -1,0 +1,179 @@
+//! Carries out what a key, a gesture, the corner or a click on a title bar stands for. The one place that does.
+
+use dwerg_layout::{Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
+use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
+use dwerg_settings::{
+    Action,
+    keys::{Corner, Scope, Side},
+};
+
+use crate::State;
+
+impl State {
+    /// Does it to what is in use.
+    pub(crate) fn act(&mut self, action: Action) {
+        #[cfg(feature = "test-control")]
+        self.input.done.push(action.name().to_owned());
+        match action {
+            Action::Overview => self.show(match self.desktop.view() {
+                View::Desktop => View::Windows,
+                View::Windows if self.desktop.is_opening() => View::Apps,
+                _ => View::Desktop,
+            }),
+            Action::Apps => self.show(if self.desktop.view() == View::Apps { View::Desktop } else { View::Apps }),
+            Action::OverviewNext => self.show(match self.desktop.view() {
+                View::Desktop => View::Windows,
+                _ => View::Apps,
+            }),
+            Action::OverviewPrevious => self.show(match self.desktop.view() {
+                View::Apps => View::Windows,
+                _ => View::Desktop,
+            }),
+            Action::Surface(name) => self.toggle_surface(name, Reason::Key),
+            Action::Tell(name) => self.tell_action(name),
+            Action::Close => {
+                if let Some(window) = self.window_in_use() {
+                    self.xdg.close(window);
+                }
+            }
+            Action::Minimise => self.change_window(|state| state.minimized = true),
+            Action::Maximise => self.change_window(|state| state.maximized = true),
+            Action::Unmaximise => self.change_window(|state| state.maximized = false),
+            Action::ToggleMaximised => self.change_window(|state| state.maximized = !state.maximized),
+            Action::Restore => self.restore(),
+            Action::Fullscreen => self.change_window(|state| state.fullscreen = !state.fullscreen),
+            Action::Tile(Side::Left) => self.tile(Tile::Left),
+            Action::Tile(Side::Right) => self.tile(Tile::Right),
+            Action::Tile(Side::Up) => self.tile(Tile::Top),
+            Action::Tile(Side::Down) => self.tile(Tile::Bottom),
+            Action::TileCorner(Corner::TopLeft) => self.tile(Tile::TopLeft),
+            Action::TileCorner(Corner::TopRight) => self.tile(Tile::TopRight),
+            Action::TileCorner(Corner::BottomLeft) => self.tile(Tile::BottomLeft),
+            Action::TileCorner(Corner::BottomRight) => self.tile(Tile::BottomRight),
+            Action::Move => self.act_in_use(WindowAction::Move),
+            Action::Resize => self.act_in_use(WindowAction::Resize),
+            Action::WindowMenu => {
+                if let Some(window) = self.window_in_use() {
+                    self.open_window_menu(window, None);
+                }
+            }
+            Action::ToDisplay(side) => {
+                if let Some(window) = self.window_in_use() {
+                    self.send_to_output(window, side);
+                }
+            }
+            Action::Workspace(number) => self.go_to(self.desktop.layout().numbered(number.into())),
+            Action::WorkspaceNext => self.go_to(self.workspace_beside(1)),
+            Action::WorkspacePrevious => self.go_to(self.workspace_beside(-1)),
+            Action::WorkspaceFirst => self.go_to(self.workspaces_in_use().first().copied()),
+            Action::WorkspaceLast => self.go_to(self.workspaces_in_use().last().copied()),
+            Action::ToWorkspace(number) => self.take_to(self.desktop.layout().numbered(number.into())),
+            Action::ToWorkspaceNext => self.take_to(self.workspace_beside(1)),
+            Action::ToWorkspacePrevious => self.take_to(self.workspace_beside(-1)),
+            Action::ToWorkspaceFirst => self.take_to(self.workspaces_in_use().first().copied()),
+            Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
+            Action::InputNext => self.next_layout(1),
+            Action::InputPrevious => self.next_layout(-1),
+            Action::Float => self.toggle_floating(),
+            Action::Focus(side) => self.focus_toward(side),
+            Action::MoveTo(side) => self.move_toward(side),
+            Action::IntoColumn(side) => self.ask_for_column(side),
+            Action::NextSize => self.ask_layout(Ask::NextSize),
+            Action::PreviousSize => self.ask_layout(Ask::Turn),
+            Action::Lock => self.lock(),
+            Action::RestoreShortcuts => self.restore_shortcuts(),
+            // The record of each says which package it waits for.
+            Action::Switch { .. }
+            | Action::ChooseLayout
+            | Action::Displays
+            | Action::RotationLock
+            | Action::StopInputCapture
+            | Action::Zoom
+            | Action::ZoomIn
+            | Action::ZoomOut => tracing::info!(action = action.name(), "nothing does this yet"),
+        }
+    }
+
+    /// What the bindings with a scope are for on the workspace in use.
+    pub(crate) fn key_scope(&self) -> Scope {
+        let layout = self.desktop.layout();
+        let on = self.output_for(Reason::Key).and_then(|output| layout.active_workspace(output));
+        if on.is_none_or(|on| layout.is_free(on)) { Scope::Free } else { Scope::Tiled }
+    }
+
+    fn window_in_use(&self) -> Option<WindowId> {
+        self.desktop.layout().focus()
+    }
+
+    fn change_window(&mut self, change: impl FnOnce(&mut WindowState)) {
+        if let Some(window) = self.window_in_use() {
+            self.change_state(window, change);
+        }
+    }
+
+    pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
+        let Some(mut state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        change(&mut state);
+        self.apply(Command::SetState { window, state });
+    }
+
+    fn act_in_use(&mut self, action: WindowAction) {
+        if let Some(window) = self.window_in_use() {
+            self.act_on(window, action);
+        }
+    }
+
+    /// At an edge, and from there back to its own size.
+    fn tile(&mut self, to: Tile) {
+        let Some(window) = self.window_in_use() else { return };
+        let is_there = self.desktop.layout().tile(window) == Some(to);
+        self.put(window, if is_there { Spot::Own } else { Spot::Edge(to) });
+    }
+
+    fn restore(&mut self) {
+        let layout = self.desktop.layout();
+        let Some(window) = self.window_in_use().and_then(|id| layout.window(id)) else { return };
+        if layout.tile(window.id).is_some() || window.state.maximized && !window.state.fullscreen {
+            self.put(window.id, Spot::Own);
+        }
+    }
+
+    fn put(&mut self, window: WindowId, spot: Spot) {
+        let on = self.desktop.layout().window(window).map(|window| window.workspace);
+        if let Some(on) = on {
+            self.apply(Command::Put { window, on, spot });
+        }
+    }
+
+    /// The output whose workspaces keys go through: that of the window in use, or the primary one when it has only one.
+    fn output_of_keys(&self) -> Option<OutputId> {
+        let layout = self.desktop.layout();
+        let several = |output: &OutputId| layout.workspaces(*output).count() > 1;
+        self.output_for(Reason::Key).filter(several).or_else(|| layout.primary_output())
+    }
+
+    fn workspaces_in_use(&self) -> Vec<WorkspaceId> {
+        let layout = self.desktop.layout();
+        self.output_of_keys().into_iter().flat_map(|output| layout.workspaces(output)).map(|of| of.id).collect()
+    }
+
+    fn workspace_beside(&self, by: isize) -> Option<WorkspaceId> {
+        let active = self.desktop.layout().active_workspace(self.output_of_keys()?)?;
+        let all = self.workspaces_in_use();
+        let at = all.iter().position(|id| *id == active)?;
+        all.get(at.checked_add_signed(by)?).copied()
+    }
+
+    fn go_to(&mut self, workspace: Option<WorkspaceId>) {
+        if let Some(workspace) = workspace {
+            self.apply(Command::ActivateWorkspace(workspace));
+        }
+    }
+
+    /// Goes there with the window in use, which stays in use.
+    fn take_to(&mut self, workspace: Option<WorkspaceId>) {
+        let (Some(window), Some(workspace)) = (self.window_in_use(), workspace) else { return };
+        self.apply(Command::MoveToWorkspace { window, workspace });
+        self.apply(Command::ActivateWorkspace(workspace));
+    }
+}

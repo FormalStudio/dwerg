@@ -16,8 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dwerg_anim::Motion;
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::DwergDesktopV1,
-    dwerg_lock_v1::{self, DwergLockV1},
+    dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
@@ -30,7 +29,6 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
-pub(crate) use drag::Holder;
 pub(crate) use motion::rests_at;
 use place::Spot;
 
@@ -38,6 +36,7 @@ use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
     desktop::Layer,
+    lock::LockObject,
     output::Reserver,
     state::ClientState,
     surface::{Laid, picture_size, surface_size},
@@ -71,6 +70,10 @@ struct RoleSurface {
     placement: Placement,
     /// Where an open popup is, which stays while it is open.
     spot: Option<Spot>,
+    /// The point of the desktop it was asked for at, if not at the pointer.
+    at: Option<Point>,
+    /// What it was made for.
+    wanted: Option<motion::Wanted>,
     pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
@@ -138,6 +141,8 @@ pub struct Shell {
     /// What darkens each output behind a dialog.
     dims: BTreeMap<OutputId, NodeId>,
     wanted: Option<motion::Wanted>,
+    /// The window whose menu was opened last, and what could be done with it.
+    menu: Option<(WindowId, WindowAction)>,
     drag: Option<drag::Drag>,
     keys: typing::Keys,
 }
@@ -176,6 +181,7 @@ impl Shell {
             hovered: None,
             dims: BTreeMap::new(),
             wanted: None,
+            menu: None,
             drag: None,
             keys: typing::Keys::new(),
         }
@@ -302,7 +308,8 @@ impl State {
         let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
             Some(size) => self.map(i, size),
-            None => self.unmap(i),
+            None if mapped => self.unmap(i),
+            None => {}
         }
         if self.shell.surfaces[i].node.is_some() != mapped {
             self.refresh_focus();
@@ -380,8 +387,7 @@ impl State {
             self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
         }
         if first && role == Role::Lock {
-            self.close_popups(None, Reason::Desktop);
-            self.cancel_drag();
+            self.watch_lock();
         }
         if first && !opens(role) && visible(role, self.desktop.view()) {
             self.tell_visibility(i, true);
@@ -391,6 +397,7 @@ impl State {
 
     /// A surface is gone from the scene, and closed when it was open.
     fn unmap(&mut self, i: usize) {
+        self.want_again(i);
         self.forget_opening(i);
         self.leave_icon(i);
         let s = &mut self.shell.surfaces[i];
@@ -419,6 +426,9 @@ impl State {
         self.scene.remove(node);
         if role == Role::Panel {
             self.reserve(on, Reserver::Panel, Insets::default());
+        }
+        if role == Role::Lock {
+            self.watch_lock();
         }
     }
 
@@ -643,8 +653,11 @@ impl State {
                 }
         };
         let of = |role: Role| self.shell.surfaces.iter().filter(takes).find(|s| s.role == role);
+        if self.is_locked() {
+            return of(Role::Lock).map(|s| s.surface.clone());
+        }
         // Search always wants the keyboard, so a dash behind it would never get what it asks for.
-        let order = [Role::Lock, Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel];
+        let order = [Role::Dialog, Role::Popup, Role::Dash, Role::Search, Role::Banner, Role::Panel];
         order.into_iter().find_map(of).map(|s| s.surface.clone())
     }
 
@@ -670,13 +683,54 @@ impl State {
         self.shell.surfaces.iter().find(|s| s.role == Role::Popup && s.open).map(|s| &s.surface)
     }
 
-    /// The surface that takes all input while it is there: the lock, else a dialog.
-    pub(crate) fn shell_modal(&self) -> Option<&WlSurface> {
-        let of = |role| {
-            let mut all = self.shell.surfaces.iter();
-            all.find(|s| s.role == role && s.node.is_some() && (s.open || role == Role::Lock)).map(|s| &s.surface)
+    /// The dialog that is open.
+    fn dialog(&self) -> Option<&WlSurface> {
+        let mut all = self.shell.surfaces.iter();
+        all.find(|s| s.role == Role::Dialog && s.node.is_some() && s.open).map(|s| &s.surface)
+    }
+
+    /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
+    pub(crate) fn is_modal(&self) -> bool {
+        self.is_locked() || self.dialog().is_some()
+    }
+
+    /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.
+    pub(crate) fn modal_lets(&self, base: &WlSurface) -> bool {
+        if self.is_locked() {
+            return self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.surface == *base);
+        }
+        self.dialog().is_none_or(|dialog| dialog == base)
+    }
+
+    /// What is open by itself closes when the session is locked. A dialog stays for afterwards.
+    pub(crate) fn close_for_lock(&mut self) {
+        self.close_popups(None, Reason::Desktop);
+        self.shell_pressed(None);
+    }
+
+    /// Asks the lock's process for a sign of life, which is the answer to a configure. False when it has nothing to answer
+    /// with yet.
+    pub(crate) fn ask_lock(&mut self) -> bool {
+        let shown = |s: &RoleSurface| s.role == Role::Lock && s.node.is_some();
+        let all: Vec<_> = (0..self.shell.surfaces.len()).filter(|i| shown(&self.shell.surfaces[*i])).collect();
+        all.iter().for_each(|i| self.configure(*i));
+        !all.is_empty()
+    }
+
+    /// Whether every display that can be seen has a picture of the lock's process.
+    pub(crate) fn lock_is_whole(&self) -> bool {
+        let has = |output: &OutputId| {
+            self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.node.is_some() && s.on == *output)
         };
-        of(Role::Lock).or_else(|| of(Role::Dialog))
+        self.outputs.ids().iter().all(|output| self.is_off(*output) || has(output))
+    }
+
+    /// The lock is over, and its surfaces are nothing any more, whatever their process still does with them.
+    pub(crate) fn finish_lock_surfaces(&mut self) {
+        while let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Lock) {
+            self.unmap(i);
+            self.shell.surfaces.remove(i).object.finished();
+        }
     }
 
     /// Where a surface of the shell is on the desktop, at rest.
@@ -684,6 +738,17 @@ impl State {
         let s = &self.shell.surfaces[self.shell.index(root)?];
         let (output, rect) = (self.outputs.rect(s.on)?, self.scene.node(s.node?)?.rect.at_rest());
         Some(Rect::new(output.x + rect.x, output.y + rect.y, rect.width, rect.height))
+    }
+
+    /// Where the corner of the picture of a popup is on its output, at rest. One that is cut into parts has no such corner.
+    pub(crate) fn shell_popup_corner(&self, root: &WlSurface) -> Option<Point> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        if s.role != Role::Popup || !s.pieces.is_empty() {
+            return None;
+        }
+        let at = |node| self.scene.node(node).map(|node| node.rect.at_rest());
+        let (frame, picture) = (at(s.node?)?, at(self.surfaces.tree_node(root)?)?);
+        Some(Point::new(frame.x + picture.x, frame.y + picture.y))
     }
 
     /// The node that holds the menus of a surface of the shell, and where in it the point is that their places count from
@@ -835,8 +900,8 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                 if role != Role::DragIcon && state.shell.surfaces.iter().any(same) {
                     return shell.post_error(Error::NameTaken, format!("{role:?} {name:?} is there already"));
                 }
-                // The output of the request may have gone a moment ago.
-                let known = output.is_none() || fixed.is_some();
+                // The output of the request may have gone a moment ago, or the lock.
+                let known = (output.is_none() || fixed.is_some()) && (!self.locks || state.is_locked());
                 let Some(on) = fixed.or_else(|| state.output_in_use()).filter(|_| known) else {
                     return object.finished();
                 };
@@ -863,6 +928,8 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     anchors: Vec::new(),
                     placement: Placement::Anchor,
                     spot: None,
+                    at: None,
+                    wanted: None,
                     pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),
@@ -886,28 +953,13 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                 state.shell.desktops.push(desktop);
             }
             dwerg_shell_v1::Request::GetLock { id } => {
-                init.init(id, LockObject);
+                let object = init.init(id, LockObject);
                 if !self.locks {
-                    shell.post_error(Error::InvalidRole, "only the lock process can unlock");
+                    return shell.post_error(Error::InvalidRole, "only the lock process can unlock");
                 }
+                state.add_lock_object(object);
             }
             _ => {}
         }
-    }
-}
-
-/// What ends the lock. There is no lock before WP 2K, so nothing to end.
-struct LockObject;
-
-impl Dispatch2<DwergLockV1, State> for LockObject {
-    fn request(
-        &self,
-        _: &mut State,
-        _: &Client,
-        _: &DwergLockV1,
-        _: dwerg_lock_v1::Request,
-        _: &DisplayHandle,
-        _: &mut DataInit<'_, State>,
-    ) {
     }
 }

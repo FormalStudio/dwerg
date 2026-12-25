@@ -10,8 +10,10 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 3. **Three levels.** *Shown* is on its page. *Advanced* is on the same page behind one row, "Advanced". *File* is only in the file and in the search
    of Settings, which offers to open the file at the line. A setting on a level nobody finds is the same as none, so the search covers all three.
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
-   for the import, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
+   for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
+5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, for all of it or for a part. The
+   reference shows it, and Settings shows such a control greyed out with "Not yet". A test fails when the package is done and the record still waits.
 
 ## Where a value comes from
 
@@ -42,9 +44,63 @@ default in code  <  plugin  <  your file
 
 > Set by **Night Colours** (a plugin) · Default: off · *Use my own value* · *Open plugin*
 
-**Both processes read both files**, on a worker, and swap the merged value whole. Every value is checked against its record. A file that is not TOML keeps
-the last good version and says which line is wrong. Otherwise each key stands on its own: a wrong value leaves that key as it was and names its line, and an unknown key is only logged. In a plugin's layer that counts as the plugin's error. Writing one key leaves the rest of the file as it is, with its comments and its line ends, also when two programs write at once. A swap costs the main
-thread a pointer; what follows from it (a new bar, other gaps) is a normal animated change.
+**Both processes read both files**, on a worker, and swap the merged value whole. A swap costs the main thread a pointer; what follows from it (a
+new bar, other gaps) is a normal animated change. Every value is checked against its record:
+
+| In the file | What happens |
+| --- | --- |
+| A wrong value | Its key stays as it was, and the line is named |
+| A key nobody knows, or one that a plugin may not set | It counts for nothing, and the line is named |
+| Text that is no TOML | All stays as it was, and the line is named |
+| More than 256 KB, or no text in UTF-8 | All stays as it was |
+
+* **"As it was" also holds at login.** What was in effect last is kept in `~/.local/state/dwerg/last-settings.toml`, which nobody edits. A setting that opens
+  something up, such as `privacy.allowed-programs`, is never taken from there: a right that the user has taken back does not return with an old file.
+* A hundred mistakes are told for each file, and then how many more there are. In a plugin's layer a mistake is the plugin's.
+* **What can not be read or watched is tried again**, after a quarter of a second and then at longer steps up to a minute, only while it is broken.
+
+**Writing one key replaces one part of the file**: the value, its lines when the setting is reset, or a new line where there was none. All else stays byte for byte, with
+its order, its comments and its line ends. A map or a list of tables takes one such step for each value in it that changes. The value may have been wrong before, in any
+form; mistakes elsewhere stay. Not written are:
+
+* a file that is no TOML, since what is broken could be the key;
+* a key under something that is no table, such as `dock.click` under `[[dock]]`: the line in the way is named, and nothing of it is removed;
+* a file that would be too large to be read;
+* a file that is read-only: something else makes that one, so Settings shows its keys as locked.
+
+**Two that write at once lose nothing.** Dwerg's own programs wait for each other. An editor does not, so the new file and the old one change places in one step, and if the old one is not
+what was read it goes back and the change is made again on top of it. Two gaps are left: file systems that can not do this, where the last look is just before the
+rename, and an editor that opened the file before ours took its place and writes more than ten milliseconds after.
+What a crash in the middle leaves is tidied up at the next login: files of ours go, and one that another program had saved is kept beside the settings as
+`settings-recovered-1.toml`, which is told.
+
+### GTK's apps, and GNOME afterwards
+
+GTK reads its fonts, theme, cursor and title bar buttons from GNOME's own keys in dconf. They are the user's GNOME too, so **Dwerg only borrows them, and GNOME is as it was
+after every session**:
+
+* Only what the user or a plugin has set here is written there, 20 keys at most. A default is not, so what is set in GNOME stays until it is set here as well.
+* What a key had, or that it had nothing, is in `~/.local/state/dwerg/gnome-before.toml` and on the disk before anything is written into it. A shell that starts again
+  finds it there and does not take Dwerg's value for the user's.
+* A key goes back when its line leaves the file, and all of them at the end of the session. `dwerg-give-back` does that: the session's leader runs it when it stops, for
+  whatever reason, and after a power cut an autostart entry does at the next login into any other desktop. It ends at once when nothing is borrowed or a session of Dwerg's still runs.
+* A key that has neither what Dwerg wrote nor what it had before was changed by somebody else, and stays. One that still has the old value gets it once more: what a shell sent before it
+  died can be on its way yet, and the service writes in the order in which it was told.
+* `dconf` has five seconds. What went wrong is told, and tried once again ten seconds later. A value that `dconf` does not take stays in the ledger alone, and the others go back.
+* A key that the administrator has locked is left out, and told once.
+* A theme is named only when it is installed. A font's hinting and smoothing need `font-rendering = 'manual'` beside them, which goes with them and only then.
+* Nothing is written outside of a session of Dwerg's, such as by a shell in a window or in a test.
+
+`just gnome` runs the tests of this with the real `dconf`, on a bus of its own in a container.
+
+**The import** (`dwerg-import`) reads what the user has set in GNOME and what the distribution has set in place of GNOME's defaults, prints it as a settings file, and names
+what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
+a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
+
+* A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
+* Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
+* `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.
+* Of the input sources the first four layouts are taken. Input methods are not, and are named.
 
 ## The settings
 
@@ -95,8 +151,12 @@ thread a pointer; what follows from it (a new bar, other gaps) is a normal anima
 | `keyboard.repeat`, `.repeat-delay`, `.repeat-rate` | switch, ms, per second | true, 500, 33 | s | S | |
 | `keyboard.num-lock` | `"remember"`, `"on"`, `"off"` | `"remember"` | a | G | |
 | `keys.<action>` | list of shortcuts | [GNOME's](../research/gnome/windows.md#keys) | s | S G | read |
-| `[[keys.command]]` | name, shortcut, command | none | s | S | never |
-| `keys.super` | action for a tap of Super | `"overview"` | s | G T | never |
+| `[[keys.command]]` | name, shortcut, command as a text, split into words like a shell does | none | s | S | never |
+| `keys.super` | action for a tap of Super, or `"none"` | `"overview"` | s | G T | never |
+| `keys.super-right` | the same for the right one | as `keys.super` | s | G | never |
+
+**A command is a program and its words, and no shell reads it.** A text is split by a shell's rules for quotes, as GNOME does with its custom shortcuts, so theirs mean the same after the import: `"foot -e 'my editor'"`.
+`~`, `$HOME`, `|` and `>` are plain letters. Who wants them writes `"sh -c '...'"`.
 
 **Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
 are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles. A plugin's default shortcut has to hold Super, or Ctrl and Alt, else it stays unbound.
@@ -189,6 +249,8 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
+| `apps."<id>".all-keys` | switch: gets all keys, the desktop's too, when it asks for them | none: the user is asked, and the answer is written here | a | O | never |
+| `apps."<id>".overlays` | switch: a sandboxed app may draw over others and see which game runs | none: the user is asked at its first hotkey, and the answer is written here | a | O | never |
 | `apps."<id>".vrr` | `"display"`: as the display's `vrr`, `"on"`, `"off"` | `"display"` | a, and in the game panel | O | never |
 | `apps."<id>".frame-limit` | none, or 20 to 1,000; only if [the spike](games.md#the-frame-limit) allows it | none | a, and in the game panel | O | never |
 | `apps."<id>".power-profile` | `"unchanged"`, `"performance"`, `"power-saver"`, while the app is in front | `"unchanged"` | a, and in the game panel | O | never |
@@ -216,7 +278,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.colours.<token>` | colour | the theme's | f | X O | |
 | `appearance.radius` | 0 to 2, a factor | 1 | a | X | |
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
-| `appearance.wallpaper`, `.wallpaper-dark` | file | ours | s | S | |
+| `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
@@ -294,7 +356,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
 
-`session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps.
+`session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 
 `"docked"` means an external display is connected. That is what GNOME does today without saying so.
 
@@ -370,7 +432,7 @@ Read from GNOME Tweaks 49.0, `gtweak/tweaks/`.
 | Fonts | Interface, Document, Monospace text | `fonts.*` |
 | | Hinting, Antialiasing, Scaling Factor | `fonts.hinting`, `.antialiasing`, `.scale` |
 | Keyboard | Show Extended Input Sources | **no switch**: the list has all, the common ones first |
-| | Overview Shortcut (left or right Super) | `keys.super`, which takes one side too |
+| | Overview Shortcut (left or right Super) | `keys.super` and `keys.super-right` |
 | | Additional Layout Options | `keyboard.options` |
 | | Emacs Input | **no**, a GTK 3 setting that GTK 4 ignores |
 | Mouse and touchpad | Middle Click Paste | `mouse.middle-click-paste` |

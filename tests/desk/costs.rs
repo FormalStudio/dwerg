@@ -27,7 +27,10 @@ pub fn start(arguments: &[&str]) -> Real {
         std::fs::write(folder.path().join(format!("applications/org.example.{name}.desktop")), text).unwrap();
     }
     let mut shell = vec!["env".into()];
-    shell.extend(["XDG_DATA_HOME", "XDG_CONFIG_HOME"].map(|name| format!("{name}={}", folder.path().display()).into()));
+    shell.extend(
+        ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
+            .map(|name| format!("{name}={}", folder.path().display()).into()),
+    );
     shell.push(program("dwerg-shell").into());
     shell.extend(arguments.iter().map(Into::into));
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });
@@ -85,7 +88,7 @@ fn the_shell_takes_little_memory() {
 }
 
 /// How many bytes a process, or with a thread's number that thread, has read.
-fn has_read(process: u32, thread: Option<u32>) -> u64 {
+pub fn has_read(process: u32, thread: Option<u32>) -> u64 {
     let of = thread.map_or(String::new(), |thread| format!("/task/{thread}"));
     let io = std::fs::read_to_string(format!("/proc/{process}{of}/io")).unwrap();
     io.lines().find_map(|line| line.strip_prefix("rchar: ")).unwrap().parse().unwrap()

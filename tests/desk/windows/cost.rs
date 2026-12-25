@@ -9,7 +9,7 @@ use super::{
 };
 
 /// The processor time that the compositor has used, in nanoseconds.
-pub fn used(desk: &Desk) -> u64 {
+fn used(desk: &Desk) -> u64 {
     let used = std::fs::read_to_string(format!("/proc/{}/schedstat", desk.pid())).unwrap();
     used.split(' ').next().unwrap().parse().unwrap()
 }

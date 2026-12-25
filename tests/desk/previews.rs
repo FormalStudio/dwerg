@@ -11,7 +11,7 @@ use crate::{dash::APPS, stage::*};
 const ROUND: Rect = [400, 270, 480, 420];
 
 fn one(title: &str) -> Stage {
-    let settings = "appearance.dark = true\ndock.pinned = []";
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let title = format!("Notes: {title}");
     Scene { outputs: &["1280x960"], apps: &APPS, windows: &[&title], settings, ..Scene::default() }.open()
 }
@@ -85,7 +85,7 @@ fn the_icon_grows_with_the_overview_and_goes_in_the_grid_without_a_commit() {
 
 #[test]
 fn the_button_closes_a_window_and_the_icon_goes_to_it() {
-    let settings = "appearance.dark = true\ndock.pinned = []";
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let windows = ["Files", "Notes"];
     let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &windows, settings, ..Scene::default() };
     let mut stage = scene.open();
@@ -123,7 +123,7 @@ fn titles_of_every_kind() {
         ("large", "Shopping", "fonts.scale = 2.0"),
         ("empty", " ", ""),
     ] {
-        let settings = format!("appearance.dark = true\ndock.pinned = []\n{more}");
+        let settings = format!("appearance.style = \"dark\"\ndock.pinned = []\n{more}");
         let title = format!("Notes: {title}");
         let windows = [title.as_str()];
         let outputs = &["1280x960"];
@@ -136,7 +136,7 @@ fn titles_of_every_kind() {
 
 #[test]
 fn what_a_window_wears_at_every_scale_and_from_the_right() {
-    let settings = "appearance.dark = true\ndock.pinned = []";
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let english = Scene::default().language;
     for (output, scale, language, name) in [
         ("1600x1200@60*1.25", 1.25, english, "1.25x"),
@@ -173,7 +173,7 @@ fn a_title_that_changes_on_the_desktop_costs_nothing() {
 
 #[test]
 fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way_of_the_dash() {
-    let settings = "appearance.dark = true\ndock.pinned = []";
+    let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let mut stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
     let place = |stage: &mut Stage, name: &str, place, size| {
         let (app, level) = (format!("org.example.{name}"), Level::Normal);
@@ -199,7 +199,7 @@ fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way
 #[test]
 fn a_window_has_the_icon_and_the_name_of_its_app_also_when_the_dash_has_not() {
     let pictures = [true, false].map(|running| {
-        let settings = format!("appearance.dark = true\ndock.pinned = []\ndock.running = {running}");
+        let settings = format!("appearance.style = \"dark\"\ndock.pinned = []\ndock.running = {running}");
         let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &["Notes: "], ..Scene::default() };
         let stage = Scene { settings: &settings, ..scene }.open();
         stage.overview(1);

@@ -301,7 +301,7 @@ impl State {
         if let Some(i) = self.xdg.popup(parent) {
             return Some((self.xdg.popups[i].node?, Default::default()));
         }
-        let window = self.xdg.window(parent).and_then(|id| self.window_node(id));
+        let window = self.xdg.window(parent).and_then(|id| self.window_inside(id));
         match window.or_else(|| self.layers.node(parent)) {
             Some(node) => Some((node, Default::default())),
             None => self.shell_popup_layer(parent, rect),
@@ -318,7 +318,7 @@ impl State {
             return popup.xdg_popup().post_error(error, "the parent is a popup without a grab");
         }
         let base = self.xdg.base(popup.wl_surface());
-        let kept_out = self.shell_modal().is_some_and(|modal| *modal != base);
+        let kept_out = !self.modal_lets(&base);
         if kept_out || !popup.wl_surface().client().is_some_and(|client| self.is_used(&client)) {
             return self.dismiss(i);
         }

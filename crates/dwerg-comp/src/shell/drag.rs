@@ -11,14 +11,13 @@ use dwerg_protocol::server::{
 };
 use dwerg_scene::{Color, ContentId, Corners, NodeId, Shadow};
 use smithay::{
-    backend::input::TouchSlot,
     reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
-    utils::{SERIAL_COUNTER, Serial},
+    utils::Serial,
     wayland::Dispatch2,
 };
 
 use super::{motion::rests_at, opens};
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, desktop::Layer, seat::Holder};
 
 /// How long the shell can take to say where a dropped thing goes.
 const ANSWER: Duration = Duration::from_secs(1);
@@ -30,13 +29,6 @@ const HANDOVER: Duration = Duration::from_millis(100);
 pub(super) struct Target {
     pub id: u32,
     pub rect: Rect,
-}
-
-/// What holds the thing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Holder {
-    Button(u32),
-    Finger(TouchSlot),
 }
 
 enum Phase {
@@ -101,15 +93,7 @@ impl State {
         hotspot: Point,
         serial: Serial,
     ) {
-        let pointer = self.seats.pointer_handle();
-        let held = match pointer.as_ref().filter(|pointer| pointer.has_grab(serial)) {
-            Some(pointer) => {
-                let start = pointer.grab_start_data();
-                start.map(|start| (Holder::Button(start.button), start.location, self.pointer()))
-            }
-            None => self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), (at.x, at.y).into(), at)),
-        };
-        let (Some(pointer), Some((holder, pressed, at))) = (pointer, held) else {
+        let Some((holder, pressed, at)) = self.holder_of(serial, &from) else {
             object.cancelled();
             return object.landed();
         };
@@ -117,7 +101,7 @@ impl State {
         let now = self.now();
         let size = crate::surface::surface_size(&icon).unwrap_or_default();
         let home = (pressed.x - hotspot.x + size.width / 2., pressed.y - hotspot.y + size.height / 2.);
-        let pace = if self.settings.appearance.reduced_motion { Pace::OFF } else { Pace::default() };
+        let pace = if self.settings.motion.reduced { Pace::OFF } else { Pace::default() };
         let carry = Carry::lift(now, Hand::at(now, at.x, at.y), (pressed.x, pressed.y), &[home], pace);
         self.shell.drag = Some(Drag {
             object,
@@ -134,15 +118,7 @@ impl State {
             phase: Phase::Held,
             on: None,
         });
-        match holder {
-            Holder::Button(_) => pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time()),
-            Holder::Finger(_) => self.lose_fingers(),
-        }
-        self.refresh_pointer();
-        self.look_below_pointer();
-        if matches!(holder, Holder::Button(_)) {
-            self.swallow_buttons();
-        }
+        self.take_hand(holder);
         self.redraw_all();
     }
 
@@ -224,7 +200,7 @@ impl State {
 
     fn fly_home(&mut self) {
         let now = self.now();
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         let Some(drag) = &self.shell.drag else { return };
         let told = drag.moved_home.and_then(|rect| self.on_desktop(&drag.to, rect));
         let home = told.map_or(drag.home, middle);
@@ -304,7 +280,7 @@ impl State {
             .filter(|_| rect.width > 0. && rect.height > 0.)
             .and_then(|over| Some((over.root.clone(), self.on_desktop(&over.root, rect)?)));
         let size = crate::surface::surface_size(&drag.icon).unwrap_or(rect.size());
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         let Some(drag) = &mut self.shell.drag else { return };
         let Some((root, place)) = place else {
             if still {
@@ -342,7 +318,7 @@ impl State {
         }
     }
 
-    fn end_drag(&mut self) {
+    pub(crate) fn end_drag(&mut self) {
         let node = self.carried_node();
         let Some(drag) = self.shell.drag.take() else { return };
         if !matches!(drag.phase, Phase::Landed(_)) {

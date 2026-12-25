@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use dwerg_comp::Timings;
 use dwerg_render::Time;
 use serde::Serialize;
 
@@ -37,6 +38,8 @@ pub struct Display {
     pub frames: u64,
     /// Those that were seen later than planned.
     pub missed: u64,
+    /// Those of them that were ready in time, on a display that takes frames at steps and not at each.
+    pub refused: u64,
     /// Those with a variable rate.
     pub variable: u64,
     /// Whether the driver, or the display, has none.
@@ -45,6 +48,8 @@ pub struct Display {
     pub pointer: BTreeMap<String, u64>,
     /// Frames by the rows of what ends scanout.
     pub scanout: BTreeMap<String, u64>,
+    /// Where the time of the last frames went.
+    pub timings: Timings,
 }
 
 /// The HDR a monitor takes, from its EDID. The light is in candela to the square metre, or 0.

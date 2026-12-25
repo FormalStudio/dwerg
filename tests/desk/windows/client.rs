@@ -12,12 +12,14 @@ use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
+    dwerg_lock_v1::DwergLockV1,
     dwerg_shell_v1::{DwergShellV1, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
+use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
     backend::{ObjectId, WaylandError},
     protocol::{
         wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device,
@@ -68,10 +70,24 @@ use wayland_protocols::{
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
         },
+        keyboard_shortcuts_inhibit::zv1::client::{
+            zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+            zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        },
         linux_dmabuf::zv1::client::{
             zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
             zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_locked_pointer_v1::ZwpLockedPointerV1,
+            zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+        },
+        pointer_gestures::zv1::client::{
+            zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
+            zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+            zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+        },
+        pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
         },
@@ -80,6 +96,12 @@ use wayland_protocols::{
             zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
             zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
             zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+        relative_pointer::zv1::client::{
+            zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        },
+        security_context::v1::client::{
+            wp_security_context_manager_v1::WpSecurityContextManagerV1, wp_security_context_v1::WpSecurityContextV1,
         },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
@@ -93,6 +115,10 @@ use wayland_protocols::{
         activation::v1::client::{xdg_activation_token_v1::XdgActivationTokenV1, xdg_activation_v1::XdgActivationV1},
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
+        },
+        foreign::zv2::client::{
+            zxdg_exported_v2::ZxdgExportedV2, zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2,
+            zxdg_importer_v2::ZxdgImporterV2,
         },
         shell::client::{
             xdg_popup::XdgPopup,
@@ -120,7 +146,7 @@ use wayland_protocols_wlr::{
 /// What the compositor said, in order.
 #[derive(Default)]
 pub struct Heard {
-    globals: Vec<(u32, String, u32)>,
+    pub globals: Vec<(u32, String, u32)>,
     /// Those that are gone, by the same numbers.
     pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
@@ -214,7 +240,7 @@ impl App {
             compositor: registry.bind(find("wl_compositor").unwrap().0, 6, &handle, ()),
             subcompositor: registry.bind(find("wl_subcompositor").unwrap().0, 1, &handle, ()),
             shm: registry.bind(find("wl_shm").unwrap().0, 1, &handle, ()),
-            wm: registry.bind(find("xdg_wm_base").unwrap().0, 5, &handle, ()),
+            wm: registry.bind(find("xdg_wm_base").unwrap().0, 6, &handle, ()),
             pointer: seat.get_pointer(&handle, ()),
             keyboard: seat.get_keyboard(&handle, ()),
             touch: seat.get_touch(&handle, ()),
@@ -260,7 +286,18 @@ impl App {
 
     /// Sends everything and waits until the compositor has done it.
     pub fn sync(&mut self) {
-        self.queue.roundtrip(&mut self.heard).unwrap();
+        loop {
+            match self.queue.roundtrip(&mut self.heard) {
+                // There is no room yet after very many requests.
+                Err(DispatchError::Backend(WaylandError::Io(error))) if error.kind() == ErrorKind::WouldBlock => {
+                    std::thread::yield_now();
+                }
+                done => {
+                    done.unwrap();
+                    return;
+                }
+            }
+        }
     }
 
     /// Sends everything and does not wait.
@@ -283,7 +320,7 @@ impl App {
     /// The interface and code of the protocol error that the requests so far have to lead to.
     pub fn error(&mut self) -> (String, u32) {
         match self.queue.roundtrip(&mut self.heard) {
-            Err(wayland_client::DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
+            Err(DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
             other => panic!("no protocol error: {other:?}"),
         }
     }
@@ -686,6 +723,8 @@ keep! {
     WpTearingControlV1,
     WpViewport,
     WpViewporter,
+    WpSecurityContextManagerV1,
+    WpSecurityContextV1,
     XdgActivationTokenV1,
     XdgActivationV1,
     XdgPopup,
@@ -696,6 +735,20 @@ keep! {
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
+    WpPointerWarpV1,
+    ZwpConfinedPointerV1,
+    ZwpLockedPointerV1,
+    ZwpPointerConstraintsV1,
+    XxHotkeyManagerV1,
+    XxHotkeyV1,
+    ZwpKeyboardShortcutsInhibitManagerV1,
+    ZwpKeyboardShortcutsInhibitorV1,
+    ZwpRelativePointerManagerV1,
+    ZwpRelativePointerV1,
+    ZwpPointerGestureHoldV1,
+    ZwpPointerGesturePinchV1,
+    ZwpPointerGestureSwipeV1,
+    ZwpPointerGesturesV1,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,
@@ -704,11 +757,16 @@ keep! {
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,
     ZxdgToplevelDecorationV1,
+    ZxdgExportedV2,
+    ZxdgExporterV2,
+    ZxdgImportedV2,
+    ZxdgImporterV2,
     ExtDataControlManagerV1,
     ExtDataControlOfferV1,
     ExtForeignToplevelHandleV1,
     DwergShellV1,
     DwergDragV1,
+    DwergLockV1,
     DwergInputMethodV1,
     DwergDesktopV1,
 }

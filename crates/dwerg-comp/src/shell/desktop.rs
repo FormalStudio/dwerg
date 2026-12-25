@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_surface_v1::Reason,
 };
 use smithay::{
@@ -42,7 +42,14 @@ impl State {
         } else {
             to.overview_settled(state)
         }
+        self.send_layouts(to);
         to.done();
+        self.send_question(to);
+    }
+
+    /// Those that follow.
+    pub(crate) fn shell_desktops(&self) -> impl Iterator<Item = &DwergDesktopV1> {
+        self.shell.desktops.iter()
     }
 
     /// What is different, for a shell that follows.
@@ -64,6 +71,9 @@ impl State {
         self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
+        if changes.iter().any(is_news) {
+            self.tell_menu();
+        }
         for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
             for change in changes {
                 match change {
@@ -120,6 +130,22 @@ impl State {
                 state.tell_names();
             });
             self.tell_shell(&renamed.into_iter().map(Change::Window).collect::<Vec<_>>());
+        }
+    }
+
+    /// A key of the shell's was pressed.
+    pub(crate) fn tell_action(&self, name: &str) {
+        self.shell.desktops.iter().for_each(|to| to.action(name.to_owned()));
+    }
+
+    /// Another keyboard layout is in use, or there are other ones.
+    pub(crate) fn tell_layouts(&self, others: bool) {
+        for to in &self.shell.desktops {
+            if others {
+                self.send_layouts(to);
+            } else {
+                to.active_layout(self.layout_in_use());
+            }
         }
     }
 
@@ -209,6 +235,12 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.apply(Command::MoveToWorkspace { window, workspace });
                 }
             }
+            Request::ActOnWindow { window, action } => match action {
+                WEnum::Value(action) if action.bits().count_ones() == 1 => {
+                    WindowId::new(window).into_iter().for_each(|window| state.act_on(window, action));
+                }
+                _ => object.post_error(Error::InvalidState, "not one thing to do with a window"),
+            },
             Request::ActivateWorkspace { workspace } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {
                     state.apply(Command::ActivateWorkspace(workspace));
@@ -220,6 +252,8 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 WEnum::Value(OverviewState::Apps) => state.show(View::Apps),
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
+            Request::SetLayout { index } => state.set_layout(index),
+            Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }

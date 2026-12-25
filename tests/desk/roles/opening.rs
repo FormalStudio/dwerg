@@ -134,7 +134,7 @@ fn a_dialog_takes_every_key_and_press_and_darkens_what_is_behind_it() {
     let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
     shell.fill(&dialog, (200, 100), BLUE);
     point(&desk, 20., 20.);
-    desk.frame();
+    desk.advance(ms(200));
     let light = [desk.capture(1).at(20, 20), desk.capture(2).at(20, 20)];
     app.sync();
     app.forget();
@@ -226,7 +226,7 @@ fn a_popup_that_closes_takes_no_input_any_more() {
     let popup = popup(&mut shell, "calendar", BLUE);
     point(&desk, 320., 100.);
     open(&mut shell, &popup);
-    desk.frame();
+    desk.advance(ms(200));
     shell.sync();
     assert!(shell.last(&shell.pointer, "Enter").is_some(), "it is under a pointer that rests");
     app.sync();
@@ -325,7 +325,10 @@ fn a_surface_a_key_asked_for_opens_with_its_first_picture() {
     toggle(&desk, "run-command");
     shell.sync();
     assert_eq!(shell.last(&model, "Wanted"), Some("Wanted { name: \"run-command\", output: 1 }"));
-    popup(&mut shell, "run-command", BLUE);
+    let made = shell.part(Role::Popup, "run-command", None, (200, 100));
+    // GPUI has said more than its size before it has a picture.
+    made.surface.commit();
+    shell.fill(&made, (200, 100), BLUE);
     assert!(desk.report().surfaces[0].open);
     popup(&mut shell, "calendar", BLUE);
     assert!(!desk.report().surfaces[1].open, "nobody asked for that one");
@@ -356,6 +359,7 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     app.window((640, 480), GREEN);
     let mut shell = shell(&desk);
     let popup = popup(&mut shell, "calendar", BLUE);
+    desk.control(&Command::Lock(true));
     let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
     let screen = lock.part(Role::Lock, "", Some(0), (640, 480));
     lock.fill(&screen, (640, 480), BLUE);
@@ -375,9 +379,7 @@ fn a_lock_has_the_keyboard_from_its_first_picture_on() {
     assert!(shell.last(&shell.keyboard, "Key {").is_none());
     assert!(shell.last(&popup.role, "Opened").is_none(), "nothing opens under it");
 
-    screen.surface.attach(None, 0, 0);
-    screen.surface.commit();
-    lock.sync();
+    desk.control(&Command::Lock(false));
     app.sync();
     assert!(app.last(&app.keyboard, "Enter").is_some(), "it goes back");
 }

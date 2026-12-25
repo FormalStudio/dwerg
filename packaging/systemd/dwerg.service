@@ -1,0 +1,22 @@
+[Unit]
+Description=Dwerg's compositor
+PartOf=dwerg-session.target
+Wants=graphical-session-pre.target
+After=dwerg-leader.service graphical-session-pre.target
+Before=graphical-session.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=notify
+# Of the login that started it. The compositor is not in that login's own scope, so it cannot be told in another way.
+EnvironmentFile=%t/dwerg/login
+ExecStart=/usr/bin/dwerg --socket wayland-dwerg
+Slice=session.slice
+# Its end closes every window, so the login screen comes back.
+Restart=no
+TimeoutStartSec=20
+TimeoutStopSec=5
+# Each buffer of each window is a descriptor.
+LimitNOFILE=65536
+# The least that a user's own manager may give.
+OOMScoreAdjust=100

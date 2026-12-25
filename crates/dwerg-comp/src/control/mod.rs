@@ -3,7 +3,10 @@
 
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -12,13 +15,13 @@ use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_render::DeviceId;
 use dwerg_settings::{Origin, Settings};
+use rustix::fs::{Mode as FsMode, OFlags};
 use serde::{Deserialize, Serialize};
 use smithay::{
     backend::{
         allocator::{Format, Fourcc, format::FormatSet},
-        input::{Axis, AxisSource},
+        input::AxisSource,
     },
-    input::pointer::AxisFrame,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
         wayland_server::protocol::wl_surface::WlSurface,
@@ -26,17 +29,15 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State,
-    access::Kind,
+    Error, FrameRecord, State, Timings,
+    access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
+    input::{HandEvent, Scroll},
     scanout::Scanout,
     xdg::Wish,
 };
-
-/// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
-const CLICK: f64 = 10.;
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -73,14 +74,53 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
+    /// Move the pointer by this much, as a mouse does that went twice as far.
+    PointerBy {
+        /// Logical pixels.
+        x: f64,
+        /// Logical pixels.
+        y: f64,
+    },
+    /// The same command so many times, each of them sent by itself.
+    Repeat {
+        /// How many.
+        times: u32,
+        /// One that answers nothing.
+        command: Box<Command>,
+    },
+    /// Several in one go, before anything looks at what they have changed.
+    Together(Vec<Command>),
+    /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
+    KeyLost {
+        /// Its number from `linux/input-event-codes.h`.
+        code: u32,
+    },
+    /// The same with a button.
+    ButtonLost {
+        /// Its number from `linux/input-event-codes.h`.
+        code: u32,
+    },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
-    /// Give programs no picture of the screen, or give them pictures again.
+    /// Lock the session without starting a process for it, or unlock it as only that can otherwise.
     Lock(bool),
+    /// Lock the session as a key does.
+    AskLock,
+    /// Have this program show the lock from now on.
+    LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
+    /// Switch a display on or off.
+    Power {
+        /// Its number.
+        output: u32,
+        /// Whether it is to be lit.
+        on: bool,
+    },
+    /// Light displays that come from now on, or leave them dark.
+    PowerNew(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -95,10 +135,30 @@ pub enum Command {
         /// Down, in 120ths of a click.
         y: i32,
     },
+    /// Scroll with two fingers on the touchpad, or lift them with 0 and 0.
+    Fingers {
+        /// Logical pixels to the right.
+        x: f64,
+        /// Logical pixels down.
+        y: f64,
+    },
+    /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
+    Devices,
+    /// Have the devices closed, as when another session gets the seat.
+    CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
     Swipe(Swipe),
+    /// Pinch with fingers on the touchpad.
+    Pinch(Pinch),
+    /// Rest fingers on the touchpad.
+    Rest {
+        /// How many.
+        fingers: u32,
+        /// They were there, and are lifted.
+        lifted: bool,
+    },
     /// Press or let go of a key.
     Key {
         /// From `linux/input-event-codes.h`.
@@ -183,6 +243,8 @@ pub enum Command {
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
     BreakUploads,
+    /// Have the next frame drawn from the clients' pictures alone, as if nothing had been drawn before it.
+    DrawAfresh,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -254,6 +316,19 @@ pub enum Swipe {
     End { cancelled: bool },
 }
 
+/// What two or more fingers do on the touchpad around their middle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Pinch {
+    /// They begin, this many.
+    Begin { fingers: u32 },
+    /// They are at this distance from each other, from 1 at the start.
+    Move { scale: f64 },
+    /// They are lifted.
+    End { cancelled: bool },
+}
+
 /// Who connects to a socket of [`Command::Listen`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -297,6 +372,12 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
+    /// The lock's process.
+    pub lock: Option<u32>,
+    /// Whether the session is locked, and whether every output has shown that.
+    pub locked: (bool, bool),
+    /// Where the pointer is on the desktop.
+    pub pointer: (f64, f64),
     /// The outputs.
     pub outputs: Vec<Output>,
     /// The shell's surfaces.
@@ -307,20 +388,33 @@ pub struct Report {
     pub limits: Vec<(u32, [f64; 4])>,
     /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
     pub places: Vec<(u32, [f64; 4])>,
+    /// How long each answer to a size took while a border was pulled, in nanoseconds: number of the window, then that.
+    pub answers: Vec<(u32, u64)>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
     /// The windows that are taken for games.
     pub games: Vec<u32>,
+    /// The windows that are fullscreen, whether or not they asked.
+    pub fullscreen: Vec<u32>,
     /// The windows that asked for frames that may tear.
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
     pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
+    pub timings: Vec<(u32, Timings)>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
     pub updates: u32,
+    /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
+    pub rectangles: usize,
+    /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
+    /// loop, and all.
+    pub sent: [usize; 2],
+    /// What keys, gestures and the corner had the desktop do since the last reset.
+    pub actions: Vec<String>,
 }
 
 /// One output.
@@ -364,6 +458,8 @@ pub struct Frame {
     pub drawn_at: u64,
     /// The time it shows, in nanoseconds.
     pub shown_at: u64,
+    /// When it was seen, in nanoseconds. Later than that when it was late.
+    pub seen_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// Times a framebuffer was drawn into.
@@ -391,6 +487,7 @@ impl From<&FrameRecord> for Frame {
             output: record.output.raw(),
             drawn_at: record.drawn_at.since_start().as_nanos() as u64,
             shown_at: record.shown_at.since_start().as_nanos() as u64,
+            seen_at: record.seen_at.since_start().as_nanos() as u64,
             changed: record.changed,
             passes: record.counters.passes,
             draws: record.counters.draws,
@@ -460,41 +557,85 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
+                    Client::Sandboxed => Kind::Sandboxed {
+                        engine: None,
+                        app_id: Some("org.example.Sandboxed".into()),
+                        maker: Program { unit: Some("sandbox.scope".into()), ..Program::default() },
+                    },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
                     Ok(())
                 })?;
             }
-            Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
-            Command::Button { code, pressed } => self.pointer_button(code, pressed),
-            Command::Wheel { x, y } => {
-                for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
-                    if turned != 0 {
-                        let event = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
-                        let value = f64::from(turned) / 120. * CLICK;
-                        self.pointer_axis(event.v120(axis, turned).value(axis, value));
-                    }
+            Command::Pointer { x, y } => self.hands_did(HandEvent::PointerTo(Point::new(x, y))),
+            Command::PointerBy { x, y } => {
+                self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
+            }
+            Command::Repeat { times, command } => {
+                for _ in 0..times {
+                    self.command(Command::clone(&command))?;
+                    self.display.flush_clients().map_err(|error| error.to_string())?;
                 }
             }
-            Command::Touch(touch) => match touch {
-                Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
-                Touch::Move { finger, x, y } => self.touch_moved(finger, Point::new(x, y)),
-                Touch::Up { finger } => self.touch_up(finger),
-                Touch::Cancel => self.touch_cancelled(),
-            },
-            Command::Swipe(swipe) => match swipe {
-                Swipe::Begin { fingers } => self.swipe_begun(fingers),
-                Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
-                Swipe::End { cancelled } => self.swipe_ended(cancelled),
-            },
+            Command::Together(commands) => {
+                for command in commands {
+                    self.command(command)?;
+                }
+            }
+            Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),
+            Command::ButtonLost { code } => self.hands_did(HandEvent::ButtonLost { button: code }),
+            Command::Button { code, pressed } => self.hands_did(HandEvent::Button { button: code, pressed }),
+            Command::Wheel { x, y } => {
+                let (speed, natural) = (self.settings.mouse.scroll_speed, self.settings.mouse.natural_scroll);
+                let scroll = |turned| Scroll { source: AxisSource::Wheel, by: [None; 2], turned, speed, natural };
+                for turned in [[f64::from(x), 0.], [0., f64::from(y)]].into_iter().filter(|way| *way != [0.; 2]) {
+                    self.hands_did(HandEvent::Scroll(scroll(turned)));
+                }
+            }
+            Command::Fingers { x, y } => {
+                let pad = &self.settings.touchpad;
+                let (source, by) = (AxisSource::Finger, [Some(x), Some(y)]);
+                let (speed, natural) = (pad.scroll_speed, pad.natural_scroll);
+                self.hands_did(HandEvent::Scroll(Scroll { source, by, turned: [0.; 2], speed, natural }));
+            }
+            Command::Devices => {
+                self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
+            }
+            Command::CloseDevices => self.close_devices(),
+            Command::Touch(touch) => self.hands_did(match touch {
+                Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
+                Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },
+                Touch::Up { finger } => HandEvent::TouchUp { finger },
+                Touch::Cancel => HandEvent::TouchCancelled,
+            }),
+            Command::Swipe(swipe) => self.hands_did(match swipe {
+                Swipe::Begin { fingers } => HandEvent::SwipeBegun(fingers),
+                Swipe::Move { x, y } => HandEvent::SwipeMoved(Point::new(x, y)),
+                Swipe::End { cancelled } => HandEvent::SwipeEnded { cancelled },
+            }),
+            Command::Pinch(pinch) => self.hands_did(match pinch {
+                Pinch::Begin { fingers } => HandEvent::PinchBegun(fingers),
+                Pinch::Move { scale } => HandEvent::PinchMoved { by: Point::default(), scale, rotation: 0. },
+                Pinch::End { cancelled } => HandEvent::PinchEnded { cancelled },
+            }),
+            Command::Rest { fingers, lifted: true } => {
+                self.hands_did(HandEvent::HoldEnded { fingers, cancelled: false });
+            }
+            Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
-            Command::Lock(locked) => self.lock_captures(locked),
+            Command::AskLock => self.lock(),
+            Command::Lock(true) => _ = self.begin_lock(),
+            Command::Lock(false) => self.end_lock(),
+            Command::LockProgram(command) => {
+                self.set_lock_program(command.into_iter().map(Into::into).collect());
+            }
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
+            Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
+            Command::PowerNew(on) => self.power_new(on),
             Command::Wallpaper { path } => self.set_wallpaper(path),
-            Command::Key { code, pressed } => self.key(code, pressed),
+            Command::Key { code, pressed } => self.hands_did(HandEvent::Key { key: code, pressed }),
             Command::Compose { done, open } => {
                 if !self.compose(done, open) {
                     return Err("no text field is in use".into());
@@ -564,8 +705,15 @@ impl State {
             }
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
+            Command::DrawAfresh => {
+                self.backend::<Headless>().ok_or("not a headless compositor")?.forget();
+                self.redraw_all();
+            }
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
-            Command::Reset => self.frames.log = Some(Log::default()),
+            Command::Reset => {
+                self.frames.log = Some(Log::default());
+                self.input.done.clear();
+            }
             Command::Quit => self.stop(),
         }
         Ok(Reply::Done)
@@ -604,18 +752,41 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
+            lock: self.lock_pid(),
+            locked: (self.is_locked(), self.shows_lock()),
+            pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
             places: self.desktop.layout().windows().map(place).collect(),
+            answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
+            fullscreen: self.desktop.layout().windows().filter(|w| w.state.fullscreen).map(|w| w.id.raw()).collect(),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
+            timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
+            rectangles: log.map_or(0, |log| log.rectangles.get()),
+            sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
+            actions: self.input.done.clone(),
         }
+    }
+}
+
+/// Opens the files of devices without a session.
+struct Files;
+
+impl ::input::LibinputInterface for Files {
+    fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<OwnedFd, i32> {
+        let flags = OFlags::from_bits_retain(flags as u32) | OFlags::CLOEXEC;
+        rustix::fs::open(path, flags, FsMode::empty()).map_err(|error| -error.raw_os_error())
+    }
+
+    fn close_restricted(&mut self, file: OwnedFd) {
+        drop(file);
     }
 }

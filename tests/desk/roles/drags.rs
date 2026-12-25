@@ -95,6 +95,22 @@ fn a_carried_icon_is_under_the_pointer_in_the_same_frame_without_a_commit() {
 }
 
 #[test]
+fn escape_that_cancels_a_drag_stops_a_key_that_repeats_as_any_key_does() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    let drag = scene.lift(&desk);
+    // `KEY_VOLUMEUP`.
+    desk.control(&Command::Key { code: 115, pressed: true });
+    desk.advance(ms(1000));
+    assert!(desk.report().actions.len() > 3);
+    key(&desk, ESCAPE, true);
+    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    desk.control(&Command::Reset);
+    desk.advance(ms(1000));
+    assert_eq!(desk.report().actions, [""; 0]);
+}
+
+#[test]
 fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
     let desk = Desk::start(&["640x480"]);
     let mut scene = scene(&desk);
@@ -120,6 +136,16 @@ fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
     scene.shell.sync();
     desk.frame();
     assert!(!is_red(&desk, x, y));
+}
+
+#[test]
+fn a_mouse_that_is_pulled_out_drops_nothing() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    let drag = scene.lift(&desk);
+    point(&desk, CORNER.0 + 250., CORNER.1 + 150.);
+    desk.control(&Command::ButtonLost { code: crate::windows::LEFT });
+    assert_eq!(scene.told(&drag).last().unwrap(), "Cancelled");
 }
 
 #[test]
@@ -382,10 +408,12 @@ fn a_lock_ends_a_drag_and_closes_the_popup() {
     let desk = Desk::start(&["640x480"]);
     let mut scene = scene(&desk);
     let drag = scene.lift(&desk);
+    desk.control(&Command::Lock(true));
     let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
     let screen = lock.part(Role::Lock, "", Some(0), (640, 480));
     lock.fill(&screen, (640, 480), BLUE);
-    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    // It flies nowhere: there is nobody to see it.
+    assert_eq!(scene.told(&drag), ["Cancelled", "Landed"]);
     assert_eq!(scene.shell.last(&scene.popup.role, "Closed"), Some("Closed { reason: Value(Desktop) }"));
 }
 
@@ -463,6 +491,7 @@ fn a_shell_that_dies_or_forgets_its_icon_leaves_nothing_in_the_hand() {
     assert!(!is_red(&desk, 500., 400.));
     let mut app = app(&desk);
     app.window((640, 480), BLUE);
+    desk.advance(ms(200));
     button(&desk, false);
     button(&desk, true);
     app.sync();

@@ -7,10 +7,12 @@ use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
     look::Look,
-    model::{Action, Desktop},
-    panel::{self, Panel, Shown},
+    model::{Action, Desktop, MenuOf},
+    panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
+    question::{self, Ask},
     search::{self, Leaves, Search},
+    window_menu::WindowMenu,
 };
 
 /// The shell with all of its surfaces.
@@ -24,6 +26,8 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    window_menu: Entity<WindowMenu>,
+    question: Option<Entity<Ask>>,
 }
 
 impl Shell {
@@ -33,7 +37,7 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
-        let shell = cx.new(|_| Self {
+        let shell = cx.new(|cx| Self {
             settings,
             shown,
             apps,
@@ -41,6 +45,8 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            window_menu: cx.new(|_| WindowMenu::default()),
+            question: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
@@ -49,7 +55,43 @@ impl Shell {
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
+        let asked = shell.clone();
+        cx.subscribe(&desktop, move |_, of: &MenuOf, cx| asked.update(cx, |shell, cx| shell.open_window_menu(*of, cx)))
+            .detach();
         shell
+    }
+
+    fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
+        let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
+        let desktop = &self.shown.desktop;
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+            tracing::error!("no window menu: {error:#}");
+        }
+    }
+
+    /// Puts other settings in place of the ones in use. What stays the same draws nothing, since this comes in the middle
+    /// of a motion too: an app that is let go in the dash is written into the file.
+    pub fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.settings, settings);
+        let settings = &self.settings;
+        let is_other = Look::set(settings, cx);
+        if before.clock != settings.clock {
+            self.shown.clock.update(cx, |clock, cx| clock.set(&settings.clock, cx));
+        }
+        self.apps.update(cx, |apps, cx| apps.set_dock(&settings.dock, cx));
+        if is_other || before.bar != settings.bar {
+            self.bars.values().for_each(|bar| bar.update(cx, |bar, cx| bar.set_items(Items::new(&settings.bar), cx)));
+        }
+        if let Some(dash) = self.dash.as_ref().filter(|_| is_other || before.dock.icon_size != settings.dock.icon_size)
+        {
+            dash.update(cx, |dash, cx| dash.set_largest(settings.dock.icon_size, cx));
+        }
+        if is_other {
+            self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
+            if let Some(search) = &self.search {
+                search.update(cx, |search, cx| search.measure(cx));
+            }
+        }
     }
 
     /// Does what a key that opens no surface is for.
@@ -128,6 +170,12 @@ impl Shell {
             match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
                 Err(error) => tracing::error!("no labels for windows: {error:#}"),
+            }
+        }
+        if self.question.is_none() {
+            match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(question) => self.question = Some(question),
+                Err(error) => tracing::error!("no dialog for questions: {error:#}"),
             }
         }
     }

@@ -1,6 +1,7 @@
 //! `dwerg --backend nested`, as a window of the compositor under test.
 
 use std::{
+    io::{Read, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -16,25 +17,69 @@ use wayland_protocols_wlr::{
 };
 
 use super::{BLUE, GREEN, layers::overlay, short_list};
-use crate::windows::{client::App, rgba};
+use crate::windows::{client::App, ms, rgba, window_at};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-struct Nested(Child);
+pub(crate) struct Nested(Child);
 
 impl Nested {
-    fn start(desk: &Desk) -> Self {
-        let child = Command::new(program("dwerg"))
-            .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
+    pub fn start(desk: &Desk) -> Self {
+        Self::start_with(desk, &[])
+    }
+
+    pub fn start_with(desk: &Desk, variables: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(program("dwerg"));
+        command.args(Self::ARGUMENTS).envs(variables.iter().copied()).stdin(Stdio::null());
+        let nested = Self(Self::on(desk, &mut command));
+        Self::opens(desk);
+        nested
+    }
+
+    /// Starts one right after something else, that nobody is the parent of, as what is started in tmux descends from no
+    /// terminal. It ends with the desk.
+    pub fn start_apart(desk: &Desk, after: impl FnOnce()) {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo; read _; \"$0\" \"$@\" </dev/null >/dev/null &"]);
+        command.arg(program("dwerg")).args(Self::ARGUMENTS).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut shell = Self::on(desk, &mut command);
+        // It runs already, or a busy machine could take long to start it.
+        shell.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        after();
+        shell.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert!(shell.wait().unwrap().success());
+        Self::opens(desk);
+    }
+
+    /// One that has begun and opens its window with [`Nested::goes_on`].
+    pub fn start_slowly(desk: &Desk, variables: &[(&str, &str)]) -> Self {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read _; exec \"$0\" \"$@\" </dev/null"]).arg(program("dwerg")).args(Self::ARGUMENTS);
+        command.envs(variables.iter().copied()).stdin(Stdio::piped());
+        let nested = Self(Self::on(desk, &mut command));
+        // The kernel says when it began in steps of 10 ms, and what is done in the same one could be before that.
+        std::thread::sleep(ms(20));
+        nested
+    }
+
+    pub fn goes_on(&mut self, desk: &Desk) {
+        self.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        Self::opens(desk);
+    }
+
+    const ARGUMENTS: [&str; 7] = ["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"];
+
+    fn on(desk: &Desk, command: &mut Command) -> Child {
+        command
             .env("XDG_RUNTIME_DIR", desk.dir())
             .env("WAYLAND_DISPLAY", desk.socket())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        let nested = Self(child);
-        desk.until("it has a window", |report| !report.windows.is_empty());
-        nested
+            .unwrap()
+    }
+
+    fn opens(desk: &Desk) {
+        desk.until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "dwerg"));
     }
 
     fn connect(&self, desk: &Desk) -> App {
@@ -54,14 +99,16 @@ impl Drop for Nested {
     }
 }
 
-/// Where a colour is in the picture of the outer one, once it is there.
-fn seen(desk: &Desk, color: u32) -> [f64; 4] {
+/// Where a window of 100 by 80 is in the picture of the outer one, once it has come.
+fn seen(desk: &Desk, color: u32) -> (f64, f64) {
     let mut found = None;
-    desk.until("the colour is seen", |_| {
-        found = desk.capture(1).bounds(rgba(color));
+    desk.until("the window is seen", |_| {
+        desk.frame();
+        found = desk.capture(1).bounds(rgba(color)).filter(|bounds| bounds[2..] == [100., 80.]);
         found.is_some()
     });
-    found.unwrap()
+    let [left, top, ..] = found.unwrap();
+    (left, top)
 }
 
 fn hears(desk: &Desk, app: &mut App, what: impl Fn(&App) -> bool) {
@@ -78,8 +125,7 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
     assert_eq!(desk.report().windows[0].1, "dwerg");
     let mut app = nested.connect(&desk);
     app.window((100, 80), BLUE);
-    let [left, top, width, height] = seen(&desk, BLUE);
-    assert_eq!((width, height), (100., 80.));
+    let (left, top) = seen(&desk, BLUE);
 
     desk.control(&control::Command::Pointer { x: left + 10., y: top + 20. });
     hears(&desk, &mut app, |app| app.last(&app.pointer, "Enter").is_some());
@@ -97,7 +143,10 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
 
     // The key is let go beside the window, of which the window hears nothing but that the keyboard left.
     let mut other = crate::windows::app(&desk);
-    other.window((50, 50), 0xffff_ffff);
+    window_at(&desk, &mut other, "other", (0., 0.), (50, 50), 0xffff_ffff);
+    desk.control(&control::Command::Pointer { x: 25., y: 25. });
+    desk.control(&control::Command::Button { code: 0x110, pressed: true });
+    desk.control(&control::Command::Button { code: 0x110, pressed: false });
     hears(&desk, &mut app, |app| app.last(&app.keyboard, "Key ").unwrap().contains("Released"));
 
     let game = short_list::window(&mut app, "steam_app_620", "Portal 2");

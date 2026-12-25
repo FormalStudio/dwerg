@@ -103,13 +103,13 @@ fn a_swipe_moves_with_the_clock_until_the_fingers_are_lifted() {
     let window = app.window("org.example.App", (400, 300), BLUE);
     desk.frame();
     desk.control(&Command::Pointer { x: 320., y: 256. });
-    // Three are the desktop's own.
-    desk.swipe(Swipe::Begin { fingers: 4 });
+    // Three and four are the desktop's own.
+    desk.swipe(Swipe::Begin { fingers: 5 });
     desk.swipe_by((-100., 0.), ms(80));
     app.sync();
     desk.swipe(Swipe::End { cancelled: false });
     app.sync();
-    let [Event::Begin { surface, fingers: 4, time: begun, .. }, moves @ .., Event::End { cancelled: 0, .. }] =
+    let [Event::Begin { surface, fingers: 5, time: begun, .. }, moves @ .., Event::End { cancelled: 0, .. }] =
         &app.heard.swipes[..]
     else {
         panic!("{:#?}", app.heard.swipes)

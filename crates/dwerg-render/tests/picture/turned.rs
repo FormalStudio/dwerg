@@ -161,3 +161,45 @@ fn damage_of_a_turned_buffer_is_where_its_pixels_are() {
         }
     }
 }
+
+/// Stretched along one axis a buffer has a pixel of the screen for each of its own along the other, and the filter still
+/// mixes along the first. From the mipmaps it mixes over many pixels along the axis that is not made smaller.
+#[test]
+fn a_buffer_stretched_along_one_axis_is_drawn_in_pieces_as_it_is_whole() {
+    let buffer = (200, 160);
+    let margin = 40;
+    for transform in ALL {
+        for (width, height) in [(200., 320.), (400., 160.), (200., 340.5), (30., 160.), (200., 20.)] {
+            let mut stage = Stage::new((420, 350), 1., 0xffff_ffff);
+            let show_with = |stage: &mut Stage, spot: u32, damage| {
+                let pixel = |x: i32, y: i32| {
+                    let shadow = x.min(buffer.0 - 1 - x).min(y).min(buffer.1 - 1 - y) < margin;
+                    let changes = (90..100).contains(&x) && (70..78).contains(&y);
+                    if shadow {
+                        0x4000_0000
+                    } else if changes {
+                        spot
+                    } else {
+                        0xff35_84e4
+                    }
+                };
+                let make = |renderer: &mut Renderer| {
+                    let mut picture = picture(renderer, buffer, transform, false, pixel);
+                    let size = picture.size - (2 * margin, 2 * margin).into();
+                    picture.opaque = vec![Rectangle::new((margin, margin).into(), size).to_f64()];
+                    picture
+                };
+                stage.show(TURNED, make, damage);
+            };
+            show_with(&mut stage, 0xff35_84e4, None);
+            let size =
+                transform.invert().transform_size(smithay::utils::Size::<i32, smithay::utils::Buffer>::from(buffer));
+            let source = Rect::new(0., 0., f64::from(size.w), f64::from(size.h));
+            let rect = Rect::new(10., 5., width, height);
+            show(&mut stage, None, TURNED, source, rect, 0.);
+            assert!(stage.image() == stage.afresh(), "{transform:?} at {width}x{height}: what it hides");
+            show_with(&mut stage, 0xffff_0000, Some([90, 70, 10, 8]));
+            assert!(stage.image() == stage.afresh(), "{transform:?} at {width}x{height}: the change");
+        }
+    }
+}

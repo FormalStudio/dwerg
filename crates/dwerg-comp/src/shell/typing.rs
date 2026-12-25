@@ -104,7 +104,7 @@ impl State {
     fn borrower(&self) -> Option<&Typing> {
         // Another menu of the shell has the keys itself. One of the app has the focus, and what it holds can be typed into.
         let menu = self.menu().is_some_and(|menu| self.shell_output(&self.xdg.base(menu)).is_some());
-        if menu || self.shell_modal().is_some() {
+        if menu || self.is_modal() {
             return None;
         }
         let open = self.shell.surfaces.iter().find(|s| s.open && s.typing.is_some())?;
@@ -127,9 +127,9 @@ impl State {
             self.stop_repeat();
         }
         if self.borrower().is_none() {
-            // The app was not told of a modifier that went up here.
-            return self.tell_modifiers();
+            return;
         }
+        self.shell_was_used();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let text = if pressed { self.shell.keys.text(sym, &modifiers) } else { String::new() };
         self.send_key(sym, text.clone(), modifiers, state);

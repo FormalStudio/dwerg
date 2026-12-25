@@ -55,6 +55,29 @@ pub fn shows_text(terminal: u32) -> bool {
     run("kbdinfo", &["-C", &format!("/dev/tty{terminal}"), "getmode"]).trim() == "text"
 }
 
+/// Waits until each of these displays shows new frames.
+pub fn moves(seat: &Seat, outputs: &[u32]) {
+    until(&format!("{outputs:?} change"), || {
+        seat.act(&control::Command::Reset);
+        std::thread::sleep(Duration::from_millis(100));
+        let report = seat.report();
+        let frames =
+            |output: &u32| report.frames.iter().filter(|frame| frame.output == *output && frame.changed).count();
+        outputs.iter().all(|output| frames(output) >= 3).then_some(())
+    });
+}
+
+/// Looks at another terminal.
+pub fn switch(to: u32) {
+    run("chvt", &[&to.to_string()]);
+    until("the other terminal can be seen", || (terminal() == to).then_some(()));
+}
+
+/// How many frames the first display has shown.
+pub fn frames(seat: &Seat, card: &Card) -> u64 {
+    seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap()
+}
+
 /// The compositor.
 pub struct Seat {
     dir: PathBuf,
@@ -65,11 +88,11 @@ pub struct Seat {
 impl Seat {
     /// Starts it on a card, with other modes than the best ones for some connectors.
     pub fn start(card: &Card, modes: &str) -> Self {
-        Self::start_with(card, modes, &[])
+        Self::start_with(card, modes, &[], &[])
     }
 
-    /// The same with these in its environment.
-    pub fn start_with(card: &Card, modes: &str, environment: &[&str]) -> Self {
+    /// The same with these in its environment, and with this program as its shell.
+    pub fn start_with(card: &Card, modes: &str, environment: &[&str], shell: &[&str]) -> Self {
         let failed = Said;
         // logind starts a login on each terminal that is looked at, and that one hangs up whoever has the terminal.
         for terminal in [OURS, OTHER] {
@@ -112,7 +135,7 @@ impl Seat {
         if let Ok(value) = std::env::var("RUST_LOG") {
             command.arg("-E").arg(format!("RUST_LOG={value}"));
         }
-        command.arg(program).arg(dir.join("control")).arg("wayland-test");
+        command.arg(program).arg(dir.join("control")).arg("wayland-test").args(shell);
         assert!(command.status().unwrap().success());
         let stream = until("the compositor has started", || {
             assert!(Self::pid().is_some(), "it has ended");
@@ -326,11 +349,46 @@ impl Drop for Awake {
     }
 }
 
+/// Notes when the host lets the machine's processors wait. Its hypervisor does not count that for it.
+struct Host(Arc<AtomicBool>, Vec<JoinHandle<u32>>);
+
+impl Host {
+    /// The kernel itself is this late at times, and a frame is not lost by it.
+    const LATE: Duration = Duration::from_millis(2);
+
+    fn watch() -> Self {
+        let ends = Arc::new(AtomicBool::new(false));
+        let processors = std::thread::available_parallelism().unwrap().get();
+        let watch = |processor: usize| {
+            let ends = ends.clone();
+            std::thread::spawn(move || {
+                let thread = rustix::thread::gettid().to_string();
+                run("taskset", &["-pc", &processor.to_string(), &thread]);
+                // Before everything else there is, so that only the host can make it late.
+                run("chrt", &["--fifo", "-p", "99", &thread]);
+                let mut taken = 0;
+                while !ends.load(Ordering::Relaxed) {
+                    let begin = Instant::now();
+                    std::thread::sleep(Duration::from_millis(1));
+                    taken += u32::from(begin.elapsed() > Duration::from_millis(1) + Self::LATE);
+                }
+                taken
+            })
+        };
+        Self(ends.clone(), (0..processors).map(watch).collect())
+    }
+
+    fn taken(self) -> u32 {
+        self.0.store(true, Ordering::Relaxed);
+        self.1.into_iter().map(|thread| thread.join().unwrap()).sum()
+    }
+}
+
 /// Every flip the kernel tells anybody of, as its own trace has them. The compositor's word is not taken for it.
 pub struct Flips(&'static Path);
 
 impl Flips {
-    fn trace() -> Self {
+    pub fn trace() -> Self {
         let dir = Path::new("/sys/kernel/tracing");
         fs::write(dir.join("trace_clock"), "mono").unwrap();
         fs::write(dir.join("buffer_size_kb"), "8192").unwrap();
@@ -340,13 +398,21 @@ impl Flips {
     }
 
     /// The least of the refreshes that showed no new frame, in percent and for the worst pipe, in three runs of something.
-    /// The host takes a processor away from the machine now and then, and that is no fault of what runs in it.
+    /// A run in which the host has taken a processor away from the machine is no fault of what runs in it, and is not
+    /// counted while there are others.
     pub fn missed(pipes: u32, mut during: impl FnMut()) -> f64 {
         let flips = Self::trace();
-        let runs = (0..3).map(|_| {
+        let mut calm = 0;
+        let runs = (0..12).map_while(|_| {
+            if calm == 3 {
+                return None;
+            }
             flips.take();
+            let host = Host::watch();
             during();
+            let taken = host.taken();
             let seen = flips.take();
+            calm += u32::from(taken == 0);
             let shares = (0..pipes).map(|pipe| {
                 let at: Vec<_> = seen.iter().filter(|(crtc, _)| *crtc == pipe).map(|(_, seq)| *seq).collect();
                 let all = at.last().unwrap() - at.first().unwrap();
@@ -354,13 +420,16 @@ impl Flips {
                 eprintln!("pipe {pipe}: {missed} of {all} refreshes without a new frame");
                 f64::from(missed) * 100. / f64::from(all)
             });
-            shares.fold(0., f64::max)
+            let worst = shares.fold(0., f64::max);
+            eprintln!("the host took a processor away {taken} times");
+            Some((taken > 0, worst))
         });
-        runs.fold(f64::INFINITY, f64::min)
+        let better = |a: (bool, f64), b: (bool, f64)| if b < a { b } else { a };
+        runs.fold((true, f64::INFINITY), better).1
     }
 
     /// The pipe and the refresh each flip was at, since the last call.
-    fn take(&self) -> Vec<(u32, u32)> {
+    pub fn take(&self) -> Vec<(u32, u32)> {
         let trace = fs::read_to_string(self.0.join("trace")).unwrap();
         fs::write(self.0.join("trace"), "").unwrap();
         let number = |line: &str, name: &str| -> Option<u32> {

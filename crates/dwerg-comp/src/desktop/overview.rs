@@ -40,9 +40,15 @@ impl State {
         });
     }
 
+    /// The first frame shows the overview already.
+    pub(crate) fn begin_in_overview(&mut self) {
+        self.head_for(View::Windows);
+        self.send(|motion, _| *motion = Motion::at(f64::from(View::Windows as u8)));
+    }
+
     /// Sends the overview to a view, on the way that `how` gives its progress.
     pub(super) fn go(&mut self, view: View, how: impl FnOnce(&mut Motion, Time)) {
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         // Fingers may have left it part of the way before motion was reduced, with no cover on its way to hide the rest.
         let covers = still && self.desktop.cover.timer.is_some();
         if self.desktop.view == view && (covers || !self.desktop.goes) {
@@ -94,9 +100,9 @@ impl State {
     }
 
     /// Lays out the desktop again when something else than the layout has changed.
-    pub(super) fn arrange(&mut self) {
+    pub(crate) fn arrange(&mut self) {
         let now = self.moment();
-        self.desktop.still = self.settings.appearance.reduced_motion;
+        self.desktop.still = self.settings.motion.reduced;
         self.desktop.arrange(&mut self.scene, now);
         self.arranged();
         if self.desktop.play {
@@ -107,6 +113,7 @@ impl State {
     /// Everything has a place again, and some of it may be on its way there.
     pub(super) fn arranged(&mut self) {
         self.switches_begin();
+        self.strips_begin();
         if self.desktop.rests.is_some() {
             self.overview_rests_later();
         }
@@ -267,5 +274,36 @@ impl State {
             }
         }
         self.redraw_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use dwerg_layout::View;
+
+    use crate::{ClockKind, Compositor, Options, backend::headless::Headless};
+
+    /// The view of the first frame, and how far the overview is open in it.
+    fn begins_in(folder: &Path, text: &str) -> (View, Option<f64>) {
+        let file = folder.join("settings.toml");
+        fs::write(&file, text).unwrap();
+        let options = Options { settings: Some(file), clock: ClockKind::Virtual, ..Options::default() };
+        let outputs = ["640x480".parse().unwrap()];
+        let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Virtual)).unwrap();
+        let state = compositor.state();
+        let now = state.now();
+        let progress = state.scene.progress_mut(state.desktop.overview).map(|motion| motion.sample(now).value);
+        (state.desktop.view(), progress)
+    }
+
+    #[test]
+    fn a_session_begins_on_the_desktop_unless_it_is_to_begin_in_the_overview() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: no other thread of this process runs yet.
+        unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
+        assert_eq!(begins_in(dir.path(), ""), (View::Desktop, Some(0.)));
+        assert_eq!(begins_in(dir.path(), "overview.at-login = true"), (View::Windows, Some(1.)));
     }
 }

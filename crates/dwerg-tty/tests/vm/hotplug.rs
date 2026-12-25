@@ -6,7 +6,7 @@ use dwerg_test::{Client, Role, budget};
 use smithay::reexports::drm::control::Device as _;
 
 use crate::{
-    seat::{Awake, Flips, Painter, Seat, run, until},
+    seat::{Awake, Flips, Painter, Seat, frames, run, until},
     vkms::Card,
 };
 
@@ -77,15 +77,11 @@ fn fail_the_link(seat: &Seat, card: &Card) {
     until("the mode is set again", || (!bad.exists()).then_some(()));
 }
 
-fn frames(seat: &Seat, card: &Card) -> u64 {
-    seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap()
-}
-
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn what_moves_goes_on_after_a_link_has_failed() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"], &[]);
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     for time in 1..=5 {
@@ -104,7 +100,7 @@ fn what_moves_goes_on_after_a_link_has_failed() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_still_picture_is_back_after_a_link_has_failed() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"], &[]);
     seat.lit(1);
     let mut shell = seat.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));

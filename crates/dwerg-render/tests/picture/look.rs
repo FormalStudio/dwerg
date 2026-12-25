@@ -430,6 +430,8 @@ fn windows_with_blur_have_a_price_in_the_overview() {
         stage.draw().counters
     };
     let frames: Vec<_> = (1..20).map(&mut frame).collect();
+    // The first one makes the small copy of the workspace's picture.
+    assert_eq!(frames.iter().skip(1).map(|frame| frame.objects).sum::<u64>(), 0);
     budget!("picture", "overview-window-blurs", frames.iter().map(|frame| frame.blurs).max().unwrap() as f64);
     budget!("picture", "overview-window-blur-passes", frames.iter().map(|frame| frame.passes).max().unwrap() as f64);
 }

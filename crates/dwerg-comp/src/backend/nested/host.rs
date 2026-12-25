@@ -10,10 +10,7 @@ use std::{
 use dwerg_layout::OutputId;
 use dwerg_render::Image;
 use rustix::fs::MemfdFlags;
-use smithay::{
-    backend::input::{Axis, AxisSource, InputTime},
-    input::pointer::AxisFrame,
-};
+use smithay::backend::input::AxisSource;
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -42,6 +39,8 @@ use wayland_protocols::{
     },
 };
 
+use crate::input::{CLICK, Scroll};
+
 /// How many pictures a window has at most: one that is shown, one on its way and one to draw into.
 const PICTURES: usize = 3;
 
@@ -69,24 +68,16 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    pub(super) fn frame(self, time: InputTime) -> AxisFrame {
-        let mut frame = AxisFrame::new(time);
-        if let Some(source) = self.source {
-            frame = frame.source(source);
-        }
+    /// As the host has it, whose settings are in it already.
+    pub(super) fn scroll(self) -> Scroll {
+        let source = self.source.unwrap_or(AxisSource::Continuous);
+        let mut scroll = Scroll { source, by: [None; 2], turned: [0.; 2], speed: 1., natural: false };
         for (axis, (by, clicks, stopped)) in self.axes {
-            let axis = if axis == 0 { Axis::Vertical } else { Axis::Horizontal };
-            if by != 0. {
-                frame = frame.value(axis, by);
-            }
-            if clicks != 0 {
-                frame = frame.v120(axis, clicks * 120);
-            }
-            if stopped {
-                frame = frame.stop(axis);
-            }
+            let axis = usize::from(axis == 0);
+            scroll.by[axis] = if stopped { Some(0.) } else { Some(by).filter(|by| *by != 0.) };
+            scroll.turned[axis] = f64::from(clicks) * CLICK;
         }
-        frame
+        scroll
     }
 }
 

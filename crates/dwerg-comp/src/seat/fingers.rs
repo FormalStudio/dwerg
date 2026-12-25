@@ -14,12 +14,25 @@ use smithay::{
     utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
-use crate::{State, desktop::Hand, shell::Holder};
+use super::Holder;
+use crate::{
+    State,
+    desktop::{Hand, Swiped},
+};
+
+/// A finger that is on a screen.
+pub(super) struct Down {
+    serial: Serial,
+    /// Where on the desktop it was put.
+    at: Point,
+    /// The surface that was there.
+    on: Option<WlSurface>,
+}
 
 impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
     /// menu it closes that, as a press of the pointer does.
-    pub fn touch_down(&mut self, finger: u32, at: Point) {
+    pub(crate) fn touch_down(&mut self, finger: u32, at: Point) {
         self.look_below_pointer();
         self.wake_cursor(false);
         let Some(touch) = self.touch() else { return };
@@ -30,31 +43,35 @@ impl State {
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let serial = SERIAL_COUNTER.next_serial();
-        self.seats.fingers.insert(finger, (serial, at));
+        let on = focus.as_ref().map(|(surface, _)| surface.clone());
+        self.seats.fingers.insert(finger, Down { serial, at, on });
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
-        self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
+        self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
     }
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
-    pub fn touch_moved(&mut self, finger: u32, to: Point) {
+    pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
+        }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            return self.window_dragged(to);
         }
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
         }
-        let Some(touch) = self.touch() else { return };
         let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
-        touch.motion(self, None, &event);
-        touch.frame(self);
+        let on = self.seats.fingers.get(&finger).and_then(|down| down.on.clone());
+        self.send_finger(on.as_ref(), event);
     }
 
     /// A finger was lifted from a screen.
-    pub fn touch_up(&mut self, finger: u32) {
+    pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
+        self.hand_rests();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
@@ -63,55 +80,70 @@ impl State {
         if self.holds(Holder::Finger(slot(finger))) {
             self.drop_drag();
         }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            self.drop_window();
+        }
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);
     }
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
-    pub fn touch_cancelled(&mut self) {
-        self.cancel_drag();
+    pub(crate) fn touch_cancelled(&mut self) {
+        self.hand_rests();
+        self.empty_hands();
         self.seats.swallowed_fingers.clear();
-        self.overview_press_cancelled();
+        self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));
         self.lose_fingers();
     }
 
     /// No surface hears of the fingers that are down any more.
     pub(crate) fn lose_fingers(&mut self) {
         self.seats.fingers.clear();
+        self.seats.behind.fingers.clear();
         if let Some(touch) = self.touch() {
             touch.cancel(self);
         }
     }
 
-    /// The finger that was put down with a serial, and where.
-    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point)> {
+    /// The finger that was put down with a serial, where, and on what.
+    pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
-        fingers.find(|(_, (of, _))| *of == serial).map(|(finger, (_, at))| (slot(*finger), *at))
+        fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at, down.on.as_ref()))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
-    pub fn swipe_begun(&mut self, fingers: u32) {
-        if self.desktop_swipe_begun(fingers) {
-            return;
+    pub(crate) fn swipe_begun(&mut self, fingers: u32) {
+        if !self.desktop_swipe_begun(fingers) {
+            self.tell_swipe(fingers);
         }
+    }
+
+    fn tell_swipe(&mut self, fingers: u32) {
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeBeginEvent { serial: SERIAL_COUNTER.next_serial(), time: self.input_time(), fingers };
         pointer.gesture_swipe_begin(self, &event);
     }
 
     /// They moved on by this much, in logical pixels.
-    pub fn swipe_moved(&mut self, by: Point) {
-        if self.desktop_swipe_moved(by) {
-            return;
-        }
+    pub(crate) fn swipe_moved(&mut self, by: Point) {
+        // As two fingers scroll, and as GNOME has it. An app hears what the fingers did.
+        let way = if self.settings.touchpad.natural_scroll { 1. } else { -1. };
+        let by = match self.desktop_swipe_moved(Point::new(by.x * way, by.y * way)) {
+            Swiped::Desktop => return,
+            Swiped::App => by,
+            Swiped::AppNow(fingers, so_far) => {
+                self.tell_swipe(fingers);
+                Point::new(so_far.x * way, so_far.y * way)
+            }
+        };
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeUpdateEvent { time: self.input_time(), delta: (by.x, by.y).into() };
         pointer.gesture_swipe_update(self, &event);
     }
 
     /// They were lifted, or one more came down and it is no swipe any more.
-    pub fn swipe_ended(&mut self, cancelled: bool) {
+    pub(crate) fn swipe_ended(&mut self, cancelled: bool) {
         if self.desktop_swipe_ended(cancelled) {
             return;
         }

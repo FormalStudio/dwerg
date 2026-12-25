@@ -1,6 +1,9 @@
 //! The real shell on a compositor without a screen, at a time that stands still.
 
-use std::time::{Duration, Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, Report, ScriptedClient, Window, program, root};
@@ -34,6 +37,7 @@ pub struct Stage {
 pub struct Scene<'a> {
     pub outputs: &'a [&'a str],
     pub settings: &'a str,
+    /// What the clock says for ever, or nothing for one that goes.
     pub clock: &'a str,
     pub language: &'a str,
     /// The installed apps: name and icon. The id is `org.example.` and the name, and to start one leaves a file with its
@@ -41,7 +45,9 @@ pub struct Scene<'a> {
     pub apps: &'a [(&'a str, &'a str)],
     /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
-    /// What has the keyboard: nothing, `focus-bar`, `focus-layouts` or `focus-dash`.
+    /// Variables of the shell, like `NAME=value`.
+    pub environment: &'a [&'a str],
+    /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
 }
 
@@ -49,11 +55,12 @@ impl Default for Scene<'_> {
     fn default() -> Self {
         Self {
             outputs: &["1920x1080"],
-            settings: "appearance.dark = true",
+            settings: "appearance.style = \"dark\"",
             clock: "Dec 24\u{2002}10:10",
             language: "en_US.UTF-8",
             apps: &[],
             windows: &["Notes"],
+            environment: &[],
             focus: None,
         }
     }
@@ -78,6 +85,7 @@ impl Scene<'_> {
         }
         let mut shell = vec!["env".into(), format!("LANG={}", self.language).into()];
         shell.push(format!("XDG_DATA_HOME={}", folder.path().display()).into());
+        shell.extend(self.environment.iter().map(Into::into));
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
         shell.extend(STATUS.map(Into::into));
         shell.extend(self.focus.map(Into::into));
@@ -105,6 +113,14 @@ impl Scene<'_> {
 }
 
 impl Stage {
+    /// Puts other settings into the file that the shell follows, and waits until it has drawn with them.
+    pub fn follow(&self, text: &str) {
+        let before = self.drawn();
+        std::fs::write(self.folder.path().join("settings.toml"), text).unwrap();
+        self.desk.until("the shell has the settings", |_| self.drawn() != before);
+        self.rest(|_| true);
+    }
+
     /// Waits until something is so and the shell has nothing more to draw.
     pub fn rest(&self, so: impl Fn(&Report) -> bool) {
         let changes = |report: &Report| {
@@ -121,6 +137,16 @@ impl Stage {
             since.elapsed() > Duration::from_millis(400) && report.now - frame > 250_000_000
         });
         self.desk.frame();
+    }
+
+    /// How often the shell has drawn a surface.
+    pub fn drawn(&self) -> u64 {
+        self.desk.report().surfaces.iter().map(|surface| surface.commits).sum()
+    }
+
+    /// The folder of the scene, with its settings and what its apps leave.
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
     }
 
     /// Closes the overview with 0, and opens it with 1, or with 2 for the app grid.
@@ -191,6 +217,11 @@ impl Stage {
         let text = self.settings();
         assert!(text.contains(from));
         std::fs::write(self.folder.path().join("settings.toml"), text.replace(from, to)).unwrap();
+    }
+
+    /// Waits until an app was started: the shell does not wait for what it starts.
+    pub fn starts(&self, name: &str) {
+        self.desk.until("the app has started", |_| self.started(name));
     }
 
     /// Whether an app was started.

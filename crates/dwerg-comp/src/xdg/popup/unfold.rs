@@ -9,7 +9,7 @@ use smithay::{
 };
 
 use super::Popup;
-use crate::{State, shell::rests_at};
+use crate::{State, shell::rests_at, surface::geometry};
 
 /// How much of a popup there is to see, on its way.
 #[derive(Clone, Copy, Default)]
@@ -63,9 +63,26 @@ impl State {
         self.shell_output(&self.xdg.base(popup.popup.wl_surface())).is_some()
     }
 
+    /// Where the corner of a menu or a popup of the shell is on its output when it has unfolded. The pointer is told where
+    /// it is from there: from the corner that is drawn, one that rests would move over a menu that grows, and take it from
+    /// the keys.
+    pub(crate) fn unfolded_corner(&self, root: &WlSurface) -> Option<Point> {
+        let Some(menu) = self.xdg.popup(root) else { return self.shell_popup_corner(root) };
+        let mut at = Some(menu);
+        let inside = geometry(root)?;
+        let mut corner = Point::new(-inside.x, -inside.y);
+        while let Some(i) = at {
+            let popup = &self.xdg.popups[i];
+            let rect = self.scene.node(popup.node?).filter(|_| self.is_shells(popup))?.rect.at_rest();
+            corner = Point::new(corner.x + rect.x, corner.y + rect.y);
+            at = popup.parent.as_ref().and_then(|parent| self.xdg.popup(parent));
+        }
+        Some(corner)
+    }
+
     /// Its size before it opens and after it closed.
     fn folded(&self) -> f64 {
-        if self.settings.appearance.reduced_motion { 1. } else { 0.96 }
+        if self.settings.motion.reduced { 1. } else { 0.96 }
     }
 
     /// A popup is in the picture now. It grows from what it hangs from, or goes on from how the one that it replaces looks.

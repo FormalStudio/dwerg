@@ -19,8 +19,10 @@ use dwerg_comp::{
     ClockKind, Compositor, Error, Options, State,
     access::{Kind, Program},
     backend::headless::Headless,
+    input::HandEvent,
 };
 use dwerg_layout::Point;
+use dwerg_settings::{Origin, Settings};
 use smithay::reexports::calloop::channel::{self, Channel, Event, Sender};
 use wayland_sys::{
     // Which of its names `ffi_dispatch` needs depends on how the workspace links libwayland.
@@ -84,12 +86,12 @@ fn answer(state: &mut State, call: Call) {
     match call {
         Call::Connect { stream, client } => state.insert_client(stream, kind(client)),
         Call::Place { client, surface, at } => state.put_window(&kind(client), surface, at),
-        Call::Move(to) => state.pointer_moved(to),
-        Call::MoveBy(by) => state.pointer_moved_by(by),
-        Call::Button { code, pressed } => state.pointer_button(code, pressed),
-        Call::TouchDown { finger, at } => state.touch_down(finger, at),
-        Call::TouchMove { finger, to } => state.touch_moved(finger, to),
-        Call::TouchUp { finger } => state.touch_up(finger),
+        Call::Move(to) => state.hands_did(HandEvent::PointerTo(to)),
+        Call::MoveBy(by) => state.hands_did(HandEvent::PointerBy { by, raw: by }),
+        Call::Button { code, pressed } => state.hands_did(HandEvent::Button { button: code, pressed }),
+        Call::TouchDown { finger, at } => state.hands_did(HandEvent::TouchDown { finger, at }),
+        Call::TouchMove { finger, to } => state.hands_did(HandEvent::TouchMoved { finger, to }),
+        Call::TouchUp { finger } => state.hands_did(HandEvent::TouchUp { finger }),
         Call::Stop => state.stop(),
     }
 }
@@ -97,8 +99,8 @@ fn answer(state: &mut State, call: Call) {
 fn run(calls: Channel<Waiting>) -> Result<(), Error> {
     let output = "1280x1024@60".parse().map_err(Error::Loop)?;
     let mut compositor = Compositor::new(Options::default(), |_| Headless::open(&[output], ClockKind::Real))?;
-    let mut settings = (*compositor.state().settings).clone();
-    settings.access.programs = vec![PROGRAM.into()];
+    let allowed = (Origin::User, format!("privacy.allowed-programs = [{PROGRAM:?}]"));
+    let (settings, _) = Settings::from_layers([allowed], &Settings::default());
     compositor.state().set_settings(settings);
     let source = compositor.state().handle().insert_source(calls, |event, _, state| match event {
         Event::Msg((call, answered)) => {

@@ -55,8 +55,8 @@ fn super_opens_goes_on_to_the_apps_and_closes() {
     let expected = [WINDOWS.into(), APPS.into(), settled(APPS), CLOSED.into(), settled(CLOSED)];
     assert_eq!(told(&mut shell, &model), expected);
     shell.forget();
-    // With another key, or a button of the mouse, it is no tap.
-    super_and(&desk, 30);
+    // With another key, or a button of the mouse, it is no tap. X is bound to nothing.
+    super_and(&desk, 45);
     key(&desk, SUPER, true);
     button(&desk, true);
     button(&desk, false);
@@ -205,6 +205,9 @@ fn a_click_or_a_touch_beside_the_previews_closes() {
     point(&desk, 640., 795.);
     button(&desk, true);
     assert!(told(&mut shell, &model).is_empty(), "before it is let go");
+    desk.control(&Command::ButtonLost { code: crate::windows::LEFT });
+    assert!(told(&mut shell, &model).is_empty(), "the mouse was pulled out");
+    button(&desk, true);
     button(&desk, false);
     assert_eq!(told(&mut shell, &model), [CLOSED]);
     rest(&desk);
@@ -418,7 +421,7 @@ fn of_two_fingers_on_a_screen_the_first_has_the_switch() {
 fn a_swipe_that_goes_nowhere_shows_and_tells_nothing() {
     for still in [false, true] {
         let desk = Desk::start(&["640x480"]);
-        desk.control(&Command::Settings { toml: format!("[appearance]\nreduced-motion = {still}") });
+        desk.control(&Command::Settings { toml: format!("[motion]\nreduced = {still}") });
         let (mut shell, model) = follower(&desk);
         for to in [0, 1] {
             view(&desk, to);
@@ -446,7 +449,7 @@ fn a_swipe_that_goes_nowhere_shows_and_tells_nothing() {
 #[test]
 fn reduced_motion_that_comes_or_goes_under_the_fingers_leaves_nothing_half_way() {
     let still = |desk: &Desk, still: bool| {
-        desk.control(&Command::Settings { toml: format!("[appearance]\nreduced-motion = {still}") });
+        desk.control(&Command::Settings { toml: format!("[motion]\nreduced = {still}") });
     };
     // Up from the desktop or down from the windows, on to the other view or back.
     for (from, up) in [(0, -1.), (1, 1.)] {

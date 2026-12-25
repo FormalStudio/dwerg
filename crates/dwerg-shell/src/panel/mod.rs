@@ -114,11 +114,16 @@ enum Ink {
     Overview,
 }
 
-/// Opens the bar of a display.
-pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
+/// The height of the picture, which has the bar once in each ink.
+fn height(cx: &App) -> Pixels {
     let look = Look::of(cx);
     let inks = if Pieces::two_inks(look.desktop.bar.ink, look.overview.bar.ink) { 2. } else { 1. };
-    let size = size(px(0.), look.desktop.bar_height() * inks);
+    look.desktop.bar_height() * inks
+}
+
+/// Opens the bar of a display.
+pub fn open(display: DisplayId, shown: Shown, settings: &Settings, cx: &mut App) -> anyhow::Result<Entity<Panel>> {
+    let size = size(px(0.), height(cx));
     let options = SurfaceOptions { role: Role::Panel, name: "", display: Some(display), size };
     let items = Items::new(&settings.bar);
     let panel = cx.new(|cx| Panel::new(shown, display, items, cx));
@@ -181,6 +186,36 @@ impl Panel {
             self.views = [seen.at; 2];
         }
         (self.seen, self.moving) = (seen, moving);
+    }
+
+    /// Its window.
+    pub fn surface(&self) -> Option<&Surface> {
+        self.surface.as_ref()
+    }
+
+    /// Has other items, and the height that the style gives it.
+    pub fn set_items(&mut self, items: Items, cx: &mut Context<Self>) {
+        for item in items.all() {
+            self.focus.entry(item).or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        if self.keyboard && items != self.items {
+            self.set_keyboard(false, cx);
+        }
+        self.items = items;
+        cx.notify();
+        let Some(surface) = self.surface.clone() else { return };
+        cx.defer(move |cx| {
+            let height = height(cx);
+            let done = surface.window().update(cx, |_, window, _| {
+                let now = window.viewport_size();
+                if now.height != height {
+                    window.resize(size(now.width, height));
+                }
+            });
+            if let Err(error) = done {
+                tracing::debug!("the bar went with its display: {error}");
+            }
+        });
     }
 
     /// Takes the keyboard and begins at the first item. Escape and a click let go of it.

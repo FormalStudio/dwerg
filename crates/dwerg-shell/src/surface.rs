@@ -12,6 +12,7 @@ use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
+    dwerg_lock_v1::{DwergLockV1, Event as LockEvent},
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
@@ -39,7 +40,7 @@ pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
     dwerg_shell_v1::Role,
-    dwerg_surface_v1::{Reason, State},
+    dwerg_surface_v1::{Placement, Reason, State},
 };
 
 /// What a new surface is.
@@ -247,6 +248,17 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
     Ok(desktop)
 }
 
+/// The way to end the lock, for the process that the compositor started for it. There must be a surface first here too.
+pub fn lock(cx: &mut App, listener: impl Fn(LockEvent, &mut App) + 'static) -> anyhow::Result<DwergLockV1> {
+    let link = cx.default_global::<Link>().clone();
+    let mut link = link.0.borrow_mut();
+    let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
+    let lock = wayland.shell.get_lock(&wayland.queue, ());
+    link.locks.insert(lock.id(), Rc::new(listener));
+    wayland_flush(&lock);
+    Ok(lock)
+}
+
 /// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
 /// and with nothing from a compositor that has no such tokens.
 pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<String>, &mut App) + 'static) {
@@ -301,6 +313,7 @@ struct Shared {
     wayland: Option<Wayland>,
     surfaces: HashMap<ObjectId, Known>,
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+    locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
     tokens: HashMap<ObjectId, Then>,
 }
@@ -371,6 +384,12 @@ impl Link {
         match event {
             Event::Desktop(id, event) => {
                 let listener = self.0.borrow().desktops.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
+            Event::Lock(id, event) => {
+                let listener = self.0.borrow().locks.get(&id).cloned();
                 if let Some(listener) = listener {
                     listener(event, cx);
                 }
@@ -479,6 +498,7 @@ impl SurfaceRoleObject for RoleObject {
 enum Event {
     Surface(ObjectId, dwerg_surface_v1::Event),
     Desktop(ObjectId, DesktopEvent),
+    Lock(ObjectId, LockEvent),
     Drag(ObjectId, DragEvent),
     Token(ObjectId, String),
 }
@@ -510,6 +530,12 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
         _: &QueueHandle<Self>,
     ) {
         heard.0.push(Event::Desktop(desktop.id(), event));
+    }
+}
+
+impl Dispatch<DwergLockV1, ()> for Heard {
+    fn event(heard: &mut Self, lock: &DwergLockV1, event: LockEvent, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        heard.0.push(Event::Lock(lock.id(), event));
     }
 }
 

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Dwerg: GNOME's own settings
+Comment=Gives back the fonts and themes that a session of Dwerg had to leave when the power went
+Exec=/usr/bin/dwerg-give-back
+NotShowIn=Dwerg;
+NoDisplay=true

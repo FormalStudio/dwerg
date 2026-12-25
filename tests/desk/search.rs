@@ -16,7 +16,7 @@ const CONTROL: u32 = 29;
 const BACKSPACE: u32 = 14;
 const HOME: u32 = 102;
 
-const PINS: &str = "dock.pinned = [\"org.example.Browser\"]\nappearance.dark = true\n";
+const PINS: &str = "dock.pinned = [\"org.example.Browser\"]\nappearance.style = \"dark\"\n";
 
 fn scene<'a>() -> Scene<'a> {
     Scene { outputs: &["960x640"], settings: PINS, apps: &[("Browser", "text-html")], ..Scene::default() }
@@ -95,7 +95,7 @@ fn the_keyboard_goes_from_the_entry_to_the_dash_and_back_with_a_letter() {
     stage.key(ESCAPE);
     stage.key(TAB);
     stage.key(ENTER);
-    assert!(stage.started("Browser"));
+    stage.starts("Browser");
     stage.overview(1);
     assert!(stage.desk.capture(1) == rest, "no ring the next time");
     stage.write(&[N, O]);

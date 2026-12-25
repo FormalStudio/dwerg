@@ -1,5 +1,6 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
+mod across;
 mod grip;
 mod hands;
 mod message;
@@ -17,10 +18,12 @@ use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene};
+use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
+pub(crate) use hands::{FLING, Swiped};
+pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
 
@@ -103,6 +106,8 @@ pub struct DesktopState {
     play: bool,
     /// With reduced motion things are at their next place at once, and a cover hides that.
     still: bool,
+    /// What the layout changes now is there at once, because it follows a hand or a display.
+    jumps: bool,
     /// That cover is there now.
     covered: bool,
     /// The shell heard that the overview goes somewhere, and not yet that it is there.
@@ -110,6 +115,13 @@ pub struct DesktopState {
     cover: overview::Cover,
     screens: BTreeMap<OutputId, nodes::Screen>,
     windows: BTreeMap<WindowId, nodes::Shown>,
+    /// The nodes of windows on outputs beside their own.
+    across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
+    /// Windows that the screen has somewhere else on the desktop than the layout.
+    seen: BTreeMap<WindowId, Seen>,
+    /// The size of the picture of each window that has not answered since its border was let go. It is stretched for as
+    /// long.
+    stretched: BTreeMap<WindowId, Size>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -129,11 +141,15 @@ impl DesktopState {
             overview: scene.add_progress(Motion::at(0.)),
             play: false,
             still: false,
+            jumps: false,
             covered: false,
             goes: false,
             cover: overview::Cover::default(),
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
+            across: BTreeMap::new(),
+            seen: BTreeMap::new(),
+            stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
@@ -151,6 +167,11 @@ impl DesktopState {
     /// What the outputs show, or are on their way to.
     pub fn view(&self) -> View {
         self.view
+    }
+
+    /// Whether the overview is on its way from the desktop to the windows.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.view == View::Windows && self.rested == View::Desktop
     }
 
     /// Whether anything of the overview is in the picture, or can be with the next frame.
@@ -183,10 +204,30 @@ impl State {
     /// Does something to the layout, and brings the scene, the focus and the shell's model up to it. The one way to change
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
+        // Windows that open and close by themselves have other commands.
+        let goes = matches!(
+            command,
+            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+        );
+        let from = self.desktop.layout.focus();
+        self.apply_for_an_app(command);
+        if goes {
+            self.user_went(from, self.desktop.layout.focus());
+        }
+    }
+
+    /// The same for what an app has asked for, which the user need not have wanted.
+    pub(crate) fn apply_for_an_app(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
+        }
+        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        if let Command::SetState { window, state } = command
+            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+        {
+            self.window_leaves_hand(window);
         }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
@@ -195,8 +236,13 @@ impl State {
             };
         }
         let now = self.moment();
-        self.desktop.still = self.settings.appearance.reduced_motion;
+        self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        if changes.iter().any(|change| matches!(change, Change::Window(_))) {
+            self.follow_minimized();
+        }
+        self.stack_leaving();
+        self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
@@ -227,8 +273,33 @@ impl State {
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
+    pub(crate) fn window_inside(&self, window: WindowId) -> Option<NodeId> {
+        self.desktop.windows.get(&window).map(|shown| shown.inside)
+    }
+
+    /// The node a window has among the others.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
+    }
+
+    /// Shows windows somewhere else on the desktop than where the layout has them, and all others where they belong.
+    pub(crate) fn show_windows_at(&mut self, seen: BTreeMap<WindowId, Seen>) {
+        if self.desktop.seen != seen {
+            let now = self.now();
+            let before = std::mem::replace(&mut self.desktop.seen, seen);
+            self.desktop.show_again(&mut self.scene, before.into_keys(), now);
+            self.refresh_pointer();
+            self.redraw_all();
+        }
+    }
+
+    /// The corner of a window that stays on its pixel when it gets another size: the upper left one, or the right or the
+    /// lower edge in its place.
+    pub(crate) fn keep_corner(&mut self, window: WindowId, right: bool, bottom: bool) {
+        let node = self.window_node(window).and_then(|node| self.scene.node_mut(node));
+        if let Some(node) = node.filter(|node| node.snap != Snap::Edges) {
+            node.snap = if right || bottom { Snap::SizeFrom { right, bottom } } else { Snap::Size };
+        }
     }
 
     /// A window's picture has this size now.
@@ -247,7 +318,15 @@ impl State {
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
-            self.apply(Command::ActivateWindow(window));
+            self.apply(Command::Press(window));
+        }
+    }
+
+    /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
+    /// pointer.
+    pub(crate) fn press_ends(&mut self) {
+        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+            self.apply(Command::EndPress);
         }
     }
 }
@@ -256,8 +335,8 @@ impl State {
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
     use dwerg_anim::Time;
-    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Tile, WindowState};
-    use dwerg_scene::{Content, Node, Snap};
+    use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
+    use dwerg_scene::{Content, Node};
 
     use super::*;
 
@@ -333,6 +412,7 @@ mod tests {
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
                 listed: true,
+                floats: None,
             }));
             let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());
@@ -385,11 +465,13 @@ mod tests {
         shown.open(1, None, false);
         let snap = |shown: &Shown| shown.scene.node(shown.desktop.windows[&id(1)].node).unwrap().snap;
         assert_eq!(snap(&shown), Snap::Size);
-        for (maximized, tile) in [(true, None), (false, Some(Tile::Left))] {
-            let state = WindowState { maximized, tile, ..WindowState::default() };
-            shown.apply(Command::SetState { window: id(1), state });
+        let on = shown.desktop.layout.window(id(1)).unwrap().workspace;
+        let put = |spot| Command::Put { window: id(1), on, spot };
+        let maximized = WindowState { maximized: true, ..WindowState::default() };
+        for command in [Command::SetState { window: id(1), state: maximized }, put(Spot::Edge(Tile::Left))] {
+            shown.apply(command);
             assert_eq!(snap(&shown), Snap::Edges);
-            shown.apply(Command::SetState { window: id(1), state: WindowState::default() });
+            shown.apply(put(Spot::Own));
             assert_eq!(snap(&shown), Snap::Size);
         }
     }

@@ -3,6 +3,8 @@ use std::sync::Arc;
 use dwerg_anim::Motion;
 use dwerg_layout::{Level, Point, Rect};
 
+use crate::NodeId;
+
 /// A progress several values follow, made with [`Scene::add_progress`](crate::Scene::add_progress).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProgressId(pub(crate) u64);
@@ -184,6 +186,9 @@ pub enum Content {
         /// The piece of it to show, in the picture's logical pixels. It moves in a title that scrolls.
         source: RectValue,
     },
+    /// Another node with all that is in it, its upper left corner at that of this one. For what lies across two outputs. It
+    /// shows nothing where it is in another one's.
+    Same(NodeId),
     /// A picture that covers what is behind it and of which the renderer keeps a blurred copy, made once for each
     /// picture and size. The overview fades between the two.
     Wallpaper {
@@ -264,6 +269,9 @@ impl From<Shadow> for ShadowValue {
 pub struct Transform {
     /// 1 for its own size.
     pub scale: Value,
+    /// By how much more it is scaled across and down, for a picture that is shown in another shape than it was drawn in.
+    /// Lines, corners and shadows keep theirs.
+    pub stretch: (Value, Value),
     /// The point that stays where it is, from 0 to 1 over the rectangle.
     pub origin: Point,
     /// To the right.
@@ -274,14 +282,20 @@ pub struct Transform {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { scale: 1.0.into(), origin: Point::new(0.5, 0.5), x: 0.0.into(), y: 0.0.into() }
+        Self {
+            scale: 1.0.into(),
+            stretch: (1.0.into(), 1.0.into()),
+            origin: Point::new(0.5, 0.5),
+            x: 0.0.into(),
+            y: 0.0.into(),
+        }
     }
 }
 
 /// Something on an output. Drawn from the back: shadows, material, content, children, hairline.
 ///
 /// At rest its edges are on whole device pixels, a child's counted from its parent, so that a picture is sharp and stays
-/// where it is in a window that moves. On the way there it is anywhere.
+/// where it is in a window that moves. On the way there it is anywhere, unless it is [`Snap::Whole`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     /// In the coordinates of its parent, before the transform.
@@ -298,6 +312,8 @@ pub struct Node {
     pub fade: (Value, Value),
     /// Whether its children end at its rectangle and corners.
     pub clip: bool,
+    /// Whether it ends at its parent's rectangle and corners, while others in the same parent need not.
+    pub confined: bool,
     /// Around it, the one in front first.
     pub shadows: Vec<ShadowValue>,
     /// Behind its content.
@@ -331,9 +347,20 @@ pub enum Snap {
     Off,
     /// Its upper left corner and its size, so it is as large in one place as in another. A window that floats.
     Size,
+    /// The same, but the right or the lower edge in place of the left or the upper one. A window whose other border is
+    /// pulled, so that this one stays.
+    SizeFrom {
+        /// The right edge.
+        right: bool,
+        /// The lower edge.
+        bottom: bool,
+    },
     /// Each edge, so that two that touch still do. A window beside another, and the parts of one.
     #[default]
     Edges,
+    /// The same, and on the way there as well: every edge goes in steps of a pixel, and one that moves without a change of
+    /// its size keeps its pixels. Windows that move beside each other, with nothing seen between them.
+    Whole,
 }
 
 impl Node {
@@ -347,6 +374,7 @@ impl Node {
             radius: 0.0.into(),
             fade: (0.0.into(), 0.0.into()),
             clip: false,
+            confined: false,
             shadows: Vec::new(),
             material: None,
             blurred: 1.0.into(),

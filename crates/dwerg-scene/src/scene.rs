@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Mul,
     rc::Rc,
 };
 
@@ -47,11 +48,17 @@ struct Inherited {
     /// The parent's upper left corner, in device pixels.
     origin: At<Point>,
     scale: At<f64>,
+    /// Across and down, beside the scale.
+    stretch: (At<f64>, At<f64>),
     opacity: f64,
     light: f64,
     clips: Vec<Clip>,
+    /// What cuts off a child that is confined.
+    bounds: Clip,
     group: Option<usize>,
     snap: f64,
+    /// It is in a [`Content::Same`].
+    again: bool,
 }
 
 /// Something now, and where its motions end.
@@ -59,6 +66,14 @@ struct Inherited {
 struct At<T> {
     now: T,
     end: T,
+}
+
+impl Mul for At<f64> {
+    type Output = Self;
+
+    fn mul(self, by: Self) -> Self {
+        Self { now: self.now * by.now, end: self.end * by.end }
+    }
 }
 
 /// The quads of a node that are not its shadows.
@@ -229,6 +244,13 @@ impl Scene {
     /// What an output shows at a moment, or none when there is no such output.
     pub fn sample(&self, output: OutputId, time: Time) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
+        self.sample_from(output, time, &[root.node], root.background)
+    }
+
+    /// The same of some of the nodes on it, the one in front last, with nothing but a colour behind them. They are where
+    /// they would be as children of the output's own node.
+    pub fn sample_from(&self, output: OutputId, time: Time, nodes: &[NodeId], background: Color) -> Option<Frame> {
+        let root = self.outputs.get(&output)?;
         let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
         let mut sampler = Sampler {
             scene: self,
@@ -242,17 +264,20 @@ impl Scene {
         let from = Inherited {
             origin: At::default(),
             scale: At { now: root.scale, end: root.scale },
+            stretch: (At { now: 1., end: 1. }, At { now: 1., end: 1. }),
             opacity: 1.,
             light: 1.,
             clips: Vec::new(),
+            bounds: Clip { rect: Rect::new(0., 0., root.size.0.into(), root.size.1.into()), radius: 0.0.into() },
             group: None,
             snap: 1.,
+            again: false,
         };
-        sampler.visit(root.node, &from);
+        nodes.iter().for_each(|node| sampler.visit(*node, &from, None));
         let Sampler { moving, mut quads, groups, .. } = sampler;
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
-        let Root { size, scale, background, .. } = *root;
+        let Root { size, scale, .. } = *root;
         Some(Frame { output, time, size, scale, background, quads, groups, cursor: None, fullscreen: None, moving })
     }
 
@@ -266,7 +291,16 @@ impl Scene {
         point: Point,
         takes: impl Fn(NodeId, Point) -> bool,
     ) -> Option<(NodeId, Point)> {
-        let frame = self.sample(output, time)?;
+        self.hit_in(&self.sample(output, time)?, point, takes)
+    }
+
+    /// The same in a frame that was sampled of this scene.
+    pub fn hit_in(
+        &self,
+        frame: &Frame,
+        point: Point,
+        takes: impl Fn(NodeId, Point) -> bool,
+    ) -> Option<(NodeId, Point)> {
         let at = Point::new(point.x * frame.scale, point.y * frame.scale);
         frame.quads.iter().find_map(|quad| {
             if matches!(quad.paint, Paint::Shadow(_) | Paint::Hairline(..)) {
@@ -405,18 +439,28 @@ impl Sampler<'_> {
         if snap == 0. {
             return At { now, end };
         }
-        let whole = end.0.round();
-        let rest = (whole, if kind == Snap::Size { end.1.round() } else { (end.0 + end.1).round() - whole });
+        let (first, last, length) = (end.0.round(), (end.0 + end.1).round(), end.1.round());
+        let rest = match kind {
+            Snap::Off | Snap::Edges | Snap::Whole => (first, last - first),
+            Snap::SizeFrom { .. } if axis.from_end => (last - length, length),
+            Snap::Size | Snap::SizeFrom { .. } => (first, length),
+        };
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
         let now = if now == end && snap == 1. {
             rest
+        } else if kind == Snap::Whole {
+            // Counted from where they rest, so that neighbours take each step together.
+            let (left, right) = ((now.0 - end.0).round(), (now.0 + now.1 - end.0 - end.1).round());
+            let whole = (rest.0 + left, (rest.1 + right - left).max(0.));
+            (now.0 + (whole.0 - now.0) * snap, now.1 + (whole.1 - now.1) * snap)
         } else {
             (now.0 + (rest.0 - end.0) * snap, (now.1 + (rest.1 - end.1) * snap).max(0.))
         };
         At { now, end: rest }
     }
 
-    fn visit(&mut self, id: NodeId, parent: &Inherited) {
+    /// `corner` is where it is in its parent, unless that is where it says.
+    fn visit(&mut self, id: NodeId, parent: &Inherited, corner: Option<&Value>) {
         let scene = self.scene;
         let Some(entry) = scene.nodes.get(&id).filter(|entry| entry.node.visible) else { return };
         let node = &entry.node;
@@ -431,21 +475,30 @@ impl Sampler<'_> {
         }
         let light = parent.light * (1. - self.value(&node.shade).clamp(0., 1.));
         let zoom = self.at(&transform.scale);
-        let snap = if node.snap == Snap::Off { 0. } else { parent.snap.min(self.near(&transform.scale)) };
-        let mut axis = |start, length, origin, move_by| {
-            self.axis(&Axis { start, length, origin, move_by }, parent.scale, zoom, (node.snap, snap))
+        let near = [&transform.scale, &transform.stretch.0, &transform.stretch.1].map(|value| self.near(value));
+        let snap = if node.snap == Snap::Off { 0. } else { near.into_iter().fold(parent.snap, f64::min) };
+        let own = (self.at(&transform.stretch.0), self.at(&transform.stretch.1));
+        let stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
+        let (right, bottom) =
+            if let Snap::SizeFrom { right, bottom } = node.snap { (right, bottom) } else { (false, false) };
+        let mut axis = |start, length, origin, move_by, from_end, before: At<f64>, own: At<f64>| {
+            let axis = Axis { start, length, origin, move_by, from_end };
+            self.axis(&axis, parent.scale * before, zoom * own, (node.snap, snap))
         };
-        let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x);
-        let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y);
+        let (left, top) = (corner.unwrap_or(&node.rect.x), corner.unwrap_or(&node.rect.y));
+        let x = axis(left, &node.rect.width, transform.origin.x, &transform.x, right, parent.stretch.0, own.0);
+        let y = axis(top, &node.rect.height, transform.origin.y, &transform.y, bottom, parent.stretch.1, own.1);
         let origin = At {
             now: Point::new(parent.origin.now.x + x.now.0, parent.origin.now.y + y.now.0),
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
         };
-        let scale = At { now: parent.scale.now * zoom.now, end: parent.scale.end * zoom.end };
+        let scale = parent.scale * zoom;
         let rect = Rect::new(origin.now.x, origin.now.y, x.now.1, y.now.1);
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);
         let fade = (self.value(&node.fade.0) * scale.now, self.value(&node.fade.1) * scale.now);
         let size = scale.now / self.output;
+        let mut before = parent.clips.clone();
+        before.extend(node.confined.then_some(parent.bounds));
         let quad = |part, paint| Quad {
             node: id,
             part,
@@ -456,7 +509,7 @@ impl Sampler<'_> {
             fade,
             opacity: opacity as f32,
             shade: (1. - light) as f32,
-            clips: parent.clips.clone(),
+            clips: before.clone(),
             region: None,
             paint,
         };
@@ -476,9 +529,10 @@ impl Sampler<'_> {
                 match &node.region {
                     None => self.quads.push(quad(MATERIAL, paint)),
                     Some(region) => {
+                        let (across, down) = (scale.now * stretch.0.now, scale.now * stretch.1.now);
                         let place = |part: &Rect| {
-                            let (x, y) = (rect.x + part.x * scale.now, rect.y + part.y * scale.now);
-                            Rect::new(x, y, part.width * scale.now, part.height * scale.now)
+                            let (x, y) = (rect.x + part.x * across, rect.y + part.y * down);
+                            Rect::new(x, y, part.width * across, part.height * down)
                         };
                         let region: Vec<_> = region.iter().map(place).collect();
                         // No larger than it has to be, since all of it is blurred.
@@ -495,7 +549,7 @@ impl Sampler<'_> {
                 }
             }
             let paint = match &node.content {
-                Content::None => None,
+                Content::None | Content::Same(_) => None,
                 Content::Color(color) => Some(Paint::Color(self.color(color))),
                 Content::Picture { id, source } => Some(Paint::Picture { id: *id, source: self.rect(source) }),
                 Content::Wallpaper { id, source, blur, blurred } => Some(Paint::Wallpaper {
@@ -508,13 +562,19 @@ impl Sampler<'_> {
             };
             self.quads.extend(paint.map(|paint| quad(CONTENT, paint)));
         }
-        let mut clips = parent.clips.clone();
+        let (mut clips, bounds) = (before.clone(), Clip { rect, radius });
         if node.clip {
-            clips.push(Clip { rect, radius });
+            clips.push(bounds);
         }
-        let inherited = Inherited { origin, scale, opacity, light, clips, group, snap };
+        let mut inherited =
+            Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap, again: parent.again };
         for child in &entry.children {
-            self.visit(*child, &inherited);
+            self.visit(*child, &inherited, None);
+        }
+        if let Content::Same(other) = node.content
+            && !std::mem::replace(&mut inherited.again, true)
+        {
+            self.visit(other, &inherited, Some(&0.0.into()));
         }
         if let Some((color, width)) = node.hairline.filter(|_| shown) {
             self.quads.push(quad(HAIRLINE, Paint::Hairline(color, line(width * scale.now))));
@@ -535,6 +595,8 @@ struct Axis<'a> {
     /// Of the transform, from 0 to 1.
     origin: f64,
     move_by: &'a Value,
+    /// Whether the edge at its end is the one that [`Snap::SizeFrom`] keeps.
+    from_end: bool,
 }
 
 /// The value of the stop a progress is at or has passed, or of the first one. Between two of them also that of the next
@@ -572,7 +634,7 @@ fn fitting(radius: Corners<f64>, rect: Rect) -> Corners<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ContentId, Level};
+    use crate::{ContentId, Level, Transform};
     use dwerg_anim::{Curve, Spring, Style};
     use std::time::Duration;
 
@@ -610,6 +672,75 @@ mod tests {
 
     fn ms(ms: u64) -> Time {
         Time::ZERO + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn neighbours_that_move_meet_on_a_pixel_at_every_moment_however_often_they_turn() {
+        let mut scene = Scene::new();
+        let output = OutputId::new(1).unwrap();
+        let root = scene.set_output(output, (3000, 100), 1.5, Color::default());
+        // Three beside each other, whose edges are between pixels at this scale and stay on the output.
+        let edges = [401., 734., 1102., 1435.];
+        let content = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let nodes = [0, 1, 2].map(|i| {
+            let rect = Rect::new(edges[i], 0., edges[i + 1] - edges[i], 100.);
+            scene.insert(root, Node { snap: Snap::Whole, ..Node::new(rect, content()) }).unwrap()
+        });
+        let mut now = ms(0);
+        for (turn, to) in [-333., 401., -57., 0.].into_iter().enumerate() {
+            for node in nodes {
+                let Value::Own(by) = &mut scene.node_mut(node).unwrap().transform.x else { unreachable!() };
+                by.pull(now, to, Spring::MOVE);
+            }
+            let rest = nodes.map(|node| rect_of(&scene, output, node, now + Duration::from_secs(9)).width);
+            for step in 1..=20 {
+                let at = now + Duration::from_micros(3_170 * step + 7 * turn as u64);
+                let [a, b, c] = nodes.map(|node| rect_of(&scene, output, node, at));
+                assert_eq!((a.x + a.width, b.x + b.width), (b.x, c.x), "{to} {step}");
+                assert_eq!([a, b, c].map(|rect| rect.x.fract()), [0.; 3]);
+                // No picture is drawn in another size than at rest.
+                assert_eq!([a, b, c].map(|rect| rect.width), rest);
+            }
+            now = now + Duration::from_micros(3_170 * 20 + 7 * turn as u64);
+        }
+    }
+
+    #[test]
+    fn one_that_is_confined_ends_at_its_parent_and_one_beside_it_does_not() {
+        let (mut scene, output, root) = scene();
+        let parent = scene.insert(root, Node::new(Rect::new(10., 10., 20., 20.), Content::None)).unwrap();
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let inside = Node { confined: true, ..Node::new(Rect::new(-5., 0., 10., 10.), red()) };
+        let inside = scene.insert(parent, inside).unwrap();
+        let child = scene.insert(inside, Node::new(Rect::new(0., 0., 5., 5.), red())).unwrap();
+        let beside = scene.insert(parent, Node::new(Rect::new(-5., 0., 10., 10.), red())).unwrap();
+        let clips = |scene: &Scene, node| {
+            let frame = scene.sample(output, Time::ZERO).unwrap();
+            frame.quads.iter().find(|quad| quad.node == node).map(|quad| quad.clips.clone())
+        };
+        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into() };
+        assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
+        assert_eq!(clips(&scene, child), None, "all of it is outside");
+    }
+
+    #[test]
+    fn a_window_across_two_outputs_is_the_same_on_both_and_takes_input_there() {
+        let (mut scene, output, root) = scene();
+        let other = OutputId::new(2).unwrap();
+        let beside = scene.set_output(other, (100, 100), 1., Color::default());
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let window = scene.insert(root, Node::new(Rect::new(80., 10., 40., 20.), Content::None)).unwrap();
+        let part = Node { input: true, ..Node::new(Rect::new(5., 5., 30., 10.), red()) };
+        let part = scene.insert(window, part).unwrap();
+        let here = Node::new(Rect::new(-20., 10., 40., 20.), Content::Same(window));
+        let here = scene.insert(beside, here).unwrap();
+        assert_eq!(rect_of(&scene, output, part, Time::ZERO), Rect::new(170., 30., 60., 20.));
+        assert_eq!(rect_of(&scene, other, part, Time::ZERO), Rect::new(-15., 15., 30., 10.));
+        let hit = scene.hit(other, Time::ZERO, Point::new(10., 20.), |_, _| true);
+        assert_eq!(hit, Some((part, Point::new(25., 5.))));
+        // One in itself ends.
+        scene.node_mut(part).unwrap().content = Content::Same(here);
+        assert!(scene.sample(other, Time::ZERO).unwrap().quads.is_empty());
     }
 
     #[test]
@@ -735,6 +866,22 @@ mod tests {
     }
 
     #[test]
+    fn a_window_is_stretched_with_all_that_is_in_it_and_its_corners_are_not() {
+        let (mut scene, output, root) = scene();
+        let color = Content::Color(Color::from_argb(0xffff_0000).into());
+        let mut window = Node { radius: 4.0.into(), ..Node::new(Rect::new(10., 10., 20., 20.), color.clone()) };
+        window.transform =
+            Transform { stretch: (1.5.into(), 0.5.into()), origin: Point::default(), ..window.transform };
+        let window = scene.insert(root, window).unwrap();
+        let part = scene.insert(window, Node { input: true, ..Node::new(Rect::new(4., 4., 8., 8.), color) }).unwrap();
+        assert_eq!(rect_of(&scene, output, window, Time::ZERO), Rect::new(20., 20., 60., 20.));
+        assert_eq!(rect_of(&scene, output, part, Time::ZERO), Rect::new(32., 24., 24., 8.));
+        let quads = scene.sample(output, Time::ZERO).unwrap().quads;
+        assert_eq!(quads.iter().find(|quad| quad.node == window).unwrap().radius, 8.0.into());
+        assert_eq!(scene.hit(output, Time::ZERO, Point::new(16., 12.), |_, _| true).unwrap().0, part);
+    }
+
+    #[test]
     fn a_point_a_node_refuses_goes_to_the_one_behind() {
         let (mut scene, output, root) = scene();
         let input = |rect| Node { input: true, ..Node::new(rect, Content::Color(Color::default().into())) };
@@ -813,6 +960,28 @@ mod tests {
             (node.rect.x, node.rect.y) = ((10. + f64::from(by) / 10.).into(), (20. + f64::from(by) / 7.).into());
             assert_eq!(rect_of(&scene, output, window, Time::ZERO).size(), size, "{by}");
             assert_eq!(rect_of(&scene, output, child, Time::ZERO), rect_of(&scene, output, window, Time::ZERO));
+        }
+    }
+
+    #[test]
+    fn a_window_whose_left_border_is_pulled_keeps_its_right_edge_and_the_size_of_its_picture() {
+        for scale in [1., 1.25, 1.5] {
+            let mut scene = Scene::new();
+            let output = OutputId::new(1).unwrap();
+            let root = scene.set_output(output, (1500, 1000), scale, Color::default());
+            let snap = Snap::SizeFrom { right: true, bottom: false };
+            let content = Content::Color(Color::from_argb(0xff00_ff00).into());
+            let window = Node { snap, ..Node::new(Rect::default(), content) };
+            let window = scene.insert(root, window).unwrap();
+            for left in 0..40 {
+                let left = 100. + f64::from(left);
+                scene.node_mut(window).unwrap().rect = Rect::new(left, 0., 701. - left, 50.).into();
+                let rect = rect_of(&scene, output, window, Time::ZERO);
+                assert_eq!(
+                    (rect.x + rect.width, rect.width),
+                    ((701. * scale).round(), ((701. - left) * scale).round())
+                );
+            }
         }
     }
 

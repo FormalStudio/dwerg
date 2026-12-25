@@ -1,7 +1,13 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::OsString,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use dwerg_scene::Scene;
-use dwerg_settings::Settings;
+use dwerg_settings::{Settings, Watch};
 use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
@@ -14,21 +20,28 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind},
+    access::{Access, Kind},
     backend::{Backend, BackendError},
+    bus::{Bus, Buses, Teller},
     desktop::DesktopState,
     fifo::Fifo,
-    frame::Frames,
+    frame::{Frames, Log},
+    input::Input,
     layers::Layers,
+    lock::Lock,
     output::Outputs,
     process,
     protocols::Protocols,
+    ready::Ready,
     seat::Seats,
+    settings,
     shell::Shell,
     shell_process::ShellProcess,
+    strip::Strips,
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
+    wm::Wm,
     xdg::Xdg,
 };
 
@@ -58,12 +71,18 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// The program that shows the lock and can end it, with its arguments. Without one the session is never locked.
+    pub lock: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
-    /// The picture behind the windows, or none for a plain colour.
+    /// The picture behind the windows while the settings name none, or none for a plain colour.
     pub wallpaper: Option<PathBuf>,
-    /// The settings to begin with.
-    pub settings: Settings,
+    /// The user's settings file, which is followed, or none for the defaults.
+    pub settings: Option<PathBuf>,
+    /// Where what is in effect is kept, for a start at which that file has a mistake.
+    pub kept: Option<PathBuf>,
+    /// Where wallpapers are kept as large as a display, or none to make them each time.
+    pub wallpapers: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -77,6 +96,8 @@ pub(crate) const MOST_UNREAD: usize = 1 << 20;
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
     pub kind: Kind,
+    /// It has had a window.
+    pub had_window: AtomicBool,
 }
 
 impl ClientData for ClientState {
@@ -110,9 +131,15 @@ pub struct State {
     pub(crate) xdg: Xdg,
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
+    pub(crate) lock: Lock,
+    pub(crate) buses: Buses,
     pub(crate) seats: Seats,
+    pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
+    pub(crate) wm: Wm,
+    pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
+    pub(crate) ready: Ready,
 }
 
 impl State {
@@ -129,24 +156,34 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data = ClientState { compositor: CompositorClientState::default(), kind };
-        if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
-            tracing::warn!(%error, "a client could not be added");
+        let kept = CompositorClientState::default();
+        let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false) });
+        match self.display.insert_client(stream, data.clone()) {
+            Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
+            Ok(client) => self.remember_client(client.id(), &data.kind),
+            Err(error) => tracing::warn!(%error, "a client could not be added"),
         }
     }
 
     /// Puts other settings in place of the ones in use. A module that keeps something it made from them hears of it
     /// here.
     pub fn set_settings(&mut self, settings: Settings) {
-        self.access.set_grants(grants(&settings));
         let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
         let same_theme = themes(&settings) == themes(&self.settings);
-        self.settings = Arc::new(settings);
+        let before = std::mem::replace(&mut self.settings, Arc::new(settings));
+        self.grant();
+        self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.show_wallpaper();
         self.blur_changed();
         self.show_backdrops();
+        self.rules_changed();
+        if before.motion.reduced != self.settings.motion.reduced {
+            // What is on its way or under a hand is at its place then.
+            self.arrange();
+        }
         self.redraw_all();
     }
 
@@ -156,10 +193,6 @@ impl State {
     }
 }
 
-fn grants(settings: &Settings) -> Grants {
-    Grants { programs: settings.access.programs.clone(), overlays: settings.access.overlays.clone() }
-}
-
 smithay::delegate_dispatch2!(State);
 
 /// The compositor with its event loop. The binary runs it; a test or wlcs can turn it by hand.
@@ -167,6 +200,7 @@ pub struct Compositor {
     event_loop: EventLoop<'static, State>,
     state: State,
     socket: String,
+    _settings: Option<Watch>,
 }
 
 impl Compositor {
@@ -205,8 +239,11 @@ impl Compositor {
 
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
-        access.set_grants(grants(&options.settings));
-        let settings = Arc::new(options.settings);
+        let (settings, watch) = match &options.settings {
+            Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
+            None => Default::default(),
+        };
+        let settings = Arc::new(settings);
         let mut scene = Scene::new();
         let desktop = DesktopState::new(&mut scene);
         let mut state = State {
@@ -222,23 +259,44 @@ impl Compositor {
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
+            lock: Lock::default(),
+            buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
+            input: Input::new(&dh, &access),
             desktop,
+            wm: Wm::default(),
+            strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
+            ready: Ready::of_this_unit(),
             backend,
             signal: event_loop.get_signal(),
             handle,
             display: dh,
         };
+        state.rules_changed();
+        state.grant();
+        state.input_changed(None);
+        state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
+        if state.settings.overview.at_login {
+            state.begin_in_overview();
+        }
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
+        state.set_lock_program(options.lock);
+        state.set_lock_display(&name);
         state.start_shell(&options.shell, &name)?;
-        Ok(Self { event_loop, state, socket: name })
+        state.be_ready_soon();
+        Ok(Self { event_loop, state, socket: name, _settings: watch })
+    }
+
+    /// Has the compositor listen to a bus and tell it things. `bus` gets the end that brings it what the bus says.
+    pub fn connect_bus(&mut self, bus: impl FnOnce(Teller) -> std::io::Result<Box<dyn Bus>>) -> Result<(), Error> {
+        self.state.connect_bus(bus)
     }
 
     /// The name of the Wayland socket.
@@ -268,7 +326,10 @@ impl Compositor {
 impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
+        self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
+        self.look_at_questions();
+        self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {

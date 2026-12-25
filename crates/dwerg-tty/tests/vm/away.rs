@@ -8,26 +8,9 @@ use std::{
 use dwerg_comp::scanout::Scanout;
 
 use crate::{
-    seat::{Awake, Buffers, Game, OTHER, OURS, Painter, Seat, run, shows_text, terminal, until},
+    seat::{Awake, Buffers, Game, OTHER, OURS, Painter, Seat, moves, run, shows_text, switch, until},
     vkms::{Card, Plane},
 };
-
-/// Waits until each of these displays shows new frames.
-fn moves(seat: &Seat, outputs: &[u32]) {
-    until(&format!("{outputs:?} change"), || {
-        seat.act(&dwerg_comp::control::Command::Reset);
-        std::thread::sleep(Duration::from_millis(100));
-        let report = seat.report();
-        let frames =
-            |output: &u32| report.frames.iter().filter(|frame| frame.output == *output && frame.changed).count();
-        outputs.iter().all(|output| frames(output) >= 3).then_some(())
-    });
-}
-
-fn switch(to: u32) {
-    run("chvt", &[&to.to_string()]);
-    until("the other terminal can be seen", || (terminal() == to).then_some(()));
-}
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
@@ -147,7 +130,7 @@ impl Chance {
 fn a_display_that_stays_is_an_output_through_any_row_of_switches() {
     let card = Card::new(2, &[]);
     // Long enough that a switch often comes in the middle of a step.
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=40"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=40"], &[]);
     let first = seat.lit(2).outputs[0].number;
     let painter = Painter::start(&seat, 0);
     let _awake = Awake::start();

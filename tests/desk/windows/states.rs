@@ -6,7 +6,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use super::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
-    rgba, window_at,
+    ms, rgba, window_at,
 };
 
 /// The size and the states of the last configure of a window.
@@ -45,7 +45,7 @@ fn a_window_that_opened_with_the_size_of_a_state_chooses_its_own_when_it_leaves_
         app.sync();
         assert!(is_sized(&app, &window, (0, 0)), "{}", configured(&app, &window));
         answer(&mut app, &window, (200, 100));
-        desk.frame();
+        desk.advance(ms(500));
         let middle = Some([220., 190., 200., 100.]);
         assert_eq!(desk.capture(1).bounds(rgba(GREEN)), middle, "it lies where a new one would");
 
@@ -120,7 +120,7 @@ fn a_window_goes_to_the_output_it_asks_to_be_fullscreen_on() {
         app.sync();
         assert!(is_sized(&app, &window, (800, 600)), "{}", configured(&app, &window));
         answer(&mut app, &window, (800, 600));
-        desk.frame();
+        desk.advance(ms(200));
         assert_eq!(desk.capture(2).at(400, 300), rgba(GREEN));
         assert_ne!(desk.capture(1).at(320, 240), rgba(GREEN));
     }
@@ -160,4 +160,50 @@ fn a_window_whose_surface_goes_first_ends_its_client_and_leaves_nothing() {
     popup.surface.destroy();
     assert_eq!(other.error(), ("xdg_surface".into(), defunct_role_object));
     desk.until("the other one is gone as well", |report| report.windows.is_empty());
+}
+
+#[test]
+fn a_window_out_of_sight_for_3_s_hears_it_and_so_with_its_first_pixel() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let beside = window_at(&desk, &mut app, "beside", (-199.8, 100.), (200, 100), GREEN);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 100), BLUE);
+    // `suspended` is 9.
+    let suspended = |app: &mut App, window: &Window| {
+        desk.frame();
+        app.sync();
+        configured(app, window).contains("9, 0, 0, 0")
+    };
+    desk.advance(ms(2_900));
+    assert!(!suspended(&mut app, &beside));
+    desk.advance(ms(200));
+    assert!(suspended(&mut app, &beside) && !suspended(&mut app, &window));
+    beside.toplevel.set_maximized();
+    app.sync();
+    assert!(!suspended(&mut app, &beside), "with the first pixel");
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(2_900));
+    assert!(!suspended(&mut app, &window));
+    desk.advance(ms(200));
+    assert!(suspended(&mut app, &window) && !suspended(&mut app, &beside));
+    // One that opens again is a new one.
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    app.sync();
+    window.surface.commit();
+    assert!(!suspended(&mut app, &window));
+}
+
+#[test]
+fn a_window_maximized_for_its_size_has_a_smaller_one_to_go_back_to() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = app.window((1250, 780), GREEN);
+    app.sync();
+    assert!(is_sized(&app, &window, (1280, 800)), "{}", configured(&app, &window));
+    answer(&mut app, &window, (1280, 800));
+    window.toplevel.unset_maximized();
+    app.sync();
+    assert!(is_sized(&app, &window, (1144, 714)), "{}", configured(&app, &window));
 }

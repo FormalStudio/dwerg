@@ -57,7 +57,8 @@ pub enum Arrangement {
     Strip(Vec<Column>),
 }
 
-pub struct Column { width: f64, node: Node }
+/// Its share of the width, and whether the user gave it that one.
+pub struct Column { width: f64, by_hand: bool, node: Node }
 
 pub enum Node {
     /// Also a window that is away for a while: `resolve` skips it, its share stays written.
@@ -69,21 +70,35 @@ pub enum Node {
 }
 
 pub trait Layout {
+    /// Its name in the settings.
+    fn name(&self) -> &str;
+    /// What tells it from every other layout, also from one with the same name: two plugins may both have a "columns".
+    fn id(&self) -> &str { self.name() }
     /// The next arrangement. `last` may come from any other layout.
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement;
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement;
 }
 
-/// The work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
+/// The workspace, the number of this question, the work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
 pub struct Field<'a> { /* … */ }
 
-/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a layout's own command.
+/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a window's limits changed.
 pub enum Event { /* … */ }
+
+/// Two of the commands of `Desktop`.
+pub enum Command {
+    /// The late answer to the question with that number. Changes nothing when the workspace has moved on since.
+    Arrange { workspace: WorkspaceId, question: u32, arrangement: Arrangement, focus: Option<WindowId> },
+    /// Another layout goes on where that of a workspace stops, with the arrangement on the screen. No window moves.
+    TakeOver { workspace: WorkspaceId, layout: &'static dyn Layout },
+    /* … */
+}
 ```
 
+* **A layout answers at once.** One that has to ask a plugin first answers `next` with what will do until then, and sends the plugin's answer as `Arrange`, with the number it found in the `Field`.
 * **`Arrangement::resolve(&Field)`** is the one place that knows pixels. It gives each window its rectangle, the borders that can be pulled, the resting places of a strip, and the windows
   [there was no room for](#windows-that-float). 2C uses it for groups before a layout exists.
 * **An absent window keeps its leaf.** Absent is one that is minimised, floats for now, is in the user's hand, or [has no room](#when-it-does-not-fit). `resolve` skips it: its neighbours in the split share its room in proportion, a split or a column with nobody present is skipped whole, and in a group its room stays open.
-  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, the window opened last first, so it is right again by itself when there is room.
+  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, from the oldest window on, so it is right again by itself when there is room.
 * **No two windows share a place.** A stack, where one hides the others, is not in the model. If a plugin needs it, 4A adds it together with a rule for how the hidden ones are shown and reached.
 * **The core's layouts have no state.** What they need is in `last`. So they cost a function call for each change, and nothing while something moves.
 * **Per workspace** the model keeps: the choice of a layout or none for the display's, the order, the last arrangement of each layout that was used there, and where the strip rests.
@@ -93,7 +108,7 @@ pub enum Event { /* … */ }
 
 ### The order
 
-A tree is read left before right and upper before lower. A new window comes after the one whose place it shares, or after the focused one. Only the user's moving of a window changes the order, in whichever layout: it goes next to the window
+A tree is read left before right and upper before lower. A new window comes after the one whose place it shares, or after the focused one, which for a dialog is the window it belongs to. Only the user's moving of a window changes the order, in whichever layout: it goes next to the window
 it was put beside. Minimised and floating windows keep their place in it.
 
 **In the layout that is in use a window that is moved moves its own leaf and no other.** Only an arrangement that was put away and comes back is brought in line with the order, and only when the order of its windows has changed since:
@@ -124,7 +139,7 @@ Over the tiles, wherever the user puts them, and with everything a free window c
 It is decided at the window's first commit, which has no picture yet, because its size is sent right after it. By then an app has said its parent, its limits and its name. An X11 window is asked when it wants to be shown. It is decided again when a window becomes a dialog.
 Later limits change nothing: some apps fix their size for a moment at the start, and a window in use must not jump out of its place.
 
-A dialog lies over the middle of its parent and moves with it when the strip moves. Every other floating window stays on the screen.
+A dialog lies over the middle of its parent and moves with it when the strip moves, unless the user keeps it above others or on every workspace. Every other floating window stays on the screen.
 
 ### Fullscreen, maximised, minimised
 
@@ -137,10 +152,13 @@ A dialog lies over the middle of its parent and moves with it when the strip mov
 
 A tile is never smaller than the window's smallest size, and never than 200 by 120 px.
 
-* **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If none can, it gets its leaf beside the focused one all the same and is absent: it floats until there is room.
-* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, the one opened last first, until the rest fits, and return to their leaves when there is room.
-* **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that does not fit under the others of its column gets a column of its own. One that
-  is taller than the area floats.
+* **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If no half is large enough, the others make room: it splits the focused place, and all shares give way down to the smallest sizes.
+  Only if that is not enough either does it get its leaf beside the focused one and is absent: it floats until there is room.
+* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, and return to their leaves when there is room. Room is given from the oldest window on: each keeps its place if it fits beside those that have one already. So one window that is too large for the screen floats alone, and the younger ones stay.
+* **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that has no room under the others of its column has a column of its own right after it, whatever took the room: a limit that changed, a lower display, or its return from being minimised.
+  `resolve` does this and the arrangement does not change, so the column is whole again when there is room. Once the user moves or resizes something in the strip, the columns stay as they are seen then. A window that is taller than the area floats.
+* **Whoever is moved gives way.** A key or a drop that would cost another window its place does nothing, and a dropped window goes back to where it was; the places it cannot have are not offered while it is dragged. In a strip a window that is dropped on a column without room for it gets a column of its own beside it.
+  A window that comes from another workspace, or floated until now, counts as opened last, so it is the one that floats.
 
 A client that still draws larger than its place is cut off at the place, with its upper left corner kept. One that draws smaller, as terminals do for whole letters, stays at the upper left, and corners and shadow follow the picture.
 
@@ -153,7 +171,8 @@ GNOME, with 2C's halves, quarters and groups. It is the default, and nothing her
 * **A new window halves the focused one's place,** along its longer side, and takes the right or lower half.
 * **A split keeps its direction,** so pulling a border never flips two windows. Hyprland does this only with `preserve_split`. When the area turns from wide to tall, every split turns with it, and back again when it turns back.
   `Super+Shift+R` turns the split of the focused window by hand.
-* **A border has a share, and the share stays** when windows open and close elsewhere. Pulling a border changes the windows that touch it; those behind them keep their pixels, and their shares are written anew. `Super+R` takes the focused window through 1/3, 1/2 and 2/3 of its split.
+* **A border has a share, and the share stays** when windows open and close elsewhere. Pulling a border changes the windows that touch it; those behind them keep their pixels, and their shares are written anew. `Super+R` takes the focused window through those of `tiling.widths` that are less than 1, as shares of the smallest split it shares with a window that can be seen, and leaves out what would change nothing.
+* **A key moves a window one step.** It takes the near half of the place of the next window on that side, and from there it goes past it: 2 in `H[1 V[2 3]]` goes left to `1 2 3` and then to `2 1 3`. The same keys lead back along the row.
 * **When a window closes,** its leaf goes and the other half of its split takes the place, with its inner shares as they were. Only that half changes size.
 * **The focus** then goes to the window used last on the workspace, as everywhere.
 
@@ -162,6 +181,8 @@ GNOME, with 2C's halves, quarters and groups. It is the default, and nothing her
 * **A new window is a column to the right of the focused one,** half as wide as the work area. No other window changes its size.
 * **A lone column fills the area,** unless the user gave it a width. The second window takes the right half. This is the only time opening a window changes another one, and it is what two halves in GNOME look like.
 * **Widths:** `Super+R` goes through `tiling.widths`: 1/3, 1/2, 2/3 and the whole. A border can be pulled to any width. The edge that is not pulled stays where it is on the screen, and the columns beyond the pulled edge are pushed.
+  While it is pulled the strip may stand past its end, and goes back to it when the button is released.
+* **A column's width follows from its share, the area and the gap alone,** rounded down to a whole pixel. So no column depends on another one, and those whose shares make 1 always fit into the area. What the rounding leaves, less than a pixel for each column, stays open at the end. In a tree the last part takes it.
 * **Several windows in a column** share its height by shares. `Super+Ctrl+Left` or `Right` puts a window into the column beside it, or out of a shared column to that side.
 
 ### What the view does
@@ -184,6 +205,8 @@ The strip and the workspaces lie on one line, which is what GNOME's sideways wor
 4. **A swipe that begins at the end and goes on outward switches the workspace.** "At the end" means where the strip is going to rest and not where it is: after a flick to the last column a second flick outward switches at once, also while the strip is still on its way. It goes on to its end by itself while the workspace follows the finger.
    With a strip that fits the screen both ends are here, so it is GNOME's swipe.
 5. **Fingers that go down on a moving strip catch it** and move it on from where it is. Only outward, on a strip that is on its way to its end, do they switch the workspace. The first direction decides, by the distance at which every swipe chooses its axis.
+6. **A swipe that is taken away,** as when a fourth finger comes down, puts the strip back and leaves the focus.
+7. **`touchpad.natural-scroll = false` turns every swipe of the desktop round,** as in GNOME. An app hears what the fingers did.
 
 With `workspaces.displays = "primary"` a secondary display has one workspace, so nothing follows its strip: it gives way on both sides and stops there, with the wallpaper beyond it. The workspaces of the primary display do not move by a swipe over another one, as in GNOME.
 
@@ -197,7 +220,7 @@ Super with the wheel stays GNOME's switch between workspaces.
 * **A window is drawn on its workspace's output only.** The scene has a tree for each output, so nothing of the strip can appear on the next display. A free window that lies over two displays is drawn on both, which 2C builds, and it asks the model which of
   the two it has. It never decides by where the rectangle lies.
 * **During a switch between workspaces** a strip is clipped to its own workspace. A clip as large as the output must not end scanout.
-* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. When the fingers go down or a key moves the view, the windows it can reach are woken at once.
+* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. A window is woken before it is seen: when a key moves the view, what lies on the way, and under the fingers what is less than a width away.
 * **After 3 s without a pixel** a window is told `suspended`, on hidden workspaces and minimised as well. That is GNOME's time.
 * **A window that is being recorded** counts as seen (3B).
 * **While the strip moves** a thin bar at the lower edge shows the columns and the part in view, and goes a second later, like GTK's scroll bars. A window that opens out of view without the focus lights its part of the bar.
@@ -212,14 +235,14 @@ share a shortcut when their scopes do not meet. GNOME's bindings have such a lis
 | Keys, laid out | Action |
 | --- | --- |
 | Super+arrows | focus the window in that direction, and at the end of the strip or tree the next display |
-| Super+Shift+arrows | move the window that way. At the end of the strip or tree the next press moves it to the next display |
+| Super+Shift+arrows | move the window that way: to a tile, or out of a column it shares. At the end of the strip or tree the next press moves it to the next display. One that has no room there stays where it is and does not go on to the display |
 | Super+Ctrl+Shift+arrows | move the window to the display in that direction at once, on every workspace. This is what Super+Shift+arrows do in GNOME and among free windows. GNOME binds nothing to these keys |
 | Super+R; Super+Shift+R | next size; in dwindle turn the split, in scrolling the size before |
 | Super+Ctrl+Left, Right | into and out of a column, scrolling only |
 | Super+T | choose the layout, on every workspace |
 | Super+Shift+T | let the window float, or take it back |
 
-Everything else is as in free: Alt+F10 and the title bar maximise, Super+H minimises, Super and a number go to a workspace. Direction means the nearest tile whose place lies that way and shares part of the side; among several, the one used last. Floating windows are reached by Alt+Tab and by a click, and an arrow leads from
+Everything else is as in free: Alt+F10 and the title bar maximise, Super+H minimises, Super and a number go to a workspace. Direction means the nearest tile whose place lies that way and shares at least 8 px of the side, or half of the shorter side if that is less; among several, the one used last. The focus and a window that moves go to the same one. Floating windows are reached by Alt+Tab and by a click, and an arrow leads from
 them to a tile. `Super+T` and `Super+Shift+T` belong to the core and no plugin can take them.
 
 ### Dragging
@@ -278,12 +301,30 @@ A new window is given its size before its first picture, from the arrangement it
 
 1. The set gets one size and no other until all have answered. Then the newest one is sent.
 2. The screen shows the last size that all have answered: windows, border and gap from the same moment. An app that was faster is held back like a picture whose fence is not ready.
-3. **The limit is 100 ms.** After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
+3. **The limit is 100 ms,** which [no app has needed](#how-fast-apps-answer). After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
 4. A border that moves only the windows of one column, or a free pair, is the same thing with a smaller set.
 
 So the border can lag behind the pointer by the answer of the slowest app that is still in time. The alternative is a border under the pointer with a hole or a cut on one side of it, which is what people call flicker.
 
 **Edges are on whole pixels, also while they move,** and both neighbours round the same number. Otherwise a line of wallpaper shimmers between them. The offset of a strip is rounded too: it is a shift without a change of size, and text stays sharp in it.
+
+### How fast apps answer
+
+From the size that is sent to the commit that answers it, with its buffer ready, while the border of half the panel goes to and fro for five seconds. An M4 laptop at 120 Hz and scale 2, 2026-12-25. Two runs, one of them with ten processes
+that keep the cores busy, which made no difference. Each app alone, then with Ghostty at the other side of the border. In ms, the highest of the four:
+
+| App | Half of them | 95% | Longest |
+| --- | --- | --- | --- |
+| GTK 3 | 16 | 21 | 35 |
+| GTK 4 | 23 | 41 | 57 |
+| Qt 6 | 9 | 16 | 27 |
+| Chromium | 12 | 23 | 59 |
+| Electron | 8 | 16 | 36 |
+| Firefox | 18 | 38 | 67 |
+| Ghostty | 13 | 23 | 40 |
+| NativeDesktop | 11 | 20 | 34 |
+
+Of 15,000 answers 6 took more than 50 ms and none 100. `just apps` measures the same in the container, where the drawing is done by the processor.
 
 ## Finding it and switching it
 
@@ -379,9 +420,8 @@ It decides how a plugin answers, not whether it may. In `spikes/plugins`, before
 3. **The change of hands:** the plugin killed in the middle of an answer, during a drag and during a swipe. 0 px of movement.
 4. **64 windows** in one answer: processor time in the plugin, the shell and the compositor, and what a hostile tree of that size costs the check.
 
-Two more questions are not the plugin's, and 2C and 2S answer them first:
+One more question is not the plugin's:
 
-* **How fast real apps answer a new size:** GTK 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, two at a border, in the container. The 100 ms come from [the rule for title bars](../ARCHITECTURE.md#the-title-bar-dwerg-draws) and are a guess here until then. The same run writes down whether each says its limits with its first commit, on which [floating](#windows-that-float) rests.
 * **The hand:** 400 units for a width against niri's 1,200, and the spring `move`. Only the owner's touchpad answers it, so both are constants in one place, tried in the first hardware session, and no settings.
 
 ## Budgets and tests

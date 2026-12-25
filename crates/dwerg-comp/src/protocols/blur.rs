@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use dwerg_layout::Rect;
 use dwerg_scene::{Blur, Color, Material, NodeId};
-use dwerg_settings::Appearance;
+use dwerg_settings::{Appearance, Scheme};
 use smithay::{
     reexports::{
         wayland_protocols::ext::background_effect::v1::server::ext_background_effect_manager_v1::{
@@ -55,8 +55,8 @@ struct Look {
 }
 
 impl Look {
-    fn new(Appearance { blur, dark, .. }: &Appearance) -> Self {
-        let brightness = if *dark { 0.6 } else { 1. };
+    fn new(Appearance { blur, style, .. }: &Appearance) -> Self {
+        let brightness = if *style == Scheme::Dark { 0.6 } else { 1. };
         Self { blur: Blur { radius: RADIUS, brightness }, strength: blur.clamp(0., 1.) }
     }
 }
@@ -145,7 +145,9 @@ impl State {
     fn asked_in(&self, root: &WlSurface) -> Option<(NodeId, Arc<[Rect]>)> {
         let mut seen = self.surfaces.seen_in(root).filter(|(surface, ..)| surface.is_alive());
         seen.find_map(|(surface, node, rect)| {
-            Some((node, parts(&region(surface)?, rect))).filter(|(_, parts)| !parts.is_empty())
+            let region = region(surface)?;
+            self.note_rectangles(region.rects.len());
+            Some((node, parts(&region, rect))).filter(|(_, parts)| !parts.is_empty())
         })
     }
 
@@ -218,7 +220,10 @@ impl ExtBackgroundEffectHandler for State {
     fn set_blur_region(&mut self, surface: WlSurface, _: RegionAttributes) {
         with_states(&surface, |states| {
             let mut state = states.cached_state.get::<BackgroundEffectSurfaceCachedState>();
-            state.pending().blur_region.iter_mut().for_each(reduce);
+            if let Some(region) = &mut state.pending().blur_region {
+                self.note_rectangles(region.rects.len());
+                reduce(region);
+            }
         });
     }
 }

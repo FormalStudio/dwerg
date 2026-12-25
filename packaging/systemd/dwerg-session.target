@@ -1,0 +1,9 @@
+[Unit]
+Description=Dwerg session
+Documentation=https://github.com/FormalStudio/dwerg
+BindsTo=dwerg-leader.service dwerg.service graphical-session.target
+After=dwerg-leader.service dwerg.service
+Before=graphical-session.target
+# GNOME's session wants the second one by itself, and the first is on for everybody.
+Wants=gnome-keyring-daemon.socket gcr-ssh-agent.socket
+CollectMode=inactive-or-failed
