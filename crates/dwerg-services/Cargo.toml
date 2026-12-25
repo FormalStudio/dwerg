@@ -13,6 +13,7 @@ fs-audio.workspace = true
 fs-kopuz.workspace = true
 futures-lite.workspace = true
 image.workspace = true
+pipewire.workspace = true
 rustix.workspace = true
 serde.workspace = true
 thiserror.workspace = true

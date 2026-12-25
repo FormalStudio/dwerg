@@ -1640,6 +1640,7 @@ dependencies = [
  "fs-kopuz",
  "futures-lite",
  "image",
+ "pipewire",
  "rustix 1.1.7",
  "serde",
  "tempfile",
