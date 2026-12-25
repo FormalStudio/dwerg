@@ -2,15 +2,19 @@
 //! as long as that takes.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io,
-    os::fd::OwnedFd,
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::{ffi::OsStrExt as _, process::CommandExt as _},
+    },
     process::{Child, Command},
     time::Duration,
 };
 
 use dwerg_anim::Time;
 use rustix::{
+    fs::{Mode as FileMode, OFlags, open},
     io::Errno,
     process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
@@ -23,6 +27,9 @@ use crate::{State, access::Kind, process, shell_process::may_be_killed, time::Ti
 const LIMIT: usize = 3;
 const MINUTE: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(1);
+/// To start a process takes the time of a frame or more, so black is on the displays first. One that shows none by then does
+/// not hold it up.
+const BLACK: Duration = Duration::from_millis(100);
 /// One that has nothing on a display by then never will. This and the next are twice as long after each time that they were too short,
 /// or a machine that is out of memory would end every one before it can show itself.
 const COMES: Duration = Duration::from_secs(10);
@@ -34,6 +41,9 @@ const DOUBLED: u32 = 5;
 const FREE: u32 = 3;
 const FIRST: Duration = Duration::from_secs(5);
 const MOST: Duration = MINUTE;
+/// Who was let in by a finger may still be writing a password, and the rest of it is for no app. It is over once no key came
+/// for so long, and in any case after the second.
+const TYPES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 /// How long it can take to end by itself after the lock.
 const LEAVES: Duration = Duration::from_secs(2);
 const WORDS: &str =
@@ -49,6 +59,8 @@ struct Running {
 #[derive(Default)]
 pub(super) struct LockProcess {
     command: Vec<OsString>,
+    /// The program, from when the session began. An update puts another one in its place, which may not know this compositor.
+    file: Option<OwnedFd>,
     display: String,
     running: Option<Running>,
     /// When it is ended for showing nothing, not answering, or staying after the lock.
@@ -63,6 +75,8 @@ pub(super) struct LockProcess {
     ends: Vec<Time>,
     /// Until when the try takes that is under way.
     tries: Option<Time>,
+    /// Until when a key is still for the lock, now and at the most.
+    types: Option<[Time; 2]>,
     /// How many were wrong since the lock began, in all of its processes.
     wrong: u32,
     /// Until when no other may begin. The end of a process is no way around it.
@@ -78,6 +92,10 @@ impl LockProcess {
 impl State {
     /// The program that shows the lock, with its arguments.
     pub(crate) fn set_lock_program(&mut self, command: Vec<OsString>) {
+        self.lock.process.file = command.first().and_then(|program| {
+            let file = open_program(program);
+            file.inspect_err(|error| tracing::error!(%error, ?program, "the lock's program is not there")).ok()
+        });
         self.lock.process.command = command;
     }
 
@@ -100,6 +118,23 @@ impl State {
         }
     }
 
+    /// Starts it as soon as black is seen, in [`start_waiting_lock`](Self::start_waiting_lock).
+    pub(super) fn start_lock_after_black(&mut self) {
+        self.end_lock_process();
+        self.start_lock_later(BLACK);
+        if self.shows_lock() {
+            self.start_waiting_lock();
+        }
+    }
+
+    /// Starts the one that was to be started later.
+    pub(super) fn start_waiting_lock(&mut self) {
+        if let Some(next) = self.lock.process.next.take() {
+            self.cancel(next);
+            self.start_lock();
+        }
+    }
+
     fn start_lock_later(&mut self, wait: Duration) {
         let next = self.after(wait, |state| {
             state.lock.process.next = None;
@@ -116,7 +151,11 @@ impl State {
     fn spawn_lock(&mut self) -> io::Result<()> {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
-        let mut command = Command::new(program);
+        let mut command = match &lock.file {
+            Some(file) => Command::new(format!("/proc/self/fd/{}", file.as_raw_fd())),
+            None => Command::new(program),
+        };
+        command.arg0(program);
         let wait = self.lock_rests();
         command.env("DWERG_LOCK_WAIT", wait.as_millis().to_string());
         let (mut child, ours) = process::start_client(command.args(arguments), &lock.display)?;
@@ -175,6 +214,21 @@ impl State {
             self.lock.process.rests = self.lock.process.rests.max(Some(until));
             self.lock_refused();
         }
+    }
+
+    /// The session is there again. Without a try under way it was a finger that did it.
+    pub(super) fn still_types(&mut self) {
+        if self.lock.process.tries.is_none() {
+            self.lock.process.types = Some(TYPES.map(|time| self.now() + time));
+        }
+    }
+
+    /// Whether a key that goes down now was meant for the lock that has just gone.
+    pub(crate) fn is_for_lock_still(&mut self) -> bool {
+        let now = self.now();
+        let still = self.lock.process.types.filter(|until| now < until[0] && !self.is_locked());
+        self.lock.process.types = still.map(|[_, most]| [most.min(now + TYPES[0]), most]);
+        still.is_some()
     }
 
     fn longer(&self, time: Duration) -> Duration {
@@ -293,6 +347,14 @@ impl State {
 fn wait_after(wrong: u32) -> Duration {
     let Some(more) = wrong.checked_sub(FREE + 1) else { return Duration::ZERO };
     FIRST.saturating_mul(2u32.saturating_pow(more)).min(MOST)
+}
+
+/// Opens a program where `Command` would find it.
+fn open_program(name: &OsStr) -> io::Result<OwnedFd> {
+    let paths = std::env::var_os("PATH").filter(|_| !name.as_bytes().contains(&b'/')).unwrap_or_default();
+    let found = std::env::split_paths(&paths).map(|folder| folder.join(name)).find(|path| path.is_file());
+    let path = found.unwrap_or_else(|| name.into());
+    Ok(open(path, OFlags::PATH | OFlags::CLOEXEC, FileMode::empty())?)
 }
 
 fn watched(child: &Child) -> io::Result<OwnedFd> {

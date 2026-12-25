@@ -61,7 +61,7 @@ pub use sections::{
     PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
-pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
+pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
 pub use windows::{Appears, Button, ButtonSet, Gnome, Reach, Side, Switcher, Through, TitleBar, Windows};
 pub use write::{NotWritten, write, write_app};
