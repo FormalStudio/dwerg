@@ -16,7 +16,7 @@ use super::{
     DesktopState, Layer,
     number::{Aim, Number},
 };
-use crate::strip::{Offset, Part, part, view};
+use crate::strip::{Offset, Part, part};
 
 /// The layers a workspace has a node in.
 const WINDOW_LAYERS: [Layer; 3] = [Layer::Windows, Layer::Fullscreen, Layer::OverFullscreen];
@@ -316,7 +316,7 @@ impl DesktopState {
                 changes.iter().filter_map(|change| if let Change::Place(id) = change { Some(*id) } else { None });
             moved.for_each(|id| self.put_window(scene, id));
             for space in self.screens.values_mut().flat_map(|screen| &mut screen.spaces) {
-                space.strip.follow(view(&self.layout, space.id), now, true);
+                space.strip.follow(self.layout.strip(space.id), now, true);
             }
             return;
         }
@@ -447,7 +447,7 @@ impl DesktopState {
                 continue;
             };
             space.place = place;
-            space.strip.follow(view(&self.layout, *id), now, jumps);
+            space.strip.follow(self.layout.strip(*id), now, jumps);
             let visible = self.play || sliding || i as f64 == front;
             for node in space.nodes.into_iter().chain([space.back]) {
                 if let Some(node) = scene.node_mut(node) {
@@ -486,7 +486,7 @@ impl DesktopState {
             let stays = known.filter(|shown| (shown.output, shown.workspace) == (output, on));
             let part = part(&self.layout, id);
             // The bar comes over a fullscreen window or goes under it only while the strip rests.
-            let moves = part == Part::Strip && rested == View::Desktop && !space.strip.is_settled(now);
+            let moves = part == Part::Strip && rested == View::Desktop && !space.strip.rests(now);
             let layer = stays.filter(|_| moves).map_or(layer, |shown| shown.layer);
             let parent = space.nodes[layer];
             let desktop = plans[0].windows.get(&id).copied();
@@ -691,6 +691,37 @@ impl DesktopState {
     pub(crate) fn strips_sent(&mut self) -> Vec<(WorkspaceId, Offset)> {
         let spaces = self.screens.values_mut().flat_map(|screen| &mut screen.spaces);
         spaces.filter_map(|space| space.strip.begins().then_some((space.id, space.strip))).collect()
+    }
+
+    /// How far a strip is from its place.
+    pub(crate) fn strip_offset(&self, workspace: WorkspaceId) -> Option<Offset> {
+        let mut spaces = self.screens.values().flat_map(|screen| &screen.spaces);
+        spaces.find(|space| space.id == workspace).map(|space| space.strip)
+    }
+
+    /// Fingers have a strip with its view here. Nothing else is laid out for that.
+    pub(crate) fn hold_strip(&mut self, scene: &mut Scene, workspace: WorkspaceId, shown: f64) {
+        let views = if self.play { 3 } else { 1 };
+        let overview = self.overview;
+        let mut spaces = self.screens.values_mut().flat_map(|screen| &mut screen.spaces);
+        let space = spaces.find(|space| space.id == workspace);
+        let Some((space, now)) = space.zip(self.layout.strip(workspace)) else { return };
+        let strip = &mut space.strip;
+        strip.hold(now, shown);
+        let value = strip.value(overview, views);
+        for shown in self.windows.values().filter(|shown| shown.workspace == workspace && shown.part == Part::Strip) {
+            if let Some(node) = scene.node_mut(shown.node) {
+                node.transform.x = value.clone();
+            }
+        }
+    }
+
+    /// The next time that everything is laid out it goes to its place from there.
+    pub(crate) fn let_strip_go(&mut self, workspace: WorkspaceId, now: Time, release: Release) {
+        let mut spaces = self.screens.values_mut().flat_map(|screen| &mut screen.spaces);
+        if let Some(space) = spaces.find(|space| space.id == workspace) {
+            space.strip.let_go(now, release);
+        }
     }
 
     /// With reduced motion, the outputs that do not show their workspace yet.

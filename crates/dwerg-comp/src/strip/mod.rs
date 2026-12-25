@@ -3,13 +3,17 @@
 //! [`dwerg_layout`] says where everything rests. A window that has another place then goes there by the spring, and what
 //! moves a whole strip is one offset that all of its windows have. No window hears a size of any of that.
 
+mod keys;
 mod rules;
+mod swipe;
 
 use std::collections::BTreeMap;
 
 use dwerg_anim::{Motion, Release, Sample, Spring, Time};
-use dwerg_layout::{Desktop, Level, WindowId, WorkspaceId};
+use dwerg_layout::{Desktop, Level, Scroll, WindowId, WorkspaceId};
 use dwerg_scene::{ProgressId, Value};
+
+pub(crate) use swipe::{Sideways, Swipe};
 
 use crate::{State, TimerId, shell::rests_at};
 
@@ -22,22 +26,45 @@ pub(crate) struct Offset {
     view: Option<f64>,
     /// It was sent somewhere since it was asked last.
     begins: bool,
+    /// Fingers have it, with the first column that is seen: a window of that, and where in the strip it is.
+    held: Option<(WindowId, f64)>,
+    /// What brings it to its place after them.
+    spring: Option<Spring>,
 }
 
 impl Offset {
     /// The strip rests somewhere else, and goes on from where it is seen. `jumps` when it follows the hand and is there at
     /// once.
-    pub fn follow(&mut self, view: Option<f64>, now: Time, jumps: bool) {
+    pub fn follow(&mut self, strip: Option<&Scroll>, now: Time, jumps: bool) {
+        let view = strip.map(|strip| strip.view);
         let by = self.view.zip(view).map_or(0., |(before, view)| view - before);
         self.view = view;
+        let spring = self.spring.take().unwrap_or(Spring::MOVE);
         if view.is_none() {
-            self.left = Motion::at(0.);
+            (self.left, self.held) = (Motion::at(0.), None);
+        } else if let Some((window, x)) = &mut self.held {
+            // What is left of that column came or went, and the column stays under the fingers.
+            let is = strip.and_then(|strip| strip.column(*window)).map_or(*x, |column| column.x);
+            self.left.shift(by - (is - std::mem::replace(x, is)));
         } else if by != 0. && !jumps {
             let speed = self.left.sample(now).speed;
             self.left.shift(by);
-            self.left.release(now, Release { target: 0., speed, spring: Spring::MOVE });
+            self.left.release(now, Release { target: 0., speed, spring });
             self.begins = true;
         }
+    }
+
+    /// The fingers have a strip with its view here.
+    pub fn hold(&mut self, strip: &Scroll, shown: f64) {
+        self.left = Motion::at(strip.view - shown);
+        let first = strip.columns.iter().find(|column| column.x + column.width > shown);
+        self.held = first.or(strip.columns.last()).and_then(|column| Some((*column.windows.first()?, column.x)));
+    }
+
+    /// The fingers let it go at a speed, to the place it has or gets now.
+    pub fn let_go(&mut self, now: Time, release: Release) {
+        self.left.release(now, Release { target: 0., speed: -release.speed, ..release });
+        (self.held, self.begins, self.spring) = (None, true, Some(release.spring));
     }
 
     /// Whether it was sent somewhere, once for each time.
@@ -49,8 +76,14 @@ impl Offset {
         self.left.sample(now)
     }
 
+    /// Whether nothing moves it by itself. Fingers may have it.
     pub fn is_settled(&self, now: Time) -> bool {
         self.left.is_settled(now)
+    }
+
+    /// Whether it is where the layout has it, to stay there.
+    pub fn rests(&self, now: Time) -> bool {
+        self.held.is_none() && self.is_settled(now)
     }
 
     /// For the nodes of the strip's windows. There is none of it in the overview, which shows all of them.
@@ -91,11 +124,6 @@ pub(crate) fn part(layout: &Desktop, id: WindowId) -> Part {
     Part::None
 }
 
-/// Where the layout has the strip of a workspace.
-pub(crate) fn view(layout: &Desktop, workspace: WorkspaceId) -> Option<f64> {
-    layout.strip(workspace).map(|strip| strip.view)
-}
-
 /// The timers for strips that move.
 #[derive(Debug, Default)]
 pub(crate) struct Strips {
@@ -115,6 +143,7 @@ impl State {
             }
             self.wake_strip(workspace);
         }
+        self.strip_changes_under_fingers();
     }
 
     fn strip_is_there(&mut self, workspace: WorkspaceId) {

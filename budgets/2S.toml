@@ -35,3 +35,15 @@ unit = "frames drawn while a window without a pixel commits"
 [quads-out-of-view]
 limit = 0
 unit = "more quads in a frame of a moving strip with nine columns than with three"
+
+[sizes-under-the-finger]
+limit = 0
+unit = "sizes sent to any window while fingers move a strip"
+
+[shell-commits-under-the-finger]
+limit = 0
+unit = "commits of the shell while fingers move a strip"
+
+[passes-under-the-finger]
+limit = 1
+unit = "times a framebuffer is drawn into in one frame"

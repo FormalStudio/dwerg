@@ -5,6 +5,10 @@ use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::{Cost, Desk, Image, budget, golden};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
+mod direction;
+mod swipes;
+
+use crate::input::{keys::keys, press};
 use crate::windows::{
     BLUE, GREEN, LEFT, RED, app,
     client::{App, Window},

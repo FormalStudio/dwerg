@@ -13,7 +13,7 @@ use crate::windows::{
     shell, window_at,
 };
 
-/// Rows that do nothing yet, and the package that each of them waits for.
+/// Rows that nothing comes of in this scene, and the package that each of them waits for.
 const WAITING: &[(&str, &[&str])] = &[
     (
         "2C",
@@ -41,15 +41,25 @@ const WAITING: &[(&str, &[&str])] = &[
             "tile-top-right",
             "tile-bottom-left",
             "tile-bottom-right",
-            "to-display-left",
-            "to-display-right",
-            "to-display-up",
-            "to-display-down",
             "displays",
             "rotation-lock",
         ],
     ),
-    ("2S", &["choose-layout", "float", "move-left", "move-right", "move-up", "move-down"]),
+    ("2S", &["choose-layout"]),
+    (
+        "nobody: a free window on the only display has nowhere to go",
+        &[
+            "float",
+            "move-left",
+            "move-right",
+            "move-up",
+            "move-down",
+            "to-display-left",
+            "to-display-right",
+            "to-display-up",
+            "to-display-down",
+        ],
+    ),
     ("2K", &["lock"]),
     ("2B, with the apps that inhibit shortcuts", &["restore-shortcuts"]),
     ("3B", &["stop-input-capture"]),

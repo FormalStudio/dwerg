@@ -1,12 +1,16 @@
 //! Fingers and the pointer on the overview and the workspaces.
 
-use dwerg_anim::{Tracker, TrackerConfig};
+use dwerg_anim::{Release, Tracker, TrackerConfig};
 use dwerg_layout::{Command, OutputId, Point, View, WindowId, WorkspaceId};
 use dwerg_settings::{Action, keys::Gesture};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::grip::{Grip, Hand};
-use crate::{State, surface::root_of};
+use crate::{
+    State,
+    strip::{Sideways, Swipe},
+    surface::root_of,
+};
 
 /// How far they go before it is known which way, and how far the pointer goes before a press is a drag.
 const DECIDES: f64 = 16.;
@@ -15,7 +19,7 @@ const DRAGS: f64 = 8.;
 const OVERVIEW: f64 = 300.;
 const WORKSPACE: f64 = 400.;
 /// The slowest release that goes on by itself, per second.
-const FLING: f64 = 600.;
+pub(crate) const FLING: f64 = 600.;
 /// How far they go back before that is another direction, as a share of the way.
 const TURNS: f64 = 0.02;
 /// How near to a view it counts as there.
@@ -42,6 +46,7 @@ enum Moves {
         way: Option<(View, bool, f64)>,
     },
     Switch(Switch),
+    Strip(Swipe),
     /// Something is done at the end when they went far enough either way.
     Run {
         action: Action,
@@ -147,7 +152,7 @@ impl State {
                         self.desktop.hands.grip.end(Hand::Touchpad);
                         return Swiped::AppNow(fingers, sum);
                     }
-                    gesture => self.swipe_taken(gesture, upright),
+                    gesture => self.swipe_taken(gesture, upright, along(sum, upright) > 0.),
                 }
             }
             Moves::Overview { tracker, upright, reach, way } => {
@@ -157,6 +162,7 @@ impl State {
                 let by = along(by, switch.upright);
                 self.switch_moved(switch, by)
             }
+            Moves::Strip(swipe) => self.strip_swiped(swipe, along(by, false)).map_or(Moves::Nothing, Moves::Strip),
             Moves::Run { action, mut tracker, upright } => {
                 tracker.update(self.hand_time(), along(by, upright));
                 Moves::Run { action, tracker, upright }
@@ -175,12 +181,21 @@ impl State {
         was_down
     }
 
-    fn swipe_taken(&mut self, gesture: Gesture, upright: bool) -> Moves {
+    fn swipe_taken(&mut self, gesture: Gesture, upright: bool, ahead: bool) -> Moves {
         let factor = self.settings.gestures.distance;
         match gesture {
             Gesture::Overview if self.may_act(Action::Overview) => self.overview_taken(upright),
             Gesture::Workspaces | Gesture::Sideways if self.may_act(Action::WorkspaceNext) => {
-                let taken = self.switch_taken(None, upright, WORKSPACE * factor, Point::default());
+                let distance = WORKSPACE * factor;
+                let output = if gesture == Gesture::Sideways && !upright {
+                    match self.sideways_taken(ahead, distance) {
+                        Sideways::Strip(swipe) => return Moves::Strip(swipe),
+                        Sideways::Workspaces(output) => output,
+                    }
+                } else {
+                    None
+                };
+                let taken = self.switch_taken(output, upright, distance, Point::default());
                 taken.unwrap_or(Moves::Nothing)
             }
             Gesture::Run(action) => {
@@ -313,6 +328,48 @@ impl State {
         Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.hand_time(), value))
     }
 
+    /// The workspaces of an output give way by some pixels while something on the one in front is pulled past its end.
+    pub(crate) fn push_workspaces(&mut self, output: OutputId, by: f64) {
+        let step = self.desktop.step(output);
+        let Some(screen) = self.desktop.screens.get_mut(&output) else { return };
+        if by == 0. && !screen.held {
+            return;
+        }
+        let begins = !std::mem::replace(&mut screen.held, true);
+        let rests = screen.rests.take().filter(|_| begins);
+        let active = self.desktop.layout.active_workspace(output);
+        let at = screen.order().iter().position(|id| Some(*id) == active).unwrap_or(0);
+        if let Some(rests) = rests {
+            self.cancel(rests);
+        }
+        self.slide_to(output, at as f64 + by / step);
+        if begins {
+            self.arrange();
+        }
+    }
+
+    /// They go back to their place, at a speed in pixels, the next time that everything is laid out.
+    pub(crate) fn let_workspaces_go(&mut self, output: OutputId, release: Release) {
+        let step = self.desktop.step(output);
+        if let Some(screen) = self.desktop.screens.get_mut(&output).filter(|screen| screen.held) {
+            (screen.held, screen.release) = (false, Some(Release { speed: release.speed / step, ..release }));
+        }
+    }
+
+    /// What the fingers have of a strip that was laid out again.
+    pub(crate) fn strip_changes_under_fingers(&mut self) {
+        let grip = &mut self.desktop.hands.grip;
+        if !matches!(grip.what(), Some(Moves::Strip(_))) {
+            return;
+        }
+        let Some(Moves::Strip(swipe)) = grip.take(Hand::Touchpad) else { return };
+        let next = self.swipe_with_changes(swipe);
+        if let Some(swipe) = &next {
+            self.show_swipe(swipe);
+        }
+        self.desktop.hands.grip.put(next.map_or(Moves::Nothing, Moves::Strip));
+    }
+
     fn slide_to(&mut self, output: OutputId, to: f64) {
         let Some(screen) = self.desktop.screens.get(&output) else { return };
         for (progress, to) in [(screen.slide, to), (screen.dots, screen.known_at(to))] {
@@ -362,6 +419,7 @@ impl State {
                 }
                 self.redraw_all();
             }
+            Moves::Strip(swipe) => self.strip_let_go(swipe, cancelled),
             Moves::Run { action, tracker, .. } => {
                 if release(tracker).target != 0. {
                     self.act_for_hands(action);
