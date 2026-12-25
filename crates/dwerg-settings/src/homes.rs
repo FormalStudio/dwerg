@@ -73,8 +73,7 @@ fn with_home(mut rules: Vec<Value>, app: &str, home: Option<&Home>) -> Vec<Value
 pub fn write_home(file: &Path, app: &str, home: Option<&Home>) -> Result<(), NotWritten> {
     let change = |said: Option<Value>| {
         let rules = if let Some(Value::Array(rules)) = said { rules } else { Vec::new() };
-        let rules = with_home(rules, app, home);
-        (!rules.is_empty()).then_some(Value::Array(rules))
+        Some(Value::Array(with_home(rules, app, home)))
     };
     write(file, "windows.rule", change).map(drop)
 }
@@ -164,5 +163,11 @@ mod tests {
         let after = "[[windows.rule]]\napp = \"a\"\non-top = true\n\n[[windows.rule]]\napp = \"a\"\ntitle = \"x\"\nworkspace = 2\n\n\
                      [[windows.rule]]\napp = \"a\"\n";
         assert_eq!(fs::read_to_string(&file).unwrap().trim(), after.trim());
+        // Without any left, the file says nothing of rules.
+        for nothing in ["", "windows.rule = [{ app = \"a\", workspace = 1 }]\n"] {
+            fs::write(&file, nothing).unwrap();
+            write_home(&file, "a", None).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), "");
+        }
     }
 }
