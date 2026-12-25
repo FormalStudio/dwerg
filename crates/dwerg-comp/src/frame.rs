@@ -579,6 +579,9 @@ impl State {
         for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
+        if presented.seen {
+            self.is_ready();
+        }
         // Another output may have waited for this one, when the GPU had no room for both.
         self.replan();
     }

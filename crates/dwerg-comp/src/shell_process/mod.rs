@@ -1,6 +1,8 @@
 //! Starting the shell, and starting it again. Only the compositor can do that, since the shell gets one end of a socket
 //! from it (`docs/ARCHITECTURE.md`, "When something crashes").
 
+mod gpu;
+pub(crate) mod hang;
 mod scope;
 
 use std::{
@@ -49,6 +51,7 @@ pub struct ShellProcess {
     plain: bool,
     /// systemd did not give it a scope, and is not asked again.
     unscoped: bool,
+    hang: hang::Hang,
 }
 
 impl ShellProcess {
@@ -75,13 +78,11 @@ impl ShellProcess {
     }
 }
 
-/// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
+/// Has the kernel end this process before the compositor when memory runs out, as far behind it as systemd puts the apps.
 pub(crate) fn may_be_killed(pid: u32) -> io::Result<()> {
     let own = std::fs::read_to_string("/proc/self/oom_score_adj")?;
-    if own.trim().parse::<i32>().is_ok_and(|own| own < 0) {
-        std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0")?;
-    }
-    Ok(())
+    let own: i32 = own.trim().parse().map_err(io::Error::other)?;
+    std::fs::write(format!("/proc/{pid}/oom_score_adj"), (own + 100).clamp(0, 1000).to_string())
 }
 
 impl State {
@@ -108,7 +109,7 @@ impl State {
         let shell = &self.shell_process;
         let Some((program, arguments)) = shell.command.split_first() else { return Ok(()) };
         let (ran, mut command) = if scope {
-            let (command, ran) = in_a_scope(program, "session.slice", "Dwerg's shell")?;
+            let (command, ran) = in_a_scope(program, "session.slice", "Dwerg's shell", "dwerg.service")?;
             self.watch_scope(&ran)?;
             (Some(ran), command)
         } else {
@@ -120,7 +121,12 @@ impl State {
         // it is closed here again.
         rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
         let socket = std::os::fd::AsRawFd::as_raw_fd(&theirs).to_string();
-        command.env("WAYLAND_DISPLAY", &shell.display).env("WAYLAND_SOCKET", socket);
+        command.env("WAYLAND_DISPLAY", &shell.display).env("WAYLAND_SOCKET", socket).envs(gpu::environment());
+        let is_dwerg = |desktops: String| desktops.split(':').any(|desktop| desktop == "Dwerg");
+        if !self.ready.is_session() && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(is_dwerg) {
+            // One in a window of the session is not the user's desktop, whose settings its shell would change.
+            command.env_remove("XDG_CURRENT_DESKTOP");
+        }
         let mut child = process::start(&mut command)?;
         // One that ends unheard would never be started again.
         if let Err(error) = self.when_ended(child.id(), Self::shell_ended) {
@@ -205,6 +211,7 @@ impl State {
     fn shell_ended(&mut self) {
         let status = self.shell_process.child.take().map(|mut child| child.wait());
         tracing::error!(?status, "the shell ended");
+        self.shell_is_gone();
         self.scope_answers();
         let never_ran = self.shell_process.ran.is_some();
         let too_late = self.shell_process.patience.is_none();

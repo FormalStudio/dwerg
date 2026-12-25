@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use crate::{
     keys::{HotCorner, SCROLL},
-    record::{Colour, Plugin, choices, table},
+    record::{Applies, Colour, Plugin, choices, table},
 };
 
 fn list(items: &[&str]) -> Vec<String> {
@@ -106,8 +106,12 @@ table! {
         pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), unit: "px", words: "dash" },
     }
 
-    /// The overview.
+    /// The overview: all windows at once, with the dash and the search.
     pub struct Overview {
+        /// Whether a login begins in it, and not on the desktop.
+        pub at_login: bool = false => Workspaces / Shown: "Show the Overview at Login" {
+            words: "activities startup log in", applies: Applies::NextLogin,
+        },
         /// The corner of a display that opens it when the pointer is pushed into it.
         pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Shown: "Hot Corner" {
             words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
