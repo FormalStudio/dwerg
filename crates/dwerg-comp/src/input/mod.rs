@@ -243,7 +243,8 @@ impl State {
         match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
         {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
-                if action.repeats() {
+                // A switch that did not begin has nothing to go on with.
+                if action.repeats() && (self.is_switching() || !matches!(action, Action::Switch { .. })) {
                     self.repeat_key(key, move |state| match action {
                         // It is over once the switch is.
                         Action::Switch { which, back } => state.switch(which, back),

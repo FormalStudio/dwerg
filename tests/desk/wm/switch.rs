@@ -631,7 +631,13 @@ fn none_begins_while_a_hand_has_something() {
     pointer(&desk, 100., 300.);
     with_alt(&desk, &[TAB]);
     assert_eq!((used(&desk), told(&mut shell, &model)), (1, String::new()), "a window is moved");
+    key(&desk, ALT, true);
+    key(&desk, TAB, true);
     button(&desk, false);
+    desk.advance(ms(600));
+    key(&desk, TAB, false);
+    assert_eq!(told(&mut shell, &model), "", "the key that did nothing does not repeat");
+    key(&desk, ALT, false);
 
     let popup = shell.part(Role::Popup, "folder", None, (300, 200));
     popup.role.open();
