@@ -4,7 +4,8 @@ use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_anim::Time;
 
-use super::HandEvent;
+use super::{HandEvent, ToolDid};
+use crate::seat::tablet::TIP;
 
 /// How long after the last thing a hand did nobody can feel how old a frame is.
 const WAITS: Duration = Duration::from_millis(500);
@@ -15,6 +16,8 @@ enum Held {
     Key(u32),
     Button(u32),
     Finger(u32),
+    /// The tip or a button of a pen.
+    Tool(u32),
     Swipe,
     Pinch,
     Hold,
@@ -41,6 +44,12 @@ impl Waiting {
             E::TouchDown { finger, .. } => (Held::Finger(finger), true),
             E::TouchUp { finger } => (Held::Finger(finger), false),
             E::TouchCancelled => return self.held.retain(|held| !matches!(held, Held::Finger(_))),
+            E::Tool(ref tool) => match tool.did {
+                ToolDid::Tip(down) => (Held::Tool(TIP), down),
+                ToolDid::Button { button, pressed } => (Held::Tool(button), pressed),
+                ToolDid::Gone => return self.held.retain(|held| !matches!(held, Held::Tool(_))),
+                ToolDid::Near(_) | ToolDid::Moved => return self.last = Some(now),
+            },
             E::SwipeBegun(_) => (Held::Swipe, true),
             E::SwipeEnded { .. } => (Held::Swipe, false),
             E::PinchBegun(_) => (Held::Pinch, true),
@@ -74,10 +83,23 @@ impl Waiting {
 
 #[cfg(test)]
 mod tests {
+    use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
+
     use super::*;
+    use crate::input::ToolEvent;
 
     fn at(milliseconds: u64) -> Time {
         Time::from_start(Duration::from_millis(milliseconds))
+    }
+
+    fn tool(did: ToolDid) -> HandEvent {
+        let tool = TabletToolDescriptor {
+            tool_type: TabletToolType::Pen,
+            hardware_serial: 0,
+            hardware_id_wacom: 0,
+            capabilities: TabletToolCapabilities::empty(),
+        };
+        HandEvent::Tool(ToolEvent { tool, at: Default::default(), axes: Default::default(), did })
     }
 
     #[test]
@@ -88,6 +110,11 @@ mod tests {
             (HandEvent::Button { button: 272, pressed: true }, HandEvent::Button { button: 272, pressed: false }),
             (HandEvent::Button { button: 272, pressed: true }, HandEvent::ButtonLost { button: 272 }),
             (HandEvent::TouchDown { finger: 1, at: Default::default() }, HandEvent::TouchUp { finger: 1 }),
+            (tool(ToolDid::Tip(true)), tool(ToolDid::Tip(false))),
+            (
+                tool(ToolDid::Button { button: 0x14b, pressed: true }),
+                tool(ToolDid::Button { button: 0x14b, pressed: false }),
+            ),
             (HandEvent::SwipeBegun(3), HandEvent::SwipeEnded { cancelled: false }),
             (HandEvent::PinchBegun(2), HandEvent::PinchEnded { cancelled: false }),
             (HandEvent::HoldBegun(1), HandEvent::HoldEnded { fingers: 1, cancelled: true }),
@@ -117,6 +144,8 @@ mod tests {
         assert!(waiting.waits(at(500)) && !waiting.waits(at(501)));
         waiting.note(&HandEvent::TouchDown { finger: 1, at: Default::default() }, false, at(600));
         waiting.note(&HandEvent::TouchCancelled, false, at(700));
+        waiting.note(&tool(ToolDid::Tip(true)), false, at(700));
+        waiting.note(&tool(ToolDid::Gone), false, at(700));
         assert!(!waiting.waits(at(1101)));
     }
 }

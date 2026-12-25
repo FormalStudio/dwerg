@@ -14,6 +14,7 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use smithay::{
     input::{
         pointer::{AxisFrame, MotionEvent, PointerHandle, RelativeMotionEvent},
+        tablet::tool::{self, TabletToolHandle},
         touch,
     },
     reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface},
@@ -40,6 +41,8 @@ pub(super) struct Behind {
     waiting: Option<Waiting>,
     /// Where each finger on a screen is that the surface it was put on has not heard of.
     pub(super) fingers: Vec<(WlSurface, touch::MotionEvent)>,
+    /// Where the tool of a tablet is that the surface below it has not heard of.
+    tool: Option<(TabletToolHandle<State>, WlSurface, Focus, tool::MotionEvent)>,
     /// There while something waits.
     timer: Option<TimerId>,
 }
@@ -126,7 +129,8 @@ impl State {
     fn look_behind(&mut self) {
         self.seats.behind.timer = None;
         self.catch_up_where(has_room);
-        if self.seats.behind.waiting.is_some() || !self.seats.behind.fingers.is_empty() {
+        let behind = &self.seats.behind;
+        if behind.waiting.is_some() || behind.tool.is_some() || !behind.fingers.is_empty() {
             self.wait_for_room();
         }
     }
@@ -138,7 +142,7 @@ impl State {
 
     /// Tells the client of a surface of what has waited for it. The others go on waiting, since one that hangs must not
     /// be told more because somebody else is used.
-    fn catch_up_with(&mut self, surface: &WlSurface) {
+    pub(super) fn catch_up_with(&mut self, surface: &WlSurface) {
         self.catch_up_where(|other| other.id().same_client_as(&surface.id()));
     }
 
@@ -147,7 +151,9 @@ impl State {
         let behind = &mut self.seats.behind;
         let waiting = behind.waiting.take_if(|waiting| may(&waiting.surface));
         let fingers: Vec<_> = behind.fingers.extract_if(.., |(surface, _)| may(surface)).collect();
+        let tool = behind.tool.take_if(|(_, surface, ..)| may(surface));
         if behind.waiting.is_none()
+            && behind.tool.is_none()
             && behind.fingers.is_empty()
             && let Some(timer) = behind.timer.take()
         {
@@ -159,6 +165,11 @@ impl State {
         if let Some(touch) = self.seats.touch_handle().filter(|_| !fingers.is_empty()) {
             fingers.iter().for_each(|(_, event)| touch.motion(self, None, event));
             touch.frame(self);
+        }
+        if let Some((tool, _, focus, event)) = tool {
+            tool.motion(self, focus, &event);
+            tool.axis(self, self.tool_axes());
+            tool.frame(self, event.time);
         }
     }
 
@@ -220,6 +231,23 @@ impl State {
         let fingers = &mut self.seats.behind.fingers;
         fingers.retain(|(_, before)| before.slot != event.slot);
         fingers.push((on.clone(), event));
+    }
+
+    /// Whether a surface that the tool goes on over is told of that later.
+    pub(super) fn tool_waits(
+        &mut self,
+        tool: &TabletToolHandle<Self>,
+        focus: Focus,
+        event: &tool::MotionEvent,
+    ) -> bool {
+        let Some(on) = focus.as_ref().map(|(on, _)| on.clone()).filter(|on| self.is_behind(on)) else { return false };
+        self.wait_for_room();
+        self.seats.behind.tool = Some((tool.clone(), on, focus, event.clone()));
+        true
+    }
+
+    pub(super) fn has_tool_waiting(&self) -> bool {
+        self.seats.behind.tool.is_some()
     }
 
     /// Tells the surface that has the pointer how far the mouse went.

@@ -11,6 +11,7 @@ mod inhibit;
 mod keys;
 mod layouts;
 mod overlays;
+mod pen;
 mod scroll;
 mod table;
 mod uinput;

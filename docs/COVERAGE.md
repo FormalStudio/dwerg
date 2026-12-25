@@ -72,6 +72,7 @@ which that list does not have.
 | Interrupt any animation with a swipe | must | 1A |
 | Scroll speed for touchpad and mouse, per device and per app |  | 2B |
 | Touch screen gestures | should | M5; touch itself 2B |
+| Pens and drawing tablets | should | 2B: an app that knows none takes the pen for a mouse. Buttons, rings and strips of the tablet itself: **no** |
 | All default keybindings | must | 2B |
 | User changes to keybindings | must | 2B |
 | Super tap | must | 2B |

@@ -9,10 +9,15 @@ use wayland_protocols::wp::{
 };
 
 use super::{
-    uinput::{Device, KEY, REL, STEP},
+    pen::{tablets, told, tool},
+    uinput::{ABS, Device, FINE, KEY, PEN, PRESSURE, REL, STEP, STYLUS, TOUCH},
     *,
 };
-use crate::windows::{GREEN, app, client::App, window_at};
+use crate::windows::{
+    GREEN, app,
+    client::{App, Made},
+    window_at,
+};
 
 const PAD: &str = "Dwerg Test Touchpad";
 const NO_GESTURES: &str = "gestures.three-vertical = \"none\"\ngestures.three-horizontal = \"none\"\n";
@@ -232,6 +237,48 @@ fn a_finger_on_a_screen_is_where_it_is_put_down() {
     assert!(near(numbers(&of("Down"), ["x", "y"])[0], (160., 240.)), "{events:?}");
     let moves = numbers(&of("Motion"), ["x", "y"]);
     assert!(moves.len() == 5 && near(moves[4], (480., 240.)), "{events:?}");
+}
+
+#[test]
+fn a_pen_is_where_its_tablet_says_and_presses_as_hard() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::tablet("Dwerg Test Tablet");
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let seat = tablets(&mut app);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    listen(&desk, 1);
+    let at = |x: i32, y: i32, hard: i32| [(ABS, 0, x * FINE), (ABS, 1, y * FINE), (ABS, PRESSURE, hard)];
+    pad.begin();
+    pad.say(&[&at(25, 30, 0)[..], &[(KEY, PEN, 1)]].concat(), STEP);
+    pad.say(&[&at(25, 30, 500)[..], &[(KEY, TOUCH, 1)]].concat(), STEP);
+    (26..=75).for_each(|x| pad.say(&at(x, 30, 1000), STEP));
+    pad.say(&[(KEY, STYLUS, 1)], STEP);
+    pad.say(&[(KEY, STYLUS, 0)], STEP);
+    pad.say(&[&at(75, 30, 0)[..], &[(KEY, TOUCH, 0)]].concat(), STEP);
+    pad.say(&[(KEY, PEN, 0)], STEP);
+    let tool = until("the pen", || {
+        app.sync();
+        (!app.made(&seat).iter().all(|made| matches!(made, Made::Tablet(_)))).then(|| tool(&mut app, &seat))
+    });
+    until("the pen is away", || {
+        app.sync();
+        app.last(&tool, "ProximityOut").map(|_| ())
+    });
+    let events: Vec<String> = app.told(&tool).into_iter().map(str::to_owned).collect();
+    let events: Vec<&str> = events.iter().map(String::as_str).collect();
+    let names = told(&mut app, &tool);
+    let moves =
+        numbers(&events.iter().copied().filter(|event| event.starts_with("Motion")).collect::<Vec<_>>(), ["x", "y"]);
+    // libinput takes the middle of the last few places.
+    let near = |(x, y): (f64, f64), at: (f64, f64)| (x - at.0).abs() < 1. && (y - at.1).abs() < 1.;
+    assert!(near(moves[0], (160., 240.)) && near(*moves.last().unwrap(), (480., 240.)), "{names:?}");
+    let count = |what: &str| names.iter().filter(|name| *name == what).count();
+    assert_eq!(["Down", "Button 331 down", "Button 331 up", "Up"].map(count), [1; 4], "{names:?}");
+    let hardest = names.iter().filter_map(|name| name.strip_prefix("Pressure ")?.parse::<u32>().ok()).max();
+    assert!(hardest.is_some_and(|hard| hard > 60_000), "{names:?}");
 }
 
 #[test]
