@@ -638,6 +638,10 @@ fn the_bars_are_as_high_as_what_is_heard() {
     assert!(end(&stage, 2) == dots, "dots without motion");
 }
 
+/// With the quiet before a measurement, longer than the 25 s that a call on the bus may take. The timer for that wakes a
+/// thread once more though the answer has long come.
+const ANSWERED: Duration = Duration::from_secs(16);
+
 /// The shell that is shipped, with a player on its bus and PipeWire of the test's own.
 #[test]
 fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
@@ -679,6 +683,9 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
 
     block_on(change(&player, track));
     begins();
+    // What shows the player is drawn once for that, and the clock once a minute.
+    std::thread::sleep(Duration::from_secs(1));
+    costs::begin_a_minute();
     desk.control(&Command::Reset);
     std::thread::sleep(Duration::from_secs(5));
     let mut commits = BTreeMap::new();
@@ -702,13 +709,13 @@ fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
 
     block_on(change(&player, paused));
     ends("a pause");
+    std::thread::sleep(ANSWERED);
     costs::begin_a_minute();
     let woken = probe::wakeups(&[shell]);
     println!("{woken:?}");
     budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
     assert!(dots());
 }
-
 /// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
 #[test]
 fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
@@ -736,10 +743,24 @@ fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
     desk.control(&Command::Lock(true));
     let report = desk.report();
     assert!(report.locked.0 && !panel(&report).unwrap().open);
+    std::thread::sleep(ANSWERED);
     costs::begin_a_minute();
     let woken = probe::wakeups(&[shell]);
     println!("{woken:?}");
     budget!("2H", "locked-wakeups", woken.values().sum::<u64>() as u32);
     desk.control(&Command::Lock(false));
     goes("it goes on");
+}
+
+/// Nothing else happens after the bar has made room for it, so nothing else brings it out.
+#[test]
+fn the_item_comes_whenever_the_player_is_heard_of() {
+    let bus = Bus::start();
+    let (_player, _hears) = block_on(bus.play("music", Track { length: 0, ..PLAYING }));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
+    for _ in 0..8 {
+        let costs::Real { desk, .. } = costs::start(&[]);
+        desk.until("the item is drawn", |report| rows(report).first().is_some_and(|row| row.picture.is_some()));
+    }
 }
