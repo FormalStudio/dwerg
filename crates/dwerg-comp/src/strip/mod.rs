@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use dwerg_anim::{Motion, Release, Sample, Spring, Time};
 use dwerg_layout::{Desktop, Layout, Level, OutputId, Scroll, WindowId, WorkspaceId};
 use dwerg_scene::{ProgressId, Value};
+use dwerg_settings::Monitor;
 
 pub(crate) use swipe::{Sideways, Swipe};
 
@@ -133,6 +134,8 @@ pub(crate) struct Strips {
     pub(crate) choice: Option<choice::Choice>,
     /// Those of displays. A monitor keeps its number while the session lasts.
     of_outputs: BTreeMap<OutputId, &'static dyn Layout>,
+    /// Which monitor each display is or was, for what the file says of it.
+    monitors: BTreeMap<OutputId, Monitor>,
     /// What the shell was told of each workspace.
     told: BTreeMap<WorkspaceId, (&'static str, bool)>,
 }

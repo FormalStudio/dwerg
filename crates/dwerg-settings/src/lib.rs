@@ -23,6 +23,7 @@
 mod check;
 mod edit;
 pub mod keys;
+mod layouts;
 mod list;
 mod parse;
 mod pins;
@@ -38,6 +39,9 @@ use toml::Value;
 
 pub use check::Mistake;
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
+pub use layouts::{
+    Display, Monitor, WorkspaceLayout, Workspaces, of_monitors, write_display_layout, write_workspace_layout,
+};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
@@ -89,6 +93,12 @@ record::table! {
         pub motion: Motion,
         /// How windows share a workspace.
         pub tiling: Tiling,
+        /// Workspaces.
+        pub workspaces: Workspaces,
+        /// What differs for single displays.
+        pub display: Vec<Display> = Vec::new() => Displays / Shown: "Displays" {
+            words: "monitor screen", plugin: record::Plugin::Never,
+        },
         /// Text.
         pub fonts: Fonts,
         /// The top bar.

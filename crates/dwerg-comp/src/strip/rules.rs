@@ -1,9 +1,9 @@
 //! What the user's file says of layouts, as the model takes it.
 
 use dwerg_layout::{Command, Dwindle, Follow, Free, Layout, OutputId, Rules, Tiling};
-use dwerg_settings::{Settings, TilingLayout};
+use dwerg_settings::{Monitor, Settings, TilingLayout, of_monitors};
 
-use crate::State;
+use crate::{State, backend::OutputInfo};
 
 /// The layouts there are, in the order they are shown in.
 pub(super) const LAYOUTS: [&dyn Layout; 3] = [&Free, &Dwindle, &dwerg_layout::Scrolling];
@@ -26,6 +26,12 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>) ->
     let tiling = Tiling {
         layout: layout(said.layout),
         displays,
+        workspaces: settings
+            .workspaces
+            .layout
+            .iter()
+            .filter_map(|one| Some((one.workspace?, layout(one.layout?))))
+            .collect(),
         gap: said.gap,
         outer_gap: said.outer_gap,
         widths: said.widths.clone(),
@@ -34,7 +40,6 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>) ->
             dwerg_settings::Follow::Least => Follow::Least,
             dwerg_settings::Follow::Centre => Follow::Centre,
         },
-        ..Tiling::default()
     };
     Rules { tiling, ..Rules::default() }
 }
@@ -42,7 +47,31 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>) ->
 impl State {
     /// There are other settings.
     pub(crate) fn rules_changed(&mut self) {
-        let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).collect();
+        let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
+        let said = &self.settings.display;
+        let of = ids.into_iter().zip(of_monitors(said, &monitors));
+        let of = of.filter_map(|(id, at)| Some((id, layout(said.get(at?)?.layout?))));
+        // The first one counts.
+        let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).chain(of).collect();
         self.apply(Command::SetRules(rules(&self.settings, displays)));
+    }
+
+    /// These displays are about to be there. One that goes is still known: its windows may wait for it, laid out as they
+    /// were.
+    pub(crate) fn displays_come(&mut self, all: &[OutputInfo]) {
+        let mut others = false;
+        for OutputInfo { id, identity, .. } in all {
+            let monitor = Monitor {
+                make: identity.maker.clone(),
+                model: identity.model.clone(),
+                serial: identity.serial.clone(),
+                connector: identity.connector.clone(),
+            };
+            others |= self.strips.monitors.insert(*id, monitor.clone()) != Some(monitor);
+        }
+        // Before they are there, so that no window gets a size of another layout first.
+        if others && !self.settings.display.is_empty() {
+            self.rules_changed();
+        }
     }
 }
