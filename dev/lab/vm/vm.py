@@ -335,6 +335,9 @@ def up(args):
                 os.replace(img, IMAGE)
                 print(json.dumps({"keep": IMAGE.stat().st_blocks * 512}), flush=True)
                 break
+            elif verb == "reset":
+                # As the button does it: what the guest had not written to its disk is gone.
+                print(json.dumps({"reset": qmp("system_reset")}), flush=True)
             elif verb == "take":
                 take(work / "pictures", int(arg))
             elif verb == "serial":
