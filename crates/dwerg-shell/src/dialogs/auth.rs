@@ -9,16 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dwerg_services::agents::polkit::{Agent, Answers, Attempt, Event, Places, Request, Said};
+use dwerg_services::agents::polkit::{AGAIN, Agent, Answers, Attempt, Event, Places, Request, Said};
 use dwerg_ui::{
     gpui::{
         App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-        ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled,
-        StyledImage, Task, Window, div, img, prelude::FluentBuilder, px, size,
+        ParentElement, Pixels, Render, Role as Name, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
+        Styled, StyledImage, Task, Window, div, img, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
+        px, size,
     },
     style::{Style, Type},
 };
-use nd_adwaita::{Glyph, glyph};
+use nd_adwaita::{Glyph, glyph, scroll::PAGE_FADE};
 use nd_icons::Icon;
 
 use crate::{
@@ -33,10 +34,10 @@ use crate::{
 
 /// So long after it has opened, the dialog takes neither Enter nor Escape nor a press: that was for what was there before.
 const READ: Duration = Duration::from_millis(500);
-/// How long to wait for a polkit that is not there, at first and at most.
-const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
-/// pkexec has the whole command in its text, which the program that called it has written.
-const LONGEST: usize = 400;
+/// How many letters of what a program has written are shown. pkexec has the whole command in its text.
+const LONGEST: usize = 4000;
+/// How far an arrow key moves the text.
+const SCROLL: Pixels = px(60.);
 const AVATAR: Pixels = px(96.);
 /// Where the entry goes after a wrong answer, and how long it takes from one place to the next.
 const SHAKE: [f32; 6] = [0., -6., 6., -6., 6., 0.];
@@ -70,6 +71,9 @@ pub struct Auth {
     who: Option<Who>,
     /// What is said in the dialog, which it still is while it closes.
     message: SharedString,
+    scroll: ScrollHandle,
+    /// How much of the message there is no room for, before it is drawn.
+    hidden: Pixels,
     question: SharedString,
     note: Option<SharedString>,
     secret: Secret,
@@ -99,6 +103,8 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
         requests: VecDeque::new(),
         who: None,
         message: SharedString::default(),
+        scroll: ScrollHandle::new(),
+        hidden: px(0.),
         question: words::PASSWORD.into(),
         note: None,
         secret: Secret::default(),
@@ -127,11 +133,11 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
 
     let hears = auth.downgrade();
     cx.spawn(async move |cx| {
-        let [mut wait, longest] = AGAIN;
+        let mut waits = AGAIN.iter();
         loop {
             match Agent::start(&places).await {
                 Ok((agent, mut events)) => {
-                    wait = AGAIN[0];
+                    waits = AGAIN.iter();
                     if hears.update(cx, |auth, _| auth.agent = Some(agent)).is_err() {
                         return;
                     }
@@ -145,12 +151,21 @@ pub fn start(desktop: Entity<Desktop>, places: Places, cx: &mut App) -> anyhow::
                         }
                     };
                     tracing::warn!("polkit can not ask any more: {error}");
-                    hears.update(cx, |auth, cx| auth.hear(Event::Gone, cx)).ok();
+                    let ended = |auth: &mut Auth, cx: &mut Context<Auth>| {
+                        auth.hear(Event::Gone, cx);
+                        // polkit keeps the registration for as long as this connection is open, and takes no other.
+                        auth.agent = None;
+                    };
+                    hears.update(cx, ended).ok();
+                    cx.background_executor().timer(AGAIN[0]).await;
                 }
-                Err(error) => tracing::warn!("polkit can not ask the user: {error}"),
+                Err(error) => {
+                    let Some(wait) = waits.next() else {
+                        return tracing::warn!("polkit can not ask the user in this session: {error}");
+                    };
+                    cx.background_executor().timer(*wait).await;
+                }
             }
-            cx.background_executor().timer(wait).await;
-            wait = longest.min(wait * 2);
         }
     })
     .detach();
@@ -243,6 +258,7 @@ impl Auth {
         self.who = Some(who);
         self.question = words::PASSWORD.into();
         (self.note, self.opened, self.entered) = (None, None, false);
+        self.scroll = ScrollHandle::new();
         self.secret.clear();
         lock::set_private(true);
         self.desktop.update(cx, |desktop, cx| desktop.set_proves(true, cx));
@@ -251,8 +267,11 @@ impl Auth {
         // The height of the text needs the window, which can not be read while a window is what called this.
         cx.defer(move |cx| {
             let done = surface.window().update(cx, |_, window, cx| {
-                let height =
-                    auth.read_with(cx, |auth, cx| auth.height(&Look::of(cx).desktop.on(window), window, cx))?;
+                let height = auth.update(cx, |auth, cx| {
+                    let [height, hidden] = auth.height(&Look::of(cx).desktop.on(window), window, cx);
+                    auth.hidden = hidden;
+                    height
+                })?;
                 let entry = auth.read_with(cx, |auth, _| auth.focus[0].clone())?;
                 dialog::open(height, &entry, window, cx, move |cx| {
                     let opens = |auth: &mut Self, _: &mut Context<Self>| {
@@ -392,6 +411,8 @@ impl Auth {
             // One that lies on the key would use up the tries.
             "enter" if self.is_read() && !event.is_held => self.enter(cx),
             "enter" => {}
+            "up" => self.scroll_by(-SCROLL),
+            "down" => self.scroll_by(SCROLL),
             _ if self.stage == Stage::Looks => {}
             "backspace" if modifiers.control => self.secret.clear(),
             "backspace" => self.secret.erase(),
@@ -407,8 +428,8 @@ impl Auth {
         cx.notify();
     }
 
-    /// As high as its texts need, where the lowest output has room for that.
-    fn height(&self, style: &Style, window: &Window, cx: &App) -> Pixels {
+    /// As high as its texts need, where the lowest output has room for that, and what it has no room for.
+    fn height(&self, style: &Style, window: &Window, cx: &App) -> [Pixels; 2] {
         let wide = WIDTH - PADDING * 2.;
         let texts = [(words::AUTHENTICATION.into(), Type::Title), (self.message.clone(), Type::Body)];
         let texts: Pixels = texts.iter().map(|(text, step)| style.text_height(text, *step, wide, window)).sum();
@@ -416,7 +437,52 @@ impl Auth {
         let fixed = AVATAR + style.entry_size().height + note_height(style, window) + dialog::button_height(style);
         let all = (PADDING * 2. + texts + name + fixed + SPACING * 6.).ceil();
         let lowest = self.desktop.read(cx).outputs.values().map(|output| output.size.1).min();
-        lowest.map_or(all, |lowest| all.min(px(lowest as f32) - PADDING * 2.))
+        let height = lowest.map_or(all, |lowest| all.min(px(lowest as f32) - PADDING * 2.));
+        [height, all - height]
+    }
+
+    /// How much of the message there is no room for: as it was drawn, or before that by what was worked out.
+    fn hidden(&self) -> Pixels {
+        let drawn = self.scroll.max_offset().y;
+        if drawn > px(0.) { drawn } else { self.hidden }
+    }
+
+    fn scroll_by(&self, by: Pixels) {
+        let past = (-self.scroll.offset().y + by).clamp(px(0.), self.hidden());
+        self.scroll.set_offset(point(px(0.), -past));
+    }
+
+    /// The message, which fades where it goes on.
+    fn text(&self, style: &Style, cx: &mut Context<Self>) -> impl IntoElement {
+        let past = -self.scroll.offset().y;
+        let surface = style.shell.surface;
+        let shade = |top: bool| {
+            let hidden = if top { past } else { self.hidden() - past };
+            let share = (hidden / PAGE_FADE).clamp(0., 1.);
+            let angle = if top { 180. } else { 0. };
+            let fade =
+                linear_gradient(angle, linear_color_stop(surface, 0.), linear_color_stop(surface.opacity(0.), 1.));
+            let end = div().absolute().left_0().right_0().h(PAGE_FADE).bg(fade).opacity(share);
+            (share > 0.).then(|| if top { end.top_0() } else { end.bottom_0() })
+        };
+        let text = style
+            .text(div(), Type::Body)
+            .id("text")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(self.message.clone());
+        div()
+            .relative()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(text)
+            .children([true, false].into_iter().filter_map(shade))
     }
 
     /// How far the entry is from its place after a wrong answer.
@@ -528,16 +594,7 @@ impl Render for Auth {
             .text_color(style.shell.text)
             .text_center()
             .child(style.text(div(), Type::Title).flex_none().child(words::AUTHENTICATION))
-            .child(
-                style
-                    .text(div(), Type::Body)
-                    .id("text")
-                    .w_full()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.message.clone()),
-            )
+            .child(self.text(&style, cx))
             .child(avatar(self.who.as_ref(), &style))
             .child(style.text(div(), Type::Title).flex_none().max_w_full().truncate().child(name))
             .child(self.entry(&style, window, shake))

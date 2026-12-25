@@ -104,7 +104,8 @@ pub fn plain(name: &str) -> SharedString {
     if name.is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
 }
 
-/// What another program has written, in one line that turns nothing round and ends after so many letters.
+/// What another program has written, in one line that turns nothing round. Of a longer one the middle is left out, since
+/// a command can have what matters at its end.
 pub fn clean(text: &str, longest: usize) -> String {
     let is_hidden = |letter: &char| {
         letter.is_control()
@@ -112,12 +113,16 @@ pub fn clean(text: &str, longest: usize) -> String {
                 | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
     let spaced = text.chars().map(|letter| if letter.is_whitespace() { ' ' } else { letter });
-    let mut letters = spaced.filter(|letter| !is_hidden(letter));
-    let mut kept: String = letters.by_ref().take(longest).collect();
-    if letters.next().is_some() {
-        kept.push('\u{2026}');
+    let text: String = spaced.filter(|letter| !is_hidden(letter)).collect();
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let letters = line.chars().count();
+    if letters <= longest {
+        return line;
     }
-    kept.trim().to_owned()
+    let half = longest / 2;
+    let part = |from| line.chars().skip(from).take(half).collect::<String>();
+    let (start, end) = (part(0), part(letters - half));
+    format!("{} \u{2026} {}", start.trim_end(), end.trim_start())
 }
 
 #[cfg(test)]
@@ -126,9 +131,9 @@ mod tests {
 
     #[test]
     fn what_a_program_writes_stays_in_its_line_and_turns_nothing_round() {
-        assert_eq!(clean("run `a'\nas \u{202e}toor\u{200b}\u{1b}[1m", 80), "run `a' as toor[1m");
+        assert_eq!(clean("run `a'\n  as \u{202e}toor\u{200b}\u{1b}[1m", 80), "run `a' as toor[1m");
         assert_eq!(clean("abcdef", 6), "abcdef");
-        assert_eq!(clean("abcdefg", 6), "abcdef\u{2026}");
+        assert_eq!(clean("abcdefghi", 6), "abc \u{2026} ghi");
         assert_eq!(plain("\u{202e}\n"), words::UNKNOWN_APP);
     }
 }

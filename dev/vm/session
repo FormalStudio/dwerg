@@ -859,6 +859,14 @@ def polkit_asks_who_the_user_is(m):
     answer(lab.PASSWORD)
     ends("0\nended 0")
 
+    # The shell is the first that wants polkit, so its registration is what starts it.
+    m.guest.root("systemctl stop polkit.service")
+    m.guest.root("pkill -KILL -u lab -x dwerg-shell")
+    m.until("the shell has registered", "systemctl is-active -q polkit.service", 60)
+    ask()
+    answer(lab.PASSWORD)
+    ends("0\nended 0")
+
     ask()
     m.guest("key", keys="Escape")
     ends("ended 126")

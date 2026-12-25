@@ -7,7 +7,7 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{Receiver, Sender, channel},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_io::block_on;
@@ -15,14 +15,18 @@ use dwerg_test::{Desk, Image, Report, golden};
 use zbus::{
     Connection,
     connection::Builder,
+    fdo::DBusProxy,
     interface,
     message::Header,
+    names::BusName,
     zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value},
 };
 
-use crate::stage::{ENTER, ESCAPE, Scene, Stage, TAB};
+use crate::stage::{DOWN, ENTER, ESCAPE, Scene, Stage, TAB};
 
 const LONG: Duration = Duration::from_secs(30);
+const POLKIT: &str = "org.freedesktop.PolicyKit1";
+const AUTHORITY: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 /// The keys of `asdf`, which is the password.
 const RIGHT: [u32; 4] = [30, 31, 32, 33];
@@ -36,20 +40,43 @@ impl Drop for Daemon {
     }
 }
 
-struct Authority(Sender<(String, String, String)>);
+/// Who has registered, with which path and for which session.
+type Registered = (String, String, String);
+
+/// A polkitd, which has at most one agent for a session and forgets it when that leaves the bus.
+struct Authority {
+    tells: Sender<Registered>,
+    agent: Option<String>,
+}
 
 #[interface(name = "org.freedesktop.PolicyKit1.Authority")]
 impl Authority {
-    fn register_authentication_agent(
-        &self,
+    async fn register_authentication_agent(
+        &mut self,
         #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] bus: &Connection,
         subject: (String, HashMap<String, OwnedValue>),
         _language: &str,
         path: &str,
-    ) {
+    ) -> zbus::fdo::Result<()> {
+        if let Some(agent) = &self.agent {
+            let agent = BusName::try_from(&**agent).unwrap();
+            if DBusProxy::new(bus).await?.name_has_owner(agent).await? {
+                return Err(zbus::fdo::Error::Failed("an agent already exists for the given subject".into()));
+            }
+        }
         let session = <&str>::try_from(&subject.1["session-id"]).unwrap().to_owned();
-        self.0.send((header.sender().unwrap().to_string(), path.into(), session)).unwrap();
+        let agent = header.sender().unwrap().to_string();
+        self.agent = Some(agent.clone());
+        self.tells.send((agent, path.into(), session)).unwrap();
+        Ok(())
     }
+}
+
+/// One that has just started and has no name yet.
+fn polkitd(address: &str, tells: Sender<Registered>, agent: Option<String>) -> Connection {
+    let builder = Builder::address(address).unwrap();
+    block_on(builder.serve_at(AUTHORITY, Authority { tells, agent }).unwrap().build()).unwrap()
 }
 
 struct Logind;
@@ -94,11 +121,26 @@ fn attempt(mut wire: UnixStream, heard: &Sender<[String; 3]>) {
     wire.write_all(said.as_bytes()).ok();
 }
 
+/// What there is of polkit when the shell starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Polkit {
+    /// The bus starts it for the first one that calls it.
+    Starts,
+    /// Nothing, and it comes later.
+    Comes,
+    /// It has another agent for the session, which goes later.
+    HasOther,
+}
+
 struct Asked {
     stage: Stage,
     polkit: Connection,
+    _logind: Connection,
+    address: String,
     /// The agent's name on the bus and its path.
     agent: (String, String),
+    registers: Sender<Registered>,
+    registered: Receiver<Registered>,
     heard: Receiver<[String; 3]>,
     _daemon: Daemon,
     folder: tempfile::TempDir,
@@ -108,10 +150,21 @@ type Answer = Receiver<zbus::Result<()>>;
 
 impl Asked {
     fn start(style: &str, output: &str) -> Self {
+        Self::start_with(Polkit::Starts, style, output)
+    }
+
+    fn start_with(there: Polkit, style: &str, output: &str) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let address = format!("unix:path={}", folder.path().join("bus").display());
         let mut command = Command::new("dbus-daemon");
         command.args(["--session", "--nofork", "--print-address", "--address", &address]);
+        let (services, called) = (folder.path().join("dbus-1/services"), folder.path().join("called"));
+        std::fs::create_dir_all(&services).unwrap();
+        let service = format!("[D-BUS Service]\nName={POLKIT}\nExec=/usr/bin/touch {}\n", called.display());
+        if there == Polkit::Starts {
+            std::fs::write(services.join("polkit.service"), service).unwrap();
+        }
+        command.env("XDG_DATA_HOME", folder.path());
         #[allow(
             clippy::disallowed_methods,
             reason = "this process is no compositor that has to protect what it starts"
@@ -120,12 +173,26 @@ impl Asked {
         // It listens once it has said where.
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut String::new()).unwrap();
         let (registers, registered) = channel();
+        let other = block_on(Builder::address(&*address).unwrap().build()).unwrap();
+        let has = (there == Polkit::HasOther).then(|| other.unique_name().unwrap().to_string());
+        let polkit = polkitd(&address, registers.clone(), has);
+        let starts = polkit.clone();
+        let calls = called.clone();
+        let named = std::thread::spawn(move || {
+            let begin = Instant::now();
+            while !calls.exists() && begin.elapsed() < LONG {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            block_on(starts.request_name(POLKIT)).unwrap();
+        });
         let builder = Builder::address(&*address).unwrap();
-        let builder = builder.serve_at("/org/freedesktop/PolicyKit1/Authority", Authority(registers)).unwrap();
         let builder = builder.serve_at("/org/freedesktop/login1", Logind).unwrap();
         let builder = builder.serve_at("/org/freedesktop/login1/user/self", User).unwrap();
-        let builder = builder.name("org.freedesktop.PolicyKit1").unwrap().name("org.freedesktop.login1").unwrap();
-        let polkit = block_on(builder.build()).unwrap();
+        let logind = block_on(builder.name("org.freedesktop.login1").unwrap().build()).unwrap();
+        if there == Polkit::HasOther {
+            std::fs::write(&called, "").unwrap();
+            named.join().unwrap();
+        }
         let (hears, heard) = channel();
         let socket = folder.path().join("helper");
         helper(&socket, hears);
@@ -135,20 +202,49 @@ impl Asked {
         let settings = format!("appearance.style = {style:?}");
         let scene = Scene { outputs: &[output], settings: &settings, environment: &environment, ..Scene::default() };
         let stage = scene.open();
-        let (name, path, session) = registered.recv_timeout(LONG).unwrap();
+        if there != Polkit::Starts {
+            std::thread::sleep(Duration::from_millis(1500));
+            assert!(registered.try_recv().is_err());
+            std::fs::write(&called, "").unwrap();
+        }
+        drop(other);
+        let agent = Default::default();
+        let mut asked = Self {
+            stage,
+            polkit,
+            _logind: logind,
+            address,
+            agent,
+            registers,
+            registered,
+            heard,
+            _daemon: Daemon(child),
+            folder,
+        };
+        asked.registers();
+        asked
+    }
+
+    /// Waits until the shell has registered.
+    fn registers(&mut self) {
+        let (name, path, session) = self.registered.recv_timeout(LONG).unwrap();
         assert_eq!(session, "c7");
-        Self { stage, polkit, agent: (name, path), heard, _daemon: Daemon(child), folder }
+        self.agent = (name, path);
+    }
+
+    fn ask(&self, cookie: &str) -> Answer {
+        self.ask_to(cookie, "/usr/bin/pacman -Syu")
     }
 
     /// polkit asks for root's password, and hears in its own time how that ended.
-    fn ask(&self, cookie: &str) -> Answer {
+    fn ask_to(&self, cookie: &str, command: &str) -> Answer {
         let (tells, told) = channel();
+        let text = format!("Authentication is needed to run `{command}' as the super user");
         let (bus, (name, path), cookie) = (self.polkit.clone(), self.agent.clone(), cookie.to_owned());
         std::thread::spawn(move || {
             let user = |id: u32| ("unix-user", HashMap::from([("uid", Value::from(id))]));
             let details = HashMap::<&str, &str>::new();
-            let text = "Authentication is needed to run `/usr/bin/pacman -Syu' as the super user";
-            let what = ("org.freedesktop.policykit.exec", text, "", details, &*cookie, vec![user(0)]);
+            let what = ("org.freedesktop.policykit.exec", &*text, "", details, &*cookie, vec![user(0)]);
             let asks = bus.call_method(Some(&*name), &*path, Some(AGENT), "BeginAuthentication", &what);
             tells.send(block_on(asks).map(drop)).ok();
         });
@@ -205,6 +301,17 @@ fn the_dialog_in_dark_and_light() {
 }
 
 #[test]
+fn a_command_without_room_for_all_of_it_can_be_read_to_its_end() {
+    let asked = Asked::start("dark", "800x600");
+    let words: String = (0..200).map(|n| format!("word{n} ")).collect();
+    let _answer = asked.ask_to("1", &format!("/usr/bin/sh -c {words}the-end"));
+    asked.wait(true);
+    golden!("auth", "long-start", asked.picture());
+    asked.write(&[DOWN; 30]);
+    golden!("auth", "long-end", asked.picture());
+}
+
+#[test]
 fn a_wrong_password_is_asked_for_again_and_the_right_one_is_the_end() {
     let asked = Asked::start("dark", "800x600");
     let answer = asked.ask("cookie of one");
@@ -246,7 +353,7 @@ fn enter_for_the_program_before_sends_nothing() {
     let answer = asked.ask("1");
     let desk: &Desk = &asked.stage.desk;
     desk.until("the dialog is open", |report| is_open(report, "authentication"));
-    let begin = std::time::Instant::now();
+    let begin = Instant::now();
     [ENTER, ESCAPE].iter().for_each(|key| asked.stage.press(*key));
     // On a slow machine that was not soon after it.
     if begin.elapsed() < Duration::from_millis(300) {
@@ -263,6 +370,51 @@ fn polkit_takes_its_question_back() {
     let (name, path) = &asked.agent;
     block_on(asked.polkit.call_method(Some(&**name), &**path, Some(AGENT), "CancelAuthentication", &"1")).unwrap();
     asked.wait(false);
+}
+
+#[test]
+fn a_polkit_that_registering_has_started_can_ask() {
+    let asked = Asked::start("dark", "800x600");
+    let _answer = asked.ask("1");
+    asked.wait(true);
+    assert!(asked.registered.try_recv().is_err());
+}
+
+#[test]
+fn a_polkit_that_comes_later_or_has_another_agent_first_can_ask() {
+    for there in [Polkit::Comes, Polkit::HasOther] {
+        let asked = Asked::start_with(there, "dark", "800x600");
+        let _answer = asked.ask("1");
+        asked.wait(true);
+    }
+}
+
+#[test]
+fn a_polkit_that_has_started_again_can_ask() {
+    let mut asked = Asked::start("dark", "800x600");
+    let _lost = asked.ask("1");
+    asked.wait(true);
+    block_on(asked.polkit.release_name(POLKIT)).unwrap();
+    asked.wait(false);
+    asked.polkit = polkitd(&asked.address, asked.registers.clone(), None);
+    block_on(asked.polkit.request_name(POLKIT)).unwrap();
+    let agent = asked.agent.clone();
+    asked.registers();
+    assert_eq!(asked.agent, agent);
+    let _answer = asked.ask("2");
+    asked.wait(true);
+}
+
+#[test]
+fn polkit_can_ask_after_something_that_nobody_can_read() {
+    let mut asked = Asked::start("dark", "800x600");
+    let (name, path) = asked.agent.clone();
+    let broken = asked.polkit.call_method(Some(&*name), &*path, Some(AGENT), "BeginAuthentication", &"what?");
+    assert!(block_on(broken).is_err());
+    asked.registers();
+    assert_ne!(asked.agent.0, name);
+    let _answer = asked.ask("1");
+    asked.wait(true);
 }
 
 #[test]

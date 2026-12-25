@@ -9,9 +9,11 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
-use async_io::Async;
+use async_io::{Async, Timer};
+use futures_lite::future;
 use zbus::{
     Connection, MatchRule, Message, MessageStream,
     connection::Builder,
@@ -26,6 +28,11 @@ const AUTHORITY: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AGENT: &str = "org.freedesktop.PolicyKit1.AuthenticationAgent";
 /// Our own path.
 const PATH: &str = "/org/dwerg/PolicyKit1/AuthenticationAgent";
+/// How the bus answers for somebody who is not there and whom it can not start.
+const ABSENT: [&str; 2] = ["org.freedesktop.DBus.Error.ServiceUnknown", "org.freedesktop.DBus.Error.NameHasNoOwner"];
+/// How long to wait before each time that something is tried once more. After the last one nothing is, since a timer
+/// would wake the machine for ever.
+pub const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(9)];
 /// More than this is no line of the helper's.
 const LONGEST_LINE: usize = 64 * 1024;
 
@@ -79,12 +86,17 @@ pub struct Agent {
 pub struct Events {
     agent: Agent,
     messages: MessageStream,
-    /// polkitd's own name on the bus, while it is there.
+    /// The name on the bus of the polkitd that has our registration, while it is there.
     owner: Option<String>,
+    /// How often a polkitd that is there has refused the registration, until it is not tried any more.
+    refused: usize,
+    /// When it is tried again. polkitd does not say when the agent that it has instead goes.
+    again: Option<Timer>,
 }
 
 impl Agent {
-    /// Registers one for the session that the user sees. Only one can be there, and an error says so.
+    /// Has one ask in the session that the user sees, from when polkitd is there and has no other. An error says that
+    /// there is no bus or no session.
     pub async fn start(places: &Places) -> zbus::Result<(Self, Events)> {
         let bus = match &places.bus {
             Some(address) => Builder::address(&**address)?,
@@ -117,24 +129,21 @@ impl Agent {
         let display: OwnedValue = display.body().deserialize()?;
         let (session, _): (String, zbus::zvariant::OwnedObjectPath) = display.try_into()?;
         let agent = Self { bus, session };
-        agent.register().await?;
-        let owner = agent.owner().await;
-        Ok((agent.clone(), Events { agent, messages, owner }))
+        let mut events = Events { agent: agent.clone(), messages, owner: None, refused: 0, again: None };
+        events.register(POLKIT).await?;
+        Ok((agent, events))
     }
 
-    async fn register(&self) -> zbus::Result<()> {
+    /// Registers with the polkitd of this name, and returns the one on the bus that is only its own.
+    async fn register(&self, polkit: &str) -> zbus::Result<Option<String>> {
         let session = HashMap::from([("session-id", Value::from(&*self.session))]);
         let language = env::var("LC_ALL").or_else(|_| env::var("LC_MESSAGES")).or_else(|_| env::var("LANG"));
         let language = language.unwrap_or_else(|_| "C".into());
         let what = &(("unix-session", session), language, PATH);
         let authority = "org.freedesktop.PolicyKit1.Authority";
-        self.bus.call_method(Some(POLKIT), AUTHORITY, Some(authority), "RegisterAuthenticationAgent", what).await?;
-        Ok(())
-    }
-
-    async fn owner(&self) -> Option<String> {
-        let bus = DBusProxy::new(&self.bus).await.ok()?;
-        Some(bus.get_name_owner(POLKIT.try_into().ok()?).await.ok()?.to_string())
+        let answer =
+            self.bus.call_method(Some(polkit), AUTHORITY, Some(authority), "RegisterAuthenticationAgent", what).await?;
+        Ok(answer.header().sender().map(ToString::to_string))
     }
 
     /// The helper has told polkitd that it is them.
@@ -152,13 +161,45 @@ impl Agent {
 impl Events {
     /// The next one, or an error when the bus is gone.
     pub async fn next(&mut self) -> zbus::Result<Event> {
-        while let Some(message) = self.messages.next().await {
-            let message = message?;
-            if let Some(event) = self.event(message).await? {
-                return Ok(event);
+        loop {
+            let (messages, again) = (&mut self.messages, &mut self.again);
+            let said = async { Some(messages.next().await) };
+            let late = async {
+                match again {
+                    Some(timer) => timer.await,
+                    None => future::pending().await,
+                };
+                None
+            };
+            match future::or(said, late).await {
+                Some(Some(message)) => {
+                    if let Some(event) = self.event(message?).await? {
+                        return Ok(event);
+                    }
+                }
+                Some(None) => return Err(zbus::Error::InputOutput(Arc::new(io::ErrorKind::BrokenPipe.into()))),
+                None => self.register(POLKIT).await?,
             }
         }
-        Err(zbus::Error::InputOutput(Arc::new(io::ErrorKind::BrokenPipe.into())))
+    }
+
+    /// Registers with the polkitd of this name. One that is not there is waited for, and one that refuses is asked again.
+    async fn register(&mut self, polkit: &str) -> zbus::Result<()> {
+        self.again = None;
+        match self.agent.register(polkit).await {
+            Ok(owner) => (self.owner, self.refused) = (owner, 0),
+            Err(zbus::Error::MethodError(error, ..)) if ABSENT.contains(&error.as_str()) => {}
+            Err(error @ zbus::Error::MethodError(..)) if self.owner.is_none() => {
+                self.again = AGAIN.get(self.refused).map(|wait| Timer::after(*wait));
+                self.refused += 1;
+                if self.again.is_none() {
+                    tracing::warn!("polkit asks somebody else until it starts again: {error}");
+                }
+            }
+            Err(error @ zbus::Error::MethodError(..)) => tracing::debug!("a polkit that has gone: {error}"),
+            Err(error) => return Err(error),
+        }
+        Ok(())
     }
 
     async fn event(&mut self, message: Message) -> zbus::Result<Option<Event>> {
@@ -166,14 +207,20 @@ impl Events {
         let (sender, member) = (header.sender().map(|name| name.as_str()), header.member().map(|name| name.as_str()));
         if message.message_type() == Type::Signal {
             let (Some("org.freedesktop.DBus"), Some("NameOwnerChanged")) = (sender, member) else { return Ok(None) };
-            let (name, _, new): (String, String, String) = message.body().deserialize()?;
-            if name != POLKIT {
+            let (name, old, new): (String, String, String) = message.body().deserialize()?;
+            // Where registering is what started polkitd, or it has started again meanwhile, this comes after the
+            // registration that it is older than. polkitd refuses a second one.
+            let is_news =
+                if new.is_empty() { self.owner.as_ref() == Some(&old) } else { self.owner.as_ref() != Some(&new) };
+            if name != POLKIT || !is_news {
                 return Ok(None);
             }
-            self.owner = Some(new).filter(|new| !new.is_empty());
-            if self.owner.is_some() {
-                // It knows of nobody after it has started again.
-                self.agent.register().await?;
+            if self.owner == Some(old) {
+                self.owner = None;
+            }
+            if !new.is_empty() {
+                self.refused = 0;
+                self.register(&new).await?;
             }
             return Ok(Some(Event::Gone));
         }
