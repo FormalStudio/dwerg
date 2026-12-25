@@ -12,6 +12,7 @@
 //! | `memory` | 1G |
 //! | `input` | 2B |
 //! | `overview` | 1F |
+//! | `displays` | 2T |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `settings` | 2G |
@@ -29,6 +30,7 @@ mod binary;
 mod costs;
 mod damage;
 mod dash;
+mod displays;
 mod frame_ring;
 mod frames;
 mod guests;

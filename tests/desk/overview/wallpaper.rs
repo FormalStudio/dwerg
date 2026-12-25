@@ -153,6 +153,29 @@ fn one_picture_goes_over_all_displays() {
     two();
 }
 
+/// The clock stands still while the worker makes the picture, so the wait for it cannot end first.
+#[test]
+fn a_display_on_its_way_is_lit_with_its_part_of_one_picture() {
+    let [red, green] = [[200, 0, 0, 255], [0, 200, 0, 255]];
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Settings { toml: "[appearance]\nwallpaper-fit = \"span\"".into() });
+    hang(&desk, "halves.png", (1600, 600), |x, _| if x < 800 { red } else { green });
+    becomes(&desk, 1, (700, 300), green);
+    rest(&desk);
+    let all = desk.report().sent[1] + 800 * 600 * 4;
+    desk.control(&Command::Come { output: "800x600".into() });
+    let begin = Instant::now();
+    while desk.report().sent[1] < all {
+        assert!(begin.elapsed() < Duration::from_secs(60), "it does not come");
+        desk.advance(ms(0));
+    }
+    desk.advance(ms(60));
+    assert_eq!([desk.capture(1).at(700, 300), desk.capture(2).at(100, 300)], [green, green]);
+    desk.control(&Command::Lit { output: 2 });
+    becomes(&desk, 1, (700, 300), red);
+    assert_eq!(desk.capture(2).at(100, 300), green);
+}
+
 /// This display is 853 and a third logical pixels wide.
 #[test]
 fn one_picture_over_all_displays_reaches_the_last_pixel() {

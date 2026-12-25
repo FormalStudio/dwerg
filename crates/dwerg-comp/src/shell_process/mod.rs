@@ -56,6 +56,11 @@ impl ShellProcess {
         self.child.as_ref().map(Child::id)
     }
 
+    /// Whether the compositor was started without one.
+    pub(crate) fn is_none(&self) -> bool {
+        self.command.is_empty()
+    }
+
     /// The compositor's own Wayland socket.
     pub(crate) fn display(&self) -> &str {
         &self.display
@@ -214,6 +219,8 @@ impl State {
             self.at(now, State::start_shell_again);
             return;
         }
+        self.no_shell_draws();
+        let shell = &mut self.shell_process;
         shell.ends.retain(|end| now - *end < MINUTE);
         shell.ends.push(now);
         let often = shell.ends.len() >= LIMIT;

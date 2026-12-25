@@ -101,6 +101,9 @@ pub struct Job {
     /// thread waiting for 3 ms behind another program's, its own that drive the display too. A fixed display is not known to
     /// need that, and there a client that draws after its callback would come a refresh later.
     pub at_once: bool,
+    /// It is planned into what the others leave, and never moves one of them. For a display that was just lit: with room for
+    /// its frames, those of a display that stays would begin earlier and show older input.
+    pub gives_way: bool,
 }
 
 /// How long before it is seen a frame is done that [nobody waits for](Begins::Ahead), as a share of the shortest frame time
@@ -235,17 +238,34 @@ pub struct Busy {
 pub fn plan(now: Time, busy: &Busy, jobs: &[Job]) -> Vec<Schedule> {
     let now = nanoseconds(now);
     let jobs: Vec<_> = jobs.iter().filter(|job| job.pending != Some(Pending::Drawing)).collect();
+    let (last, first): (Vec<_>, Vec<_>) = jobs.iter().partition(|job| job.gives_way);
+    let (mut taken, mut plans) = (Taken::new(busy), BTreeMap::new());
+    for jobs in [first, last] {
+        let (more, those) = together(now, taken, &jobs);
+        taken = more;
+        plans.extend(those);
+    }
+
+    plans.retain(|output, _| !jobs.iter().any(|job| job.output == *output && job.pending.is_some()));
+    plans
+        .into_iter()
+        .map(|(output, (draw_at, shown_at))| Schedule { output, draw_at: time(draw_at), shown_at: time(shown_at) })
+        .collect()
+}
+
+/// Plans frames of which none gives way to another, into what is left.
+fn together(now: i64, left: Taken, jobs: &[&Job]) -> (Taken, Plans) {
     // Two frames that are due at almost the same moment have room for both margins or for one after the other. A smaller
     // margin may lose a frame, and no room does.
-    let (mut taken, mut plans, mut all) = fixed(now, busy, &jobs, 2);
+    let (mut taken, mut plans, mut all) = fixed(now, &left, jobs, 2);
     for halves in [1, 0] {
         if !all {
-            (taken, plans, all) = fixed(now, busy, &jobs, halves);
+            (taken, plans, all) = fixed(now, &left, jobs, halves);
         }
     }
 
     let mut variable: Vec<(i64, Option<Steps>, &Job)> = Vec::new();
-    for job in &jobs {
+    for job in jobs {
         if let Pace::Variable { from, steps } = job.pace {
             variable.push((nanoseconds(from), steps.filter(|steps| !steps.length.is_zero()), job));
         }
@@ -271,20 +291,18 @@ pub fn plan(now: Time, busy: &Busy, jobs: &[Job]) -> Vec<Schedule> {
         taken.add(work, draw_at);
         plans.insert(job.output, (draw_at, shown_at));
     }
-
-    plans.retain(|output, _| !jobs.iter().any(|job| job.output == *output && job.pending.is_some()));
-    plans
-        .into_iter()
-        .map(|(output, (draw_at, shown_at))| Schedule { output, draw_at: time(draw_at), shown_at: time(shown_at) })
-        .collect()
+    (taken, plans)
 }
 
+/// When the frame of each output is begun and seen.
+type Plans = BTreeMap<OutputId, (i64, i64)>;
+
 /// What is given away, when the frames are begun and seen, and whether each has the first deadline it could meet alone.
-type Fixed = (Taken, BTreeMap<OutputId, (i64, i64)>, bool);
+type Fixed = (Taken, Plans, bool);
 
 /// Plans the outputs with a fixed rate, with this many halves of their margins.
-fn fixed(now: i64, busy: &Busy, jobs: &[&Job], halves: i64) -> Fixed {
-    let (mut taken, mut plans, mut all) = (Taken::new(busy), BTreeMap::new(), true);
+fn fixed(now: i64, left: &Taken, jobs: &[&Job], halves: i64) -> Fixed {
+    let (mut taken, mut plans, mut all) = (left.clone(), BTreeMap::new(), true);
     let mut deadlines: Vec<(i64, i64, bool, &Job)> = Vec::new();
     for job in jobs {
         let Pace::Fixed { next, period } = job.pace else { continue };
@@ -342,7 +360,7 @@ impl Work {
 }
 
 /// What is given away of the thread and of each GPU, as starts and ends.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Taken {
     thread: Vec<(i64, i64)>,
     devices: BTreeMap<DeviceId, Vec<(i64, i64)>>,
@@ -434,6 +452,7 @@ mod tests {
             margin: MARGIN,
             usual: ms(3.),
             at_once: false,
+            gives_way: false,
         }
     }
 
@@ -502,6 +521,23 @@ mod tests {
         let jobs = [job(1, GPU, variable(16.)), job(2, GPU, fixed(16.5))];
         // At 11 it is too late to be done by 13.5, when the GPU belongs to the other one.
         assert_eq!(planned(11., &Busy::default(), &jobs), [(14.5, 18.5), (12.5, 16.5)]);
+    }
+
+    #[test]
+    fn a_display_that_was_just_lit_moves_no_frame_of_another() {
+        for stays in [fixed(16.), variable(16.)] {
+            let stays = job(1, GPU, stays);
+            let alone = planned(8., &Busy::default(), &[stays])[0];
+            assert_eq!(alone, (12., 16.));
+            for new in [15., 16., 16.5, 17., 20.] {
+                let new = Job { gpu: ms(4.), usual: ms(5.), ..job(2, GPU, fixed(new)) };
+                let with = |gives_way| planned(8., &Busy::default(), &[stays, Job { gives_way, ..new }]);
+                assert_eq!(with(true)[0], alone);
+                assert_eq!(with(true).len(), 2, "and it has a plan of its own");
+            }
+            let new = Job { gpu: ms(4.), usual: ms(5.), ..job(2, GPU, fixed(16.5)) };
+            assert!(planned(8., &Busy::default(), &[stays, new])[0].0 < 12., "as any other would");
+        }
     }
 
     #[test]

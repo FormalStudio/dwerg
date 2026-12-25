@@ -108,16 +108,13 @@ fn a_display_that_comes_while_the_screens_are_off_stays_dark() {
     card.plug(1, true);
     seat.lit(2);
     stay(&card, &[false, false]);
-    // As a monitor does that sleeps, and here there is no other one for a moment.
-    card.plug(1, false);
-    seat.lit(1);
-    card.plug(0, false);
-    seat.lit(0);
-    card.plug(0, true);
-    seat.lit(1);
+    // As a monitor does that sleeps, and here there is no other one for a moment. It is still an output for as long.
+    for (display, connected) in [(1, false), (0, false), (0, true), (1, true)] {
+        card.plug(display, connected);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(seat.report().outputs.len(), 2);
+    }
     stay(&card, &[false, false]);
-    card.plug(1, true);
-    seat.lit(2);
     seat.act(&Command::PowerNew(true));
     for output in [1, 2] {
         seat.act(&Command::Power { output, on: true });
