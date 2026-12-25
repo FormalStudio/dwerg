@@ -8,6 +8,7 @@ use crate::wm::{ESCAPE, button, grab, pointer};
 const CTRL: u32 = 29;
 const ENTER: u32 = 28;
 const UP: u32 = 103;
+const KEY_LEFT: u32 = 105;
 
 /// A hand takes a window by its upper edge at this point and has it at another one.
 fn carry(tiles: &mut Tiles, number: u32, from: (f64, f64), to: (f64, f64)) {
@@ -148,6 +149,21 @@ fn the_keys_put_a_window_among_the_others_too() {
     tiles.answer();
     tiles.rest();
     assert_eq!(places(&tiles), [THREE[0], THREE[2], THREE[1]]);
+}
+
+#[test]
+fn the_keys_pull_the_border_of_a_tile() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    key(&mut tiles, "Alt+F8");
+    // The first one only says which border.
+    for _ in 0..3 {
+        tap(&tiles, KEY_LEFT);
+        tiles.answer();
+    }
+    tap(&tiles, ENTER);
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(places(&tiles), [[0., 0., 620., 800.], [620., 0., 660., 400.], [620., 400., 660., 400.]]);
 }
 
 #[test]

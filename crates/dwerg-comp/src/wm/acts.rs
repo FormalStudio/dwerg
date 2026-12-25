@@ -49,7 +49,7 @@ impl State {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id) else { return can };
         let (state, fixed) = (window.state, window.max_size == Some(window.min_size));
-        let loose = !state.fullscreen && !state.maximized && (layout.is_free(window.workspace) || layout.floats(id));
+        let loose = !state.fullscreen && !state.maximized;
         can.set(WindowAction::Maximize, !state.fullscreen && !state.maximized && !fixed);
         can.set(WindowAction::Restore, !state.fullscreen && state.maximized);
         can.set(WindowAction::Move, loose);
