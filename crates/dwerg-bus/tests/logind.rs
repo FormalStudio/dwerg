@@ -11,7 +11,7 @@ use std::{
 };
 
 use dwerg_bus::Places;
-use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless};
+use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, input::HandEvent};
 use dwerg_test::program;
 use tempfile::TempDir;
 use zbus::{Connection, connection::Builder, fdo, interface, object_server::SignalEmitter, zvariant::OwnedObjectPath};
@@ -45,6 +45,10 @@ impl Drop for Daemon {
 
 fn address(dir: &Path) -> String {
     format!("unix:path={}", dir.join("bus").display())
+}
+
+fn key(compositor: &mut Compositor, key: u32, pressed: bool) {
+    compositor.state().hands_did(HandEvent::Key { key, pressed });
 }
 
 type Hints = Arc<Mutex<Vec<bool>>>;
@@ -135,12 +139,12 @@ impl Machine {
     fn unlock(&mut self) {
         let keys = self.dir.path().join("keys");
         self.until("the lock hears keys", |compositor| {
-            compositor.state().key(30, true);
-            compositor.state().key(30, false);
+            key(compositor, 30, true);
+            key(compositor, 30, false);
             std::fs::read_to_string(&keys).is_ok_and(|keys| !keys.is_empty())
         });
-        self.compositor.state().key(ENTER, true);
-        self.compositor.state().key(ENTER, false);
+        key(&mut self.compositor, ENTER, true);
+        key(&mut self.compositor, ENTER, false);
         self.until("it is unlocked", |compositor| !compositor.state().is_locked());
         std::fs::remove_file(keys).unwrap();
     }

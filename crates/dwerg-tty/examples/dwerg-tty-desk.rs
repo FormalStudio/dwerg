@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dwerg_bus::Places;
 use dwerg_comp::{Compositor, Options, backend::BackendError};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
@@ -29,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shell = arguments.collect();
     let options = Options { socket: Some(socket), control: Some(control), pointer: true, shell, ..Default::default() };
     let loops = std::env::var("DWERG_TTY_TEST").is_ok_and(|test| test == "loop");
-    let compositor = Compositor::new(options, |handle| {
+    let mut compositor = Compositor::new(options, |handle| {
         if loops {
             let forever = |_, _: &mut (), _: &mut _| {
                 let begin = Instant::now();
@@ -41,6 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         dwerg_tty::open(handle)
     })?;
+    let session = std::env::var("XDG_SESSION_ID").ok();
+    compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
     compositor.run()?;
     Ok(())
 }

@@ -4,17 +4,14 @@
 use std::{
     ffi::OsString,
     io,
-    os::{
-        fd::{AsRawFd as _, OwnedFd},
-        unix::net::UnixStream,
-    },
+    os::fd::OwnedFd,
     process::{Child, Command},
     time::Duration,
 };
 
 use dwerg_anim::Time;
 use rustix::{
-    io::{Errno, FdFlags},
+    io::Errno,
     process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
 };
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
@@ -73,7 +70,7 @@ impl State {
         self.lock.process.command = command;
     }
 
-    /// What it finds in `WAYLAND_DISPLAY`. That is only for GPUI, which looks for Wayland when it is there.
+    /// What it finds in `WAYLAND_DISPLAY`.
     pub(crate) fn set_lock_display(&mut self, display: &str) {
         self.lock.process.display = display.into();
     }
@@ -104,18 +101,12 @@ impl State {
         }
     }
 
-    /// With its own connection in `WAYLAND_SOCKET`, which is all that makes it the lock.
+    /// With its own connection, which is all that makes it the lock.
     fn spawn_lock(&mut self) -> io::Result<()> {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
         let mut command = Command::new(program);
-        command.args(arguments).env("WAYLAND_DISPLAY", &lock.display);
-        let (ours, theirs) = UnixStream::pair()?;
-        // std makes both ends close on exec. This one has to survive it, and no other process is started before it is closed
-        // here again.
-        rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
-        command.env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string());
-        let mut child = process::start(&mut command)?;
+        let (mut child, ours) = process::start_client(command.args(arguments), &lock.display)?;
         let pid = child.id();
         let process = match watched(&child) {
             Ok(process) => process,

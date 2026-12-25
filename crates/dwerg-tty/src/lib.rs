@@ -764,6 +764,7 @@ impl Backend for Tty {
 
     fn lock(&mut self) {
         self.lock.raise();
+        self.card.displays.screens_mut().for_each(|screen| screen.locks = true);
     }
 
     fn power(&mut self, output: OutputId, on: bool) {

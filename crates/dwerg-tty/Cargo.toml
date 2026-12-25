@@ -28,6 +28,7 @@ name = "dwerg-tty-desk"
 required-features = ["test-control"]
 
 [dev-dependencies]
+dwerg-bus.workspace = true
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol.workspace = true
 dwerg-test.workspace = true

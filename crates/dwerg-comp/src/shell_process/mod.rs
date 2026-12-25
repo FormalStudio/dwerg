@@ -6,16 +6,12 @@ mod scope;
 use std::{
     ffi::OsString,
     fmt, io,
-    os::unix::net::UnixStream,
     process::{Child, Command},
     time::Duration,
 };
 
 use dwerg_anim::Time;
-use rustix::{
-    io::FdFlags,
-    process::{Pid, PidfdFlags, pidfd_open},
-};
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
 pub(crate) use self::scope::in_a_scope;
@@ -115,13 +111,7 @@ impl State {
             (None, Command::new(program))
         };
         command.args(arguments).args(shell.plain.then_some(WITHOUT_PLUGINS));
-        let (ours, theirs) = UnixStream::pair()?;
-        // std makes both ends close on exec. The shell's end has to survive it, and no other process is started before
-        // it is closed here again.
-        rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
-        let socket = std::os::fd::AsRawFd::as_raw_fd(&theirs).to_string();
-        command.env("WAYLAND_DISPLAY", &shell.display).env("WAYLAND_SOCKET", socket);
-        let mut child = process::start(&mut command)?;
+        let (mut child, ours) = process::start_client(&mut command, &shell.display)?;
         // One that ends unheard would never be started again.
         if let Err(error) = self.when_ended(child.id(), Self::shell_ended) {
             child.kill()?;

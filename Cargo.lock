@@ -1591,6 +1591,7 @@ name = "dwerg-tty"
 version = "0.1.0"
 dependencies = [
  "drm-ffi",
+ "dwerg-bus",
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
