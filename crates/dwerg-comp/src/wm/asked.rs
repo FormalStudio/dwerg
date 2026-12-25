@@ -158,7 +158,7 @@ impl State {
                 && layout.is_over_panel(window.id)
                 && (window.id == used || self.window_output(window.id) == output)
         };
-        let over = layout.all_windows().find(covers).is_some_and(|film| of(film.id).as_ref() != Some(&client));
+        let over = layout.all_windows().filter(covers).any(|film| of(film.id).as_ref() != Some(&client));
         match when {
             When::Now(right) => right == Right::Started || !over,
             When::Before => false,

@@ -24,7 +24,11 @@ struct Two {
 }
 
 fn two() -> Two {
-    let desk = Desk::start(&["640x480"]);
+    two_on(&["640x480"])
+}
+
+fn two_on(displays: &[&str]) -> Two {
+    let desk = Desk::start(displays);
     let mut shell = shell(&desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
@@ -330,6 +334,23 @@ fn over_a_film_opens_only_what_the_user_started() {
     let (focus, _) = two.state();
     assert_eq!(two.desk.report().windows.last().map(|(id, app, _)| (*id, app.as_str())), Some((focus, "dwerg")));
     drop(started);
+}
+
+#[test]
+fn a_film_is_not_left_for_another_display_by_an_app_with_a_fullscreen_window_there() {
+    let mut two = two_on(&["640x480", "640x480"]);
+    let beside = two.first.output(1);
+    two.toplevels[0].set_fullscreen(Some(&beside));
+    two.first.sync();
+    two.toplevels[1].set_fullscreen(None);
+    two.second.sync();
+    click(&two.desk, 350., 150.);
+    let window = two.first.bare_window();
+    window.toplevel.set_fullscreen(Some(&beside));
+    two.first.paint(&window.surface, (640, 480), RED);
+    window.surface.commit();
+    two.first.sync();
+    assert_eq!(two.state(), (2, vec![3]));
 }
 
 #[test]

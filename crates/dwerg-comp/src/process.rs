@@ -1,7 +1,8 @@
 //! How the compositor runs as a process, and how it starts others.
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read},
     process::{Child, Command},
     time::Duration,
 };
@@ -35,9 +36,13 @@ pub(crate) fn started_since(process: i32, since: Duration) -> bool {
     started().is_some_and(|started| (started + 1.) / ticks > since.as_secs_f64())
 }
 
+/// How much of the environment of a process is looked through. An app says itself how long it is.
+const ENVIRONMENT: u64 = 1 << 20;
+
 /// A variable of the environment that a process was started with.
 pub(crate) fn variable(process: i32, name: &str) -> Option<String> {
-    let all = std::fs::read(format!("/proc/{process}/environ")).ok()?;
+    let mut all = Vec::new();
+    File::open(format!("/proc/{process}/environ")).ok()?.take(ENVIRONMENT).read_to_end(&mut all).ok()?;
     let value = |one: &[u8]| String::from_utf8(one.strip_prefix(name.as_bytes())?.strip_prefix(b"=")?.to_vec()).ok();
     all.split(|byte| *byte == 0).find_map(value)
 }
@@ -61,7 +66,7 @@ pub fn as_the_system_has_it<T>(start: impl FnOnce() -> io::Result<T>) -> io::Res
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 mod tests {
-    use std::process::Stdio;
+    use std::{io::Write, process::Stdio};
 
     use super::*;
 
@@ -71,8 +76,11 @@ mod tests {
         std::thread::sleep(LATER);
         let before = since_boot();
         let mut command = Command::new("cat");
-        command.env("DWERG_TEST", "a=b").stdin(Stdio::piped());
+        command.env("DWERG_TEST", "a=b").stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut cat = start(&mut command).unwrap();
+        // Its environment is there once it runs, which is a moment after it was started.
+        cat.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+        cat.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
         let [own, child] = [std::process::id(), cat.id()].map(|id| id as i32);
         assert!(
             started_since(child, before) && !started_since(own, before) && !started_since(child, since_boot() + LATER)
