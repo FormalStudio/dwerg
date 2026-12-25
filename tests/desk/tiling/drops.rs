@@ -65,11 +65,12 @@ fn a_tile_comes_loose_and_its_room_stays_open_until_it_lands_beside_another() {
     assert_eq!(place(&tiles.desk, 3)[2..], [300., 200.], "it has its own size in the hand");
     assert_eq!(places(&tiles)[..2], THREE[..2]);
 
-    let bare = pixel(&tiles, 300, 780);
-    tiles.desk.advance(ms(100));
-    assert_eq!(pixel(&tiles, 300, 780), bare, "there is no mark yet");
+    // Not far below the window, which is where the mark begins.
+    let bare = pixel(&tiles, 250, 700);
+    tiles.desk.advance(ms(150));
+    assert_eq!(pixel(&tiles, 250, 700), bare, "there is no mark yet");
     tiles.desk.advance(ms(500));
-    let marked = pixel(&tiles, 300, 780);
+    let marked = pixel(&tiles, 250, 700);
     assert_ne!(marked, bare);
     assert_eq!(pixel(&tiles, 340, 780), bare, "only where it goes");
     lets_go(&mut tiles);

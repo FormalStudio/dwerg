@@ -257,12 +257,15 @@ fn a_window_goes_with_its_dialog_and_by_a_finger_too() {
 #[test]
 fn a_preview_whose_window_closes_in_the_hand_leaves_nothing_behind() {
     let mut overview = Overview::new(&["1280x800"]);
-    overview.carry(1, (300., 60.));
+    let own = overview.workspace(1);
+    overview.carry(1, (1277., 400.));
     let window = overview.windows.remove(0);
     window.toplevel.destroy();
     window.xdg.destroy();
     window.surface.destroy();
     overview.app.sync();
+    overview.desk.advance(ms(1000));
+    assert_eq!(overview.last("Workspace", own, "active"), 1, "an empty hand brings nothing to the front");
     overview.lets_go();
     let picture = overview.desk.capture(1);
     assert!(picture.pixels.chunks(4).all(|pixel| pixel[2] != 0xe4), "none of it is left");
