@@ -13,7 +13,7 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use crate::output::Identity;
+use crate::{latch::Kind, output::Identity};
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -82,32 +82,26 @@ pub struct Plane {
 pub struct Wanted {
     /// Where.
     pub output: OutputId,
-    /// What moves in its next frame.
-    pub motion: Motion,
+    /// How early its next frame may be begun.
+    pub begins: Begins,
+    /// What that one is. Whether it comes after a rest is for the backend to know.
+    pub kind: Kind,
 }
 
-/// Whether a frame belongs to a motion that only the clock drives. Such a frame shows the same however early it is begun.
+/// How early a frame may be begun, on a display with a variable rate. On one with a fixed rate it is always late.
+///
+/// The earlier it is, the more room there is for a kernel that leaves a thread waiting, and the older is what the frame shows
+/// of the user's hands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Motion {
-    /// It does not, or the hand carries something in it too, which is where the hand was when the frame was begun.
+pub enum Begins {
+    /// As late as is safe. A hand waits for it, or may.
     #[default]
-    None,
-    /// It does not, and nobody touched anything for a while: a video for example. Nobody can feel how old it is.
-    Watched {
-        /// When it would be seen as long after it came as the last one was. None when that one was not watched.
-        due: Option<Time>,
-    },
-    /// It is the first one.
-    Starts,
-    /// It is a later one.
-    Runs,
-}
-
-impl Motion {
-    /// Whether a hand carries nothing in it, so that it may begin as soon as it can.
-    pub fn runs_by_the_clock(self) -> bool {
-        matches!(self, Self::Starts | Self::Runs)
-    }
+    Late,
+    /// [Some time](crate::latch::ahead) before that, if there is as much. It is never seen later for it. No hand waits, and
+    /// nobody can feel how old a video is.
+    Ahead,
+    /// As soon as there is a buffer for it. No hand waits, and what moves in it does so by the clock, so it shows the same.
+    AtOnce,
 }
 
 /// When the next frame of an output has to be made, and when it is seen.
@@ -126,8 +120,8 @@ pub struct Schedule {
 pub enum Submission {
     /// It looks like the last one, so it is not shown. The compositor goes on as if it had been.
     Unchanged,
-    /// It is seen at the time it was drawn for, and the backend says nothing more.
-    Timed,
+    /// It is seen at this time, and the backend says nothing more.
+    Timed(Time),
     /// The backend calls [`State::presented`](crate::State::presented) when it is seen.
     Queued,
 }

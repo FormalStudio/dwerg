@@ -119,13 +119,6 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let gbm = GbmDevice::new(fd.clone()).map_err(|e| failed("GBM", &e))?;
     // SAFETY: no other display is made from this device, and Smithay keeps it as long as the context.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| failed("EGL", &e))?;
-    // Mesa opens the render node a second time and leaves that file to every program that is started here, the shell and all
-    // apps, with the compositor's own pictures in it.
-    // SAFETY: it closes nothing, and what is meant for a program is given to it when it starts.
-    let closes = unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) };
-    if closes != 0 {
-        return Err(failed("the GPU's files", &std::io::Error::last_os_error()));
-    }
     let context = EGLContext::new_with_priority(&display, ContextPriority::High).map_err(|e| failed("EGL", &e))?;
     let formats: Vec<_> = context.dmabuf_render_formats().iter().copied().collect();
     // SAFETY: the context is new, so it is current on no other thread, and `Renderer` is not `Send`.
@@ -234,6 +227,14 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     };
     // Nothing is lit yet, so there is nothing to tell of it.
     tty.begin(&mut News::default());
+    // Mesa opens the render node a second time and leaves that file to every program that is started here, the shell and all
+    // apps, with the compositor's own pictures in it.
+    // SAFETY: it closes nothing, and what is meant for a program is given to it when it starts.
+    let closes = unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) };
+    if closes != 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::warn!(%error, "programs that are started get files of the GPU");
+    }
     Ok(Box::new(tty))
 }
 
@@ -507,7 +508,8 @@ impl Tty {
             let mode = mode.ok_or(Refusal::Taken)?;
             let info = describe(&what.monitor, what.id, &mode);
             let planes = Planes::new(&self.card.gbm, compositor.surface().planes(), &self.card.formats);
-            let mut screen = Screen::new(info, what.crtc, mode, compositor, planes, vrr, what.connector);
+            let mut screen =
+                Screen::new(info, what.crtc, mode, compositor, planes, vrr, what.connector, &self.report.driver);
             screen.did.hdr = what.monitor.hdr;
             Ok((Box::new(screen), place))
         });
@@ -674,12 +676,12 @@ impl Backend for Tty {
     }
 
     fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
-        let displays = &self.card.displays;
+        let displays = &mut self.card.displays;
         if !displays.ours() {
             return Vec::new();
         }
-        let wanted = |screen: &Screen| wanted.iter().find(|wanted| wanted.output == screen.info.id);
-        let jobs: Vec<_> = displays.lit().filter_map(|screen| screen.job(now, wanted(screen)?.motion)).collect();
+        let jobs: Vec<_> =
+            wanted.iter().filter_map(|wanted| displays.lit_mut(wanted.output)?.job(now, wanted)).collect();
         let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
         let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
         latch::plan(now, &busy, &jobs)
@@ -723,7 +725,7 @@ impl Backend for Tty {
             }
             return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
-        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew), frame.moving);
+        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew));
         tracing::trace!(output = screen.info.name, number, ?counters, "a frame is handed over");
         if let Some(flight) = &mut screen.flight {
             flight.overlaid = overlaid;

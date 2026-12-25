@@ -37,6 +37,8 @@ pub struct Display {
     pub frames: u64,
     /// Those that were seen later than planned.
     pub missed: u64,
+    /// Those of them that were ready in time, on a display that takes frames at steps and not at each.
+    pub refused: u64,
     /// Those with a variable rate.
     pub variable: u64,
     /// Whether the driver, or the display, has none.

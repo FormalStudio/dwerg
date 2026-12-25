@@ -21,7 +21,9 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Motion, Schedule, Submission, Submitted, Wanted},
+    backend::{Begins, Schedule, Submission, Submitted, Wanted},
+    fifo::may_tear,
+    latch::Kind as Cost,
     scanout::Scanout,
     surface::{root_of, wants_frame},
 };
@@ -48,6 +50,8 @@ pub struct FrameRecord {
     pub drawn_at: Time,
     /// The time it shows.
     pub shown_at: Time,
+    /// When it was seen, as far as that is known when it is drawn. Else the same.
+    pub seen_at: Time,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// What it cost.
@@ -98,12 +102,13 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
-    /// What moves in the next one, as far as is known.
-    motion: Motion,
-    /// When there was something new for the next one.
-    came: Time,
-    /// The same of the last one, if that was only [watched](Motion::Watched), and how long after it that was seen.
-    watched: Option<(Time, Duration)>,
+    /// What the next one is, as far as is known.
+    kind: Cost,
+    /// The overview was on its way in the last one.
+    overview: bool,
+    /// The last one had a window that hands may play in with a gamepad, of which nothing is known here: one that fills the
+    /// output, a game, or one that tears.
+    played: bool,
     /// How many frames in a row could not be drawn or shown.
     failed: u32,
     feedback: Option<OutputPresentationFeedback>,
@@ -129,9 +134,6 @@ pub(crate) struct Frames {
 
 /// How often a frame that could not be drawn or shown is tried again. After that the output waits for something new.
 const TRIES: u32 = 8;
-
-/// How long after the last touch of a device nobody can feel how old a frame is.
-const WATCHED: Duration = Duration::from_millis(500);
 
 /// How long an output rests after so many frames in a row that could not be drawn, when memory ran out for example, or that
 /// the display did not take: 20 ms after the first and 2.5 s after the last that is tried again, or 5 s for all of them.
@@ -185,21 +187,20 @@ impl State {
         }
     }
 
-    /// Notes that an output is different, and says whether that is news. A motion that starts is, also when the next frame has
-    /// its time already: it has to be begun earlier.
+    /// Notes that an output is different, and says whether that is news. An overview that opens or closes is, also when the
+    /// next frame has its time already: it has to be begun earlier. Whether anything else moves is only looked for once for
+    /// each frame, since that goes through the whole scene, and a client may commit a thousand times before the next one.
     fn mark(&mut self, output: OutputId) -> bool {
-        let now = self.now();
+        let (now, overview) = (self.now(), self.desktop.overview_moves());
         let progress = self.frames.outputs.entry(output).or_default();
         let known = std::mem::replace(&mut progress.dirty, true);
-        if !known {
-            progress.came = now;
+        let before = progress.kind;
+        if overview && !progress.overview {
+            progress.kind = Cost::Opens;
+        } else if !known && !progress.moving && self.scene.sample(output, now).is_some_and(|frame| frame.moving) {
+            progress.kind = Cost::Starts;
         }
-        if progress.moving || progress.motion == Motion::Starts {
-            return false;
-        }
-        let starts = self.scene.sample(output, now).is_some_and(|frame| frame.moving);
-        progress.motion = if starts { Motion::Starts } else { Motion::None };
-        !known || starts
+        !known && !progress.moving || progress.kind != before
     }
 
     /// Plans the next frame of every output that has something new to show, together, and moves the ones that have not
@@ -208,13 +209,15 @@ impl State {
     pub fn replan(&mut self) {
         let now = self.now();
         let wants = self.frames.outputs.iter().filter(|(_, progress)| progress.wants());
-        let rests = self.hand_rests(now);
+        let waits = self.input.waiting.waits(now);
+        let begins = |progress: &Progress| match progress.kind {
+            _ if waits || progress.played => Begins::Late,
+            Cost::Opens | Cost::Starts => Begins::AtOnce,
+            _ if progress.moving => Begins::AtOnce,
+            _ => Begins::Ahead,
+        };
         let wanted: Vec<_> = wants
-            .map(|(output, progress)| {
-                let due = progress.watched.map(|(_, took)| progress.came + took);
-                let watched = rests && progress.motion == Motion::None;
-                Wanted { output: *output, motion: if watched { Motion::Watched { due } } else { progress.motion } }
-            })
+            .map(|(output, progress)| Wanted { output: *output, begins: begins(progress), kind: progress.kind })
             .collect();
         let plans = self.backend.plan(&wanted, now);
         for Wanted { output, .. } in wanted {
@@ -236,14 +239,14 @@ impl State {
         }
     }
 
-    /// Whether nobody has touched a device for a while.
-    fn hand_rests(&self, now: Time) -> bool {
-        now > self.seats.hand_at + WATCHED
+    /// Whether an output shows a window that hands may play in without a word to the compositor.
+    fn is_played(&self, output: OutputId, frame: &Frame) -> bool {
+        let plays = |root: &WlSurface| self.xdg.window(root).is_some() && (self.is_game(root) || may_tear(root));
+        frame.fullscreen.is_some() || self.shown(output).any(plays)
     }
 
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
         let drawn_at = self.now();
-        let rests = self.hand_rests(drawn_at);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         // What is let go of now belongs to this frame, and plans no other one.
         progress.stage = Stage::Drawn;
@@ -252,9 +255,8 @@ impl State {
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
-        progress.watched =
-            (rests && progress.motion == Motion::None).then(|| (progress.came, shown_at - progress.came));
-        progress.motion = Motion::None;
+        progress.kind = Cost::Follows;
+        progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
         let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
         frame.cursor = self.cursor_node(output);
@@ -271,13 +273,15 @@ impl State {
         progress.stage = Stage::Drawn;
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
-        if frame.moving && !carried {
-            progress.motion = Motion::Runs;
-        }
         let device = self.outputs.info(output).map(|info| info.device);
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
+        let played = self.is_played(output, &frame);
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            progress.played = played;
+        }
         let changed = submission != Submission::Unchanged;
+        let seen_at = if let Submission::Timed(at) = submission { at } else { shown_at };
         let captured = self.capture(output, &frame);
         let scanout = self.scanout(output, &frame, way);
         *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
@@ -287,6 +291,7 @@ impl State {
                 output,
                 drawn_at,
                 shown_at,
+                seen_at,
                 changed,
                 counters,
                 scanout,
@@ -308,8 +313,8 @@ impl State {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
-            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true };
-            self.at(shown_at, move |state| state.presented(output, presented));
+            let presented = Presented { at: seen_at, sequence: 0, kind: Kind::Vsync, seen: true };
+            self.at(seen_at, move |state| state.presented(output, presented));
         }
         if moves {
             self.refresh_pointer();
@@ -461,9 +466,6 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
-        if let Some((came, took)) = &mut progress.watched {
-            *took = presented.at - *came;
-        }
         if presented.seen {
             progress.shows_again(output);
         }
