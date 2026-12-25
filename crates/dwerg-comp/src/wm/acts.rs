@@ -16,23 +16,23 @@ pub(super) fn way(side: Side) -> (f64, f64) {
     }
 }
 
-/// The nearest of these that is wholly on one side of a rectangle and shares a part of that side with it.
+/// The nearest of these that is on one side of a rectangle and shares a part of that side with it. Of two that are as near
+/// it is the one that shares more.
 fn beside<T: Copy>(of: Rect, side: Side, others: impl Iterator<Item = (T, Rect)>) -> Option<T> {
-    let shares = |a: f64, long: f64, b: f64, other: f64| a < b + other && b < a + long;
     let far = |other: Rect| match side {
         Side::Left => of.x - (other.x + other.width),
         Side::Right => other.x - (of.x + of.width),
         Side::Up => of.y - (other.y + other.height),
         Side::Down => other.y - (of.y + of.height),
     };
-    let there = others.filter(|(_, other)| {
-        far(*other) >= 0.
-            && match side {
-                Side::Left | Side::Right => shares(of.y, of.height, other.y, other.height),
-                Side::Up | Side::Down => shares(of.x, of.width, other.x, other.width),
-            }
-    });
-    there.min_by(|(_, a), (_, b)| far(*a).total_cmp(&far(*b))).map(|(what, _)| what)
+    let shares = |other: Rect| match side {
+        Side::Left | Side::Right => (of.y + of.height).min(other.y + other.height) - of.y.max(other.y),
+        Side::Up | Side::Down => (of.x + of.width).min(other.x + other.width) - of.x.max(other.x),
+    };
+    // With a scale that is no whole number two displays can overlap by a part of a pixel.
+    let there = others.filter(|(_, other)| far(*other) > -1. && shares(*other) > 0.);
+    let first = |a: Rect, b: Rect| far(a).total_cmp(&far(b)).then(shares(b).total_cmp(&shares(a)));
+    there.min_by(|(_, a), (_, b)| first(*a, *b)).map(|(what, _)| what)
 }
 
 const SIDES: [(WindowAction, Side); 4] = [
@@ -56,7 +56,8 @@ impl State {
         can.set(WindowAction::Resize, loose && !fixed);
         can.set(WindowAction::WorkspacePrevious, self.workspace_of(id, -1).is_some());
         can.set(WindowAction::WorkspaceNext, self.workspace_of(id, 1).is_some());
-        SIDES.into_iter().for_each(|(action, side)| can.set(action, self.output_beside(id, side).is_some()));
+        let beside = |side| self.output_beside(self.window_output(id)?, side);
+        SIDES.into_iter().for_each(|(action, side)| can.set(action, beside(side).is_some()));
         can
     }
 
@@ -87,15 +88,14 @@ impl State {
 
     /// Goes with a window to the workspace that the output on this side of its own shows.
     pub(crate) fn send_to_output(&mut self, id: WindowId, side: Side) {
-        let there = self.output_beside(id, side);
+        let there = self.window_output(id).and_then(|own| self.output_beside(own, side));
         if let Some(workspace) = there.and_then(|output| self.desktop.layout().active_workspace(output)) {
             self.apply(Command::MoveToWorkspace { window: id, workspace });
             self.apply(Command::ActivateWindow(id));
         }
     }
 
-    fn output_beside(&self, id: WindowId, side: Side) -> Option<OutputId> {
-        let own = self.window_output(id)?;
+    pub(crate) fn output_beside(&self, own: OutputId, side: Side) -> Option<OutputId> {
         let others = self.desktop.layout().outputs().map(|output| (output.id, output.rect));
         beside(self.outputs.rect(own)?, side, others.filter(|(id, _)| *id != own))
     }
@@ -138,5 +138,14 @@ mod tests {
         ];
         let on = |side| beside(of, side, all.into_iter());
         assert_eq!([Side::Left, Side::Right, Side::Up, Side::Down].map(on), [None, Some('r'), None, Some('d')]);
+    }
+
+    #[test]
+    fn a_laptop_below_two_displays_is_beside_the_one_that_it_shares_more_with() {
+        let laptop = Rect::new(1600., 1080., 1512., 982.);
+        // The second one ends a part of a pixel too low.
+        let above = [('l', Rect::new(0., 0., 1920., 1080.)), ('r', Rect::new(1920., 0., 1920., 1080.4))];
+        assert_eq!(beside(laptop, Side::Up, above.into_iter()), Some('r'));
+        assert_eq!(beside(above[1].1, Side::Down, [('p', laptop)].into_iter()), Some('p'));
     }
 }

@@ -7,7 +7,7 @@ use dwerg_layout::{Output, OutputId, Rect, WindowId};
 use dwerg_scene::{Content, Node, NodeId, Scene, Value};
 
 use super::DesktopState;
-use crate::State;
+use crate::{State, strip::Part};
 
 /// How far the overview has come when a window is seen on its own output only.
 const GONE: f64 = 0.2;
@@ -47,6 +47,10 @@ impl DesktopState {
     /// The node of a window on another output than its own, a new one if it had none, or none when it does not lie there.
     fn part(&self, scene: &mut Scene, id: WindowId, on: &Output, known: Option<NodeId>) -> Option<NodeId> {
         let own = self.windows.get(&id).filter(|shown| shown.output != on.id)?;
+        // A dialog of a column is where that is, also when that is past the end of its output.
+        if own.part != Part::None && !self.seen.contains_key(&id) {
+            return None;
+        }
         let rect = self.seen(id).filter(|_| self.layout.is_visible(id) && !self.layout.is_placed(id))?.rect;
         let Rect { x, y, width, height } = on.rect;
         if rect.x >= x + width || rect.x + rect.width <= x || rect.y >= y + height || rect.y + rect.height <= y {

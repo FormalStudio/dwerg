@@ -23,6 +23,7 @@
 //! | [`bus`] | What the thread that talks to D-Bus brings and hears | 2K |
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
+//! | [`strip`] | Windows that are laid out, and the strip that goes past an output | 2S |
 //! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
@@ -53,6 +54,7 @@ mod settings;
 pub mod shell;
 pub mod shell_process;
 mod state;
+pub mod strip;
 pub mod surface;
 pub mod sync;
 mod time;

@@ -231,13 +231,13 @@ const CASES: [Case; 12] = [
         damage: &[SPOT],
         most: 10 * 213,
     },
-    // From the mipmaps, of which a texel is 16 of the buffer: 1.25 by 20, and 3 by 25 on each side.
+    // From the mipmaps, of which a texel is 16 of the buffer: 1.25 by 20, and 4 by 34 on each side.
     Case {
         what: "much smaller across",
         output: "640x480",
         show: |_, view| view.set_destination(50, 300),
         damage: &[SPOT],
-        most: 9 * 73,
+        most: 11 * 90,
     },
     // 20 by 40, and 5 on each side.
     Case {

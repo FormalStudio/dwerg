@@ -22,7 +22,7 @@ use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
-pub(crate) use hands::Swiped;
+pub(crate) use hands::{FLING, Swiped};
 pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
@@ -106,6 +106,8 @@ pub struct DesktopState {
     play: bool,
     /// With reduced motion things are at their next place at once, and a cover hides that.
     still: bool,
+    /// What the layout changes now is there at once, because it follows a hand or a display.
+    jumps: bool,
     /// That cover is there now.
     covered: bool,
     /// The shell heard that the overview goes somewhere, and not yet that it is there.
@@ -139,6 +141,7 @@ impl DesktopState {
             overview: scene.add_progress(Motion::at(0.)),
             play: false,
             still: false,
+            jumps: false,
             covered: false,
             goes: false,
             cover: overview::Cover::default(),
@@ -202,7 +205,10 @@ impl State {
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
         // Windows that open and close by themselves have other commands.
-        let goes = matches!(command, Command::ActivateWindow(_) | Command::ActivateWorkspace(_));
+        let goes = matches!(
+            command,
+            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+        );
         let from = self.desktop.layout.focus();
         self.apply_for_an_app(command);
         if goes {
@@ -213,10 +219,11 @@ impl State {
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
+        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
         if let Command::SetState { window, state } = command
             && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
         {
@@ -312,7 +319,15 @@ impl State {
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
         if let Some(window) = root.and_then(|root| self.xdg.window(root).or_else(|| self.window_of_dialog(root))) {
-            self.apply(Command::ActivateWindow(window));
+            self.apply(Command::Press(window));
+        }
+    }
+
+    /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
+    /// pointer.
+    pub(crate) fn press_ends(&mut self) {
+        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+            self.apply(Command::EndPress);
         }
     }
 }

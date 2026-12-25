@@ -21,8 +21,21 @@ fn waits(action: Action) -> bool {
     record.about.more.waits.is_some() && !matches!(action, Action::Surface(_) | Action::Tell(_))
 }
 
-/// Rows that neither the shell nor the app hears of here. `wm::acts` tests what they do.
-const UNHEARD: &[&str] = &["move", "resize", "to-display-left", "to-display-right", "to-display-up", "to-display-down"];
+/// Rows that neither the shell nor the app hears of here, some because there is one display and no tile. `wm::acts` and
+/// `tiling` test what they do.
+const UNHEARD: &[&str] = &[
+    "move",
+    "resize",
+    "float",
+    "move-left",
+    "move-right",
+    "move-up",
+    "move-down",
+    "to-display-left",
+    "to-display-right",
+    "to-display-up",
+    "to-display-down",
+];
 
 /// Nine workspaces with a window on each, and two on the fifth, which is seen. A window of it has the focus.
 struct Scene {
