@@ -25,14 +25,10 @@ use dwerg_settings::{
     Action, Mouse, PointingStick, Settings, Touchpad,
     keys::{Modifiers, Works},
 };
-use smithay::{input::keyboard::xkb, reexports::wayland_server::DisplayHandle};
+use smithay::reexports::wayland_server::DisplayHandle;
 
 use crate::{State, TimerId};
 use bindings::{Bindings, Does, Super};
-
-/// Reads the user's own layouts and compose sequences too. The installed program has a capability, and without this
-/// libxkbcommon takes no path from the environment of such a one. The crate has no name for its `NO_SECURE_GETENV`.
-pub(crate) const FROM_THE_USER: xkb::ContextFlags = 1 << 2;
 pub use event::HandEvent;
 pub(crate) use scroll::CLICK;
 pub use scroll::Scroll;

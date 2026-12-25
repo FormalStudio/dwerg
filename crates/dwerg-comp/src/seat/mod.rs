@@ -31,7 +31,6 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
-    input::FROM_THE_USER,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -86,7 +85,7 @@ impl Seats {
     pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
-        if let Err(error) = seat.add_keyboard_with_context_flags(Default::default(), 500, 30, FROM_THE_USER) {
+        if let Err(error) = seat.add_keyboard(Default::default(), 500, 30) {
             tracing::error!(%error, "there is no keyboard, since its layout does not compile");
         }
         seat.add_pointer();
