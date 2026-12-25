@@ -350,7 +350,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.screensaver` | seconds, 0 is never | 0, or 180 with a display marked as OLED | s | O | never |
 | `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
-| `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
+| `power.suspend-plugged`, `power.suspend-battery` | seconds without input, while nothing holds the machine; 0 is never | 900 | s | S G | never |
 | `power.dim` | switch, for the last fifth of `screen-off` | true | s | S | never |
 | `power.lid`, `power.lid-docked` | `"suspend"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
 | `power.button` | `"suspend"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
@@ -361,6 +361,14 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
+
+What holds the displays holds the machine as well: a fullscreen window, a film, a call. Behind the lock only a program that
+asked for the machine itself and "keep awake" in the quick settings do, so a film that was left open does not empty the
+battery.
+
+What wakes a display that is off, or black with the screensaver, does nothing else while the session is not locked: the key,
+the button, the finger or the tip of the pen goes to no app and has no shortcut done. Moving the pointer only wakes. At the
+lock the first key counts, since people type their password into the dark.
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 
