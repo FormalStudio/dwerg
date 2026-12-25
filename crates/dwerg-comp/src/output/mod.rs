@@ -295,13 +295,16 @@ impl State {
             return;
         }
         all.retain(|info| {
-            let entry = self.outputs.entries.get_mut(&info.id).filter(|_| !self.outputs.held.holds(info.id));
-            let Some(entry) = entry.filter(|entry| entry.apart || entry.coming.is_some()) else { return true };
-            entry.apart = true;
-            let coming = entry.coming.take();
+            // One that was held never left the layout.
+            if self.desktop.layout().output(info.id).is_some() {
+                return true;
+            }
             self.put_output(info.clone());
-            if let Some(coming) = coming {
-                self.is_lit(info.id, coming);
+            let Some(entry) = self.outputs.entries.get_mut(&info.id) else { return true };
+            entry.apart = true;
+            match entry.coming.take() {
+                Some(coming) => self.is_lit(info.id, coming),
+                None => self.want_wallpaper(),
             }
             self.redraw(info.id);
             false

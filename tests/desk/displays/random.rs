@@ -55,14 +55,16 @@ fn whatever_comes_and_goes_no_window_is_lost_and_all_go_back() {
     let mut dice = Dice(7);
     for row in 0..40 {
         let mut links = [Link::Lit; DISPLAYS as usize];
-        // A hand on the desktop, and the display that it is on.
-        let mut hand = None;
+        // A hand moves the desktop.
+        let mut hand = false;
         let mut locked = false;
         let mut done = Vec::new();
         for _ in 0..12 {
             let i = dice.below(DISPLAYS) as usize;
             let output = i as u32 + 1;
             let before = places(&desk);
+            let report = desk.report();
+            let below = report.outputs.get((report.pointer.0 / 1280.) as usize).map(|output| output.number);
             let event = match (dice.below(12), links[i]) {
                 (0..5, Link::Lit) => {
                     links[i] = Link::Down;
@@ -88,21 +90,20 @@ fn whatever_comes_and_goes_no_window_is_lost_and_all_go_back() {
                 }
                 (5, _) => {
                     locked = !locked;
-                    hand = None;
+                    hand = false;
                     desk.swipe(Swipe::End { cancelled: true });
                     Command::Lock(locked)
                 }
-                (6, _) if hand.is_none() && !locked => {
-                    let x = desk.report().pointer.0;
-                    hand = desk.report().outputs.get((x / 1280.) as usize).map(|output| output.number);
+                (6, _) if !hand && !locked => {
+                    hand = below.is_some();
                     desk.swipe(Swipe::Begin { fingers: 3 });
                     Command::Swipe(Swipe::Move { x: 0., y: -3. })
                 }
                 (7, _) => {
-                    hand = None;
+                    hand = false;
                     Command::Swipe(Swipe::End { cancelled: true })
                 }
-                (8, _) if hand.is_none() && !locked => {
+                (8, _) if !hand && !locked => {
                     key(&desk, A);
                     Command::PointerBy { x: 5., y: 0. }
                 }
@@ -119,7 +120,7 @@ fn whatever_comes_and_goes_no_window_is_lost_and_all_go_back() {
             done.push(event);
             let after = places(&desk);
             assert_eq!(after.len(), first.len(), "row {row}: {done:?}");
-            if hand.is_some_and(|on| links[on as usize - 1] == Link::Lit) {
+            if hand && below.is_some_and(|on| links[on as usize - 1] == Link::Lit) {
                 assert_eq!(before, after, "row {row}: {done:?}");
             }
             for ((id, on, _), (_, was, _)) in after.iter().zip(&before) {

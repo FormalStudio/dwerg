@@ -337,6 +337,8 @@ The compositor's side is one small machine for each connector (`dark`, `preparin
 * A lock at any step: no frame from before it is handed over after it, and no windows in any commit that sets a mode.
 * Any mix of alike monitors gives each number to one monitor.
 
+The 10,000 rows are run by each part for itself: the waits (`output/held.rs`), the pipes (`dwerg-tty/src/displays/tests.rs`) and the model (`crates/dwerg-layout/tests`). All of it together, with hands, keys and locks, is run for 40 rows of 12 events in `tests/desk/displays/random.rs`.
+
 **The desktop,** `tests/desk/displays.rs`, with the headless backend, which gets a time for a probe and for a link:
 
 * A film of both displays from one run: connect, disconnect, and a loss of 0.2, 1.4 and 1.6 s, with a client that animates on the staying one, whose pictures are the same as without the change.
