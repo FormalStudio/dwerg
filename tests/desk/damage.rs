@@ -427,7 +427,8 @@ impl Twin {
             self.moves = false;
         }
         // What is around the picture changes now and then.
-        match dice.below(16) {
+        let change = dice.below(16);
+        match change {
             0 => root.set_buffer_transform(TURNS[dice.below(8) as usize]),
             1 => {
                 // Buffers of 192x128 can be shown at 2, turned or not.
@@ -473,6 +474,8 @@ impl Twin {
             }
             _ => calm = !self.moves,
         }
+        // The overview makes room for a window that has another size.
+        self.moves |= change < 9 && self.view_of_desk == 1;
         for _ in 0..1 + dice.below(3) {
             let of_child = dice.below(3) == 0;
             let canvas = if of_child { &mut self.child } else { &mut self.canvas };
@@ -543,7 +546,7 @@ fn compare(memory: Memory, screens: &[Screens]) {
         let window = f64::from(SIZE.0 * SIZE.1) * screens.2 * screens.2;
         assert!(calm_steps > 10, "{calm_steps}");
         let share = drawn as f64 / (window * f64::from(calm_steps));
-        assert!(share < 0.5, "{memory:?} on {screens:?}: {share} of the window for each step");
+        assert!(share < 0.1, "{memory:?} on {screens:?}: {share} of the window for each step");
     }
 }
 
