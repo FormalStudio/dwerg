@@ -1,6 +1,7 @@
 //! Tiles that get another size, before and after their apps have drawn it.
 
 use super::*;
+use crate::wm::{button, drag, pointer};
 
 /// The edges of the first two columns in each frame, and whether they were ever apart.
 fn assert_together(frames: &[Frame]) -> Vec<f64> {
@@ -202,5 +203,23 @@ fn a_tile_that_goes_to_a_display_without_tiles_is_at_its_place_there_at_once() {
     for _ in 0..4 {
         tiles.desk.advance(ms(16));
         assert_eq!(nearly(&tiles, 2, rgba(COLORS[number as usize - 1])), [x - 1280., y, width, height]);
+    }
+}
+
+#[test]
+fn a_tile_that_never_answers_stays_stretched_for_as_long_as_its_border_is_held() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    tiles.answer();
+    tiles.rest();
+    pointer(&tiles.desk, 638., 400.);
+    button(&tiles.desk, true);
+    tiles.app.sync();
+    tiles.windows[0].toplevel.resize(&tiles.app.seat, tiles.app.serial(&tiles.app.pointer), ResizeEdge::Right);
+    tiles.app.sync();
+    drag(&tiles.desk, 738., 400.);
+    for wait in [150, 1_000, 1_000] {
+        tiles.desk.advance(ms(wait));
+        let [first, second] = [BLUE, GREEN].map(|color| nearly(&tiles, 1, rgba(color)));
+        assert_eq!((first[2], second[0]), (740., 740.), "after {wait} ms more");
     }
 }

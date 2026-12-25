@@ -60,7 +60,7 @@ fn pull(desk: &Desk, app: &mut App, window: &Window, (x, y): (f64, f64), edge: R
 }
 
 /// The hand goes on with a border, which follows with the frame.
-fn drag(desk: &Desk, x: f64, y: f64) {
+pub fn drag(desk: &Desk, x: f64, y: f64) {
     pointer(desk, x, y);
     desk.frame();
 }
