@@ -221,8 +221,8 @@ impl State {
     }
 
     /// The same for what an app has asked for, which the user need not have wanted.
-    pub(crate) fn apply_for_an_app(&mut self, command: Command) {
-        self.note_state(&command);
+    pub(crate) fn apply_for_an_app(&mut self, mut command: Command) {
+        self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
         let picked = matches!(command, Command::ActivateWindow(id) | Command::Press { window: id, .. } if self.desktop.layout.window(id).is_some());
         if picked {

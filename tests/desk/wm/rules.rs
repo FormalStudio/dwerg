@@ -530,6 +530,35 @@ fn a_video_is_what_the_user_makes_of_it() {
 }
 
 #[test]
+fn a_video_that_goes_to_a_display_where_it_is_large_does_not_stay_over_the_others_there() {
+    let desk = Desk::start(&["1280x800", "640x480"]);
+    let (mut shell, model) = model(&desk);
+    let mut app = app(&desk);
+    let window = begins(&mut app, "browser", video);
+    shows(&mut app, &window, (600, 400));
+    let mut kept = |app: &mut App| {
+        app.sync();
+        shell.sync();
+        let told = shell.last(&model, "Window { window: 1,").unwrap();
+        ["Above", "Sticky"].map(|state| told.contains(state))
+    };
+    assert_eq!(kept(&mut app), [true; 2]);
+    window.toplevel.set_fullscreen(Some(&app.outputs[1]));
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    assert_eq!(kept(&mut app), [false; 2]);
+    window.toplevel.unset_fullscreen();
+    draws(&desk, &mut app, &window, (600, 400));
+    assert_eq!(kept(&mut app), [false; 2], "it covers most of this one");
+    window.toplevel.set_fullscreen(Some(&app.outputs[0]));
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    window.toplevel.unset_fullscreen();
+    draws(&desk, &mut app, &window, (600, 400));
+    assert_eq!(kept(&mut app), [true; 2], "back where it is small");
+}
+
+#[test]
 fn a_video_stays_in_the_hand_that_makes_it_large() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);

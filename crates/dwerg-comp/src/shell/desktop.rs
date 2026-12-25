@@ -250,7 +250,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     WEnum::Value(WindowState::Sticky) => now.sticky = on,
                     _ => return object.post_error(Error::InvalidState, "not one state the shell can set"),
                 }
-                state.apply(Command::SetState { window: id, state: now });
+                state.change_state(id, |state| *state = now);
             }
             Request::MoveWindow { window, workspace } => {
                 if let (Some(window), Some(workspace)) = (WindowId::new(window), WorkspaceId::new(workspace)) {

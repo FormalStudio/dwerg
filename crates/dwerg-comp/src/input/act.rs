@@ -115,9 +115,12 @@ impl State {
         }
     }
 
+    /// The user changes the state of a window.
     pub(crate) fn change_state(&mut self, window: WindowId, change: impl FnOnce(&mut WindowState)) {
-        let Some(mut state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let Some(was) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        let mut state = was;
         change(&mut state);
+        self.note_user(window, was, state);
         self.apply(Command::SetState { window, state });
     }
 

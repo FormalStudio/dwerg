@@ -95,13 +95,20 @@ impl State {
     }
 
     /// What the user says of the place of a video counts from then on.
-    pub(crate) fn note_state(&mut self, command: &Command) {
-        let Command::SetState { window, state } = command else { return };
-        if let Some(video) = self.xdg.video(*window) {
-            let given = video.give(*state);
-            let on_top = video.on_top && given.level == state.level;
-            let everywhere = video.everywhere && given.sticky == state.sticky;
-            self.xdg.set_video(*window, Some(Video { on_top, everywhere, ..video }));
+    pub(crate) fn note_user(&mut self, window: WindowId, was: WindowState, is: WindowState) {
+        if let Some(video) = self.xdg.video(window) {
+            let (on_top, everywhere) =
+                (video.on_top && is.level == was.level, video.everywhere && is.sticky == was.sticky);
+            self.xdg.set_video(window, Some(Video { on_top, everywhere, ..video }));
+        }
+    }
+
+    /// Whoever sets the state of a video may have read it before that was suspended, and changes nothing of it by that.
+    pub(crate) fn keep_video(&self, command: &mut Command) {
+        if let Command::SetState { window, state } = command
+            && let Some(video) = self.xdg.video(*window)
+        {
+            *state = video.give(*state);
         }
     }
 
@@ -114,9 +121,8 @@ impl State {
             let has_dialog = layout.all_windows().any(|other| other.parent == Some(window));
             let suspended = has_dialog || self.hides_others(window, state, self.window_output(window));
             if suspended != video.suspended {
-                let video = Video { suspended, ..video };
-                self.xdg.set_video(window, Some(video));
-                self.apply_for_an_app(Command::SetState { window, state: video.give(state) });
+                self.xdg.set_video(window, Some(Video { suspended, ..video }));
+                self.apply_for_an_app(Command::SetState { window, state });
             }
         }
     }
