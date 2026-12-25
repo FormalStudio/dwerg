@@ -4,7 +4,6 @@ use std::{
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
@@ -14,12 +13,12 @@ use rustix::{
 };
 use zbus::{
     Connection,
-    connection::Builder,
     names::WellKnownName,
     zvariant::{ObjectPath, Value},
 };
 
 use super::entry::{App, NEW_WINDOW};
+use crate::bus;
 
 /// What an app is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,34 +53,14 @@ pub enum Failed {
 /// An app that is on the bus is asked there, so one that runs already stays the only one. Any other is started as a
 /// service of systemd, and without systemd as a process that outlives the shell.
 pub async fn start(app: &App, what: &Start, token: Option<&str>) -> Result<(), Failed> {
-    start_on(session().await, app, what, token).await
+    start_on(bus::session().await, app, what, token).await
 }
-
-/// How long somebody on the bus may take, which is the limit that D-Bus itself has.
-const PATIENCE: Duration = Duration::from_secs(25);
 
 /// What every desktop's session is to systemd.
 const SESSION: &str = "graphical-session.target";
 
 /// How long an app may take to end at a logout.
 const TO_END: Duration = Duration::from_secs(10);
-
-/// The one connection that all apps are started with, for as long as it holds.
-async fn session() -> zbus::Result<Connection> {
-    static BUS: Mutex<Option<Connection>> = Mutex::new(None);
-    let kept = || BUS.lock().unwrap_or_else(PoisonError::into_inner);
-    let there = kept().clone();
-    if let Some(bus) = there {
-        // Only a call says that the bus has gone.
-        let answers = async { zbus::fdo::DBusProxy::new(&bus).await?.get_id().await };
-        if answers.await.is_ok() {
-            return Ok(bus);
-        }
-        *kept() = None;
-    }
-    let new = Builder::session()?.method_timeout(PATIENCE).build().await?;
-    Ok(kept().get_or_insert(new).clone())
-}
 
 /// Whether nobody has said no: the call may still have its effect, so to do the same in another way could do it twice.
 fn is_silence(error: &zbus::Error) -> bool {
@@ -248,7 +227,7 @@ mod tests {
         sync::mpsc::{Receiver, Sender, channel},
     };
 
-    use zbus::{interface, zvariant::OwnedValue};
+    use zbus::{connection::Builder, interface, zvariant::OwnedValue};
 
     use super::*;
     use crate::apps::Action;

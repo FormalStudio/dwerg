@@ -50,6 +50,8 @@ pub struct Scene<'a> {
     pub environment: &'a [&'a str],
     /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
+    /// What the machine has, like `speakers=40`. The example `stage` says what there is.
+    pub machine: &'a [&'a str],
 }
 
 impl Default for Scene<'_> {
@@ -63,6 +65,7 @@ impl Default for Scene<'_> {
             windows: &["Notes"],
             environment: &[],
             focus: None,
+            machine: &[],
         }
     }
 }
@@ -90,6 +93,7 @@ impl Scene<'_> {
         shell.extend([program("examples/stage").into(), file.into_os_string(), self.clock.into()]);
         shell.extend(STATUS.map(Into::into));
         shell.extend(self.focus.map(Into::into));
+        shell.extend(self.machine.iter().map(Into::into));
         let outputs = self.outputs.iter().map(ToString::to_string).collect();
         let desk = Desk::with(DeskOptions { outputs, clock: ClockKind::Virtual, shell });
         // Where a window opens depends on the room that the bars leave.
@@ -197,6 +201,14 @@ impl Stage {
             self.desk.advance(Duration::from_millis(100));
         }
         self.rest(|_| true);
+    }
+
+    /// Goes on until the first output has just shown a frame. A picture shows the last one before its moment, and how much
+    /// time has passed until here is different in every run, so the moments of a film count from there.
+    pub fn after_a_refresh(&self) {
+        let report = self.desk.report();
+        let next = report.now.next_multiple_of(report.outputs[0].period);
+        self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
     }
 
     pub fn press(&self, code: u32) {

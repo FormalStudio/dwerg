@@ -4,11 +4,13 @@
 //! | File | Package |
 //! | --- | --- |
 //! | `access`, `guests` | 1H |
+//! | `auth` | 2L |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
 //! | `idle`, `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
+//! | `osd` | 2F |
 //! | `input` | 2B |
 //! | `overview` | 1F |
 //! | `displays` | 2T |
@@ -24,6 +26,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
 mod access;
+mod auth;
 mod bench;
 mod binary;
 mod costs;
@@ -39,6 +42,7 @@ mod input;
 mod latch;
 mod lock;
 mod memory;
+mod osd;
 mod overview;
 mod panel;
 mod previews;

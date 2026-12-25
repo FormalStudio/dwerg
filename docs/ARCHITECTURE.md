@@ -104,7 +104,9 @@ The rules per role (focus, modality, what a click outside does, input region, ch
 * **The wait has an end, and nothing depends on it but the picture.** Alt+Tab switches in the compositor, from its own focus
   history, whether or not a list is shown. GNOME shows the list 150 ms after the key (`docs/research/gnome/windows.md`), so that is the
   time the shell has: the list appears then, or on the first frame after its commit if that is later, and never when Alt was let go before.
-  The OSD appears with its commit. After 100 ms without one it appears with its last picture, and the new value moves in when it comes.
+  The OSD of the volume and the brightness is not waited for at all: the key is told to the shell as an `action`, and the shell opens it with the
+  commit that has the new value. It knows that before PipeWire or logind has answered, so the OSD never shows an old one. A device that does not
+  do what it was told is shown as it is with the next key.
 * **State goes one way each.** The compositor sends the model (windows, workspaces, outputs, focus) and rest points of motions. The shell
   sends commands.
 * **Authentication stands alone.** The role of the authentication dialog closes every popup and takes the whole picture, the bar and every plugin's part
@@ -822,7 +824,8 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
 | Wakeups in 20 s at rest, shell | 0, and for the clock once a minute, then once more ten seconds later to give the bar's buffers back | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
-| Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| Commit with the serial of the key to the frame that shows it (switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
+| A key for the volume or the brightness to the frame that begins to show the OSD, whose picture is drawn in between | the second one | not in the spike |
 | Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
 | Commits by the shell from the start to the end of a motion of two declared states | 1 | not counted |
 | Commits by the shell for a slider under the finger, a toggle or a spinner | 1 a frame, of that surface only | not counted |
