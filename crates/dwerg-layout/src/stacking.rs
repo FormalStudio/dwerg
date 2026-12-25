@@ -89,6 +89,11 @@ impl Desktop {
         self.stacked_among(|window| window.workspace == workspace)
     }
 
+    /// The same with one from elsewhere, which lies across the edge of its output.
+    pub fn stacked_with(&self, workspace: WorkspaceId, other: WindowId) -> Vec<WindowId> {
+        self.stacked_among(|window| window.workspace == workspace || self.descends(window.id, other))
+    }
+
     /// The windows that are together on a workspace, the lowest first.
     ///
     /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. Those that a

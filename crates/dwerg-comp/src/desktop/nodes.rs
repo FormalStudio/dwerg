@@ -63,7 +63,7 @@ pub(super) struct Screen {
 pub(super) struct Space {
     pub id: WorkspaceId,
     /// One in each of [`WINDOW_LAYERS`].
-    nodes: [NodeId; 3],
+    pub nodes: [NodeId; 3],
     /// What clips the wallpaper, which is in it.
     pub back: NodeId,
     place: Place,
@@ -85,8 +85,9 @@ struct Place {
 pub(super) struct Shown {
     pub node: NodeId,
     pub output: OutputId,
-    workspace: WorkspaceId,
-    layer: usize,
+    pub workspace: WorkspaceId,
+    /// Which of [`WINDOW_LAYERS`].
+    pub layer: usize,
     size: Size,
     x: Number,
     y: Number,
@@ -322,7 +323,7 @@ impl DesktopState {
     }
 
     /// Where the screen has a window on the desktop.
-    fn seen(&self, id: WindowId) -> Option<Seen> {
+    pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
         let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture: None });
         self.seen.get(&id).copied().or_else(own)
     }
@@ -342,12 +343,14 @@ impl DesktopState {
             node.rect = Rect::new(x, y, size.width, size.height).into();
             node.transform.stretch = (stretch.0.into(), stretch.1.into());
         }
+        self.spread(scene, id);
     }
 
     /// Lays out everything on every output.
     pub(super) fn arrange(&mut self, scene: &mut Scene, now: Time) {
         let outputs: Vec<_> = self.layout.outputs().map(|output| output.id).collect();
         outputs.into_iter().for_each(|output| self.arrange_output(scene, output, now));
+        self.spread_all(scene);
     }
 
     /// Whether a switch of an output is on its way, or under a finger.

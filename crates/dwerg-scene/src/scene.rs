@@ -55,6 +55,8 @@ struct Inherited {
     clips: Vec<Clip>,
     group: Option<usize>,
     snap: f64,
+    /// It is in a [`Content::Same`].
+    again: bool,
 }
 
 /// Something now, and where its motions end.
@@ -259,8 +261,9 @@ impl Scene {
             clips: Vec::new(),
             group: None,
             snap: 1.,
+            again: false,
         };
-        sampler.visit(root.node, &from);
+        sampler.visit(root.node, &from, None);
         let Sampler { moving, mut quads, groups, .. } = sampler;
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
@@ -428,7 +431,8 @@ impl Sampler<'_> {
         At { now, end: rest }
     }
 
-    fn visit(&mut self, id: NodeId, parent: &Inherited) {
+    /// `corner` is where it is in its parent, unless that is where it says.
+    fn visit(&mut self, id: NodeId, parent: &Inherited, corner: Option<&Value>) {
         let scene = self.scene;
         let Some(entry) = scene.nodes.get(&id).filter(|entry| entry.node.visible) else { return };
         let node = &entry.node;
@@ -451,8 +455,9 @@ impl Sampler<'_> {
             let axis = Axis { start, length, origin, move_by };
             self.axis(&axis, parent.scale * before, zoom * own, (node.snap, snap))
         };
-        let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x, parent.stretch.0, own.0);
-        let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y, parent.stretch.1, own.1);
+        let (left, top) = (corner.unwrap_or(&node.rect.x), corner.unwrap_or(&node.rect.y));
+        let x = axis(left, &node.rect.width, transform.origin.x, &transform.x, parent.stretch.0, own.0);
+        let y = axis(top, &node.rect.height, transform.origin.y, &transform.y, parent.stretch.1, own.1);
         let origin = At {
             now: Point::new(parent.origin.now.x + x.now.0, parent.origin.now.y + y.now.0),
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
@@ -512,7 +517,7 @@ impl Sampler<'_> {
                 }
             }
             let paint = match &node.content {
-                Content::None => None,
+                Content::None | Content::Same(_) => None,
                 Content::Color(color) => Some(Paint::Color(self.color(color))),
                 Content::Picture { id, source } => Some(Paint::Picture { id: *id, source: self.rect(source) }),
                 Content::Wallpaper { id, source, blur, blurred } => Some(Paint::Wallpaper {
@@ -529,9 +534,15 @@ impl Sampler<'_> {
         if node.clip {
             clips.push(Clip { rect, radius });
         }
-        let inherited = Inherited { origin, scale, stretch, opacity, light, clips, group, snap };
+        let mut inherited =
+            Inherited { origin, scale, stretch, opacity, light, clips, group, snap, again: parent.again };
         for child in &entry.children {
-            self.visit(*child, &inherited);
+            self.visit(*child, &inherited, None);
+        }
+        if let Content::Same(other) = node.content
+            && !std::mem::replace(&mut inherited.again, true)
+        {
+            self.visit(other, &inherited, Some(&0.0.into()));
         }
         if let Some((color, width)) = node.hairline.filter(|_| shown) {
             self.quads.push(quad(HAIRLINE, Paint::Hairline(color, line(width * scale.now))));
@@ -627,6 +638,26 @@ mod tests {
 
     fn ms(ms: u64) -> Time {
         Time::ZERO + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_window_across_two_outputs_is_the_same_on_both_and_takes_input_there() {
+        let (mut scene, output, root) = scene();
+        let other = OutputId::new(2).unwrap();
+        let beside = scene.set_output(other, (100, 100), 1., Color::default());
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let window = scene.insert(root, Node::new(Rect::new(80., 10., 40., 20.), Content::None)).unwrap();
+        let part = Node { input: true, ..Node::new(Rect::new(5., 5., 30., 10.), red()) };
+        let part = scene.insert(window, part).unwrap();
+        let here = Node::new(Rect::new(-20., 10., 40., 20.), Content::Same(window));
+        let here = scene.insert(beside, here).unwrap();
+        assert_eq!(rect_of(&scene, output, part, Time::ZERO), Rect::new(170., 30., 60., 20.));
+        assert_eq!(rect_of(&scene, other, part, Time::ZERO), Rect::new(-15., 15., 30., 10.));
+        let hit = scene.hit(other, Time::ZERO, Point::new(10., 20.), |_, _| true);
+        assert_eq!(hit, Some((part, Point::new(25., 5.))));
+        // One in itself ends.
+        scene.node_mut(part).unwrap().content = Content::Same(here);
+        assert!(scene.sample(other, Time::ZERO).unwrap().quads.is_empty());
     }
 
     #[test]

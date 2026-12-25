@@ -179,6 +179,7 @@ impl State {
                 }
             }
         }
+        self.window_put(hold.window);
     }
 
     fn drop_at(&mut self, window: WindowId, on: WorkspaceId, to: Option<Snap>) {

@@ -1,5 +1,6 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
+mod across;
 mod grip;
 mod hands;
 mod message;
@@ -111,6 +112,8 @@ pub struct DesktopState {
     cover: overview::Cover,
     screens: BTreeMap<OutputId, nodes::Screen>,
     windows: BTreeMap<WindowId, nodes::Shown>,
+    /// The nodes of windows on outputs beside their own.
+    across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
     /// Those whose node is a new one, without their surfaces.
@@ -137,6 +140,7 @@ impl DesktopState {
             cover: overview::Cover::default(),
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
+            across: BTreeMap::new(),
             seen: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,

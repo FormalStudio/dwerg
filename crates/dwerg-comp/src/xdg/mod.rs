@@ -455,6 +455,7 @@ impl State {
             self.tree_leaves(&root, left.as_ref());
             self.popups_on_output(&root);
         }
+        self.tree_shrinks(&root, self.desktop.beyond(id));
         self.place_popups_again(&root);
     }
 

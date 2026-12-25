@@ -3,6 +3,8 @@ use std::sync::Arc;
 use dwerg_anim::Motion;
 use dwerg_layout::{Level, Point, Rect};
 
+use crate::NodeId;
+
 /// A progress several values follow, made with [`Scene::add_progress`](crate::Scene::add_progress).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ProgressId(pub(crate) u64);
@@ -184,6 +186,9 @@ pub enum Content {
         /// The piece of it to show, in the picture's logical pixels. It moves in a title that scrolls.
         source: RectValue,
     },
+    /// Another node with all that is in it, its upper left corner at that of this one. For what lies across two outputs. It
+    /// shows nothing where it is in another one's.
+    Same(NodeId),
     /// A picture that covers what is behind it and of which the renderer keeps a blurred copy, made once for each
     /// picture and size. The overview fades between the two.
     Wallpaper {
