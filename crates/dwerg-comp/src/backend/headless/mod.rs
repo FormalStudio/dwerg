@@ -207,8 +207,20 @@ impl Headless {
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
         let HeadlessOutput { vrr, takes, fails, holds, passes, .. } = *output;
-        let screen =
-            Screen { info, target, vrr, takes, fails, holds, passes, locks: false, given: 0, draw_at, shown_at, on: true };
+        let screen = Screen {
+            info,
+            target,
+            vrr,
+            takes,
+            fails,
+            holds,
+            passes,
+            locks: false,
+            given: 0,
+            draw_at,
+            shown_at,
+            on: true,
+        };
         self.screens.insert(id, screen);
         self.power(id, self.lights_new);
         Ok(())
