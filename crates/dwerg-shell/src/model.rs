@@ -98,6 +98,8 @@ pub struct Question {
     pub about: About,
     /// The app, which can be nothing.
     pub app_id: String,
+    /// The shortcut that takes back what is allowed, which can be nothing.
+    pub way_back: String,
 }
 
 /// All of it, by the compositor's numbers.
@@ -224,8 +226,8 @@ impl Desktop {
                 return before != (going, moves);
             }
             // One of a kind that is not known gets no answer.
-            DesktopEvent::Question { serial, about: WEnum::Value(about), app_id } => {
-                self.question = Some(Question { serial, about, app_id });
+            DesktopEvent::Question { serial, about: WEnum::Value(about), app_id, way_back } => {
+                self.question = Some(Question { serial, about, app_id, way_back });
                 return true;
             }
             DesktopEvent::QuestionGone { serial } => {

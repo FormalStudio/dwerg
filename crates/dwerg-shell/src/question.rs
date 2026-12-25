@@ -123,7 +123,7 @@ impl Ask {
     fn texts(&self) -> [SharedString; 2] {
         match &self.shown {
             Some((Question { about: About::Overlays, .. }, app)) => [words::overlays(app), words::OVERLAYS.into()],
-            Some((_, app)) => [words::ALL_KEYS.into(), words::all_keys(app)],
+            Some((question, app)) => [words::ALL_KEYS.into(), words::all_keys(app, &question.way_back)],
             None => Default::default(),
         }
     }

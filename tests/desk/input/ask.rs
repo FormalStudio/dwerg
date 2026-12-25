@@ -32,7 +32,9 @@ fn asked(name: &str, scene: Scene) -> Asked {
 }
 
 fn asks(name: &str, scene: Scene) -> Asked {
+    let toml = scene.settings;
     let stage = Scene { apps: &[("Machines", "")], windows: &[], ..scene }.open();
+    settings(&stage.desk, toml);
     let mut app = app(&stage.desk);
     let window = window_at(&stage.desk, &mut app, name, (100., 100.), (200, 100), GREEN);
     let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
@@ -65,8 +67,10 @@ fn the_dialog_in_dark_and_light() {
             golden!("input", &format!("question-{name}-{scale}"), asked.stage.desk.capture(1));
         }
     }
-    // An app that nothing is known of but its id, in a large text, with the keyboard on the first button.
-    let large = Scene { outputs: &["800x600"], settings: "fonts.scale = 1.5", ..Scene::default() };
+    // An app that nothing is known of but its id, in a large text, without a shortcut that takes the keys back, and with the
+    // keyboard on the first button.
+    let large =
+        Scene { outputs: &["800x600"], settings: "fonts.scale = 1.5\nkeys.restore-shortcuts = []", ..Scene::default() };
     let asked = asked("org.example.a-program-with-quite-a-long-name-that-has-to-go-over-lines", large);
     asked.stage.key(TAB);
     golden!("input", "question-large", asked.stage.desk.capture(1));
