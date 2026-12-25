@@ -50,7 +50,8 @@ impl State {
         let Some(window) = layout.window(id) else { return can };
         let (state, fixed) = (window.state, window.max_size == Some(window.min_size));
         let loose = !state.fullscreen && !state.maximized && (layout.is_free(window.workspace) || layout.floats(id));
-        can.set(WindowAction::Maximize, !state.fullscreen && (!fixed || state.maximized));
+        can.set(WindowAction::Maximize, !state.fullscreen && !state.maximized && !fixed);
+        can.set(WindowAction::Restore, !state.fullscreen && state.maximized);
         can.set(WindowAction::Move, loose);
         can.set(WindowAction::Resize, loose && !fixed);
         can.set(WindowAction::WorkspacePrevious, self.workspace_of(id, -1).is_some());
@@ -65,7 +66,8 @@ impl State {
             return;
         }
         match action {
-            WindowAction::Maximize => self.change_state(id, |state| state.maximized = !state.maximized),
+            WindowAction::Maximize => self.change_state(id, |state| state.maximized = true),
+            WindowAction::Restore => self.change_state(id, |state| state.maximized = false),
             WindowAction::Move => self.take_by_keys(id, false),
             WindowAction::Resize => self.take_by_keys(id, true),
             WindowAction::WorkspacePrevious | WindowAction::WorkspaceNext => {

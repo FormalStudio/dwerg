@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dwerg_anim::Motion;
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
@@ -73,6 +73,8 @@ struct RoleSurface {
     spot: Option<Spot>,
     /// The point of the desktop it was asked for at, if not at the pointer.
     at: Option<Point>,
+    /// What it was made for.
+    wanted: Option<motion::Wanted>,
     pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
@@ -140,6 +142,8 @@ pub struct Shell {
     /// What darkens each output behind a dialog.
     dims: BTreeMap<OutputId, NodeId>,
     wanted: Option<motion::Wanted>,
+    /// The window whose menu was opened last, and what could be done with it.
+    menu: Option<(WindowId, WindowAction)>,
     drag: Option<drag::Drag>,
     keys: typing::Keys,
 }
@@ -178,6 +182,7 @@ impl Shell {
             hovered: None,
             dims: BTreeMap::new(),
             wanted: None,
+            menu: None,
             drag: None,
             keys: typing::Keys::new(),
         }
@@ -393,6 +398,7 @@ impl State {
 
     /// A surface is gone from the scene, and closed when it was open.
     fn unmap(&mut self, i: usize) {
+        self.want_again(i);
         self.forget_opening(i);
         self.leave_icon(i);
         let s = &mut self.shell.surfaces[i];
@@ -750,6 +756,17 @@ impl State {
         Some(Rect::new(output.x + rect.x, output.y + rect.y, rect.width, rect.height))
     }
 
+    /// Where the corner of the picture of a popup is on its output, at rest. One that is cut into parts has no such corner.
+    pub(crate) fn shell_popup_corner(&self, root: &WlSurface) -> Option<Point> {
+        let s = &self.shell.surfaces[self.shell.index(root)?];
+        if s.role != Role::Popup || !s.pieces.is_empty() {
+            return None;
+        }
+        let at = |node| self.scene.node(node).map(|node| node.rect.at_rest());
+        let (frame, picture) = (at(s.node?)?, at(self.surfaces.tree_node(root)?)?);
+        Some(Point::new(frame.x + picture.x, frame.y + picture.y))
+    }
+
     /// The node that holds the menus of a surface of the shell, and where in it the point is that their places count from
     /// for one that hangs from `rect`. They are not laid into the surface's own node, which cuts off what is outside of its
     /// corners.
@@ -928,6 +945,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     placement: Placement::Anchor,
                     spot: None,
                     at: None,
+                    wanted: None,
                     pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),

@@ -199,7 +199,8 @@ fn around(style: &Style) -> Pixels {
 }
 
 impl Menu {
-    /// With this much free round it in the window. After a key its first row is the one in use, after a press none.
+    /// With this much free round it in the window. When it is opened as if by a key its first row is the one in use, else
+    /// none is. The menu of a window always is, as that of GNOME.
     pub fn new(
         sheet: Sheet,
         name: SharedString,
@@ -233,10 +234,27 @@ impl Menu {
         menu
     }
 
+    /// Offers other things while it is open. The row in use stays that, also when it says something else now.
+    pub fn set(&mut self, sheet: Sheet, window: &mut Window, cx: &mut Context<Self>) {
+        let label = self.at.and_then(|at| Some(self.lines[at].as_ref()?.label.clone()));
+        let same =
+            |line: &Option<Row>| line.as_ref().is_some_and(|row| row.enabled && Some(&row.label) == label.as_ref());
+        let there = self.at.filter(|at| sheet.lines.get(*at).is_some_and(can_be_chosen));
+        let at = sheet.lines.iter().position(same).or(there);
+        Sheet { lines: self.lines, room: self.room, of: self.of, size: self.size, style: self.style } = sheet;
+        self.focus = self.lines.iter().map(|_| cx.focus_handle()).collect();
+        self.go(at, window, cx);
+        self.resize(window, cx);
+    }
+
     /// Becomes one of the shell's new look.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.style = (self.of)(Look::of(cx)).on(window);
         self.size = measure(&self.lines, (self.room)(&self.style), &self.style, window);
+        self.resize(window, cx);
+    }
+
+    fn resize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.jumps = true;
         window.resize(with_margin(self.size, self.margin));
         self.reveal();

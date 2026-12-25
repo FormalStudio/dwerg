@@ -22,6 +22,26 @@ limit = 45
 unit = "MB, anonymous, of `dwerg` itself, with one window"
 slack = 5
 
+[damage-of-a-cursor-in-memory]
+limit = 200
+unit = "pixels drawn for 10x20 that change in a window of 1600x1000, from ordinary memory"
+
+[damage-of-a-cursor-in-memory-of-a-thread]
+limit = 200
+unit = "the same, from ordinary memory that a thread reads"
+
+[damage-of-a-cursor-of-the-gpu]
+limit = 200
+unit = "the same, from memory of the GPU"
+
+[pixels-read-for-a-cursor]
+limit = 200
+unit = "pixels of ordinary memory read for the same"
+
+[pixels-read-for-a-cursor-by-a-thread]
+limit = 200
+unit = "pixels of ordinary memory that a thread reads for the same"
+
 # For the test of the macro itself.
 [example]
 limit = 100

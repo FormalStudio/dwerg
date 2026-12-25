@@ -30,7 +30,11 @@ pub(super) struct Opening {
     timer: Option<TimerId>,
 }
 
+/// The name of the popup that is the menu of a window.
+const WINDOW_MENU: &str = "window-menu";
+
 /// A name a key asked for before there was a surface of it.
+#[derive(Clone)]
 pub(super) struct Wanted {
     pub name: String,
     pub reason: Reason,
@@ -173,10 +177,11 @@ impl State {
             let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
             self.close_popups(Some(i), why);
         }
+        let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
         let to = match role {
             Role::Switcher => self.output_of_switcher(),
             Role::WindowDialog => self.output_of_dialog(i),
-            _ => self.output_of_caret(i).or_else(|| self.output_for(reason)),
+            _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
         };
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
@@ -313,14 +318,49 @@ impl State {
         if let Some(wanted) = wanted.filter(|wanted| now - wanted.since < WANTED_FOR) {
             s.opening = Some(Opening { reason: wanted.reason, timer: None });
             s.at = wanted.at;
+            s.wanted = Some(wanted);
         }
+    }
+
+    /// The shell takes back a surface. When nobody closed that, it makes another one of the same name for a later call, which
+    /// opens in its place.
+    pub(super) fn want_again(&mut self, i: usize) {
+        let s = &mut self.shell.surfaces[i];
+        let wanted = s.wanted.take().filter(|_| s.open || s.opening.is_some());
+        if self.shell.wanted.is_none() {
+            self.shell.wanted = wanted;
+        }
+    }
+
+    /// Whether a popup is open or about to open that is not the menu of a window, or such a menu that can be seen.
+    pub(crate) fn has_popup_of_user(&self) -> bool {
+        let shell = &self.shell;
+        let comes = |s: &RoleSurface| s.opening.is_some() && s.name != WINDOW_MENU;
+        let wanted = shell.wanted.as_ref().filter(|wanted| self.now() - wanted.since < WANTED_FOR);
+        shell.surfaces.iter().any(|s| s.role == Role::Popup && (s.open || comes(s)))
+            || wanted.is_some_and(|wanted| wanted.name != WINDOW_MENU)
     }
 
     /// Has the shell make the menu of a window, which opens at this point.
     pub(crate) fn want_menu(&mut self, window: WindowId, can: WindowAction, at: Point, reason: Reason) {
         self.close_popups(None, Reason::Replaced);
-        self.shell.wanted = Some(Wanted { name: "window-menu".into(), reason, since: self.now(), at: Some(at) });
+        self.shell.wanted = Some(Wanted { name: WINDOW_MENU.into(), reason, since: self.now(), at: Some(at) });
+        self.shell.menu = Some((window, can));
         self.shell.desktops.iter().for_each(|to| to.window_menu(window.raw(), can));
+    }
+
+    /// Tells what can be done with the window of the last menu, when that is something else now. The menu may still be open
+    /// for as long as the window is in use.
+    pub(super) fn tell_menu(&mut self) {
+        let focus = self.desktop.layout().focus();
+        let Some((window, told)) = self.shell.menu.take().filter(|(window, _)| focus == Some(*window)) else {
+            return;
+        };
+        let can = self.can(window);
+        self.shell.menu = Some((window, can));
+        if can != told {
+            self.shell.desktops.iter().for_each(|to| to.window_can(window.raw(), can));
+        }
     }
 
     /// Opens the OSD of a name on every output, for a key: with the picture that answers it, or after a while with the
