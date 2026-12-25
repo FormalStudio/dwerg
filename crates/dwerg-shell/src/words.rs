@@ -24,6 +24,7 @@ pub const MOVE: &str = "Move";
 pub const RESIZE: &str = "Resize";
 pub const ON_TOP: &str = "Always on Top";
 pub const ON_ALL_WORKSPACES: &str = "Always on Visible Workspace";
+pub const OPEN_HERE: &str = "Always Open Here";
 pub const WORKSPACE_LEFT: &str = "Move to Workspace Left";
 pub const WORKSPACE_RIGHT: &str = "Move to Workspace Right";
 pub const DISPLAY_LEFT: &str = "Move to Monitor Left";
