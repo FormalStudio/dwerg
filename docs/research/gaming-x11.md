@@ -412,7 +412,7 @@ at 75 W, against 94 to 107 W in Windows. The game's own switch `-nogfxgpudriven`
 | `-nogfxgpudriven` | 67.6, 65.2, 67.9 | 14.6 to 15.2 ms | 17.7 to 19.9 ms | 1, 2, 0 | 97 to 102 W |
 
 * Constants in video memory (`VKD3D_CONFIG=small_vram_rebar`; vkd3d-proton leaves them in system memory on cards of 8 GB) make no difference: 50.0 fps.
-* Whether the time is lost in NVIDIA's driver or in how vkd3d-proton uses the extension is not separated. The game was not measured in Windows with the switch.
+* Whether the time is lost in NVIDIA's driver or in how vkd3d-proton uses the extension is not separated. vkd3d-proton hands the game's command buffer to the driver as it is, without a rewriting pass of its own (it would warn, and does not). The game was not measured in Windows with the switch.
 * The age of input was not measured in these runs.
 
 **For Dwerg:** nothing to do in the compositor.
