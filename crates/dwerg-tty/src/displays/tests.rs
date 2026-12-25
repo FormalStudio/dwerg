@@ -569,6 +569,8 @@ impl World {
             let connector = self.displays.entries.iter().find_map(on);
             self.note(format!("seen on {connector:?}"));
             connector.into_iter().for_each(|connector| self.displays.seen(connector));
+            let kept = self.displays.known().any(|screen| screen.first);
+            self.check(!kept, "a first picture is kept that will never be shown");
         }
         // The other kind of picture that is seen.
         if !self.away {
