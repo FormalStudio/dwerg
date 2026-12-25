@@ -19,16 +19,26 @@ const WAIT: &[u8] = b"EXTEND_TIMEOUT_USEC=315360000000000";
 
 /// Where the word goes until it is said.
 #[derive(Debug, Default)]
-pub(crate) struct Ready(Option<OsString>);
+pub(crate) struct Ready {
+    to: Option<OsString>,
+    /// This process is the main one of a unit.
+    is_session: bool,
+}
 
 impl Ready {
     /// Of the unit this process is the main one of, if it is one.
     pub fn of_this_unit() -> Self {
-        Self(std::env::var_os("NOTIFY_SOCKET"))
+        let to = std::env::var_os("NOTIFY_SOCKET");
+        Self { is_session: to.is_some(), to }
+    }
+
+    /// Whether this is the user's desktop, and not one in a window of it or in a test.
+    pub fn is_session(&self) -> bool {
+        self.is_session
     }
 
     fn say(&self, word: &[u8]) {
-        if let Some(Err(error)) = self.0.as_ref().map(|to| say(to, word)) {
+        if let Some(Err(error)) = self.to.as_ref().map(|to| say(to, word)) {
             tracing::warn!(%error, "systemd was not told how far the desktop is");
         }
     }
@@ -45,7 +55,7 @@ fn say(to: &OsString, word: &[u8]) -> io::Result<()> {
 impl State {
     /// Has systemd wait as well when there is no display.
     pub(crate) fn be_ready_soon(&mut self) {
-        if self.ready.0.is_none() {
+        if self.ready.to.is_none() {
             return;
         }
         self.after(FOUND, |state| {
@@ -58,6 +68,6 @@ impl State {
     /// Says it once, at the first frame that was seen.
     pub(crate) fn is_ready(&mut self) {
         self.ready.say(b"READY=1");
-        self.ready.0 = None;
+        self.ready.to = None;
     }
 }
