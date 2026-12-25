@@ -1,5 +1,7 @@
 //! What the user does with windows.
 
+mod games;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};

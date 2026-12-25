@@ -41,6 +41,8 @@ struct Entry {
     resize: Option<Serial>,
     /// It opened with the size of a state, so the size it wants without one is not known.
     sizeless: bool,
+    /// It is a game's and as large as its output, so it counts as fullscreen and hears nothing of that.
+    borderless: bool,
     /// Configures so far.
     configures: u64,
     sight: Sight,
@@ -179,7 +181,7 @@ impl Entry {
             (xdg_toplevel::State::Resizing, pulled),
             (xdg_toplevel::State::Activated, active),
             (xdg_toplevel::State::Maximized, state.maximized),
-            (xdg_toplevel::State::Fullscreen, state.fullscreen),
+            (xdg_toplevel::State::Fullscreen, state.fullscreen && !self.borderless),
             (xdg_toplevel::State::TiledLeft, tiled.left),
             (xdg_toplevel::State::TiledRight, tiled.right),
             (xdg_toplevel::State::TiledTop, tiled.top),
@@ -274,6 +276,8 @@ impl State {
             entry.mapped = true;
             self.map_window(id, geometry.size());
         } else {
+            self.fit_borderless(id, geometry.size());
+            let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             let answered = entry.has_answered();
             let chooses = !self.desktop.layout().is_placed(id) && self.pulled_size(id).is_none();
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
@@ -304,14 +308,36 @@ impl State {
         self.apply(Command::SetRect { window: id, rect });
     }
 
+    /// Whether a window of this size is a game that fills its output, as most do whose mode is called borderless.
+    fn is_borderless(&self, id: WindowId, on: Option<OutputId>, size: Size) -> bool {
+        let fills = on.and_then(|on| self.outputs.rect(on)).is_some_and(|rect| rect.size() == size);
+        fills && self.xdg.surface(id).is_some_and(|root| self.is_game(root))
+    }
+
+    /// A window that has no state with a size of its own may be that of a borderless game now, or no longer.
+    fn fit_borderless(&mut self, id: WindowId, size: Size) {
+        let was = self.xdg.windows.get(&id).is_some_and(|entry| entry.borderless);
+        let Some(state) = self.desktop.layout().window(id).map(|window| window.state) else { return };
+        if !was && (state.fullscreen || self.desktop.layout().is_placed(id)) {
+            return;
+        }
+        let is = self.is_borderless(id, self.window_output(id), size);
+        if let Some(entry) = self.xdg.windows.get_mut(&id).filter(|_| was != is) {
+            entry.borderless = is;
+            self.apply(Command::SetState { window: id, state: WindowState { fullscreen: is, ..state } });
+        }
+    }
+
     fn map_window(&mut self, id: WindowId, size: Size) {
         let Some(mut new) = self.new_window(id, size) else { return };
+        let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, size);
+        new.state.fullscreen |= borderless;
         let allowed = new.focus && new.listed;
         new.focus &= self.may_open_in_front(id);
         let asks = allowed && !new.focus;
-        let sizeless = self.desktop.layout().first_size(&new).is_some();
+        let sizeless = !borderless && self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
-        (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
+        (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
         #[cfg(feature = "test-control")]
         self.xdg.wishes.remove(&self.xdg.info(id).app_id);
         self.apply(Command::AddWindow(new));
@@ -474,7 +500,12 @@ impl State {
         let before = entry.configures;
         if entry.mapped {
             let Some(mut state) = self.desktop.layout().window(id).map(|window| window.state) else { return };
+            // Fullscreen is not what it asked for so far, and it stays so when it asks for neither that nor another size.
+            let borderless = std::mem::take(&mut entry.borderless);
+            state.fullscreen &= !borderless;
             to(&mut state);
+            entry.borderless = borderless && !state.fullscreen && !state.maximized;
+            state.fullscreen |= entry.borderless;
             let layout = self.desktop.layout();
             let workspace =
                 output.filter(|_| output != self.window_output(id)).and_then(|o| layout.active_workspace(o));
@@ -482,6 +513,7 @@ impl State {
                 self.apply(Command::MoveToWorkspace { window: id, workspace });
             }
             self.apply(Command::SetState { window: id, state });
+            self.window_placed(id);
         } else {
             to(&mut entry.wanted.0);
             entry.wanted.1 = output.or(entry.wanted.1);
@@ -511,6 +543,7 @@ impl XdgShellHandler for State {
                 size: Size::default(),
                 resize: None,
                 sizeless: false,
+                borderless: false,
                 configures: 0,
                 sight: Sight::default(),
             };
