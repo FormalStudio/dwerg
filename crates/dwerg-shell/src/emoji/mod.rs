@@ -316,7 +316,7 @@ impl Picker {
                 let at = self.section(self.lines.target()).unwrap_or_default();
                 self.go(if self.shift { at + SECTIONS - 1 } else { at + 1 } % SECTIONS, cx);
             }
-            keys::ENTER if is_first => self.choose(cx),
+            keys::ENTER if is_first => self.choose(None, cx),
             keys::ESCAPE if is_first && self.typed.is_empty() => self.close(),
             keys::ESCAPE if is_first => self.write(String::clear),
             keys::BACKSPACE if ctrl => self.write(String::clear),
@@ -330,7 +330,7 @@ impl Picker {
                 let at = Place { line: self.numbered(), cell: digit as usize - 1 };
                 if self.list.get(at).is_some() {
                     self.list.at = at;
-                    self.choose(cx);
+                    self.choose(None, cx);
                 }
             }
             // A space before the first letter looks for nothing.
@@ -379,13 +379,16 @@ impl Picker {
         self.lines.go(line, Self::time(cx));
     }
 
-    /// Types the selected one.
-    fn choose(&mut self, cx: &mut Context<Self>) {
+    /// Types the selected one, with this tone or else its own.
+    fn choose(&mut self, tone: Option<table::Tone>, cx: &mut Context<Self>) {
         let (Some(found), Some(method)) = (self.list.selected(), &self.method) else { return };
         let emoji = found.get().emoji;
-        method.commit(found.get().toned(self.habits.tone(emoji)));
+        method.commit(found.get().toned(tone.unwrap_or_else(|| self.habits.tone(emoji))));
         self.tones = None;
         if !self.is_secret {
+            if let Some(tone) = tone {
+                self.habits.set_tone(emoji, tone);
+            }
             self.habits.use_it(emoji, seconds());
             self.learned = true;
         }
@@ -398,10 +401,9 @@ impl Picker {
 
     /// Types the emoji of the strip with this tone, which is its own from now on.
     fn pick(&mut self, tone: table::Tone, cx: &mut Context<Self>) {
-        let Some(tones) = self.tones.take() else { return };
-        self.habits.set_tone(tones.of.get().emoji, tone);
-        self.learned = true;
-        self.choose(cx);
+        if self.tones.is_some() {
+            self.choose(Some(tone), cx);
+        }
     }
 
     /// Offers the skin tones of the selected one, if it has any.
@@ -459,7 +461,7 @@ impl Picker {
         }
         if self.tones.take().is_none() {
             self.select(at, cx);
-            self.choose(cx);
+            self.choose(None, cx);
         }
         cx.notify();
     }

@@ -47,7 +47,9 @@ struct Writing {
 
 const SIZE: (i32, i32) = (700, 600);
 
-fn writing(output: &str, settings: &str, purpose: ContentPurpose) -> Writing {
+const PLAIN: (ContentHint, ContentPurpose) = (ContentHint::None, ContentPurpose::Normal);
+
+fn writing(output: &str, settings: &str, (hint, purpose): (ContentHint, ContentPurpose)) -> Writing {
     let stage = Scene { outputs: &[output], settings, windows: &[], ..Scene::default() }.open();
     let mut app = app(&stage.desk);
     let manager: ZwpTextInputManagerV3 = app.bind();
@@ -55,7 +57,7 @@ fn writing(output: &str, settings: &str, purpose: ContentPurpose) -> Writing {
     let window = app.window(SIZE, 0xff80_8080);
     app.sync();
     input.enable();
-    input.set_content_type(ContentHint::None, purpose);
+    input.set_content_type(hint, purpose);
     input.set_cursor_rectangle(100, 60, 2, 20);
     input.commit();
     app.sync();
@@ -65,7 +67,7 @@ fn writing(output: &str, settings: &str, purpose: ContentPurpose) -> Writing {
 }
 
 fn dark() -> Writing {
-    writing("900x800", "appearance.style = \"dark\"", ContentPurpose::Normal)
+    writing("900x800", "appearance.style = \"dark\"", PLAIN)
 }
 
 impl Writing {
@@ -143,7 +145,7 @@ fn it_opens_under_the_caret_in_both_schemes() {
     for (scheme, output) in
         [("dark", "900x800"), ("light", "900x800"), ("dark", "1800x1600@60*2"), ("light", "1800x1600@60*2")]
     {
-        let writing = writing(output, &format!("appearance.style = \"{scheme}\""), ContentPurpose::Normal);
+        let writing = writing(output, &format!("appearance.style = \"{scheme}\""), PLAIN);
         writing.open();
         let [left, top, _, high] = writing.stage.desk.report().caret.unwrap();
         assert_eq!(writing.place(), [left - 20., top + high + 8., 386., 386.]);
@@ -363,7 +365,7 @@ fn sections_characters_and_the_keys_that_are_held() {
 fn nothing_found_and_a_larger_font_with_a_theme() {
     let settings = "appearance.style = \"dark\"\nfonts.scale = 1.25\n[appearance.colours]\nsurface = \"#1c1b1a\"\n\
                     control = \"#343331\"\ntext = \"#cecdc3\"\nfocus = \"#4385be\"\n";
-    let mut writing = writing("900x800", settings, ContentPurpose::Normal);
+    let mut writing = writing("900x800", settings, PLAIN);
     writing.open();
     golden!("2I", "picker-large", writing.picture());
     writing.write("qwzx");
@@ -373,14 +375,25 @@ fn nothing_found_and_a_larger_font_with_a_theme() {
 }
 
 #[test]
-fn a_password_field_gets_a_sign_and_nothing_is_remembered() {
-    let mut writing = writing("900x800", "", ContentPurpose::Password);
-    writing.open();
-    writing.write("euro");
-    writing.stage.key(ENTER);
-    assert_eq!(writing.typed(), ["€"]);
-    writing.stage.settle();
-    assert!(!writing.stage.folder().join("state/dwerg/emoji").exists());
+fn a_secret_field_gets_a_sign_and_nothing_is_remembered() {
+    let password = (ContentHint::None, ContentPurpose::Password);
+    let hidden = (ContentHint::HiddenText | ContentHint::SensitiveData, ContentPurpose::Normal);
+    for kind in [password, hidden] {
+        let mut writing = writing("900x800", "", kind);
+        writing.open();
+        writing.write("euro");
+        writing.stage.key(ENTER);
+        writing.open();
+        writing.write("waving hand");
+        writing.chord(&[ALT], DOWN);
+        writing.stage.key(ONE + 3);
+        writing.open();
+        writing.write("waving hand");
+        writing.stage.key(ENTER);
+        assert_eq!(writing.typed(), ["€", "👋🏽", "👋"], "{kind:?}");
+        writing.stage.settle();
+        assert!(!writing.stage.folder().join("state/dwerg/emoji").exists(), "{kind:?}");
+    }
 }
 
 #[test]
