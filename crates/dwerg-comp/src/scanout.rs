@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use dwerg_layout::{OutputId, View};
+use dwerg_layout::OutputId;
 use dwerg_scene::{Frame, Fullscreen, NodeId, Quad};
 
 use crate::{State, backend::Way, desktop::Layer, fifo::may_tear};
@@ -72,9 +72,11 @@ impl State {
                 let shown = layout.active_workspace(output);
                 let mut windows = layout.workspaces(output).filter(|w| Some(w.id) == shown).flat_map(|w| &w.windows);
                 let has_one = windows.any(|id| layout.window(*id).is_some_and(|window| window.state.fullscreen));
-                if has_one && self.desktop.view() != View::Desktop { Scanout::Asked } else { Scanout::Desktop }
+                if has_one && self.desktop.has_overview() { Scanout::Asked } else { Scanout::Desktop }
             }
             Way::Scanout => Scanout::Shown,
+            // Its first and last frames can have the window in its place, with a corner still round.
+            Way::Place | Way::Size | Way::Buffer | Way::Several if self.desktop.has_overview() => Scanout::Asked,
             Way::Place if frame.moving => Scanout::Asked,
             Way::Place | Way::Size => Scanout::Size,
             Way::Buffer => Scanout::Buffer,
