@@ -20,13 +20,15 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind},
+    access::{Access, Kind},
     backend::{Backend, BackendError},
+    bus::{Bus, Buses, Teller},
     desktop::DesktopState,
     fifo::Fifo,
     frame::{Frames, Log},
     input::Input,
     layers::Layers,
+    lock::Lock,
     output::Outputs,
     process,
     protocols::Protocols,
@@ -69,6 +71,8 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// The program that shows the lock and can end it, with its arguments. Without one the session is never locked.
+    pub lock: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
     /// The picture behind the windows while the settings name none, or none for a plain colour.
@@ -77,6 +81,8 @@ pub struct Options {
     pub settings: Option<PathBuf>,
     /// Where what is in effect is kept, for a start at which that file has a mistake.
     pub kept: Option<PathBuf>,
+    /// Where wallpapers are kept as large as a display, or none to make them each time.
+    pub wallpapers: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -125,6 +131,8 @@ pub struct State {
     pub(crate) xdg: Xdg,
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
+    pub(crate) lock: Lock,
+    pub(crate) buses: Buses,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
@@ -148,20 +156,22 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data =
-            ClientState { compositor: CompositorClientState::default(), kind, had_window: AtomicBool::new(false) };
-        if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
-            tracing::warn!(%error, "a client could not be added");
+        let kept = CompositorClientState::default();
+        let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false) });
+        match self.display.insert_client(stream, data.clone()) {
+            Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
+            Ok(client) => self.remember_client(client.id(), &data.kind),
+            Err(error) => tracing::warn!(%error, "a client could not be added"),
         }
     }
 
     /// Puts other settings in place of the ones in use. A module that keeps something it made from them hears of it
     /// here.
     pub fn set_settings(&mut self, settings: Settings) {
-        self.access.set_grants(grants(&settings));
         let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
         let same_theme = themes(&settings) == themes(&self.settings);
         let before = std::mem::replace(&mut self.settings, Arc::new(settings));
+        self.grant();
         self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
@@ -181,10 +191,6 @@ impl State {
     pub fn stop(&self) {
         self.signal.stop();
     }
-}
-
-fn grants(settings: &Settings) -> Grants {
-    Grants { programs: settings.privacy.allowed_programs.clone(), overlays: settings.privacy.allowed_overlays.clone() }
 }
 
 smithay::delegate_dispatch2!(State);
@@ -237,7 +243,6 @@ impl Compositor {
             Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
             None => Default::default(),
         };
-        access.set_grants(grants(&settings));
         let settings = Arc::new(settings);
         let mut scene = Scene::new();
         let desktop = DesktopState::new(&mut scene);
@@ -254,8 +259,10 @@ impl Compositor {
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
+            lock: Lock::default(),
+            buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
-            input: Input::new(&dh),
+            input: Input::new(&dh, &access),
             desktop,
             wm: Wm::default(),
             strips: Strips::default(),
@@ -268,7 +275,9 @@ impl Compositor {
             display: dh,
         };
         state.rules_changed();
+        state.grant();
         state.input_changed(None);
+        state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         if state.settings.overview.at_login {
@@ -278,9 +287,16 @@ impl Compositor {
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
+        state.set_lock_program(options.lock);
+        state.set_lock_display(&name);
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
+    }
+
+    /// Has the compositor listen to a bus and tell it things. `bus` gets the end that brings it what the bus says.
+    pub fn connect_bus(&mut self, bus: impl FnOnce(Teller) -> std::io::Result<Box<dyn Bus>>) -> Result<(), Error> {
+        self.state.connect_bus(bus)
     }
 
     /// The name of the Wayland socket.
@@ -312,6 +328,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
+        self.look_at_questions();
         self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();

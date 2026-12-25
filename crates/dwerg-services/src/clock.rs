@@ -70,8 +70,16 @@ impl ClockFormat {
         Z::Offset: std::fmt::Display,
     {
         let time = if self.hours_24 { "%H:%M" } else { "%-I:%M %p" };
+        format!("{}, {}", self.day(at), at.format_localized(time, self.locale))
+    }
+
+    /// The day in full.
+    pub fn day<Z: TimeZone>(&self, at: &DateTime<Z>) -> String
+    where
+        Z::Offset: std::fmt::Display,
+    {
         let day = if day_and_month(self.locale).starts_with("%b") { "%A, %B %-d" } else { "%A %-d %B" };
-        at.format_localized(&format!("{day}, {time}"), self.locale).to_string()
+        at.format_localized(day, self.locale).to_string()
     }
 }
 

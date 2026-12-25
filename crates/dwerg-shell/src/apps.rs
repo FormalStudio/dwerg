@@ -1,6 +1,6 @@
 //! The apps of the dash: the pinned ones and those that run, each with its windows.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use dwerg_services::apps::{self, App as Installed, Apps as AllApps, NEW_WINDOW, Session, Start, Watch};
 use dwerg_settings::{Click, Dock, PinChange, of_pin, write_pin};
@@ -117,6 +117,11 @@ impl Apps {
         if !same {
             cx.notify();
         }
+    }
+
+    /// The user's settings file.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// Those in the dash: the pinned ones and then the others, in the order they were opened in.

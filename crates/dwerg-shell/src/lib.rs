@@ -12,6 +12,7 @@ mod focus;
 mod held;
 mod icon;
 mod label;
+pub mod lock;
 pub mod look;
 mod menu;
 pub mod model;

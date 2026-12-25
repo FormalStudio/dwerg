@@ -113,7 +113,7 @@ pub(super) static ROWS: &[Row] = &[
     told("focus-notification", "Go to the Notification", OverPopups, &["Super+n"])
         .gnome(Gnome::whole(shell!("focus-active-notification")))
         .waits("2F"),
-    row(Lock, "lock", "Lock Screen", OverPopups, &["Super+l"]).gnome(Gnome::whole(media!("screensaver"))).waits("2K"),
+    row(Lock, "lock", "Lock Screen", Always, &["Super+l"]).gnome(Gnome::whole(media!("screensaver"))),
     told("screenshot", "Take a Screenshot", OverPopups, &["Print"])
         .gnome(Gnome::whole(shell!("show-screenshot-ui")))
         .waits("3F"),
@@ -367,13 +367,13 @@ pub(super) static ROWS: &[Row] = &[
     row(ToWorkspaceLast, "to-workspace-last", "Move Window to the Last Workspace", InOverview, &["Super+Shift+End"])
         .gnome(Gnome::whole(wm!("move-to-workspace-last"))),
     // Typing
-    row(InputNext, "input-next", "Next Keyboard Layout", OverPopups, &["Super+space", "XF86Keyboard"])
+    row(InputNext, "input-next", "Next Keyboard Layout", Always, &["Super+space", "XF86Keyboard"])
         .gnome(Gnome::whole(wm!("switch-input-source"))),
     row(
         InputPrevious,
         "input-previous",
         "Previous Keyboard Layout",
-        OverPopups,
+        Always,
         &["Super+Shift+space", "Shift+XF86Keyboard"],
     )
     .gnome(Gnome::whole(wm!("switch-input-source-backward"))),

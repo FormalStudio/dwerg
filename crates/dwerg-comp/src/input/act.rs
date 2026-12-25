@@ -76,6 +76,7 @@ impl State {
             Action::IntoColumn(side) => self.ask_layout(Ask::Column(toward(side))),
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
+            Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { .. }
@@ -87,7 +88,6 @@ impl State {
             | Action::ChooseLayout
             | Action::Displays
             | Action::RotationLock
-            | Action::Lock
             | Action::StopInputCapture
             | Action::Zoom
             | Action::ZoomIn

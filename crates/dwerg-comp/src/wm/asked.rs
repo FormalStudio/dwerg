@@ -203,6 +203,14 @@ impl State {
         self.wm.asked.newest = Some((then.at, client));
     }
 
+    /// These apps heard of a key or a button that the app in use did not. That is no use of any of them, but what they open
+    /// now the user asked for.
+    pub(crate) fn asked_with_hotkey(&mut self, apps: &[ClientId]) {
+        self.typing_ends();
+        let started = Right::Started(self.now());
+        self.wm.asked.rights.extend(apps.iter().map(|app| (app.clone(), started.clone())));
+    }
+
     /// Whether a window that opens takes the focus.
     pub(crate) fn may_open_in_front(&mut self, new: &NewWindow, token: Option<&XdgActivationTokenData>) -> Opens {
         let Some(client) = self.client_of(new.id) else { return Opens::InFront };

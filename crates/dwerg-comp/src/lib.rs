@@ -20,8 +20,11 @@
 //! | [`shell_process`] | Starting the shell and starting it again | 1F |
 //! | [`latch`] | When each output's next frame is begun | the core owner, then 2A |
 //! | [`backend`] | What draws and shows frames | the core owner; `headless` 1C, `nested` 1H |
+//! | [`bus`] | What the thread that talks to D-Bus brings and hears | 2K |
+//! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
 //! | [`strip`] | Windows that are laid out, and the strip that goes past an output | 2S |
+//! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
 
@@ -30,6 +33,7 @@ compile_error!("test-control lets any client inject input, so no release build m
 
 pub mod access;
 pub mod backend;
+pub mod bus;
 #[cfg(feature = "test-control")]
 pub mod control;
 pub mod desktop;
@@ -38,10 +42,12 @@ mod frame;
 pub mod input;
 pub mod latch;
 pub mod layers;
+pub mod lock;
 pub mod output;
 pub mod process;
 pub mod protocols;
 mod ready;
+mod ring;
 pub mod scanout;
 pub mod seat;
 mod settings;
@@ -56,5 +62,6 @@ pub mod wm;
 pub mod xdg;
 
 pub use frame::{FrameRecord, Presented};
+pub use ring::{Gap, Spread, Timings};
 pub use state::{Compositor, Error, Options, State};
 pub use time::{ClockKind, TimerId};

@@ -127,11 +127,15 @@ list, borrow keys and type. So:
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
-  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell.
+  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell. The question comes with the app's first hotkey, since an app that talks over others may want to be seen there too, and never over a fullscreen window. After a yes both globals are announced to the app while it runs.
   * If the real overlay turns out to look for the title, it gets the one of games. The first login shows that, with `WAYLAND_DEBUG=1`.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
-  needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
+  needs. Who else gets the key depends on what it is:
+  * *Taken from everybody else:* F1 to F24, the media keys, Pause and Scroll Lock, the side buttons of a mouse, and any key with Alt or Super.
+  * *Shared with the focused app:* Ctrl or Shift, or both, with any other key. The focused app gets it as if there were no hotkey, so Ctrl+C copies and Shift+Insert pastes whoever asked for it, and the overlay of Discord opens on Shift and the key above Tab.
+  * *Refused:* those other keys without a modifier, since the app would read what is written elsewhere, and what the desktop has itself. A key that writes in one of the user's layouts is never a function key, whatever another layout has on it. That is looked at again when the layouts change. A modifier alone, as for push to talk on the right Ctrl, is refused too: the protocol has it as a tap that is told when the key comes up, which can not be held. A program gets 64 hotkeys and four shared ones, counted for the program and not for the connection, or it could read along with Shift and every letter. Each counts for ten minutes at least, also when it is given back, so changing them all the time does not help. The limit is a wall for an app in a sandbox, whose name the sandbox gives and which can not make another one. A program outside of one can start itself under many units, and can read what the user can anyway.
+  * Nothing fires in the lock and under a dialog of the shell, such as the one for a password. While the keys go to the shell otherwise, to its search or a popup, the shared ones are silent and the others fire: who holds push to talk can look for an app. While an app has all keys a hotkey still fires, for push to talk in a remote desktop.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
   things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. That path is what the process sees, so it counts only when our
@@ -184,9 +188,10 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
+| `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
@@ -242,9 +247,10 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
-  dwerg            the binary, which picks a backend                      comp, settings, tty
+  dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
+  dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
@@ -270,7 +276,8 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 **GNOME's tokens and controls are in NativeDesktop's `nd-adwaita`,** which apps use as well, so a button is the same in both. `dwerg-ui` depends on it and adds what no app has.
 
-One async stack: async-io, with a calloop executor in the compositor and GPUI's in the shell. No tokio.
+One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
+It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
@@ -349,7 +356,8 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
    runs in tmux does not descend from the terminal. The second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
-   after it are one start. The app used last has it too, so Ctrl+N works while somebody types.
+   after it are one start. The app used last has it too, so Ctrl+N works while somebody types. So has an app whose hotkey was
+   pressed, also over a fullscreen window. That press is no use of an app, so it holds back nothing that was started before.
 6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
    the user started it. When no part of that window can be seen it says that it is ready.
 
@@ -1108,8 +1116,11 @@ What makes that rare matters more:
 * Windows' places are written when they change, so session restore works after a crash too.
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
-inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts
+again, at once and from the third time in a minute on once a second. One that leaves a display that is on without a picture for 10 s, or does not answer within 5 s of a key, is ended and replaced, and each time that happens the next one has twice as long.
+Nothing the user's other programs send can end the lock. They run as the same user, so they can end the compositor, and with it the session. They cannot read a password from the lock's memory: it and its PAM processes are not dumpable, which also keeps `ptrace` out.
+**PAM runs outside of it:** each conversation has a process of its own, so a module that hangs or crashes never takes the lock with it, and Escape leads out of one that hangs. One that still looks at an answer has 10 s, or as long as PAM says that a wrong one has to wait (`PAM_FAIL_DELAY`), and no other try begins before. The compositor knows until when that is, so the end of the lock's process is no way around it either.
+**It counts the wrong tries too,** of passwords and fingers together and over all processes of a lock, because `pam_faillock` cannot always write its count for a program that runs as the user. Three are free, then the next one waits for 5 s, 10, 20, 40 and at most 60, and the prompt counts that down. Only an unlock sets it back. A try that had an answer and did not open the lock is a wrong one, also when PAM's process or the lock's ended in the middle of it. For a finger, PAM's whole conversation is one try, and one that ends with the lock's process is not counted. Services are `dwerg` and `dwerg-fingerprint` (`packaging/pam`); without the first it is `gdm-password`, `password-auth` or `login`. An account that has expired since the login is still let in, or its work would be lost. The lock is offered no clipboard and can set none, since what is pasted at a locked
 screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
@@ -1256,4 +1267,4 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.
-* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The list that is built gives a game's title and the program's own windows as well, until 2B narrows it to the view of the game. It was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.
+* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The view of the game was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

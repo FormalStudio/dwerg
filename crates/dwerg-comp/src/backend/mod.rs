@@ -13,7 +13,7 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use crate::{latch::Kind, output::Identity};
+use crate::{Presented, latch::Kind, output::Identity};
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -120,8 +120,8 @@ pub struct Schedule {
 pub enum Submission {
     /// It looks like the last one, so it is not shown. The compositor goes on as if it had been.
     Unchanged,
-    /// It is seen at this time, and the backend says nothing more.
-    Timed(Time),
+    /// It is seen then, and the backend says nothing more.
+    Timed(Presented),
     /// The backend calls [`State::presented`](crate::State::presented) when it is seen.
     Queued,
 }
@@ -212,7 +212,8 @@ pub trait Backend: std::any::Any {
 
     /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
     /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
-    /// was drawn after this.
+    /// was drawn after this. [`Submission::Unchanged`] is for a frame that is held back too, and proves nothing. So the first
+    /// frame of each output after this is shown even if it looks like the last one, or is not answered with that.
     fn lock(&mut self) {}
 
     /// Whether an output is to be lit. The last wish counts, and what came of it is in

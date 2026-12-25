@@ -9,6 +9,7 @@ use wayland_protocols::xdg::{
 };
 
 use crate::guests::nested::Nested;
+use crate::input::hotkeys::{F9, NONE, SYM_F9, wants};
 use crate::windows::{
     BLUE, GREEN, LEFT, RED, app, click,
     client::{App, Window},
@@ -729,4 +730,38 @@ fn a_window_opens_in_front_with_a_token_as_long_as_nothing_else_is_used() {
     let mut other = app(&two.desk);
     other.sync();
     assert_eq!(open(&mut two, &mut other, true), 2);
+}
+
+/// The second app has a key that it hears of wherever the keyboard is.
+fn has_a_hotkey(two: &mut Two) {
+    let manager = two.second.bind();
+    assert_eq!(wants(&mut two.second, &manager, SYM_F9, NONE).1, "Bound");
+}
+
+#[test]
+fn a_hotkey_is_no_use_of_its_app_nor_of_the_one_in_front() {
+    let mut two = two();
+    has_a_hotkey(&mut two);
+    click(&two.desk, 50., 150.);
+    let chosen = token(&mut two.shell, None);
+    let mut slow = app(&two.desk);
+    press(&two, F9, 1);
+    opens(&mut two, &mut slow, Some(&chosen));
+    assert_eq!(two.state(), (3, vec![]), "what the user started before it still comes in front");
+}
+
+#[test]
+fn a_window_that_an_app_opens_on_its_hotkey_is_in_front_until_another_app_is_used() {
+    let mut two = film();
+    two.first.sync();
+    has_a_hotkey(&mut two);
+    assert!(!opens_in_front(&mut two, 1));
+    press(&two, A, 3);
+    press(&two, F9, 1);
+    assert!(opens_in_front(&mut two, 1), "over a film, and right after somebody typed");
+    let own = token(&mut two.shell, None);
+    let film = two.windows[0].clone();
+    activate(&mut two.first, &own, &film);
+    press_key(&two);
+    assert!(!opens_in_front(&mut two, 1));
 }

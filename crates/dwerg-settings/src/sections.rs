@@ -239,10 +239,6 @@ table! {
         pub allowed_programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
             words: "record screen type clipboard permission", plugin: Plugin::Never, opens: true,
         },
-        /// Sandboxed apps that may draw over others, by app id.
-        pub allowed_overlays: Vec<String> = Vec::new() => Privacy / Advanced: "Allowed Overlays" {
-            words: "game flatpak permission", plugin: Plugin::Never, opens: true,
-        },
     }
 
     /// What differs for one app: `[apps."steam_app_620"]`.
@@ -258,6 +254,10 @@ table! {
         /// Whether it gets all keys, those of the desktop too, when it wants them. Without it the user is asked.
         pub all_keys: Option<bool> = None => Apps / Advanced: "Use All Keys" {
             words: "shortcuts inhibit virtual machine remote desktop permission", plugin: Plugin::Never, opens: true,
+        },
+        /// Whether it may draw over others and see which game runs, when it is in a sandbox. Without it the user is asked.
+        pub overlays: Option<bool> = None => Apps / Advanced: "Show Overlays" {
+            words: "game flatpak discord permission", plugin: Plugin::Never, opens: true,
         },
         /// How far it scrolls, as a factor on what others do.
         pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
