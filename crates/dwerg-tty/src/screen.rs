@@ -141,6 +141,15 @@ impl Pipe for Screen {
         self.early = None;
         self.flight.take().is_some_and(|flight| flight.asked_for)
     }
+
+    fn goes_dark(&mut self) {
+        (self.early, self.black, self.window, self.held) = (None, None, None, None);
+        (self.tore, self.overlaid) = (false, false);
+        self.buffers.clear();
+        if let Some(compositor) = &mut self.compositor {
+            compositor.reset_buffers();
+        }
+    }
 }
 
 impl Screen {
@@ -384,13 +393,6 @@ impl Screen {
         self.steps.interrupted();
         self.whole = true;
         self.takes_off(now(), now(), false, None);
-    }
-
-    /// Its pipe is off, and the kernel has none of its pictures any more.
-    pub fn goes_dark(&mut self) {
-        (self.early, self.black, self.window, self.held) = (None, None, None, None);
-        (self.tore, self.overlaid) = (false, false);
-        self.buffers.clear();
     }
 
     /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of. `drew` is

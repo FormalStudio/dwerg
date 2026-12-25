@@ -69,7 +69,7 @@ pub enum Work {
     /// Switches the pipe of a display off that is lit again later.
     Darken { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
     /// Switches a display off that is gone. Its black picture may still be seen, so that goes after it.
-    PutOut { compositor: Option<Box<Compositor>>, black: Option<Black> },
+    PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, black: Option<Black>, card: DrmDeviceFd },
 }
 
 /// What a display is made of.
@@ -118,7 +118,9 @@ pub enum Done {
         result: Result<(), Refusal>,
         took: Duration,
     },
-    PutOut,
+    PutOut {
+        result: Result<(), Refusal>,
+    },
     /// A frame of a display that stays was handed over by its `flip` thread.
     Flipped {
         crtc: crtc::Handle,
@@ -284,14 +286,18 @@ impl Work {
                 });
                 Done::Darkened { connector, crtc, compositor, result, took }
             }
-            Self::PutOut { compositor, black } => {
-                // Dropping it switches the pipe off and waits until the kernel has.
-                let _ = with_parts((), |()| {
+            Self::PutOut { crtc, compositor, black, card } => {
+                let ((), result) = with_parts((), |()| {
+                    // Dropping it switches the pipe off and waits until the kernel has. It says nothing of a failure.
                     drop(compositor);
                     drop(black);
-                    Ok(())
+                    match card.get_crtc(crtc) {
+                        Ok(pipe) if pipe.mode().is_some() && !ours(&card) => Err(Refusal::Taken),
+                        Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
+                        _ => Ok(()),
+                    }
                 });
-                Done::PutOut
+                Done::PutOut { result }
             }
         }
     }
@@ -301,10 +307,7 @@ fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
     let card = device.device_fd().clone();
     let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
     if let Err(error) = cleared {
-        if !ours(&card) {
-            return Err(Refusal::Taken);
-        }
-        tracing::error!(%error, "what another session has left on the displays stays");
+        return Err(if ours(&card) { Refusal::Driver(error.to_string()) } else { Refusal::Taken });
     }
     Ok(())
 }

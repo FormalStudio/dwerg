@@ -111,6 +111,17 @@ fn a_hidden_client_with_a_fifo_barrier_keeps_going() {
 }
 
 #[test]
+fn a_fifo_goes_on_when_its_display_goes_off() {
+    let desk = Desk::start(&["640x480@60"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, (100., 100.), SIZE, BLUE);
+    desk.advance(ms(100));
+    assert!(turns(&desk, &mut app, &window.surface, ms(500)) > 20);
+    desk.control(&Command::Power { output: 1, on: false });
+    assert!(turns(&desk, &mut app, &window.surface, ms(3000)) >= 2, "it waits for a refresh that does not come");
+}
+
+#[test]
 fn a_hidden_game_goes_on_for_thirty_seconds_and_then_ten_times_a_second() {
     let desk = Desk::start(&["640x480@60"]);
     let mut app = app(&desk);

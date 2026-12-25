@@ -191,10 +191,24 @@ fn a_display_that_is_off_is_given_no_frame_and_the_newest_picture_when_it_is_on(
     let report = desk.report();
     assert_eq!(report.outputs.len(), 2, "its windows would move");
     assert!(report.frames.iter().all(|frame| frame.output != 1));
+    assert_eq!(report.outputs[0].pictures, 0, "the clients get their buffers back");
     assert_eq!(desk.capture(1).at(320, 240), BLUE);
     desk.control(&Command::Power { output: 1, on: true });
     desk.advance(ms(100));
     assert_eq!(desk.capture(1).at(320, 240), GREEN);
+}
+
+/// Nothing has to change for that.
+#[test]
+fn a_display_that_is_on_again_is_given_a_frame_by_itself() {
+    let desk = Desk::start(&["640x480"]);
+    desk.advance(ms(100));
+    desk.control(&Command::Power { output: 1, on: false });
+    desk.advance(ms(100));
+    desk.control(&Command::Reset);
+    desk.control(&Command::Power { output: 1, on: true });
+    desk.advance(ms(100));
+    assert!(!desk.report().frames.is_empty());
 }
 
 #[test]

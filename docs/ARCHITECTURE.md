@@ -654,6 +654,8 @@ input event -> main thread, stamped with its kernel time
 * **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
 * **A display that is switched off** (`State::power`) has no pipe, not a black picture. It stays an output, so no window moves, and its clients draw no more often than hidden ones. The last wish counts.
   `State::powered` hears of it when it has really happened, and `Backend::shows` says until then that an old picture may be seen. When it is lit again its mode is set with black, and the next frame is drawn whole.
+  A pipe that belongs to no output any more, since its monitor is gone or gets another mode, can show the last picture for a moment too, or for as long as the driver refuses to switch it off. `Backend::shows_gone` says so, and whoever has to know that nothing is seen asks both. While another session has the displays both say nothing: the last picture stays until that one shows its own, and nobody can tell when.
+  Capturing an output that is off fails. A window that is captured goes on, at up to 60 pictures a second, so that a call does not freeze when the screens go off.
   While the screens are off, `State::power_new(false)` keeps a display dark that comes, which a monitor on DisplayPort does whenever it sleeps. It is an output without having been lit. If its mode is refused later, it goes and comes back with another one.
 * **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
 

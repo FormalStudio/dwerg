@@ -197,10 +197,19 @@ pub trait Backend: std::any::Any {
     /// [`State::power_new`](crate::State::power_new).
     fn power_new(&mut self, _on: bool) {}
 
-    /// Whether something can be seen on an output, if only an old picture: it is one until its pipe is off, and again from the
-    /// moment that its mode is set. Nothing is while another session has the displays.
+    /// Whether something of this session can be seen on an output, if only an old picture: until its pipe is off, and again from
+    /// the moment that its mode is set. Of one that is gone, or gets another mode, [`shows_gone`](Self::shows_gone) says so. It
+    /// is false while another session has the displays: the last picture stays until that one shows its own, and nobody can say
+    /// when.
     fn shows(&self, _output: OutputId) -> bool {
         true
+    }
+
+    /// Whether something of this session can be seen on a display that is not one of [`outputs`](Self::outputs): it is gone, or
+    /// gets another mode, and its pipe is not off yet. When that ends the backend calls
+    /// [`State::note_power`](crate::State::note_power).
+    fn shows_gone(&self) -> bool {
+        false
     }
 
     /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of
