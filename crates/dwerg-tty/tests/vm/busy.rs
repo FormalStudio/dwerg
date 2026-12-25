@@ -38,7 +38,7 @@ fn policy() -> String {
 fn a_busy_machine_makes_no_frame_late() {
     let card = Card::new(1, &[]);
     // There is no GPU in the machine, and Mesa's threads in place of one are ordinary ones.
-    let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"]);
+    let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"], &[]);
     seat.lit(1);
     assert!(policy().contains("SCHED_RR"), "{}", policy());
     let painter = Painter::start(&seat, 0);
@@ -53,7 +53,7 @@ fn a_busy_machine_makes_no_frame_late() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_main_thread_that_does_not_rest_is_an_ordinary_one_again() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=loop"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=loop"], &[]);
     assert!(policy().contains("SCHED_RR"), "{}", policy());
     until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
     seat.lit(1);

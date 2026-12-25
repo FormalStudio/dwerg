@@ -147,7 +147,7 @@ impl Chance {
 fn a_display_that_stays_is_an_output_through_any_row_of_switches() {
     let card = Card::new(2, &[]);
     // Long enough that a switch often comes in the middle of a step.
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=40"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=40"], &[]);
     let first = seat.lit(2).outputs[0].number;
     let painter = Painter::start(&seat, 0);
     let _awake = Awake::start();

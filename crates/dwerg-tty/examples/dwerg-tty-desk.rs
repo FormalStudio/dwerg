@@ -1,14 +1,17 @@
 //! The compositor on real displays with its test control socket, as `tests/vm` starts it in the virtual machine:
 //! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that.
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
-//! `DWERG_TTY_TEST=loop` its main thread runs without a rest for a second, two seconds after the start.
+//! `DWERG_TTY_TEST=loop` its main thread runs without a rest for a second, two seconds after the start. With
+//! `DWERG_TTY_TEST=leaves` it leaves an open file to every program it starts, as Mesa does with the render node of some GPUs.
 
 use std::{
     io::Write,
+    os::fd::IntoRawFd,
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{Compositor, Options, backend::BackendError};
+use rustix::fs::{Mode, OFlags};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -28,7 +31,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = next()?.to_string_lossy().into_owned();
     let shell = arguments.collect();
     let options = Options { socket: Some(socket), control: Some(control), pointer: true, shell, ..Default::default() };
-    let loops = std::env::var("DWERG_TTY_TEST").is_ok_and(|test| test == "loop");
+    let test = std::env::var("DWERG_TTY_TEST").unwrap_or_default();
+    let loops = test == "loop";
+    if test == "leaves" {
+        let _ = rustix::fs::open("/dev/zero", OFlags::RDONLY, Mode::empty())?.into_raw_fd();
+    }
     let compositor = Compositor::new(options, |handle| {
         if loops {
             let forever = |_, _: &mut (), _: &mut _| {

@@ -85,7 +85,7 @@ fn frames(seat: &Seat, card: &Card) -> u64 {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn what_moves_goes_on_after_a_link_has_failed() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"], &[]);
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     for time in 1..=5 {
@@ -104,7 +104,7 @@ fn what_moves_goes_on_after_a_link_has_failed() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_still_picture_is_back_after_a_link_has_failed() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=link=bad-link"], &[]);
     seat.lit(1);
     let mut shell = seat.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
