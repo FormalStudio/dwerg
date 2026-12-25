@@ -10,12 +10,6 @@ dev/box cargo build --quiet --locked --package dwerg-test --package dwerg-portal
 CARGO_TARGET_DIR=target/apps dev/box cargo build --quiet --locked --manifest-path tests/apps/nativedesktop/Cargo.toml
 tests=$(dev/box cargo test --locked --package dwerg-test --test apps --no-run 2>&1 | tee /dev/stderr |
     sed -n 's/^ *Executable .*(\(.*\))$/\1/p')
-# Where the package has them.
-portal="-v $PWD/target/debug/dwerg-portal:/usr/lib/xdg-desktop-portal-dwerg:ro"
-for file in dbus/org.freedesktop.impl.portal.desktop.dwerg.service:dbus-1/services \
-    xdg-desktop-portal/dwerg.portal:xdg-desktop-portal/portals xdg-desktop-portal/dwerg-portals.conf:xdg-desktop-portal; do
-    portal="$portal -v $PWD/packaging/${file%:*}:/usr/share/${file#*:}/$(basename "${file%:*}"):ro"
-done
 # Nothing goes out: a browser asks its maker for things as soon as it runs.
 exec docker run --rm --init --name "dwerg-apps-$$" --network none --shm-size 1g --cpus "${DWERG_CPUS:-4}" --cpu-shares 256 \
-    -v "$PWD:/src" $portal "$image" nice -n 19 "/src/$tests" --nocapture --test-threads 1 "${1-}"
+    -v "$PWD:/src" $(tests/apps/portal) "$image" nice -n 19 "/src/$tests" --nocapture --test-threads 1 "${1-}"

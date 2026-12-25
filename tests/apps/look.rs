@@ -32,13 +32,8 @@ fn check(name: &str, command: &[&str], titles: Option<[&str; 2]>) {
         |word: &&str| word.replace("HOME", home.path().to_str().unwrap()).replace("APPS", apps.to_str().unwrap());
     let output = std::fs::File::create(&log).unwrap();
     let mut app = of(&desk, "dbus-run-session");
-    // The session has started the portal before the first app.
-    let first = "gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop \
-        --method org.freedesktop.portal.Settings.ReadOne org.freedesktop.appearance color-scheme && exec \"$@\"";
-    app.args(["--", "sh", "-c", first, "sh"])
-        .args(command.iter().map(word))
-        .env("HOME", home.path())
-        .env("XDG_CURRENT_DESKTOP", "Dwerg");
+    app.arg("--").arg(apps.join("portal")).args(command.iter().map(word));
+    app.env("HOME", home.path()).env("XDG_CURRENT_DESKTOP", "Dwerg");
     app.stdin(Stdio::null()).stdout(output.try_clone().unwrap()).stderr(output);
     let mut app = Running { child: app.spawn().unwrap(), home };
 
