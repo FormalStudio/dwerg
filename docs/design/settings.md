@@ -139,7 +139,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
 * `apps."<id>".scroll-speed` multiplies the device's. The owner needs 0.21 for Chromium alone.
-* With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so.
+* With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so. libinput calls it a swipe all the same when the fingers
+  go 5 mm in their first 80 ms: that is the app's, and nothing of the desktop's.
 
 ### Keyboard and shortcuts
 
@@ -257,11 +258,17 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".overlay-plane` | `"auto"`, `"off"` | `"auto"` | a, and in the game panel | O | never |
 | `apps."<id>".x11-scale` | `"auto"`: the same size on every screen, and one to one when fullscreen, `"same-size"`: also when fullscreen, `"own-pixels"`: always one to one, for an app that does not follow the size of text | `"auto"` | a, for X11 apps | O | |
 | `apps."<id>".x11-global-keys` | switch: hears key combinations while another app has the focus | false | s, for X11 apps, and offered once when an app known to use them runs | O | never |
-| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
+| `[[windows.rule]]` | app and title, with `*` for any text; workspace, output, width, height, state, floating or a tile, on top, on every workspace; no shadow (2N), private (3N) | none | s, "always open here" in the window menu | X O | |
 
 * `windows.buttons` applies to title bars Dwerg draws and, through the settings portal and XSETTINGS, to GTK's. An app that draws its own bar and asks nobody keeps its
   buttons; Settings says so once.
 * `windows.focus-new = "asked"`: a window that opens because of a click or a key gets the focus, proven by its activation token. Any other marks its icon.
+* Every `[[windows.rule]]` that fits counts, a later one over an earlier one. Of workspace and output the last rule that names one of them decides both, and one that names both means that
+  workspace of that display. Rules count once for each window, at its first picture. A dialog takes no size and no place from them: it is with its window.
+* An app chooses its own id and title, so any app can be the one a rule is for. The most it gains is what the rule gives: a place on top or on every workspace, and no permission.
+* A window with the title that Firefox or Chromium give a video in a window of its own, in any language, is on top and on every workspace without a rule. Any app can say that title, so it is
+  a window like the others while it covers more than half of a display or has a dialog. The window menu and a rule decide over it. `dev/video-titles.py` collects the titles.
+* `windows.focus = "sloppy"` and `"mouse"` go by the pointer's way to another window. A window that opens or moves under a pointer that lies still takes the focus from nobody.
 * A layout is chosen for a display with `layout` in its [`[[display]]`](#displays), and for a workspace over that. A choice made on a workspace without a fixed number lives as long as the workspace. [tiling.md](tiling.md) has the rest.
 * The corners are for windows that drew square ones. What an app has rounded itself stays, so a radius of another size does not change GTK's windows.
 
@@ -280,9 +287,10 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
 | `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
+| `appearance.background-colour` | colour | `"#242429"` | a | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
-| `appearance.gtk3-theme` | name | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
+| `appearance.gtk3-theme` | name; `"Adwaita"` is dark only with `gnome-themes-extra`, as in GNOME | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
 | `fonts.interface`, `.document`, `.monospace` | font and size | GNOME's | s | T O | |
 | `fonts.scale` | 0.5 to 3 | 1 | s | S T | |
 | `fonts.hinting`, `.antialiasing` | as in Tweaks | `"slight"`, `"greyscale"` | a | T | |
@@ -296,6 +304,14 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
   removed at once. `"matugen"` runs the user's own templates, if there are any. How each gets it, and which apps have to be started
   again, is in [ARCHITECTURE.md](../ARCHITECTURE.md#colours); the page shows that list too.
 * **Contrast has no key.** Text is 4.5:1 in every palette, and high contrast in Accessibility raises it for all three kinds.
+
+* **`appearance.wallpaper-fit`** places a picture as GNOME does, to the pixel. `"fill"`, `"fit"` and `"centre"` go by the display's own pixels, so a
+  centred picture is half as large on a display at 2x. `"tile"` and `"span"` go by the whole desktop in logical pixels: tiles start from its middle, and `"span"`
+  stretches the picture over all displays without keeping its shape. GNOME 51.2 makes each tile as large as the display. That is a fault, and tiles here have the
+  picture's own size.
+* **`appearance.background-colour`** is what is seen around a picture that does not cover the display, through a see-through one, and where there is no picture.
+  Its default is the dark grey that Dwerg has always drawn there, in both styles. GNOME calls it `primary-color`. The import takes that over when GNOME shows
+  some of it: with `none`, `centered` or `scaled`, or without a picture. A gradient to `secondary-color` has no equal here, so the import lists it as left behind.
 
 `motion.speed` divides times and stiffens springs alike. It does not touch a gesture under the finger. Reduced motion wins over both.
 
@@ -324,7 +340,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 ### Displays
 
 `vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
-`white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
+`white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. Of these `make`, `model`, `serial` and `connector` say which monitor it is for, and one with a connector alone is for whatever nothing else is said of. All shown except them, `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
 With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that never leaves is what such a panel wears out around.
@@ -344,8 +360,8 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.screensaver` | seconds, 0 is never | 0, or 180 with a display marked as OLED | s | O | never |
 | `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
-| `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
-| `power.dim` | switch | true | s | S | never |
+| `power.suspend-plugged`, `power.suspend-battery` | seconds without input, while nothing holds the machine; 0 is never | 900 | s | S G | never |
+| `power.dim` | switch, for the last fifth of `screen-off` | true | s | S | never |
 | `power.lid`, `power.lid-docked` | `"suspend"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
 | `power.button` | `"suspend"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
 | `power.saver-on-low-battery` | switch | true | s | S | never |
@@ -355,6 +371,16 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `session.autostart` | list of app or command, with a delay | what is in `~/.config/autostart` | s | T | never |
 | `session.confirm-logout` | switch | true | a | G | never |
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
+
+What holds the displays holds the machine as well: a fullscreen window, a film, a call. Behind the lock only a program that
+asked for the machine itself and "keep awake" in the quick settings do, so a film that was left open does not empty the
+battery.
+
+Whatever a hand does wakes all displays. While the session is not locked, a press that lands on a display that is off, or black
+with the screensaver, does nothing else: it goes to no app and has no shortcut done, since nobody saw where it would go. A
+button, a finger and the tip of a pen land where they are, and a key on the display with the window that has the keyboard, or
+the one in use without such a window. So a key for a monitor that is lit still arrives while an OLED beside it is black. Moving
+the pointer only wakes. At the lock the first key counts, since people type their password into the dark.
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 
@@ -462,7 +488,8 @@ From [Arch's GNOME page](https://wiki.archlinux.org/title/GNOME), [its tips](htt
 | `desktop.interface clock-show-date`, `desktop.calendar show-weekdate` | `clock.date`, `clock.week-numbers` |
 | `desktop.interface gtk-enable-primary-paste` | `mouse.middle-click-paste` |
 | `desktop.interface cursor-blink` | **no control**: passed to GTK if it is set. Nobody but the guide asked |
-| `desktop.background picture-uri`, `picture-options`, `primary-color` | `appearance.wallpaper`; a colour is allowed in place of a file |
+| `desktop.background picture-uri`, `primary-color` | `appearance.wallpaper`, `appearance.background-colour`; a colour is allowed in place of a file |
+| `desktop.background picture-options` | `appearance.wallpaper-fit`; `none` is a colour as wallpaper, and `stretched` has no equal here |
 | `desktop.peripherals.touchpad click-method` | `touchpad.secondary-click` |
 | `desktop.sound allow-volume-above-100-percent` | `sound.maximum` |
 | `settings-daemon.plugins.media-keys volume-step` | `sound.volume-step` |
@@ -516,9 +543,10 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
 | 0 core, `protocol/` | A layout's answer: workspace, serial, an arrangement ([tiling.md](tiling.md#a-plugin-as-window-manager)). A gesture action with two declared states |
 | 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |
-| 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
+| 1B | `appearance.blur` as an input of a material |
 | 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
 | 2B | `apps."<id>".hold-pointer`; `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
+| 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
 | 2T | `[[display]]`: matching by monitor, `connector`, `primary`, `use`, `place` closing up when one is missing |
@@ -536,7 +564,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 3K | `live.lock-screen`, `apps."<id>".live`, the item `live` in `bar.left`, the action `live` in `keys` without a shortcut |
 | 3M | `apps."<id>".vrr`, `.frame-limit`, `.power-profile`, `.overlay-plane`; the action `game-panel` in `keys`, on Super+G |
 | 3N | `private.*`, `apps."<id>".private`, `capture.hide-private`, `private` in a window rule |
-| 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
+| 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, `motion.curves` (another set than GNOME's comes only from a plugin), layouts, `sensors`, `apps`, and their hostile tests |
 | 4B | After weather: sensors, an app menu, a face for GSConnect |
 | `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
 | `crates/dwerg-settings` | The layers have one test each: a plugin turned off leaves no trace, your value wins, a handover returns your value, a bad value in a plugin's layer hurts only that plugin |

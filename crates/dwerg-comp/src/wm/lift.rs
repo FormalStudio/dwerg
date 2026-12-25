@@ -4,12 +4,11 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Style};
-use dwerg_layout::{Command, OutputId, Picker, Point, Rect, View, WindowId, WorkspaceId};
+use dwerg_layout::{Command, OutputId, Picker, Point, Rect, WindowId, WorkspaceId};
 use dwerg_scene::{Content, Corners, Node, NodeId, Value};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 
-use super::mark::ACCENT;
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, accent::ACCENT, desktop::Layer};
 
 /// The longer side of a window in the hand, unless it is smaller already, and how much of it is seen.
 const LARGEST: f64 = 256.;
@@ -54,7 +53,7 @@ impl State {
         let output = self.window_output(window).and_then(|output| self.outputs.rect(output));
         let seen = self.desktop.preview_at(&self.scene, window, now).filter(|(_, scale)| *scale > 0.);
         let (Some((rect, extent)), Some(output), Some((corner, scale))) = (places, output, seen) else { return false };
-        let Some(on) = self.output_at(to).filter(|_| self.wm.lift.is_none()) else { return false };
+        let Some(on) = self.output_at(to) else { return false };
         // The lowest first.
         let all = layout.outputs().flat_map(|output| layout.workspaces(output.id)).flat_map(|on| &on.windows);
         let family: Vec<_> = all.copied().filter(|id| layout.whole_of(*id) == window).collect();
@@ -134,7 +133,6 @@ impl State {
                     lift.rests = None;
                 }
                 state.apply(Command::ActivateWorkspace(on));
-                state.look_below_preview();
             });
             if let Some(lift) = &mut self.wm.lift {
                 lift.rests = Some((on, timer));
@@ -183,7 +181,7 @@ impl State {
         // It may be somewhere else than when the hand moved last.
         self.look_below_preview();
         let Some(lift) = self.wm.lift.take() else { return false };
-        let (now, view) = (self.now(), self.desktop.view());
+        let now = self.now();
         if let Some((_, timer)) = lift.rests {
             self.cancel(timer);
         }
@@ -205,7 +203,7 @@ impl State {
         lift.line.into_iter().for_each(|line| self.scene.remove(line));
         self.set_cursor(CursorImageStatus::default_named());
         let window = lift.window;
-        match lift.over.filter(|_| lands && view != View::Desktop) {
+        match lift.over.filter(|_| lands) {
             Some(Over::Workspace(workspace)) => self.apply(Command::MoveToWorkspace { window, workspace }),
             Some(Over::Between(before, ..)) => self.apply(Command::MoveToNewWorkspace { window, before }),
             None => {}

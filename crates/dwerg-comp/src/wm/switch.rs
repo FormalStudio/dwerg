@@ -6,10 +6,17 @@ use std::time::Duration;
 use dwerg_layout::{Command, Rect, WindowId};
 use dwerg_protocol::server::{dwerg_desktop_v1::SwitcherMode, dwerg_surface_v1::Reason};
 use dwerg_scene::{Content, Node, NodeId};
-use dwerg_settings::{Reach, Through, keys::Cycle};
+use dwerg_settings::{
+    Action, Reach, Through,
+    keys::{Cycle, Modifiers},
+};
+use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
-use super::mark::ACCENT;
-use crate::{State, TimerId};
+use super::held::Held;
+use crate::{State, TimerId, accent::ACCENT};
+
+/// The surface of the shell that shows the windows.
+pub(super) const NAME: &str = "switcher";
 
 /// Codes of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
@@ -34,8 +41,7 @@ pub(super) struct Switch {
     choice: Choice,
     /// Whether the shell shows it.
     popup: bool,
-    /// Whether anything is held, which it is over with when it is let go.
-    held: bool,
+    pub held: Held,
     timer: Option<TimerId>,
     frame: Option<NodeId>,
 }
@@ -51,6 +57,14 @@ struct Choice {
     window: usize,
     /// Whether it goes through the windows of the group.
     inside: bool,
+}
+
+/// What the windows of an app have in common. One that says no id is known by its connection.
+#[derive(PartialEq)]
+enum Of {
+    Id(String),
+    Client(ClientId),
+    Window(WindowId),
 }
 
 /// What a key does to a switch.
@@ -97,6 +111,11 @@ impl Choice {
 
     fn selected(&self) -> WindowId {
         self.groups[self.group][self.window]
+    }
+
+    /// Whether a window is what is selected, and not all of an app.
+    fn is_at_window(&self) -> bool {
+        self.inside || self.through == Through::Windows
     }
 
     fn go(&mut self, step: Step) {
@@ -160,9 +179,7 @@ impl State {
         if self.wm.switch.is_some() {
             return self.step_switch(step);
         }
-        if self.has_window() || self.drags() {
-            return;
-        }
+        let Some(held) = self.begin_held() else { return };
         let settings = &self.settings.switcher;
         let (through, popup) = match which {
             Cycle::AltTab => (settings.alt_tab, true),
@@ -174,12 +191,11 @@ impl State {
         let all = settings.workspace.unwrap_or(own) == Reach::All;
         let layout = self.desktop.layout();
         let focus = layout.focus().map(|id| self.head(id));
-        let app = |id| self.xdg.info(id).app_id;
-        let of_app = focus.map(app);
+        let of_app = focus.map(|id| self.app_of(id));
         let takes = |id: WindowId| match which {
             // Of one that is minimized there is nothing to put a frame round.
             Cycle::Windows => layout.is_visible(id),
-            Cycle::WindowsOfApp => layout.is_visible(id) && Some(app(id)) == of_app,
+            Cycle::WindowsOfApp => layout.is_visible(id) && Some(self.app_of(id)) == of_app,
             _ => all || self.is_on_a_shown_workspace(id),
         };
         let Some(mut choice) = Choice::new(through, self.groups(through, takes)) else { return };
@@ -187,8 +203,6 @@ impl State {
         if which == Cycle::OfApp || back || Some(choice.selected()) == focus {
             choice.go(step);
         }
-        let held = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state());
-        let held = held.is_some_and(|held| held.logo || held.ctrl || held.alt);
         self.wm.switch = Some(Switch { choice, popup, held, timer: None, frame: None });
         // An app that hears nothing but the modifier would open its menu with it.
         self.refresh_focus();
@@ -197,19 +211,28 @@ impl State {
 
     /// The windows to switch between. A dialog is one with the window it belongs to.
     fn groups(&self, through: Through, takes: impl Fn(WindowId) -> bool) -> Vec<Vec<WindowId>> {
-        let mut groups: Vec<(String, Vec<WindowId>)> = Vec::new();
+        let mut groups: Vec<(Of, Vec<WindowId>)> = Vec::new();
         let all: Vec<_> = self.desktop.layout().windows().map(|window| self.head(window.id)).collect();
         for id in all.into_iter().rev() {
             if groups.iter().any(|(_, windows)| windows.contains(&id)) || !takes(id) {
                 continue;
             }
-            let app = self.xdg.info(id).app_id;
+            let app = self.app_of(id);
             match groups.iter_mut().find(|(other, _)| through == Through::Apps && *other == app) {
                 Some((_, windows)) => windows.push(id),
                 None => groups.push((app, vec![id])),
             }
         }
         groups.into_iter().map(|(_, windows)| windows).collect()
+    }
+
+    fn app_of(&self, id: WindowId) -> Of {
+        let app = self.xdg.info(id).app_id;
+        if !app.is_empty() {
+            return Of::Id(app);
+        }
+        let client = self.xdg.surface(id).and_then(Resource::client);
+        client.map_or(Of::Window(id), |client| Of::Client(client.id()))
     }
 
     /// The window that a dialog, or a dialog of that, belongs to.
@@ -227,7 +250,7 @@ impl State {
     fn is_on_a_shown_workspace(&self, id: WindowId) -> bool {
         let layout = self.desktop.layout();
         let active = self.window_output(id).and_then(|output| layout.active_workspace(output));
-        layout.window(id).is_some_and(|window| window.state.sticky || Some(window.workspace) == active)
+        layout.window(id).is_some_and(|window| Some(window.workspace) == active)
     }
 
     /// Whether keys go to a switch, and to nobody else.
@@ -236,7 +259,7 @@ impl State {
     }
 
     /// A key goes down. False when there is no switch it could be for.
-    pub(crate) fn key_switches(&mut self, key: u32) -> bool {
+    pub(super) fn key_switches(&mut self, key: u32) -> bool {
         let Some(switch) = &self.wm.switch else { return false };
         let kin: &[_] = if switch.popup {
             &[Cycle::AltTab, Cycle::SuperTab, Cycle::OfApp]
@@ -245,8 +268,11 @@ impl State {
             &[Cycle::Windows, Cycle::WindowsOfApp]
         };
         let shift = self.held_modifiers().shift;
-        let bound = self.bound_switch(key).filter(|(which, _)| kin.contains(which));
-        let step = bound.map(|(which, back)| Step::of(which, back)).or_else(|| match key {
+        let bound = self.bound_action(key).and_then(|action| match action {
+            Action::Switch { which, back } if kin.contains(&which) => Some(Step::of(which, back)),
+            _ => None,
+        });
+        let step = bound.or_else(|| match key {
             ESCAPE => Some(Step::Cancel),
             TAB => Some(Step::Next { back: shift }),
             ABOVE_TAB => Some(Step::Window { back: shift }),
@@ -261,11 +287,17 @@ impl State {
                 _ => None,
             },
         });
-        if let Some(step) = step {
-            self.step_switch(step);
-            if step.repeats() {
-                self.repeat_key(key, move |state| state.step_switch(step));
+        let Some(step) = step else {
+            // What holds the switch open is not held for a key like those of the volume.
+            let without = Modifiers { shift, ..Modifiers::default() };
+            if !self.key_is_bound(key) {
+                self.key_is_bound_with(key, without);
             }
+            return true;
+        };
+        self.step_switch(step);
+        if step.repeats() {
+            self.repeat_key(key, move |state| state.step_switch(step));
         }
         true
     }
@@ -278,6 +310,7 @@ impl State {
                 return;
             }
             Step::Go => return self.finish_switch(),
+            Step::Close if !switch.choice.is_at_window() => return,
             Step::Close => {
                 let selected = switch.choice.selected();
                 self.close_window(selected);
@@ -294,21 +327,22 @@ impl State {
     /// Shows where a switch is now.
     fn show_switch(&mut self) {
         let Some(switch) = &mut self.wm.switch else { return };
-        let (before, wait) = (switch.timer.take(), !switch.held);
+        let (before, wait) = (switch.timer.take(), !switch.held.is_by_keys());
         if let Some(timer) = before {
             self.cancel(timer);
         }
         if wait {
-            let timer = self.after(NOTHING_HELD, Self::finish_switch);
+            let timer = self.after(NOTHING_HELD, Self::let_go_of_held);
             self.wm.switch.iter_mut().for_each(|switch| switch.timer = Some(timer));
         }
         let Some(Switch { choice, popup, .. }) = &self.wm.switch else { return };
         if *popup {
             let windows = choice.groups.iter().flatten().flat_map(|id| id.raw().to_ne_bytes()).collect::<Vec<_>>();
+            let counts = choice.groups.iter().flat_map(|group| (group.len() as u32).to_ne_bytes()).collect::<Vec<_>>();
             for to in self.shell_desktops() {
-                to.switcher(choice.selected().raw(), windows.clone(), choice.mode());
+                to.switcher(choice.selected().raw(), windows.clone(), counts.clone(), choice.mode());
             }
-            self.show_switcher();
+            self.show_switcher(NAME);
         } else {
             self.frame_switch();
         }
@@ -345,36 +379,33 @@ impl State {
         }
     }
 
-    /// Keys were let go. With the last modifier the switch is over.
-    pub(crate) fn switch_let_go(&mut self) {
-        let held = self.held_modifiers();
-        if self.wm.switch.as_ref().is_some_and(|switch| switch.held) && !(held.super_ || held.ctrl || held.alt) {
-            self.finish_switch();
-        }
-    }
-
-    /// Goes to the selected window, and in it to the dialog that was used last.
-    fn finish_switch(&mut self) {
+    /// A switch is over, also for a key that is still down.
+    fn take_switch(&mut self) -> Option<Switch> {
         self.drop_switch_frame();
-        let Some(switch) = self.wm.switch.take() else { return };
+        let switch = self.wm.switch.take()?;
         if let Some(timer) = switch.timer {
             self.cancel(timer);
         }
+        self.stop_key();
+        Some(switch)
+    }
+
+    /// Goes to the selected window, and in it to the dialog that was used last.
+    pub(super) fn finish_switch(&mut self) {
+        let Some(switch) = self.take_switch() else { return };
         let selected = switch.choice.selected();
         let family = self.desktop.layout().windows().filter(|window| self.head(window.id) == selected);
         let last = family.last().map_or(selected, |window| window.id);
         self.apply(Command::ActivateWindow(last));
-        self.hide_switcher(Reason::Key);
+        self.hide_switcher(NAME, Reason::Key);
     }
 
     /// Ends a switch where it began. False when there is none.
-    pub(crate) fn cancel_switch(&mut self, reason: Reason) -> bool {
-        self.drop_switch_frame();
-        let Some(switch) = self.wm.switch.take() else { return false };
-        if let Some(timer) = switch.timer {
-            self.cancel(timer);
+    pub(super) fn cancel_switch(&mut self, reason: Reason) -> bool {
+        if self.take_switch().is_none() {
+            return false;
         }
-        self.hide_switcher(reason);
+        self.hide_switcher(NAME, reason);
         self.refresh_focus();
         true
     }

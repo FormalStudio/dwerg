@@ -45,6 +45,10 @@ wlcs tests="*":
 apps app="":
     tests/apps/run.sh '{{ app }}'
 
+# The films of the README, or those with this in their name, into artifacts/film. Not in `ci`: it needs the image of the apps.
+film name="":
+    tests/film/run.sh '{{ name }}'
+
 # What Dwerg lends of GNOME's settings and takes over, with the real `dconf`. Not in `ci`, which has a script in its place: it
 # needs an image of its own.
 gnome:

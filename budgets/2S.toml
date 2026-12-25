@@ -33,8 +33,8 @@ limit = 0
 unit = "frames drawn while a window without a pixel commits"
 
 [quads-out-of-view]
-limit = 0
-unit = "more quads in a frame of a moving strip with nine columns than with three"
+limit = 6
+unit = "more quads in a frame of a moving strip with nine columns than with three, which are the columns in the bar"
 
 [sizes-under-the-finger]
 limit = 0
@@ -47,3 +47,7 @@ unit = "commits of the shell while fingers move a strip"
 [passes-under-the-finger]
 limit = 1
 unit = "times a framebuffer is drawn into in one frame"
+
+[sizes-for-another-layout]
+limit = 1
+unit = "sizes sent to one window for a layout that was chosen, whatever was gone through"

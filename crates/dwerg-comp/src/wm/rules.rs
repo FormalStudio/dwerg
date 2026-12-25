@@ -3,17 +3,39 @@
 use dwerg_layout::{Command, Count, Level, NewWindow, OutputId, Size, WindowId, WindowState, WorkspaceId};
 use dwerg_settings::{Either, RuleState};
 
-use crate::State;
+use crate::{State, surface::tree_size};
 
-/// The titles that browsers give a video in a window of its own. Nothing else tells it apart.
-const PICTURES: [&str; 3] = ["Picture-in-Picture", "Picture in picture", "Picture in Picture"];
+/// The titles that browsers give a video in a window of its own, in every language. Nothing else tells it apart.
+const PICTURES: &str = include_str!("video-titles.txt");
+
+fn is_picture(title: &str) -> bool {
+    PICTURES.lines().any(|line| line == title)
+}
+
+/// What the title of a video gives its window, as far as neither a rule nor the user says something else of it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Video {
+    /// A place over the others.
+    on_top: bool,
+    /// One on every workspace.
+    everywhere: bool,
+    /// Any app can say such a title, so not while it would lie over all the others.
+    suspended: bool,
+}
+
+impl Video {
+    fn give(&self, state: WindowState) -> WindowState {
+        let level = if self.suspended { Level::Normal } else { Level::Above };
+        WindowState {
+            level: if self.on_top { level } else { state.level },
+            sticky: if self.everywhere { !self.suspended } else { state.sticky },
+            ..state
+        }
+    }
+}
 
 fn surface_of(size: Size) -> f64 {
     size.width * size.height
-}
-
-fn hides_others(state: WindowState) -> bool {
-    state.maximized || state.fullscreen
 }
 
 impl State {
@@ -29,83 +51,91 @@ impl State {
         self.apply(Command::SetRules(rules));
     }
 
-    /// Has a new window as the rules of the user want it. Of two that say something else the last one counts.
+    /// Has a new window as the rules of the user want it. Of two that say something else the last one counts. They count
+    /// once for each window: one that comes back is as its app has it.
     pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
-        let info = self.xdg.info(new.id);
-        // Any app can say that title, so not one that would lie over all the others.
-        let on = new.parent.and_then(|parent| self.window_output(parent)).or(new.output);
-        let is_small = !hides_others(new.state) && !self.is_large(new.size, on);
-        let mut is_video = PICTURES.contains(&&*info.title) && is_small;
-        if is_video {
-            (new.state.level, new.state.sticky, new.floats) = (Level::Above, true, Some(true));
-        }
-        // Once it has a picture, that has the size the app chose.
-        let is_asked = new.size == Size::default();
-        for rule in self.settings.windows.rules_for(&info.app_id, &info.title) {
-            if is_asked {
-                let of = |own: Option<u32>, before: f64| own.map_or(before, |own| own.max(1).into());
-                new.size = Size::new(of(rule.width, new.size.width), of(rule.height, new.size.height));
-            }
-            new.floats = rule.floating.or(new.floats);
-            if let Some(on_top) = rule.on_top {
-                new.state.level = if on_top { Level::Above } else { Level::Normal };
-                is_video = false;
-            }
-            // A dialog is where its window is.
-            if new.parent.is_some() {
-                continue;
-            }
-            let output = rule.output.as_deref().and_then(|name| self.output_called(name));
-            new.output = output.or(new.output);
-            new.workspace = rule.workspace.and_then(|number| self.workspace_numbered(number, output)).or(new.workspace);
-            match rule.state {
-                Some(RuleState::Maximised) => new.state.maximized = true,
-                Some(RuleState::Fullscreen) => new.state.fullscreen = true,
-                Some(RuleState::Minimised) => new.state.minimized = true,
-                None => {}
-            }
-        }
-        new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
-        self.xdg.set_video(new.id, is_video);
-    }
-
-    /// Takes from a video what its title gave it, once it or a dialog of it would lie over all the others.
-    pub(crate) fn rule_video(&mut self, command: &mut Command) {
-        let (window, state) = match command {
-            Command::SetState { window, state } => (*window, state),
-            Command::AddWindow(new) => {
-                new.parent.into_iter().for_each(|parent| self.end_video(parent));
-                (new.id, &mut new.state)
-            }
-            Command::SetParent { parent: Some(parent), .. } => return self.end_video(*parent),
-            Command::SetSize { window, size } => {
-                // The user can have it larger.
-                let own = self.desktop.layout().window(*window).map(|window| window.rect.size());
-                let grows = own.is_some_and(|own| surface_of(*size) > surface_of(own));
-                if grows && self.is_large(*size, self.window_output(*window)) {
-                    self.end_video(*window);
+        let (mut video, mut size) = (self.xdg.video(new.id), [None; 2]);
+        if !self.xdg.is_ruled(new.id) {
+            let info = self.xdg.info(new.id);
+            let title = Video { on_top: true, everywhere: true, suspended: false };
+            video = is_picture(&info.title).then_some(title);
+            // A dialog is where its window is, and as large as it wants.
+            let rules = self.settings.windows.rules_for(&info.app_id, &info.title).filter(|_| new.parent.is_none());
+            for rule in rules {
+                size = [rule.width.or(size[0]), rule.height.or(size[1])];
+                new.floats = rule.floating.or(new.floats);
+                if let Some(on_top) = rule.on_top {
+                    new.state.level = if on_top { Level::Above } else { Level::Normal };
+                    video.iter_mut().for_each(|video| video.on_top = false);
                 }
-                return;
+                if let Some(everywhere) = rule.every_workspace {
+                    new.state.sticky = everywhere;
+                    video.iter_mut().for_each(|video| video.everywhere = false);
+                }
+                let output = rule.output.as_deref().and_then(|name| self.output_called(name));
+                let workspace = rule.workspace.and_then(|number| self.workspace_numbered(number, output));
+                if output.or(workspace.and_then(|workspace| self.output_with(workspace))).is_some() {
+                    (new.output, new.workspace) = (output, workspace);
+                }
+                match rule.state {
+                    Some(RuleState::Maximised) => new.state.maximized = true,
+                    Some(RuleState::Fullscreen) => new.state.fullscreen = true,
+                    Some(RuleState::Minimised) => new.state.minimized = true,
+                    None => {}
+                }
             }
-            _ => return,
-        };
-        if hides_others(*state) && self.xdg.set_video(window, false) {
-            (state.level, state.sticky) = (Level::Normal, false);
+            new.output = new.workspace.and_then(|workspace| self.output_with(workspace)).or(new.output);
+        }
+        self.xdg.size_by_rule(new, size.map(|side| side.map(|side| side.max(1).into())));
+        if let Some(video) = &mut video {
+            video.suspended = self.hides_others(new.id, new.state, new.output);
+            new.state = video.give(new.state);
+            new.floats = new.floats.or((!video.suspended).then_some(true));
+        }
+        self.xdg.set_video(new.id, video);
+    }
+
+    /// What the user says of the place of a video counts from then on.
+    pub(crate) fn note_user(&mut self, window: WindowId, was: WindowState, is: WindowState) {
+        if let Some(video) = self.xdg.video(window) {
+            let (on_top, everywhere) =
+                (video.on_top && is.level == was.level, video.everywhere && is.sticky == was.sticky);
+            self.xdg.set_video(window, Some(Video { on_top, everywhere, ..video }));
         }
     }
 
-    fn end_video(&mut self, window: WindowId) {
-        let Some(state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
-        if self.xdg.set_video(window, false) {
-            let state = WindowState { level: Level::Normal, sticky: false, ..state };
-            self.apply_for_an_app(Command::SetState { window, state });
+    /// Whoever sets the state of a video may have read it before that was suspended, and changes nothing of it by that.
+    pub(crate) fn keep_video(&self, command: &mut Command) {
+        if let Command::SetState { window, state } = command
+            && let Some(video) = self.xdg.video(*window)
+        {
+            *state = video.give(*state);
         }
     }
 
-    /// Whether a window of this size covers more than half of what windows have of an output.
-    fn is_large(&self, size: Size, on: Option<OutputId>) -> bool {
-        let area = on.and_then(|on| self.desktop.layout().work_area(on));
-        area.is_some_and(|area| surface_of(size) > surface_of(area.size()) / 2.)
+    /// Takes from the videos what their titles gave them for as long as they or a dialog of theirs would lie over all the
+    /// others.
+    pub(crate) fn fit_videos(&mut self) {
+        for (window, video) in self.xdg.videos() {
+            let layout = self.desktop.layout();
+            let Some(state) = layout.window(window).map(|window| window.state) else { continue };
+            let has_dialog = layout.all_windows().any(|other| other.parent == Some(window));
+            let suspended = has_dialog || self.hides_others(window, state, self.window_output(window));
+            if suspended != video.suspended {
+                self.xdg.set_video(window, Some(Video { suspended, ..video }));
+                self.apply_for_an_app(Command::SetState { window, state });
+            }
+        }
+    }
+
+    /// Whether a window has its place from the desktop or covers more than half of what windows have of an output. All of
+    /// its surfaces count, whatever it says that its own part of them is.
+    fn hides_others(&self, window: WindowId, state: WindowState, on: Option<OutputId>) -> bool {
+        let area = || self.desktop.layout().work_area(on?);
+        let covers = || Some(surface_of(tree_size(self.xdg.surface(window)?)) > surface_of(area()?.size()) / 2.);
+        // One that has a tile goes back to it, so it does not leave it because that is small.
+        let is_placed = state.maximized || state.fullscreen || self.desktop.layout().is_placed(window);
+        is_placed || covers().unwrap_or(false)
     }
 
     /// The output that a workspace is on.
@@ -128,12 +158,13 @@ impl State {
         self.outputs.ids().into_iter().find(is)
     }
 
-    /// The workspace with this number, of an output or as the keys count them, or the last one where there are fewer.
+    /// The workspace with this number, on a display if one is named, or the last one where there are fewer.
     fn workspace_numbered(&self, number: u32, on: Option<OutputId>) -> Option<WorkspaceId> {
         let layout = self.desktop.layout();
-        match on {
-            Some(on) => layout.workspaces(on).take(number as usize).last().map(|workspace| workspace.id),
-            None => (1..=number as usize).rev().find_map(|number| layout.numbered(number)),
-        }
+        let numbered = (1..=number as usize).rev().find_map(|number| layout.numbered(number));
+        let Some(on) = on.filter(|on| numbered.is_none_or(|found| self.output_with(found) != Some(*on))) else {
+            return numbered;
+        };
+        layout.workspaces(on).take(number as usize).last().map(|workspace| workspace.id)
     }
 }

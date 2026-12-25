@@ -129,6 +129,14 @@ list, borrow keys and type. So:
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
   * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell. The question comes with the app's first hotkey, since an app that talks over others may want to be seen there too, and never over a fullscreen window. After a yes both globals are announced to the app while it runs.
   * If the real overlay turns out to look for the title, it gets the one of games. The first login shows that, with `WAYLAND_DEBUG=1`.
+* **What a program types** (`crates/dwerg-comp/src/seat/typed.rs`), with a virtual keyboard or as an input method, goes to the app that has the keyboard and is no press of the user's: no key of the desktop, no hotkey, no use of an app and no typing for [the focus](#which-window-gets-the-focus), and nothing that a token can be had for.
+  * **It never answers for the user what the desktop asks.** Of the shell's surfaces only the search entry of the overview can be typed into, and what a program can do there is start an app, which it can without. In all others keys press buttons and choose: a dialog, the one about an app that does not answer, the popups with the window menu among them, a banner, the dash and the panel. There a program's keys and text are dropped, an input method hears nothing, and the user's keys go to the surface. So does the lock. `State::asks_for_desktop` is that question, in one place, and a new role is closed until it is named there. The switchers and the choice of a layout have no keyboard: the compositor reads the user's keys for them, and a program's are nobody's.
+    * That a surface says it has a text field in use opens nothing, since GPUI says that of all that get the keyboard. A menu that the search entry opens is a surface of its own and closed.
+    * A popup with a search field, as the emoji picker and the clipboard history will have, gets a role of its own that is named in `State::asks_for_desktop`. `Popup` stays closed, since the window menu is one.
+    * A field for a password in the search entry would be closed too, by the purpose or the hint of `text-input-v3`.
+  * **An input method hears nothing of a password,** in any app: not that there is a field, not the text around the caret, no key and no modifier. A field is one for a password with the purpose `Password` or `Pin`, or the hint `HiddenText`. `SensitiveData` alone asks only that nothing is stored, as an app can of a private window, so its field works like any other and the input method is told of the hint; in a field of the shell's it means a password too. A password manager can still type into it.
+  * **An input method that does not answer loses the keyboard** (`seat/silent.rs`), since it has the user's keys before the app does. Two signs count: something lies unread in its socket for 1 s after a key, or five letters over at least 3 s brought no request of any kind. A key alone that brings none is no sign, as it can be used without a word. The app gets the keys that were kept, in order and with their modifiers: 64 at most, for that app only, and in no log. One notification says so. The input method has the keyboard again half a second after its last request, once it has read everything.
+  * An app is given the program's layout before its keys, and that of the user back before a real key. The real keyboard's own state is never touched, so a program that ends with Ctrl held leaves nothing stuck.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
   needs. Who else gets the key depends on what it is:
@@ -170,8 +178,9 @@ user that
 ### Memory of closed popups
 
 Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB of the shell's memory each in the spike
-([Measurements](#measurements)). The rule:
+([Measurements](#measurements)) and one buffer now. The rule:
 
+* **Only the picture is kept.** The shell gives a window's buffers back when it has drawn nothing for ten seconds, and the compositor holds the last one.
 * **One kept surface per popup,** at the scale of the output in use. When another output with another scale comes into use, the
   shell draws it again in the background.
 * **If the key comes before that is done,** the popup still opens on the next frame, with the picture there is, scaled. The sharp one replaces it
@@ -211,7 +220,7 @@ the larger margin after a rest.
 
 **Its priority.** With 54 busy threads beside it, an ordinary compositor process was late 71 times in 600 frames, one at `nice -10` 321 times, and one at `SCHED_RR` 1 never
 ([gaming-x11.md](research/gaming-x11.md#processor-time)). So the main thread runs at `SCHED_RR` 1: below PipeWire and below the kernel thread that stamps NVIDIA's flips, and reset on fork, so that nothing it starts inherits it.
-A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine. rtkit demands one of 200 ms at most, at which the kernel ends the process. Its warning for that, `SIGXCPU` at a soft limit, does not help: the kernel looks at both limits only when the thread returns from it, so one long call, for memory or in a driver, ends the process at once. So **a thread of its own watches the time**, at `SCHED_RR` 2. Main sets a timer of 120 ms when it wakes up and turns it off before it sleeps, so nothing wakes at rest. When it runs out the watcher looks at the processor time that main has used since it slept last. From 100 ms on it makes main an ordinary thread, from outside, and asks rtkit again after 10 s, three times in a session. With less than that main has waited for its turn, and has the rest too. Without that thread there is no `SCHED_RR`.
+A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine. rtkit demands one of 200 ms at most, at which the kernel ends the process. Its warning for that, `SIGXCPU` at a soft limit, does not help: the kernel looks at both limits only when the thread returns from it, so one long call, for memory or in a driver, ends the process at once. So **a thread of its own watches the time**, at `SCHED_RR` 2. Main sets a timer of 120 ms when it wakes up and turns it off before it sleeps, so nothing wakes at rest. When it runs out the watcher looks at the processor time that main has used since it slept last. From 100 ms on it makes main an ordinary thread, from outside, and asks rtkit again after 10 s. Each further time doubles that, up to ten minutes, and an hour without one makes it 10 s again. An error from rtkit counts as such a time too, and the watcher always asks for itself first, since nobody else could take main's priority away. **What was used before the pause still counts after it:** the kernel begins anew only when a thread wakes up that is realtime already. So the watcher asks for main's priority while main rests and wakes it, and until main has slept with it, it may use only what is left of 150 ms. It looks from the moment main has it, since rtkit's answer can be late on a busy machine. There is no last time, since a session lives for weeks. With less than that main has waited for its turn, and has the rest too. Without that thread there is no `SCHED_RR`.
 The limit is one of the whole process, and an ordinary user cannot raise it again. So it stays when rtkit refuses after it was set, and each program that the compositor starts has it. It counts for realtime threads only, of which rtkit asks the same. For casting: PipeWire's `module-rt` sets these limits for the whole process as well, in a compositor that has loaded it. The other threads and the
 shell are ordinary from the start. Without rtkit the compositor runs as an ordinary process, and the report says so.
 **A nice level does not do it.** Refreshes without a new frame, of one 60 Hz display on `vkms` in a virtual machine, counted like those of `dev/vm/run busy` but in every run (2E):
@@ -254,7 +263,8 @@ crates/
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
-  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix
+  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix,
+                                                                   libc
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
@@ -808,7 +818,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | | Budget | Spike |
 | --- | --- | --- |
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
-| Wakeups in 20 s at rest, shell | 0, and one a minute for the clock | 0, also after 200 animations |
+| Wakeups in 20 s at rest, shell | 0, and for the clock once a minute, then once more ten seconds later to give the bar's buffers back | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
 | Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
 | Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
@@ -849,12 +859,49 @@ since each mapping, thread stack and arena ends in a page that is partly empty.
 | one kept popup | 43 MB | 70 MB | 90 MB | 70 MB |
 | seven kept popups | 44 MB | 72 MB | 152 MB | 84 MB |
 
+* **50 MB of each figure under GPU are the compositor's,** counted by mistake: the shell inherits its open file of the GPU, and the driver counts by file.
+  The shell's own were 29 to 31, 39 and 101 MB.
 * **A kept popup costs GPU memory and nothing else.** All seven take 70 MB there and 1 MB of the process's own.
 * **Its first frame** was drawn 0.2 to 0.4 ms after the command and planned for the next refresh, 6 to 9 ms after it, in all 30 openings. The displays'
   report counted 5 missed refreshes among 456 while four of the seven were opened and closed three times each, and does not say which ones.
 * **The switch for huge pages is needed there too.** That kernel gives everybody pages of 2 MB, whether a program asks or not.
 * **GPUI draws with OpenGL there.** `wgpu` hides the Vulkan driver, which names no conformance version. With that check taken out and two displays
   without a screen, the seven popups took 214 MB on the GPU with Vulkan and 108 with OpenGL, and as much of the process's own.
+
+**What the GPU's memory is for,** on the same laptop with the log of every buffer that Mesa allocates (`DRM_IOCTL_GEM_CREATE` with its caller),
+the shell with bar, dash, previews and search on the panel, before and after the three changes below:
+
+| | Before | After, at rest |
+| --- | --- | --- |
+| A buffer of 2 MB in each window for what it draws, now 64 KB | 8.1 MB | 0.3 MB |
+| Swapchains, two or three buffers a window | 5.8 MB | 0 |
+| `wgpu`'s own buffer a window, which it copies to the swapchain in OpenGL | 2.4 MB | 0 |
+| Atlas: 1 MB for text, 4 MB for colour, now 1 | 5.1 MB | 2.1 MB |
+| The driver's own: command buffers, heaps, shaders | 6 MB | 6 MB |
+
+* **A window that has drawn nothing for ten seconds has no buffers.** The compositor holds the last one and goes on showing it, so a kept popup still opens
+  with its picture at once, and only the first thing it draws after that makes new ones. A popup that is open for longer without a change is no exception.
+* **At rest,** with displays that have no screen: the shell alone went from 26 to 14 MB, with seven kept popups from 107 to 36, of which about 24 are the popups' last pictures, which
+  the compositor holds. On the panel the seven took 33 MB. The whole machine's shared memory, where that GPU's buffers are, fell by 71 MB (169 to 98, two runs of each).
+* **What it costs:** the first highlight in the bar after a rest was drawn 4.7 ms after the pointer instead of 3.8 (medians of 5), and 2.2 while the bar is in use. The refresh is 8.3 ms.
+  On the panel three such first frames missed no refresh, and one of four popups opened after a rest missed one. Each window that drew also wakes the shell
+  once or twice in the ten seconds after, and the compositor with it.
+* **CI holds the swapchains only,** `kept-popups-buffers-at-rest` in `budgets/memory.toml`: drawn in software they are 61 MB in use and 2 at rest. What the driver takes it cannot see.
+
+**The same changes with the software renderer,** Dwerg at `f144d7cc` and `effe4ba3`, by `dev/lab/shell-memory --times 3` on GitHub's machines. No GPU driver was
+measured: the figures from the laptop above are from an earlier build of the patches. Medians in MB of the unoptimized programs, before and after, on x86-64 and aarch64:
+
+| At rest | The shell alone, x86-64 | aarch64 | With seven kept popups, x86-64 | aarch64 |
+| --- | --- | --- | --- | --- |
+| Buffers and textures GPUI asks `wgpu` for, swapchains not counted | 15.0, 1.4 | 15.0, 1.4 | 29.0, 1.9 | 29.0, 1.9 |
+| Swapchains, which software shares with the compositor | 14.1, 1.7 | 12.2, 1.7 | 78.7, 1.8 | 78.6, 1.8 |
+| PSS | 140, 135 | 133, 128 | 170, 130 | 163, 126 |
+| Private | 53.4, 53.1 | 56.0, 57.0 | 53.5, 53.6 | 56.9, 57.0 |
+
+* **In use** the first row is the same as at rest, and the other three are within 2 MB of what they were.
+* **Private memory does not fall,** since most of a buffer of 2 MB was never written and had no pages. A GPU's driver gives it all of them.
+* **No scene has a picture in colour,** so the smaller texture for those is not in the first row.
+* **On a GPU** `dev/lab/shell-memory --gpu <ssh>` measures the same scenes and lights no display. That way has not run yet.
 
 **Now Playing.** Set by what the extension shows, see [above](#now-playing). "Holds still" is each case where the extension does.
 
@@ -1117,12 +1164,20 @@ What makes that rare matters more:
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
 inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts
-again, at once and from the third time in a minute on once a second. One that leaves a display that is on without a picture for 10 s, or does not answer within 5 s of a key, is ended and replaced, and each time that happens the next one has twice as long.
+again, at once and from the third time in a minute on once a second. The program is the one from when the session began: the compositor opens the file then, so an update never puts a lock beside a compositor that it does not know. Black is on the displays before the process is started. One that leaves a display that is on without a picture for 10 s, or does not answer within 5 s of a key, is ended and replaced, and each time that happens the next one has twice as long.
 Nothing the user's other programs send can end the lock. They run as the same user, so they can end the compositor, and with it the session. They cannot read a password from the lock's memory: it and its PAM processes are not dumpable, which also keeps `ptrace` out.
 **PAM runs outside of it:** each conversation has a process of its own, so a module that hangs or crashes never takes the lock with it, and Escape leads out of one that hangs. One that still looks at an answer has 10 s, or as long as PAM says that a wrong one has to wait (`PAM_FAIL_DELAY`), and no other try begins before. The compositor knows until when that is, so the end of the lock's process is no way around it either.
-**It counts the wrong tries too,** of passwords and fingers together and over all processes of a lock, because `pam_faillock` cannot always write its count for a program that runs as the user. Three are free, then the next one waits for 5 s, 10, 20, 40 and at most 60, and the prompt counts that down. Only an unlock sets it back. A try that had an answer and did not open the lock is a wrong one, also when PAM's process or the lock's ended in the middle of it. For a finger, PAM's whole conversation is one try, and one that ends with the lock's process is not counted. Services are `dwerg` and `dwerg-fingerprint` (`packaging/pam`); without the first it is `gdm-password`, `password-auth` or `login`. An account that has expired since the login is still let in, or its work would be lost. The lock is offered no clipboard and can set none, since what is pasted at a locked
+**It counts the wrong tries too,** of passwords and fingers together and over all processes of a lock, and `pam_faillock` has no part in it: it would refuse the right password for ten minutes after three wrong ones, those of `sudo` among them, and cannot always write its count for a program that runs as the user. Three are free, then the next one waits for 5 s, 10, 20, 40 and at most 60, and the prompt counts that down. Only an unlock sets it back. A try that had an answer and did not open the lock is a wrong one, also when PAM's process or the lock's ended in the middle of it. For a finger, PAM's whole conversation is one try, and one that ends with the lock's process is not counted. After a sleep the reader is asked anew, and what was wrong before it counts. Services are `dwerg` and `dwerg-fingerprint` (`packaging/pam`); without the first it is `gdm-password`, `password-auth` or `login`. An account that has expired since the login is still let in, or its work would be lost. The lock is offered no clipboard and can set none, since what is pasted at a locked
 screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
-No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
+What is typed within half a second of a key after a finger has opened it is thrown away, for two seconds at most, so the rest of a password is not written into an app.
+**Known:** an account without a password is let in with any key where the system's own rule says so (`nullok`, which Arch Linux has), as at the login. What is written is wiped in the lock's own memory, but not the copies of single keys that GPUI makes on the way.
+**When the lock is of no use,** Ctrl+Alt+F3 leads to another terminal. After a login there `pkill -f 'dwerg-shell --lock'` has the compositor start another one, and the session stays locked.
+A display that has shown no picture of the lock a second after it began still has the session on it. It is switched off, and lit again a second later with a commit that sets the mode, for as long as that takes. No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
+**Sleep.** logind waits for that, since the compositor holds an inhibitor of the kind `delay`. Each sleep has a number, so an answer that comes late never lets the next one begin. From logind's signal until the wake nothing unlocks, and the keyboards and mice are closed: the kernel lets go of what is held, which would look like a hand. When it takes more than 10 s they are open again, and logind is asked whether the machine is still about to sleep (`PreparingForSleep`). Nothing unlocks while it says so. Without an answer in 5 s, or without a bus, the machine counts as awake, so nobody is locked out by that. While another terminal is seen the machine sleeps at once: nothing can be drawn from here then, and the lock is the first new picture when the desktop comes back. **Known:** the kernel draws its text terminals on one GPU only. A display on another one keeps the desktop's last picture for as long as such a terminal is seen, with a sleep or without.
+The compositor has the power button from logind (`handle-power-key`), so `power.button` says what it does. The button is not heard for a second after a wake, since it may be what woke the machine.
+**The lid is logind's while it is alone and `power.lid` is `suspend`,** and the compositor's (`handle-lid-switch`) otherwise: beside a monitor, for `lock` and `nothing`, for 30 s when it was closed before the session began, and while it is closed for 3 s after the last monitor has gone, which may only have lost its link. When the displays are off since nobody is there, it stays the compositor's for as long as the machine is plugged in, which is asked every 30 s: a monitor that sleeps can look like one that is gone. logind looks at a lid that is closed already as soon as the inhibitor goes, and then again after everything it does (`button_recheck` in `logind-button.c`). So a machine that wakes with its lid closed sleeps again, one whose sleep failed tries it again, both after 30 s (`HoldoffTimeoutSec`), in which a dock can light its monitors, and a program's `block` inhibitor does not keep it awake in a bag (`LidSwitchIgnoreInhibited`). With a clock and a repeated call of our own all of that would have to be built again, and logind would still refuse the last. The session is locked before the lid is handed over. Who sets `HandleLidSwitch` in `logind.conf` to something else gets that. A laptop in a dock without a monitor stays awake by logind's rules (`HandleLidSwitchDocked`).
+**Idle.** One clock counts from the last thing a hand did. A display goes darker for the last fifth of `power.screen-off` (`power.dim`), then its pipe is off. The session is locked before that, or `lock.delay` seconds later, and the machine sleeps after `power.suspend-plugged` or `power.suspend-battery`. One marked as `oled` under `[[display]]`, or each with `power.screensaver` set, is black before. The lid that opens counts as a hand.
+**What holds that off is one list,** whichever way it was asked for: `idle-inhibit` of a surface that is seen, a window that fills the screen, `org.freedesktop.ScreenSaver` and `Inhibit` of `org.gnome.SessionManager` on the session bus, and the user's own wish (`keep_awake` of the shell's protocol, which outlives the shell). A program's holds go with its connection. A program has 64 of them at most on the bus, 256 programs can, and the compositor hears of changes ten times a second at most, so none can cost the desktop anything. While the session is locked nothing holds the displays, only the machine. A name that another program has is left to it, and the log says so.
 
 ## Tests
 
@@ -1130,7 +1185,7 @@ No frame drawn before the lock is handed to the kernel after it, no commit that 
 | --- | --- | --- |
 | Motion, layout | Unit and property tests with a virtual clock: random interruptions never jump, random commands and layouts never lose a window, overlap no tile and make none smaller than it can be | `dwerg-anim`, `dwerg-layout` |
 | Protocols | `dwerg-test`'s scripted client against the compositor in the same process; wlcs as its own job; a client that sends nonsense | `dwerg-comp/tests` |
-| Real apps | GTK 3 and 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, each in a compositor of its own and without a network: opened, typed into, copied from and pasted into, a menu, the title bar, closed, and a picture of each. `just apps`, with an image of its own, so not at each push | `tests/apps` |
+| Real apps | GTK 3 and 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, each in a compositor of its own and without a network: opened, typed into, copied from and pasted into, a menu, the title bar, closed, and a picture of each. fcitx5 composes in GTK 3, GTK 4, Qt 6 and Firefox. `just apps`, with an image of its own, so not at each push | `tests/apps` |
 | Picture | Golden images from the headless backend at fixed times, dark and light, scale 1 and 2. The container fixes llvmpipe by the image digest and a dated package snapshot. A set for x86-64 and one for aarch64, since the two need not round alike. A partial redraw equals a full one | `tests/golden/<package>` |
 | Likeness to GNOME | Rectangles of the shell's elements against `docs/research/gnome/geometry.json`, which came out of a real GNOME Shell 51.2, within 1 px; the rows of `features.md` as test names; then the shots side by side for a person to judge. Pixels are not compared across the two, since the text renderers differ | `tests/gnome` |
 | Colours | Every pair of text and surface at 4.5:1 in dark and light, for each scheme, over a set of difficult wallpapers: one grey, black, white, one pure red, yellow and blue, a photo of snow, one of a night, and a picture of 1x1. Then a GTK 3, a GTK 4, a Qt 6 and a NativeDesktop window open while the wallpaper changes | `dwerg-theme`, `tests/desk` |

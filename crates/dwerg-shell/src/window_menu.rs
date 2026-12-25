@@ -3,29 +3,24 @@
 use std::{path::PathBuf, rc::Rc};
 
 use dwerg_settings::{Home, Windows, write_home};
-use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Subscription, Window, px};
-use nd_adwaita::shell::MENU_RADIUS;
+use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Subscription};
 
 use crate::{
-    menu::{self, Menu, Row, Sheet},
+    menu::Row,
     model::{self, Desktop, WindowAction, WindowState},
+    popup::{Popup, sheet},
     question::LONGEST_ID,
-    surface::{Placement, Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    surface::Surface,
     words,
 };
 
-/// What of a display the highest menu leaves free.
-const FREE: i32 = 80;
-
-/// The popup, while there is one.
-#[derive(Default)]
+/// The menu, and the window it is for.
 pub struct WindowMenu {
-    open: Option<Open>,
+    popup: Entity<Popup>,
+    of: Option<Of>,
 }
 
-struct Open {
-    surface: Surface,
-    menu: Entity<Menu>,
+struct Of {
     window: u32,
     offers: Offers,
     said: Said,
@@ -57,7 +52,7 @@ impl Offers {
     fn of(id: u32, desktop: &Desktop, said: &Said) -> Option<Self> {
         let window = desktop.windows.get(&id)?;
         let &model::Window { maximized, above, sticky, .. } = window;
-        let home = said.file.as_ref().and_then(|_| home(window, desktop)).map(|home| {
+        let home = home(window, desktop).map(|home| {
             let is_home = said.windows.is_home(&window.app_id, &home);
             (window.app_id.clone(), home, is_home)
         });
@@ -78,6 +73,10 @@ fn home(window: &model::Window, desktop: &Desktop) -> Option<Home> {
 }
 
 impl WindowMenu {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self { popup: cx.new(|_| Popup::default()), of: None }
+    }
+
     /// Opens it for a window, in place of the one that was there. Its letters are measured in `near`, which is open.
     pub fn open(
         &mut self,
@@ -87,74 +86,27 @@ impl WindowMenu {
         near: &Surface,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        self.remove(cx);
+        self.of = None;
         let Some(offers) = Offers::of(id, desktop.read(cx), &said) else { return Ok(()) };
-        let sheet = near.window().update(cx, |_, window, cx| sheet(id, &offers, desktop, &said, window, cx))?;
-        let options =
-            SurfaceOptions { role: Role::Popup, name: "window-menu".into(), display: None, size: sheet.size() };
-        let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
-        let listener = move |event, cx: &mut App| {
-            // Until then it can be seen.
-            if event == SurfaceEvent::Settled(State::Closed) {
-                gone.update(cx, |menu, cx| menu.remove(cx)).ok();
-            }
-        };
-        let mut made = None;
-        let surface = open_surface(cx, options, listener, |window, cx| {
-            let close: menu::Close = Rc::new(move |_: &mut Window, cx: &mut App| {
-                closes.update(cx, |menu, _| menu.close()).ok();
-            });
-            let menu = cx.new(|cx| Menu::new(sheet, words::WINDOW_MENU.into(), px(0.), close, true, window, cx));
-            made.insert(menu).clone()
-        })?;
-        surface.role().set_radius(MENU_RADIUS.into());
-        surface.role().set_placement(Placement::Pointer);
-        let follows = cx.observe(desktop, Self::follow);
-        self.open = made.map(|menu| Open { surface, menu, window: id, offers, said, _follows: follows });
+        let rows = sections(id, &offers, desktop, &said);
+        let sheet = near.window().update(cx, |_, window, cx| sheet(rows, desktop, window, cx))?;
+        self.popup.update(cx, |popup, cx| popup.open("window-menu", words::WINDOW_MENU.into(), sheet, cx))?;
+        self.of = Some(Of { window: id, offers, said, _follows: cx.observe(desktop, Self::follow) });
         Ok(())
-    }
-
-    fn close(&self) {
-        self.open.iter().for_each(|open| open.surface.close());
     }
 
     /// Goes with the window: it closes when that is gone or is not in use any more, and offers what can be done by now.
     fn follow(&mut self, desktop: Entity<Desktop>, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.open else { return };
+        let Some(of) = &mut self.of else { return };
         let now = desktop.read(cx);
-        let offers = Offers::of(open.window, now, &open.said).filter(|_| now.focus == Some(open.window));
-        let Some(offers) = offers else { return self.close() };
-        if open.offers == offers {
-            return;
-        }
-        open.offers = offers;
-        let (menu, id, offers, said) = (&open.menu, open.window, &open.offers, &open.said);
-        let done = open.surface.window().update(cx, |_, window, cx| {
-            let sheet = sheet(id, offers, &desktop, said, window, cx);
-            menu.update(cx, |menu, cx| menu.set(sheet, window, cx));
-        });
-        if let Err(error) = done {
-            tracing::debug!("the window menu is gone already: {error}");
+        let offers = Offers::of(of.window, now, &of.said).filter(|_| now.focus == Some(of.window));
+        let Some(offers) = offers else { return self.popup.read(cx).close() };
+        if of.offers != offers {
+            let rows = sections(of.window, &offers, &desktop, &of.said);
+            of.offers = offers;
+            self.popup.update(cx, |popup, cx| popup.set(rows, &desktop, cx));
         }
     }
-
-    fn remove(&mut self, cx: &mut App) {
-        let Some(Open { surface, .. }) = self.open.take() else { return };
-        if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
-            tracing::debug!("the window menu is gone already: {error}");
-        }
-    }
-}
-
-fn sheet(id: u32, offers: &Offers, desktop: &Entity<Desktop>, said: &Said, window: &Window, cx: &App) -> Sheet {
-    let room = desktop.read(cx).outputs.values().map(|output| output.size.1 - FREE).min().unwrap_or_default();
-    Sheet::new(
-        sections(id, offers, desktop, said),
-        |look| &look.desktop,
-        Box::new(move |_| px(room as f32)),
-        window,
-        cx,
-    )
 }
 
 /// What it offers.
@@ -216,4 +168,31 @@ fn sections(id: u32, offers: &Offers, desktop: &Entity<Desktop>, said: &Said) ->
             .collect(),
         vec![Row::new(words::CLOSE, does(Desktop::close))],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Output, Workspace, tests::with_windows};
+
+    #[test]
+    fn a_rule_can_be_for_the_own_windows_of_an_app_that_has_an_id() {
+        let mut desktop = with_windows(&["org.example.Notes"]);
+        desktop.outputs.insert(7, Output { name: "DP-1".into(), size: (1920, 1080), primary: true });
+        desktop.workspaces.insert(1, Workspace { output: 7, index: 2, active: true });
+        let is = |change: fn(&mut model::Window)| {
+            let mut window = desktop.windows[&1].clone();
+            change(&mut window);
+            home(&window, &desktop).map(|home| (home.workspace, home.output))
+        };
+        assert_eq!(is(|_| {}), Some((Some(3), "DP-1".into())));
+        assert_eq!(is(|window| window.sticky = true), Some((None, "DP-1".into())));
+        assert!(is(|window| window.app_id = "a".repeat(LONGEST_ID)).is_some());
+        assert_eq!(is(|window| window.app_id = "a".repeat(LONGEST_ID + 1)), None);
+        assert_eq!(is(|window| window.app_id.clear()), None);
+        assert_eq!(is(|window| window.app_id = "org.*".into()), None, "that is a pattern for others too");
+        assert_eq!(is(|window| window.app_id = "org\n".into()), None);
+        assert_eq!(is(|window| window.parent = 2), None);
+        assert_eq!(is(|window| window.workspace = 0), None);
+    }
 }

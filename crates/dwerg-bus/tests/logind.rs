@@ -2,21 +2,35 @@
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
 use std::{
-    io::{BufRead, BufReader},
-    os::unix::net::UnixListener,
+    cell::RefCell,
+    io::{BufRead, BufReader, Read},
+    os::unix::net::{UnixListener, UnixStream},
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    rc::Rc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 use dwerg_bus::Places;
-use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, input::HandEvent};
-use dwerg_test::program;
+use dwerg_comp::{ClockKind, Compositor, Options, backend::headless::Headless, bus::Bus, input::HandEvent};
+use dwerg_settings::{Origin, Settings};
+use dwerg_test::{ScriptedClient, program};
 use tempfile::TempDir;
-use zbus::{Connection, connection::Builder, fdo, interface, object_server::SignalEmitter, zvariant::OwnedObjectPath};
+use zbus::{
+    Connection,
+    connection::Builder,
+    fdo, interface,
+    object_server::SignalEmitter,
+    zvariant::{OwnedFd, OwnedObjectPath},
+};
 
 const ENTER: u32 = 28;
+/// `KEY_POWER` of `linux/input-event-codes.h`.
+const POWER: u32 = 116;
+/// What a program asks for that the machine is to stay awake for.
+const SUSPEND: u32 = 4;
+const MANAGER: &str = "/org/freedesktop/login1";
 const SESSION: &str = "/org/freedesktop/login1/session/_37";
 
 struct Daemon(Child);
@@ -53,7 +67,48 @@ fn key(compositor: &mut Compositor, key: u32, pressed: bool) {
 
 type Hints = Arc<Mutex<Vec<bool>>>;
 
-struct Manager;
+/// An inhibitor that somebody has, by what it is for and how it holds that up.
+struct Inhibitor {
+    what: (String, String),
+    /// Ends when the other side lets go of its end.
+    held: UnixStream,
+}
+
+impl Inhibitor {
+    fn is_held(&mut self) -> bool {
+        self.held.set_nonblocking(true).unwrap();
+        self.held.read(&mut [0]).is_err()
+    }
+}
+
+/// What logind was asked for.
+#[derive(Clone, Default)]
+struct Asked {
+    inhibitors: Arc<Mutex<Vec<Inhibitor>>>,
+    /// Whether it still says that the machine is about to sleep, when it is asked.
+    prepares: Arc<Mutex<bool>>,
+    suspends: Arc<Mutex<u32>>,
+    /// How long it is until logind answers that.
+    takes: Arc<Mutex<Duration>>,
+    ends: Arc<Mutex<u32>>,
+}
+
+impl Asked {
+    /// How many inhibitors for this are held.
+    fn held(&self, what: &str, mode: &str) -> usize {
+        let mut all = self.inhibitors.lock().unwrap();
+        all.iter_mut()
+            .filter(|i| i.what.0 == what && i.what.1 == mode)
+            .filter_map(|i| i.is_held().then_some(()))
+            .count()
+    }
+
+    fn holds_up_sleep(&self) -> bool {
+        self.held("sleep", "delay") == 1
+    }
+}
+
+struct Manager(Asked);
 
 #[interface(name = "org.freedesktop.login1.Manager")]
 impl Manager {
@@ -61,6 +116,32 @@ impl Manager {
         let known = id == "7";
         known.then(|| SESSION.try_into().unwrap()).ok_or(fdo::Error::Failed(format!("No session '{id}' known")))
     }
+
+    fn inhibit(&self, what: String, _who: &str, _why: &str, mode: String) -> OwnedFd {
+        let (held, theirs) = UnixStream::pair().unwrap();
+        self.0.inhibitors.lock().unwrap().push(Inhibitor { what: (what, mode), held });
+        std::os::fd::OwnedFd::from(theirs).into()
+    }
+
+    async fn suspend(&self, _interactive: bool) {
+        let takes = {
+            *self.0.suspends.lock().unwrap() += 1;
+            *self.0.takes.lock().unwrap()
+        };
+        async_io::Timer::after(takes).await;
+    }
+
+    fn power_off(&self, _interactive: bool) {
+        *self.0.ends.lock().unwrap() += 1;
+    }
+
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn preparing_for_sleep(&self) -> bool {
+        *self.0.prepares.lock().unwrap()
+    }
+
+    #[zbus(signal)]
+    async fn prepare_for_sleep(emitter: &SignalEmitter<'_>, start: bool) -> zbus::Result<()>;
 }
 
 struct Session {
@@ -87,6 +168,7 @@ impl Session {
 struct Logind {
     bus: Connection,
     hints: Hints,
+    asked: Asked,
 }
 
 impl Logind {
@@ -95,14 +177,14 @@ impl Logind {
     }
 
     fn that(dir: &Path, refuses: bool) -> Self {
-        let hints = Hints::default();
+        let (hints, asked) = (Hints::default(), Asked::default());
         let bus = async_io::block_on(async {
             let builder = Builder::address(&*address(dir)).unwrap().name("org.freedesktop.login1").unwrap();
-            let builder = builder.serve_at("/org/freedesktop/login1", Manager).unwrap();
+            let builder = builder.serve_at(MANAGER, Manager(asked.clone())).unwrap();
             let session = Session { hints: hints.clone(), refuses };
             builder.serve_at(SESSION, session).unwrap().build().await.unwrap()
         });
-        Self { bus, hints }
+        Self { bus, hints, asked }
     }
 
     fn signal(&self, lock: bool) {
@@ -110,6 +192,12 @@ impl Logind {
         async_io::block_on(async {
             if lock { Session::lock(&emitter).await } else { Session::unlock(&emitter).await }.unwrap();
         });
+    }
+
+    /// The machine is about to sleep, or is awake again.
+    fn sleeps(&self, start: bool) {
+        let emitter = SignalEmitter::new(&self.bus, MANAGER).unwrap();
+        async_io::block_on(Manager::prepare_for_sleep(&emitter, start)).unwrap();
     }
 
     fn hints(&self) -> Vec<bool> {
@@ -125,15 +213,33 @@ struct Machine {
 impl Machine {
     /// With a compositor that looks for its bus in `dir`.
     fn start(dir: TempDir, session: Option<&str>) -> Self {
+        Self::with(dir, session, |bus| bus)
+    }
+
+    fn with(dir: TempDir, session: Option<&str>, wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>) -> Self {
+        // A laptop.
+        Self::of(dir, &["640x480+notch=60x20"], session, wrap)
+    }
+
+    fn of(
+        dir: TempDir,
+        outputs: &[&str],
+        session: Option<&str>,
+        wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
+    ) -> Self {
         // SAFETY: this is the only thread there is yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
         std::fs::write(dir.path().join("mode"), "works").unwrap();
         let lock = vec![program("dwerg-lock").into(), dir.path().into()];
         let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
-        let outputs = ["640x480".parse().unwrap()];
+        let outputs: Vec<_> = outputs.iter().map(|output| output.parse().unwrap()).collect();
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
-        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into) };
-        compositor.connect_bus(|teller| dwerg_bus::start(places, teller)).unwrap();
+        let places = Places {
+            system: Some(address(dir.path())),
+            user: Some(address(dir.path())),
+            session: session.map(Into::into),
+        };
+        compositor.connect_bus(|teller| dwerg_bus::start(places, teller).map(wrap)).unwrap();
         Self { compositor, dir }
     }
 
@@ -153,9 +259,17 @@ impl Machine {
             key(compositor, 30, false);
             std::fs::read_to_string(&keys).is_ok_and(|keys| !keys.is_empty())
         });
-        key(&mut self.compositor, ENTER, true);
-        key(&mut self.compositor, ENTER, false);
-        self.until("it is unlocked", |compositor| !compositor.state().is_locked());
+        // As long as the bus has not said that the machine is awake nobody gets in, and the user tries again.
+        let mut tried: Option<Instant> = None;
+        self.until("it is unlocked", |compositor| {
+            if compositor.state().is_locked() && tried.is_none_or(|tried| tried.elapsed() > Duration::from_millis(200))
+            {
+                key(compositor, ENTER, true);
+                key(compositor, ENTER, false);
+                tried = Some(Instant::now());
+            }
+            !compositor.state().is_locked()
+        });
         std::fs::remove_file(keys).unwrap();
     }
 
@@ -235,4 +349,292 @@ fn a_bus_that_dies_is_found_again_and_told_what_is_so_then() {
     machine.until("the hint is gone", |_| logind.hints().last() == Some(&false));
     logind.signal(true);
     machine.until("it is locked", |compositor| compositor.state().is_locked());
+}
+
+#[test]
+fn the_machine_sleeps_once_every_display_that_is_on_shows_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    assert_eq!(logind.asked.held("handle-power-key", "block"), 1);
+    for unlocks in [true, false] {
+        logind.sleeps(true);
+        machine.until("it is locked", |compositor| compositor.state().is_locked());
+        machine.until("it lets go", |compositor| {
+            let seen = compositor.state().shows_lock();
+            let lets = !logind.asked.holds_up_sleep();
+            assert!(seen || !lets, "the desktop would be there when it wakes");
+            lets
+        });
+        // Somebody gets in between that and the sleep.
+        machine.compositor.state().hands_did(HandEvent::Key { key: ENTER, pressed: true });
+        machine.compositor.state().hands_did(HandEvent::Key { key: ENTER, pressed: false });
+        let begin = Instant::now();
+        machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_millis(300));
+        assert!(machine.compositor.state().is_locked());
+        logind.sleeps(false);
+        machine.until("it holds up the next one", |_| logind.asked.holds_up_sleep());
+        assert!(machine.compositor.state().is_locked());
+        // The next one can come while it is locked still.
+        if unlocks {
+            machine.unlock();
+        }
+    }
+    logind.sleeps(true);
+    machine.until("it was locked already", |_| !logind.asked.holds_up_sleep());
+    logind.sleeps(false);
+    machine.until("it holds up sleep again", |_| logind.asked.holds_up_sleep());
+    machine.unlock();
+}
+
+/// Keeps what the compositor says of a sleep for later.
+struct Slow(Rc<RefCell<Box<dyn Bus>>>, Rc<RefCell<Vec<u64>>>);
+
+impl Bus for Slow {
+    fn locked(&mut self, locked: bool) {
+        self.0.borrow_mut().locked(locked);
+    }
+
+    fn may_sleep(&mut self, night: u64) {
+        self.1.borrow_mut().push(night);
+    }
+
+    fn lid_is_yours(&mut self, yours: bool) {
+        self.0.borrow_mut().lid_is_yours(yours);
+    }
+
+    fn is_asleep(&mut self, night: u64) {
+        self.0.borrow_mut().is_asleep(night);
+    }
+
+    fn suspend(&mut self) {}
+
+    fn power_off(&mut self) {}
+
+    fn input_method_hangs(&mut self) {}
+}
+
+impl Machine {
+    /// Turns for a moment, in which nothing is to happen.
+    fn rests(&mut self) {
+        let begin = Instant::now();
+        self.until("nothing comes of that", |_| begin.elapsed() > Duration::from_millis(300));
+    }
+}
+
+/// logind can wait for another program for longer than the keyboard is away.
+#[test]
+fn nobody_gets_in_while_logind_says_that_the_machine_still_goes_to_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let (mut bus, nights) = (None, Rc::new(RefCell::new(Vec::new())));
+    let mut machine = Machine::with(dir, Some("7"), |real| {
+        let real = Rc::new(RefCell::new(real));
+        bus = Some(real.clone());
+        Box::new(Slow(real, nights.clone()))
+    });
+    let bus = bus.unwrap();
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    for (round, says) in [true, false].into_iter().enumerate() {
+        logind.sleeps(true);
+        *logind.asked.prepares.lock().unwrap() = true;
+        machine.until("it could sleep", |_| nights.borrow().len() == round + 1);
+        let night = nights.borrow()[round];
+        bus.borrow_mut().is_asleep(night);
+        machine.rests();
+        key(&mut machine.compositor, ENTER, true);
+        key(&mut machine.compositor, ENTER, false);
+        machine.rests();
+        assert!(machine.compositor.state().is_locked());
+        *logind.asked.prepares.lock().unwrap() = false;
+        bus.borrow_mut().is_asleep(night - 1);
+        machine.rests();
+        key(&mut machine.compositor, ENTER, true);
+        key(&mut machine.compositor, ENTER, false);
+        machine.rests();
+        assert!(machine.compositor.state().is_locked(), "that was about another one");
+        if says {
+            bus.borrow_mut().is_asleep(night);
+            machine.unlock();
+            logind.sleeps(false);
+        }
+    }
+    drop(daemon);
+    machine.unlock();
+}
+
+#[test]
+fn an_answer_about_one_sleep_lets_no_other_begin() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let (mut bus, nights) = (None, Rc::new(RefCell::new(Vec::new())));
+    let mut machine = Machine::with(dir, Some("7"), |real| {
+        let real = Rc::new(RefCell::new(real));
+        bus = Some(real.clone());
+        Box::new(Slow(real, nights.clone()))
+    });
+    let bus = bus.unwrap();
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    logind.sleeps(true);
+    machine.until("the first could begin", |_| nights.borrow().len() == 1);
+    logind.sleeps(false);
+    machine.until("another inhibitor is taken", |_| logind.asked.inhibitors.lock().unwrap().len() == 3);
+    logind.sleeps(true);
+    machine.until("the second could begin", |_| nights.borrow().len() == 2);
+    let [first, second] = nights.borrow()[..] else { unreachable!() };
+    machine.until("it holds up the second", |_| logind.asked.holds_up_sleep());
+    bus.borrow_mut().may_sleep(first);
+    let begin = Instant::now();
+    machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_millis(300));
+    assert!(logind.asked.holds_up_sleep());
+    bus.borrow_mut().may_sleep(second);
+    machine.until("it lets go", |_| !logind.asked.holds_up_sleep());
+    // Said again once that is over, it is not about the third.
+    logind.sleeps(false);
+    machine.until("it holds up the next", |_| logind.asked.holds_up_sleep());
+    bus.borrow_mut().may_sleep(second);
+    let begin = Instant::now();
+    machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_millis(300));
+    assert!(logind.asked.holds_up_sleep());
+}
+
+#[test]
+fn the_power_button_turns_the_machine_off_when_the_settings_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::start(dir, Some("7"));
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    key(&mut machine.compositor, POWER, true);
+    key(&mut machine.compositor, POWER, false);
+    assert!(machine.compositor.state().is_locked());
+    machine.until("it is to sleep", |_| *logind.asked.suspends.lock().unwrap() == 1);
+    let layer = (Origin::User, "[power]\nbutton = \"power-off\"".to_owned());
+    let (settings, _) = Settings::from_layers([layer], &Settings::default());
+    machine.compositor.state().set_settings(settings);
+    key(&mut machine.compositor, POWER, true);
+    machine.until("it is to be turned off", |_| *logind.asked.ends.lock().unwrap() == 1);
+    assert_eq!(*logind.asked.suspends.lock().unwrap(), 1);
+}
+
+/// The machine would go to sleep in the hands of whoever has just come back to it.
+#[test]
+fn a_wish_that_logind_did_not_hear_at_once_is_not_carried_out_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machine::start(dir, Some("7"));
+    let press = |machine: &mut Machine| {
+        key(&mut machine.compositor, POWER, true);
+        key(&mut machine.compositor, POWER, false);
+    };
+    press(&mut machine);
+    let _daemon = Daemon::start(machine.dir.path());
+    let logind = Logind::start(machine.dir.path());
+    let suspends = || *logind.asked.suspends.lock().unwrap();
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.rests();
+    assert_eq!(suspends(), 0, "nobody was there to hear it");
+    *logind.asked.takes.lock().unwrap() = Duration::from_millis(500);
+    press(&mut machine);
+    machine.until("it is to sleep", |_| suspends() == 1);
+    press(&mut machine);
+    let begin = Instant::now();
+    machine.until("the first is over", |_| begin.elapsed() > Duration::from_secs(1));
+    assert_eq!(suspends(), 1, "it sleeps already");
+    press(&mut machine);
+    machine.until("it is to sleep again", |_| suspends() == 2);
+}
+
+#[test]
+fn logind_has_the_lid_for_as_long_as_the_compositor_says() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut bus = None;
+    let mut machine = Machine::with(dir, Some("7"), |real| {
+        let real = Rc::new(RefCell::new(real));
+        bus = Some(real.clone());
+        Box::new(Slow(real, Rc::default()))
+    });
+    let bus = bus.unwrap();
+    let ours = || logind.asked.held("handle-lid-switch", "block");
+    for _ in 0..2 {
+        machine.until("the compositor has it", |_| ours() == 1);
+        bus.borrow_mut().lid_is_yours(true);
+        machine.until("logind has it", |_| ours() == 0);
+        assert_eq!(logind.asked.held("handle-power-key", "block"), 1);
+        bus.borrow_mut().lid_is_yours(false);
+    }
+}
+
+#[test]
+fn a_lid_that_closes_beside_a_monitor_has_the_machine_sleep_when_the_settings_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::of(dir, &["640x480+notch=60x20", "800x600"], Some("7"), |bus| bus);
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    let layer = (Origin::User, "[power]\nlid-docked = \"suspend\"".to_owned());
+    let (settings, _) = Settings::from_layers([layer], &Settings::default());
+    machine.compositor.state().set_settings(settings);
+    machine.compositor.state().lid_moved(true);
+    assert!(machine.compositor.state().is_locked(), "before anybody else says so");
+    machine.until("logind is asked", |_| *logind.asked.suspends.lock().unwrap() == 1);
+    machine.compositor.state().lid_moved(true);
+    machine.compositor.state().lid_moved(false);
+    machine.unlock();
+    assert_eq!(*logind.asked.suspends.lock().unwrap(), 1);
+}
+
+#[test]
+fn a_window_that_fills_the_screen_behind_the_lock_does_not_keep_the_machine_awake() {
+    for asks in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let _daemon = Daemon::start(dir.path());
+        let logind = Logind::start(dir.path());
+        let mut machine = Machine::start(dir, Some("7"));
+        machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+        let suspends = || *logind.asked.suspends.lock().unwrap();
+        let toml = "[power]\nsuspend-plugged = 2\nsuspend-battery = 2";
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, toml.to_owned())], &Settings::default());
+        assert!(mistakes.is_empty());
+        let socket = machine.dir.path().join(machine.compositor.socket());
+        let (is_there, there) = mpsc::channel();
+        let (_ends, end) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut app = ScriptedClient::connect(&socket);
+            let window = app.window("org.example.Film", (640, 480), 0xff80_8080);
+            window.toplevel.set_fullscreen(None);
+            app.sync();
+            app.acknowledge(&window);
+            app.commit(&window.surface, (640, 480), 0xff80_8080);
+            app.sync();
+            is_there.send(()).unwrap();
+            end.recv().ok();
+        });
+        machine.until("the window is there", |_| there.try_recv().is_ok());
+        machine.compositor.state().set_settings(settings);
+        let begin = Instant::now();
+        machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_secs(4));
+        assert_eq!(suspends(), 0, "it is looked at");
+
+        let bus = async_io::block_on(Builder::address(&*address(machine.dir.path())).unwrap().build()).unwrap();
+        if asks {
+            let name = "org.gnome.SessionManager";
+            let body = ("download", 0u32, "a file", SUSPEND);
+            let call = bus.call_method(Some(name), "/org/gnome/SessionManager", Some(name), "Inhibit", &body);
+            async_io::block_on(call).unwrap();
+        }
+        machine.compositor.state().lock();
+        if asks {
+            let begin = Instant::now();
+            machine.until("nothing comes of that", |_| begin.elapsed() > Duration::from_secs(4));
+            assert_eq!(suspends(), 0, "somebody asked for the machine");
+            drop(bus);
+        }
+        machine.until("it is to sleep", |_| suspends() > 0);
+    }
 }

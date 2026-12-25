@@ -229,3 +229,21 @@ fn an_attached_dialog_wears_nothing_and_is_closed_with_its_window() {
     stage.app.borrow_mut().sync();
     assert_eq!(stage.app.borrow().heard.closing, [dialog.toplevel, stage.windows[0].toplevel.clone()]);
 }
+
+#[test]
+fn the_button_is_at_the_corner_of_a_window_and_its_dialogs_together_and_closes_the_last_first() {
+    let stage = one("Shopping");
+    let dialog = stage.app.borrow_mut().modal_dialog(&stage.windows[0], (1000, 120), 0xff20_a040);
+    let of_it = stage.app.borrow_mut().modal_dialog(&dialog, (100, 60), 0xffa0_2040);
+    stage.app.borrow_mut().sync();
+    stage.settle();
+    stage.overview(1);
+    let [[x, y, width, _], [left, top, wide, _], _] = stage.previews()[..] else { panic!("three windows") };
+    assert!(left < x - 20 && left + wide > x + width + 20 && top > y, "the dialog is wider and not as high");
+    hover(&stage, (left + 10) as f64, (top + 10) as f64);
+    hover(&stage, (left + wide - 5) as f64, (y - 5) as f64);
+    stage.click(LEFT);
+    stage.app.borrow_mut().sync();
+    let closing = [of_it.toplevel, dialog.toplevel, stage.windows[0].toplevel.clone()];
+    assert_eq!(stage.app.borrow().heard.closing, closing);
+}

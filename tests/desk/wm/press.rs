@@ -95,3 +95,17 @@ fn a_pressed_window_that_closes_leaves_nothing_behind() {
     button(&desk, false);
     assert_eq!(used_and_in_front(&desk), (2, "green"));
 }
+
+#[test]
+fn a_second_finger_has_a_time_of_its_own() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let _windows = two(&desk, &mut app);
+    desk.control(&Command::Touch(Touch::Down { finger: 0, x: 550., y: 150. }));
+    desk.advance(ms(150));
+    desk.control(&Command::Touch(Touch::Down { finger: 1, x: 150., y: 150. }));
+    desk.advance(ms(100));
+    assert_eq!(used_and_in_front(&desk), (1, "green"));
+    desk.advance(ms(100));
+    assert_eq!(used_and_in_front(&desk), (1, "blue"));
+}

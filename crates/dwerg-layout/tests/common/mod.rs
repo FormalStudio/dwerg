@@ -37,6 +37,7 @@ pub fn window(raw: u32) -> NewWindow {
         state: WindowState::default(),
         focus: true,
         listed: true,
+        sized: false,
         floats: None,
         modal: false,
     }

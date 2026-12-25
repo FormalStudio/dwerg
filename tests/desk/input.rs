@@ -11,8 +11,12 @@ mod inhibit;
 pub mod keys;
 mod layouts;
 mod overlays;
+pub mod pen;
 mod scroll;
+mod silent;
 mod table;
+pub mod typed;
+#[allow(dead_code, reason = "crates/dwerg-tty/tests/vm uses the rest")]
 mod uinput;
 
 use dwerg_comp::control::Command;

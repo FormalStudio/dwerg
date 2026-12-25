@@ -61,6 +61,7 @@ impl State {
             // It comes back when the strip stands still.
             self.end_mark();
             self.apply(Command::Drift { workspace: on, to: view.round() });
+            self.show_bar(on);
             self.aim(drift.window, drift.hand);
         }
         let goes_on = if speed > 0. { view < last } else { view > first };

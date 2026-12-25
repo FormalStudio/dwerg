@@ -229,7 +229,7 @@ pub enum Change {
     /// Another window has the focus, or none.
     Focus(Option<WindowId>),
     /// Its windows are in another order, are not the same ones, or one has another [`Desktop::level`] or
-    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one was raised over
+    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one is over or under
     /// windows of other workspaces only, as [`Desktop::stacked_with`] has them.
     Stacking(WorkspaceId),
 }
@@ -282,6 +282,10 @@ impl Default for Desktop {
     }
 }
 
+fn sized(rect: Rect, size: Size) -> Rect {
+    Rect { width: size.width.max(0.), height: size.height.max(0.), ..rect }
+}
+
 impl Desktop {
     /// Without outputs or windows.
     pub fn new() -> Self {
@@ -318,6 +322,13 @@ impl Desktop {
     /// Does what the command says and tells what is different. A command that names something that is gone changes
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
+        // What a window chose in the hand is its size also where it goes back to.
+        if let Command::SetSize { window, size } = command
+            && let Some(held) = self.held.as_mut().filter(|held| held.window == window)
+        {
+            held.rect = sized(held.rect, size);
+            held.given = held.given.map(|given| Given { place: sized(given.place, size), ..given });
+        }
         if let Some((window, rect)) = self.only_place(&command) {
             let moved = self.windows.get(&window).is_some_and(|w| w.restore.is_none() && w.rect != rect);
             let given = self.given_after(&command, window);
@@ -332,7 +343,7 @@ impl Desktop {
             _ => None,
         };
         match command {
-            Command::SetRules(rules) => self.rules = rules,
+            Command::SetRules(rules) => self.set_rules(rules),
             Command::SetOutputs(outputs) => self.set_outputs(outputs),
             Command::SetOutput(output) => {
                 if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {
@@ -351,11 +362,7 @@ impl Desktop {
             }
             Command::ActivateWindow(id) => self.activate(id),
             Command::Focus(None) => self.focus = None,
-            Command::Focus(Some(id)) => {
-                if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
-                    self.set_focus(id);
-                }
-            }
+            Command::Focus(Some(id)) => self.use_there(id),
             Command::Raise(id) => self.raise(id),
             Command::ActivateWorkspace(id) => self.activate_workspace(id),
             Command::MoveToWorkspace { window, workspace } => self.move_family(window, workspace),
@@ -370,7 +377,7 @@ impl Desktop {
             Command::SetRect { window, rect } => self.move_to_output(window, rect),
             Command::SetSize { window, size } => {
                 if let Some(w) = self.windows.get(&window).filter(|w| w.restore.is_none()) {
-                    let rect = Rect { width: size.width.max(0.), height: size.height.max(0.), ..w.rect };
+                    let rect = sized(w.rect, size);
                     self.move_to(window, rect, self.given_after(&command, window));
                 }
             }
@@ -609,8 +616,7 @@ impl Desktop {
     fn given_after(&self, command: &Command, id: WindowId) -> Option<Given> {
         let Command::SetSize { size, .. } = *command else { return None };
         let given = self.windows.get(&id)?.given?;
-        let place = Rect { width: size.width.max(0.), height: size.height.max(0.), ..given.place };
-        Some(Given { place, ..given })
+        Some(Given { place: sized(given.place, size), ..given })
     }
 
     fn changes_since(&self, before: &Self) -> Vec<Change> {
@@ -664,6 +670,13 @@ impl Desktop {
         {
             changes.push(Change::Stacking(front.workspace));
         }
+        if changes.iter().all(|change| matches!(change, Change::Place(_)))
+            && let Some(window) = self.windows.values().find(|window| {
+                before.windows.contains_key(&window.id) && self.lies_low(window.id) != before.lies_low(window.id)
+            })
+        {
+            changes.push(Change::Stacking(window.workspace));
+        }
         if self.focus != before.focus {
             changes.push(Change::Focus(self.focus));
         }
@@ -716,6 +729,13 @@ impl Desktop {
         }
         self.show(workspace);
         self.set_focus(id);
+    }
+
+    /// Uses a window where it lies.
+    pub(crate) fn use_there(&mut self, id: WindowId) {
+        if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
+            self.set_focus(id);
+        }
     }
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
@@ -908,6 +928,7 @@ mod tests {
             state: WindowState::default(),
             focus: true,
             listed: true,
+            sized: false,
             floats: None,
             modal: false,
         }
