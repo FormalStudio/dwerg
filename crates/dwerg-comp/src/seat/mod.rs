@@ -64,8 +64,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
-    /// The fingers that are down, with the serial of that and the place on the desktop.
-    fingers: BTreeMap<u32, (Serial, Point)>,
+    /// The fingers that are down.
+    fingers: BTreeMap<u32, fingers::Down>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -114,6 +114,10 @@ impl Seats {
 }
 
 impl Seats {
+    pub(crate) fn seat(&self) -> &Seat<State> {
+        &self.seat
+    }
+
     pub(crate) fn pointer_handle(&self) -> Option<PointerHandle<State>> {
         self.seat.get_pointer()
     }
@@ -401,13 +405,13 @@ impl State {
     /// A wheel turned, or two fingers moved.
     pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
         let Some(pointer) = self.seats.pointer_handle() else { return };
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        self.send_scroll(&pointer, frame);
     }
 
-    /// A key went down or up, with its number from `linux/input-event-codes.h`.
-    pub(crate) fn key(&mut self, key: u32, pressed: bool) {
-        let Some(keyboard) = self.seats.keyboard_handle() else { return };
+    /// A key went down or up, with its number from `linux/input-event-codes.h`. Says whether its press did something of the
+    /// desktop's own.
+    pub(crate) fn key(&mut self, key: u32, pressed: bool) -> bool {
+        let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let code = (key + XKB_KEYS).into();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
@@ -428,7 +432,7 @@ impl State {
             keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
             self.look_at_layout();
             self.look_at_num_lock();
-            return;
+            return false;
         }
         if pressed {
             self.seats.taken_keys.insert(key);
@@ -446,6 +450,7 @@ impl State {
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
+        ended
     }
 
     /// The surface that has the keyboard.

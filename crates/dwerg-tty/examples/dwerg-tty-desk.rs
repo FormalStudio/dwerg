@@ -2,16 +2,21 @@
 //! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that.
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
 //! `DWERG_TTY_TEST=kernel` its main thread is in one call of the kernel for over 200 ms whenever it was before others for
-//! a second, and with `loop` it is in its own code for that long.
+//! a second, and with `loop` it is in its own code for that long. With `leaves` it leaves an open file to every program it
+//! starts, as Mesa does with the render node of some GPUs.
 
 use std::{
     io::Write,
+    os::fd::IntoRawFd,
     ptr::null_mut,
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{Compositor, Options, backend::BackendError};
-use rustix::mm::{Advice, MapFlags, ProtFlags, madvise, mmap_anonymous, munmap};
+use rustix::{
+    fs::{Mode, OFlags},
+    mm::{Advice, MapFlags, ProtFlags, madvise, mmap_anonymous, munmap},
+};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 
@@ -34,9 +39,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = next()?.to_string_lossy().into_owned();
     let shell = arguments.collect();
     let options = Options { socket: Some(socket), control: Some(control), pointer: true, shell, ..Default::default() };
-    let stalls: Option<fn()> = match std::env::var("DWERG_TTY_TEST").as_deref() {
-        Ok("kernel") => Some(fill),
-        Ok("loop") => Some(spin),
+    let test = std::env::var("DWERG_TTY_TEST").unwrap_or_default();
+    if test == "leaves" {
+        let _ = rustix::fs::open("/dev/zero", OFlags::RDONLY, Mode::empty())?.into_raw_fd();
+    }
+    let stalls: Option<fn()> = match test.as_str() {
+        "kernel" => Some(fill),
+        "loop" => Some(spin),
         _ => None,
     };
     let compositor = Compositor::new(options, |handle| {

@@ -38,7 +38,7 @@ fn policy() -> String {
 fn a_busy_machine_makes_no_frame_late() {
     let card = Card::new(1, &[]);
     // There is no GPU in the machine, and Mesa's threads in place of one are ordinary ones.
-    let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"]);
+    let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"], &[]);
     seat.lit(1);
     until("it is before others", || policy().contains("SCHED_RR").then_some(()));
     let painter = Painter::start(&seat, 0);
@@ -52,7 +52,7 @@ fn a_busy_machine_makes_no_frame_late() {
 /// It gets its priority back each time, and later than the time before.
 fn does_not_rest(how: &str) {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &[&format!("DWERG_TTY_TEST={how}")]);
+    let seat = Seat::start_with(&card, "", &[&format!("DWERG_TTY_TEST={how}")], &[]);
     seat.lit(1);
     let pid = Seat::pid();
     until("it is before others", || policy().contains("SCHED_RR").then_some(()));

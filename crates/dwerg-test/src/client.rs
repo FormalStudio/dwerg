@@ -27,6 +27,7 @@ use wayland_client::{
         wl_keyboard::{self, WlKeyboard},
         wl_output::WlOutput,
         wl_pointer::{self, WlPointer},
+        wl_region::WlRegion,
         wl_registry::{self, WlRegistry},
         wl_seat::WlSeat,
         wl_shm::{self, WlShm},
@@ -454,6 +455,7 @@ impl Dispatch<XdgToplevel, ()> for Heard {
 
 delegate_noop!(Heard: WlCompositor);
 delegate_noop!(Heard: WlShmPool);
+delegate_noop!(Heard: WlRegion);
 delegate_noop!(Heard: ZwpPointerGesturesV1);
 delegate_noop!(Heard: WpViewporter);
 delegate_noop!(Heard: WpViewport);

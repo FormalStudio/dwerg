@@ -282,6 +282,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
+        self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {
