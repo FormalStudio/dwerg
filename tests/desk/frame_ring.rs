@@ -80,5 +80,8 @@ fn of_what_is_typed_only_the_delays_are_kept_and_no_name() {
     // Nothing in the list of gaps says when a hand did something.
     let gap = serde_json::to_value(after.gaps[0]).unwrap();
     let names = ["display", "gpu", "late", "milliseconds", "scanout", "seconds_ago", "thread", "waited"];
-    assert_eq!(gap.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), names);
+    let mut written: Vec<_> = gap.as_object().unwrap().keys().map(String::as_str).collect();
+    // As they stand in the struct, or by the alphabet, as other crates ask of `serde_json`.
+    written.sort_unstable();
+    assert_eq!(written, names);
 }
