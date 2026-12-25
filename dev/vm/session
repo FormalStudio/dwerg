@@ -503,7 +503,8 @@ def x11_apps_have_a_display(m):
         runs = "pgrep -u lab -x Xwayland"
         assert not m.guest.root(f"{runs} || true"), "Xwayland runs before an X11 app does"
         shell = m.guest.root("tr '\\0' '\\n' <\"/proc/$(pgrep -u lab -x dwerg-shell)/environ\"")
-        assert f"DISPLAY={display}" in shell.splitlines(), shell
+        # Mesa would connect to one in DISPLAY as soon as the shell starts Vulkan.
+        assert f"DWERG_X11_DISPLAY={display}" in shell.splitlines() and f"DISPLAY={display}" not in shell.splitlines(), shell
         # It never takes its name, so nobody waits for the answer.
         m.user("busctl --user --expect-reply=no call org.example.X11 / org.example.X11 Start & sleep 1")
         for kind in kinds:
