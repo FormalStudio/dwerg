@@ -170,12 +170,12 @@ impl State {
     }
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
-        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }

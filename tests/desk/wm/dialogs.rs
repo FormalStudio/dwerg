@@ -17,6 +17,8 @@ use crate::windows::{
     window_at,
 };
 
+const SUPER: u32 = 125;
+
 /// A blue window of 600 by 400 at 200, 100, and a green dialog of 200 by 100 of it.
 fn dialog(desk: &Desk, app: &mut App) -> [Window; 2] {
     dialog_of(desk, app, (600, 400), (200, 100))
@@ -87,6 +89,36 @@ fn the_keys_carry_a_window_with_its_dialog() {
     keys(&desk, &[RIGHT]);
     keys(&desk, &[ENTER]);
     assert_eq!((place(&desk, 1), place(&desk, 2)), ([210., 100., 600., 400.], [410., 250., 200., 100.]));
+}
+
+#[test]
+fn nobody_takes_a_window_out_of_fullscreen_by_its_dialog() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let [window, dialog] = dialog(&desk, &mut app);
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    let stays = |how: &str| {
+        let places = (place(&desk, 1), place(&desk, 2));
+        assert_eq!(places, ([0., 0., 1280., 800.], [540., 350., 200., 100.]), "{how}");
+        assert_eq!(desk.report().fullscreen, [1], "{how}");
+    };
+    stays("before");
+    keys(&desk, &[ALT, F7]);
+    keys(&desk, &[RIGHT]);
+    stays("the keys");
+    keys(&desk, &[ENTER]);
+    carry(&desk, &mut app, &dialog, (550., 360.), (750., 460.));
+    stays("its app");
+    desk.control(&Command::Key { code: SUPER, pressed: true });
+    pointer(&desk, 550., 360.);
+    button(&desk, true);
+    pointer(&desk, 650., 410.);
+    pointer(&desk, 750., 460.);
+    button(&desk, false);
+    desk.control(&Command::Key { code: SUPER, pressed: false });
+    stays("the key with the pointer");
 }
 
 #[test]
