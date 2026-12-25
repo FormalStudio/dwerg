@@ -51,7 +51,7 @@ libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
 png = "0.18"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

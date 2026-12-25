@@ -10,7 +10,10 @@ mod fingers;
 mod text_input;
 mod theme;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_layout::{OutputId, Point, View, WindowId};
 use smithay::{
@@ -33,6 +36,7 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    process,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -46,6 +50,8 @@ pub(crate) struct Pressed {
     pub client: Option<ClientId>,
     pub first: Serial,
     pub last: Serial,
+    /// When the last one was, by [`process::since_boot`].
+    pub at: Duration,
 }
 
 /// The one seat.
@@ -338,7 +344,7 @@ impl State {
         let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
-        self.seats.pressed = Some(Pressed { client, first, last });
+        self.seats.pressed = Some(Pressed { client, first, last, at: process::since_boot() });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.

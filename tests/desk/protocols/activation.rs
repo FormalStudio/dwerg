@@ -6,6 +6,7 @@ use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
+use crate::guests::nested::Nested;
 use crate::windows::{BLUE, GREEN, LEFT, app, click, client::App, ms, shell, window_at};
 
 /// A press on the first of two apps, and the second one has the keyboard: the state in which somebody could steal it.
@@ -210,17 +211,13 @@ fn a_window_that_nobody_asked_for_opens_behind_the_one_in_use() {
     std::mem::swap(&mut second, &mut two.second);
     opens(&mut two, &mut second, None);
     assert_eq!(two.state().0, 4);
+    // One that ran before that press does not get it by connecting after it.
     press_key(&two);
-    let mut started = app(&two.desk);
-    started.sync();
-    opens(&mut two, &mut started, None);
-    assert_eq!(two.state().0, 5);
-    // Not when something was typed since.
-    let mut slow = app(&two.desk);
-    slow.sync();
-    press_key(&two);
-    opens(&mut two, &mut slow, None);
-    assert_eq!(two.state().0, 5);
+    let mut running = app(&two.desk);
+    opens(&mut two, &mut running, None);
+    assert_eq!(two.state().0, 4);
+    let _started = Nested::start(&two.desk);
+    assert_eq!(two.state().0, 6);
 }
 
 #[test]

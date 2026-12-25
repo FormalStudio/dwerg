@@ -20,10 +20,10 @@ use crate::windows::{client::App, rgba, window_at};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-struct Nested(Child);
+pub(crate) struct Nested(Child);
 
 impl Nested {
-    fn start(desk: &Desk) -> Self {
+    pub fn start(desk: &Desk) -> Self {
         let child = Command::new(program("dwerg"))
             .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
             .env("XDG_RUNTIME_DIR", desk.dir())
@@ -33,7 +33,7 @@ impl Nested {
             .spawn()
             .unwrap();
         let nested = Self(child);
-        desk.until("it has a window", |report| !report.windows.is_empty());
+        desk.until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "dwerg"));
         nested
     }
 

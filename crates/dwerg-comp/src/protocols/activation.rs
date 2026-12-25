@@ -56,8 +56,8 @@ impl State {
     }
 
     /// Whether a window that opens gets the focus: a token shows that the user asked for it, or it is of the app in use, or of
-    /// a program that was started from there with the last press, like one that is typed into a terminal. One that takes the
-    /// focus from nobody gets it as well.
+    /// a program that was started from there by the last press, like one that is typed into a terminal. One that ran before
+    /// that press waits for no word of the user. One that takes the focus from nobody gets it as well.
     pub(crate) fn may_open_in_front(&mut self, window: WindowId) -> bool {
         let token = self.protocols.activation.opening.remove(&window);
         if token.is_some_and(|token| self.may_give(&token)) {
@@ -66,13 +66,14 @@ impl State {
         let client = self.xdg.surface(window).and_then(Resource::client);
         let focus = self.keyboard_focus().and_then(|surface| surface.client());
         let (Some(client), Some(focus)) = (client, focus) else { return true };
-        let last = self.pressed().map(|pressed| (pressed.client.as_ref(), pressed.last));
-        if client == focus || last.is_some_and(|(on, _)| on == Some(&client.id())) {
+        let last = self.pressed();
+        if client == focus || last.is_some_and(|last| last.client == Some(client.id())) {
             return true;
         }
         let process = |of: &Client| of.get_credentials(&self.display).ok().map(|peer| peer.pid);
-        let started = client.get_data::<ClientState>().is_some_and(|data| data.after == last.map(|(_, serial)| serial));
-        started && process(&client).zip(process(&focus)).is_some_and(|(new, from)| process::descends(new, from))
+        let by = last.map_or(Duration::ZERO, |last| last.at);
+        let started = |(new, from)| process::started_since(new, by) && process::descends(new, from);
+        process(&client).zip(process(&focus)).is_some_and(started)
     }
 
     /// A window opened behind what is used, and says that it is there.
