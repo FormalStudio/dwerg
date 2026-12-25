@@ -185,7 +185,8 @@ pub trait Backend: std::any::Any {
 
     /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
     /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
-    /// was drawn after this.
+    /// was drawn after this. [`Submission::Unchanged`] is for a frame that is held back too, and proves nothing. So the first
+    /// frame of each output after this is shown even if it looks like the last one, or is not answered with that.
     fn lock(&mut self) {}
 
     /// What an output shows, read back. For tests and screenshots.

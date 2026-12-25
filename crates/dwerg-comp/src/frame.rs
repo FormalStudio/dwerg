@@ -22,6 +22,7 @@ use smithay::{
 use crate::{
     State, TimerId,
     backend::{Schedule, Submission, Submitted},
+    lock,
     scanout::Scanout,
     surface::{root_of, wants_frame},
 };
@@ -101,6 +102,8 @@ struct Progress {
     /// How many frames in a row could not be drawn or shown.
     failed: u32,
     feedback: Option<OutputPresentationFeedback>,
+    /// The last frame shows the lock, and the display did not keep an older one instead.
+    under_lock: bool,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -219,9 +222,15 @@ impl State {
         progress.stage = Stage::None;
         progress.dirty = false;
         let carried = self.pose_drag(shown_at);
-        let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
+        let locked = self.locked_nodes(output);
+        let sampled = match &locked {
+            Some(nodes) => self.scene.sample_from(output, shown_at, nodes, lock::PLAIN),
+            None => self.scene.sample(output, shown_at),
+        };
+        let Some(mut frame) = sampled else { return };
         frame.cursor = self.cursor_node(output);
-        frame.fullscreen = self.fullscreen_in(output, &frame);
+        frame.fullscreen = if locked.is_some() { None } else { self.fullscreen_in(output, &frame) };
+        let owes_lock = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -232,6 +241,8 @@ impl State {
             progress.shows_again(output);
         }
         progress.stage = Stage::Drawn;
+        // The first one after the lock always looks different. What is not shown now is held back behind an older one.
+        progress.under_lock = locked.is_some() && !(owes_lock && submission == Submission::Unchanged);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
@@ -343,12 +354,14 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        // It may have the session on it still.
+        let has_to = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.failed = progress.failed.saturating_add(1);
         if progress.failed == 1 {
             tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
-        progress.dirty = progress.failed <= TRIES;
+        progress.dirty = has_to || progress.failed <= TRIES;
         progress.moving &= progress.dirty;
         let wait = pause(progress.failed);
         let before = progress.stage;
@@ -421,6 +434,7 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
+        let locked = presented.seen && std::mem::take(&mut progress.under_lock);
         if presented.seen {
             progress.shows_again(output);
         }
@@ -433,7 +447,23 @@ impl State {
         for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
+        if locked {
+            self.lock_shown(output);
+        }
         // Another output may have waited for this one, when the GPU had no room for both.
+        self.replan();
+    }
+
+    /// Has every output drawn as soon as it can be, also one that waits because its last frames failed. For the lock.
+    pub(crate) fn restart_frames(&mut self) {
+        for output in self.outputs.ids() {
+            let progress = self.frames.outputs.entry(output).or_default();
+            (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
+            if let Stage::Failed(again) = progress.stage {
+                progress.stage = Stage::None;
+                self.cancel(again);
+            }
+        }
         self.replan();
     }
 

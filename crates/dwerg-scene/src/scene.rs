@@ -229,6 +229,13 @@ impl Scene {
     /// What an output shows at a moment, or none when there is no such output.
     pub fn sample(&self, output: OutputId, time: Time) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
+        self.sample_from(output, time, &[root.node], root.background)
+    }
+
+    /// The same of some of the nodes on it, the one in front last, with nothing but a colour behind them. They are where
+    /// they would be as children of the output's own node.
+    pub fn sample_from(&self, output: OutputId, time: Time, nodes: &[NodeId], background: Color) -> Option<Frame> {
+        let root = self.outputs.get(&output)?;
         let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
         let mut sampler = Sampler {
             scene: self,
@@ -248,11 +255,11 @@ impl Scene {
             group: None,
             snap: 1.,
         };
-        sampler.visit(root.node, &from);
+        nodes.iter().for_each(|node| sampler.visit(*node, &from));
         let Sampler { moving, mut quads, groups, .. } = sampler;
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
-        let Root { size, scale, background, .. } = *root;
+        let Root { size, scale, .. } = *root;
         Some(Frame { output, time, size, scale, background, quads, groups, cursor: None, fullscreen: None, moving })
     }
 
@@ -266,7 +273,16 @@ impl Scene {
         point: Point,
         takes: impl Fn(NodeId, Point) -> bool,
     ) -> Option<(NodeId, Point)> {
-        let frame = self.sample(output, time)?;
+        self.hit_in(&self.sample(output, time)?, point, takes)
+    }
+
+    /// The same in a frame that was sampled of this scene.
+    pub fn hit_in(
+        &self,
+        frame: &Frame,
+        point: Point,
+        takes: impl Fn(NodeId, Point) -> bool,
+    ) -> Option<(NodeId, Point)> {
         let at = Point::new(point.x * frame.scale, point.y * frame.scale);
         frame.quads.iter().find_map(|quad| {
             if matches!(quad.paint, Paint::Shadow(_) | Paint::Hairline(..)) {

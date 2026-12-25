@@ -1,0 +1,252 @@
+//! The process that shows the lock and can end it. The session stays locked however it ends, and another one is started for
+//! as long as that takes.
+
+use std::{
+    ffi::OsString,
+    io,
+    os::{
+        fd::{AsRawFd as _, OwnedFd},
+        unix::net::UnixStream,
+    },
+    process::{Child, Command},
+    time::Duration,
+};
+
+use dwerg_anim::Time;
+use rustix::{
+    io::{Errno, FdFlags},
+    process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal},
+};
+use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
+
+use crate::{State, access::Kind, process, shell_process::may_be_killed, time::TimerId};
+
+/// After so many ends within this time it is started only so often. Any program of the user can end it, and may not keep
+/// the machine busy or the user out by that.
+const LIMIT: usize = 3;
+const MINUTE: Duration = Duration::from_secs(60);
+const WAIT: Duration = Duration::from_secs(1);
+/// One that shows nothing by then never will. This and the next are twice as long after each time that they were too short,
+/// or a machine that is out of memory would end every one before it can show itself.
+const COMES: Duration = Duration::from_secs(10);
+/// How long it can take to answer, once somebody uses it.
+const ANSWERS: Duration = Duration::from_secs(5);
+const DOUBLED: u32 = 5;
+/// How long it can take to end by itself after the lock.
+const LEAVES: Duration = Duration::from_secs(2);
+const WORDS: &str =
+    "The lock screen stopped three times within a minute.\nIt is started again. Your session is still there.";
+
+/// One that runs.
+struct Running {
+    pid: u32,
+    process: OwnedFd,
+}
+
+/// The lock's process, and what it takes to start another one.
+#[derive(Default)]
+pub(super) struct LockProcess {
+    command: Vec<OsString>,
+    display: String,
+    running: Option<Running>,
+    /// When it is ended for showing nothing, not answering, or staying after the lock.
+    patience: Option<TimerId>,
+    /// When the next one is started.
+    next: Option<TimerId>,
+    /// It was asked whether it still answers.
+    asked: bool,
+    /// How often one was ended in this lock for being too slow.
+    slow: u32,
+    /// When it ended, within the last minute.
+    ends: Vec<Time>,
+}
+
+impl LockProcess {
+    pub fn is_known(&self) -> bool {
+        !self.command.is_empty()
+    }
+}
+
+impl State {
+    /// The program that shows the lock, with its arguments.
+    pub(crate) fn set_lock_program(&mut self, command: Vec<OsString>) {
+        self.lock.process.command = command;
+    }
+
+    /// What it finds in `WAYLAND_DISPLAY`. That is only for GPUI, which looks for Wayland when it is there.
+    pub(crate) fn set_lock_display(&mut self, display: &str) {
+        self.lock.process.display = display.into();
+    }
+
+    /// The number of the lock's process, while there is one.
+    pub fn lock_pid(&self) -> Option<u32> {
+        self.lock.process.running.as_ref().map(|running| running.pid)
+    }
+
+    /// Starts it, in place of one from the last lock that has not gone yet.
+    pub(super) fn start_lock(&mut self) {
+        self.end_lock_process();
+        if let Err(error) = self.spawn_lock() {
+            tracing::error!(%error, "the lock's program could not be started");
+            self.start_lock_later(WAIT);
+        }
+    }
+
+    fn start_lock_later(&mut self, wait: Duration) {
+        let next = self.after(wait, |state| {
+            state.lock.process.next = None;
+            if state.is_locked() {
+                state.start_lock();
+            }
+        });
+        if let Some(before) = self.lock.process.next.replace(next) {
+            self.cancel(before);
+        }
+    }
+
+    /// With its own connection in `WAYLAND_SOCKET`, which is all that makes it the lock.
+    fn spawn_lock(&mut self) -> io::Result<()> {
+        let lock = &self.lock.process;
+        let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
+        let mut command = Command::new(program);
+        command.args(arguments).env("WAYLAND_DISPLAY", &lock.display);
+        let (ours, theirs) = UnixStream::pair()?;
+        // std makes both ends close on exec. This one has to survive it, and no other process is started before it is closed
+        // here again.
+        rustix::io::fcntl_setfd(&theirs, FdFlags::empty())?;
+        command.env("WAYLAND_SOCKET", theirs.as_raw_fd().to_string());
+        let mut child = process::start(&mut command)?;
+        let pid = child.id();
+        let process = match watched(&child) {
+            Ok(process) => process,
+            Err(error) => {
+                child.kill()?;
+                child.wait()?;
+                return Err(error);
+            }
+        };
+        let running = Running { pid, process: process.try_clone()? };
+        let source = Generic::new(process, Interest::READ, Mode::Level);
+        let watched = self.handle.insert_source(source, move |_, _, state| {
+            let status = child.wait();
+            state.lock_process_ended(pid, &status);
+            Ok(PostAction::Remove)
+        });
+        if let Err(error) = watched {
+            pidfd_send_signal(&running.process, Signal::KILL)?;
+            return Err(io::Error::other(error.to_string()));
+        }
+        if let Err(error) = may_be_killed(pid) {
+            tracing::warn!(%error, "the lock is as protected from the end of memory as the compositor");
+        }
+        self.lock.process.running = Some(running);
+        self.insert_client(ours, Kind::Lock);
+        self.wait_for_lock(self.longer(COMES), "it shows nothing");
+        Ok(())
+    }
+
+    fn longer(&self, time: Duration) -> Duration {
+        time * 2u32.pow(self.lock.process.slow.min(DOUBLED))
+    }
+
+    /// Ends it when nothing calls that off in time.
+    fn wait_for_lock(&mut self, time: Duration, why: &'static str) {
+        let patience = self.after(time, move |state| {
+            state.lock.process.patience = None;
+            if state.is_locked() && state.outputs.ids().is_empty() {
+                // There is nothing that it could show, or answer for.
+                return state.wait_for_lock(time, why);
+            }
+            state.lock.process.slow += 1;
+            tracing::error!(why, "the lock's process is ended");
+            // What follows is as after any other end.
+            state.kill_lock();
+        });
+        self.be_patient(Some(patience));
+    }
+
+    fn be_patient(&mut self, patience: Option<TimerId>) {
+        if let Some(before) = std::mem::replace(&mut self.lock.process.patience, patience) {
+            self.cancel(before);
+        }
+    }
+
+    /// It has drawn something.
+    pub(crate) fn lock_drawn(&mut self) {
+        if !self.lock.process.asked {
+            self.be_patient(None);
+        }
+    }
+
+    /// Somebody presses something at the lock. One that hangs would keep them out, so it has to answer, but it is never
+    /// asked at rest.
+    pub(crate) fn lock_used(&mut self) {
+        if self.lock.process.running.is_some() && self.lock.process.patience.is_none() && self.ask_lock() {
+            self.lock.process.asked = true;
+            self.wait_for_lock(self.longer(ANSWERS), "it does not answer");
+        }
+    }
+
+    /// It answered what it was asked.
+    pub(crate) fn lock_answered(&mut self) {
+        if std::mem::take(&mut self.lock.process.asked) {
+            self.be_patient(None);
+        }
+    }
+
+    /// The user is in again, and the process has nothing more to do.
+    pub(super) fn lock_ends(&mut self) {
+        self.lock.process.ends.clear();
+        self.lock.process.slow = 0;
+        self.lock.process.asked = false;
+        if let Some(next) = self.lock.process.next.take() {
+            self.cancel(next);
+        }
+        if self.lock.process.running.is_some() {
+            self.wait_for_lock(LEAVES, "the session is not locked any more");
+        }
+    }
+
+    fn kill_lock(&self) {
+        if let Some(running) = &self.lock.process.running
+            && let Err(error) = pidfd_send_signal(&running.process, Signal::KILL)
+            && error != Errno::SRCH
+        {
+            tracing::error!(%error, "it cannot be ended");
+        }
+    }
+
+    /// Ends the process and forgets it. Its end is heard of all the same, and means nothing then.
+    fn end_lock_process(&mut self) {
+        self.kill_lock();
+        self.lock.process.running = None;
+        self.lock.process.asked = false;
+        self.be_patient(None);
+        self.drop_lock_client();
+    }
+
+    fn lock_process_ended(&mut self, pid: u32, status: &io::Result<std::process::ExitStatus>) {
+        if self.lock_pid() != Some(pid) {
+            return;
+        }
+        self.end_lock_process();
+        if !self.is_locked() {
+            return;
+        }
+        tracing::error!(?status, "the lock's process ended, and the session stays locked");
+        let now = self.now();
+        let ends = &mut self.lock.process.ends;
+        ends.retain(|end| now - *end < MINUTE);
+        ends.push(now);
+        let count = ends.len();
+        if count == LIMIT {
+            self.say(WORDS);
+        }
+        self.start_lock_later(if count >= LIMIT { WAIT } else { Duration::ZERO });
+    }
+}
+
+fn watched(child: &Child) -> io::Result<OwnedFd> {
+    let pid = Pid::from_raw(child.id() as i32).ok_or(io::ErrorKind::NotFound)?;
+    Ok(pidfd_open(pid, PidfdFlags::empty())?)
+}

@@ -33,6 +33,7 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    lock,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -146,17 +147,22 @@ impl State {
     pub(crate) fn under(&self, at: Point) -> Option<(WlSurface, Point)> {
         let output = self.output_at(at)?;
         let origin = self.outputs.rect(output)?;
-        let modal = self.shell_modal();
         let surfaces = self.surfaces.by_node();
         let takes = |node, point| {
             let Some((root, shown)) = surfaces.get(&node) else { return false };
             let base = self.xdg.base(root);
             takes_input(&shown.surface, shown.at(point))
-                && modal.is_none_or(|modal| base == *modal)
+                && self.modal_lets(&base)
                 && !self.shell_ignores_pointer(&base)
                 && !self.is_cursor(root)
         };
-        let (node, point) = self.scene.hit(output, self.now(), Point::new(at.x - origin.x, at.y - origin.y), takes)?;
+        let (now, at) = (self.now(), Point::new(at.x - origin.x, at.y - origin.y));
+        // What is drawn is what takes input.
+        let frame = match self.locked_nodes(output) {
+            Some(nodes) => self.scene.sample_from(output, now, &nodes, lock::PLAIN),
+            None => self.scene.sample(output, now),
+        };
+        let (node, point) = self.scene.hit_in(&frame?, at, takes)?;
         let (_, shown) = surfaces.get(&node)?;
         Some((shown.surface.clone(), shown.at(point)))
     }
@@ -169,7 +175,7 @@ impl State {
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
         self.under(at).filter(|(surface, _)| {
             let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
-            holder.is_none_or(same) || self.shell_typist().is_some_and(same)
+            self.is_locked() || holder.is_none_or(same) || self.shell_typist().is_some_and(same)
         })
     }
 
@@ -248,6 +254,11 @@ impl State {
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
     fn press(&mut self, at: Point, hand: Hand) -> bool {
+        if self.is_locked() {
+            self.seats.used = None;
+            self.lock_used();
+            return true;
+        }
         let under = self.under(at).map(|(surface, _)| surface);
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
@@ -364,6 +375,8 @@ impl State {
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
             self.desktop_key_up(key);
+        } else if self.is_locked() {
+            self.lock_used();
         }
         let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
         // A release goes where the press went.
@@ -401,13 +414,16 @@ impl State {
     pub(crate) fn refresh_focus(&mut self) {
         self.leave_covered_layer();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
-        let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
+        let locked = self.is_locked();
+        let below = self.shell_focus();
+        let below = if locked { below } else { below.or_else(|| self.layer_focus()).or_else(window) };
         if self.seats.below_menus != below {
             self.seats.below_menus.clone_from(&below);
             self.seats.used = None;
             self.dismiss_menus(false);
         }
-        let focus = self.menu().cloned().or(below).filter(Resource::is_alive);
+        let menu = self.menu().filter(|_| !locked).cloned();
+        let focus = menu.or(below).filter(Resource::is_alive);
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
@@ -443,6 +459,12 @@ impl SeatHandler for State {
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {
+        if let CursorImageStatus::Surface(surface) = &image
+            && self.is_locked()
+            && !self.is_locks(surface)
+        {
+            return;
+        }
         self.set_cursor(image);
     }
 

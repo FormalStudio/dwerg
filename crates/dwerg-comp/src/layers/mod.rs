@@ -131,7 +131,10 @@ impl State {
     /// A launcher asks for the keyboard on demand and has it at once. It does not get it later when somebody else has it
     /// now: the lock, the shell, a menu or a surface that wants it always.
     fn layer_appeared(&mut self, root: &WlSurface, on: OutputId, wish: Wish) {
-        let taken = self.shell_focus().is_some() || self.menu().is_some() || self.exclusive_layer().is_some();
+        let taken = self.is_locked()
+            || self.shell_focus().is_some()
+            || self.menu().is_some()
+            || self.exclusive_layer().is_some();
         if wish.keyboard == KeyboardInteractivity::OnDemand && self.is_over_windows(on, wish.layer) && !taken {
             self.layers.pressed = Some(root.clone());
         }

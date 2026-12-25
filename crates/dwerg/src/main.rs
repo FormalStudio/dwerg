@@ -31,6 +31,9 @@ struct Arguments {
     /// The shell's program with its arguments, or nothing for no shell.
     #[arg(long, num_args = 0.., allow_hyphen_values = true, default_value = "dwerg-shell")]
     shell: Vec<OsString>,
+    /// The program that shows the lock when it is started with `--lock`, before `--shell`.
+    #[arg(long, default_value = "dwerg-shell")]
+    lock: OsString,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -48,9 +51,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let Arguments { backend, output, socket, wallpaper, shell } = Arguments::parse();
+    let Arguments { backend, output, socket, wallpaper, shell, lock } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
-    let options = Options { socket, pointer, wallpaper, shell, ..Default::default() };
+    let lock = vec![lock, "--lock".into()];
+    let options = Options { socket, pointer, wallpaper, shell, lock, ..Default::default() };
     let compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

@@ -104,7 +104,7 @@ impl State {
     pub(crate) fn desktop_swipe_begun(&mut self, fingers: u32) -> bool {
         // The end of the last one may never have come.
         self.desktop_swipe_ended(true);
-        let takes = fingers == FINGERS && self.shell_modal().is_none();
+        let takes = fingers == FINGERS && !self.is_modal();
         if takes {
             self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(Point::default()));
         }
@@ -305,7 +305,7 @@ impl State {
 
     /// A press on the overview, on a window or behind them. False when it is not for the desktop.
     pub(crate) fn overview_pressed(&mut self, root: Option<&WlSurface>, at: Point, hand: Hand) -> bool {
-        if self.desktop.view == View::Desktop || self.shell_modal().is_some() {
+        if self.desktop.view == View::Desktop || self.is_modal() {
             return false;
         }
         let on = match root {
@@ -398,6 +398,16 @@ impl State {
         self.desktop.view != View::Desktop && self.xdg.window(&self.xdg.base(&root_of(surface))).is_some()
     }
 
+    /// Whatever hands have begun is over, and what they still hold means nothing when they let go of it.
+    pub(crate) fn stop_hands(&mut self) {
+        self.desktop.hands.held = None;
+        if let Some(hand) = self.desktop.hands.grip.hand()
+            && let Some(motion) = self.desktop.hands.grip.end(hand)
+        {
+            self.let_go(motion, true);
+        }
+    }
+
     /// Super is held for something else than the overview.
     pub(crate) fn super_used(&mut self) {
         self.desktop.hands.held = self.desktop.hands.held.map(|_| false);
@@ -405,7 +415,7 @@ impl State {
 
     /// A key went down. True when the desktop takes it.
     pub(crate) fn desktop_key(&mut self, key: u32) -> bool {
-        if self.shell_modal().is_some() {
+        if self.is_modal() {
             return false;
         }
         if SUPER.contains(&key) {

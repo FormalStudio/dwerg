@@ -74,7 +74,7 @@ fn has_systemd() -> bool {
 }
 
 /// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
-fn may_be_killed(pid: u32) -> io::Result<()> {
+pub(crate) fn may_be_killed(pid: u32) -> io::Result<()> {
     let own = std::fs::read_to_string("/proc/self/oom_score_adj")?;
     if own.trim().parse::<i32>().is_ok_and(|own| own < 0) {
         std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0")?;

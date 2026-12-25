@@ -54,8 +54,6 @@ pub(super) struct Captures {
     next: u32,
     /// The number of the last copy.
     copies: u64,
-    /// Nothing is handed out while the screen is locked.
-    locked: bool,
     /// Copies that a test keeps from being done.
     #[cfg(feature = "test-control")]
     held: Option<Vec<Begun>>,
@@ -69,7 +67,6 @@ impl Captures {
             streams: Vec::new(),
             next: u32::MAX,
             copies: 0,
-            locked: false,
             #[cfg(feature = "test-control")]
             held: None,
         }
@@ -249,11 +246,10 @@ fn pixels(size: f64) -> i32 {
 
 impl State {
     /// Nothing of the screen or a window is given to anybody while it is locked. Copies that are under way fail. Who asks
-    /// waits for the end of the lock: a recorder that is refused asks again at once, or ends.
-    pub fn lock_captures(&mut self, locked: bool) {
-        self.protocols.captures.locked = locked;
-        if locked {
-            self.backend.lock();
+    /// waits for the end of the lock: a recorder that is refused asks again at once, or ends. For the lock, when it begins
+    /// and when it ends.
+    pub(crate) fn lock_captures(&mut self) {
+        if self.is_locked() {
             for stream in &mut self.protocols.captures.streams {
                 stream.owner.point(None);
                 stream.fail_copies();
@@ -324,10 +320,10 @@ impl State {
 
     /// Notes that a client wants a picture. Its display is drawn again: something may have changed since the last one.
     fn want(&mut self, is: impl Fn(&Stream) -> bool, wanted: Wanted) {
+        let locked = self.is_locked();
         let captures = &mut self.protocols.captures;
         let waits = captures.streams.iter().map(|stream| stream.waits(&wanted.client)).sum::<usize>();
         let has_room = waits < MOST_WANTED;
-        let locked = captures.locked;
         let Some(stream) = captures.streams.iter_mut().find(|stream| has_room && is(stream)) else {
             return wanted.answer.fail();
         };
@@ -375,7 +371,7 @@ impl State {
     /// Draws what is asked for of an output and of the windows on it, after a frame of that output, and says what that
     /// cost.
     pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) -> Counters {
-        if self.protocols.captures.locked || self.protocols.captures.streams.is_empty() {
+        if self.is_locked() || self.protocols.captures.streams.is_empty() {
             return Counters::default();
         }
         let before = self.drawn_for(output);

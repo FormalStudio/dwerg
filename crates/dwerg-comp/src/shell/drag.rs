@@ -342,7 +342,7 @@ impl State {
         }
     }
 
-    fn end_drag(&mut self) {
+    pub(crate) fn end_drag(&mut self) {
         let node = self.carried_node();
         let Some(drag) = self.shell.drag.take() else { return };
         if !matches!(drag.phase, Phase::Landed(_)) {

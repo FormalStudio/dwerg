@@ -176,6 +176,7 @@ impl State {
             self.retire_last();
         }
         new.into_iter().for_each(|id| self.redraw(id));
+        self.cover_changed();
     }
 
     /// Makes what clients and the scene know of a display, and gives what the layout is to know.
