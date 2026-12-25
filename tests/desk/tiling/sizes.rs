@@ -145,3 +145,62 @@ fn a_tile_that_is_minimized_goes_to_the_corner_and_comes_back_from_there() {
     assert!(ways.iter().filter(|wide| (1. ..600.).contains(*wide)).count() > 4, "it jumped: {ways:?}");
     assert_eq!(ways.last(), Some(&640.));
 }
+
+/// The bounds of a colour, also where two pictures of it are over one another.
+fn nearly(tiles: &Tiles, output: u32, color: [u8; 4]) -> [f64; 4] {
+    let image = tiles.desk.capture(output);
+    let is = |pixel: &[u8]| pixel.iter().zip(color).all(|(is, of)| is.abs_diff(of) < 12);
+    let pixels = image.pixels.chunks(4).enumerate().filter(|(_, pixel)| is(pixel));
+    let at = pixels.map(|(i, _)| (i as u32 % image.width, i as u32 / image.width));
+    let (left, top, right, bottom) = at.fold((u32::MAX, u32::MAX, 0, 0), |all, (x, y)| {
+        (all.0.min(x), all.1.min(y), all.2.max(x + 1), all.3.max(y + 1))
+    });
+    assert!(right > 0, "it is not in the picture");
+    [left, top, right - left, bottom - top].map(f64::from)
+}
+
+#[test]
+fn a_tile_that_floats_goes_to_its_own_place_and_turns_on_the_way() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    tiles.answer();
+    tiles.rest();
+    let number = tiles.desk.report().windows.last().unwrap().0;
+    let color = rgba(COLORS[number as usize - 1]);
+    let tile = nearly(&tiles, 1, color);
+    let mut toggled = |frames: usize| {
+        press(&tiles.desk, &keys(&"Super+Shift+t".parse().unwrap()));
+        let mut ways = Vec::new();
+        for _ in 0..frames {
+            ways.push(nearly(&tiles, 1, color));
+            tiles.desk.advance(ms(16));
+        }
+        tiles.app.sync();
+        (ways, place(&tiles.desk, number))
+    };
+    let (floats, own) = toggled(5);
+    let (returns, there) = toggled(60);
+    let (again, _) = toggled(40);
+    assert!(own != tile && there == tile, "{tile:?} {own:?} {there:?}");
+    assert_eq!((returns.last(), again.last()), (Some(&tile), Some(&own)));
+    let ways = [vec![tile], floats, returns, again].concat();
+    let step = |two: &[[f64; 4]]| (0..4).map(|i| (two[0][i] - two[1][i]).abs()).fold(0., f64::max);
+    assert!(ways.windows(2).all(|two| step(two) < 130.), "it jumped: {ways:?}");
+}
+
+/// Its layout has tiles, and the one it goes to has none.
+#[test]
+fn a_tile_that_goes_to_a_display_without_tiles_is_at_its_place_there_at_once() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "dwindle", 1);
+    let toml = "[tiling]\nlayout = \"dwindle\"\n[[display]]\nconnector = \"HEADLESS-2\"\nlayout = \"free\"";
+    tiles.desk.control(&Command::Settings { toml: toml.into() });
+    tiles.open();
+    tiles.rest();
+    let number = tiles.desk.report().windows.last().unwrap().0;
+    press(&tiles.desk, &keys(&"Super+Ctrl+Shift+Right".parse().unwrap()));
+    let [x, y, width, height] = place(&tiles.desk, number);
+    assert_eq!(x, 1600., "in the middle, and not in a tile");
+    for _ in 0..4 {
+        tiles.desk.advance(ms(16));
+        assert_eq!(nearly(&tiles, 2, rgba(COLORS[number as usize - 1])), [x - 1280., y, width, height]);
+    }
+}
