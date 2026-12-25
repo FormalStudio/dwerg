@@ -63,10 +63,12 @@ impl State {
         self.shell_output(&self.xdg.base(popup.popup.wl_surface())).is_some()
     }
 
-    /// Where the corner of a menu of the shell is on its output when it has unfolded. The pointer is told where it is from
-    /// there: from the corner that is drawn, one that rests would move over a menu that grows, and take it from the keys.
+    /// Where the corner of a menu or a popup of the shell is on its output when it has unfolded. The pointer is told where
+    /// it is from there: from the corner that is drawn, one that rests would move over a menu that grows, and take it from
+    /// the keys.
     pub(crate) fn unfolded_corner(&self, root: &WlSurface) -> Option<Point> {
-        let mut at = Some(self.xdg.popup(root)?);
+        let Some(menu) = self.xdg.popup(root) else { return self.shell_popup_corner(root) };
+        let mut at = Some(menu);
         let inside = geometry(root)?;
         let mut corner = Point::new(-inside.x, -inside.y);
         while let Some(i) = at {
