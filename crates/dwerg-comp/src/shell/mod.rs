@@ -381,7 +381,7 @@ impl State {
         }
         if first && role == Role::Lock {
             self.close_popups(None, Reason::Desktop);
-            self.cancel_drag();
+            self.empty_hands();
         }
         if first && !opens(role) && visible(role, self.desktop.view()) {
             self.tell_visibility(i, true);

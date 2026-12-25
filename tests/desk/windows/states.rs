@@ -6,7 +6,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use super::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
-    rgba, window_at,
+    ms, rgba, window_at,
 };
 
 /// The size and the states of the last configure of a window.
@@ -160,4 +160,31 @@ fn a_window_whose_surface_goes_first_ends_its_client_and_leaves_nothing() {
     popup.surface.destroy();
     assert_eq!(other.error(), ("xdg_surface".into(), defunct_role_object));
     desk.until("the other one is gone as well", |report| report.windows.is_empty());
+}
+
+#[test]
+fn a_window_out_of_sight_for_3_s_hears_it_and_so_with_its_first_pixel() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let beside = window_at(&desk, &mut app, "beside", (-199.8, 100.), (200, 100), GREEN);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 100), BLUE);
+    // `suspended` is 9.
+    let suspended = |app: &mut App, window: &Window| {
+        desk.frame();
+        app.sync();
+        configured(app, window).contains("9, 0, 0, 0")
+    };
+    desk.advance(ms(2_900));
+    assert!(!suspended(&mut app, &beside));
+    desk.advance(ms(200));
+    assert!(suspended(&mut app, &beside) && !suspended(&mut app, &window));
+    beside.toplevel.set_maximized();
+    app.sync();
+    assert!(!suspended(&mut app, &beside), "with the first pixel");
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(2_900));
+    assert!(!suspended(&mut app, &window));
+    desk.advance(ms(200));
+    assert!(suspended(&mut app, &window) && !suspended(&mut app, &beside));
 }

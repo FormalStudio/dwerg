@@ -235,7 +235,7 @@ impl App {
             compositor: registry.bind(find("wl_compositor").unwrap().0, 6, &handle, ()),
             subcompositor: registry.bind(find("wl_subcompositor").unwrap().0, 1, &handle, ()),
             shm: registry.bind(find("wl_shm").unwrap().0, 1, &handle, ()),
-            wm: registry.bind(find("xdg_wm_base").unwrap().0, 5, &handle, ()),
+            wm: registry.bind(find("xdg_wm_base").unwrap().0, 6, &handle, ()),
             pointer: seat.get_pointer(&handle, ()),
             keyboard: seat.get_keyboard(&handle, ()),
             touch: seat.get_touch(&handle, ()),

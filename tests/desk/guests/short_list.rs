@@ -95,7 +95,7 @@ fn a_plain_client_hears_which_game_is_in_use_and_can_do_nothing_to_it() {
     assert_eq!(ids(&mut discord), ["steam_app_620"], "neither the notes nor its own");
     let handle = listed(&discord, "steam_app_620");
     assert_eq!(text(&discord, &handle, "Title"), "steam_app_620", "not what the game calls itself");
-    assert_eq!(states(&discord, &handle), [FULLSCREEN]);
+    assert_eq!(states(&discord, &handle), [ACTIVATED, FULLSCREEN]);
     assert!(discord.last(&handle, "OutputEnter").is_some());
     assert_eq!(*discord.told(&handle).last().unwrap(), "Done");
 

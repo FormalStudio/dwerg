@@ -1,5 +1,6 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
+mod across;
 mod grip;
 mod hands;
 mod message;
@@ -17,11 +18,12 @@ use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene};
+use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
 pub(crate) use hands::Swiped;
+pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
 
@@ -111,6 +113,10 @@ pub struct DesktopState {
     cover: overview::Cover,
     screens: BTreeMap<OutputId, nodes::Screen>,
     windows: BTreeMap<WindowId, nodes::Shown>,
+    /// The nodes of windows on outputs beside their own.
+    across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
+    /// Windows that the screen has somewhere else on the desktop than the layout.
+    seen: BTreeMap<WindowId, Seen>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -135,6 +141,8 @@ impl DesktopState {
             cover: overview::Cover::default(),
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
+            across: BTreeMap::new(),
+            seen: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
@@ -205,6 +213,11 @@ impl State {
         if picked {
             self.layers.window_used();
         }
+        if let Command::SetState { window, state } = command
+            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+        {
+            self.window_leaves_hand(window);
+        }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             return if picked {
@@ -214,6 +227,7 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
@@ -248,6 +262,26 @@ impl State {
         self.desktop.windows.get(&window).map(|shown| shown.node)
     }
 
+    /// Shows windows somewhere else on the desktop than where the layout has them, and all others where they belong.
+    pub(crate) fn show_windows_at(&mut self, seen: BTreeMap<WindowId, Seen>) {
+        if self.desktop.seen != seen {
+            let now = self.now();
+            let before = std::mem::replace(&mut self.desktop.seen, seen);
+            self.desktop.show_again(&mut self.scene, before.into_keys(), now);
+            self.refresh_pointer();
+            self.redraw_all();
+        }
+    }
+
+    /// The corner of a window that stays on its pixel when it gets another size: the upper left one, or the right or the
+    /// lower edge in its place.
+    pub(crate) fn keep_corner(&mut self, window: WindowId, right: bool, bottom: bool) {
+        let node = self.window_node(window).and_then(|node| self.scene.node_mut(node));
+        if let Some(node) = node.filter(|node| node.snap != Snap::Edges) {
+            node.snap = if right || bottom { Snap::SizeFrom { right, bottom } } else { Snap::Size };
+        }
+    }
+
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
         self.apply(Command::SetSize { window: id, size });
@@ -274,7 +308,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node, Snap};
+    use dwerg_scene::{Content, Node};
 
     use super::*;
 

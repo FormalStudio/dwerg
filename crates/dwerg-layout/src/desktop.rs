@@ -245,7 +245,7 @@ pub struct Desktop {
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
     pub(crate) imagined: bool,
     /// How many windows were opened or came to a workspace.
-    opened: u32,
+    pub(crate) opened: u32,
 }
 
 impl Default for Desktop {
@@ -381,6 +381,9 @@ impl Desktop {
             _ => return None,
         };
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
+        if self.on_an_output(id, rect) != rect {
+            return None;
+        }
         // A dialog that goes along with a window is not left where nobody sees it.
         let window = self.windows.get(&id)?;
         let seen = || self.beside_shown(window, self.laid_out_parent(id), rect) == rect;
@@ -419,13 +422,15 @@ impl Desktop {
             let place = self.place_of(id);
             // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
             let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
+            let own = self.windows.get(&id).map(|window| window.restore.unwrap_or(window.rect)).unwrap_or_default();
+            let own = self.on_an_output(id, own);
             let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
                     window.rect = place;
                 }
-                None => window.rect = window.restore.take().unwrap_or(window.rect),
+                None => (window.rect, window.restore) = (own, None),
             }
         }
         let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();
@@ -453,6 +458,17 @@ impl Desktop {
         let own = dialog.restore.unwrap_or(dialog.rect);
         let parent = self.windows.get(&over.window).filter(|parent| parent.workspace == dialog.workspace);
         parent.map_or(own, |parent| over.place(parent, own.size()))
+    }
+
+    /// The place that a window with its own size has, whoever gives it: one that nobody would see is moved to its output. A
+    /// dialog has its place by its window, and without a display they all keep theirs.
+    fn on_an_output(&self, id: WindowId, place: Rect) -> Rect {
+        let Some(window) = self.windows.get(&id).filter(|window| window.over.is_none()) else { return place };
+        let on = self.output_of(window.workspace);
+        if on == OutputId::UNSEEN || self.screens.values().any(|screen| screen.output.rect.meets(place)) {
+            return place;
+        }
+        place.moved_into(self.screens[&on].output.work_area())
     }
 
     /// A place for a window of which something is on its output.
@@ -551,60 +567,6 @@ impl Desktop {
             changes.push(Change::Focus(self.focus));
         }
         changes
-    }
-
-    fn add_window(&mut self, new: NewWindow) {
-        if self.windows.contains_key(&new.id) {
-            return;
-        }
-        let parent = new.parent.and_then(|parent| self.windows.get(&parent));
-        let wanted = wanted(&new);
-        let screen = &self.screens[&self.opens_on(&new)];
-        let workspace = parent.map_or(screen.active, |parent| parent.workspace);
-        let area = screen.output.work_area();
-        let rect = wanted.unwrap_or_else(|| {
-            let over = parent.map_or(area, |parent| parent.rect);
-            let rect = over.centered(new.size);
-            let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect };
-            // A column that is not whole in the picture comes with its dialog.
-            if over.moved_into(area) == over { rect.moved_into(area) } else { rect }
-        });
-        let parent = parent.map(|parent| parent.id);
-        let window = Window {
-            id: new.id,
-            workspace,
-            parent,
-            state: new.state,
-            rect,
-            restore: None,
-            given: None,
-            over: None,
-            min_size: new.min_size,
-            max_size: new.max_size,
-            listed: new.listed,
-            floats: new.floats,
-            loose: is_loose(&new) || parent.is_some(),
-            opened: self.opened,
-        };
-        self.opened += 1;
-        self.windows.insert(new.id, window);
-        let focus = new.focus && new.listed && self.is_visible(new.id);
-        self.insert_raised(new.id, focus || !new.listed);
-        if new.listed {
-            self.history.insert(0, new.id);
-        }
-        if focus {
-            self.activate(new.id);
-        }
-    }
-
-    fn opens_on(&self, new: &NewWindow) -> OutputId {
-        let parent = new.parent.and_then(|parent| self.windows.get(&parent));
-        parent
-            .map(|parent| self.output_of(parent.workspace))
-            .or(new.output.filter(|id| self.screens.contains_key(id)))
-            .or(wanted(new).and_then(|rect| self.output_at(rect)))
-            .unwrap_or(self.current)
     }
 
     fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
@@ -776,13 +738,6 @@ impl Desktop {
         }
     }
 
-    /// The size a window would be given if it opened now, or none when it may choose its own.
-    pub fn first_size(&self, new: &NewWindow) -> Option<Size> {
-        let mut desktop = Self { imagined: true, ..self.clone() };
-        desktop.apply(Command::AddWindow(new.clone()));
-        desktop.windows.get(&new.id).filter(|window| window.restore.is_some()).map(|window| window.rect.size())
-    }
-
     /// The windows in lists, the one in use last at the end. The switcher shows them from there.
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
         self.history.iter().filter_map(|id| self.windows.get(id))
@@ -802,17 +757,6 @@ impl Desktop {
     pub fn work_area(&self, output: OutputId) -> Option<Rect> {
         self.output(output).map(Output::work_area)
     }
-}
-
-/// Where a new window asked to be.
-fn wanted(new: &NewWindow) -> Option<Rect> {
-    new.place.map(|at| Rect::new(at.x, at.y, new.size.width, new.size.height))
-}
-
-/// Whether a new window floats by what it is: it cannot take another size, or it knows where it belongs.
-fn is_loose(new: &NewWindow) -> bool {
-    let one_size = new.max_size.is_some_and(|max| max.width <= new.min_size.width || max.height <= new.min_size.height);
-    one_size || new.place.is_some() || !new.listed
 }
 
 #[cfg(test)]
