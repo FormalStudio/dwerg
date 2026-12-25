@@ -17,6 +17,7 @@ mod priority;
 mod report;
 mod screen;
 mod signals;
+mod steps;
 mod vrr;
 mod work;
 

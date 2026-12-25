@@ -615,6 +615,7 @@ input event -> main thread, stamped with its kernel time
   (8.3 ms) on. So the target is the later of "last flip + 8.3 ms" and "now + margin", and the scene is sampled for that time. While
   one of our motions runs, that is a steady 120 Hz. After a rest, the first frame goes out as soon as it is drawn, with no wait
   at all. A client's video at 24 or 60 frames sets the rate by itself.
+  **Some panels take a frame only at steps.** That of an M4 laptop, 120 Hz, has 240 of them in a second: 8.3, 12.5, 16.7 ms after the last flip and nothing between, to the microsecond. No driver says so. The backend learns it from the frames it saw, and then the target is the first step that the frame can meet, and it is begun as late as that allows.
 * **A variable panel beside a fixed monitor,** which is the MacBook's normal desk, on one thread and one GPU (`crates/dwerg-comp/src/latch.rs`):
   1. The fixed output is planned first. A frame that is late there is seen a whole refresh later. The slots for its next three deadlines are kept free, on the thread and on the GPU.
   2. The panel's frame gets the latest slot that is left before its target. If the fixed output has that slot, the panel is drawn earlier and still shown at its target.

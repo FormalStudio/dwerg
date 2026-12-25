@@ -25,6 +25,7 @@ use crate::{
     monitor,
     planes::{Piece, Planes},
     report,
+    steps::Steps,
     vrr::{Display, Vrr},
     work::{Black, Compositor, now},
 };
@@ -84,6 +85,7 @@ pub struct Screen {
     /// Away while another thread hands a frame over.
     pub compositor: Option<Box<Compositor>>,
     pub clock: FlipClock,
+    steps: Steps,
     pub costs: Costs,
     /// The frame that was not seen yet. There is one at most: the kernel takes no second one.
     pub flight: Option<Flight>,
@@ -152,6 +154,7 @@ impl Screen {
             mode,
             compositor: Some(Box::new(compositor)),
             clock: FlipClock::new(period),
+            steps: Steps::default(),
             costs: Costs::new(period),
             flight: None,
             early: None,
@@ -189,10 +192,10 @@ impl Screen {
         let pace = |free: Time| {
             let period = self.clock.period();
             if self.tore {
-                return Some(Pace::Variable { from: free });
+                return Some(Pace::Variable { from: free, step: None });
             }
             if self.varies() {
-                return Some(Pace::Variable { from: free + period });
+                return Some(Pace::Variable { from: free + period, step: self.steps.step(period) });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
         };
@@ -413,7 +416,13 @@ impl Screen {
         let flight = self.flight.take()?;
         // A pipe that was only just switched on stamps its first flip with a refresh of long ago, or with 0.
         let at = if at < flight.began { now() } else { at };
+        let period = self.clock.period();
+        let mut late = period / 2;
         if flight.tears || self.varies() {
+            if !flight.tears {
+                late = self.steps.step(period).unwrap_or(period) / 2;
+                self.steps.seen(at - self.shown_at, period);
+            }
             self.clock.restarted(at);
             self.shown_at = at;
         } else {
@@ -436,7 +445,7 @@ impl Screen {
             self.whole = false;
             self.buffers.retain(|(number, _)| *number >= self.number);
             self.overlaid = flight.overlaid;
-            let in_time = at <= flight.shown_at + self.clock.period() / 2;
+            let in_time = at <= flight.shown_at + late;
             self.costs.seen(in_time);
             self.did.frames += 1;
             self.did.missed += u64::from(!in_time);

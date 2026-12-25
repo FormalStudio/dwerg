@@ -38,6 +38,9 @@ pub enum Pace {
     Variable {
         /// The moment. Past after a rest.
         from: Time,
+        /// When it takes one only at steps counted from there: the time from one to the next. The panel of an M4 laptop, of
+        /// 120 Hz, has 240 of them in a second.
+        step: Option<Duration>,
     },
 }
 
@@ -164,20 +167,28 @@ pub fn plan(now: Time, busy: &Busy, jobs: &[Job]) -> Vec<Schedule> {
         }
     }
 
-    let mut variable: Vec<(i64, &Job)> = Vec::new();
+    let mut variable: Vec<(i64, Option<i64>, &Job)> = Vec::new();
     for job in &jobs {
-        if let Pace::Variable { from } = job.pace {
-            variable.push((nanoseconds(from), job));
+        if let Pace::Variable { from, step } = job.pace {
+            variable.push((nanoseconds(from), step.map(length).filter(|step| *step > 0), job));
         }
     }
-    variable.sort_by_key(|(from, _)| *from);
-    for (from, job) in variable {
+    variable.sort_by_key(|(from, ..)| *from);
+    for (from, step, job) in variable {
         let work = Work::of(job);
         let earliest = now.max(nanoseconds(job.free));
         let wanted = from - length(job.margin) - work.all();
-        let draw_at = taken.before(work, wanted, earliest).unwrap_or_else(|| taken.after(work, wanted.max(earliest)));
+        let mut draw_at =
+            taken.before(work, wanted, earliest).unwrap_or_else(|| taken.after(work, wanted.max(earliest)));
+        let ready = |draw_at: i64| draw_at + work.all() + length(job.margin);
+        let mut shown_at = from.max(ready(draw_at));
+        if let Some(step) = step {
+            shown_at = from + (shown_at - from + step - 1) / step * step;
+            // It would only wait for the step.
+            draw_at = taken.before(work, draw_at + shown_at - ready(draw_at), draw_at).unwrap_or(draw_at);
+        }
         taken.add(work, draw_at);
-        plans.insert(job.output, (draw_at, from.max(draw_at + work.all() + length(job.margin))));
+        plans.insert(job.output, (draw_at, shown_at));
     }
 
     plans.retain(|output, _| !jobs.iter().any(|job| job.output == *output && job.pending.is_some()));
@@ -332,7 +343,7 @@ mod tests {
     }
 
     fn variable(from: f64) -> Pace {
-        Pace::Variable { from: at(from) }
+        Pace::Variable { from: at(from), step: None }
     }
 
     /// Beginnings and moments shown, by output.
@@ -358,6 +369,17 @@ mod tests {
     #[test]
     fn a_variable_display_after_a_rest_is_drawn_at_once() {
         assert_eq!(planned(100., &Busy::default(), &[job(1, GPU, variable(16.))]), [(100., 104.)]);
+    }
+
+    #[test]
+    fn a_variable_display_with_steps_is_drawn_for_the_next_one_it_can_meet() {
+        let steps = |from| job(1, GPU, Pace::Variable { from: at(from), step: Some(ms(4.)) });
+        assert_eq!(planned(8., &Busy::default(), &[steps(16.)]), [(12., 16.)]);
+        assert_eq!(planned(17., &Busy::default(), &[steps(16.)]), [(20., 24.)]);
+        assert_eq!(planned(18., &Busy::default(), &[steps(16.)]), [(20., 24.)]);
+        // The GPU belongs to the other one from 21.5 to 23.5, so it is drawn before that.
+        let jobs = [steps(16.), job(2, GPU, fixed(24.5))];
+        assert_eq!(planned(17., &Busy::default(), &jobs), [(18.5, 24.), (20.5, 24.5)]);
     }
 
     #[test]

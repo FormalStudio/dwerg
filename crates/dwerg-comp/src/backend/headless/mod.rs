@@ -123,7 +123,7 @@ impl Screen {
     fn job(&self, now: Time) -> Option<Job> {
         let (thread, gpu) = self.takes;
         let pace = if self.vrr {
-            Pace::Variable { from: self.shown_at + self.period() }
+            Pace::Variable { from: self.shown_at + self.period(), step: None }
         } else {
             let next = self.refresh_from(now.max(self.shown_at) + latch::MARGIN + thread + gpu);
             Pace::Fixed { next, period: self.period() }
