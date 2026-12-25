@@ -21,9 +21,9 @@ pub trait Layout: fmt::Debug + Sync {
         self.name()
     }
 
-    /// The next arrangement. `last` may come from any other layout, and is [`Arrangement::default`] when the workspace had
-    /// none.
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement;
+    /// The next arrangement, made of the last one. That may come from any other layout, and is [`Arrangement::default`] when
+    /// the workspace had none.
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement;
 }
 
 impl PartialEq for dyn Layout {
@@ -48,7 +48,8 @@ pub enum Event {
         /// The old one.
         was: Rect,
     },
-    /// A window that has a leaf has another smallest or largest size.
+    /// A window that has a leaf has another smallest or largest size than this layout was told last, or it was away and has
+    /// no room now that it is back.
     Limits(WindowId),
 }
 
@@ -159,7 +160,7 @@ pub struct Occupant {
     pub cover: Option<Rect>,
     /// How many windows were raised before it, when it can be seen on its workspace: it is not minimized, and no maximized
     /// or fullscreen window lies over it.
-    pub front: Option<usize>,
+    pub(crate) front: Option<usize>,
     /// The place it is to have among free windows, with the size as shares of the work area.
-    pub tile: Option<(Tile, Size)>,
+    pub(crate) tile: Option<(Tile, Size)>,
 }

@@ -299,6 +299,7 @@ impl State {
                 self.apply(Command::SetRect { window: pull.window, rect });
             }
         }
+        self.apply(Command::EndPull);
         for window in pull.told.into_keys() {
             self.window_placed(window);
         }

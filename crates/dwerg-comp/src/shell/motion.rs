@@ -189,7 +189,7 @@ impl State {
         let Some(id) = s.node else { return now };
         let rect = self.scene.node(id).map(|node| node.rect.at_rest()).unwrap_or_default();
         let Entrance { fade, travel, scale, up, origin } = Entrance::of(s, rect, open);
-        let still = self.settings.appearance.reduced_motion;
+        let still = self.settings.motion.reduced;
         let (scale, up) = if still { (1., 0.) } else { (scale, up) };
         if let Some(timer) = before {
             self.cancel(timer);

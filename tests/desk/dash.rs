@@ -22,7 +22,7 @@ pub const APPS: [(&str, &str); 7] = [
 /// The settings with the first of the apps pinned.
 fn pinned(count: usize, more: &str) -> String {
     let ids: Vec<_> = APPS[..count].iter().map(|(name, _)| format!("org.example.{name}")).collect();
-    format!("dock.pinned = {ids:?}\nappearance.dark = true\n{more}")
+    format!("dock.pinned = {ids:?}\nappearance.style = \"dark\"\n{more}")
 }
 
 impl Stage {
@@ -407,7 +407,7 @@ fn an_app_is_carried_to_another_place() {
 
 #[test]
 fn with_reduced_motion_the_dash_makes_room_at_once() {
-    let more = "appearance.reduced-motion = true";
+    let more = "motion.reduced = true";
     let stage = row(more);
     stage.desk.control(&Command::Settings { toml: more.into() });
     stage.carry((ROW[0], ACROSS), (ROW[0] + 10., ACROSS - 20.));

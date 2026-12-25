@@ -125,18 +125,31 @@ impl Field<'_> {
             tree.read(*root, edges, &mut places);
         }
         for (id, (rect, edges)) in &mut places {
-            if let Some(cover) = self.windows.get(id).and_then(|w| w.cover) {
-                let x = if tree.strip.is_some() { rect.x } else { cover.x };
-                (*rect, *edges) = (Rect { x, ..cover }, Edges::default());
+            if let Some(cover) = self.covered(*id, *rect, tree.strip.is_some()) {
+                (*rect, *edges) = (cover, Edges::default());
             }
         }
         Resolved { places, strip: tree.strip }
     }
 
+    /// Where a window of an arrangement is, as [`Field::resolve`] has it, for less. A layout asks this for each window that
+    /// is new, to choose the longer side.
+    pub fn place(&self, arrangement: &Arrangement, id: WindowId) -> Option<Rect> {
+        let tree = Tree::new(self, arrangement);
+        let leaf = tree.leaf(id).filter(|_| tree.counts(id))?;
+        Some(self.covered(id, tree.parts[leaf].rect, tree.strip.is_some()).unwrap_or(tree.parts[leaf].rect))
+    }
+
+    /// What a window covers instead of its place. In a strip it does so where its column is.
+    fn covered(&self, id: WindowId, place: Rect, in_strip: bool) -> Option<Rect> {
+        let cover = self.windows.get(&id)?.cover?;
+        Some(Rect { x: if in_strip { place.x } else { cover.x }, ..cover })
+    }
+
     /// Moves the border at a side of a window by a distance, to the right or down, as far as the smallest sizes allow.
     /// The windows that touch it change their size, and those behind them keep theirs. A column takes its width from its
     /// own two sides. Changes nothing where there is no border.
-    pub fn pull(&self, arrangement: &mut Arrangement, id: WindowId, side: Side, by: f64) {
+    pub(crate) fn pull(&self, arrangement: &mut Arrangement, id: WindowId, side: Side, by: f64) {
         let mut tree = Tree::new(self, arrangement);
         let Some((i, leaf)) = tree.find(id) else { return };
         let root = tree.roots[i];
@@ -152,7 +165,7 @@ impl Field<'_> {
     }
 
     /// The windows that change their size when the border at a side of a window is pulled. None when there is no border.
-    pub fn pulled(&self, arrangement: &Arrangement, id: WindowId, side: Side) -> Vec<WindowId> {
+    pub(crate) fn pulled(&self, arrangement: &Arrangement, id: WindowId, side: Side) -> Vec<WindowId> {
         let tree = Tree::new(self, arrangement);
         let Some((i, leaf)) = tree.find(id) else { return Vec::new() };
         let mut windows = Vec::new();
@@ -182,8 +195,10 @@ impl<'a> Tree<'a> {
             Arrangement::Fill(_) => Kind::Fill,
             Arrangement::Strip(_) => Kind::Column,
         };
-        let mut tree = Self { field, kind, out: BTreeSet::new(), parts: Vec::new(), roots: Vec::new(), strip: None };
-        for node in arrangement.nodes() {
+        let (nodes, many) = (arrangement.nodes(), 2 * field.windows.len());
+        let (parts, roots) = (Vec::with_capacity(many), Vec::with_capacity(nodes.len()));
+        let mut tree = Self { field, kind, out: BTreeSet::new(), parts, roots, strip: None };
+        for node in nodes {
             let root = tree.parts.len();
             tree.roots.push(root);
             tree.push(1., node);
@@ -240,9 +255,13 @@ impl<'a> Tree<'a> {
         self.parts[at..self.parts[at].next].iter().filter_map(window).filter(|id| self.counts(*id)).collect()
     }
 
+    fn leaf(&self, id: WindowId) -> Option<usize> {
+        self.parts.iter().position(|part| matches!(part.what, What::Window(other) if other == id))
+    }
+
     /// The column or group of a window that has a border to pull, and its leaf.
     fn find(&self, id: WindowId) -> Option<(usize, usize)> {
-        let leaf = self.parts.iter().position(|part| matches!(part.what, What::Window(other) if other == id))?;
+        let leaf = self.leaf(id)?;
         // One that covers the area has no border.
         let there = self.counts(id) && self.occupant(id).cover.is_none();
         there.then_some((self.roots.iter().rposition(|root| *root <= leaf)?, leaf))
@@ -364,24 +383,19 @@ impl<'a> Tree<'a> {
             .zip(&self.roots)
             .filter_map(|(column, root)| Some((column, *root, self.parts[*root].least?.width)))
             .collect();
-        // Rounded by itself and not where it ends: what is left of a column must not change its size.
+        // Rounded by itself and always down: no column depends on another one, and those that share the area fit into it.
         let wide = |column: &Column, least: f64| {
             let fills = shown.len() == 1 && !column.by_hand;
-            if fills { area.width } else { ((area.width + gap) * column.width).round() - gap }.max(least)
+            if fills { area.width } else { whole((area.width + gap) * column.width - gap) }.max(least)
         };
-        let mut widths: Vec<_> = shown.iter().map(|(column, _, least)| wide(column, *least)).collect();
-        // Columns that share the area leave no pixel of it open.
-        let shares: f64 = shown.iter().map(|(column, ..)| column.width).sum();
-        let left = area.width + gap - widths.iter().map(|width| width + gap).sum::<f64>();
-        if (shares - 1.).abs() < 1e-6 && left.abs() < widths.len() as f64 {
-            widths.last_mut().into_iter().for_each(|last| *last += left);
-        }
 
         let (mut x, mut extents) = (0., Vec::new());
-        for ((_, root, _), own) in shown.iter().zip(widths) {
+        for (column, root, least) in &shown {
+            let own = wide(column, *least);
             let windows = self.windows(*root);
             let covers = windows.iter().filter_map(|id| self.occupant(*id).cover);
-            let cover = covers.max_by(|a, b| a.width.total_cmp(&b.width));
+            // Unless another window in the column needs even more.
+            let cover = covers.max_by(|a, b| a.width.total_cmp(&b.width)).filter(|cover| cover.width >= own);
             let width = cover.map_or(own, |cover| cover.width);
             // A window that covers more than the area is in its place when it is over the edges of the area.
             let whole = match cover {
@@ -396,6 +410,9 @@ impl<'a> Tree<'a> {
         let last = x - gap - area.width;
         let mut stops: Vec<f64> = if last > 0. {
             extents.iter().flat_map(|extent| [extent.whole.0, extent.whole.1]).map(|at| at.clamp(0., last)).collect()
+        } else if last > -(extents.len() as f64) {
+            // What the rounding leaves is open at the end.
+            vec![0.]
         } else {
             vec![whole(last / 2.)]
         };

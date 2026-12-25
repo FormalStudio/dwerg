@@ -25,16 +25,15 @@ impl Layout for Halves {
         "halves"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
         if let Some(question) = field.question {
             ASKED.with_borrow_mut(|asked| asked.insert(field.workspace, question));
         }
-        let mut next = if let Arrangement::Fill(_) = last { last.clone() } else { Arrangement::Fill(Node::Hole) };
+        let mut next = if let Arrangement::Fill(_) = last { last } else { Arrangement::Fill(Node::Hole) };
         match *event {
             Event::Opened(id) => match field.beside {
                 Some(beside) => {
-                    let place = field.resolve(&next).places.get(&beside).map(|(rect, _)| *rect);
-                    let tall = place.is_some_and(|rect| rect.height > rect.width);
+                    let tall = field.place(&next, beside).is_some_and(|rect| rect.height > rect.width);
                     next.split(beside, if tall { Side::Bottom } else { Side::Right }, id);
                 }
                 None => next = Arrangement::Fill(Node::Window(id)),
@@ -64,7 +63,7 @@ impl Layout for Halves {
 pub struct Row;
 
 fn column(columns: &[Column], id: WindowId) -> Option<usize> {
-    columns.iter().position(|column| column.node.windows().contains(&id))
+    columns.iter().position(|column| column.node.contains(id))
 }
 
 impl Layout for Row {
@@ -72,8 +71,8 @@ impl Layout for Row {
         "row"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
-        let mut next = if let Arrangement::Strip(_) = last { last.clone() } else { Arrangement::Strip(Vec::new()) };
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
+        let mut next = if let Arrangement::Strip(_) = last { last } else { Arrangement::Strip(Vec::new()) };
         let own = |id| Column { width: field.tiling.column_width, by_hand: false, node: Node::Window(id) };
         let insert = |next: &mut Arrangement, at: usize, id| {
             if let Arrangement::Strip(columns) = next {
@@ -146,7 +145,7 @@ impl Layout for Wild {
         "wild"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
         let about = format!("{event:?} {:?} {}", field.order, last.windows().len());
         let mut random = Random(about.bytes().fold(7, |sum, byte| sum * 31 % 1_000_003 + u64::from(byte)));
         match random.below(5) {

@@ -40,7 +40,7 @@ pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
 pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Tiling};
 pub use model::{
-    Edges, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Edges, Given, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 pub use overview::{Picker, Placement, Strip, View};
 pub use resolve::{Extent, Resolved, Scroll};

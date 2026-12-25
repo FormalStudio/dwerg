@@ -49,7 +49,7 @@ impl Default for Scene<'_> {
     fn default() -> Self {
         Self {
             outputs: &["1920x1080"],
-            settings: "appearance.dark = true",
+            settings: "appearance.style = \"dark\"",
             clock: "Dec 24\u{2002}10:10",
             language: "en_US.UTF-8",
             apps: &[],

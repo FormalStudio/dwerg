@@ -41,6 +41,7 @@ impl Desktop {
             state: WindowState { maximized: new.state.maximized || fills, ..new.state },
             rect,
             restore: None,
+            given: None,
             over: None,
             min_size: new.min_size,
             max_size: new.max_size,

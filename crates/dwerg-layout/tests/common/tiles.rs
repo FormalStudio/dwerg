@@ -31,8 +31,14 @@ pub fn put(desktop: &mut Desktop, raw: u32, spot: Spot) -> Vec<Change> {
     desktop.apply(Command::Put { window: w(raw), on, spot })
 }
 
-pub fn pull(desktop: &mut Desktop, raw: u32, sides: Edges, x: f64, y: f64) {
+/// One step with the pointer on a border.
+pub fn step(desktop: &mut Desktop, raw: u32, sides: Edges, x: f64, y: f64) {
     desktop.apply(Command::Pull { window: w(raw), sides, to: Point::new(x, y) });
+}
+
+pub fn pull(desktop: &mut Desktop, raw: u32, sides: Edges, x: f64, y: f64) {
+    step(desktop, raw, sides, x, y);
+    desktop.apply(Command::EndPull);
 }
 
 pub fn state(desktop: &mut Desktop, raw: u32, state: WindowState) {

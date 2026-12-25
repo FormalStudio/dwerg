@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    Arrangement, Ask, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Insets, Layout, Level,
-    Node, Occupant, Output, OutputId, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
+    Arrangement, Ask, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets, Layout,
+    Level, Node, Occupant, Output, OutputId, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
 };
 
 /// The windows of a workspace, laid out.
@@ -26,9 +26,10 @@ pub(crate) struct Laid {
     kept: Vec<(&'static dyn Layout, Shelf)>,
     /// Where the windows with a leaf are on the desktop, in a strip with the view at its start.
     places: BTreeMap<WindowId, (Rect, Edges)>,
-    /// How often the layout was asked. An answer to an older question comes too late.
+    /// Goes up with each question, and with all that happens without one ([`Laid::knows`]). An answer to an older one
+    /// comes too late.
     question: u32,
-    /// Where the user moved the strip, or pulled a column, in this command.
+    /// Where the user moved the strip in this command.
     moved: Option<Anchor>,
 }
 
@@ -46,8 +47,18 @@ struct Shelf {
     /// Windows the layout gave no leaf. They float, and it is asked again after an event that is not about a
     /// new window.
     left_out: Vec<WindowId>,
-    /// The column that was in use last.
+    /// The window with a place that was in use last.
     followed: Option<WindowId>,
+    /// The windows with a leaf as the layout was told of them last.
+    told: BTreeMap<WindowId, Told>,
+}
+
+/// What a layout is told of a window when it changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Told {
+    min_size: Size,
+    max_size: Option<Size>,
+    away: bool,
 }
 
 /// A place of a strip.
@@ -74,11 +85,28 @@ enum At {
     Middle,
 }
 
+/// A border that the user pulls.
+#[derive(Clone, Debug)]
+pub(crate) struct Pulling {
+    window: WindowId,
+    sides: Edges,
+    on: WorkspaceId,
+    /// What it was when the pull began. Each step is worked out from this one, so that the same place of the pointer gives
+    /// the same sizes.
+    began: Arc<Arrangement>,
+    /// What the last step made of it. When something else changed that, the pull goes on from there.
+    made: Arrangement,
+    /// In a strip the edge of the column that is not pulled. It stays where it is, also where the strip could not rest.
+    at: Option<Anchor>,
+}
+
 /// A window in the user's hand, and what it goes back to.
 #[derive(Clone, Debug)]
 pub(crate) struct Held {
     pub(crate) window: WindowId,
     pub(crate) rect: Rect,
+    /// [`Window::given`](crate::Window::given).
+    pub(crate) given: Option<Given>,
     maximized: bool,
     fullscreen: bool,
 }
@@ -169,6 +197,13 @@ impl Laid {
         self.stand_in.map_or(self.layout, |(of, _)| of)
     }
 
+    /// Whether an answer to a question about the other one is one about this: the layout, its arrangement, and the windows
+    /// with their limits and the one in use are the same.
+    fn knows(&self, was: &Self) -> bool {
+        let (is, was, same) = (&self.now, &was.now, self.layout == was.layout);
+        same && is.arrangement == was.arrangement && is.told == was.told && is.followed == was.followed
+    }
+
     /// Where a window is, with the strip where it is.
     fn place(&self, id: WindowId) -> Option<(Rect, Edges)> {
         let view = self.now.strip.as_ref().map_or(0., |strip| strip.view);
@@ -229,10 +264,12 @@ impl Desktop {
         self.spot(id).map(|(_, edges)| edges).unwrap_or_default()
     }
 
-    /// The half or the quarter a window has among free windows, by where it lies.
+    /// The half or the quarter a window has among free windows, by where it lies. None while it is somewhere else: in the
+    /// hand, maximized, fullscreen, or without room.
     pub fn tile(&self, id: WindowId) -> Option<Tile> {
         let laid = self.laid.get(&self.windows.get(&id)?.workspace)?;
-        laid.tile(id).filter(|_| !self.is_held(id)).map(|(tile, _)| tile)
+        let there = laid.places.contains_key(&id) && !self.is_held(id) && self.cover(id).is_none();
+        laid.tile(id).filter(|_| there).map(|(tile, _)| tile)
     }
 
     /// The windows that change their size when these sides of a window are pulled ([`Command::Pull`](crate::Command::Pull)),
@@ -242,7 +279,7 @@ impl Desktop {
         else {
             return Vec::new();
         };
-        let field = self.field(on, laid, None, &[]);
+        let field = self.field(on, laid, self.occupants(on, laid, &[]));
         let sides = chosen(sides).into_iter().flat_map(|side| field.pulled(&laid.now.arrangement, id, side));
         let mut windows: Vec<_> = sides.collect();
         windows.sort();
@@ -323,8 +360,14 @@ impl Desktop {
         chosen.or(numbered.map(|(_, layout)| *layout)).or(display.map(|(_, l)| *l)).unwrap_or(tiling.layout)
     }
 
-    /// What there is to know of a workspace. With the number of a question it is for its layout.
-    fn field<'a>(&'a self, on: WorkspaceId, laid: &'a Laid, question: Option<u32>, along: &[Luggage]) -> Field<'a> {
+    /// What there is to know of a workspace.
+    fn field<'a>(&'a self, on: WorkspaceId, laid: &'a Laid, windows: BTreeMap<WindowId, Occupant>) -> Field<'a> {
+        let (tiling, order, area) = (&self.rules.tiling, &laid.order, self.area(on));
+        Field { workspace: on, question: None, area, tiling, order, beside: None, windows }
+    }
+
+    /// What there is to know of the windows of a workspace. Nothing of it depends on the arrangement.
+    fn occupants(&self, on: WorkspaceId, laid: &Laid, along: &[Luggage]) -> BTreeMap<WindowId, Occupant> {
         let free = is_free(laid.layout);
         let here = |id: &WindowId| self.windows.get(id).is_some_and(|window| window.workspace == on);
         let highest = |id: &WindowId| here(id) && self.is_shown(*id) && self.cover(*id).is_some();
@@ -343,9 +386,7 @@ impl Desktop {
             };
             Some((*id, occupant))
         };
-        let windows = laid.order.iter().filter_map(occupant).collect();
-        let (tiling, order, area) = (&self.rules.tiling, &laid.order, self.area(on));
-        Field { workspace: on, question, area, tiling, order, beside: None, windows }
+        laid.order.iter().filter_map(occupant).collect()
     }
 
     /// The window used last among some.
@@ -353,19 +394,30 @@ impl Desktop {
         self.history.iter().rev().copied().find(counts)
     }
 
-    /// The window used last of those that are in a column or belong to one as a dialog, and the one in the column.
-    fn used_in(&self, strip: &Scroll) -> Option<(WindowId, WindowId)> {
-        let column = |id: &WindowId| self.lineage(*id).map(|window| window.id).find(|id| strip.column(*id).is_some());
-        self.history.iter().rev().find_map(|id| Some((*id, column(id)?)))
+    /// The window used last of those to be seen that have a place or belong to one that has as a dialog, and the one with
+    /// the place.
+    fn used_in(&self, laid: &Laid) -> Option<(WindowId, WindowId)> {
+        let placed = |id: &WindowId| self.lineage(*id).map(|window| window.id).find(|id| laid.places.contains_key(id));
+        self.history.iter().rev().filter(|id| self.is_shown(**id)).find_map(|id| Some((*id, placed(id)?)))
     }
 
     /// Asks the layout, and takes from its answer what can be used.
-    fn tell(&self, on: WorkspaceId, laid: &mut Laid, event: Event, beside: Option<WindowId>, along: &[Luggage]) {
+    fn tell(
+        &self,
+        on: WorkspaceId,
+        laid: &mut Laid,
+        event: Event,
+        beside: Option<WindowId>,
+        along: &[Luggage],
+        windows: &mut BTreeMap<WindowId, Occupant>,
+    ) {
         laid.question = laid.question.wrapping_add(1);
         let question = (!self.imagined).then_some(laid.question);
-        let field = Field { beside, ..self.field(on, laid, question, along) };
-        let mut next = laid.layout.next(&laid.now.arrangement, &event, &field);
+        let last = std::mem::take(&mut laid.now.arrangement);
+        let field = Field { beside, question, ..self.field(on, laid, std::mem::take(windows)) };
+        let mut next = laid.layout.next(last, &event, &field);
         next.keep(&mut |id| field.windows.contains_key(&id));
+        *windows = field.windows;
         if let (Arrangement::Strip(columns), Event::Opened(id) | Event::Put(id, _)) = (&mut next, event) {
             let width = along.iter().find(|luggage| luggage.window == id).and_then(|luggage| luggage.width);
             let own = columns.iter_mut().find(|column| column.node == Node::Window(id));
@@ -407,13 +459,13 @@ impl Desktop {
                 touched.insert(on);
                 continue;
             };
-            let used = laid.now.strip.as_ref().and_then(|strip| self.used_in(strip)).map(|(_, column)| column);
+            let used = || self.used_in(laid).map(|(_, placed)| placed);
             let same = Arc::ptr_eq(laid, was)
                 && self.rules == before.rules
                 && self.output_under(on) == before.output_under(on)
                 && laid.now.area == Some(self.area(on))
                 && laid.wanted() == self.layout_for(on, laid.chosen)
-                && laid.now.strip.as_ref().is_none_or(|_| used == laid.now.followed);
+                && (is_free(laid.layout) || used() == laid.now.followed);
             if !same {
                 touched.insert(on);
             }
@@ -430,6 +482,9 @@ impl Desktop {
         }
         let gone = before.windows.values().filter(|window| !self.windows.contains_key(&window.id));
         touched.extend(gone.map(|window| window.workspace));
+        // A strip goes back to where it can rest.
+        let pulled = |desktop: &Self| desktop.pulling.as_ref().map(|pulling| pulling.on);
+        touched.extend(pulled(before).filter(|_| pulled(self) != pulled(before)));
         touched.retain(|on| self.workspaces.iter().any(|w| w.id == *on));
         touched
     }
@@ -456,11 +511,12 @@ impl Desktop {
         let used = used.or_else(|| self.used_among(known)).and_then(|id| laid.order.iter().position(|w| *w == id));
         let at = used.map_or(laid.order.len(), |at| at + 1);
         laid.order.splice(at..at, arrived.iter().copied());
+        let mut windows = self.occupants(on, laid, along);
 
         for id in laid.now.arrangement.windows().into_iter().filter(|id| !here(id)) {
             // What happened while an arrangement was put away is no news to its layout.
             if !changed {
-                self.tell(on, laid, Event::Closed(id), None, along);
+                self.tell(on, laid, Event::Closed(id), None, along, &mut windows);
             }
             laid.now.arrangement.remove(id);
         }
@@ -470,12 +526,14 @@ impl Desktop {
         }
         let area = self.area(on);
         if let Some(was) = laid.now.area.replace(area).filter(|was| *was != area && !there.is_empty()) {
-            self.tell(on, laid, Event::Area { was }, None, along);
+            self.tell(on, laid, Event::Area { was }, None, along, &mut windows);
         }
-        let limits = |desktop: &Self, id: &WindowId| desktop.windows.get(id).map(|w| (w.min_size, w.max_size));
-        let other = |id: &&WindowId| limits(before, id).is_some_and(|was| Some(was) != limits(self, id));
-        for id in there.iter().filter(other) {
-            self.tell(on, laid, Event::Limits(*id), None, along);
+        for (id, was) in std::mem::take(&mut laid.now.told) {
+            let Some(is) = self.told(id, &windows).filter(|_| there.contains(&id)) else { continue };
+            let other = (is.min_size, is.max_size) != (was.min_size, was.max_size);
+            if other || was.away && !is.away && !self.has_room(on, laid, id, &mut windows) {
+                self.tell(on, laid, Event::Limits(id), None, along, &mut windows);
+            }
         }
 
         // Among free windows only one that was a tile where it comes from has a place here.
@@ -487,13 +545,30 @@ impl Desktop {
                 continue;
             }
             let beside = laid.before(id);
-            self.tell(on, laid, Event::Opened(id), beside, along);
+            self.tell(on, laid, Event::Opened(id), beside, along, &mut windows);
             if !free && arrived.contains(&id) {
                 laid.reorder(id);
             }
         }
         self.leave_out(laid);
-        self.resolve(on, laid);
+        let told = laid.now.arrangement.windows().into_iter();
+        laid.now.told = told.filter_map(|id| Some((id, self.told(id, &windows)?))).collect();
+        self.resolve(on, laid, windows, before);
+        if before.laid.get(&on).is_some_and(|was| was.question == laid.question && !laid.knows(was)) {
+            laid.question = laid.question.wrapping_add(1);
+        }
+    }
+
+    fn has_room(&self, on: WorkspaceId, laid: &Laid, id: WindowId, windows: &mut BTreeMap<WindowId, Occupant>) -> bool {
+        let field = self.field(on, laid, std::mem::take(windows));
+        let has_room = field.place(&laid.now.arrangement, id).is_some();
+        *windows = field.windows;
+        has_room
+    }
+
+    fn told(&self, id: WindowId, windows: &BTreeMap<WindowId, Occupant>) -> Option<Told> {
+        let (window, away) = (self.windows.get(&id)?, windows.get(&id)?.away);
+        Some(Told { min_size: window.min_size, max_size: window.max_size, away })
     }
 
     /// Notes the windows that the layout does not want.
@@ -503,14 +578,22 @@ impl Desktop {
     }
 
     /// Finds the places of the windows, and where the strip is.
-    fn resolve(&self, on: WorkspaceId, laid: &mut Laid) {
-        let field = self.field(on, laid, None, &[]);
+    fn resolve(&self, on: WorkspaceId, laid: &mut Laid, windows: BTreeMap<WindowId, Occupant>, before: &Self) {
+        let field = self.field(on, laid, windows);
         let (area, resolved) = (field.area, field.resolve(&laid.now.arrangement));
         laid.places = resolved.places;
         laid.now.strip = resolved.strip;
+        let used = self.used_in(laid).map(|(_, placed)| placed);
         let (moved, arrangement) = (laid.moved.take(), &laid.now.arrangement);
-        let Some(strip) = &mut laid.now.strip else { return };
-        let used = self.used_in(strip).map(|(_, column)| column);
+        let Some(strip) = &mut laid.now.strip else {
+            laid.now.followed = used;
+            return;
+        };
+        // While a column is pulled its other edge stays, and from there the strip goes to where it can rest.
+        let pulled = |desktop: &Self| desktop.pulling.as_ref().filter(|pulling| pulling.on == on)?.at;
+        let pulled = |desktop: &Self| pulled(desktop).filter(|at| strip.column(at.window).is_some());
+        let stays = pulled(self);
+        let moved = stays.or(moved).or_else(|| pulled(before));
         // The use of a column that is away only for a while is no place that the user gave the strip.
         let waits = |id: WindowId| arrangement.contains(id) && strip.column(id).is_none();
         let goes = used != laid.now.followed && !laid.now.followed.is_some_and(waits);
@@ -522,12 +605,15 @@ impl Desktop {
 
         let view = moved.or(centre).and_then(|by| by.view(strip, area.width));
         let mut view = view.or_else(|| self.view(rest.as_ref()?, strip, area.width)).unwrap_or(0.);
-        if let Some(column) = used.and_then(|id| strip.column(id)) {
-            view = view.max(column.whole.0).min(column.whole.1);
+        if stays.is_none() {
+            if let Some(column) = used.and_then(|id| strip.column(id)) {
+                view = view.max(column.whole.0).min(column.whole.1);
+            }
+            view = view.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]);
         }
-        view = view.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]);
         strip.view = view;
-        laid.now.rest = match used {
+        // With no window in lists in the strip it is the one that was moved.
+        laid.now.rest = match used.or(moved.map(|by| by.window)) {
             Some(window) if moved.is_some() || goes || there.is_none() => {
                 let columns = strip.columns.iter();
                 let lefts: Vec<_> =
@@ -566,31 +652,28 @@ impl Desktop {
         laid.stand_in = (wanted != layout).then_some((wanted, layout));
         laid.kept.retain(|(other, _)| *other != layout);
         laid.layout = layout;
-        laid.question = laid.question.wrapping_add(1);
     }
 
-    /// Takes the answer of a layout that was asked before, if nothing else happened since.
+    /// Takes the answer of a layout that was asked before, if nothing happened since that it does not know of.
     pub(crate) fn answer(&mut self, on: WorkspaceId, question: u32, arrangement: Arrangement, focus: Option<WindowId>) {
         let Some(laid) = self.laid.get(&on).filter(|laid| laid.question == question && !is_free(laid.layout)) else {
             return;
         };
         let mut laid = Laid::clone(laid);
-        laid.question = question.wrapping_add(1);
         laid.now.arrangement = arrangement;
         laid.now.arrangement.keep(&mut |id| laid.order.contains(&id));
         self.leave_out(&mut laid);
         self.laid.insert(on, Arc::new(laid));
         // An answer that comes while the user is somewhere else does not take the focus from there.
-        let there = |id: &WindowId| self.windows.get(id).is_some_and(|w| w.workspace == on && w.listed);
-        if let Some(id) = focus.filter(|id| there(id) && self.is_visible(*id) && self.focus.is_none_or(|id| there(&id)))
-        {
+        let there = |id: &WindowId| self.windows.get(id).is_some_and(|w| w.workspace == on) && self.is_visible(*id);
+        if let Some(id) = focus.filter(|id| self.output_of(on) == self.current && there(id)) {
             self.activate(id);
         }
     }
 
     pub(crate) fn hold(&mut self, id: Option<WindowId>) {
         if let Some(held) = self.held.take() {
-            self.move_to(held.window, held.rect);
+            self.move_to(held.window, held.rect, held.given);
             let Some(window) = self.windows.get_mut(&held.window) else { return };
             window.state.maximized |= held.maximized;
             window.state.fullscreen |= held.fullscreen;
@@ -599,7 +682,7 @@ impl Desktop {
             window.rect = window.restore.take().unwrap_or(window.rect);
             let (maximized, fullscreen) = (window.state.maximized, window.state.fullscreen);
             (window.state.maximized, window.state.fullscreen) = (false, false);
-            self.held = Some(Held { window: window.id, rect: window.rect, maximized, fullscreen });
+            self.held = Some(Held { window: window.id, rect: window.rect, given: window.given, maximized, fullscreen });
         }
     }
 
@@ -611,15 +694,13 @@ impl Desktop {
         };
         let mut luggage = laid.luggage(id);
         // One that lay over the others only because there is no room did not choose to.
-        let waits = !free && from == on && !self.floats(id) && !laid.places.contains_key(&id);
+        let waits = !is_free(laid.layout) && !self.floats(id) && !laid.places.contains_key(&id);
         let held = self.held.take_if(|held| held.window == id);
         if let Some(held) = held.filter(|_| spot != Spot::Own) {
-            self.move_to(id, held.rect);
+            self.move_to(id, held.rect, held.given);
         }
         if let Some(window) = self.windows.get_mut(&id) {
             (window.state.maximized, window.state.fullscreen) = (false, false);
-            // It lies where it was put, and not where it lay to its parent.
-            window.over = window.over.filter(|_| spot != Spot::Own);
         }
         if from != on || free && !matches!(spot, Spot::At(_)) {
             self.leave(id, from);
@@ -657,7 +738,8 @@ impl Desktop {
             && let Some(mut laid) = self.laid.remove(&on)
         {
             let inner = Arc::make_mut(&mut laid);
-            self.tell(on, inner, Event::Closed(id), None, &[]);
+            let mut windows = self.occupants(on, inner, &[]);
+            self.tell(on, inner, Event::Closed(id), None, &[], &mut windows);
             inner.now.arrangement.remove(id);
             self.laid.insert(on, laid);
         }
@@ -679,7 +761,8 @@ impl Desktop {
         }
         let was = laid.now.arrangement.windows();
         let beside = laid.before(id);
-        self.tell(on, laid, event, beside, &[luggage]);
+        let mut windows = self.occupants(on, laid, &[luggage]);
+        self.tell(on, laid, event, beside, &[luggage], &mut windows);
         let is = laid.now.arrangement.windows();
         let changed: Vec<_> = was.iter().zip(&is).filter(|(was, is)| was != is).collect();
         match changed[..] {
@@ -698,31 +781,38 @@ impl Desktop {
     }
 
     pub(crate) fn pull(&mut self, id: WindowId, sides: Edges, to: Point) {
-        let Some((rect, _)) = self.spot(id) else { return };
-        let Some(on) = self.windows.get(&id).map(|window| window.workspace) else { return };
+        let Some(on) = self.windows.get(&id).map(|window| window.workspace).filter(|_| self.is_tiled(id)) else {
+            return;
+        };
+        let last = self.pulling.take_if(|last| (last.window, last.sides, last.on) == (id, sides, on));
         let Some(mut shared) = self.laid.remove(&on) else { return };
-        let to = Point::new(to.x.round(), to.y.round());
-        let mut arrangement = shared.now.arrangement.clone();
-        let field = self.field(on, &shared, None, &[]);
-        for side in chosen(sides) {
-            let by = match side {
-                Side::Left => to.x - rect.x,
-                Side::Right => to.x - rect.x - rect.width,
-                Side::Top => to.y - rect.y,
-                Side::Bottom => to.y - rect.y - rect.height,
-            };
-            field.pull(&mut arrangement, id, side, by);
-        }
-        // The other side of a column stays where it is.
-        let moved = shared.now.strip.as_ref().and_then(|strip| {
+        let (is, strip) = (&shared.now.arrangement, shared.now.strip.as_ref());
+        let at = strip.and_then(|strip| {
             let (column, view) = (strip.column(id)?, strip.view);
             let at = if sides.left { At::Right(column.x + column.width - view) } else { At::Left(column.x - view) };
             Some(Anchor { window: id, at })
         });
-        let laid = Arc::make_mut(&mut shared);
-        (laid.now.arrangement, laid.moved) = (arrangement, moved);
-        laid.question = laid.question.wrapping_add(1);
+        let began = last.filter(|last| last.made == *is).map_or_else(|| Arc::new(is.clone()), |last| last.began);
+
+        let field = self.field(on, &shared, self.occupants(on, &shared, &[]));
+        let start = field.resolve(&began);
+        let mut made = Arrangement::clone(&began);
+        if let Some((rect, _)) = start.places.get(&id) {
+            let view = at.zip(start.strip.as_ref()).and_then(|(at, strip)| at.view(strip, field.area.width));
+            let (x, to) = (rect.x - view.unwrap_or(0.), Point::new(to.x.round(), to.y.round()));
+            for side in chosen(sides) {
+                let by = match side {
+                    Side::Left => to.x - x,
+                    Side::Right => to.x - x - rect.width,
+                    Side::Top => to.y - rect.y,
+                    Side::Bottom => to.y - rect.y - rect.height,
+                };
+                field.pull(&mut made, id, side, by);
+            }
+        }
+        Arc::make_mut(&mut shared).now.arrangement = made.clone();
         self.laid.insert(on, shared);
+        self.pulling = Some(Pulling { window: id, sides, on, began, made, at });
     }
 
     pub(crate) fn scroll(&mut self, on: WorkspaceId, to: f64) {
@@ -730,7 +820,7 @@ impl Desktop {
         let off = |stop: &f64| (stop - to).abs();
         let Some(view) = strip.stops.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b))) else { return };
         let whole = |column: &Extent| column.whole.0 <= view && view <= column.whole.1;
-        let Some((focus, column)) = self.used_in(strip) else { return };
+        let Some((focus, column)) = self.laid.get(&on).and_then(|laid| self.used_in(laid)) else { return };
         let at = strip.columns.iter().position(|other| other.windows.contains(&column)).unwrap_or(0);
         // Only a column with a window in lists can be the one in use.
         let there = strip.columns.iter().enumerate().filter(|(_, column)| whole(column));

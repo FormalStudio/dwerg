@@ -677,3 +677,50 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     let place = Some(Point::new(0., 0.));
     assert!(!opened(1., &|new| NewWindow { place, ..new }).state.maximized, "it knows its place");
 }
+
+/// Where a window is, on one display of that size.
+fn at(desktop: &mut Desktop, width: f64, height: f64) -> (f64, f64) {
+    desktop.apply(Command::SetOutput(Output { rect: Rect::new(0., 0., width, height), ..output(1) }));
+    let rect = desktop.window(w(1)).unwrap().rect;
+    (rect.x, rect.y)
+}
+
+#[test]
+fn a_window_is_back_where_the_user_put_it_after_a_smaller_display() {
+    let mut desktop = desktop(1, Rules::default());
+    desktop.apply(Command::AddWindow(window(1)));
+    let rect = Rect::new(1100., 400., 800., 600.);
+    desktop.apply(Command::SetRect { window: w(1), rect });
+    assert_eq!(at(&mut desktop, 1280., 800.), (480., 200.));
+    // An even smaller one on the way, a state of its own and another size change nothing.
+    assert_eq!(at(&mut desktop, 1000., 700.), (200., 100.));
+    let state = WindowState { maximized: true, ..WindowState::default() };
+    desktop.apply(Command::SetState { window: w(1), state });
+    desktop.apply(Command::SetState { window: w(1), state: WindowState::default() });
+    desktop.apply(Command::Hold(Some(w(1))));
+    desktop.apply(Command::SetRect { window: w(1), rect: Rect { x: 0., ..rect } });
+    desktop.apply(Command::Hold(None));
+    desktop.apply(Command::SetSize { window: w(1), size: Size::new(700., 500.) });
+    assert_eq!(at(&mut desktop, 1920., 1080.), (1100., 400.));
+    assert_eq!(desktop.window(w(1)).unwrap().rect.size(), Size::new(700., 500.));
+    // Moved there, that is its place.
+    at(&mut desktop, 1280., 800.);
+    desktop.apply(Command::SetRect { window: w(1), rect: Rect::new(300., 100., 700., 500.) });
+    assert_eq!(at(&mut desktop, 1920., 1080.), (300., 100.));
+}
+
+#[test]
+fn the_same_parent_twice_moves_nothing_the_second_time() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=2).for_each(|raw| drop(desktop.apply(Command::AddWindow(window(raw)))));
+    let parent = Command::SetParent { window: w(2), parent: Some(w(1)) };
+    assert!(!desktop.apply(parent.clone()).is_empty());
+    let there = row(&desktop, 1)[1];
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(3) }));
+    let stack = |desktop: &Desktop| desktop.workspaces(o(1)).next().unwrap().windows.clone();
+    assert_eq!(stack(&desktop), [w(1), w(2), w(3)]);
+    assert_eq!(desktop.apply(parent.clone()), []);
+    assert_eq!(stack(&desktop), [w(1), w(2), w(3)]);
+    desktop.apply(Command::MoveToWorkspace { window: w(2), workspace: there });
+    assert_eq!(desktop.apply(parent), []);
+}

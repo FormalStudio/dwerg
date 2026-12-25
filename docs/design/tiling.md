@@ -57,7 +57,8 @@ pub enum Arrangement {
     Strip(Vec<Column>),
 }
 
-pub struct Column { width: f64, node: Node }
+/// Its share of the width, and whether the user gave it that one.
+pub struct Column { width: f64, by_hand: bool, node: Node }
 
 pub enum Node {
     /// Also a window that is away for a while: `resolve` skips it, its share stays written.
@@ -74,7 +75,7 @@ pub trait Layout {
     /// What tells it from every other layout, also from one with the same name: two plugins may both have a "columns".
     fn id(&self) -> &str { self.name() }
     /// The next arrangement. `last` may come from any other layout.
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement;
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement;
 }
 
 /// The workspace, the number of this question, the work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
@@ -176,6 +177,8 @@ GNOME, with 2C's halves, quarters and groups. It is the default, and nothing her
 * **A new window is a column to the right of the focused one,** half as wide as the work area. No other window changes its size.
 * **A lone column fills the area,** unless the user gave it a width. The second window takes the right half. This is the only time opening a window changes another one, and it is what two halves in GNOME look like.
 * **Widths:** `Super+R` goes through `tiling.widths`: 1/3, 1/2, 2/3 and the whole. A border can be pulled to any width. The edge that is not pulled stays where it is on the screen, and the columns beyond the pulled edge are pushed.
+  While it is pulled the strip may stand past its end, and goes back to it when the button is released.
+* **A column's width follows from its share, the area and the gap alone,** rounded down to a whole pixel. So no column depends on another one, and those whose shares make 1 always fit into the area. What the rounding leaves, less than a pixel for each column, stays open at the end. In a tree the last part takes it.
 * **Several windows in a column** share its height by shares. `Super+Ctrl+Left` or `Right` puts a window into the column beside it, or out of a shared column to that side.
 
 ### What the view does

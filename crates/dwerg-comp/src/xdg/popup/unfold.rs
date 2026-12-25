@@ -65,7 +65,7 @@ impl State {
 
     /// Its size before it opens and after it closed.
     fn folded(&self) -> f64 {
-        if self.settings.appearance.reduced_motion { 1. } else { 0.96 }
+        if self.settings.motion.reduced { 1. } else { 0.96 }
     }
 
     /// A popup is in the picture now. It grows from what it hangs from, or goes on from how the one that it replaces looks.

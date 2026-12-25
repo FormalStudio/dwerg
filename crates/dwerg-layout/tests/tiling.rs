@@ -335,10 +335,10 @@ impl Layout for Newest {
         "newest"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
         let next = Row.next(last, event, field);
         let Event::Opened(id) = *event else { return next };
-        Row.next(&next, &Event::Put(id, Place::Column(0)), field)
+        Row.next(next, &Event::Put(id, Place::Column(0)), field)
     }
 }
 
@@ -671,4 +671,84 @@ fn a_dialog_goes_along_with_a_window_that_is_snapped_and_back() {
     // Nothing of it would be left in the picture.
     desktop.apply(Command::SetRect { window: w(2), rect: Rect { x: 0., y: 1200., ..was } });
     assert_eq!(y(&desktop, 2), (780., 1080.));
+}
+
+#[test]
+fn a_window_without_room_does_not_float_for_good_on_another_display_either() {
+    let mut desktop =
+        common::desktop(2, Rules { tiling: Tiling { layout: &Row, ..Tiling::default() }, ..Rules::default() });
+    let there = row(&desktop, 2)[0];
+    open(&mut desktop, 1);
+    // Higher than the display.
+    open_large(&mut desktop, 2, 0., 5000.);
+    assert_eq!((desktop.is_placed(w(2)), desktop.floats(w(2))), (false, false));
+    let mut carried = desktop.clone();
+    carried.apply(Command::Hold(Some(w(2))));
+    carried.apply(Command::Put { window: w(2), on: there, spot: Spot::Own });
+    let window = carried.window(w(2)).unwrap();
+    assert_eq!((window.workspace, window.floats), (there, None));
+    // One that had a place is to float.
+    desktop.apply(Command::Hold(Some(w(1))));
+    desktop.apply(Command::Put { window: w(1), on: there, spot: Spot::Own });
+    assert_eq!(desktop.window(w(1)).unwrap().floats, Some(true));
+}
+
+#[test]
+fn no_window_has_the_name_of_a_tile_that_it_is_not_in() {
+    let mut desktop = laid(&Free, 2);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    assert_eq!(desktop.tile(w(1)), Some(Tile::Left));
+    for state_now in [
+        WindowState { maximized: true, ..WindowState::default() },
+        WindowState { fullscreen: true, ..WindowState::default() },
+    ] {
+        state(&mut desktop, 1, state_now);
+        assert_eq!(desktop.tile(w(1)), None);
+        state(&mut desktop, 1, WindowState::default());
+        assert_eq!(desktop.tile(w(1)), Some(Tile::Left));
+    }
+    let min_size = Size::new(5000., 0.);
+    desktop.apply(Command::SetLimits { window: w(1), min_size, max_size: None });
+    assert_eq!((desktop.is_placed(w(1)), desktop.tile(w(1))), (false, None));
+}
+
+#[test]
+fn a_smallest_size_with_a_part_of_a_pixel_is_never_cut() {
+    let mut desktop = laid(&Halves, 0);
+    open_large(&mut desktop, 1, 1000.4, 0.);
+    open_large(&mut desktop, 2, 0., 0.);
+    assert_eq!((x(&desktop, 1), x(&desktop, 2)), ((0., 1001.), (1001., 1920.)));
+    let mut desktop = laid(&Halves, 1);
+    open_large(&mut desktop, 2, 0., 700.4);
+    open(&mut desktop, 3);
+    assert_eq!((y(&desktop, 2), y(&desktop, 3)), ((32., 733.), (733., 1080.)));
+}
+
+#[test]
+fn a_window_from_among_free_ones_floats_for_good_where_the_user_lets_it_go() {
+    let mut desktop = laid(&Free, 2);
+    let on = row(&desktop, 1)[1];
+    desktop.apply(Command::SetLayout { workspace: on, layout: Some(&Halves) });
+    desktop.apply(Command::Put { window: w(1), on, spot: Spot::Own });
+    assert!(desktop.floats(w(1)));
+}
+
+#[test]
+fn a_tile_does_not_change_places_with_a_window_that_has_none() {
+    let mut desktop = laid(&Free, 2);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    assert_eq!(put(&mut desktop, 1, Spot::At(Place::Swap(w(2)))), []);
+    assert_eq!((desktop.tile(w(1)), desktop.tile(w(2))), (Some(Tile::Left), None));
+}
+
+#[test]
+fn a_dialog_that_was_put_somewhere_lies_there_and_not_as_it_lay_to_its_window() {
+    let mut desktop = laid(&Halves, 2);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), size: Size::new(400., 300.), ..window(9) }));
+    let rect = Rect::new(1300., 600., 400., 300.);
+    desktop.apply(Command::Hold(Some(w(9))));
+    desktop.apply(Command::SetRect { window: w(9), rect });
+    let on = first(&desktop);
+    desktop.apply(Command::Put { window: w(9), on, spot: Spot::Own });
+    assert_eq!(desktop.window(w(9)).unwrap().rect, rect);
 }
