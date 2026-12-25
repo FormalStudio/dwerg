@@ -147,6 +147,32 @@ fn a_tile_that_is_minimized_goes_to_the_corner_and_comes_back_from_there() {
     assert_eq!(ways.last(), Some(&640.));
 }
 
+#[test]
+fn a_tile_whose_place_changed_while_it_was_minimized_comes_straight_from_the_corner() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    assert_eq!(place(&tiles.desk, 3), [640., 400., 640., 400.]);
+    tiles.windows[2].toplevel.set_minimized();
+    tiles.answer();
+    tiles.rest();
+    let gone = tiles.windows.remove(1);
+    tiles.drawn.remove(1);
+    gone.toplevel.destroy();
+    gone.xdg.destroy();
+    gone.surface.destroy();
+    tiles.answer();
+    tiles.rest();
+    tiles.use_window(3);
+    let mut tops = Vec::new();
+    for _ in 0..30 {
+        tiles.desk.advance(ms(16));
+        if let Some([_, top, ..]) = tiles.desk.capture(1).bounds(rgba(RED)) {
+            tops.push(top);
+        }
+    }
+    assert_eq!(place(&tiles.desk, 3)[..2], [640., 0.]);
+    assert!(tops.len() > 15 && tops.iter().all(|top| *top <= 2.), "{tops:?}");
+}
+
 /// The bounds of a colour, also where two pictures of it are over one another.
 fn nearly(tiles: &Tiles, output: u32, color: [u8; 4]) -> [f64; 4] {
     let image = tiles.desk.capture(output);
@@ -216,10 +242,33 @@ fn a_tile_that_never_answers_stays_stretched_for_as_long_as_its_border_is_held()
     tiles.app.sync();
     tiles.windows[0].toplevel.resize(&tiles.app.seat, tiles.app.serial(&tiles.app.pointer), ResizeEdge::Right);
     tiles.app.sync();
+    drag(&tiles.desk, 688., 400.);
     drag(&tiles.desk, 738., 400.);
     for wait in [150, 1_000, 1_000] {
         tiles.desk.advance(ms(wait));
         let [first, second] = [BLUE, GREEN].map(|color| nearly(&tiles, 1, rgba(color)));
         assert_eq!((first[2], second[0]), (740., 740.), "after {wait} ms more");
     }
+}
+
+#[test]
+fn a_tile_fades_for_as_long_as_it_is_on_its_way() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    tiles.answer();
+    tiles.rest();
+    let gone = tiles.windows.remove(1);
+    tiles.drawn.remove(1);
+    gone.toplevel.destroy();
+    gone.xdg.destroy();
+    gone.surface.destroy();
+    tiles.app.sync();
+    tiles.drawn[0].1 = RED;
+    tiles.answer();
+    let color = |tiles: &Tiles| tiles.desk.capture(1).at(100, 400);
+    // Longer than one that rests already.
+    tiles.desk.advance(ms(130));
+    let [is, old, new] = [color(&tiles), rgba(BLUE), rgba(RED)].map(|color| color[2]);
+    assert!(is > new.min(old) + 5 && is + 5 < new.max(old), "{is}");
+    tiles.rest();
+    assert_eq!(color(&tiles), rgba(RED));
 }
