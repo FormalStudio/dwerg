@@ -256,6 +256,11 @@ def dwerg_starts(m):
     assert (now["XDG_CURRENT_DESKTOP"], now["WAYLAND_DISPLAY"]) == ("Dwerg", "wayland-dwerg"), now
     assert not {"XDG_SESSION_ID", "XDG_SEAT", "XDG_VTNR", "NOTIFY_SOCKET"} & set(now), now
     m.check_parts()
+    look = lambda: m.user(f"{PARTS['portal']} 2>&1; systemctl --user is-active xdg-desktop-portal-dwerg.service")
+    assert look() == "v u 0\nactive", look()
+    m.user("mkdir -p ~/.config/dwerg; echo 'appearance.style = \"dark\"' >~/.config/dwerg/settings.toml")
+    m.until("the portal says that it is dark", f"{PARTS['portal']} | grep -x 'v u 1'")
+    m.user("rm ~/.config/dwerg/settings.toml")
     a_logout(m)
 
 
@@ -830,7 +835,8 @@ WITHOUT_IT = [a_first_login]
 
 
 def build():
-    run.cross("cargo build --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings")
+    run.cross("cargo build --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
+              "--package dwerg-portal")
     return run.WORK / f"build/{run.TARGET}/debug"
 
 

@@ -137,6 +137,13 @@ impl State {
         self.shell.drag.as_ref().is_some_and(|drag| matches!(drag.holder, Holder::Button(_)))
     }
 
+    /// Where the hand is that holds something.
+    pub(crate) fn object_held_at(&self) -> Option<Point> {
+        let drag = self.shell.drag.as_ref().filter(|drag| matches!(drag.phase, Phase::Held))?;
+        let (x, y) = drag.carry.hand().position();
+        Some(Point::new(x, y))
+    }
+
     /// The hand went somewhere else.
     pub(crate) fn drag_moved(&mut self, to: Point) {
         let now = self.now();

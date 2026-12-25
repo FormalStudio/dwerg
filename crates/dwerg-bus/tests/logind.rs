@@ -103,6 +103,11 @@ impl Asked {
             .count()
     }
 
+    /// How often one was taken for this, held or not.
+    fn taken(&self, what: &str) -> usize {
+        self.inhibitors.lock().unwrap().iter().filter(|i| i.what.0 == what).count()
+    }
+
     fn holds_up_sleep(&self) -> bool {
         self.held("sleep", "delay") == 1
     }
@@ -482,7 +487,7 @@ fn an_answer_about_one_sleep_lets_no_other_begin() {
     logind.sleeps(true);
     machine.until("the first could begin", |_| nights.borrow().len() == 1);
     logind.sleeps(false);
-    machine.until("another inhibitor is taken", |_| logind.asked.inhibitors.lock().unwrap().len() == 3);
+    machine.until("another inhibitor is taken", |_| logind.asked.taken("sleep") == 2);
     logind.sleeps(true);
     machine.until("the second could begin", |_| nights.borrow().len() == 2);
     let [first, second] = nights.borrow()[..] else { unreachable!() };

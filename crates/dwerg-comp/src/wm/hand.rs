@@ -416,12 +416,16 @@ impl State {
 
     /// The displays are about to change. What it says is for [`State::outputs_changed`].
     pub(crate) fn outputs_change(&mut self) -> Option<Before> {
-        self.set_preview_down(false);
         // The layout takes the windows along from where the hand has them.
         self.pull_to_the_end();
         let at = self.wm.hold.as_ref()?.at;
         let display = self.output_at(at).and_then(|id| Some((id, corner(self.outputs.rect(id)?))));
         Some(Before { window: self.held_at()?, display })
+    }
+
+    /// Where the hand is that has a window or its border.
+    pub(crate) fn window_held_at(&self) -> Option<Point> {
+        self.wm.hold.as_ref().map(|hold| hold.at)
     }
 
     fn held_at(&self) -> Option<Point> {

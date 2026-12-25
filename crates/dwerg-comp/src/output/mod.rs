@@ -1,20 +1,26 @@
 //! Displays as clients see them: `wl_output`, `xdg_output`, scale and place.
 
+mod coming;
+mod held;
 mod identity;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
-    reexports::wayland_server::{backend::GlobalId, protocol::wl_output::WlOutput},
+    reexports::wayland_server::{Client, backend::GlobalId, protocol::wl_output::WlOutput},
     utils::Transform,
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
 pub use self::identity::{Identity, recognise};
-use crate::{State, backend::OutputInfo, protocols::Of};
+use self::{coming::Coming, held::Held};
+use crate::{State, access::Kind, backend::OutputInfo, protocols::Of, state::ClientState};
 
 /// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -33,6 +39,10 @@ impl Reserved {
     /// Puts one part in place of what it was, and gives the sum of all.
     fn set(&mut self, by: Reserver, insets: Insets) -> Insets {
         self.0.insert(by, insets);
+        self.sum()
+    }
+
+    fn sum(&self) -> Insets {
         self.0.values().fold(Insets::default(), |sum, more| Insets {
             top: sum.top + more.top,
             right: sum.right + more.right,
@@ -48,7 +58,34 @@ struct Entry {
     rect: Rect,
     reserved: Reserved,
     output: Output,
-    global: GlobalId,
+    globals: Globals,
+    /// It is not lit yet, or again if it is held.
+    coming: Option<Coming>,
+    /// It is lit and the layout does not have it yet, for a [hand](State::hand_on) holds something.
+    apart: bool,
+}
+
+impl Entry {
+    /// What the layout has to know of it.
+    fn as_laid_out(&self) -> LayoutOutput {
+        let scale = self.info.scale;
+        let notch = self.info.notch.map(|n| Rect::new(n.x / scale, n.y / scale, n.width / scale, n.height / scale));
+        LayoutOutput { id: self.info.id, rect: self.rect, reserved: self.reserved.sum(), notch }
+    }
+}
+
+/// What clients see an output through.
+#[derive(Clone)]
+struct Globals {
+    /// For the shell and the lock, which draw for it before it is lit.
+    own: GlobalId,
+    /// For everybody else.
+    others: Option<GlobalId>,
+}
+
+/// Whether it is the shell or the lock.
+fn is_own(client: &Client) -> bool {
+    client.get_data::<ClientState>().is_some_and(|data| matches!(data.kind, Kind::Shell | Kind::Lock))
 }
 
 /// How long a client may still bind the global of an output that is gone. It has not read that the global is gone when it
@@ -64,7 +101,12 @@ pub struct Outputs {
     entries: BTreeMap<OutputId, Entry>,
     /// The one that went last when none of the others stayed. Clients keep it until [`LAST_STAYS`] after the next came, since
     /// some toolkits cannot do without any.
-    last: Option<(Output, GlobalId)>,
+    last: Option<(Output, Globals)>,
+    held: Held,
+    /// Those that no app has heard of yet.
+    fresh: BTreeSet<OutputId>,
+    /// The screens are to be off.
+    pub(crate) dark: bool,
     _manager: OutputManagerState,
 }
 
@@ -73,13 +115,61 @@ impl Outputs {
         Self {
             entries: BTreeMap::new(),
             last: None,
+            held: Held::default(),
+            fresh: BTreeSet::new(),
+            dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
         }
     }
 
-    /// The numbers of all outputs.
+    /// The numbers of all outputs that the layout has.
     pub fn ids(&self) -> Vec<OutputId> {
+        let there = self.entries.iter().filter(|(id, entry)| {
+            let is_whole = entry.coming.is_none() && !entry.apart;
+            is_whole || self.held.holds(**id)
+        });
+        there.map(|(id, _)| *id).collect()
+    }
+
+    /// The clients hear now of all there are.
+    pub(crate) fn are_told(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// All that show something.
+    pub(crate) fn lit(&self) -> Vec<OutputId> {
+        let lit = self.entries.iter().filter(|(id, entry)| entry.coming.is_none() || self.held.holds(**id));
+        lit.map(|(id, _)| *id).collect()
+    }
+
+    /// The same with those that are on their way.
+    pub(crate) fn with_coming(&self) -> Vec<OutputId> {
         self.entries.keys().copied().collect()
+    }
+
+    /// Whether the display of an output is gone and waited for, so that nothing on it can be seen.
+    pub(crate) fn is_held(&self, id: OutputId) -> bool {
+        self.held.holds(id)
+    }
+
+    /// Whether a display that no lid covers is on its way.
+    pub(crate) fn a_monitor_comes(&self) -> bool {
+        self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
+    }
+
+    /// Whether an output is on its way and not in the layout.
+    pub(crate) fn is_new(&self, id: OutputId) -> bool {
+        self.entries.get(&id).is_some_and(|entry| entry.coming.is_some()) && !self.held.holds(id)
+    }
+
+    /// Whether an output is on its way and has no first picture.
+    pub(crate) fn is_waiting(&self, id: OutputId) -> bool {
+        self.entries.get(&id).and_then(|entry| entry.coming.as_ref()).is_some_and(|coming| !coming.told)
+    }
+
+    /// Whether the first picture of an output on its way is made, and shows nothing that comes after it.
+    pub(crate) fn has_first(&self, id: OutputId) -> bool {
+        self.entries.get(&id).and_then(|entry| entry.coming.as_ref()).is_some_and(|coming| coming.told)
     }
 
     /// What the backend said of an output.
@@ -128,60 +218,85 @@ impl OutputHandler for State {
 impl State {
     /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.
     /// All changes are one step, so a window goes to its new place at once, and a display that stays is not touched.
+    ///
+    /// One that is missing is held for a while, as if it was still there. If it is known why it went,
+    /// [`give_up_lost`](Self::give_up_lost) comes after this.
     pub fn set_outputs(&mut self, all: Vec<OutputInfo>) {
-        let all = self.beside_lid(all);
+        self.note_lost(&all);
+        self.settle_outputs(all);
+        self.wait_for_lost();
+    }
+
+    /// Gives the layout and the clients these outputs and the held ones, and takes all others away but those on their way.
+    fn settle_outputs(&mut self, all: Vec<OutputInfo>) {
+        let mut all = self.beside_lid(all);
+        let held =
+            self.outputs.entries.values().map(|entry| &entry.info).filter(|info| self.outputs.held.holds(info.id));
+        let held: Vec<_> = held.cloned().collect();
+        self.set_apart(&mut all);
+        all.extend(held);
+        self.outputs.held.sort(&mut all);
         let stays = |id: OutputId| all.iter().any(|info| info.id == id);
         let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
         self.end_strokes(&goes);
         self.displays_come(&all);
-        let held = self.outputs_change();
+        // A preview in the hand stays there for as long as only a wait begins or ends.
+        let is_same = |info: &OutputInfo| self.outputs.info(info.id).is_some_and(|before| before.is_like(info));
+        if !goes.is_empty() || !all.iter().all(is_same) {
+            self.set_preview_down(false);
+        }
+        let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
         let ids: Vec<_> = gone.iter().map(|(id, _)| *id).collect();
         let mut left: Vec<_> = Vec::new();
-        if self.outputs.entries.is_empty()
+        // No app can have bound the others yet.
+        if self.outputs.ids().iter().all(|id| self.outputs.fresh.contains(id))
             && let Some((_, last)) = gone.pop()
         {
-            left.extend(self.outputs.last.replace((last.output, last.global)));
+            left.extend(self.outputs.last.replace((last.output, last.globals)));
         }
-        left.extend(gone.into_iter().map(|(_, entry)| (entry.output, entry.global)));
+        left.extend(gone.into_iter().map(|(_, entry)| (entry.output, entry.globals)));
 
-        let mut new = Vec::new();
-        let mut set = Vec::with_capacity(all.len());
+        let order: Vec<_> = all.iter().map(|info| info.id).collect();
+        let new: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|id| self.desktop.layout().output(*id).is_none() || ids.contains(id))
+            .collect();
         for info in all {
-            let known = self.desktop.layout().output(info.id).filter(|output| self.outputs.info(output.id).is_some());
-            set.push(known.cloned().unwrap_or_else(|| {
-                new.push(info.id);
-                self.new_output(info)
-            }));
-        }
-        if !new.is_empty() {
-            self.measure_renderers();
-            self.offer_sync();
-        }
-        self.offer_buffers();
-        self.apply(Command::SetOutputs(set));
-        for id in ids {
-            self.finish_surfaces(id);
-            self.finish_layers(id);
-            self.scene.remove_output(id);
-            self.forget_left();
-            self.end_captures(Of::Output(id));
-            self.remove_frames(id);
-            for device in self.backend.devices() {
-                if let Some(renderer) = self.backend.renderer(device) {
-                    renderer.forget_output(id);
-                }
+            let id = info.id;
+            self.put_output(info);
+            let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
+            entry.apart = false;
+            if entry.globals.others.is_none() {
+                let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| !is_own(client));
+                entry.globals.others = Some(others);
+                self.outputs.fresh.insert(id);
             }
+            // One that is held is lit only when it is not that any more.
+            if !self.outputs.held.holds(id)
+                && let Some(coming) = entry.coming.take()
+            {
+                self.is_lit(id, coming);
+            }
+        }
+        self.look_at_start();
+        self.place_outputs(&order);
+        self.offer_buffers();
+        let set = order.iter().filter_map(|id| Some(self.outputs.entries.get(id)?.as_laid_out()));
+        self.apply(Command::SetOutputs(set.collect()));
+        for id in ids {
+            self.take_apart(id);
         }
         // An open dialog darkens the new ones as well.
         self.dim();
-        self.outputs_changed(held);
+        self.outputs_changed(hand);
         // One that goes over all of them is another one now.
         self.want_wallpaper();
         self.place_cursor();
-        left.into_iter().for_each(|(output, global)| self.retire(output, global));
-        if !self.outputs.entries.is_empty() {
+        left.into_iter().for_each(|(output, globals)| self.retire(output, globals));
+        if !self.outputs.ids().is_empty() {
             self.retire_last();
         }
         new.into_iter().for_each(|id| self.redraw(id));
@@ -190,12 +305,78 @@ impl State {
         self.look_at_idle();
     }
 
-    /// Makes what clients and the scene know of a display, and gives what the layout is to know.
-    fn new_output(&mut self, info: OutputInfo) -> LayoutOutput {
-        let id = info.id;
-        let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
-        let logical = |pixels: i32| (f64::from(pixels) / info.scale).round();
-        let rect = Rect::new(x, 0., logical(info.size.0), logical(info.size.1));
+    /// Nothing moves under a hand, so a display that is lit while one holds something is only for the shell until it has let go.
+    fn set_apart(&mut self, all: &mut Vec<OutputInfo>) {
+        let apart = self.outputs.entries.iter().filter(|(_, entry)| entry.apart).map(|(id, _)| *id);
+        for id in apart.collect::<Vec<_>>() {
+            if !all.iter().any(|info| info.id == id)
+                && let Some(entry) = self.outputs.entries.remove(&id)
+            {
+                self.take_apart(id);
+                self.retire(entry.output, entry.globals);
+            }
+        }
+        if !self.is_held_up() {
+            return;
+        }
+        all.retain(|info| {
+            // One that was held never left the layout.
+            if self.desktop.layout().output(info.id).is_some() {
+                return true;
+            }
+            self.put_output(info.clone());
+            let Some(entry) = self.outputs.entries.get_mut(&info.id) else { return true };
+            entry.apart = true;
+            match entry.coming.take() {
+                Some(coming) => self.is_lit(info.id, coming),
+                None => self.want_wallpaper(),
+            }
+            self.redraw(info.id);
+            false
+        });
+        self.outputs.held.waits_for_hand |= self.outputs.entries.values().any(|entry| entry.apart);
+    }
+
+    /// Takes away what was made for a display that is gone.
+    fn take_apart(&mut self, id: OutputId) {
+        self.finish_surfaces(id);
+        self.finish_layers(id);
+        self.scene.remove_output(id);
+        self.forget_left();
+        self.end_captures(Of::Output(id));
+        self.remove_frames(id);
+        for device in self.backend.devices() {
+            if let Some(renderer) = self.backend.renderer(device) {
+                renderer.forget_output(id);
+            }
+        }
+        self.drop_papers();
+    }
+
+    /// Makes what the shell and the scene know of a display, or brings it up to another mode.
+    fn put_output(&mut self, info: OutputInfo) {
+        let OutputInfo { id, size, scale, refresh, .. } = info;
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        let (width, height) = (logical(size.0), logical(size.1));
+        let (mode, by) = (Mode { size: size.into(), refresh }, Scale::Fractional(scale));
+        if let Some(entry) = self.outputs.entries.get_mut(&id) {
+            let same = entry.info.is_like(&info);
+            // It can hang on another connector now.
+            let before = std::mem::replace(&mut entry.info, info);
+            if same {
+                return;
+            }
+            (entry.rect.width, entry.rect.height) = (width, height);
+            entry.output.delete_mode(Mode { size: before.size.into(), refresh: before.refresh });
+            entry.output.change_current_state(Some(mode), None, Some(by), None);
+            entry.output.set_preferred(mode);
+            self.resize_output_nodes(id, size, scale);
+            self.want_wallpaper();
+            self.surfaces_resized(id);
+            self.arrange_layers(id);
+            self.redraw(id);
+            return;
+        }
         let or_unknown = |text: &str| if text.is_empty() { "Unknown".into() } else { text.into() };
         let output = Output::new(
             info.name.clone(),
@@ -207,17 +388,32 @@ impl State {
                 serial_number: info.identity.serial.clone(),
             },
         );
-        let mode = Mode { size: info.size.into(), refresh: info.refresh };
-        let scale = Scale::Fractional(info.scale);
-        output.change_current_state(Some(mode), Some(Transform::Normal), Some(scale), Some((x as i32, 0).into()));
+        // Where it is follows with all others.
+        let x = self.outputs.entries.values().map(|entry| entry.rect.x + entry.rect.width).fold(0., f64::max);
+        let rect = Rect::new(x, 0., width, height);
+        output.change_current_state(Some(mode), Some(Transform::Normal), Some(by), Some((x as i32, 0).into()));
         output.set_preferred(mode);
-        let global = output.create_global::<Self>(&self.display);
-        let notch = info
-            .notch
-            .map(|n| Rect::new(n.x / info.scale, n.y / info.scale, n.width / info.scale, n.height / info.scale));
-        self.add_output_nodes(id, info.size, info.scale);
-        self.outputs.entries.insert(id, Entry { info, rect, reserved: Reserved::default(), output, global });
-        LayoutOutput { id, rect, reserved: Insets::default(), notch }
+        let own = output.create_global_with_filter::<Self, _>(&self.display, is_own);
+        self.add_output_nodes(id, size, scale);
+        let globals = Globals { own, others: None };
+        let entry = Entry { info, rect, reserved: Reserved::default(), output, globals, coming: None, apart: false };
+        self.outputs.entries.insert(id, entry);
+        self.measure_renderers();
+        self.offer_sync();
+    }
+
+    /// Puts these outputs beside each other in their order, and all others to the right of them.
+    fn place_outputs(&mut self, order: &[OutputId]) {
+        let others = self.outputs.with_coming().into_iter().filter(|id| !order.contains(id));
+        let mut x = 0.;
+        for id in order.iter().copied().chain(others.collect::<Vec<_>>()) {
+            let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
+            if entry.rect.x != x {
+                entry.rect.x = x;
+                entry.output.change_current_state(None, None, None, Some((x as i32, 0).into()));
+            }
+            x += entry.rect.width;
+        }
     }
 
     /// Keeps windows this far from the edges of an output, in place of what the same one asked for before.
@@ -238,17 +434,19 @@ impl State {
     fn retire_last(&mut self) {
         let Some((last, _)) = self.outputs.last.clone() else { return };
         self.after(LAST_STAYS, move |state| {
-            if let Some((output, global)) = state.outputs.last.take_if(|(output, _)| *output == last) {
-                state.retire(output, global);
+            if let Some((output, globals)) = state.outputs.last.take_if(|(output, _)| *output == last) {
+                state.retire(output, globals);
             }
         });
     }
 
     /// Tells the clients that an output is gone, once everything on it is on another.
-    fn retire(&mut self, output: Output, global: GlobalId) {
+    fn retire(&mut self, output: Output, Globals { own, others }: Globals) {
         output.leave_all();
-        self.display.disable_global::<Self>(global.clone());
-        self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
+        for global in others.into_iter().chain([own]) {
+            self.display.disable_global::<Self>(global.clone());
+            self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
+        }
     }
 }
 

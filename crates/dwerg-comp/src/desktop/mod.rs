@@ -63,7 +63,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -226,6 +226,7 @@ impl State {
 
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, mut command: Command) {
+        self.command_is_aimed(&command);
         self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
         let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
@@ -300,6 +301,14 @@ impl State {
         self.add_cursor(output, root);
         self.show_backdrops();
         self.want_wallpaper();
+    }
+
+    /// An output has another size or scale. Its workspaces follow with the layout.
+    pub(crate) fn resize_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
+        let plain = Ground::of(&self.settings).color();
+        self.scene.set_output(output, size, scale, plain);
+        let logical = |pixels: i32| (f64::from(pixels) / scale).round();
+        self.desktop.resize_layers(&mut self.scene, output, Size::new(logical(size.0), logical(size.1)));
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.

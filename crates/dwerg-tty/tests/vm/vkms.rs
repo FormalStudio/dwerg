@@ -7,12 +7,14 @@ use std::{
         unix::fs::symlink,
     },
     path::{Path, PathBuf},
+    ptr::null_mut,
     time::{Duration, Instant},
 };
 
+use rustix::mm::{MapFlags, ProtFlags, mmap, munmap};
 use smithay::{
     backend::allocator::Fourcc,
-    reexports::drm::{self, buffer::Buffer as _, control::Device as _},
+    reexports::drm::{self, Device as _, buffer::Buffer as _, control::Device as _},
 };
 
 /// What a plane is for, by its number in the kernel.
@@ -136,6 +138,28 @@ impl drm::Device for Device {}
 impl drm::control::Device for Device {}
 
 impl Device {
+    /// The colour at the middle of the upper edge of what a pipe shows now, a few pixels down, and the one at its middle.
+    pub fn shown(&self, pipe: usize) -> Option<[u32; 2]> {
+        self.set_client_capability(drm::ClientCapability::UniversalPlanes, true).unwrap();
+        let crtc = self.resource_handles().unwrap().crtcs()[pipe];
+        let planes = self.plane_handles().unwrap().into_iter().filter_map(|plane| self.get_plane(plane).ok());
+        let picture = planes.filter(|plane| plane.crtc() == Some(crtc)).find_map(|plane| plane.framebuffer())?;
+        // It can be gone by now.
+        let picture = self.get_planar_framebuffer(picture).ok()?;
+        let (handle, (width, height), row) = (picture.buffers()[0]?, picture.size(), picture.pitches()[0]);
+        let memory = self.buffer_to_prime_fd(handle, drm::CLOEXEC | drm::RDWR);
+        self.close_buffer(handle).unwrap();
+        let (memory, length) = (memory.ok()?, (row * height) as usize);
+        // SAFETY: the mapping is new and as long as the picture, and is only read until it is unmapped.
+        unsafe {
+            let at = mmap(null_mut(), length, ProtFlags::READ, MapFlags::SHARED, &memory, 0).unwrap();
+            let pixel = |x: u32, y: u32| at.byte_add((y * row + x * 4) as usize).cast::<u32>().read_volatile();
+            let colors = [pixel(width / 2, 5), pixel(width / 2, height / 2)].map(|color| color & 0xff_ffff);
+            munmap(at, length).unwrap();
+            Some(colors)
+        }
+    }
+
     /// A picture of one colour, and the bytes in a row of it.
     pub fn picture(&self, (width, height): (i32, i32), color: u32) -> (OwnedFd, u32) {
         let mut buffer = self.create_dumb_buffer((width as u32, height as u32), Fourcc::Xrgb8888, 32).unwrap();

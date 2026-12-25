@@ -521,3 +521,77 @@ fn one_that_has_not_answered_its_size_is_stretched_in_the_hand_too() {
     let [middle, corner, beside] = [blue(640, 100), blue(755, 150), blue(780, 150)];
     assert!(middle.abs_diff(corner) < 40 && corner > beside + 20, "{middle} {corner} {beside}");
 }
+
+#[test]
+fn a_monitor_that_is_lost_waits_until_the_hand_has_let_go_of_a_preview() {
+    let mut overview = Overview::of(Desk::start(&["1280x800", "1280x800"]), |desk, app| {
+        let blue = window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE);
+        pointer(desk, 1900., 400.);
+        vec![blue, window_at(desk, app, "green", (1380., 100.), (300, 200), GREEN)]
+    });
+    let (own, other) = (overview.workspace(1), overview.workspace(2));
+    assert_eq!(overview.place(other).1, 2);
+    let outputs = |overview: &Overview| overview.desk.report().outputs.len();
+    overview.carry(1, (640., 700.));
+    overview.desk.control(&Command::Lose { output: 2 });
+    overview.desk.advance(ms(5000));
+    assert_eq!((outputs(&overview), overview.workspace(2)), (2, other));
+    pointer(&overview.desk, 1277., 400.);
+    overview.lets_go();
+    assert_eq!(outputs(&overview), 1);
+    let there = overview.workspace(1);
+    assert!(there != own && overview.place(there).1 == 1, "{own} {there}");
+    let green = overview.workspace(2);
+    assert_eq!(overview.place(green).1, 1);
+}
+
+#[test]
+fn the_pointer_is_on_nothing_while_a_finger_has_a_preview() {
+    let mut overview = Overview::new(&["1280x800"]);
+    let panel = overview.shell.part(Role::Panel, "", Some(0), (0, 32));
+    overview.shell.fill(&panel, (1280, 32), RED);
+    overview.desk.advance(ms(500));
+    let (x, y) = overview.middle(1);
+    let touch = |overview: &Overview, touch| overview.desk.control(&Command::Touch(touch));
+    let enters = |overview: &mut Overview| {
+        overview.shell.forget();
+        pointer(&overview.desk, 640., 300.);
+        pointer(&overview.desk, 640., 10.);
+        overview.shell.sync();
+        overview.shell.last(&overview.shell.pointer, "Enter").is_some()
+    };
+    assert!(enters(&mut overview));
+    touch(&overview, Touch::Down { finger: 0, x, y });
+    touch(&overview, Touch::Move { finger: 0, x: x + 20., y });
+    touch(&overview, Touch::Move { finger: 0, x: 300., y: 600. });
+    assert!(!enters(&mut overview));
+    touch(&overview, Touch::Up { finger: 0 });
+    assert!(enters(&mut overview));
+}
+
+#[test]
+fn it_goes_back_when_a_display_comes_in_another_size() {
+    let overview = Overview::of(Desk::start(&["1280x800", "1280x800"]), |desk, app| {
+        pointer(desk, 1900., 400.);
+        vec![window_at(desk, app, "blue", (1380., 100.), (600, 400), BLUE)]
+    });
+    let ([.., was, _], (x, y)) = (drawn(&overview.desk, 1), overview.middle(1));
+    pointer(&overview.desk, 1280. + x, y);
+    button(&overview.desk, true);
+    pointer(&overview.desk, 1300. + x, y);
+    pointer(&overview.desk, 1580., 60.);
+    let width = |ms: u64| {
+        overview.desk.advance(std::time::Duration::from_millis(ms));
+        overview.desk.frame();
+        drawn(&overview.desk, 1)[2]
+    };
+    assert!((width(300) - 256.).abs() <= 1.);
+    overview.desk.control(&Command::Lose { output: 1 });
+    overview.desk.control(&Command::ComeBack { output: 1 });
+    overview.desk.control(&Command::Refuse { output: 1, size: (640, 480) });
+    // Its first picture waits for a panel.
+    assert!((width(600) - 256.).abs() <= 1., "it is not lit yet");
+    overview.desk.control(&Command::Lit { output: 1 });
+    // It is not pointed at any more, for which it was ten pixels larger.
+    assert!((width(1000) + 10. - was).abs() <= 1.);
+}

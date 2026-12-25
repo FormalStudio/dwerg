@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>loading</title>
+<style>
+  :root { color-scheme: light dark; background: Canvas }
+</style>
+<script>
+  const asked = ["prefers-color-scheme: dark", "prefers-reduced-motion", "prefers-contrast: more"].map((it) => matchMedia(`(${it})`));
+  const tell = () => {
+    const [dark, still, contrast] = asked.map((it) => it.matches);
+    document.title = `look: ${dark ? "dark" : "light"}${still ? " still" : ""}${contrast ? " contrast" : ""}`;
+  };
+  asked.forEach((it) => it.addEventListener("change", tell));
+  addEventListener("load", () => requestAnimationFrame(tell));
+</script>

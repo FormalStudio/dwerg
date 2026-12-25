@@ -466,8 +466,10 @@ fn a_window_stays_in_the_hand_when_another_display_goes() {
         desk.control(&Command::Disconnect { output: goes });
         assert_eq!(place(&desk, 1), [to - 50., 300., 300., 200.]);
         desk.control(&Command::PointerBy { x: 20., y: 0. });
-        button(&desk, false);
         assert_eq!(place(&desk, 1)[0], to - 30.);
+        button(&desk, false);
+        // The one that is left begins at 0 once nothing is held.
+        assert_eq!(place(&desk, 1)[0], if goes == 1 { to - 30. - 1280. } else { to - 30. });
     }
 }
 
