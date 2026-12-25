@@ -61,7 +61,7 @@ impl Shell {
         shell
     }
 
-    fn open_window_menu(&self, of: MenuOf, cx: &mut App) {
+    fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
         let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
         let desktop = &self.shown.desktop;
         if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {

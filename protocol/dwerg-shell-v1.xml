@@ -732,7 +732,7 @@
     </enum>
 
     <enum name="window_action" bitfield="true">
-      <entry name="maximize" value="1" summary="or restore it"/>
+      <entry name="maximize" value="1"/>
       <entry name="move" value="2" summary="with the arrow keys or the pointer, until enter, a click or escape"/>
       <entry name="resize" value="4" summary="the same with its edges"/>
       <entry name="workspace_previous" value="8" summary="to the workspace before its own"/>
@@ -741,6 +741,7 @@
       <entry name="output_right" value="64"/>
       <entry name="output_up" value="128"/>
       <entry name="output_down" value="256"/>
+      <entry name="restore" value="512" summary="from being maximized"/>
     </enum>
 
     <enum name="output_flags" bitfield="true">
@@ -962,6 +963,14 @@
       <description summary="the window menu is about to open for this window">
         The shell makes the popup named window-menu anew each time, with placement pointer. It opens with its first
         picture, where the menu was asked for.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="can" type="uint" enum="window_action" summary="all that can be done with it now"/>
+    </event>
+
+    <event name="window_can">
+      <description summary="something else can be done with the window of the last window_menu">
+        Sent for as long as the window has the focus. The menu closes when it has not.
       </description>
       <arg name="window" type="uint"/>
       <arg name="can" type="uint" enum="window_action" summary="all that can be done with it now"/>

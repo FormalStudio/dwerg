@@ -71,6 +71,9 @@ impl State {
         self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
+        if changes.iter().any(is_news) {
+            self.tell_menu();
+        }
         for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
             for change in changes {
                 match change {

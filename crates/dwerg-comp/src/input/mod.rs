@@ -26,7 +26,7 @@ use dwerg_layout::{View, WindowId};
 use dwerg_settings::{Action, Mouse, PointingStick, Settings, Touchpad, keys::Works};
 use smithay::reexports::wayland_server::DisplayHandle;
 
-use crate::{State, TimerId, access::Access};
+use crate::{State, TimerId, access::Access, seat::Holder};
 use bindings::{Bindings, Does, Super};
 pub use event::HandEvent;
 pub(crate) use hold::kept_in;
@@ -146,7 +146,7 @@ impl State {
 
     /// Over what an action would have to work now.
     fn works_over(&self) -> Works {
-        if self.is_modal() {
+        if self.is_modal() || self.holds_window(Holder::Keys) {
             Works::Always
         } else if self.shell_popup().is_some() {
             Works::OverPopups

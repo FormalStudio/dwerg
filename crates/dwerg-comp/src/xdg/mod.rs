@@ -664,11 +664,14 @@ impl XdgShellHandler for State {
         serial: Serial,
         at: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
-        let layout = self.desktop.layout();
-        // An app that is not in use can not have it open, nor one that the user did not ask for it.
-        let asked = toplevel.wl_surface().client().is_some_and(|client| self.was_pressed_on(&client.id(), serial));
-        let window = self.xdg.window(toplevel.wl_surface()).filter(|id| asked && layout.focus() == Some(*id));
-        if let Some(window) = window.and_then(|id| layout.window(id)) {
+        // An app that is not in use can not have it open, nor one that the user did not ask for it, nor over something that
+        // the user has opened.
+        let window = self.xdg.window(toplevel.wl_surface()).filter(|id| self.desktop.layout().focus() == Some(*id));
+        let Some((id, client)) = window.zip(toplevel.wl_surface().client()) else { return };
+        if self.has_popup_of_user() || !self.take_press_for_menu(&client.id(), serial) {
+            return;
+        }
+        if let Some(window) = self.desktop.layout().window(id) {
             let (x, y) = (f64::from(at.x).max(0.), f64::from(at.y).max(0.));
             let (x, y) = (x.min(window.rect.width), y.min(window.rect.height));
             let at = Point::new(window.rect.x + x, window.rect.y + y);
