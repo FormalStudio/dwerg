@@ -43,7 +43,7 @@ pub enum NoDevices {
     Loop(#[from] std::io::Error),
 }
 
-/// How often and for how long devices are opened again that are there and do not answer.
+/// How soon and for how long devices are opened again that are there and do not answer.
 const AGAIN: Duration = Duration::from_millis(200);
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -53,9 +53,9 @@ pub(super) struct Devices {
     all: Vec<Device>,
     /// Another session has them.
     away: bool,
-    /// Those that were lost and not pulled out, by the names of their nodes, and until when they are tried.
+    /// Those that were lost and not pulled out, by the names of their nodes, and since when they are tried.
     lost: Vec<String>,
-    until: Option<Time>,
+    since: Option<Time>,
     /// Goes to another virtual terminal.
     switch: Box<dyn FnMut(i32)>,
 }
@@ -67,6 +67,12 @@ impl Devices {
         self.lost.retain(|name| !is_open(name) && Path::new("/dev/input").join(name).exists());
         !self.lost.is_empty()
     }
+}
+
+/// How long to wait after a try. Twice as long each time, since every try lets go of what is held on the devices that work.
+fn next_wait(tried_for: Duration) -> Option<Duration> {
+    let left = PATIENCE.checked_sub(tried_for).filter(|left| !left.is_zero())?;
+    Some(left.min(tried_for + AGAIN))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -215,7 +221,7 @@ impl State {
             all: Vec::new(),
             away: false,
             lost: Vec::new(),
-            until: None,
+            since: None,
             switch: Box::new(switch),
         });
         self.read_devices(false);
@@ -254,10 +260,10 @@ impl State {
     /// looked, the kernel has taken them away and libseat tells nothing of it, and logind can refuse one that is asked for
     /// too early.
     fn look_for_lost_devices(&mut self) {
-        let until = self.now() + PATIENCE;
+        let now = self.now();
         let Some(devices) = self.input.devices.as_mut().filter(|devices| !devices.away) else { return };
-        if devices.are_lost() && devices.until.is_none() {
-            devices.until = Some(until);
+        if devices.since.is_none() && devices.are_lost() {
+            devices.since = Some(now);
             self.after(AGAIN, Self::reopen_lost_devices);
         }
     }
@@ -265,16 +271,21 @@ impl State {
     fn reopen_lost_devices(&mut self) {
         let now = self.now();
         let Some(devices) = &mut self.input.devices else { return };
-        let Some(until) = devices.until.take().filter(|_| !devices.away && devices.are_lost()) else { return };
-        if now >= until {
+        let Some(since) = devices.since.take().filter(|_| !devices.away && devices.are_lost()) else { return };
+        let Some(wait) = next_wait(now - since) else {
             let lost = std::mem::take(&mut devices.lost);
             return tracing::error!(?lost, "devices do not come back");
-        }
+        };
         tracing::warn!(lost = ?devices.lost, "devices are opened again");
+        // Set meanwhile, so that this try does not begin the row anew.
+        devices.since = Some(since);
         self.close_devices();
         self.reopen_devices();
-        if let Some(devices) = self.input.devices.as_mut().filter(|devices| devices.until.is_some()) {
-            devices.until = Some(until);
+        let Some(devices) = &mut self.input.devices else { return };
+        if devices.are_lost() {
+            self.after(wait, Self::reopen_lost_devices);
+        } else {
+            devices.since = None;
         }
     }
 
@@ -484,3 +495,19 @@ impl State {
 
 /// libinput's own limit for the factor of a flat profile.
 const SLOWEST: f64 = 0.005;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_that_do_not_come_back_are_tried_five_times_in_ten_seconds() {
+        let mut tried_for = AGAIN;
+        let mut tries = 0;
+        while let Some(wait) = next_wait(tried_for) {
+            tried_for += wait;
+            tries += 1;
+        }
+        assert_eq!((tries, tried_for), (5, PATIENCE));
+    }
+}
