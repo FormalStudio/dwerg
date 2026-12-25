@@ -105,6 +105,8 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
+    pub selected: Option<(u32, String)>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// Whether it is on its way there.
@@ -119,6 +121,12 @@ pub struct Desktop {
 pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
+
+/// The compositor is to open a surface that is not there: its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted(pub String);
+
+impl EventEmitter<Wanted> for Desktop {}
 
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,6 +148,8 @@ impl Desktop {
             heard.update(cx, |desktop, cx| {
                 if let DesktopEvent::Action { name } = event {
                     cx.emit(Action(name));
+                } else if let DesktopEvent::Wanted { name, .. } = event {
+                    cx.emit(Wanted(name));
                 } else if desktop.apply(event) {
                     cx.notify();
                 }
@@ -196,6 +206,10 @@ impl Desktop {
             }
             DesktopEvent::ActiveLayout { index } => {
                 self.layout = index as usize;
+                return true;
+            }
+            DesktopEvent::LayoutSelected { workspace, layout } => {
+                self.selected = Some((workspace, layout));
                 return true;
             }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
@@ -264,6 +278,11 @@ impl Desktop {
     pub fn next_layout(&self) {
         let next = (self.layout + 1) % self.layouts.len().max(1);
         self.command(|desktop| desktop.set_layout(next as u32));
+    }
+
+    /// Has the windows of a workspace laid out in another way.
+    pub fn lay_out(&self, workspace: u32, layout: &str) {
+        self.command(|desktop| desktop.set_workspace_layout(workspace, Some(layout.to_owned())));
     }
 
     /// Goes to a window.

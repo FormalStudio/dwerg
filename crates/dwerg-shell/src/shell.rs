@@ -6,8 +6,9 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
+    layouts::{self, Layouts},
     look::Look,
-    model::{Action, Desktop},
+    model::{Action, Desktop, Wanted},
     panel::{self, Panel, Shown},
     previews::{self, Previews},
     search::{self, Leaves, Search},
@@ -24,6 +25,7 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    layouts: Option<Entity<Layouts>>,
 }
 
 impl Shell {
@@ -41,12 +43,15 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            layouts: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
         cx.observe_displays(move |_, cx| covered.update(cx, |shell, cx| shell.cover(cx))).detach();
         let primary = shell.clone();
         cx.observe(&desktop, move |_, cx| primary.update(cx, |shell, cx| shell.cover_primary(cx))).detach();
+        let wanted = shell.clone();
+        cx.subscribe(&desktop, move |_, Wanted(name), cx| wanted.update(cx, |shell, cx| shell.make(name, cx))).detach();
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, Action(name), cx| asked.update(cx, |shell, cx| shell.act(name, cx))).detach();
         shell
@@ -58,6 +63,16 @@ impl Shell {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
             _ => {}
+        }
+    }
+
+    /// Makes what the compositor is to open and does not find.
+    fn make(&mut self, name: &str, cx: &mut App) {
+        if name == layouts::NAME && self.layouts.is_none() {
+            match layouts::open(self.shown.desktop.clone(), cx) {
+                Ok(layouts) => self.layouts = Some(layouts),
+                Err(error) => tracing::error!("no window layouts: {error:#}"),
+            }
         }
     }
 
