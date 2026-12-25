@@ -381,6 +381,9 @@ impl Desktop {
             _ => return None,
         };
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
+        if self.on_an_output(id, rect) != rect {
+            return None;
+        }
         // A dialog that goes along with a window is not left where nobody sees it.
         let window = self.windows.get(&id)?;
         let seen = || self.beside_shown(window, self.laid_out_parent(id), rect) == rect;
@@ -419,13 +422,15 @@ impl Desktop {
             let place = self.place_of(id);
             // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
             let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
+            let own = self.windows.get(&id).map(|window| window.restore.unwrap_or(window.rect)).unwrap_or_default();
+            let own = self.on_an_output(id, own);
             let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
                     window.rect = place;
                 }
-                None => window.rect = window.restore.take().unwrap_or(window.rect),
+                None => (window.rect, window.restore) = (own, None),
             }
         }
         let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();
@@ -453,6 +458,17 @@ impl Desktop {
         let own = dialog.restore.unwrap_or(dialog.rect);
         let parent = self.windows.get(&over.window).filter(|parent| parent.workspace == dialog.workspace);
         parent.map_or(own, |parent| over.place(parent, own.size()))
+    }
+
+    /// The place that a window with its own size has, whoever gives it: one that nobody would see is moved to its output. A
+    /// dialog has its place by its window, and without a display they all keep theirs.
+    fn on_an_output(&self, id: WindowId, place: Rect) -> Rect {
+        let Some(window) = self.windows.get(&id).filter(|window| window.over.is_none()) else { return place };
+        let on = self.output_of(window.workspace);
+        if on == OutputId::UNSEEN || self.screens.values().any(|screen| screen.output.rect.meets(place)) {
+            return place;
+        }
+        place.moved_into(self.screens[&on].output.work_area())
     }
 
     /// A place for a window of which something is on its output.
