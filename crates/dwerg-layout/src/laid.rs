@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Arrangement, Ask, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets, Layout,
-    Level, Node, Occupant, Output, OutputId, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
+    Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Scroll, Side, Size, Spot, Tile, WindowId, WorkspaceId,
     tiles::nearest,
 };
 
@@ -793,7 +793,7 @@ impl Desktop {
         match changed[..] {
             // Being snapped somewhere says nothing about the order.
             _ if matches!(event, Event::Opened(_)) => {}
-            [(a, b), (c, d)] if was.len() == is.len() && (a, b) == (d, c) => {
+            [(a, b), (c, d)] if matches!(event, Event::Put(_, Place::Swap(_))) && (a, b) == (d, c) => {
                 let place = |id| laid.order.iter().position(|other| other == id);
                 if let (Some(a), Some(b)) = (place(a), place(b)) {
                     laid.order.swap(a, b);
