@@ -218,7 +218,7 @@ A staying display never gets another mode, rate or buffer format for the sake of
 | Intel | any modeset of a monitor that shares a DisplayPort link with others, as behind a dock or in a chain, `intel_dp_mst.c`, `mst_connector_atomic_topology_check` | the other monitors on that link are set anew as well, not the panel |
 | AMD | a modeset of a monitor that shares a DisplayPort link with others whose picture can be compressed (DSC), `amdgpu_dm.c`, `add_affected_mst_dsc_crtcs` | those others are set anew as well |
 | AMD | nearly every modeset, `amdgpu_dm.c`, `do_aquire_global_lock` | every lock is taken and the frames under way on all displays are waited for. Flips of staying displays wait with it: a picture that stands still, not black |
-| Apple, NVIDIA | not known | the first run on hardware says |
+| Apple, NVIDIA | not known | the first run with two displays on hardware says. The one of 2026-12-25 lit only the panel of an M4 laptop |
 
 It is found out by its effect: the staying display's flip comes more than one refresh late, or its next commit is refused with `EBUSY`. The report then names the driver, the connector and the length of the gap, and whether the picture stood still in the call or the display was set anew. **The last frame stays, if the hardware shows anything,** and motions go on by the clock. Nothing is dimmed or faded to cover it.
 Two monitors lit in one commit are the one thing that makes it rarer, above all behind a dock.
