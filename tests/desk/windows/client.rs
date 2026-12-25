@@ -17,7 +17,7 @@ use dwerg_protocol::client::{
 };
 use rustix::fs::MemfdFlags;
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
+    Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
     backend::{ObjectId, WaylandError},
     protocol::{
         wl_buffer::WlBuffer, wl_callback::WlCallback, wl_compositor::WlCompositor, wl_data_device,
@@ -273,7 +273,18 @@ impl App {
 
     /// Sends everything and waits until the compositor has done it.
     pub fn sync(&mut self) {
-        self.queue.roundtrip(&mut self.heard).unwrap();
+        loop {
+            match self.queue.roundtrip(&mut self.heard) {
+                // There is no room yet after very many requests.
+                Err(DispatchError::Backend(WaylandError::Io(error))) if error.kind() == ErrorKind::WouldBlock => {
+                    std::thread::yield_now();
+                }
+                done => {
+                    done.unwrap();
+                    return;
+                }
+            }
+        }
     }
 
     /// Sends everything and does not wait.
@@ -296,7 +307,7 @@ impl App {
     /// The interface and code of the protocol error that the requests so far have to lead to.
     pub fn error(&mut self) -> (String, u32) {
         match self.queue.roundtrip(&mut self.heard) {
-            Err(wayland_client::DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
+            Err(DispatchError::Backend(WaylandError::Protocol(e))) => (e.object_interface, e.code),
             other => panic!("no protocol error: {other:?}"),
         }
     }
