@@ -159,7 +159,9 @@ impl State {
             }
             self.dim();
         }
-        self.dim_window(i);
+        if let Some(window) = self.shell.surfaces[i].window() {
+            self.darken(window, 150);
+        }
         if rests <= self.now() {
             self.settle(&object);
         } else {

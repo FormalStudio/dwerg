@@ -38,6 +38,7 @@ pub fn window(raw: u32) -> NewWindow {
         focus: true,
         listed: true,
         floats: None,
+        modal: false,
     }
 }
 

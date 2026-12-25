@@ -25,6 +25,7 @@ use smithay::{
         shell::xdg::{
             PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
             XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+            dialog::{ToplevelDialogHint, XdgDialogHandler, XdgDialogState},
         },
     },
 };
@@ -74,6 +75,7 @@ pub struct Xdg {
     popups: Vec<popup::Popup>,
     leaving: Vec<popup::Leaving>,
     decorations: decoration::Decorations,
+    _dialogs: XdgDialogState,
     #[cfg(feature = "test-control")]
     wishes: BTreeMap<String, Wish>,
     /// The windows that got their wish. They come and go at once.
@@ -114,6 +116,7 @@ impl Xdg {
             popups: Vec::new(),
             leaving: Vec::new(),
             decorations: decoration::Decorations::new(display),
+            _dialogs: XdgDialogState::new::<State>(display),
             #[cfg(feature = "test-control")]
             wishes: BTreeMap::new(),
             #[cfg(feature = "test-control")]
@@ -417,6 +420,7 @@ impl State {
             focus: true,
             listed: true,
             floats: None,
+            modal: is_modal(&entry.toplevel),
         };
         self.rule_window(&mut new);
         #[cfg(feature = "test-control")]
@@ -713,5 +717,21 @@ impl XdgShellHandler for State {
 
     fn popup_destroyed(&mut self, popup: PopupSurface) {
         self.remove_popup(&popup);
+    }
+}
+
+/// Whether a window says that it has to be answered before its parent can be used again.
+fn is_modal(toplevel: &ToplevelSurface) -> bool {
+    with_states(toplevel.wl_surface(), |states| {
+        let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
+        data.is_some_and(|data| data.dialog_hint == ToplevelDialogHint::Modal)
+    })
+}
+
+impl XdgDialogHandler for State {
+    fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface, hint: ToplevelDialogHint) {
+        if let Some(window) = self.xdg.window(toplevel.wl_surface()) {
+            self.apply_for_an_app(Command::SetModal { window, modal: hint == ToplevelDialogHint::Modal });
+        }
     }
 }

@@ -3,6 +3,7 @@
 mod acts;
 mod answers;
 pub(crate) mod asked;
+mod behind;
 mod effects;
 mod hand;
 mod hover;
@@ -12,7 +13,7 @@ mod rules;
 mod snap;
 mod switch;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_layout::{Edges, Point, WindowId};
 
@@ -31,6 +32,8 @@ pub struct Wm {
     dropped: BTreeMap<WindowId, (Point, hand::Grip)>,
     asked: asked::Asked,
     switch: Option<switch::Switch>,
+    /// The windows that a dialog keeps from being used.
+    behind: BTreeSet<WindowId>,
     asked_for_life: Vec<answers::Asked>,
     /// The focus goes to what is under the pointer then.
     rests: Option<TimerId>,

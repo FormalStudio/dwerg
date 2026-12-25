@@ -228,7 +228,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `windows.raise` | `"click"`, `"never"`, or ms after focus | `"click"` | a | T | |
 | `windows.focus-new` | `"asked"`, `"always"`, `"never"` | `"asked"` **new** | a | I | |
 | `windows.centre-new` | switch | true | a | T | |
-| `windows.attach-dialogs` | switch | false | a | T | |
+| `windows.attach-dialogs` | switch | true | a | T | |
 | `windows.modifier` | `"super"`, `"alt"`, `"none"` | `"super"` | s | T G | |
 | `windows.modifier-resizes` | switch: right button resizes | false | s | T G | |
 | `windows.round-corners` | switch | true **new** | s | O X | |
