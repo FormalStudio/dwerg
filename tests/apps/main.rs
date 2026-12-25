@@ -173,6 +173,8 @@ fn answers(desk: &Desk, window: u32, at: (f64, f64)) -> Vec<Duration> {
     drag(desk, at, (5., 400.));
     let half = || desk.report().places.iter().find(|(id, _)| *id == window).unwrap().1 == [0., 0., 640., 800.];
     until("it has the left half", || half().then_some(()));
+    let bare = desk.capture(1).at(1200, 700);
+    until("it has drawn that", || (desk.capture(1).at(600, 400) != bare).then_some(()));
     still(desk);
     point(desk, (600., 400.));
     button(desk, MIDDLE, true);
@@ -274,8 +276,10 @@ fn check(app: &App) {
             said.lines().any(|line| line.contains("xdg_toplevel") && line.contains(".move(")).then_some(())
         });
         if app.finger {
-            let at = |x: f64| (bar.0 + x, bar.1);
-            desk.touch(Touch::Down { finger: 0, x: bar.0, y: bar.1 });
+            // It went with the pointer.
+            let [left, top, ..] = place();
+            let at = |by: f64| (left + x + by, top + y);
+            desk.touch(Touch::Down { finger: 0, x: at(0.).0, y: at(0.).1 });
             for (x, y) in (1..=30).map(|step| at(f64::from(step) * 3.)) {
                 desk.touch(Touch::Move { finger: 0, x, y });
                 pause(10);
