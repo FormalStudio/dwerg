@@ -1005,8 +1005,9 @@ and never gave a toast the keyboard. xwayland-satellite had 0 of 8 and gave it t
 **The price** is an X11 window manager in the process that must not fail: about 8,300 lines, in which some 190 can panic. 154 of those are a `lock().unwrap()`. **What is promised is less than "the session cannot be lost":**
 
 * Xwayland remains a process, and its end takes the X11 windows along and nothing else.
-* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So at the first panic every handle to an X11 window, to the connection and to the
-  module is dropped in the same step, before anything else runs, and nothing outside the module keeps one: the scene and the layout know a window by its number. Then Xwayland is ended, and the next X11 client starts both anew.
+* **A panic in the X11 module is caught where its events come in.** If it came while a lock was held, that lock is poisoned, and the next call that takes it panics as well, from wherever it is made. So nothing outside the module
+  keeps a handle to an X11 window: the scene and the layout know a window by its number. At the first panic the module counts as lost, nothing in it is used any more, and Xwayland is killed. Its handles are dropped at the end of the turn. What Xwayland had sent by then still comes, and until
+  its client is gone these requests are known as its own and caught in the same way. The next X11 client starts both anew.
 * **A hang is not a panic.** For a new window the module asks Xwayland for its attributes and place and waits for the reply on the main thread (`xwm/mod.rs`). An Xwayland that stands still would stop the desktop. A thread of its own watches: when the main thread has been in the X11 module for
   500 ms it kills Xwayland, the wait ends with an error, and the rest is as after a panic. Fewer such waits is work for the fork.
 * The hostile X11 client of 2O runs in CI, with a panic planted under a held lock and with Xwayland stopped by `SIGSTOP`. Every panic it finds is fixed upstream.
