@@ -235,7 +235,11 @@ impl State {
         {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
                 if action.repeats() {
-                    self.repeat_key(key, move |state| _ = state.act_for_hands(action));
+                    self.repeat_key(key, move |state| match action {
+                        // It is over once the switch is.
+                        Action::Switch { which, back } => state.switch(which, back),
+                        _ => _ = state.act_for_hands(action),
+                    });
                 }
                 true
             }
@@ -263,7 +267,8 @@ impl State {
         self.input.repeats = Some((key, timer));
     }
 
-    fn stop_key(&mut self) {
+    /// What a key that is down repeats is over.
+    pub(crate) fn stop_key(&mut self) {
         if let Some((_, timer)) = self.input.repeats.take() {
             self.cancel(timer);
         }

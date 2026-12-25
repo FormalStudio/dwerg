@@ -353,13 +353,20 @@ impl State {
         }
     }
 
-    /// Goes to the selected window, and in it to the dialog that was used last.
-    fn finish_switch(&mut self) {
+    /// A switch is over, also for a key that is still down.
+    fn take_switch(&mut self) -> Option<Switch> {
         self.drop_switch_frame();
-        let Some(switch) = self.wm.switch.take() else { return };
+        let switch = self.wm.switch.take()?;
         if let Some(timer) = switch.timer {
             self.cancel(timer);
         }
+        self.stop_key();
+        Some(switch)
+    }
+
+    /// Goes to the selected window, and in it to the dialog that was used last.
+    fn finish_switch(&mut self) {
+        let Some(switch) = self.take_switch() else { return };
         let selected = switch.choice.selected();
         let family = self.desktop.layout().windows().filter(|window| self.head(window.id) == selected);
         let last = family.last().map_or(selected, |window| window.id);
@@ -369,10 +376,8 @@ impl State {
 
     /// Ends a switch where it began. False when there is none.
     pub(crate) fn cancel_switch(&mut self, reason: Reason) -> bool {
-        self.drop_switch_frame();
-        let Some(switch) = self.wm.switch.take() else { return false };
-        if let Some(timer) = switch.timer {
-            self.cancel(timer);
+        if self.take_switch().is_none() {
+            return false;
         }
         self.hide_switcher(reason);
         self.refresh_focus();
