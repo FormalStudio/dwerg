@@ -10,6 +10,9 @@ use rustix::{
     time::{Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags, Timespec, timerfd_create, timerfd_settime},
 };
 
+/// Between the date and the time.
+pub const DATE_ENDS: char = '\u{2002}';
+
 /// How the time is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClockFormat {
@@ -61,7 +64,7 @@ impl ClockFormat {
         let date = parts.join(" ");
         // Some locales have no word for the half of the day.
         let time = write(time).trim_end().to_owned();
-        if date.is_empty() { time } else { format!("{date}\u{2002}{time}") }
+        if date.is_empty() { time } else { format!("{date}{DATE_ENDS}{time}") }
     }
 
     /// The same in full, for a screen reader.

@@ -21,10 +21,10 @@ Begins when the password or the finger is accepted.
 | --- | --- | --- | --- |
 | Prompt (picture, name, field) | as it is | 1.06 times as large, gone | 140 ms, eased out, at once |
 | Wallpaper | out of focus, 1.08 times as large | sharp, 1 | spring, response 0.55 s, no overshoot |
-| Clock and date | their place on the lock | the clock in the bar | spring, response 0.50 s, no overshoot; the two sizes of text change over in the middle third |
+| Clock and date | their place on the lock | the clock in the bar | spring, response 0.50 s, no overshoot; the two sizes of the time change over in the middle third, and the date in the bar comes with the bar |
 | Bar | its height above the edge | its place | spring, response 0.42 s, from 80 ms on; its clock is the one that arrives |
 | Dock, where there is one | its size beyond its edge | its place | the same |
-| Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, damping 0.86, which passes the end by about half a percent; 30 ms between two, 150 ms for all of them at most |
+| Windows | 0.90 times as large, 48 px lower, clear | their place | spring, response 0.45 s, no overshoot; 30 ms between two, 150 ms for all of them at most; opaque from 0.6 of the way on, or those behind would shine through |
 
 The scale of everything is about the middle of its display, so it moves towards the user as one picture. All is at rest after about 650 ms.
 
@@ -49,16 +49,16 @@ A motion can turn round at any moment and takes its place and speed along: a loc
 
 ## The lock stays the lock
 
-* The session gets no input from the first frame of leaving on, and `LockedHint` is set then.
-* **The session is not shown as locked** while a window can still be seen. For whoever asks whether every display shows the lock, that is the last frame of the motion.
+* The session gets no input from the first frame of leaving on.
+* **The session is not shown as locked** while a window can still be seen. `LockedHint`, and the answer to whoever asks whether every display shows the lock, come with the last frame of the motion.
 * From the last frame on nothing of the session is drawn, as now.
 * On unlocking the session is drawn from the first frame after the inherited socket said yes, and never earlier, also not to prepare it on the screen.
 * The clock that flies is the compositor's own node with the pictures of both clocks. It is no window and carries nothing private.
 
 ## Why it does not stutter
 
-* **Focus is no blur that is worked out each frame.** When the wallpaper is loaded, three pictures of it are kept: sharp, half and fully out of focus, the last two at an eighth of the size. A frame mixes
-  the two nearest, which is two quads. The steps are chosen so that the change-over looks like a lens: 0, 8 and 40 px.
+* **Focus is no blur that is worked out each frame.** Two pictures of the wallpaper are kept: sharp, and out of focus by 30 px, which is the one the overview has.
+  A frame mixes the two.
 * **It begins only when everything is there.** At login the last picture stays until the wallpaper, the bar and its clock are drawn and the pipelines have run once, 1 s at most. The apps that start with the
   session open with their own motion afterwards.
 * **An unlock has nothing to load.** The windows' last pictures are there. An app gets its frames again with the first frame, and what it draws anew comes into the running motion.

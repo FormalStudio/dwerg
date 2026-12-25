@@ -2,6 +2,7 @@
 //! outputs show the lock's own surfaces over black and nothing else, and hands reach nothing but those. It ends when the
 //! lock's process says so on the socket it inherited, and with nothing else (`docs/design/displays.md`, "The lock").
 
+mod passage;
 mod process;
 mod sleep;
 
@@ -11,7 +12,7 @@ use std::{
 };
 
 use dwerg_anim::Time;
-use dwerg_layout::OutputId;
+use dwerg_layout::{OutputId, Rect};
 use dwerg_protocol::server::dwerg_lock_v1::{self, DwergLockV1};
 use dwerg_scene::{Color, NodeId};
 use smithay::{
@@ -44,6 +45,14 @@ pub struct Lock {
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
+    /// The desktop on its way behind the lock, or back.
+    passage: Option<passage::Passage>,
+    /// The wallpaper behind the lock's surfaces, on each output.
+    papers: BTreeMap<OutputId, NodeId>,
+    /// The lock came with a motion, so its surfaces do as well.
+    fades: bool,
+    /// Where the time was in the last one.
+    clocks: BTreeMap<OutputId, Rect>,
     /// When the machine slept last.
     woke: Option<Time>,
 }
@@ -85,12 +94,35 @@ impl State {
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing
     /// is locked, since nobody would come back in.
     pub fn lock(&mut self) {
-        if !self.lock.process.is_known() {
-            return tracing::error!("there is no program for the lock, so nothing is locked");
+        if !self.has_lock() {
+            return;
         }
+        self.cut_passage();
         if self.begin_lock() {
             self.start_lock_after_black();
         }
+    }
+
+    fn has_lock(&self) -> bool {
+        if !self.lock.process.is_known() {
+            tracing::error!("there is no program for the lock, so nothing is locked");
+        }
+        self.lock.process.is_known()
+    }
+
+    /// The same for a user who asked for it, with the motion. The hands are taken from the session at once.
+    pub(crate) fn lock_slowly(&mut self) {
+        if self.is_locked() || !self.has_lock() {
+            return;
+        }
+        if !self.can_pass() {
+            return self.lock();
+        }
+        let before = self.lock.passage.take();
+        self.begin_lock();
+        self.lock.passage = before;
+        self.leave_session();
+        self.start_lock();
     }
 
     /// Puts black over the session and takes the hands from it. False when it is so already.
@@ -98,6 +130,8 @@ impl State {
         if self.is_locked() {
             return false;
         }
+        self.cut_passage();
+        self.lock.fades = false;
         self.lock.covers = Some(Covers::default());
         self.backend.lock();
         self.lock_captures();
@@ -136,11 +170,15 @@ impl State {
 
     /// The session is there again.
     pub(crate) fn end_lock(&mut self) {
+        if self.is_leaving() {
+            self.cut_passage();
+        }
         let Some(covers) = self.lock.covers.take() else { return };
         covers.late.into_values().for_each(|timer| self.cancel(timer));
         covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
         self.finish_lock_surfaces();
+        self.drop_lock_papers();
         self.lock_captures();
         self.layout_of_lock(false);
         self.shell_desktops().for_each(|to| self.send_question(to));
@@ -232,6 +270,7 @@ impl State {
         if let Some(covers) = &mut self.lock.covers {
             covers.shown.retain(|output| outputs.contains(output));
         }
+        self.hang_lock_papers();
         self.watch_lock();
         self.watch_covers();
         let all = self.shows_lock();
@@ -312,6 +351,7 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                     return;
                 }
                 state.still_types();
+                state.enter_session();
                 state.end_lock();
                 state.lock_ends();
             }

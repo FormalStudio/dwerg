@@ -3,6 +3,7 @@
 //! A drag to a workspace waits for WP 1F, text for an app without a text field for WP 2I, and `wallpaper` and `recolour`
 //! for WP 2P.
 
+mod clock;
 mod desktop;
 mod dialogs;
 mod drag;
@@ -30,6 +31,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
+pub(crate) use clock::Clock;
 pub(crate) use motion::rests_at;
 use place::Spot;
 
@@ -220,8 +222,9 @@ fn visible(role: Role, view: View) -> bool {
 
 fn material(role: Role) -> Option<Material> {
     let color = match role {
-        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel => return None,
-        Role::Lock => Color { a: 1., ..Color::default() },
+        Role::Labels | Role::DragIcon | Role::GridPage | Role::Search | Role::BarItem | Role::Panel | Role::Lock => {
+            return None;
+        }
         Role::Dash => Color::from_argb(0xff38_383b),
         _ => Color::from_argb(0xff36_363a),
     };
@@ -395,6 +398,7 @@ impl State {
             self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
         }
         if first && role == Role::Lock {
+            self.lock_surface_came(on);
             self.watch_lock();
         }
         if first && !opens(role) && visible(role, self.desktop.view()) {
@@ -596,6 +600,9 @@ impl State {
 
     /// Whether something of a surface that does not open and close by itself is in the picture, or on its way there.
     fn is_there(&self, role: Role) -> bool {
+        if role == Role::Lock && self.is_leaving() {
+            return false;
+        }
         visible(role, self.desktop.view()) || place::layer(role) == Layer::Overview && self.desktop.has_overview()
     }
 

@@ -7,7 +7,7 @@ use dwerg_ui::{
     style::Bar,
 };
 
-use crate::parts::{Driver, Kind, Part, Stop};
+use crate::parts::{Driver, Kind, Part, Stop, around};
 
 /// Everything the pieces depend on.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,8 @@ pub struct Pieces {
     pub lit: Option<(Bounds<Pixels>, f32)>,
     /// The dots, and where their row is.
     pub dots: Option<(Dots, Bounds<Pixels>)>,
+    /// The time.
+    pub clock: Option<Bounds<Pixels>>,
     /// Whether lines run from right to left.
     pub rtl: bool,
     /// The workspace in view when the overview is closed, and when it is open. They differ only while the overview moves.
@@ -76,9 +78,14 @@ impl Pieces {
             // The one in front has the pointer for as long as anything of it is seen.
             let below = Stop { source: point(px(0.), bar.height), ..Stop::picture(whole) };
             parts.push(by_overview(Kind::Picture, bar, below.faint(0.), below));
-            parts.push(by_overview(Kind::Picture, bar, Stop::picture(whole), Stop::picture(whole).faint(0.)));
-        } else {
-            parts.push(by_overview(Kind::Picture, bar, Stop::picture(whole), Stop::picture(whole)));
+        }
+        let open = if two { 0. } else { 1. };
+        let mut cut = |kind, rect: Bounds<Pixels>| {
+            parts.push(by_overview(kind, rect.size, Stop::picture(rect), Stop::picture(rect).faint(open)));
+        };
+        around(whole, self.clock).into_iter().for_each(|rect| cut(Kind::Picture, rect));
+        if let Some(clock) = self.clock {
+            cut(Kind::Clock, clock);
         }
         if let Some((dots, row)) = &self.dots {
             parts.extend((0..dots.count()).map(|index| self.dot(dots, *row, index)));
@@ -117,7 +124,17 @@ mod tests {
         let row = Bounds { origin: point(px(15.), px(12.)), size: size(dots.width(), dots.height()) };
         let (hairline, lit) = (px(1.), Some((row, 0.28)));
         let (desktop, overview) = (style.bar, overview.bar.ink);
-        Pieces { hairline, desktop, overview, lit, dots: Some((dots, row)), rtl: false, views, overview_is }
+        Pieces {
+            hairline,
+            desktop,
+            overview,
+            lit,
+            dots: Some((dots, row)),
+            clock: None,
+            rtl: false,
+            views,
+            overview_is,
+        }
     }
 
     fn dots(pieces: &Pieces) -> Vec<Part> {

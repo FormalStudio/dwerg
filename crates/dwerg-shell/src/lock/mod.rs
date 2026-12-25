@@ -19,9 +19,7 @@ use std::{
 use dwerg_protocol::client::dwerg_lock_v1::{DwergLockV1, Event as LockEvent};
 use dwerg_services::clock::{ClockFormat, Ticks, locale};
 use dwerg_settings::{Hours, Settings};
-use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size,
-};
+use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity, KeyDownEvent, SharedString, Task, px, size};
 
 pub use self::pam::{Proof, keep_private, serve};
 use self::{
@@ -32,7 +30,7 @@ use self::{
 };
 use crate::{
     look::Look,
-    surface::{self, Role, SurfaceOptions, open_surface},
+    surface::{self, Role, Surface, SurfaceOptions, open_surface},
     words,
 };
 
@@ -81,12 +79,14 @@ struct Lock {
     /// Who has to prove that it is them.
     user: SharedString,
     layout: SharedString,
-    screens: HashMap<DisplayId, AnyWindowHandle>,
+    screens: HashMap<DisplayId, Surface>,
     /// Whether the prompt is there and not only the time.
     prompt: bool,
     /// What PAM asks for.
     question: SharedString,
     secret: Secret,
+    /// How long the answer is that PAM has.
+    sent: usize,
     stage: Stage,
     /// Enter was pressed before PAM had asked.
     entered: bool,
@@ -128,6 +128,7 @@ pub fn start(settings: &Settings, cx: &mut App) {
         prompt: false,
         question: words::PASSWORD.into(),
         secret: Secret::default(),
+        sent: 0,
         stage: Stage::Rest,
         entered: false,
         warned: false,
@@ -183,9 +184,9 @@ fn cover(lock: &Entity<Lock>, cx: &mut App) {
         let options =
             SurfaceOptions { role: Role::Lock, name: "".into(), display: Some(display), size: size(px(0.), px(0.)) };
         let shown = lock.clone();
-        match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, window, cx)) {
+        match open_surface(cx, options, |_, _| {}, |window, cx| Screen::new(shown, display, window, cx)) {
             Ok(surface) => {
-                lock.update(cx, |lock, _| lock.screens.insert(display, surface.window()));
+                lock.update(cx, |lock, _| lock.screens.insert(display, surface));
             }
             Err(error) => {
                 // Black is there without it, and the compositor starts another process that may do better.
@@ -495,6 +496,7 @@ impl Lock {
             Stage::Asks { .. } if self.waits.is_none() => {
                 self.stage = Stage::Looks;
                 self.looks_for(HANGS, false, cx);
+                self.sent = self.secret.text().chars().count();
                 let answer = Order::Answer(self.secret.take());
                 self.send(&answer, cx);
             }

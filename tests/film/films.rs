@@ -1,6 +1,8 @@
 //! What is played in each film.
 
-use super::{ALT, REST, SUPER, Set, T, TAB};
+use dwerg_test::Role;
+
+use super::{ALT, ENTER, L, REST, SUPER, Set, T, TAB};
 
 /// Up into the overview, back on the way because the hand changes its mind, and out of it by a window.
 fn hero(style: &str) {
@@ -64,6 +66,38 @@ fn switcher(style: &str) {
     set.cut();
 }
 
+/// Locked by its key, and unlocked with a password.
+fn lock(style: &str) {
+    // The lock has the real time, so the bar does as well.
+    let mut set = Set::at(style == "dark", "[keyboard]\nrepeat = false", "");
+    set.has_lock();
+    set.furnish();
+    set.roll(&format!("lock-{style}"));
+    set.hold(700);
+    set.key(SUPER, true);
+    set.key(L, true);
+    set.hold(60);
+    set.key(L, false);
+    set.key(SUPER, false);
+    set.hold(700);
+    set.desk.until("the lock is drawn", |report| {
+        report.surfaces.iter().any(|on| on.role == Role::Lock as u32 && on.picture.is_some())
+    });
+    set.hold(1000);
+    set.still(&format!("lock-{style}"));
+    for key in [31, 18, 30, 31, 23, 32, 18] {
+        set.tap(key);
+        set.hold(60);
+    }
+    set.hold(400);
+    set.still(&format!("prompt-{style}"));
+    set.key(ENTER, true);
+    set.key(ENTER, false);
+    set.desk.until("it is unlocked", |report| !report.locked.0);
+    set.hold(1500);
+    set.cut();
+}
+
 macro_rules! films {
     ($($film:ident),*) => {
         $(mod $film {
@@ -80,4 +114,4 @@ macro_rules! films {
     };
 }
 
-films!(hero, layouts, switcher);
+films!(hero, layouts, switcher, lock);

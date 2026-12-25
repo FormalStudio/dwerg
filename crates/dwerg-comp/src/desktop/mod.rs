@@ -12,7 +12,7 @@ mod wallpaper;
 mod worker;
 
 /// Behind the windows without a wallpaper, and until it is read.
-const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
+pub(crate) const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
 
 use std::collections::BTreeMap;
 

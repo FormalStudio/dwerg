@@ -28,6 +28,8 @@ mod films;
 const LEFT: u32 = 0x110;
 const TAB: u32 = 15;
 const T: u32 = 20;
+const ENTER: u32 = 28;
+const L: u32 = 38;
 const ALT: u32 = 56;
 const SUPER: u32 = 125;
 
@@ -69,6 +71,12 @@ impl Drop for Set {
 
 impl Set {
     fn new(dark: bool, settings: &str) -> Self {
+        // Drawing a film takes minutes, so the clock stands still.
+        Self::at(dark, settings, "Dec 25\u{2002}10:10")
+    }
+
+    /// With this in the bar for the time, or the real one without a text.
+    fn at(dark: bool, settings: &str, clock: &str) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path();
         let wallpaper = path.join("wallpaper.png");
@@ -107,7 +115,6 @@ impl Set {
             fs::write(path.join(file), entry).unwrap();
         }
         let of = |name: &str, folder: &str| format!("{name}={}", path.join(folder).display()).into();
-        // Drawing a film takes minutes, so the clock stands still.
         let shell = vec![
             "env".into(),
             of("XDG_CONFIG_HOME", "config"),
@@ -115,7 +122,7 @@ impl Set {
             of("XDG_STATE_HOME", "state"),
             program("examples/stage").into(),
             path.join("config/dwerg/settings.toml").into(),
-            "Dec 25\u{2002}10:10".into(),
+            clock.into(),
             "network-wired-symbolic".into(),
             "audio-volume-high-symbolic".into(),
             "system-shutdown-symbolic".into(),
@@ -189,7 +196,18 @@ impl Set {
         fs::create_dir_all(&folder).unwrap();
         let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1600x1000"];
         let mut ffmpeg = Command::new("ffmpeg");
-        ffmpeg.args(sound).args(["-framerate", "50", "-i", "-", "-c:v", "libx264rgb", "-qp", "0", "-preset", "ultrafast"]);
+        ffmpeg.args(sound).args([
+            "-framerate",
+            "50",
+            "-i",
+            "-",
+            "-c:v",
+            "libx264rgb",
+            "-qp",
+            "0",
+            "-preset",
+            "ultrafast",
+        ]);
         self.film = Some(ffmpeg.arg(folder.join(format!("{name}.mkv"))).stdin(Stdio::piped()).spawn().unwrap());
     }
 
@@ -252,6 +270,22 @@ impl Set {
             }
         }
         self.desk.swipe(Swipe::End { cancelled: false });
+    }
+
+    /// The lock that is shipped, which takes any password.
+    fn has_lock(&self) {
+        let service = "auth required pam_exec.so quiet expose_authtok /usr/bin/true\naccount required pam_permit.so\n";
+        fs::write("/etc/pam.d/dwerg", service).unwrap();
+        let home = self.home.path();
+        let of = |name: &str, folder: &str| format!("{name}={}", home.join(folder).display());
+        self.desk.control(&Do::LockProgram(vec![
+            "env".into(),
+            "LANG=en_US.UTF-8".into(),
+            of("XDG_CONFIG_HOME", "config"),
+            of("XDG_DATA_HOME", "data"),
+            program("dwerg-shell").display().to_string(),
+            "--lock".into(),
+        ]));
     }
 
     fn still(&mut self, name: &str) {

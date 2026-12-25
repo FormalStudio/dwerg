@@ -207,6 +207,8 @@
       <entry name="solid" value="1" summary="the stop's colour. Lets the pointer through"/>
       <entry name="preview" value="2" summary="the target window's live picture, in its own shape, centred"/>
       <entry name="frame" value="3" summary="the rectangle of the material, for a surface that grows. At most one"/>
+      <entry name="clock" value="4"
+             summary="panel and lock: as picture, with the time in it, which flies between the two when the lock comes or goes"/>
     </enum>
 
     <enum name="attach">

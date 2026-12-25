@@ -263,6 +263,14 @@ impl State {
         );
     }
 
+    /// The wallpaper of an output, blurred by this much.
+    pub(crate) fn blurred_paper(&self, output: OutputId, blurred: Value) -> Option<Content> {
+        let size = self.outputs.info(output)?.size;
+        let id = *self.desktop.wallpaper.papers.get(&size)?;
+        let source = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
+        Some(Content::Wallpaper { id, source, blur: Blur { radius: RADIUS, brightness: 1. }, blurred })
+    }
+
     fn send_paper(&mut self, change: u64, size: Pixel, pixels: Pixels) {
         if change != self.desktop.wallpaper.change {
             return;

@@ -298,7 +298,7 @@ impl State {
         progress.kind = Cost::Follows;
         progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
-        let locked = self.locked_nodes(output);
+        let locked = self.locked_nodes(output).filter(|_| !self.is_leaving());
         let sampled = match &locked {
             Some(nodes) => self.scene.sample_from(output, shown_at, nodes, lock::PLAIN),
             None => self.scene.sample(output, shown_at),
