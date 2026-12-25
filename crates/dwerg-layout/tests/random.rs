@@ -16,8 +16,8 @@ use common::{
 };
 use dwerg_layout::{
     Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Dwindle, Edges, Follow, Free, Given, Insets,
-    Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scrolling, Side,
-    Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scroll, Scrolling,
+    Side, Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
 const LAYOUTS: [&dyn Layout; 9] = [&Free, &Free, &Halves, &Row, &Dwindle, &Dwindle, &Scrolling, &Scrolling, &Wild];
@@ -207,6 +207,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
                 modal: random.one_in(3),
                 listed: !random.one_in(5),
                 floats: random.one_in(5).then(|| random.one_in(2)),
+                sized: random.one_in(4),
                 ..window(id.raw())
             })
         }
@@ -527,11 +528,11 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
             let rests = strip.view >= strip.stops[0] && strip.view <= *strip.stops.last().unwrap();
             assert!(rests || stays, "{strip:?}");
             assert!(strip.columns.windows(2).all(|two| two[1].x == two[0].x + two[0].width + gap), "{strip:?}");
-            // A dialog is in the picture when its window is.
+            // A dialog is in the picture when its window is. On another workspace than it, it moves no strip.
             let column = |window: &Window| {
                 lineage(desktop, window.id)
                     .find_map(|window| strip.column(window.id))
-                    .filter(|_| is_shown(desktop, window.id))
+                    .filter(|_| window.workspace == workspace.id && is_shown(desktop, window.id))
             };
             if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
@@ -819,7 +820,7 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
         assert_eq!(changes.contains(&Change::WindowRemoved(id)), is.is_none());
     }
-    let (mut known, mut restacked, mut across) = (BTreeSet::new(), BTreeSet::new(), false);
+    let (mut known, mut restacked, mut across) = (BTreeSet::new(), BTreeSet::new(), Vec::new());
     for raw in 1..=4 {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
@@ -852,8 +853,9 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
                     order.retain(|id| before.window(*id).is_some() && after.window(*id).is_some());
                     order
                 };
-                let mut shared = after.all_windows().filter(|window| before.window(window.id).is_some());
-                across |= shared.any(|window| with(before, window.id) != with(after, window.id));
+                let shared = after.all_windows().filter(|window| before.window(window.id).is_some());
+                let orders = shared.map(|window| (window.id, with(before, window.id), with(after, window.id)));
+                across.extend(orders.filter(|(_, was, is)| was != is));
             }
         }
     }
@@ -861,7 +863,8 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         changes.iter().filter_map(|change| if let Change::Stacking(id) = change { Some(*id) } else { None }).collect();
     // Whoever draws them has all of them in order again after anything but a window that only moves.
     let is_more = |change: &Change| !matches!(change, Change::Place(_));
-    assert!(!across || changes.iter().any(is_more), "a window of another output is over others or under them now");
+    let is_told = across.is_empty() || changes.iter().any(is_more);
+    assert!(is_told, "a window of another output is over others or under them now: {across:?} {changes:?}");
     let told: BTreeSet<_> = stacking.iter().copied().filter(|id| known.contains(id)).collect();
     // One alone may stand for that.
     assert!(told == restacked || restacked.is_empty() && stacking.len() == 1, "{told:?} {restacked:?}");
@@ -966,8 +969,22 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     // A strip goes to the column that gets the use meanwhile, and has no reason to leave it for one that has none.
     let arrangement = desktop.arrangement(workspace).unwrap();
     let place = |desktop: &Desktop| gone.focus().and_then(|id| desktop.window(id)).map(|window| window.rect);
-    let went =
-        matches!(arrangement, Arrangement::Strip(_)) && !arrangement.contains(id) && place(&gone) != place(desktop);
+    let went = !arrangement.contains(id) && place(&gone) != place(desktop);
+    // One that centres the column in use does so again as it comes back, also where it had been pushed aside meanwhile.
+    let placed = |window: &Window| {
+        let strip = desktop.strip(workspace)?;
+        lineage(desktop, window.id).map(|window| window.id).find(|id| strip.column(*id).is_some())
+    };
+    let here = |window: &&Window| window.workspace == workspace && is_shown(desktop, window.id);
+    let last = desktop.windows().filter(here).filter_map(placed).last();
+    let centres = desktop.rules().tiling.follow == Follow::Centre && last == Some(id);
+    let is_centred = |back: &Desktop| {
+        let at = |strip: &Scroll| strip.column(id).map(|column| ((column.whole.0 + column.whole.1) / 2.).round());
+        let ends = |strip: &Scroll| (strip.stops[0], strip.stops[strip.stops.len() - 1]);
+        let rests = |strip: &Scroll| at(strip).is_some_and(|at| strip.view == at.max(ends(strip).0).min(ends(strip).1));
+        centres && back.strip(workspace).is_some_and(rests)
+    };
+    let went = matches!(arrangement, Arrangement::Strip(_)) && (went || is_centred(&back));
     assert!(
         other || went || near(&back) == near(desktop),
         "{id:?} was minimized: {:?} {:?}",
@@ -978,14 +995,14 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     if is_own(desktop, workspace) && !desktop.floats(id) {
         let floats = |floats| Command::SetFloating { window: id, floats };
         let back = after(vec![floats(true), floats(false)]);
-        assert_eq!(near(&back), near(desktop), "{id:?} floated");
+        assert!(is_centred(&back) || near(&back) == near(desktop), "{id:?} floated: {:?}", near(&back));
     }
 
     let (min_size, max_size) = (window.min_size, window.max_size);
     let large = Command::SetLimits { window: id, min_size: Size::new(9000., 9000.), max_size: None };
     let back = after(vec![large, Command::SetLimits { window: id, min_size, max_size }]);
     if is_own(desktop, workspace) {
-        assert_eq!(near(&back), near(desktop), "{id:?} had no room");
+        assert!(is_centred(&back) || near(&back) == near(desktop), "{id:?} had no room: {:?}", near(&back));
     }
 
     let layout = |layout| Command::SetLayout { workspace, layout: Some(layout) };
@@ -1015,7 +1032,8 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
             was.over == small.over && was.given.is_none() && is_home
         };
         let mut picture = picture(back);
-        picture.retain(|(id, _)| lies(*id));
+        // One that is attached is where its window is.
+        picture.retain(|(id, _)| std::iter::successors(Some(*id), |id| desktop.attached_to(*id)).all(lies));
         picture
     };
     if rows().all(|on| is_own(desktop, on)) {
@@ -1170,4 +1188,29 @@ fn nor_a_seventh() {
 #[test]
 fn nor_an_eighth() {
     run(7000..7038);
+}
+
+/// A dialog that is on every workspace leaves its window behind in a strip.
+#[test]
+fn a_strip_that_is_not_shown_does_not_go_to_the_window_of_a_dialog_that_went_along() {
+    let mut desktop = Desktop::new();
+    let strip = Tiling { layout: &Scrolling, ..Tiling::default() };
+    desktop.apply(Command::SetRules(Rules { count: Count::Fixed(2), tiling: strip, ..Rules::default() }));
+    desktop.apply(Command::SetOutputs(vec![output(1)]));
+    let [first, second] = desktop.workspaces(o(1)).map(|w| w.id).collect::<Vec<_>>()[..] else { panic!() };
+    let mut known = Known::default();
+    let state = WindowState { sticky: true, ..WindowState::default() };
+    let dialog = NewWindow { parent: Some(w(1)), focus: false, state, ..window(7) };
+    let mut goes = |command: Command| {
+        known.learn(&desktop, &command);
+        desktop.apply(command);
+        hold(&desktop, &known);
+        let window = desktop.window(w(7)).map(|window| window.workspace);
+        (desktop.focus(), window, desktop.strip(first).unwrap().view)
+    };
+    (1..=6).for_each(|raw| _ = goes(Command::AddWindow(window(raw))));
+    let (_, _, end) = goes(Command::AddWindow(dialog));
+    assert!(end > 0.);
+    assert_eq!(goes(Command::ActivateWorkspace(second)), (Some(w(7)), Some(second), end));
+    assert_eq!(goes(Command::ActivateWorkspace(first)), (Some(w(7)), Some(first), 0.), "its window is in the picture");
 }

@@ -3,9 +3,14 @@
 //! lock's process says so on the socket it inherited, and with nothing else (`docs/design/displays.md`, "The lock").
 
 mod process;
+mod sleep;
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
+use dwerg_anim::Time;
 use dwerg_layout::OutputId;
 use dwerg_protocol::server::dwerg_lock_v1::{self, DwergLockV1};
 use dwerg_scene::{Color, NodeId};
@@ -20,7 +25,12 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::{State, desktop::Layer};
+pub(crate) use self::sleep::{LidSwitch, Night};
+use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
+
+/// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
+/// long: a driver that takes no frame can still take a mode.
+const REFUSES: Duration = Duration::from_secs(1);
 
 /// What is behind the lock's surfaces, and there without them.
 pub(crate) const PLAIN: Color = Color { r: 0., g: 0., b: 0., a: 1. };
@@ -34,6 +44,8 @@ pub struct Lock {
     /// The connection that can end the lock: that of the last process there was.
     client: Option<ClientId>,
     objects: Vec<DwergLockV1>,
+    /// When the machine slept last.
+    woke: Option<Time>,
 }
 
 /// How far the lock has come to be seen.
@@ -45,6 +57,10 @@ struct Covers {
     all: bool,
     /// Whoever asks logind has been told. It stays so when there is another display.
     told: bool,
+    /// When a display that has not shown it is switched off.
+    late: BTreeMap<OutputId, TimerId>,
+    /// Those that were.
+    put_out: BTreeSet<OutputId>,
 }
 
 impl State {
@@ -58,8 +74,11 @@ impl State {
     /// shown the lock may still show what was there before.
     pub fn shows_lock(&self) -> bool {
         self.lock.covers.as_ref().is_some_and(|covers| {
+            let outputs = self.outputs.ids();
             let covered = |output: &OutputId| covers.shown.contains(output) || self.is_off(*output);
-            self.outputs.ids().iter().all(covered) && !self.backend.shows_gone()
+            // A panel behind its lid is no output of the desktop any more, and can still be on.
+            let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
+            outputs.iter().all(covered) && !self.backend.outputs().iter().any(behind_lid) && !self.backend.shows_gone()
         })
     }
 
@@ -70,7 +89,7 @@ impl State {
             return tracing::error!("there is no program for the lock, so nothing is locked");
         }
         if self.begin_lock() {
-            self.start_lock();
+            self.start_lock_after_black();
         }
     }
 
@@ -104,9 +123,8 @@ impl State {
             pointer.unset_grab(self, serial, time);
         }
         self.lose_fingers();
-        if let Some(keyboard) = self.seats.keyboard_handle() {
-            keyboard.unset_grab(self);
-        }
+        self.tool_goes();
+        // The grab of an input method stays, for the session that comes back. No key of the lock goes there.
         self.layout_of_lock(true);
         self.refresh_focus();
         self.look_below_pointer();
@@ -117,10 +135,10 @@ impl State {
 
     /// The session is there again.
     pub(crate) fn end_lock(&mut self) {
-        if self.lock.covers.take().is_none() {
-            return;
-        }
-        self.tell_locked(false);
+        let Some(covers) = self.lock.covers.take() else { return };
+        covers.late.into_values().for_each(|timer| self.cancel(timer));
+        covers.put_out.into_iter().for_each(|output| self.light_again(output));
+        self.tell_bus(|bus| bus.locked(false));
         self.finish_lock_surfaces();
         self.lock_captures();
         self.layout_of_lock(false);
@@ -152,8 +170,56 @@ impl State {
 
     /// The pipe of an output is off. When it is on again it has another picture first.
     pub(crate) fn lock_dark(&mut self, output: OutputId) {
-        if let Some(covers) = &mut self.lock.covers {
-            covers.shown.remove(&output);
+        let Some(covers) = &mut self.lock.covers else { return };
+        covers.shown.remove(&output);
+        if covers.put_out.contains(&output) {
+            self.after(REFUSES, move |state| {
+                if state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output)) {
+                    state.light_again(output);
+                }
+            });
+        }
+    }
+
+    /// Lights a display that the lock had put out. A panel whose lid was closed since then is none now, and is lit when that
+    /// opens.
+    fn light_again(&mut self, output: OutputId) {
+        if self.outputs.info(output).is_some() {
+            self.power(output, true);
+        }
+    }
+
+    /// Has an eye on the displays that may still have the session on them.
+    fn watch_covers(&mut self) {
+        let Some(covers) = &self.lock.covers else { return };
+        let owes = |output: &OutputId| self.owes_lock(*output) && !self.is_off(*output);
+        // One that its driver does not switch off has been asked once, and that is all there is to do.
+        let owing = self.outputs.ids().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
+        let mut late: BTreeMap<_, _> = owing.map(|output| (output, covers.late.get(&output).copied())).collect();
+        for (output, timer) in &mut late {
+            if timer.is_none() {
+                let output = *output;
+                *timer = Some(self.after(REFUSES, move |state| state.shows_no_lock(output)));
+            }
+        }
+        let Some(covers) = &mut self.lock.covers else { return };
+        let late = late.into_iter().filter_map(|(output, timer)| Some((output, timer?))).collect();
+        let before = std::mem::replace(&mut covers.late, late);
+        let over: Vec<_> = before.into_iter().filter(|(output, _)| !covers.late.contains_key(output)).collect();
+        over.into_iter().for_each(|(_, timer)| self.cancel(timer));
+    }
+
+    fn shows_no_lock(&mut self, output: OutputId) {
+        // While another session has the displays nothing can be shown, and nothing of this one is.
+        let seen = self.backend.shows(output);
+        let Some(covers) = &mut self.lock.covers else { return };
+        covers.late.remove(&output);
+        if seen {
+            covers.put_out.insert(output);
+            tracing::error!(?output, "a display does not show the lock, so it is switched off for a moment");
+            self.power(output, false);
+        } else {
+            self.watch_covers();
         }
     }
 
@@ -164,14 +230,17 @@ impl State {
             covers.shown.retain(|output| outputs.contains(output));
         }
         self.watch_lock();
+        self.watch_covers();
         let all = self.shows_lock();
         let Some(covers) = &mut self.lock.covers else { return };
         if std::mem::replace(&mut covers.all, all) != all && all {
             self.lock.objects.iter().for_each(DwergLockV1::covered);
             if !std::mem::replace(&mut covers.told, true) {
-                self.tell_locked(true);
+                self.tell_bus(|bus| bus.locked(true));
+                self.start_waiting_lock();
             }
         }
+        self.lets_sleep();
     }
 
     /// A process that may end the lock has connected. One that came before can not any more.
@@ -227,6 +296,19 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 object.wait(wait.as_millis() as u32);
             }
             dwerg_lock_v1::Request::Unlock => {
+                if state.sleep.is_some() {
+                    tracing::info!("the machine falls asleep, so the lock is asked for again when it wakes");
+                    state.lock_tries(Duration::ZERO, false);
+                    // It ends this connection, which libwayland cannot do in the middle of a request on it.
+                    let asked = client.id();
+                    state.handle.insert_idle(move |state| {
+                        if state.is_locked() && state.lock.client == Some(asked) {
+                            state.start_lock();
+                        }
+                    });
+                    return;
+                }
+                state.still_types();
                 state.end_lock();
                 state.lock_ends();
             }

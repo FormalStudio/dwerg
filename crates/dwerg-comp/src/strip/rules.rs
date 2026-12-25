@@ -1,9 +1,17 @@
 //! What the user's file says of layouts, as the model takes it.
 
-use dwerg_layout::{Command, Dwindle, Follow, Free, Layout, Rules, Tiling};
-use dwerg_settings::{Settings, TilingLayout};
+use dwerg_layout::{Command, Dwindle, Follow, Free, Layout, OutputId, Rules, Tiling};
+use dwerg_settings::{Monitor, Settings, TilingLayout, of_monitors};
 
-use crate::State;
+use crate::{State, backend::OutputInfo};
+
+/// The layouts there are, in the order they are shown in.
+pub(super) const LAYOUTS: [&dyn Layout; 3] = [&Free, &Dwindle, &dwerg_layout::Scrolling];
+
+/// A layout by its name in the settings.
+pub(super) fn named(name: &str) -> Option<&'static dyn Layout> {
+    LAYOUTS.into_iter().find(|layout| layout.name() == name)
+}
 
 fn layout(name: TilingLayout) -> &'static dyn Layout {
     match name {
@@ -14,11 +22,18 @@ fn layout(name: TilingLayout) -> &'static dyn Layout {
 }
 
 /// Only what the settings say is another one.
-fn rules(settings: &Settings, now: &Rules) -> Rules {
+fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, now: &Rules) -> Rules {
     let said = &settings.tiling;
     let tiling = Tiling {
         layout: layout(said.layout),
         together: said.together,
+        displays,
+        workspaces: settings
+            .workspaces
+            .layout
+            .iter()
+            .filter_map(|one| Some((one.workspace?, layout(one.layout?))))
+            .collect(),
         gap: said.gap,
         outer_gap: said.outer_gap,
         widths: said.widths.clone(),
@@ -27,7 +42,6 @@ fn rules(settings: &Settings, now: &Rules) -> Rules {
             dwerg_settings::Follow::Least => Follow::Least,
             dwerg_settings::Follow::Centre => Follow::Centre,
         },
-        ..now.tiling.clone()
     };
     Rules { tiling, ..now.clone() }
 }
@@ -35,7 +49,32 @@ fn rules(settings: &Settings, now: &Rules) -> Rules {
 impl State {
     /// There are other settings.
     pub(crate) fn rules_changed(&mut self) {
-        self.apply(Command::SetRules(rules(&self.settings, self.desktop.layout().rules())));
+        let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
+        let said = &self.settings.display;
+        let of = ids.into_iter().zip(of_monitors(said, &monitors));
+        let of = of.filter_map(|(id, at)| Some((id, layout(said.get(at?)?.layout?))));
+        // The first one counts.
+        let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).chain(of).collect();
+        self.apply(Command::SetRules(rules(&self.settings, displays, self.desktop.layout().rules())));
+    }
+
+    /// These displays are about to be there. One that goes is still known: its windows may wait for it, laid out as they
+    /// were.
+    pub(crate) fn displays_come(&mut self, all: &[OutputInfo]) {
+        let mut others = false;
+        for OutputInfo { id, identity, .. } in all {
+            let monitor = Monitor {
+                make: identity.maker.clone(),
+                model: identity.model.clone(),
+                serial: identity.serial.clone(),
+                connector: identity.connector.clone(),
+            };
+            others |= self.strips.monitors.insert(*id, monitor.clone()) != Some(monitor);
+        }
+        // Before they are there, so that no window gets a size of another layout first.
+        if others && !self.settings.display.is_empty() {
+            self.rules_changed();
+        }
     }
 }
 
@@ -47,10 +86,8 @@ mod tests {
 
     #[test]
     fn what_the_settings_do_not_say_stays() {
-        let tiling = Tiling { workspaces: vec![(2, &Dwindle)], gap: 9., ..Tiling::default() };
-        let now = Rules { count: Count::Fixed(4), displays: Displays::Separate, tiling, ..Rules::default() };
-        let next = rules(&Settings::default(), &now);
-        assert_eq!((next.tiling.gap, &next.tiling.workspaces), (0., &now.tiling.workspaces));
+        let now = Rules { count: Count::Fixed(4), displays: Displays::Separate, ..Rules::default() };
+        let next = rules(&Settings::default(), Vec::new(), &now);
         assert_eq!((next.count, next.displays), (now.count, now.displays));
     }
 }

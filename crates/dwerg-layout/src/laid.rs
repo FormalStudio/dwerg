@@ -252,6 +252,11 @@ impl Desktop {
         self.laid.get(&workspace).map(|laid| laid.layout)
     }
 
+    /// Whether that was chosen for this workspace with [`Command::SetLayout`].
+    pub fn has_own_layout(&self, workspace: WorkspaceId) -> bool {
+        self.laid.get(&workspace).is_some_and(|laid| laid.chosen.is_some())
+    }
+
     /// How the windows of a workspace share it.
     pub fn arrangement(&self, workspace: WorkspaceId) -> Option<&Arrangement> {
         self.laid.get(&workspace).map(|laid| &laid.now.arrangement)
@@ -950,7 +955,7 @@ impl Desktop {
 
     /// Uses a window that a button or a finger is down on, with its strip where it is.
     pub(crate) fn press(&mut self, id: WindowId) {
-        self.go_to(id);
+        self.use_there(id);
         let pressing = self.lineage(id).find_map(|window| {
             let strip = self.strip(window.workspace)?;
             let left = strip.column(window.id)?.x - strip.view;

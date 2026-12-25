@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{direction::key, *};
+use super::{bar::is_there, direction::key, *};
 use crate::wm::{ESCAPE, button, grab, pointer};
 
 const CTRL: u32 = 29;
@@ -189,6 +189,7 @@ fn a_strip_goes_on_under_a_window_at_its_edge() {
         assert!(steps.iter().all(|way| (way - step).abs() < step / 5.), "{x}: {steps:?}");
         assert!((ways[29] - from - 29. * step).abs() < 2. * step, "{x}: {} from {from}", ways[29]);
         assert_eq!(tiles.desk.report().windows.last().unwrap().0, 6, "it is still in use");
+        assert!(is_there(&tiles), "the bar shows where");
         tap(&tiles, ESCAPE);
         lets_go(&mut tiles);
         assert_eq!(places(&tiles), was);
@@ -196,7 +197,8 @@ fn a_strip_goes_on_under_a_window_at_its_edge() {
 
     carry(&mut tiles, 6, (900., 10.), (0., 400.));
     tiles.desk.advance(ms(16));
-    (0..200).for_each(|_| tiles.desk.advance(ms(16)));
+    // The bar goes a second after it.
+    (0..300).for_each(|_| tiles.desk.advance(ms(16)));
     assert_eq!((left(&tiles, 1), left(&tiles, 2)), (0., 640.), "to the first one and no farther");
     let (cost, _) = tiles.frames(1, 480);
     assert_eq!(cost.frames.iter().filter(|frame| frame.output == 1).count(), 0, "and there it rests");

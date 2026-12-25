@@ -131,6 +131,10 @@ impl State {
             let output = self.window_output(id).and_then(|output| self.outputs.rect(output));
             let Some((window, output)) = self.desktop.layout().window(id).zip(output) else { continue };
             let rect = window.rect;
+            // It can have got another size meanwhile.
+            if !minimized && self.waits_for_picture(id) {
+                self.stretch_until_answered(id, self.moment());
+            }
             // One as large as its output only fades.
             let away = if rect.size() == output.size() || self.settings.motion.reduced {
                 Pose::GONE

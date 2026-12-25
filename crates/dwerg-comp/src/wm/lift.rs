@@ -8,8 +8,7 @@ use dwerg_layout::{Command, OutputId, Picker, Point, Rect, View, WindowId, Works
 use dwerg_scene::{Content, Corners, Node, NodeId, Value};
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 
-use super::mark::ACCENT;
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, accent::ACCENT, desktop::Layer};
 
 /// The longer side of a window in the hand, unless it is smaller already, and how much of it is seen.
 const LARGEST: f64 = 256.;

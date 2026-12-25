@@ -14,6 +14,7 @@ mod hanging;
 mod held;
 mod icon;
 mod label;
+mod layouts;
 pub mod lock;
 pub mod look;
 mod menu;

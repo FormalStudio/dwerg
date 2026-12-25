@@ -31,6 +31,14 @@ pub(super) fn recognise(stream: &UnixStream, home: Option<&Path>, known: impl Fn
     if peer.runs() { program } else { Program::default() }
 }
 
+/// The number of a process, while it is there.
+pub(super) fn number(process: &OwnedFd) -> Option<i32> {
+    let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", process.as_raw_fd())).ok()?;
+    let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?.trim().parse().ok()?;
+    // 0 is a process that this one cannot see, and -1 one that is gone.
+    (pid > 0).then_some(pid)
+}
+
 /// A process, held on to so that its number stays its own.
 struct Peer {
     fd: OwnedFd,
@@ -40,10 +48,8 @@ struct Peer {
 impl Peer {
     fn of(stream: &UnixStream) -> Option<Self> {
         let fd = pidfd(stream)?;
-        let info = fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd())).ok()?;
-        let pid = info.lines().find_map(|line| line.strip_prefix("Pid:"))?.trim().parse::<i32>().ok()?;
-        // 0 is a process that this one cannot see, and -1 one that is gone.
-        (pid > 0).then(|| Self { fd, dir: format!("/proc/{pid}").into() })
+        let pid = number(&fd)?;
+        Some(Self { fd, dir: format!("/proc/{pid}").into() })
     }
 
     /// A pidfd can be read once its process has ended.

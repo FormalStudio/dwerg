@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""What the shell keeps in memory and in the GPU, at two commits, in the same scenes: alone, and with seven popups kept ready.
+
+  dev/lab/shell-memory                 with Mesa's software renderer, in the build container. No GPU is measured
+  dev/lab/shell-memory --gpu <ssh>     on the GPU of another machine, without lighting a display or opening a window on it
+
+Each number is taken in use, a second after the popups have been open, and at rest, 25 seconds later:
+
+  pss, private    the process's memory in MB, by smaps_rollup. private is Anonymous
+  buffers         RssShmem in MB. What is drawn in software is shared with the compositor there; 0 with a GPU
+  asked           MB in buffers and textures that GPUI has asked wgpu for and not given back, counted in wgpu's create_buffer
+                  and create_texture. The same on every driver. Not in it: swapchains, and what wgpu and the driver add
+  gpu             drm-total in MB, by the driver's fdinfo, each open file once. Only with --gpu
+"""
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BEFORE = "f144d7cca883"
+AFTER = "effe4ba31429"
+SCENES = {"the shell alone": "dwerg-shell", "with seven popups": "kept"}
+PROGRAMS = {"dwerg-desk": "dwerg-desk", "dwerg-shell": "dwerg-shell", "kept": "examples/kept"}
+POPUPS = ["quick-settings", "calendar", "emoji", "now-playing"]
+OUTPUTS = ["3024x1964@60*2", "3840x2160@60*2"]
+MB = 1 << 20
+
+WGPU = "30.0.2"
+ASKED = """
+pub(crate) fn asked(kind: &str, label: &str, bytes: i64) {
+    use std::io::Write;
+    static LOG: std::sync::OnceLock<Option<std::fs::File>> = std::sync::OnceLock::new();
+    let open = || std::fs::File::options().append(true).open(std::env::var_os("WGPU_ASKED")?).ok();
+    if let Some(mut log) = LOG.get_or_init(open).as_ref() {
+        let _ = log.write_all(alloc::format!("{bytes} {kind} {label}\\n").as_bytes());
+    }
+}
+
+fn bytes_of<L, V>(desc: &wgt::TextureDescriptor<L, V>) -> i64 {
+    let level = |level| desc.mip_level_size(level).map_or(0, |size| desc.format.theoretical_memory_footprint(size));
+    ((0..desc.mip_level_count).map(level).sum::<u64>() * u64::from(desc.sample_count)) as i64
+}
+"""
+# Each is (file, text that is there once, what comes in its place).
+COUNT = [
+    ("src/resource.rs", "impl Drop for Buffer {\n", ASKED + "\nimpl Drop for Buffer {\n"),
+    ("src/resource.rs", """            raw.dispose(self.device.raw());
+        }
+
+        if let Some(raw) = self.raw.take() {
+""", """            raw.dispose(self.device.raw());
+        }
+
+        if let Some(raw) = self.raw.take() {
+            asked("buffer", &self.label, -(self.size as i64));
+"""),
+    ("src/resource.rs", """        let destroyed = {
+            let mut snatch_guard = device.snatchable_lock.write();
+
+            let raw = match self.raw.snatch(&mut snatch_guard) {
+                Some(raw) => raw,
+""", """        let destroyed = {
+            let mut snatch_guard = device.snatchable_lock.write();
+
+            let raw = match self.raw.snatch(&mut snatch_guard) {
+                Some(raw) => {
+                    asked("buffer", &self.label, -(self.size as i64));
+                    raw
+                }
+"""),
+    ("src/device/resource.rs", "        let buffer = Buffer {\n            raw: Snatchable::new(buffer),\n            device: self.clone(),\n            usage: desc.usage,\n            size: desc.size,\n            initialization_status: RwLock::new(\n                rank::BUFFER_INITIALIZATION_STATUS,\n                BufferInitTracker::new(aligned_size),\n",
+     "        resource::asked(\"buffer\", &desc.label.to_string(), desc.size as i64);\n        let buffer = Buffer {\n            raw: Snatchable::new(buffer),\n            device: self.clone(),\n            usage: desc.usage,\n            size: desc.size,\n            initialization_status: RwLock::new(\n                rank::BUFFER_INITIALIZATION_STATUS,\n                BufferInitTracker::new(aligned_size),\n"),
+    ("src/resource.rs", "        init: bool,\n    ) -> Self {\n        Texture {\n", """        init: bool,
+    ) -> Self {
+        if matches!(inner, TextureInner::Native { .. }) {
+            asked("texture", &desc.label.to_string(), bytes_of(desc));
+        }
+        Texture {
+"""),
+    ("src/resource.rs", "        if let Some(TextureInner::Native { raw }) = self.inner.take().maybe_valid() {\n",
+     "        if let Some(TextureInner::Native { raw }) = self.inner.take().maybe_valid() {\n            asked(\"texture\", &self.desc.label, -bytes_of(&self.desc));\n"),
+    ("src/resource.rs", "                Some(TextureInner::Native { raw }) => raw,\n                Some(TextureInner::Surface { .. }) => {\n", """                Some(TextureInner::Native { raw }) => {
+                    asked("texture", &self.desc.label, -bytes_of(&self.desc));
+                    raw
+                }
+                Some(TextureInner::Surface { .. }) => {
+"""),
+]
+HARDWARE = [("crates/dwerg-render/src/renderer.rs", ".find(EGLDevice::is_software)",
+             '.find(|device| device.is_software() != std::env::var_os("DWERG_HARDWARE").is_some())')]
+
+
+def edit(folder, edits):
+    for name, old, new in edits:
+        text = (folder / name).read_text()
+        if text.count(old) != 1:
+            raise SystemExit(f"{folder / name} has this {text.count(old)} times and not once:\n{old}")
+        (folder / name).write_text(text.replace(old, new))
+
+
+def checkout(repo, commit):
+    """The files of a commit in a folder of their own, with both edits. dev/box shows a container that folder only."""
+    folder = repo / "target/shell-memory" / commit
+    if not folder.exists():
+        # The container's user may be another one, and what it makes in here is renamed later.
+        (folder / "target").mkdir(parents=True)
+        files = subprocess.run(["git", "-C", repo, "archive", commit], stdout=subprocess.PIPE, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", folder], input=files, check=True)
+        edit(folder, HARDWARE)
+    return folder
+
+
+def with_count(folder, box):
+    """wgpu-core as it is published, with the count."""
+    copy = folder / "target/wgpu-core"
+    if not copy.exists():
+        source = f"/cache/cargo/registry/src/*/wgpu-core-{WGPU}"
+        box("sh", "-c", f"cargo fetch --locked --quiet && cp -r {source} target/wgpu-core.new && chmod -R a+rwX target/wgpu-core.new")
+        edit(folder / "target/wgpu-core.new", COUNT)
+        (folder / "target/wgpu-core.new").rename(copy)
+    return "--config 'patch.crates-io.wgpu-core.path=\"/src/target/wgpu-core\"'"
+
+
+def build(repo, commit, machine):
+    """Returns the folder with the programs, for this machine or for one with another processor."""
+    folder = checkout(repo, commit)
+    box = lambda *command: subprocess.run([folder / "dev/box", *command], check=True, cwd=folder, env=os.environ | {
+        "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0"})
+    command = f"cargo build {with_count(folder, box)} --package dwerg-test --package dwerg-shell --bin dwerg-desk --bin dwerg-shell --example kept"
+    if machine == os.uname().machine:
+        box("sh", "-c", command)
+        built = folder / "target/debug"
+    else:
+        vm = cross(folder)
+        vm.cross(command)
+        built = folder / f"target/vm/build/{vm.TARGET}/debug"
+    programs = folder / "programs" / machine
+    programs.mkdir(parents=True, exist_ok=True)
+    for name, path in PROGRAMS.items():
+        shutil.copy(built / path, programs / name)
+    return programs
+
+
+def cross(folder):
+    """dev/vm/run, which builds for ARM. The libraries to link against are those of the ARM build image."""
+    from importlib.machinery import SourceFileLoader
+    from importlib.util import module_from_spec, spec_from_loader
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("vm", str(folder / "dev/vm/run"))
+    vm = module_from_spec(spec_from_loader("vm", loader))
+    loader.exec_module(vm)
+    root = folder / "target/vm/sysroot"
+    if not (root / "usr/lib/crt1.o").exists():
+        digest = subprocess.run(["sha256sum", folder / "dev/Dockerfile"], capture_output=True, text=True, check=True).stdout[:16]
+        image = f"ghcr.io/formalstudio/dwerg-ci:arm64-{digest}"
+        subprocess.run(["docker", "pull", "--quiet", "--platform", "linux/arm64", image], check=True)
+        container = subprocess.run(["docker", "create", "--platform", "linux/arm64", image, "true"], capture_output=True, text=True, check=True).stdout.strip()
+        try:
+            root.mkdir(parents=True, exist_ok=True)
+            subprocess.run(f"docker export {container} | tar -x -C {shlex.quote(str(root))} --exclude='usr/lib/libLLVM*' --exclude='usr/lib/*/*' "
+                           "--wildcards 'usr/include/*' 'usr/share/pkgconfig/*' 'usr/lib/*.so*' 'usr/lib/*crt*.o' 'usr/lib/libc_nonshared.a'",
+                           shell=True, check=True)
+            subprocess.run(f"docker export {container} | tar -x -C {shlex.quote(str(root))} --wildcards 'usr/lib/pkgconfig/*'", shell=True, check=True)
+        finally:
+            subprocess.run(["docker", "rm", container], stdout=subprocess.DEVNULL)
+            subprocess.run(["docker", "rmi", image], stdout=subprocess.DEVNULL)
+        (root / "lib").symlink_to("usr/lib")
+    return vm
+
+
+def memory(pid, asked, gpu):
+    smaps, status = (Path(f"/proc/{pid}/{name}").read_text() for name in ("smaps_rollup", "status"))
+    kilobytes = lambda text, name: int(re.search(rf"^{name}:\s+(\d+)", text, re.M)[1]) / 1024
+    lines = [line.split(" ", 2) for line in asked.read_text().splitlines()]
+    labels = {}
+    for size, kind, label in lines:
+        labels[f"{kind} {label}"] = labels.get(f"{kind} {label}", 0) + int(size)
+    numbers = {"pss": kilobytes(smaps, "Pss"), "private": kilobytes(smaps, "Anonymous"), "buffers": kilobytes(status, "RssShmem"),
+               "asked": sum(labels.values()) / MB}
+    if gpu:
+        clients = {}
+        for file in Path(f"/proc/{pid}/fdinfo").iterdir():
+            try:
+                text = file.read_text()
+            except OSError:
+                continue
+            if found := re.search(r"drm-client-id:\s+(\d+)", text):
+                clients[found[1]] = text
+        units = {"": 1, "KiB": 1 << 10, "MiB": MB}
+        sizes = [m for text in clients.values() for m in re.findall(r"^drm-total-\w+:[ \t]+(\d+)[ \t]*(\w*)$", text, re.M)]
+        if not sizes:
+            raise SystemExit("the shell has no file of a GPU that says how much it takes")
+        numbers["gpu"] = sum(int(size) * units[unit] for size, unit in sizes) / MB
+    return numbers, {label: size / MB for label, size in labels.items() if size}
+
+
+def measure(programs, scene, gpu):
+    """One scene, once. Runs on the machine that is measured, and needs nothing there but Python and Mesa."""
+    with tempfile.TemporaryDirectory(prefix="dwerg-memory-") as run:
+        run = Path(run)
+        asked, log = run / "asked", run / "log"
+        asked.touch()
+        env = {"PATH": "/usr/bin", "LANG": "C.UTF-8", "HOME": run, "XDG_DATA_DIRS": "/usr/share", "RUST_LOG": "warn,gpui_wgpu=info",
+               "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent", "LP_NATIVE_VECTOR_WIDTH": "128", "WGPU_ASKED": asked}
+        env |= {f"XDG_{name}": run for name in ("RUNTIME_DIR", "CONFIG_HOME", "DATA_HOME", "CACHE_HOME", "STATE_HOME")}
+        if gpu:
+            env["DWERG_HARDWARE"] = "1"
+        with log.open("w") as output:
+            desk = subprocess.Popen([programs / "dwerg-desk", run / "control", "wayland-memory", "real", *OUTPUTS, "--", programs / SCENES[scene]],
+                                    env=env, stdout=output, stderr=output, stdin=subprocess.DEVNULL)
+        try:
+            return drive(run, desk, asked, gpu, POPUPS if SCENES[scene] == "kept" else [])
+        except Exception as error:
+            raise SystemExit(f"{scene}: {error!r}\n{log.read_text()[-3000:]}")
+        finally:
+            desk.kill()
+            desk.wait()
+
+
+def drive(run, desk, asked, gpu, popups):
+    end = time.time() + 60
+    stream = socket.socket(socket.AF_UNIX)
+    while stream.connect_ex(str(run / "control")):
+        if desk.poll() is not None or time.time() > end:
+            raise RuntimeError("the compositor has not started")
+        time.sleep(.01)
+    stream = stream.makefile("rw")
+
+    def ask(command):
+        stream.write(json.dumps(command) + "\n")
+        stream.flush()
+        reply = json.loads(stream.readline())
+        if isinstance(reply, dict) and "failed" in reply:
+            raise RuntimeError(reply)
+        return reply
+
+    # The bars of both, the dash, and of the example five popups and two OSDs.
+    wanted = 3 + (7 if popups else 0)
+    while True:
+        report = ask("report")["report"]
+        drawn = [surface for surface in report["surfaces"] if surface["picture"]]
+        if len(drawn) >= wanted:
+            break
+        if time.time() > end:
+            raise RuntimeError(f"{len(drawn)} surfaces are drawn and not {wanted}: {[(s['role'], s['name']) for s in drawn]}")
+        time.sleep(.1)
+    for name in popups:
+        for _ in range(2):
+            ask({"toggle": {"name": name}})
+            time.sleep(.4)
+    time.sleep(1)
+    used = memory(report["shell"], asked, gpu)
+    time.sleep(25)
+    # The clock draws the bars as a minute begins, and they keep their buffers for ten seconds after that.
+    time.sleep(max(0, 12 - time.time() % 60))
+    rest = memory(report["shell"], asked, gpu)
+    driver = sorted(set(re.findall(r"Selected GPU adapter[^\n]*|Using[^\n]*adapter[^\n]*", (run / "log").read_text())))
+    return {"use": used, "rest": rest, "driver": driver, "surfaces": len(drawn)}
+
+
+def show(results, times):
+    """Medians, with the least and the most where they are apart."""
+    names = list(results[0]["use"][0])
+    print("| Scene | | Commit | " + " | ".join(names) + " |\n| --- | --- | --- |" + " --- |" * len(names))
+    for scene in SCENES:
+        for when, title in (("use", "in use"), ("rest", "at rest")):
+            for commit in dict.fromkeys(r["commit"] for r in results):
+                cells = []
+                for name in names:
+                    all = sorted(r[when][0][name] for r in results if (r["scene"], r["commit"]) == (scene, commit))
+                    spread = f" ({all[0]:.1f} to {all[-1]:.1f})" if all[-1] - all[0] >= .1 else ""
+                    cells.append(f"{statistics.median(all):.1f}{spread}")
+                print(f"| {scene} | {title} | {commit[:8]} | " + " | ".join(cells) + " |")
+    print(f"\nEach {times} times, on {results[0]['machine']}. The largest that GPUI asked for, in MB:")
+    for r in results[::times]:
+        for when in ("use", "rest"):
+            large = sorted(r[when][1].items(), key=lambda pair: -pair[1])[:6]
+            print(f"  {r['scene']}, {r['commit'][:8]}, {when}: " + ", ".join(f"{label} {size:.2f}" for label, size in large))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--gpu", metavar="SSH", help="the machine whose GPU is measured, as ssh knows it")
+    parser.add_argument("--lock", help="a file on that machine to hold with flock while it is measured")
+    parser.add_argument("--before", default=BEFORE)
+    parser.add_argument("--after", default=AFTER)
+    parser.add_argument("--times", type=int, default=2)
+    parser.add_argument("--build", metavar="MACHINE", help="only build, for x86_64 or aarch64")
+    parser.add_argument("--measure", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.measure:
+        # One after the other: Pss divides a page by how many processes have it, and two runs have the same programs.
+        print(json.dumps([measure(Path(programs).resolve(), scene, bool(args.gpu)) for programs, scene in json.loads(args.measure)]))
+        return
+    repo = Path(__file__).resolve().parent.parent.parent
+    remote = lambda command, **options: subprocess.run(["ssh", args.gpu, f"bash -c {shlex.quote(command)}"], check=True, **options)
+    machine = args.build or os.uname().machine
+    if args.gpu:
+        machine = remote("uname -m", capture_output=True, text=True).stdout.strip()
+    commits = [subprocess.run(["git", "-C", repo, "rev-parse", c], capture_output=True, text=True, check=True).stdout.strip() for c in (args.before, args.after)]
+    programs = {commit: build(repo, commit, machine) for commit in commits}
+    if args.build:
+        return
+    runs = [(commit, scene) for scene in SCENES for commit in commits for _ in range(args.times)]
+    away = None
+    try:
+        if args.gpu:
+            away = remote("mktemp -d /var/tmp/dwerg-memory.XXXXXX", capture_output=True, text=True).stdout.strip()
+            for commit, folder in programs.items():
+                files = subprocess.run(["tar", "-c", "-C", folder, "."], stdout=subprocess.PIPE, check=True).stdout
+                remote(f"mkdir {away}/{commit} && tar -x -C {away}/{commit}", input=files)
+            remote(f"cat >{away}/shell-memory", input=Path(__file__).read_bytes())
+            jobs = shlex.quote(json.dumps([(f"{away}/{commit}", scene) for commit, scene in runs]))
+            lock = f"flock -w 600 {shlex.quote(args.lock)} " if args.lock else ""
+            command = f"{lock}timeout {len(runs) * 120} python3 {away}/shell-memory --gpu here --measure {jobs}"
+            said = remote(command, stdout=subprocess.PIPE, text=True).stdout
+        else:
+            inside = lambda path: "/src/" + str(path.relative_to(repo))
+            jobs = json.dumps([(inside(programs[commit]), scene) for commit, scene in runs])
+            said = subprocess.run([repo / "dev/box", "python3", inside(Path(__file__).resolve()), "--measure", jobs],
+                                  stdout=subprocess.PIPE, text=True, check=True).stdout
+    finally:
+        if away and away.startswith("/var/tmp/dwerg-memory."):
+            remote(f"rm -r {away}")
+    results = [result | {"scene": scene, "commit": commit, "machine": machine} for (commit, scene), result in zip(runs, json.loads(said))]
+    print("Drawn by " + ("the machine's GPU" if args.gpu else "Mesa's software renderer. No GPU driver was measured") + ".\n")
+    show(results, args.times)
+    (repo / "target/shell-memory/results.json").write_text(json.dumps(results, indent=1))
+
+
+if __name__ == "__main__":
+    main()

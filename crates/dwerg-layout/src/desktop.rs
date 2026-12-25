@@ -351,11 +351,7 @@ impl Desktop {
             }
             Command::ActivateWindow(id) => self.activate(id),
             Command::Focus(None) => self.focus = None,
-            Command::Focus(Some(id)) => {
-                if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
-                    self.set_focus(id);
-                }
-            }
+            Command::Focus(Some(id)) => self.use_there(id),
             Command::Raise(id) => self.raise(id),
             Command::ActivateWorkspace(id) => self.activate_workspace(id),
             Command::MoveToWorkspace { window, workspace } => self.move_family(window, workspace),
@@ -718,6 +714,13 @@ impl Desktop {
         self.set_focus(id);
     }
 
+    /// Uses a window where it lies.
+    pub(crate) fn use_there(&mut self, id: WindowId) {
+        if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
+            self.set_focus(id);
+        }
+    }
+
     fn activate_workspace(&mut self, id: WorkspaceId) {
         if self.workspaces.iter().any(|w| w.id == id) {
             self.show(id);
@@ -908,6 +911,7 @@ mod tests {
             state: WindowState::default(),
             focus: true,
             listed: true,
+            sized: false,
             floats: None,
             modal: false,
         }

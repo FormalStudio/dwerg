@@ -2,12 +2,13 @@
 
 use dwerg_comp::control::Command;
 use dwerg_test::{Desk, Image};
+use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
-use super::effects::open;
+use super::{carry, effects::open};
 use crate::windows::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
-    ms, rgba,
+    ms, rgba, shell, window_at,
 };
 
 const ALL: [f64; 4] = [0., 0., 1280., 800.];
@@ -134,6 +135,9 @@ fn a_window_that_turns_on_its_way_does_not_jump() {
     let turned = seen(&desk.capture(1));
     let apart = [0, 1, 2, 3].map(|i| (turned[i] - there[i]).abs());
     assert!(apart.iter().all(|apart| *apart < 120.), "{there:?} {turned:?}");
+    desk.advance(ms(8));
+    let on = seen(&desk.capture(1));
+    assert!(on[2] > there[2] && on[3] > there[3], "it goes on as it was before it turns: {there:?} {on:?}");
     desk.advance(ms(600));
     assert_eq!(seen(&desk.capture(1)), REST);
 }
@@ -154,4 +158,90 @@ fn with_reduced_motion_only_the_pictures_fade() {
     assert!(is_mixed(&desk.capture(1)));
     desk.advance(ms(60));
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
+}
+
+#[test]
+fn a_window_that_gets_another_size_while_it_is_minimized_goes_on_to_the_corner() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(60));
+    let there = seen(&desk.capture(1));
+    assert!(there[2] < 380., "{there:?}");
+    window.toplevel.set_maximized();
+    app.sync();
+    for _ in 0..25 {
+        desk.advance(ms(16));
+        let image = desk.capture(1);
+        assert!(image.bounds(rgba(BLUE)).is_none_or(|[.., width, _]| width <= there[2]), "{:?}", seen(&image));
+    }
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None);
+}
+
+/// Its app draws nothing while it is minimized, and has as long as any other from when it is seen.
+#[test]
+fn a_window_that_got_its_size_while_it_was_minimized_is_stretched_when_it_comes_back() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(600));
+    window.toplevel.set_maximized();
+    app.sync();
+    desk.advance(ms(2_000));
+    let mut shell = shell(&desk);
+    shell.bind::<ZwlrForeignToplevelManagerV1>();
+    shell.sync();
+    shell.heard.listed[0].activate(&shell.seat);
+    shell.sync();
+    desk.advance(ms(900));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
+    desk.advance(ms(200));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some([0., 0., 400., 200.]));
+}
+
+#[test]
+fn a_window_that_is_stretched_goes_straight_to_the_corner() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    carry(&desk, &mut app, &window, (450., 320.), (1270., 400.));
+    desk.advance(ms(500));
+    assert_eq!(seen(&desk.capture(1)), [640., 0., 640., 800.], "its app has not answered");
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(60));
+    let [left, _, width, _] = seen(&desk.capture(1));
+    assert!((10. ..600.).contains(&width) && (left - width).abs() < 12., "{left} {width}");
+}
+
+/// The old picture is only looked at.
+#[test]
+fn the_pointer_goes_through_an_old_picture_where_the_new_one_lets_it() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let behind = window_at(&desk, &mut app, "behind", (100., 100.), (200, 200), RED);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_maximized();
+    app.sync();
+    desk.advance(ms(600));
+    let region = app.compositor.create_region(&app.handle, ());
+    region.add(640, 0, 640, 800);
+    window.surface.set_input_region(Some(&region));
+    answer(&mut app, &window, (1280, 800), GREEN);
+    desk.advance(ms(50));
+    assert!(is_mixed(&desk.capture(1)));
+    app.forget();
+    desk.control(&Command::Pointer { x: 200., y: 200. });
+    app.sync();
+    let entered = app.last(&app.pointer, "Enter").map(ToOwned::to_owned).unwrap_or_default();
+    assert!(entered.contains(&format!("{:?}", behind.surface)), "{entered}");
 }
