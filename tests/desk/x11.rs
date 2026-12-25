@@ -67,6 +67,41 @@ fn seen(desk: &Desk, color: u32) -> Option<[f64; 4]> {
     desk.capture(1).bounds(rgba(color))
 }
 
+/// Whether there is something around the window at a place that its app did not draw, and at its corner.
+fn is_framed(desk: &Desk, (x, y, width, height): Place) -> (bool, bool) {
+    let [bare, framed] = [false, true].map(|on| {
+        desk.control(&Command::Settings { toml: format!("windows.round-corners = {on}") });
+        desk.frame();
+        desk.capture(1)
+    });
+    let (left, top) = (x as u32, y as u32);
+    let differs = |x: u32, y: u32| bare.at(x, y) != framed.at(x, y);
+    (differs(left + u32::from(width) / 2, top + u32::from(height) + 1), differs(left, top))
+}
+
+#[test]
+fn a_window_has_a_frame_and_a_menu_or_a_maximized_one_has_none() {
+    let desk = Desk::start(&["1280x800"]);
+    let app = x11_app(&desk);
+    let place = (300, 200, 400, 300);
+    let window = app.window("window", place, BLUE);
+    let place = open(&desk, &app, window, "window");
+    assert_eq!(is_framed(&desk, place), (true, true));
+    app.ask_state(window, true, ["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"]);
+    desk.advance(ms(1000));
+    let [bare, framed] = [false, true].map(|on| {
+        desk.control(&Command::Settings { toml: format!("windows.round-corners = {on}") });
+        desk.frame();
+        desk.capture(1)
+    });
+    assert!(bare == framed);
+    app.ask_state(window, false, ["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"]);
+    app.menu("menu", (350, 250, 200, 150), RED);
+    desk.until("the menu is there", |_| desk.capture(1).at(400, 300) == rgba(RED));
+    desk.advance(ms(1000));
+    assert_eq!(is_framed(&desk, (350, 250, 200, 150)), (false, false));
+}
+
 fn floats((x, y, width, height): Place) -> [f64; 4] {
     [x.into(), y.into(), width.into(), height.into()]
 }
@@ -336,7 +371,7 @@ fn a_window_that_skips_the_taskbar_is_used_by_a_click_and_in_no_list() {
     click(&desk, 150., 350.);
     assert_eq!(typed(&desk, &app), [(palette, code)]);
 
-    desk.control(&Command::Settings { toml: "[keys]\nminimise = [\"Super+x\"]".into() });
+    desk.control(&Command::Settings { toml: "windows.round-corners = false\n[keys]\nminimise = [\"Super+x\"]".into() });
     let minimise = || {
         for pressed in [true, false] {
             for code in [125, 45] {

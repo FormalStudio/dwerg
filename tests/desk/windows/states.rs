@@ -6,7 +6,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use super::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
-    ms, rgba, window_at,
+    ms, plain, rgba, window_at,
 };
 
 /// The size and the states of the last configure of a window.
@@ -35,6 +35,7 @@ fn a_window_that_opened_with_the_size_of_a_state_chooses_its_own_when_it_leaves_
     ];
     for (enter, leave) in states {
         let desk = Desk::start(&["640x480"]);
+        plain(&desk);
         let mut app = app(&desk);
         let window = app.bare_window();
         enter(&window.toplevel);

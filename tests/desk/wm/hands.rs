@@ -7,7 +7,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgTopleve
 use super::{BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, drag, grab, ms, pair, place, pointer, pull, seen};
 use crate::windows::{
     client::{App, Window},
-    shell, window_at,
+    plain, shell, window_at,
 };
 
 const SUPER: u32 = 125;
@@ -246,6 +246,7 @@ fn pulled(desk: &Desk) -> [(App, Window); 2] {
 #[test]
 fn an_answer_counts_when_its_buffer_is_ready() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let [(mut one, left), (mut two, right)] = pulled(&desk);
     desk.control(&Command::Ready { size: (740, 800), ready: false });
     answer(&mut one, &left, BLUE);
@@ -258,6 +259,7 @@ fn an_answer_counts_when_its_buffer_is_ready() {
 #[test]
 fn a_picture_in_the_old_size_is_no_answer() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let [(mut one, left), (mut two, right)] = pulled(&desk);
     one.paint(&left.surface, (640, 800), BLUE);
     left.surface.commit();
@@ -280,6 +282,7 @@ fn a_window_dropped_at_the_top_of_another_display_is_maximized_there() {
 #[test]
 fn a_neighbour_that_has_not_answered_stays_stretched_when_the_hand_lets_go() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let [(mut one, left), (mut two, right)] = pulled(&desk);
     answer(&mut two, &right, GREEN);
     button(&desk, false);
@@ -492,6 +495,7 @@ fn a_window_that_gets_a_state_by_a_key_is_out_of_the_hand() {
 #[test]
 fn a_neighbour_that_never_answers_stays_stretched_for_as_long_as_the_border_is_held() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let [_one, (mut two, right)] = pulled(&desk);
     answer(&mut two, &right, GREEN);
     for wait in [150, 1_000, 1_000] {

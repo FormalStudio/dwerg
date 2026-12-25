@@ -6,7 +6,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 use super::*;
 use crate::{
     stage::Scene,
-    windows::{app, rgba, window_at},
+    windows::{app, plain, rgba, window_at},
 };
 
 fn reduce_motion(desk: &Desk) {
@@ -213,6 +213,7 @@ fn the_dash_the_search_and_the_grid_come_with_the_windows() {
 #[test]
 fn a_menu_of_a_window_goes_with_it() {
     let desk = Desk::start(&["1280x800"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (600, 400), RED);
     let menu = app.bare_popup(Some(&window.xdg), &app.below((100, 80), (100, 40, 100, 10)));
@@ -244,6 +245,7 @@ fn a_fullscreen_window_becomes_a_preview_and_fills_the_output_again() {
     let window = app.window((300, 200), RED);
     window.toplevel.set_fullscreen(None);
     app.sync();
+    app.ack(&window.xdg);
     app.paint(&window.surface, (640, 400), RED);
     window.surface.commit();
     app.sync();

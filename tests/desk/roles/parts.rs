@@ -8,7 +8,7 @@ use super::{button, point, rest};
 use crate::windows::{
     app,
     client::{App, Part},
-    ms, rgba, shell,
+    ms, plain, rgba, shell,
 };
 
 const RED: u32 = 0xffe0_1b24;
@@ -352,6 +352,7 @@ fn what_the_bar_shows_follows_the_overview_and_the_workspace() {
 #[test]
 fn a_label_goes_with_its_window() {
     let desk = Desk::start(&["640x480"]);
+    plain(&desk);
     let mut app = app(&desk);
     let window = app.window((100, 100), GREEN);
     let mut shell = shell(&desk);

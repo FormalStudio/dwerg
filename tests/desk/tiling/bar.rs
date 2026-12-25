@@ -232,7 +232,9 @@ fn nothing_is_left_of_a_bar_whose_display_goes_while_it_fades() {
 #[test]
 fn with_reduced_motion_the_bar_is_at_its_place_and_only_fades() {
     let mut tiles = strip(&[SCREEN], 8, 1);
-    tiles.desk.control(&Command::Settings { toml: "tiling.layout = \"scrolling\"\nmotion.reduced = true".into() });
+    tiles.desk.control(&Command::Settings {
+        toml: "tiling.layout = \"scrolling\"\nwindows.round-corners = false\nmotion.reduced = true".into(),
+    });
     tiles.rest();
     assert!(!is_there(&tiles));
     tiles.use_window(6);

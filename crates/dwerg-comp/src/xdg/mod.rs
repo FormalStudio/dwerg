@@ -25,8 +25,8 @@ use smithay::{
     wayland::{
         compositor::with_states,
         shell::xdg::{
-            PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
-            XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+            PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelState, ToplevelStateSet,
+            ToplevelSurface, XdgShellHandler, XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
             dialog::{ToplevelDialogHint, XdgDialogHandler, XdgDialogState},
         },
     },
@@ -285,6 +285,13 @@ impl Xdg {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
             data.and_then(|data| Some(data.last_acked.as_ref()?.serial.is_no_older_than(&asked))).unwrap_or(false)
         })
+    }
+
+    /// What a window had been told that it is when it drew what is seen of it.
+    pub(crate) fn drawn_as<T: Default>(&self, window: WindowId, look: impl FnOnce(&ToplevelStateSet) -> T) -> T {
+        let toplevel = self.windows.get(&window).and_then(|entry| entry.toplevel.xdg());
+        let states = |state: Option<&ToplevelState>| state.map(|state| look(&state.states));
+        toplevel.and_then(|toplevel| toplevel.with_committed_state(states)).unwrap_or_default()
     }
 
     /// Whether a window comes and goes at once.
@@ -593,13 +600,15 @@ impl State {
 
     /// Lays the surfaces of a window into its node, which is a new one. What hung from the old one went with it.
     pub(crate) fn show_window(&mut self, id: WindowId) {
-        let (Some(root), Some(node)) = (self.xdg.surface(id).cloned(), self.window_inside(id)) else { return };
+        let (Some(root), Some(inside)) = (self.xdg.surface(id).cloned(), self.window_inside(id)) else { return };
         self.dismiss_popups_of(&root);
         self.drop_tree(&root);
-        self.show_tree(&root, node);
+        let Some(content) = self.frame_of(id, inside) else { return };
+        self.show_tree(&root, content);
         if let Some(geometry) = geometry(&root) {
             self.move_tree(&root, Point::new(-geometry.x, -geometry.y));
         }
+        self.frame_window(id);
     }
 
     /// A `wl_surface` is gone. When it goes before the window or the popup on it, that ends its client, and the rest of the
@@ -646,6 +655,7 @@ impl State {
         self.leave_window(id);
         self.window_closes(id, root);
         self.drop_tree(root);
+        self.forget_frame(id);
         self.apply(Command::RemoveWindow(id));
     }
 
@@ -708,6 +718,7 @@ impl State {
         }
         self.tree_shrinks(&root, self.desktop.beyond(id));
         self.place_popups_again(&root);
+        self.frame_window(id);
     }
 
     /// Tells every window what the layout made of it: which one is active, and where they are.

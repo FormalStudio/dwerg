@@ -22,9 +22,9 @@ table! {
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),
         },
         /// Whether windows that draw square corners get round ones, and a shadow.
-        pub round_corners: bool = true => Windows / Shown: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame border" },
+        pub round_corners: bool = true => Windows / Shown: "Round Corners" { words: "shadow frame border" },
         /// How round those are in logical pixels, or as GNOME's own windows.
-        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" { waits: Some(Waits::For("2N")),
+        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
         /// Whether a window gets the focus by a click, or as soon as the pointer is on it. With `mouse` it also loses it
