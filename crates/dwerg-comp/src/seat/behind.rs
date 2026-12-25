@@ -81,7 +81,13 @@ fn added(before: &AxisFrame, after: AxisFrame) -> AxisFrame {
         (Some(a), Some(b)) => Some((a.0.saturating_add(b.0), a.1.saturating_add(b.1))),
         (a, b) => a.or(b),
     };
-    AxisFrame { axis, v120, ..after }
+    // An axis that did not move in the last one is said to go its usual way there.
+    let direction = |moved: f64, a, b| if moved == 0. { a } else { b };
+    let relative_direction = (
+        direction(after.axis.0, before.relative_direction.0, after.relative_direction.0),
+        direction(after.axis.1, before.relative_direction.1, after.relative_direction.1),
+    );
+    AxisFrame { axis, v120, relative_direction, ..after }
 }
 
 impl State {
@@ -90,7 +96,7 @@ impl State {
         let Some(client) = surface.client().map(|client| client.id()) else { return false };
         if has_room(surface) {
             self.seats.behind.late.remove(&client);
-            self.catch_up_where(|other| other.client().is_some_and(|other| other.id() == client));
+            self.catch_up_with(surface);
             return false;
         }
         if !self.seats.behind.late.contains_key(&client) {
@@ -103,8 +109,8 @@ impl State {
     }
 
     fn waiting_for(&mut self, surface: &WlSurface) -> &mut Waiting {
-        if self.seats.behind.waiting.as_ref().is_some_and(|waiting| waiting.surface != *surface) {
-            self.catch_up();
+        if let Some(other) = self.seats.behind.waiting.as_ref().filter(|waiting| waiting.surface != *surface) {
+            self.catch_up_with(&other.surface.clone());
         }
         self.wait_for_room();
         let none = || Waiting { surface: surface.clone(), motion: None, relative: None, scroll: None };
@@ -128,6 +134,12 @@ impl State {
     /// Tells of everything that has waited.
     pub(crate) fn catch_up(&mut self) {
         self.catch_up_where(|_| true);
+    }
+
+    /// Tells the client of a surface of what has waited for it. The others go on waiting, since one that hangs must not
+    /// be told more because somebody else is used.
+    fn catch_up_with(&mut self, surface: &WlSurface) {
+        self.catch_up_where(|other| other.id().same_client_as(&surface.id()));
     }
 
     /// Tells some of the surfaces of what has waited for them.
@@ -179,16 +191,18 @@ impl State {
     /// Tells the surface that has the pointer that a wheel turned or fingers scrolled.
     pub(super) fn send_scroll(&mut self, pointer: &PointerHandle<Self>, frame: AxisFrame) {
         let stops = frame.stop.0 || frame.stop.1;
-        let behind = pointer.current_focus().filter(|on| !stops && self.is_behind(on));
-        let Some(on) = behind else {
-            self.catch_up();
+        let on = pointer.current_focus();
+        let Some(on) = on.as_ref().filter(|on| !stops && self.is_behind(on)) else {
+            if let Some(on) = &on {
+                self.catch_up_with(on);
+            }
             pointer.axis(self, frame);
             return pointer.frame(self);
         };
-        if self.waiting_for(&on).scroll.as_ref().is_some_and(|before| before.source != frame.source) {
-            self.catch_up();
+        if self.waiting_for(on).scroll.as_ref().is_some_and(|before| before.source != frame.source) {
+            self.catch_up_with(on);
         }
-        let scroll = &mut self.waiting_for(&on).scroll;
+        let scroll = &mut self.waiting_for(on).scroll;
         *scroll = Some(match scroll.take() {
             Some(before) => added(&before, frame),
             None => frame,
@@ -231,15 +245,39 @@ impl State {
     pub(super) fn send_place(&mut self, pointer: &PointerHandle<Self>, focus: Focus, event: MotionEvent) {
         let has = pointer.current_focus();
         // What was pressed on keeps the pointer, whatever is under it.
-        let stays = has.filter(|has| pointer.is_grabbed() || focus.as_ref().is_some_and(|(to, _)| to == has));
+        let stays = has.as_ref().filter(|has| pointer.is_grabbed() || focus.as_ref().is_some_and(|(to, _)| to == *has));
         if let Some(on) = stays
-            && self.is_behind(&on)
+            && self.is_behind(on)
         {
-            self.waiting_for(&on).motion = Some((focus, event));
+            self.waiting_for(on).motion = Some((focus, event));
             return;
         }
-        self.catch_up();
+        if let Some(has) = &has {
+            self.catch_up_with(has);
+        }
         pointer.motion(self, focus, &event);
         pointer.frame(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use smithay::{
+        backend::input::{Axis, AxisRelativeDirection::Inverted, InputTime},
+        input::pointer::AxisFrame,
+    };
+
+    use super::added;
+
+    #[test]
+    fn an_axis_keeps_the_direction_of_the_frame_that_moved_it() {
+        let down = AxisFrame::new(InputTime::from_millis(1))
+            .value(Axis::Vertical, 2.)
+            .relative_direction(Axis::Vertical, Inverted);
+        let right = AxisFrame::new(InputTime::from_millis(2))
+            .value(Axis::Horizontal, 3.)
+            .relative_direction(Axis::Horizontal, Inverted);
+        let both = added(&down, right);
+        assert_eq!((both.axis, both.relative_direction), ((3., 2.), (Inverted, Inverted)));
     }
 }
