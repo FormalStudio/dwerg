@@ -25,6 +25,7 @@ mod edit;
 mod font;
 mod gnome;
 mod gtk;
+mod homes;
 pub mod keys;
 mod layouts;
 mod list;
@@ -47,6 +48,7 @@ use toml::Value;
 pub use check::Mistake;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back, lent_file};
+pub use homes::{Home, write_home};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use layouts::{
     Display, Monitor, Place, Said, Size, Use, Vary, WorkspaceLayout, of_monitors, write_display, write_display_layout,

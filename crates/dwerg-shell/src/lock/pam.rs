@@ -49,7 +49,14 @@ impl Proof {
 
 /// Keeps a process that knows a password from being read by the user's other programs, and from leaving it in a core dump.
 pub fn keep_private() {
-    if let Err(error) = rustix::process::set_dumpable_behavior(DumpableBehavior::NotDumpable) {
+    set_private(true);
+}
+
+/// The same for as long as it knows one. The shell is not always private, since it would then leave no core dump when it
+/// crashes. Yama keeps the user's other programs from attaching to it before (`ptrace_scope` is 1 in Arch).
+pub fn set_private(on: bool) {
+    let behavior = if on { DumpableBehavior::NotDumpable } else { DumpableBehavior::Dumpable };
+    if let Err(error) = rustix::process::set_dumpable_behavior(behavior) {
         tracing::warn!("other programs can read this one's memory: {error}");
     }
 }
@@ -62,7 +69,7 @@ pub fn serve(proof: Proof) -> io::Result<()> {
     // What a module starts gets no end of it.
     let nothing: OwnedFd = std::fs::File::open("/dev/null")?.into();
     rustix::stdio::dup2_stdin(&nothing)?;
-    let user = user().ok_or(io::ErrorKind::NotFound)?;
+    let user = user(own_id()).ok_or(io::ErrorKind::NotFound)?;
     loop {
         match Order::read(&wire) {
             Ok(Order::Begin) => attempt(proof, &user.0, &wire).write(&wire)?,
@@ -74,12 +81,16 @@ pub fn serve(proof: Proof) -> io::Result<()> {
     }
 }
 
-/// The name of this process' user for PAM, and the one to show.
-pub fn user() -> Option<(CString, String)> {
+/// The number of this process' user.
+pub fn own_id() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+/// The name of a user for PAM, and the one to show.
+pub fn user(id: u32) -> Option<(CString, String)> {
     let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut buffer = vec![0; 16 * 1024];
     let mut found = ptr::null_mut();
-    let id = rustix::process::getuid().as_raw();
     // SAFETY: every pointer is to something that lives until the end of this function, and the length is the buffer's.
     unsafe {
         libc::getpwuid_r(id, entry.as_mut_ptr(), buffer.as_mut_ptr(), buffer.len(), &mut found);
@@ -286,7 +297,7 @@ mod tests {
 
     #[test]
     fn the_user_of_this_process_has_a_name() {
-        let (name, shown) = user().unwrap();
+        let (name, shown) = user(own_id()).unwrap();
         assert!(!name.is_empty() && !shown.is_empty());
     }
 }
