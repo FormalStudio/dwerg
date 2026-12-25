@@ -11,7 +11,7 @@ use zbus::{
     zvariant::{OwnedFd, OwnedObjectPath},
 };
 
-use crate::{Facts, first, woken};
+use crate::{Facts, first, forget, woken};
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -68,6 +68,8 @@ pub async fn serve(
     let mut asked = session.receive_lock().await?;
     let mut sleeps = manager.receive_prepare_for_sleep().await?;
     works();
+    forget(&facts.suspend);
+    forget(&facts.power_off);
     let delay = || inhibit(&manager, "sleep", "the lock has to be seen first", "delay");
     let why = "the desktop's settings say what the lid and the power button do";
     let _hands = inhibit(&manager, "handle-lid-switch:handle-power-key", why, "block").await;
@@ -132,13 +134,15 @@ pub async fn serve(
             }
         }
     };
-    // The answer can come after the sleep, and until then others wait to be told something.
+    // The answer can come after the sleep. Until then others wait to be told something, and whoever has just woken the machine
+    // does not want another one.
     let sends_to_sleep = async {
         loop {
             woken(&facts.suspend).await?;
             if let Err(error) = manager.suspend(false).await {
                 tracing::warn!("the machine does not sleep: {error}");
             }
+            forget(&facts.suspend);
         }
     };
     let turns_off = async {

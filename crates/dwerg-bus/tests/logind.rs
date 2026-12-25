@@ -86,6 +86,8 @@ struct Asked {
     /// Whether it still says that the machine is about to sleep, when it is asked.
     prepares: Arc<Mutex<bool>>,
     suspends: Arc<Mutex<u32>>,
+    /// How long it is until logind answers that.
+    takes: Arc<Mutex<Duration>>,
     ends: Arc<Mutex<u32>>,
 }
 
@@ -119,8 +121,12 @@ impl Manager {
         std::os::fd::OwnedFd::from(theirs).into()
     }
 
-    fn suspend(&self, _interactive: bool) {
-        *self.0.suspends.lock().unwrap() += 1;
+    async fn suspend(&self, _interactive: bool) {
+        let takes = {
+            *self.0.suspends.lock().unwrap() += 1;
+            *self.0.takes.lock().unwrap()
+        };
+        async_io::Timer::after(takes).await;
     }
 
     fn power_off(&self, _interactive: bool) {
@@ -484,6 +490,33 @@ fn the_power_button_turns_the_machine_off_when_the_settings_say_so() {
     key(&mut machine.compositor, POWER, true);
     machine.until("it is to be turned off", |_| *logind.asked.ends.lock().unwrap() == 1);
     assert_eq!(*logind.asked.suspends.lock().unwrap(), 1);
+}
+
+/// The machine would go to sleep in the hands of whoever has just come back to it.
+#[test]
+fn a_wish_that_logind_did_not_hear_at_once_is_not_carried_out_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut machine = Machine::start(dir, Some("7"));
+    let press = |machine: &mut Machine| {
+        key(&mut machine.compositor, POWER, true);
+        key(&mut machine.compositor, POWER, false);
+    };
+    press(&mut machine);
+    let _daemon = Daemon::start(machine.dir.path());
+    let logind = Logind::start(machine.dir.path());
+    let suspends = || *logind.asked.suspends.lock().unwrap();
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    machine.rests();
+    assert_eq!(suspends(), 0, "nobody was there to hear it");
+    *logind.asked.takes.lock().unwrap() = Duration::from_millis(500);
+    press(&mut machine);
+    machine.until("it is to sleep", |_| suspends() == 1);
+    press(&mut machine);
+    let begin = Instant::now();
+    machine.until("the first is over", |_| begin.elapsed() > Duration::from_secs(1));
+    assert_eq!(suspends(), 1, "it sleeps already");
+    press(&mut machine);
+    machine.until("it is to sleep again", |_| suspends() == 2);
 }
 
 #[test]

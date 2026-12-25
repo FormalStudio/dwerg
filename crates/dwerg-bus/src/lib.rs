@@ -97,6 +97,11 @@ async fn woken(event: &Async<OwnedFd>) -> io::Result<()> {
     event.read_with(|event| Ok(rustix::io::read(event, &mut [0; 8]).map(drop)?)).await
 }
 
+/// Forgets what was woken with this. The user wanted it of the machine then, and it would come out of nowhere later.
+fn forget(event: &Async<OwnedFd>) {
+    rustix::io::read(event, &mut [0; 8]).ok();
+}
+
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let event = || Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
