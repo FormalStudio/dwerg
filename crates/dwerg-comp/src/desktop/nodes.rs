@@ -3,6 +3,8 @@
 //! All of it hangs from two progresses, the overview and the switch between the workspaces of an output. When the layout
 //! changes in the overview, what has another place goes there from where it is, with the speed it has.
 
+mod lift;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::{Curve, Motion, Release, Sample, Style, Time};
@@ -625,6 +627,7 @@ impl DesktopState {
         let mut windows: Vec<_> =
             self.layout.workspaces(output).flat_map(|w| w.windows.iter().map(|id| (w.id, *id))).collect();
         windows.sort_by_key(|(_, id)| self.layout.is_held(*id));
+        windows.retain(|(_, id)| !self.lifted.contains(id));
         for (on, id) in windows {
             let sticky = self.layout.stays(id);
             let on = if sticky { active } else { on };

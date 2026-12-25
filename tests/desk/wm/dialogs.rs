@@ -18,7 +18,7 @@ fn dialog(desk: &Desk, app: &mut App) -> [Window; 2] {
     dialog_of(desk, app, (600, 400), (200, 100))
 }
 
-fn dialog_of(desk: &Desk, app: &mut App, window: (i32, i32), size: (i32, i32)) -> [Window; 2] {
+pub(super) fn dialog_of(desk: &Desk, app: &mut App, window: (i32, i32), size: (i32, i32)) -> [Window; 2] {
     let window = window_at(desk, app, "app", (200., 100.), window, BLUE);
     let dialog = app.bare_window();
     dialog.toplevel.set_parent(Some(&window.toplevel));
@@ -37,7 +37,7 @@ fn blue(desk: &Desk) -> u8 {
 }
 
 /// Where a window was drawn when it moved last.
-fn drawn(desk: &Desk, number: u32) -> [f64; 4] {
+pub(super) fn drawn(desk: &Desk, number: u32) -> [f64; 4] {
     let frames = desk.report().frames;
     let place = |frame: &Frame| frame.places.iter().find(|(id, _)| *id == number).map(|(_, place)| *place);
     frames.iter().rev().find_map(place).unwrap()

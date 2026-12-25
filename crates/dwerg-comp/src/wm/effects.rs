@@ -57,6 +57,14 @@ impl State {
         self.redraw_all();
     }
 
+    /// A window was seen so much, and all of it is seen by and by.
+    pub(super) fn shows_again(&mut self, id: WindowId, opacity: f64, style: Style) {
+        let window = self.desktop.layout().window(id).map(|window| window.rect);
+        if let Some((inside, rect)) = self.window_inside(id).zip(window) {
+            self.pose(inside, (Some(Pose { opacity, ..Pose::OWN }), Pose::OWN), Point::default(), rect, style);
+        }
+    }
+
     /// Whether what a window does is seen on the desktop, when it is not minimized.
     pub(super) fn has_effects(&self, id: WindowId) -> bool {
         let layout = self.desktop.layout();

@@ -197,7 +197,7 @@ impl State {
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() || self.has_window() {
+        if self.drags() || self.has_window() || self.has_preview() {
             return None;
         }
         self.under(at).filter(|(surface, _)| self.menus_let(surface))

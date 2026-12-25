@@ -85,6 +85,8 @@ impl State {
         if self.desktop.goes && self.desktop.view == view {
             return;
         }
+        // It goes back to its place, which is on the desktop or a smaller one now.
+        self.set_preview_down(false);
         (self.desktop.view, self.desktop.goes) = (view, true);
         self.overview_begins();
         self.refresh_focus();

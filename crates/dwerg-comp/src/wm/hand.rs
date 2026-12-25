@@ -414,6 +414,7 @@ impl State {
 
     /// The displays are about to change. What it says is for [`State::outputs_changed`].
     pub(crate) fn outputs_change(&mut self) -> Option<Before> {
+        self.set_preview_down(false);
         // The layout takes the windows along from where the hand has them.
         self.pull_to_the_end();
         let at = self.wm.hold.as_ref()?.at;
@@ -570,6 +571,11 @@ impl State {
     pub(crate) fn let_go_of(&mut self, window: WindowId) {
         if self.wm.hold.as_ref().is_some_and(|hold| hold.window == window) {
             self.end_hold();
+        }
+        if self.desktop.is_lifted(window) {
+            // What is left of it goes back, or the one it belonged to.
+            self.desktop.forget_lifted(window);
+            self.set_preview_down(false);
         }
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);

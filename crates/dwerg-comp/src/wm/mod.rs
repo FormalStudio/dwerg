@@ -8,6 +8,7 @@ mod drift;
 mod effects;
 mod hand;
 mod hover;
+mod lift;
 mod mark;
 mod pull;
 mod rules;
@@ -25,6 +26,7 @@ use crate::TimerId;
 #[derive(Default)]
 pub struct Wm {
     hold: Option<hand::Hold>,
+    lift: Option<lift::Lift>,
     mark: Option<mark::Mark>,
     drift: Option<drift::Drift>,
     leaving: Vec<effects::Leaving>,

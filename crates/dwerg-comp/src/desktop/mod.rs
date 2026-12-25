@@ -14,7 +14,7 @@ mod worker;
 /// Behind the windows without a wallpaper, and until it is read.
 const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
@@ -126,6 +126,8 @@ pub struct DesktopState {
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
     hovered: Option<WindowId>,
+    /// The previews that a hand carries.
+    lifted: BTreeSet<WindowId>,
     hands: hands::Hands,
     wallpaper: wallpaper::Wallpaper,
     worker: worker::Worker,
@@ -152,6 +154,7 @@ impl DesktopState {
             stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
+            lifted: BTreeSet::new(),
             hands: hands::Hands::default(),
             wallpaper: wallpaper::Wallpaper::default(),
             worker: worker::Worker::default(),

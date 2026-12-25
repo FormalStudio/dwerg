@@ -37,6 +37,8 @@ enum Moves {
     Begins(u32, Point, [Gesture; 2]),
     /// A button or a finger went down on the overview.
     Press(Press),
+    /// It carries a preview away.
+    Lifts,
     Overview {
         tracker: Tracker,
         upright: bool,
@@ -441,6 +443,7 @@ impl State {
                     self.act_for_hands(action);
                 }
             }
+            Moves::Lifts => drop(self.set_preview_down(!cancelled)),
             Moves::Begins(..) | Moves::Press(_) | Moves::Nothing => {}
         }
     }
@@ -462,7 +465,7 @@ impl State {
     }
 
     /// The workspace whose wallpaper is seen at a point of the desktop.
-    fn workspace_at(&self, at: Point) -> Option<(OutputId, WorkspaceId)> {
+    pub(crate) fn workspace_at(&self, at: Point) -> Option<(OutputId, WorkspaceId)> {
         let output = self.output_at(at)?;
         let (rect, screen) = (self.outputs.rect(output)?, self.desktop.screens.get(&output)?);
         let of = |node| screen.spaces.iter().find(|space| self.scene.children(space.back).contains(&node));
@@ -491,7 +494,17 @@ impl State {
                     None => Moves::Nothing,
                 }
             }
-            Moves::Press(_) => Moves::Nothing,
+            Moves::Press(Press { on: Pressed::Window(window), from }) => {
+                if self.lift_preview(window, from, to) {
+                    Moves::Lifts
+                } else {
+                    Moves::Nothing
+                }
+            }
+            Moves::Lifts => {
+                self.lifted_to(to);
+                Moves::Lifts
+            }
             other => self.drag_switch(other, to),
         };
         self.desktop.hands.grip.put(motion);
