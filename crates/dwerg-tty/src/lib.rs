@@ -368,7 +368,8 @@ impl Tty {
         let work = match step {
             Step::Clear => {
                 let Some(device) = self.card.device.take() else {
-                    return self.card.displays.cleared(&Ok(()));
+                    self.card.displays.cleared(&Err(Refusal::Taken));
+                    return;
                 };
                 Work::Clear { device }
             }
@@ -410,7 +411,8 @@ impl Tty {
             }
             Step::PutOut(mut screen) => {
                 self.report.sets(&screen.info.name, now());
-                let work = Work::PutOut { compositor: screen.compositor.take(), black: screen.black.take() };
+                let (crtc, compositor, black) = (screen.crtc, screen.compositor.take(), screen.black.take());
+                let work = Work::PutOut { crtc, compositor, black, card: self.card.fd.clone() };
                 self.going = Some(screen);
                 work
             }
@@ -446,7 +448,11 @@ impl Tty {
         match done {
             Done::Cleared { device, result } => {
                 self.card.device = Some(device);
-                self.card.displays.cleared(&result);
+                if let Err(error @ Refusal::Driver(_)) = &result {
+                    tracing::error!(%error, "what another session has left on the displays stays");
+                }
+                let lost = self.card.displays.cleared(&result);
+                news.presented.extend(lost.into_iter().map(|id| (id, unseen())));
             }
             Done::Looked { found, others } => {
                 let took: Vec<_> = found.iter().map(|(connector, _, took)| (*connector, *took)).collect();
@@ -480,16 +486,16 @@ impl Tty {
                 tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a display was switched off");
                 if let Some(screen) = self.card.displays.at(crtc) {
                     screen.compositor = Some(compositor);
-                    if result.is_ok() {
-                        screen.goes_dark();
-                    }
                     self.card.displays.darkened(connector, &result);
                 }
             }
-            Done::PutOut => {
+            Done::PutOut { result } => {
                 self.report.has_set(now());
-                self.going = None;
-                self.card.displays.off();
+                let name = self.going.take().map(|screen| screen.info.name).unwrap_or_default();
+                if let Err(error) = &result {
+                    tracing::error!(%error, name, "the last picture of a display that is gone may still be seen");
+                }
+                self.card.displays.off(&result);
             }
             Done::Flipped { crtc, compositor, result, took } => self.handed_over(crtc, compositor, result, took, news),
         }
@@ -779,6 +785,10 @@ impl Backend for Tty {
 
     fn shows(&self, output: OutputId) -> bool {
         self.card.displays.shows(output)
+    }
+
+    fn shows_gone(&self) -> bool {
+        self.card.displays.shows_gone()
     }
 
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {

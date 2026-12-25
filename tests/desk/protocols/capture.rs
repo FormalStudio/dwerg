@@ -620,3 +620,59 @@ fn a_recorder_gets_its_pictures_in_a_buffer_of_the_gpu() {
     assert!(stream.comes(&desk));
     assert!(image() == opaque(desk.capture(1)), "the old and the new do not fit");
 }
+
+#[test]
+fn a_picture_of_a_display_that_is_off_is_refused() {
+    let desk = Desk::start(&["640x480"]);
+    let mut stream = Stream::output(&desk, Options::empty());
+    stream.next(&desk);
+    // One that waits for a change, and one that is asked for later.
+    stream.ask(Some((0, 0, 1, 1)));
+    desk.control(&Command::Power { output: 1, on: false });
+    let refused = |stream: &mut Stream| {
+        desk.advance(ms(20));
+        stream.app.sync();
+        stream.app.last(stream.frame.as_ref().unwrap(), "Failed").is_some()
+    };
+    assert!(refused(&mut stream));
+    stream.ask(None);
+    assert!(refused(&mut stream));
+    let mut other = app(&desk);
+    window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
+    desk.control(&Command::Power { output: 1, on: true });
+    assert_eq!(stream.next(&desk).at(140, 80)[..3], rgba(BLUE)[..3]);
+}
+
+#[test]
+fn a_display_that_comes_and_stays_dark_gives_no_picture() {
+    let desk = Desk::start(&[]);
+    desk.control(&Command::PowerNew(false));
+    desk.control(&Command::Connect { output: "640x480".into() });
+    let mut stream = Stream::output(&desk, Options::empty());
+    stream.ask(None);
+    desk.advance(ms(20));
+    stream.app.sync();
+    assert!(stream.app.last(stream.frame.as_ref().unwrap(), "Failed").is_some());
+}
+
+/// A call in which a window is shared does not freeze when the screens go off.
+#[test]
+fn a_window_that_is_followed_goes_on_while_its_display_is_off() {
+    let desk = Desk::start(&["640x480"]);
+    let mut other = app(&desk);
+    let window = window_at(&desk, &mut other, "app", (100., 50.), (80, 60), BLUE);
+    let mut stream = Stream::window(&desk, Options::empty());
+    stream.next(&desk);
+    desk.control(&Command::Power { output: 1, on: false });
+    for color in [GREEN, RED, BLUE] {
+        stream.ask(Some((0, 0, 1, 1)));
+        desk.advance(ms(100));
+        stream.app.sync();
+        assert!(stream.app.last(stream.frame.as_ref().unwrap(), "Ready").is_none(), "nothing is different");
+        other.paint(&window.surface, (80, 60), color);
+        window.surface.commit();
+        other.sync();
+        assert!(stream.comes(&desk));
+        assert_eq!(stream.buffer.image().at(40, 30)[..3], rgba(color)[..3]);
+    }
+}

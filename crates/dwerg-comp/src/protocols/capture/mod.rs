@@ -368,6 +368,21 @@ impl State {
             && self.xdg.window(root).is_some_and(|id| captures.streams.iter().any(|stream| stream.of == Of::Window(id)))
     }
 
+    /// Whether somebody waits for a picture of an output or of a window on it, and may have it.
+    pub(crate) fn wants_capture(&self, output: OutputId) -> bool {
+        let captures = &self.protocols.captures;
+        let waits = |stream: &Stream| !stream.wanted.is_empty() && self.captured_with(stream.of) == Some(output);
+        !self.is_locked() && captures.streams.iter().any(waits)
+    }
+
+    /// There is no picture of an output that is off.
+    pub(crate) fn fail_captures(&mut self, output: OutputId) {
+        if !self.is_locked() {
+            let streams = self.protocols.captures.streams.iter_mut();
+            streams.filter(|stream| stream.of == Of::Output(output)).for_each(Stream::fail_all);
+        }
+    }
+
     /// Draws what is asked for of an output and of the windows on it, after a frame of that output, and says what that
     /// cost.
     pub(crate) fn capture(&mut self, output: OutputId, frame: &Frame) -> Counters {

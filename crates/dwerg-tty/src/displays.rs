@@ -34,6 +34,8 @@ pub trait Pipe {
     /// Its mode is set again, and what it was given to show is not seen any more. Says whether the compositor waits to hear
     /// of that.
     fn lose_frame(&mut self) -> bool;
+    /// Its pipe is off, and the kernel has none of its pictures any more.
+    fn goes_dark(&mut self);
 }
 
 impl<S: Pipe> Pipe for Box<S> {
@@ -43,6 +45,10 @@ impl<S: Pipe> Pipe for Box<S> {
 
     fn lose_frame(&mut self) -> bool {
         (**self).lose_frame()
+    }
+
+    fn goes_dark(&mut self) {
+        (**self).goes_dark();
     }
 
     fn overlaid(&self) -> bool {
@@ -70,9 +76,7 @@ struct Screen<S> {
     light: Light,
     /// The compositor knows it. It goes on doing so while the display is lit anew.
     known: bool,
-    /// Whether it is to be lit.
-    on: bool,
-    /// Whether the compositor was told that it is. It takes one that is new for lit.
+    /// Whether the compositor was told that it is lit. It takes one that is new for that.
     told_on: Option<bool>,
     own: S,
 }
@@ -101,7 +105,21 @@ struct Entry<S> {
     compared: bool,
     /// It was said that there is no pipe for it.
     told: bool,
+    /// Whether it is to be lit, also while it has no screen.
+    on: bool,
+    /// Nobody could have a wish for it yet, since the compositor never knew it.
+    new: bool,
+    /// The number of its display, once it was given one.
+    id: Option<OutputId>,
     place: Place<S>,
+}
+
+/// A screen of a display that is gone, or that gets another mode.
+struct Leaving<S> {
+    crtc: crtc::Handle,
+    /// Its picture may still be seen.
+    shows: bool,
+    own: S,
 }
 
 /// Something for the `display` thread.
@@ -154,7 +172,11 @@ pub struct Displays<S> {
     /// Those with something on them that is no display for a desktop.
     others: Vec<connector::Handle>,
     /// They are switched off, and their pipes are free after that.
-    leaving: Vec<(crtc::Handle, S)>,
+    leaving: Vec<Leaving<S>>,
+    /// The pipe that is being switched off for good, if something may still be seen on it.
+    going: Option<crtc::Handle>,
+    /// Those that could not be, and that no other display has got since.
+    stuck: Vec<crtc::Handle>,
     /// All displays of this session, the one that was seen last at the end.
     numbers: Vec<(OutputId, Identity)>,
     at_work: Option<AtWork>,
@@ -184,6 +206,8 @@ impl<S: Pipe> Default for Displays<S> {
             entries: BTreeMap::new(),
             others: Vec::new(),
             leaving: Vec::new(),
+            going: None,
+            stuck: Vec::new(),
             numbers: Vec::new(),
             at_work: None,
             paused: false,
@@ -225,7 +249,10 @@ impl<S: Pipe> Displays<S> {
 
     /// Those that take frames, and go on doing so.
     pub fn lit(&self) -> impl Iterator<Item = &S> {
-        self.pipes().filter(|screen| screen.light == Light::Lit && screen.on).map(|screen| &screen.own)
+        self.entries.values().filter(|entry| entry.on).filter_map(|entry| match &entry.place {
+            Place::Screen(screen) if screen.light == Light::Lit => Some(&screen.own),
+            _ => None,
+        })
     }
 
     /// The one with this number, if it takes frames.
@@ -240,40 +267,53 @@ impl<S: Pipe> Displays<S> {
 
     /// Whether a display is to be lit.
     pub fn power(&mut self, id: OutputId, on: bool) {
-        self.pipes_mut().filter(|screen| screen.id == id).for_each(|screen| screen.on = on);
+        self.entries.values_mut().filter(|entry| entry.id == Some(id)).for_each(|entry| entry.on = on);
     }
 
-    /// Whether a display that comes is to be lit, or that is on its way and not known yet.
+    /// Whether a display that comes is to be lit, or that is on its way and was never known.
     pub fn power_new(&mut self, on: bool) {
         self.lights_new = on;
-        self.pipes_mut().filter(|screen| !screen.known).for_each(|screen| screen.on = on);
+        self.entries.values_mut().filter(|entry| entry.new).for_each(|entry| entry.on = on);
     }
 
-    /// Whether something of this session can be seen on a display, if only an old picture.
+    /// Whether something of this session can be seen on the pipe that a display has now, if only an old picture. While another
+    /// session has the displays nobody can say.
     pub fn shows(&self, id: OutputId) -> bool {
-        let shows = self.pipes().any(|screen| screen.id == id && screen.light != Light::Off);
-        shows && !self.paused && !self.foreign
+        !self.paused && self.pipes().any(|screen| screen.id == id && screen.light != Light::Off)
+    }
+
+    /// Whether it can be on a pipe that is not that of a [`known`](Self::known) display.
+    pub fn shows_gone(&self) -> bool {
+        let coming = self.pipes().any(|screen| !screen.known && screen.light != Light::Off);
+        let going = self.going.is_some() || !self.stuck.is_empty() || self.leaving.iter().any(|gone| gone.shows);
+        !self.paused && (coming || going)
     }
 
     /// The known displays that went on or off since the last call.
     pub fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
-        let news = |screen: &mut Screen<S>| {
+        let news = |entry: &mut Entry<S>| {
+            let Place::Screen(screen) = &mut entry.place else { return None };
             let on = match screen.light {
                 Light::Lit => true,
-                Light::Off if !screen.on => false,
+                Light::Off if !entry.on => false,
                 _ => return None,
             };
-            (screen.told_on.replace(on) != Some(on)).then_some((screen.id, on))
+            (screen.known && screen.told_on.replace(on) != Some(on)).then_some((screen.id, on))
         };
-        self.pipes_mut().filter(|screen| screen.known).filter_map(news).collect()
+        self.entries.values_mut().filter_map(news).collect()
     }
 
     /// Whether [`known`](Self::known) says something else since the last call.
     pub fn has_changed(&mut self) -> bool {
         // Nothing will be seen on one that stays dark, and it is known all the same.
-        let dark = self.pipes_mut().filter(|screen| !screen.known && screen.light == Light::Off && !screen.on);
-        let new = dark.map(|screen| screen.known = true).count();
-        self.changed |= new > 0;
+        for entry in self.entries.values_mut().filter(|entry| !entry.on) {
+            if let Place::Screen(screen) = &mut entry.place
+                && screen.light == Light::Off
+            {
+                self.changed |= !std::mem::replace(&mut screen.known, true);
+                entry.new = false;
+            }
+        }
         std::mem::take(&mut self.changed)
     }
 
@@ -286,7 +326,7 @@ impl<S: Pipe> Displays<S> {
 
     /// The one with this pipe, also when it is to be switched off.
     pub fn at(&mut self, crtc: crtc::Handle) -> Option<&mut S> {
-        let leaving = self.leaving.iter_mut().find(|(other, _)| *other == crtc).map(|(_, own)| own);
+        let leaving = self.leaving.iter_mut().find(|gone| gone.crtc == crtc).map(|gone| &mut gone.own);
         let pipes = self.entries.values_mut().filter_map(|entry| match &mut entry.place {
             Place::Screen(screen) => Some(screen),
             _ => None,
@@ -360,8 +400,9 @@ impl<S: Pipe> Displays<S> {
 
     fn put_out(&mut self, screen: Screen<S>) -> OutputId {
         self.changed |= screen.known;
-        self.leaving.push((screen.crtc, screen.own));
-        screen.id
+        let Screen { id, crtc, light, own, .. } = screen;
+        self.leaving.push(Leaving { crtc, shows: light != Light::Off, own });
+        id
     }
 
     /// What the `display` thread is to do, or nothing if it is at work, has nothing to do, or may not reach the card.
@@ -370,7 +411,7 @@ impl<S: Pipe> Displays<S> {
             return None;
         }
         if self.foreign {
-            if !self.screens().chain(self.leaving.iter().map(|(_, screen)| screen)).all(S::at_home) {
+            if !self.screens().chain(self.leaving.iter().map(|gone| &gone.own)).all(S::at_home) {
                 return None;
             }
             (self.foreign, self.at_work) = (false, Some(AtWork::Clear));
@@ -393,17 +434,18 @@ impl<S: Pipe> Displays<S> {
 
     fn change(&mut self) -> Option<Step<S>> {
         // One that is away comes back first.
-        if let Some(at) = self.leaving.iter().position(|(_, screen)| screen.at_home()) {
-            let (_, screen) = self.leaving.remove(at);
+        if let Some(at) = self.leaving.iter().position(|gone| gone.own.at_home()) {
+            let Leaving { crtc, shows, own } = self.leaving.remove(at);
+            self.going = shows.then_some(crtc);
             self.at_work = Some(AtWork::PutOut);
-            return Some(Step::PutOut(screen));
+            return Some(Step::PutOut(own));
         }
         for entry in self.entries.values_mut() {
             if let Place::Screen(screen) = &mut entry.place
                 && screen.own.at_home()
             {
                 let connector = entry.connector;
-                let work = match (screen.light, screen.on) {
+                let work = match (screen.light, entry.on) {
                     (Light::Off | Light::Dark, true) => AtWork::Light,
                     (Light::Dark | Light::Lit, false) => AtWork::Darken,
                     _ => continue,
@@ -435,7 +477,7 @@ impl<S: Pipe> Displays<S> {
                 continue;
             }
             let taken = |crtc: &&crtc::Handle| self.pipes().any(|screen| screen.crtc == **crtc);
-            let gone = |crtc: &&crtc::Handle| self.leaving.iter().any(|(other, _)| other == *crtc);
+            let gone = |crtc: &&crtc::Handle| self.leaving.iter().any(|gone| gone.crtc == **crtc);
             let Some(crtc) = entry.monitor.crtcs.iter().find(|crtc| !taken(crtc) && !gone(crtc)).copied() else {
                 if !entry.told && !entry.monitor.crtcs.iter().any(|crtc| gone(&crtc)) {
                     tracing::error!(name = entry.monitor.name, "a display stays dark while others have all pipes");
@@ -454,7 +496,8 @@ impl<S: Pipe> Displays<S> {
             };
             self.numbers.retain(|(other, _)| *other != id);
             self.numbers.push((id, prepare.monitor.identity.clone()));
-            self.entries.entry(key).and_modify(|entry| entry.place = Place::Preparing);
+            self.entries.values_mut().filter(|entry| entry.id == Some(id)).for_each(|entry| entry.id = None);
+            self.entries.entry(key).and_modify(|entry| (entry.place, entry.id) = (Place::Preparing, Some(id)));
             self.at_work = Some(AtWork::Prepare(id, crtc));
             return Some(Step::Prepare(Box::new(prepare)));
         }
@@ -475,19 +518,32 @@ impl<S: Pipe> Displays<S> {
         had.into_iter().flatten().next().or_else(new)
     }
 
-    /// The displays are cleared of what another session had left, or are not ours again after all.
-    pub fn cleared(&mut self, result: &Result<(), Refusal>) {
+    /// The displays are cleared of what another session had left, or are not ours again after all. Says of which outputs the
+    /// compositor waits for a frame that nobody will see.
+    pub fn cleared(&mut self, result: &Result<(), Refusal>) -> Vec<OutputId> {
         self.at_work = None;
         if let Err(Refusal::Taken) = result {
             self.foreign = true;
         }
         if self.foreign {
-            return;
+            return Vec::new();
         }
-        self.pipes_mut().for_each(|screen| screen.light = Light::Off);
+        let light = if result.is_ok() { Light::Off } else { Light::Dark };
+        let mut unseen = Vec::new();
+        for screen in self.pipes_mut() {
+            screen.light = light;
+            if light == Light::Off {
+                unseen.extend(screen.own.lose_frame().then_some(screen.id));
+                screen.own.goes_dark();
+            }
+        }
+        if light == Light::Off {
+            self.stuck.clear();
+        }
         self.entries.values_mut().for_each(|entry| entry.relight = false);
         self.retry();
         self.stirred();
+        unseen
     }
 
     /// What was refused is tried once more.
@@ -534,6 +590,7 @@ impl<S: Pipe> Displays<S> {
             // There may be room now.
             self.retry();
         }
+        let on = self.lights_new;
         for (connector, new) in found {
             if let Found::Monitor(monitor) = new {
                 self.entries.entry(connector.into()).or_insert_with(|| {
@@ -546,6 +603,9 @@ impl<S: Pipe> Displays<S> {
                         relight: false,
                         compared: false,
                         told: false,
+                        on,
+                        new: true,
+                        id: None,
                         place: Place::Waits,
                     }
                 });
@@ -594,7 +654,7 @@ impl<S: Pipe> Displays<S> {
         let key = connector.into();
         let entry = self.entries.get_mut(&key).filter(|entry| matches!(entry.place, Place::Preparing));
         let Some(entry) = entry else {
-            self.leaving.extend(result.ok().map(|(own, _)| (crtc, own)));
+            self.leaving.extend(result.ok().map(|(own, _)| Leaving { crtc, shows: false, own }));
             return;
         };
         if !matches!(result, Err(Refusal::Taken)) {
@@ -603,8 +663,10 @@ impl<S: Pipe> Displays<S> {
         entry.place = match result {
             Ok((own, mode)) => {
                 entry.mode = mode;
-                let (on, told_on) = (self.lights_new, Some(true));
-                Place::Screen(Screen { id, crtc, light: Light::Off, known: false, on, told_on, own })
+                // What could not be taken from the pipe is still on it.
+                let stuck = self.stuck.extract_if(.., |other| *other == crtc).count() > 0;
+                let light = if stuck { Light::Dark } else { Light::Off };
+                Place::Screen(Screen { id, crtc, light, known: false, told_on: Some(true), own })
             }
             Err(Refusal::Driver(_)) if !self.foreign => Place::Refused,
             Err(Refusal::Room) => {
@@ -637,9 +699,12 @@ impl<S: Pipe> Displays<S> {
         let Some(entry) = self.entries.get_mut(&connector.into()) else { return };
         let Place::Screen(screen) = &mut entry.place else { return };
         screen.light = match result {
-            Ok(()) => Light::Off,
+            Ok(()) => {
+                screen.own.goes_dark();
+                Light::Off
+            }
             Err(Refusal::Driver(_)) if !self.foreign => {
-                (screen.on, screen.told_on) = (true, None);
+                (entry.on, screen.told_on) = (true, None);
                 Light::Dark
             }
             Err(_) => Light::Dark,
@@ -654,16 +719,18 @@ impl<S: Pipe> Displays<S> {
             return;
         }
         self.changed |= !std::mem::replace(&mut screen.known, true);
-        screen.light = Light::Lit;
+        (screen.light, entry.new) = (Light::Lit, false);
         // Whether the link holds this time is only known when it is asked for.
         if std::mem::take(&mut entry.relight) || entry.failed > 0 {
             self.stirred();
         }
     }
 
-    /// A display that is gone is off.
-    pub fn off(&mut self) {
+    /// The pipe of a display that is gone is off, or it is not.
+    pub fn off(&mut self, result: &Result<(), Refusal>) {
         self.at_work = None;
+        let going = self.going.take();
+        self.stuck.extend(going.filter(|_| result.is_err()));
     }
 }
 
