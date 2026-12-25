@@ -9,7 +9,7 @@ use crate::{State, surface::tree_size};
 const PICTURES: &str = include_str!("video-titles.txt");
 
 fn is_picture(title: &str) -> bool {
-    PICTURES.lines().filter(|line| !line.starts_with('#')).any(|line| line == title)
+    PICTURES.lines().any(|line| line == title)
 }
 
 /// What the title of a video gives its window, as far as neither a rule nor the user says something else of it.

@@ -233,6 +233,18 @@ fn a_window_comes_to_the_front_that_long_after_it_got_the_focus_last() {
     assert_eq!(used_and_in_front(&desk), (1, "green"));
     desk.advance(ms(900));
     assert_eq!(used_and_in_front(&desk), (1, "blue"));
+
+    // Nor does it when another one is in use by then.
+    pointer(&desk, 550., 150.);
+    desk.advance(ms(1100));
+    pointer(&desk, 150., 150.);
+    desk.advance(ms(100));
+    assert_eq!(used_and_in_front(&desk), (1, "green"));
+    key(&desk, ALT, true);
+    tap(&desk, TAB);
+    key(&desk, ALT, false);
+    desk.advance(ms(2000));
+    assert_eq!(used_and_in_front(&desk), (2, "green"));
 }
 
 #[test]
@@ -286,6 +298,11 @@ fn the_pointer_takes_the_focus_nowhere_while_it_is_for_something_else() {
     }
     desk.control(&Command::Overview { view: 0 });
     desk.advance(ms(1000));
+    app.sync();
+    app.forget();
+    tap(&desk, F9);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Key { ").is_some(), "the overview took it from the window");
     assert_eq!(used(&desk), 2, "the overview");
 
     // The lock comes while it is on its way.
@@ -562,7 +579,8 @@ fn a_video_that_goes_to_a_display_where_it_is_large_does_not_stay_over_the_other
 fn a_video_stays_in_the_hand_that_makes_it_large() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
-    let window = opens(&mut app, "browser", video);
+    let window = begins(&mut app, "browser", video);
+    shows(&mut app, &window, (700, 500));
     desk.advance(ms(500));
     let [left, top, width, height] = place(&desk, 1);
     pull(&desk, &mut app, &window, (left + width - 2., top + height - 2.), ResizeEdge::BottomRight);
@@ -643,7 +661,6 @@ fn a_video_is_known_by_its_title_in_every_language() {
         ("browser", "Imagen en imagen", true, true),
         ("browser", "ピクチャーインピクチャー", true, true),
         ("browser", "Picture in picture - Notes", false, false),
-        ("browser", "# By dev/video-titles.py", false, false),
         ("radio", "Radio", false, true),
     ] {
         let window = opens(&mut app, name, |toplevel| toplevel.set_title(title.into()));
@@ -833,6 +850,8 @@ fn a_rule_counts_once_for_each_window() {
     mail.surface.attach(None, 0, 0);
     mail.surface.commit();
     app.sync();
+    // All that it said of itself is forgotten with its picture.
+    mail.toplevel.set_app_id("mail".into());
     mail.surface.commit();
     app.sync();
     assert_eq!(asked(&app, &mail), (0, 0));
