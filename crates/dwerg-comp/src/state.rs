@@ -302,6 +302,7 @@ impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
+        self.look_at_hands();
         self.look_below_pointer();
         self.look_at_inhibitors();
         self.tell_names();

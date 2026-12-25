@@ -581,6 +581,9 @@ impl State {
 
     /// How long a tree of surfaces that is in no frame waits for its callback.
     pub(crate) fn unseen_wait(&self, root: &WlSurface) -> Duration {
+        if let Some(wait) = self.held_wait(root) {
+            return wait;
+        }
         match self.shell_waits_for(root) {
             Some(true) => Duration::ZERO,
             Some(false) => Duration::from_millis(100),

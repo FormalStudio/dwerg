@@ -221,6 +221,48 @@ pub enum Command {
         /// Its number.
         output: u32,
     },
+    /// Drop the link of a display, for no reason that anybody knows.
+    Lose {
+        /// Its number.
+        output: u32,
+    },
+    /// Connect another display that is lit only with [`Lit`](Self::Lit).
+    Come {
+        /// Like those the compositor starts with, `1920x1080@120*2`.
+        output: String,
+    },
+    /// The same with one that was lost.
+    ComeBack {
+        /// Its number.
+        output: u32,
+    },
+    /// Have a display that comes refuse its mode, and name another one.
+    Refuse {
+        /// Its number.
+        output: u32,
+        /// Width and height of the other one in device pixels.
+        size: (i32, i32),
+    },
+    /// Have a display that was to come not do so.
+    StayAway {
+        /// Its number.
+        output: u32,
+    },
+    /// Light a display that comes. It fails while the compositor has not said with what.
+    Lit {
+        /// Its number.
+        output: u32,
+    },
+    /// Have everything that waits for a display that comes or goes do so this many times shorter.
+    Hasten {
+        /// How many times.
+        times: u32,
+    },
+    /// Give a display that was lost its link back.
+    Return {
+        /// Its number.
+        output: u32,
+    },
     /// Take a display away and connect another one at the same moment.
     Swap {
         /// The number of the one that goes.
@@ -370,6 +412,8 @@ pub struct Report {
     pub pointer: (f64, f64),
     /// The outputs.
     pub outputs: Vec<Output>,
+    /// The answers there were for displays that come: the number of the display, and whether it was a picture.
+    pub first_pictures: Vec<(u32, bool)>,
     /// The shell's surfaces.
     pub surfaces: Vec<Surface>,
     /// The windows the layout knows, the one in use last at the end: number, app id, title.
@@ -612,7 +656,10 @@ impl State {
             }
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
-            Command::Lock(locked) => self.lock_captures(locked),
+            Command::Lock(locked) => {
+                self.lock_captures(locked);
+                self.lock_outputs(locked);
+            }
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
@@ -660,6 +707,45 @@ impl State {
                 let output = OutputId::new(output).ok_or("0 is no output")?;
                 self.backend::<Headless>().ok_or("not a headless compositor")?.disconnect(output);
                 self.set_outputs(self.backend.outputs());
+                self.give_up_lost();
+            }
+            Command::Lose { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                self.backend::<Headless>().ok_or("not a headless compositor")?.lose(output);
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Come { output } => {
+                let output = output.parse()?;
+                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.come(&output);
+                self.output_comes(info?);
+            }
+            Command::ComeBack { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.come_back(output);
+                self.output_comes(info.ok_or("it was not lost")?);
+            }
+            Command::Refuse { output, size } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                let info = self.backend::<Headless>().ok_or("not a headless compositor")?.refuse(output, size);
+                self.output_comes(info?);
+            }
+            Command::StayAway { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                self.backend::<Headless>().ok_or("not a headless compositor")?.stay_away(output);
+                self.output_stays_away(output);
+            }
+            Command::Hasten { times } => self.hasten_displays(times),
+            Command::Lit { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                if !self.backend::<Headless>().ok_or("not a headless compositor")?.is_lit(output) {
+                    return Err("it waits for its first picture".into());
+                }
+                self.set_outputs(self.backend.outputs());
+            }
+            Command::Return { output } => {
+                let output = OutputId::new(output).ok_or("0 is no output")?;
+                self.backend::<Headless>().ok_or("not a headless compositor")?.find(output);
+                self.set_outputs(self.backend.outputs());
             }
             Command::Swap { output, by } => {
                 let (output, by) = (OutputId::new(output).ok_or("0 is no output")?, by.parse()?);
@@ -667,6 +753,7 @@ impl State {
                 backend.disconnect(output);
                 backend.connect(&by)?;
                 self.set_outputs(self.backend.outputs());
+                self.give_up_lost();
             }
             Command::Gpus { gpus, plane } => {
                 let formats = |codes: &[u32], modifiers: &[u64]| -> FormatSet {
@@ -698,7 +785,8 @@ impl State {
         Ok(Reply::Done)
     }
 
-    fn report(&self) -> Report {
+    fn report(&mut self) -> Report {
+        let first = self.backend::<Headless>().map(|headless| headless.answers.clone()).unwrap_or_default();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -733,6 +821,7 @@ impl State {
             shell: self.shell_process.pid(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
+            first_pictures: first.into_iter().map(|(id, picture)| (id.raw(), picture)).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),

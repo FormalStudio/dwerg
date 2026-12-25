@@ -116,6 +116,16 @@ fn view(at: f64) -> View {
 }
 
 impl State {
+    /// The display on which a hand moves the desktop.
+    pub(crate) fn swiped(&self) -> Option<OutputId> {
+        match self.desktop.hands.grip.what()? {
+            Moves::Nothing => None,
+            Moves::Switch(switch) => Some(switch.output),
+            Moves::Press(press) => self.output_at(press.from),
+            Moves::Begins(..) | Moves::Overview { .. } | Moves::Run { .. } => self.output_in_use(),
+        }
+    }
+
     /// Fingers begin to move on the touchpad. False when they are not for the desktop.
     pub(crate) fn desktop_swipe_begun(&mut self, fingers: u32) -> bool {
         // The end of the last one may never have come.

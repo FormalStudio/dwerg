@@ -55,6 +55,13 @@ pub struct OutputInfo {
     pub notch: Option<Rect>,
 }
 
+impl OutputInfo {
+    /// Whether everything on it has the same place and size as on the other one.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        (self.size, self.scale, self.refresh, self.notch) == (other.size, other.scale, other.refresh, other.notch)
+    }
+}
+
 /// A GPU that clients can draw with, as the backend found it. Knowing it does not open it.
 #[derive(Clone, Debug)]
 pub struct Gpu {
@@ -222,7 +229,7 @@ pub trait Backend: std::any::Any {
     ///
     /// It is for the mode that was named last. The backend drops it when it names another one, when it takes the output back
     /// with [`State::output_stays_away`](crate::State::output_stays_away), and at [`lock`](Self::lock) if the kernel does not
-    /// have it yet. After the first and the last of these it waits for another one, and lights nothing until then.
+    /// have it yet. It lights nothing then until it has another one, except black for a mode that it is just setting.
     fn light(&mut self, _output: OutputId, _first: Option<&Frame>) {}
 
     /// Whether an output is to be lit. The last wish counts, and what came of it is in

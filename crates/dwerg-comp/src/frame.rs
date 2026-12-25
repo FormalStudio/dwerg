@@ -206,14 +206,16 @@ impl State {
 
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
-        if self.mark(output) {
+        self.look_soon(output);
+        if !self.outputs.is_new(output) && self.mark(output) {
             self.replan();
         }
     }
 
     /// Has all outputs drawn again.
     pub fn redraw_all(&mut self) {
-        let marked = self.outputs.ids().into_iter().filter(|output| self.mark(*output)).count();
+        self.look_at_all_soon();
+        let marked = self.outputs.lit().into_iter().filter(|output| self.mark(*output)).count();
         if marked > 0 {
             self.replan();
         }
@@ -520,6 +522,8 @@ impl State {
     pub fn power_new(&mut self, on: bool) {
         self.backend.power_new(on);
         self.note_power();
+        self.outputs.dark = !on;
+        self.screens_are_watched();
     }
 
     /// Hears which outputs went on or off. For the backend, when it has news of that, or of a pipe that
@@ -545,6 +549,24 @@ impl State {
         progress.feedback = None;
         self.shows_nothing(output);
         self.capture_soon(output);
+    }
+
+    /// An output is held: it has no pipe, and counts as there. The clients on it go on at its rate.
+    pub(crate) fn hold_frames(&mut self, output: OutputId) {
+        if let Some(Stage::Planned(_, timer) | Stage::Failed(timer)) =
+            self.frames.outputs.get(&output).map(|progress| progress.stage)
+        {
+            self.cancel(timer);
+        }
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            (progress.stage, progress.failed) = (Stage::None, 0);
+        }
+        self.powered(output, false);
+    }
+
+    /// It has one again.
+    pub(crate) fn go_on_with_frames(&mut self, output: OutputId) {
+        self.powered(output, true);
     }
 
     /// Has pictures made that programs wait for of an output that is off, or of a window on it. It has no frames that they

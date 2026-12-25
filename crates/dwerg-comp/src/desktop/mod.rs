@@ -63,7 +63,7 @@ pub enum Layer {
 }
 
 impl Layer {
-    const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -208,6 +208,7 @@ impl State {
 
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, command: Command) {
+        self.command_is_aimed(&command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
         let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
         if picked {
@@ -254,6 +255,14 @@ impl State {
         self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
         self.add_cursor(output, root);
         self.show_backdrops();
+        self.want_wallpaper();
+    }
+
+    /// An output has another size or scale. Its workspaces follow with the layout.
+    pub(crate) fn resize_output_nodes(&mut self, output: OutputId) {
+        let (Some(info), Some(rect)) = (self.outputs.info(output), self.outputs.rect(output)) else { return };
+        self.scene.set_output(output, info.size, info.scale, PLAIN);
+        self.desktop.resize_layers(&mut self.scene, output, rect.size());
         self.want_wallpaper();
     }
 

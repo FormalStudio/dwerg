@@ -60,6 +60,11 @@ impl ShellProcess {
         self.child.as_ref().map(Child::id)
     }
 
+    /// Whether the compositor was started without one.
+    pub(crate) fn is_none(&self) -> bool {
+        self.command.is_empty()
+    }
+
     /// The compositor's own Wayland socket.
     pub(crate) fn display(&self) -> &str {
         &self.display

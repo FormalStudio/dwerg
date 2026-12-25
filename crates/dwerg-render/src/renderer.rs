@@ -469,6 +469,19 @@ impl Renderer {
         Ok(Drawn { damage, counters: self.counters() - before })
     }
 
+    /// Draws a whole frame into a buffer of the backend's. It can be shown once the point is reached.
+    pub fn draw_whole(&mut self, frame: &Frame, target: &mut Dmabuf) -> Result<SyncPoint, Error> {
+        let elements = self.elements(frame)?;
+        let mut tracker = OutputDamageTracker::new(frame.size, 1.0, Transform::Normal);
+        let mut framebuffer = self.gles.bind(target)?;
+        #[expect(clippy::disallowed_methods, reason = "counted on the next line")]
+        let result = tracker
+            .render_output(&mut self.gles, &mut framebuffer, 0, &elements, Self::clear_color(frame))
+            .map_err(|e| Error::Damage(e.to_string()))?;
+        self.tools.counts.add(|c| c.passes += 1);
+        Ok(result.sync)
+    }
+
     /// Draws elements into a buffer of the backend's, over nothing and with `origin` at its upper left corner. It can be
     /// shown once the point is reached. A blur would read what is not in the buffer, so there is to be none.
     pub fn paint(

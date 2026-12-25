@@ -180,7 +180,7 @@ impl State {
         let before = std::mem::take(&mut wallpaper.papers);
         wallpaper.old.extend(before.into_values());
         if wallpaper.picture.is_none() {
-            let outputs = self.outputs.ids();
+            let outputs = self.outputs.with_coming();
             outputs.into_iter().for_each(|output| self.hang(output, None));
         }
         self.want_wallpaper();
@@ -193,14 +193,14 @@ impl State {
     }
 
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
-    pub(super) fn want_wallpaper(&mut self) {
+    pub(crate) fn want_wallpaper(&mut self) {
         if self.desktop.wallpaper.picture.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
             self.at(self.now(), State::load_wallpaper);
         }
     }
 
     fn load_wallpaper(&mut self) {
-        let outputs = self.outputs.ids();
+        let outputs = self.outputs.with_coming();
         let mut sizes: Vec<_> = outputs.iter().filter_map(|id| self.outputs.info(*id)).map(|info| info.size).collect();
         sizes.sort_unstable();
         sizes.dedup();
@@ -221,7 +221,14 @@ impl State {
             move || load(&picture, &sizes).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
                 Ok(pictures) => pictures.into_iter().for_each(|(size, pixels)| state.send_paper(change, size, pixels)),
-                Err((picture, error)) => tracing::warn!(?picture, %error, "the wallpaper could not be read"),
+                Err((picture, error)) => {
+                    tracing::warn!(?picture, %error, "the wallpaper could not be read");
+                    if change == state.desktop.wallpaper.change {
+                        // No display waits for it any more.
+                        state.desktop.wallpaper.wanted.clear();
+                        state.look_at_all_soon();
+                    }
+                }
             },
         );
     }
@@ -236,16 +243,28 @@ impl State {
             }
             state.desktop.wallpaper.wanted.retain(|other| *other != size);
             state.desktop.wallpaper.papers.insert(size, paper);
-            let outputs = state.outputs.ids();
+            let outputs = state.outputs.with_coming();
             let of_size = |id: &OutputId| state.outputs.info(*id).is_some_and(|info| info.size == size);
             let outputs: Vec<_> = outputs.into_iter().filter(of_size).collect();
             outputs.into_iter().for_each(|output| state.hang(output, Some(paper)));
         });
     }
 
-    /// Fades a picture in on an output, in all its workspaces, or fades the one there out.
+    /// Whether an output has the wallpaper behind it, or never will.
+    pub(crate) fn has_wallpaper(&self, output: OutputId) -> bool {
+        let wallpaper = &self.desktop.wallpaper;
+        let comes = |size| wallpaper.asked || wallpaper.wanted.contains(&size);
+        wallpaper.picture.is_none() || self.outputs.info(output).is_none_or(|info| !comes(info.size))
+    }
+
+    /// Fades a picture in on an output, in all its workspaces, or fades the one there out. On one that is dark it is there at
+    /// once, and if it comes after the first picture it waits for the light.
     fn hang(&mut self, output: OutputId, paper: Option<ContentId>) {
+        if self.outputs.has_first(output) {
+            return;
+        }
         let now = self.moment();
+        let dark = self.outputs.is_waiting(output);
         for holder in self.desktop.holders(output) {
             let children = self.scene.children(holder).to_vec();
             let Some(last) = children.last().and_then(|node| self.scene.node(*node)) else { continue };
@@ -265,8 +284,10 @@ impl State {
                 }
                 None => Content::Color(super::PLAIN.into()),
             };
-            let mut opacity = Motion::at(0.);
-            opacity.to(now, 1., FADE);
+            let mut opacity = Motion::at(if dark { 1. } else { 0. });
+            if !dark {
+                opacity.to(now, 1., FADE);
+            }
             let node =
                 Node { opacity: Value::Own(opacity), input: last.input, ..Node::new(last.rect.clone(), content) };
             self.scene.insert(holder, node);
@@ -278,7 +299,7 @@ impl State {
     /// Takes away what the pictures in front hide now.
     fn take_down(&mut self) {
         let now = self.now();
-        for holder in self.outputs.ids().into_iter().flat_map(|output| self.desktop.holders(output)) {
+        for holder in self.outputs.with_coming().into_iter().flat_map(|output| self.desktop.holders(output)) {
             let children = self.scene.children(holder).to_vec();
             let there = |node: &NodeId| match self.scene.node(*node).map(|node| &node.opacity) {
                 Some(Value::Own(opacity)) => opacity.is_settled(now) && opacity.target() == 1.,
@@ -291,8 +312,8 @@ impl State {
     }
 
     /// Lets go of the pictures that no output has.
-    pub(super) fn drop_papers(&mut self) {
-        let outputs = self.outputs.ids();
+    pub(crate) fn drop_papers(&mut self) {
+        let outputs = self.outputs.with_coming();
         let sizes: Vec<_> = outputs.iter().filter_map(|id| self.outputs.info(*id)).map(|info| info.size).collect();
         let nodes = outputs.iter().flat_map(|output| self.desktop.holders(*output));
         let nodes = nodes.flat_map(|holder| self.scene.children(holder).to_vec());

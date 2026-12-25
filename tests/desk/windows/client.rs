@@ -272,6 +272,12 @@ impl App {
         self.heard.globals.iter().any(|global| global.1 == interface)
     }
 
+    /// How many of a global are there.
+    pub fn count(&self, interface: &str) -> usize {
+        let there = |global: &&(u32, String, u32)| global.1 == interface && !self.heard.removed.contains(&global.0);
+        self.heard.globals.iter().filter(there).count()
+    }
+
     /// Binds the output with this number in the order they were announced in, whether it is still there or not.
     pub fn output(&self, index: usize) -> WlOutput {
         let global = self.heard.globals.iter().filter(|g| g.1 == "wl_output").nth(index).unwrap();
