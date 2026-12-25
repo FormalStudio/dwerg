@@ -473,6 +473,11 @@ impl State {
         self.capture_soon(output);
     }
 
+    /// Whether the pipe of an output is off, as the backend has told.
+    pub(crate) fn is_off(&self, output: OutputId) -> bool {
+        self.frames.outputs.get(&output).is_some_and(|progress| progress.off)
+    }
+
     /// Has pictures made that programs wait for of an output that is off, or of a window on it. It has no frames that they
     /// could follow.
     fn capture_soon(&mut self, output: OutputId) {

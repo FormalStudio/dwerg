@@ -420,3 +420,20 @@ fn a_display_that_comes_shows_it_too_before_all_do() {
     desk.control(&Command::Disconnect { output: 1 });
     assert_eq!(desk.report().locked, (true, true), "there is nothing to show it on");
 }
+
+#[test]
+fn a_display_that_is_off_is_not_waited_for_and_shows_nothing_of_the_session_when_it_goes_on() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    desk.advance(ms(100));
+    desk.control(&Command::Power { output: 1, on: false });
+    lock(&desk);
+    desk.advance(ms(40));
+    assert_eq!(desk.report().locked, (true, true));
+    desk.control(&Command::Power { output: 1, on: true });
+    assert_eq!(desk.report().locked, (true, false), "it has an old picture first");
+    desk.advance(ms(40));
+    assert_eq!(desk.report().locked, (true, true));
+    assert!(is_black(&desk.capture(1)));
+}

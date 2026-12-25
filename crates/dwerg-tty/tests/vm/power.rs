@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Whether each pipe is on, in their order, as the kernel says.
-fn pipes(card: &Card) -> Vec<bool> {
+pub fn pipes(card: &Card) -> Vec<bool> {
     card.state().lines().filter_map(|line| line.trim().strip_prefix("active=")).map(|on| on == "1").collect()
 }
 

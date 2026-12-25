@@ -54,11 +54,12 @@ impl State {
         self.lock.covers.is_some()
     }
 
-    /// Whether every output shows the lock, or black, or nothing.
+    /// Whether every output shows the lock, or black, or nothing. While another session has the displays, one that has not
+    /// shown the lock may still show what was there before.
     pub fn shows_lock(&self) -> bool {
         self.lock.covers.as_ref().is_some_and(|covers| {
-            // One whose pipe is off shows nothing of the session, and nothing waits for it.
-            self.outputs.ids().iter().all(|output| covers.shown.contains(output) || !self.backend.shows(*output))
+            let covered = |output: &OutputId| covers.shown.contains(output) || self.is_off(*output);
+            self.outputs.ids().iter().all(covered) && !self.backend.shows_gone()
         })
     }
 

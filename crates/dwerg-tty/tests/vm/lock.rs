@@ -7,6 +7,7 @@ use dwerg_test::Client;
 
 use crate::{
     hands::{ALT, CTRL, F6, plugged, press},
+    power::pipes,
     seat::{Flips, OTHER, OURS, Seat, run, switch, terminal, until},
     uinput::Device,
     vkms::Card,
@@ -86,5 +87,31 @@ fn the_keys_of_the_terminals_work_while_the_session_is_locked() {
         assert!(seat.report().locked.0);
         switch(OURS);
         until("the lock is seen again", || (seat.report().locked == (true, true)).then_some(()));
+    }
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn the_session_is_not_called_hidden_while_its_last_picture_may_be_seen() {
+    let card = Card::new(2, &[]);
+    let seat = Seat::start(&card, "");
+    seat.lit(2);
+    seat.act(&Command::LockProgram(vec!["sleep".into(), "1000".into()]));
+    switch(OTHER);
+    seat.act(&Command::Lock(true));
+    sleep(Duration::from_secs(1));
+    assert_eq!(seat.report().locked, (true, false), "the other session may have drawn nothing yet");
+    switch(OURS);
+    until("the lock is seen", || seat.report().locked.1.then_some(()));
+
+    for _ in 0..5 {
+        seat.act(&Command::Lock(false));
+        card.plug(1, false);
+        until("the display is gone", || (seat.report().outputs.len() == 1).then_some(()));
+        seat.act(&Command::Lock(true));
+        until("the lock is seen on what is left", || seat.report().locked.1.then_some(()));
+        assert_eq!(pipes(&card).iter().filter(|on| **on).count(), 1, "the other pipe still has a picture");
+        card.plug(1, true);
+        seat.lit(2);
     }
 }
