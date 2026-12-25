@@ -415,7 +415,7 @@ fn a_field_for_a_password_in_an_app_tells_an_input_method_nothing_and_not_what_i
         (ContentHint::None, Password, false),
         (ContentHint::None, Pin, false),
         (ContentHint::HiddenText, Normal, false),
-        // Not to be stored, which is every field in a private window.
+        // Not to be stored, as in a private window.
         (ContentHint::SensitiveData, Normal, true),
     ] {
         let desk = Desk::start(&["640x480"]);
