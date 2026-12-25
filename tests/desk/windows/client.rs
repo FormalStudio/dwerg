@@ -122,6 +122,7 @@ use wayland_protocols::{
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
         },
+        dialog::v1::client::{xdg_dialog_v1::XdgDialogV1, xdg_wm_dialog_v1::XdgWmDialogV1},
         foreign::zv2::client::{
             zxdg_exported_v2::ZxdgExportedV2, zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2,
             zxdg_importer_v2::ZxdgImporterV2,
@@ -769,6 +770,8 @@ keep! {
     WpSecurityContextV1,
     XdgActivationTokenV1,
     XdgActivationV1,
+    XdgDialogV1,
+    XdgWmDialogV1,
     XdgPopup,
     XdgPositioner,
     XdgToplevel,

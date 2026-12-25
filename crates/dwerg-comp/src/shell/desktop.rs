@@ -203,6 +203,7 @@ impl State {
         state.set(WindowState::Sticky, window.state.sticky);
         state.set(WindowState::Urgent, self.asks(id));
         state.set(WindowState::Hanging, self.hangs(id));
+        state.set(WindowState::Attached, self.desktop.layout().attached_to(id).is_some());
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }

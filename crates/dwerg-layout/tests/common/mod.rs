@@ -39,6 +39,7 @@ pub fn window(raw: u32) -> NewWindow {
         listed: true,
         sized: false,
         floats: None,
+        modal: false,
     }
 }
 
