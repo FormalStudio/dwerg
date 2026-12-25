@@ -374,7 +374,6 @@ impl State {
         let Some(mut new) = self.new_window(id, size) else { return };
         let borderless = !new.state.fullscreen && !new.state.maximized && self.is_borderless(id, new.output, size);
         new.state.fullscreen |= borderless;
-        self.rule_state(id, &mut new.state);
         let allowed = new.focus && new.listed;
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());

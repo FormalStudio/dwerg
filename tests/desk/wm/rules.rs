@@ -267,3 +267,32 @@ fn a_video_in_a_window_of_its_own_stays_over_the_one_in_use_until_it_would_hide_
     desk.advance(ms(500));
     assert_eq!(in_front(&desk, 600, 400), "green");
 }
+
+#[test]
+fn a_video_that_gets_large_or_has_a_dialog_is_a_window_like_the_others() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let video = |toplevel: &XdgToplevel| toplevel.set_title("Picture-in-Picture".into());
+    let in_front_of_next = |app: &mut App| {
+        let next = window_at(&desk, app, "green", (400., 250.), (300, 200), GREEN);
+        desk.advance(ms(500));
+        let front = in_front(&desk, 600, 400);
+        next.toplevel.destroy();
+        next.xdg.destroy();
+        next.surface.destroy();
+        app.sync();
+        desk.advance(ms(500));
+        front
+    };
+    let first = opens(&mut app, "browser", video);
+    assert_eq!(in_front_of_next(&mut app), "blue");
+    app.paint(&first.surface, (1100, 700), BLUE);
+    first.surface.commit();
+    app.sync();
+    assert_eq!(in_front_of_next(&mut app), "green");
+
+    let second = opens(&mut app, "browser", video);
+    assert_eq!(in_front_of_next(&mut app), "blue");
+    let _dialog = opens(&mut app, "browser", |toplevel| toplevel.set_parent(Some(&second.toplevel)));
+    assert_eq!(in_front_of_next(&mut app), "green");
+}

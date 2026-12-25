@@ -77,7 +77,7 @@ fn it_opens_under_the_pointer_and_a_press_outside_closes_it() {
 
 #[test]
 fn it_goes_with_its_window() {
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     let own = state(&stage);
     open_by_key(&stage);
     stage.key(DOWN);
@@ -99,7 +99,7 @@ fn it_goes_with_its_window() {
 
 #[test]
 fn it_closes_with_its_window() {
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     open_by_key(&stage);
     stage.windows[0].toplevel.destroy();
     stage.app.borrow_mut().sync();
@@ -143,7 +143,7 @@ fn each_row_is_what_it_says() {
         stage.settle();
     };
     // Always on Top: another window that opens there comes to lie behind it.
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     choose(&stage, 4);
     let [left, top, ..] = state(&stage);
     let wish = |place| Command::Wish {
