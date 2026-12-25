@@ -926,8 +926,20 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     // A strip goes to the column that gets the use meanwhile, and has no reason to leave it for one that has none.
     let arrangement = desktop.arrangement(workspace).unwrap();
     let place = |desktop: &Desktop| gone.focus().and_then(|id| desktop.window(id)).map(|window| window.rect);
-    let went =
-        matches!(arrangement, Arrangement::Strip(_)) && !arrangement.contains(id) && place(&gone) != place(desktop);
+    let went = !arrangement.contains(id) && place(&gone) != place(desktop);
+    // One that centres the column in use does so again as it comes back, also where it had been pushed aside meanwhile.
+    let placed = |window: &Window| {
+        let strip = desktop.strip(workspace)?;
+        lineage(desktop, window.id).map(|window| window.id).find(|id| strip.column(*id).is_some())
+    };
+    let here = |window: &&Window| window.workspace == workspace && is_shown(desktop, window.id);
+    let last = desktop.windows().filter(here).filter_map(placed).last();
+    let is_centred = back.strip(workspace).is_some_and(|strip| {
+        let middle = strip.column(id).map(|column| ((column.whole.0 + column.whole.1) / 2.).round());
+        middle.is_some_and(|at| strip.view == at.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]))
+    });
+    let follows = desktop.rules().tiling.follow == Follow::Centre && last == Some(id) && is_centred;
+    let went = matches!(arrangement, Arrangement::Strip(_)) && (went || follows);
     assert!(
         other || went || near(&back) == near(desktop),
         "{id:?} was minimized: {:?} {:?}",
