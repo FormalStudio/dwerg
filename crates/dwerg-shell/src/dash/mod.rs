@@ -185,8 +185,8 @@ pub struct Dash {
     surface: Option<Surface>,
     /// The app whose menu is open.
     menu: Option<(Item, WindowHandle<Menu>)>,
-    /// Where its tile was when that opened.
-    menu_at: Option<Bounds<Pixels>>,
+    /// Where its tile was when that opened, and whether it was pinned.
+    menu_at: Option<(Bounds<Pixels>, bool)>,
     names: Names,
     /// The size asked for last.
     asked: Size<Pixels>,
@@ -361,7 +361,8 @@ impl Dash {
                 self.set_keyboard(false, cx);
             }
         }
-        // A menu hangs from the place that its tile had, and the compositor moves no popup that is open.
+        // A menu hangs from the place that its tile had, and the compositor moves no popup that is open. What it
+        // offers for the pin is of when it opened, too.
         let moves = matches!(&self.menu, Some((Item::App(id), _)) if self.menu_at != self.tile_of(id, cx));
         if let Some((_, menu)) = self.menu.take_if(|_| moves) {
             cx.defer(move |cx| {
@@ -457,14 +458,14 @@ impl Dash {
         }
     }
 
-    /// The tile of an app from the middle of the display, at the scale of one.
-    fn tile_of(&self, id: &str, cx: &App) -> Option<Bounds<Pixels>> {
-        let index = self.apps.read(cx).entries().iter().position(|entry| entry.id == *id)?;
+    /// The tile of an app from the middle of the display, at the scale of one, and whether it is pinned.
+    fn tile_of(&self, id: &str, cx: &App) -> Option<(Bounds<Pixels>, bool)> {
+        let entries = self.apps.read(cx).entries();
+        let index = entries.iter().position(|entry| entry.id == *id)?;
         let shape = self.shape(Grid::new(1.), cx);
-        Some(Bounds::new(
-            point(shape.app(index) - shape.size().width / 2., px(0.)),
-            size(shape.tile(), shape.size().height),
-        ))
+        let left = shape.app(index) - shape.size().width / 2.;
+        let tile = Bounds::new(point(left, px(0.)), size(shape.tile(), shape.size().height));
+        Some((tile, entries[index].pinned))
     }
 
     /// Opens the menu of an app over its tile.

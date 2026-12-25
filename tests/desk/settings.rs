@@ -133,7 +133,7 @@ fn an_open_menu_changes_with_the_rest() {
 }
 
 #[test]
-fn an_open_menu_closes_when_its_app_goes_elsewhere() {
+fn an_open_menu_closes_when_its_app_goes_elsewhere_or_is_unpinned() {
     let settings = "appearance.style = \"dark\"\ndock.pinned = [\"org.example.Notes\"]\n";
     for other in [
         format!("{settings}dock.icon-size = 32\n"),
@@ -151,7 +151,12 @@ fn an_open_menu_closes_when_its_app_goes_elsewhere() {
         let fresh = Scene { outputs: &["1280x720"], settings: &other, apps: &apps, ..Scene::default() }.open();
         fresh.overview(1);
         fresh.point(20., 400.);
-        assert!(after == fresh.desk.capture(1), "{other}");
+        let fresh = fresh.desk.capture(1);
+        for (name, picture) in [("after", &after), ("fresh", &fresh)] {
+            golden::write(&dwerg_test::root().join(format!("artifacts/settings-elsewhere-{name}.png")), picture)
+                .unwrap();
+        }
+        assert!(after == fresh, "see artifacts/settings-elsewhere-*.png: {other}");
     }
 }
 
