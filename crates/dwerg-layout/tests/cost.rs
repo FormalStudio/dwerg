@@ -67,17 +67,24 @@ fn many(layout: &'static dyn Layout, count: u32) -> Desktop {
     desktop
 }
 
-/// What activating, a pull and an opening cost.
-fn costs(layout: &'static dyn Layout, count: u32) -> [usize; 3] {
+/// What activating, a pull, an opening and a change to each layout cost.
+fn costs(layout: &'static dyn Layout, count: u32) -> [usize; 6] {
     let desktop = many(layout, count);
     let sides = LEFT;
     let window = (1..=count).rev().map(w).find(|id| !desktop.pulled(*id, sides).is_empty()).unwrap();
     let left = desktop.window(window).unwrap().rect.x;
     let to = Point::new(left - 10., 100.);
+    let workspace = first(&desktop);
+    let change = |to: &'static dyn Layout| {
+        if to == layout { 0 } else { cost(&desktop, Command::SetLayout { workspace, layout: Some(to) }) }
+    };
     [
         cost(&desktop, Command::ActivateWindow(w(count / 2))),
         cost(&desktop, Command::Pull { window, sides, to }),
         cost(&desktop, Command::AddWindow(common::window(count + 1))),
+        change(&Free),
+        change(&Halves),
+        change(&Row),
     ]
 }
 
@@ -86,7 +93,7 @@ fn what_a_command_costs_grows_no_faster_than_the_windows() {
     for layout in LAYOUTS {
         let (some, all) = (costs(layout, 50), costs(layout, 100));
         println!("{layout:?}: {some:?} with 50, {all:?} with 100");
-        for ((some, all), most) in some.into_iter().zip(all).zip([500, 1000, 1000]) {
+        for ((some, all), most) in some.into_iter().zip(all).zip([500, 1000, 1000, 1000, 1000, 1000]) {
             assert!(all <= most, "{layout:?}: {all} of {most}");
             assert!(all <= some * 21 / 10, "{layout:?}: {some} with 50 and {all} with 100");
         }

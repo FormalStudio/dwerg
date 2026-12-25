@@ -205,6 +205,9 @@ pub struct Window {
     pub rect: Rect,
     /// The place and size of its own it goes back to from maximized, fullscreen or a tile of any layout.
     pub restore: Option<Rect>,
+    /// Where the user put it, for as long as it is on another output, or on that one with another size. Its place there is
+    /// found from this, and it is back at its own when the output is.
+    pub given: Option<Given>,
     /// For a dialog of a window that has a tile: how it lies to that one. It goes along with it, and its place is found
     /// from this.
     pub over: Option<Over>,
@@ -221,6 +224,17 @@ pub struct Window {
     pub loose: bool,
     /// How many windows were opened before it.
     pub opened: u32,
+}
+
+/// Where the user put a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Given {
+    /// Its place within the output.
+    pub place: Rect,
+    /// The output.
+    pub output: OutputId,
+    /// The size that one had.
+    pub size: Size,
 }
 
 /// Where a dialog lies.
@@ -255,7 +269,7 @@ fn middle(window: &Window) -> Point {
 impl Window {
     /// Whether nothing but the place is different.
     pub(crate) fn is_like(&self, other: &Self) -> bool {
-        *self == Self { rect: self.rect, restore: self.restore, over: self.over, ..other.clone() }
+        *self == Self { rect: self.rect, restore: self.restore, given: self.given, over: self.over, ..other.clone() }
     }
 
     /// Its own place and size, whatever the desktop gives it now.

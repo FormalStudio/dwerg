@@ -11,30 +11,24 @@ impl Layout for Free {
         "free"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
-        let Arrangement::Free { groups } = last else { return Arrangement::default() };
-        let mut groups = groups.clone();
+    fn next(&self, mut last: Arrangement, event: &Event, field: &Field) -> Arrangement {
+        let Arrangement::Free { groups } = &mut last else { return Arrangement::default() };
+        let has = |groups: &[Node], id| groups.iter().any(|group| group.contains(id));
         match *event {
             Event::Opened(id) => {
                 if let Some((tile, size)) = field.windows.get(&id).and_then(|window| window.tile) {
-                    snap(&mut groups, id, tile, size, field);
+                    snap(groups, id, tile, size, field);
                 }
             }
-            Event::Closed(id) => close(&mut groups, id, field),
-            Event::Put(id, Place::Beside(other, side)) if id != other && last.contains(other) => {
-                close(&mut groups, id, field);
-                let mut next = Arrangement::Free { groups };
-                next.split(other, side, id);
-                return next;
+            Event::Closed(id) => close(groups, id, field),
+            Event::Put(id, Place::Beside(other, side)) if id != other && has(groups, other) => {
+                close(groups, id, field);
+                last.split(other, side, id);
             }
-            Event::Put(id, Place::Swap(other)) if last.contains(other) => {
-                let mut next = last.clone();
-                next.swap(id, other);
-                return next;
-            }
+            Event::Put(id, Place::Swap(other)) if has(groups, other) => last.swap(id, other),
             Event::Put(..) | Event::Asked(..) | Event::Area { .. } | Event::Limits(_) => {}
         }
-        Arrangement::Free { groups }
+        last
     }
 }
 

@@ -1,7 +1,7 @@
 //! Which workspaces there are, on which output, and what moves when that changes.
 
 use crate::{
-    Desktop, Displays, Output, OutputId, Rect, WindowId, Workspace, WorkspaceId, desktop::Screen, rules::trim,
+    Desktop, Displays, Given, Output, OutputId, Rect, WindowId, Workspace, WorkspaceId, desktop::Screen, rules::trim,
 };
 
 impl Desktop {
@@ -77,7 +77,8 @@ impl Desktop {
     }
 
     /// Gives each window that is on another output now, or whose output is elsewhere or has another size, the same place
-    /// in it, as far as it has room. That is one step from where it was, whatever the outputs and workspaces went through.
+    /// in it, as far as it has room. That is one step from where the user put it, whatever the outputs and workspaces went
+    /// through.
     pub(crate) fn follow_outputs(&mut self, before: &Self, but: Option<WindowId>) {
         for id in self.windows.keys().copied().filter(|id| Some(*id) != but).collect::<Vec<_>>() {
             let Some(was) = before.windows.get(&id) else { continue };
@@ -90,18 +91,31 @@ impl Desktop {
             let same = from.id == to.id || [from.id, to.id].contains(&OutputId::UNSEEN);
             let same = same && from.rect.size() == to.rect.size();
             let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
-            let held = self.held.as_mut().filter(|held| held.window == id).map(|held| &mut held.rect);
-            let own = self.windows.get_mut(&id).map(|window| {
+            // The one that nobody sees stands for the last that somebody saw.
+            let known = |desktop: &Self, id| if id == OutputId::UNSEEN { desktop.unseen } else { id };
+            let (output, to_output) = (known(before, from.id), known(self, to.id));
+            let follow = |rect: &mut Rect, given: &mut Option<Given>| {
+                if same {
+                    *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
+                    return;
+                }
+                let is = Rect { x: rect.x - from.rect.x, y: rect.y - from.rect.y, ..*rect };
+                let own = given.unwrap_or(Given { place: is, output, size: from.rect.size() });
+                *rect = Rect { x: own.place.x + to.rect.x, y: own.place.y + to.rect.y, ..own.place };
+                let is_back = own.output == to_output && own.size == to.rect.size();
+                *given = (!is_back).then_some(own);
+                if !is_back {
+                    *rect = rect.moved_into(area);
+                }
+            };
+            if let Some(held) = self.held.as_mut().filter(|held| held.window == id) {
+                follow(&mut held.rect, &mut held.given);
+            }
+            if let Some(window) = self.windows.get_mut(&id) {
                 if window.restore.is_some() {
                     window.rect = Rect { x: window.rect.x + x, y: window.rect.y + y, ..window.rect };
                 }
-                window.own()
-            });
-            for rect in own.into_iter().chain(held) {
-                *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
-                if !same {
-                    *rect = rect.moved_into(area);
-                }
+                follow(window.restore.as_mut().unwrap_or(&mut window.rect), &mut window.given);
             }
         }
     }

@@ -1,7 +1,5 @@
 //! How the windows of a workspace share it, as small trees that know no pixel, and how such a tree is changed.
 
-use std::collections::BTreeSet;
-
 use crate::{Rect, Size, Tile, WindowId};
 
 /// How the windows of a workspace share it. Never says a pixel: [`Field::resolve`](crate::Field::resolve) does.
@@ -107,6 +105,15 @@ impl Node {
         }
     }
 
+    /// How many leaves with a window it has.
+    fn count(&self) -> usize {
+        match self {
+            Self::Window(_) => 1,
+            Self::Hole => 0,
+            Self::Split { parts, .. } => parts.iter().map(|(_, part)| part.count()).sum(),
+        }
+    }
+
     /// Whether a window has a leaf in it.
     pub fn contains(&self, id: WindowId) -> bool {
         match self {
@@ -203,7 +210,7 @@ impl Arrangement {
     }
 
     /// The same, to be changed.
-    pub fn nodes_mut(&mut self) -> Vec<&mut Node> {
+    pub(crate) fn nodes_mut(&mut self) -> Vec<&mut Node> {
         match self {
             Self::Free { groups } => groups.iter_mut().collect(),
             Self::Fill(node) => vec![node],
@@ -245,13 +252,17 @@ impl Arrangement {
     /// Takes the leaves away of all windows that are not to be kept, and the second one of any other. Afterwards every
     /// share can be reckoned with, whoever wrote it.
     pub(crate) fn keep(&mut self, keep: &mut dyn FnMut(WindowId) -> bool) {
-        let mut seen = BTreeSet::new();
-        let keep = &mut |id| keep(id) && seen.insert(id);
+        // In order, in one piece: a layout is asked for each window that comes to it.
+        let mut seen = Vec::with_capacity(self.nodes().into_iter().map(Node::count).sum());
+        let keep = &mut |id| {
+            let new = seen.binary_search(&id).err().filter(|_| keep(id));
+            new.map(|at| seen.insert(at, id)).is_some()
+        };
         match self {
             Self::Free { groups } => groups.retain_mut(|group| group.keep(true, keep) && *group != Node::Hole),
             Self::Fill(node) => drop(node.keep(false, keep)),
             Self::Strip(columns) => columns.retain_mut(|column| {
-                column.width = usable(column.width).clamp(0.05, 1.);
+                column.width = usable(column.width).min(1.);
                 column.node.keep(false, keep)
             }),
         }

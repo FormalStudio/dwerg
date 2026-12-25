@@ -13,8 +13,8 @@ use common::{
     w, window,
 };
 use dwerg_layout::{
-    Arrangement, Axis, Change, Command, Desktop, Event, Field, Free, Layout, Node, Output, Rect, Size, Tile, WindowId,
-    WorkspaceId,
+    Arrangement, Axis, Change, Command, Desktop, Event, Field, Free, Layout, NewWindow, Node, Output, Rect, Rules,
+    Size, Tile, Tiling, WindowId, WindowState, WorkspaceId,
 };
 
 thread_local! {
@@ -35,7 +35,7 @@ impl Layout for Plugin {
         self.0
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, field: &Field) -> Arrangement {
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
         ASKED.with_borrow_mut(|asked| asked.push((field.workspace, field.question, *event)));
         Halves.next(last, event, field)
     }
@@ -186,4 +186,100 @@ fn a_layout_hears_of_another_area_and_of_other_limits() {
     assert_eq!((events(), desktop.layout(on)), (vec![], Some(PLUGIN as &dyn Layout)));
     let left = desktop.tile(w(2));
     assert_eq!(left, None::<Tile>);
+}
+
+#[test]
+fn an_answer_does_not_count_when_the_layout_was_another_one_meanwhile() {
+    let mut desktop = laid(&Row, 2);
+    ASKED.take();
+    choose(&mut desktop, PLUGIN);
+    let last = question();
+    choose(&mut desktop, &Row);
+    let was: Vec<_> = desktop.all_windows().cloned().collect();
+    assert_eq!(answer(&mut desktop, last, beside(0.3, 1, 2), None), []);
+    assert!(desktop.all_windows().eq(&was) && desktop.strip(first(&desktop)).is_some());
+    choose(&mut desktop, PLUGIN);
+    assert_eq!(answer(&mut desktop, last, beside(0.3, 1, 2), None), []);
+}
+
+#[test]
+fn an_answer_does_not_undo_what_the_user_did_meanwhile() {
+    let limits = Command::SetLimits { window: w(2), min_size: Size::new(300., 0.), max_size: None };
+    let float = |floats| Command::SetFloating { window: w(1), floats };
+    let minimize = |minimized| {
+        let state = WindowState { minimized, ..WindowState::default() };
+        Command::SetState { window: w(1), state }
+    };
+    let ways = [
+        (Some(float(true)), float(false)),
+        (Some(minimize(true)), minimize(false)),
+        (None, float(true)),
+        (None, limits),
+        (None, Command::ActivateWindow(w(2))),
+        (None, Command::RemoveWindow(w(1))),
+    ];
+    for (first, then) in ways {
+        let mut desktop = laid(PLUGIN, 2);
+        desktop.apply(Command::ActivateWindow(w(1)));
+        first.into_iter().for_each(|command| drop(desktop.apply(command)));
+        open(&mut desktop, 3);
+        let last = question();
+        desktop.apply(then.clone());
+        assert_eq!(answer(&mut desktop, last, beside(0.3, 2, 3), None), [], "{then:?}");
+    }
+    // What has nothing to do with it changes nothing.
+    let mut desktop = laid(PLUGIN, 2);
+    let last = question();
+    desktop.apply(Command::AddWindow(NewWindow { floats: Some(true), focus: false, ..window(9) }));
+    assert!(!answer(&mut desktop, last, beside(0.3, 1, 2), None).is_empty());
+}
+
+#[test]
+fn an_answer_takes_no_focus_from_another_display() {
+    let tiling = Tiling { layout: PLUGIN, ..Tiling::default() };
+    let mut desktop = common::desktop(2, Rules { tiling, ..Rules::default() });
+    (1..=2).for_each(|raw| open(&mut desktop, raw));
+    let (on, last) = (first(&desktop), question());
+    assert_eq!(desktop.window(w(1)).unwrap().workspace, on);
+    let there = row(&desktop, 2)[0];
+    desktop.apply(Command::ActivateWorkspace(there));
+    let (output, focus) = (desktop.output_in_use(), desktop.focus());
+    let arrangement = beside(0.3, 1, 2);
+    desktop.apply(Command::Arrange { workspace: on, question: last, arrangement, focus: Some(w(1)) });
+    assert_eq!((x(&desktop, 1), desktop.output_in_use(), desktop.focus()), ((0., 576.), output, focus));
+}
+
+#[test]
+fn a_layout_hears_of_limits_that_changed_while_it_was_put_away() {
+    let mut desktop = laid(PLUGIN, 2);
+    choose(&mut desktop, &Row);
+    let limits = |width| Command::SetLimits { window: w(2), min_size: Size::new(width, 0.), max_size: None };
+    desktop.apply(limits(300.));
+    ASKED.take();
+    choose(&mut desktop, PLUGIN);
+    let events = || ASKED.take().into_iter().map(|(_, _, event)| event).collect::<Vec<_>>();
+    assert_eq!(events(), [Event::Limits(w(2))]);
+    choose(&mut desktop, &Row);
+    choose(&mut desktop, PLUGIN);
+    assert_eq!(events(), []);
+}
+
+#[test]
+fn a_layout_hears_of_a_window_that_finds_no_room_when_it_comes_back() {
+    let mut desktop = laid(PLUGIN, 2);
+    minimized(&mut desktop, 1, true);
+    ASKED.take();
+    minimized(&mut desktop, 1, false);
+    assert_eq!(ASKED.take(), []);
+    minimized(&mut desktop, 2, true);
+    let limits = |raw, width| Command::SetLimits { window: w(raw), min_size: Size::new(width, 0.), max_size: None };
+    desktop.apply(limits(1, 1000.));
+    desktop.apply(limits(2, 1000.));
+    ASKED.take();
+    minimized(&mut desktop, 2, false);
+    let events: Vec<_> = ASKED.take().into_iter().map(|(_, _, event)| event).collect();
+    assert_eq!((placed(&desktop, 2), events), (vec![1], vec![Event::Limits(w(2))]));
+    // Once is enough.
+    desktop.apply(Command::ActivateWindow(w(1)));
+    assert_eq!(ASKED.take(), []);
 }

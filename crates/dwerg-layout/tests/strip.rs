@@ -5,14 +5,15 @@
 mod common;
 
 use common::{
+    desktop,
     layouts::{Halves, Row},
-    output, row,
+    o, output, row,
     tiles::*,
     w, window,
 };
 use dwerg_layout::{
     Arrangement, Change, Column, Command, Desktop, Event, Field, Free, Layout, NewWindow, Node, Output, Place, Rect,
-    Size, Spot, Tiling, WindowState,
+    Rules, Side, Size, Spot, Tiling, WindowState,
 };
 
 fn view(desktop: &Desktop) -> f64 {
@@ -185,7 +186,7 @@ impl Layout for Widths {
         "widths"
     }
 
-    fn next(&self, last: &Arrangement, event: &Event, _: &Field) -> Arrangement {
+    fn next(&self, last: Arrangement, event: &Event, _: &Field) -> Arrangement {
         let mut windows = last.windows();
         if let Event::Opened(id) = *event {
             windows.push(id);
@@ -196,28 +197,141 @@ impl Layout for Widths {
 }
 
 #[test]
-fn columns_that_fill_a_strip_leave_no_pixel_and_always_meet() {
+fn a_column_has_its_width_by_itself_and_those_that_share_the_area_fit() {
     const THIRD: f64 = 1. / 3.;
     static ALL: [Widths; 3] =
         [Widths(&[THIRD, 1. - THIRD]), Widths(&[THIRD, THIRD, THIRD]), Widths(&[0.22, 0.28, 0.22, 0.28])];
     let wide = |desktop: &Desktop, raw| x(desktop, raw).1 - x(desktop, raw).0;
     for (layout, width) in ALL.iter().flat_map(|layout| [2560., 1366., 3440., 1920., 1001.].map(|w| (layout, w))) {
-        for gap in [0., 7., 8.] {
+        for gap in [0., 5., 7., 8.] {
             let count = layout.0.len() as u32;
             let mut desktop = with(Tiling { layout, gap, outer_gap: gap, ..Tiling::default() }, 0);
             resize(&mut desktop, width);
             (1..=count).for_each(|raw| open(&mut desktop, raw));
             let about = format!("{layout:?} on {width} with {gap}");
-            assert_eq!((x(&desktop, 1).0, x(&desktop, count).1), (gap, width - gap), "{about}");
+            // All of them are in the picture, and less than a pixel for each is open at the end.
+            let open_at_end = width - gap - x(&desktop, count).1;
+            assert!(
+                x(&desktop, 1).0 == gap && (0. ..f64::from(count)).contains(&open_at_end),
+                "{about}: {open_at_end}"
+            );
+            assert_eq!(desktop.strip(first(&desktop)).unwrap().stops, [0.], "{about}");
             let was: Vec<_> = (1..=count).map(|raw| wide(&desktop, raw)).collect();
             (count + 1..=2 * count).for_each(|raw| open(&mut desktop, raw));
             for raw in 1..=2 * count {
                 assert_eq!(x(&desktop, raw).0.fract(), 0., "{about}");
                 assert!(raw == 2 * count || x(&desktop, raw).1 + gap == x(&desktop, raw + 1).0, "{about}");
-                // Only the one that reached the edge has another width, by what was left there.
-                let same = was.get(raw as usize - 1).is_none_or(|was| *was == wide(&desktop, raw));
-                assert!(same || raw == count && (was[raw as usize - 1] - wide(&desktop, raw)).abs() <= 2., "{about}");
+                assert_eq!(was[(raw - 1) as usize % was.len()], wide(&desktop, raw), "{about}");
             }
         }
     }
+}
+
+#[test]
+fn a_narrow_column_stays_as_it_is_when_another_opens() {
+    let mut desktop = laid(&Row, 0);
+    resize(&mut desktop, 5120.);
+    (1..=2).for_each(|raw| open(&mut desktop, raw));
+    pull(&mut desktop, 1, RIGHT, 0., 0.);
+    let wide = |desktop: &Desktop| x(desktop, 1).1 - x(desktop, 1).0;
+    assert_eq!(wide(&desktop), 200.);
+    open(&mut desktop, 3);
+    assert_eq!(wide(&desktop), 200.);
+}
+
+#[test]
+fn an_outer_edge_is_where_the_pointer_is_and_the_strip_goes_back_at_the_end() {
+    let mut desktop = laid(&Row, 4);
+    assert_eq!(x(&desktop, 4), (960., 1920.));
+    for to in [1900., 1800., 1700., 1700., 1700.] {
+        step(&mut desktop, 4, RIGHT, to, 0.);
+        assert_eq!((x(&desktop, 4), x(&desktop, 3)), ((960., to), (0., 960.)));
+    }
+    let on = first(&desktop);
+    assert!(desktop.apply(Command::EndPull).contains(&Change::Place(w(4))));
+    assert_eq!((x(&desktop, 4), x(&desktop, 3)), ((1180., 1920.), (220., 1180.)));
+    // And that is its place from now on.
+    let was = view(&desktop);
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(5) }));
+    assert_eq!((view(&desktop), desktop.strip(on).unwrap().columns.len()), (was, 5));
+
+    desktop.apply(Command::ActivateWindow(w(1)));
+    for to in [50., 200., 200.] {
+        step(&mut desktop, 1, LEFT, to, 0.);
+        assert_eq!((x(&desktop, 1), x(&desktop, 2).0), ((to, 960.), 960.));
+    }
+    desktop.apply(Command::EndPull);
+    assert_eq!(x(&desktop, 1), (0., 760.));
+}
+
+#[test]
+fn a_lone_column_is_as_wide_as_it_was_pulled_whatever_the_steps() {
+    for steps in [vec![1500.], vec![1910., 1700., 1500.], (0..=42).map(|i| 1920. - 10. * f64::from(i)).collect()] {
+        let mut desktop = laid(&Row, 1);
+        steps.iter().for_each(|to| step(&mut desktop, 1, RIGHT, *to, 0.));
+        assert_eq!(x(&desktop, 1), (0., 1500.));
+        // Past the smallest size and back is as if it had not been there.
+        step(&mut desktop, 1, RIGHT, -400., 0.);
+        assert_eq!(x(&desktop, 1), (0., 200.));
+        step(&mut desktop, 1, RIGHT, 1500., 0.);
+        assert_eq!(x(&desktop, 1), (0., 1500.));
+        desktop.apply(Command::EndPull);
+        assert_eq!(x(&desktop, 1), (210., 1710.));
+    }
+}
+
+#[test]
+fn a_pull_goes_on_when_a_window_opens_meanwhile() {
+    let mut desktop = laid(&Row, 4);
+    step(&mut desktop, 4, RIGHT, 1700., 0.);
+    desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(5) }));
+    assert_eq!((x(&desktop, 4), x(&desktop, 5)), ((960., 1700.), (1700., 2660.)));
+    step(&mut desktop, 4, RIGHT, 1600., 0.);
+    assert_eq!((x(&desktop, 4), x(&desktop, 5)), ((960., 1600.), (1600., 2560.)));
+}
+
+#[test]
+fn the_strip_shows_the_column_that_has_the_focus_after_a_dialog_was_minimized() {
+    let mut desktop = laid(&Row, 1);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), size: Size::new(400., 300.), ..window(9) }));
+    (2..=5).for_each(|raw| open(&mut desktop, raw));
+    desktop.apply(Command::ActivateWindow(w(9)));
+    assert_eq!(x(&desktop, 1), (0., 960.));
+    minimized(&mut desktop, 9, true);
+    let focus = desktop.focus().unwrap();
+    let (left, right) = x(&desktop, focus.raw());
+    assert!(left >= 0. && right <= 1920., "{focus:?} at {left}");
+}
+
+#[test]
+fn a_dialog_that_nobody_sees_does_not_say_where_the_strip_is() {
+    let mut desktop = desktop(2, Rules { tiling: Tiling { layout: &Row, ..Tiling::default() }, ..Rules::default() });
+    (1..=5).for_each(|raw| open(&mut desktop, raw));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), size: Size::new(400., 300.), ..window(9) }));
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(6) }));
+    assert_eq!((desktop.focus(), x(&desktop, 1)), (Some(w(6)), (0., 960.)));
+    minimized(&mut desktop, 9, true);
+    assert_eq!((desktop.focus(), x(&desktop, 5)), (Some(w(6)), (960., 1920.)));
+}
+
+#[test]
+fn a_strip_of_windows_in_no_list_stays_where_it_was_pulled() {
+    let mut desktop = laid(&Row, 0);
+    let add = |raw| Command::AddWindow(NewWindow { listed: false, floats: Some(false), ..window(raw) });
+    (1..=3).for_each(|raw| drop(desktop.apply(add(raw))));
+    let first = desktop.strip(first(&desktop)).unwrap().columns[0].windows[0].raw();
+    pull(&mut desktop, first, LEFT, -300., 0.);
+    assert_eq!(x(&desktop, first), (-300., 960.));
+    desktop.apply(add(4));
+    assert_eq!(x(&desktop, first), (-300., 960.));
+}
+
+#[test]
+fn a_column_is_as_wide_as_the_widest_of_its_windows_also_beside_a_maximized_one() {
+    let mut desktop = laid(&Row, 1);
+    open_large(&mut desktop, 2, 2400., 0.);
+    open(&mut desktop, 3);
+    put(&mut desktop, 1, Spot::At(Place::Beside(w(2), Side::Top)));
+    state(&mut desktop, 1, WindowState { maximized: true, ..WindowState::default() });
+    assert_eq!(x(&desktop, 3).0, x(&desktop, 2).1);
 }
