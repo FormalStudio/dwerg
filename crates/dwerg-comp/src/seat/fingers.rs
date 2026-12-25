@@ -125,8 +125,11 @@ impl State {
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
-    pub(crate) fn swipe_begun(&mut self, fingers: u32) {
-        if !self.desktop_swipe_begun(fingers) {
+    pub(crate) fn swipe_begun(&mut self, fingers: u32, for_app: bool) {
+        if for_app {
+            self.desktop_swipe_ended(true);
+        }
+        if for_app || !self.desktop_swipe_begun(fingers) {
             self.tell_swipe(fingers);
         }
     }

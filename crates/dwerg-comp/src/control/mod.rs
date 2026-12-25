@@ -666,7 +666,7 @@ impl State {
                 self.hands_did(HandEvent::Tool(ToolEvent { tool, at, axes, did }));
             }
             Command::Swipe(swipe) => self.hands_did(match swipe {
-                Swipe::Begin { fingers } => HandEvent::SwipeBegun(fingers),
+                Swipe::Begin { fingers } => HandEvent::SwipeBegun { fingers, for_app: false },
                 Swipe::Move { x, y } => HandEvent::SwipeMoved(Point::new(x, y)),
                 Swipe::End { cancelled } => HandEvent::SwipeEnded { cancelled },
             }),
