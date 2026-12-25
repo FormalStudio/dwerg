@@ -42,6 +42,11 @@ fn press(desk: &Desk, codes: &[u32]) {
     codes.iter().rev().for_each(|code| key(desk, *code, false));
 }
 
+/// The same so many times in one go.
+fn often(desk: &Desk, times: u32, command: Command) {
+    desk.control(&Command::Repeat { times, command: Box::new(command) });
+}
+
 /// What was done since this was asked last.
 fn done(desk: &Desk) -> Vec<String> {
     let actions = desk.report().actions;

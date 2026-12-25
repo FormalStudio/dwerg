@@ -24,7 +24,7 @@ use smithay::{
     },
 };
 
-pub(crate) use question::About;
+pub(crate) use question::{About, Who};
 
 use crate::{State, state::ClientState};
 

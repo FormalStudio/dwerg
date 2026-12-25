@@ -3,12 +3,16 @@
 use std::time::Duration;
 
 use dwerg_comp::control::Command;
-use dwerg_test::{Client, ScriptedClient, Window};
+use dwerg_test::{Client, Role, ScriptedClient, Window};
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop,
     protocol::{wl_keyboard, wl_pointer, wl_registry::WlRegistry, wl_touch},
 };
 use wayland_protocols::wp::{
+    keyboard_shortcuts_inhibit::zv1::client::{
+        zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+        zwp_keyboard_shortcuts_inhibitor_v1::{self, ZwpKeyboardShortcutsInhibitorV1},
+    },
     pointer_constraints::zv1::client::{
         zwp_locked_pointer_v1::ZwpLockedPointerV1,
         zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
@@ -284,4 +288,79 @@ fn fingers_that_are_down_while_the_terminal_is_switched_are_gone() {
         (downs(app) > 0 && ups(app) == downs(app)).then_some(())
     });
     assert_eq!(seat.report().actions, [""; 0], "the overview was left alone");
+}
+
+/// Goes to the other terminal by its keys, and back.
+fn leaves(keyboard: &mut Device, when: &str) {
+    until(&format!("the keys lead to the other terminal {when}"), || {
+        for (key, down) in [(CTRL, true), (ALT, true), (F6, true), (F6, false), (ALT, false), (CTRL, false)] {
+            press(keyboard, key, down);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        (terminal() == OTHER).then_some(())
+    });
+    switch(OURS);
+}
+
+#[derive(Default)]
+struct AllKeys(bool);
+
+impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for AllKeys {
+    fn event(
+        all: &mut Self,
+        _: &ZwpKeyboardShortcutsInhibitorV1,
+        event: zwp_keyboard_shortcuts_inhibitor_v1::Event,
+        (): &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        all.0 = matches!(event, zwp_keyboard_shortcuts_inhibitor_v1::Event::Active);
+    }
+}
+
+delegate_noop!(AllKeys: ignore WlRegistry);
+delegate_noop!(AllKeys: ZwpKeyboardShortcutsInhibitManagerV1);
+
+/// The way out of a desktop that is of no use is always there.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard() {
+    let mut keyboard = plugged(Device::keyboard("Test Keyboard"));
+    let card = Card::new(1, &[]);
+    card.plug(0, false);
+    let seat = Seat::start(&card, "");
+    assert_eq!(seat.report().outputs.len(), 0);
+    leaves(&mut keyboard, "with no display and no shell");
+    card.plug(0, true);
+    seat.lit(1);
+    leaves(&mut keyboard, "without a shell");
+
+    seat.act(&Command::Settings { toml: "apps.\"org.example.Sandboxed\".all-keys = true".into() });
+    let mut app = seat.connect_as(Client::Sandboxed);
+    let window = app.window("app", (320, 200), 0xff00_8000);
+    let mut queue = app.connection.new_event_queue::<AllKeys>();
+    let handle = queue.handle();
+    let registry = app.connection.display().get_registry(&handle, ());
+    let name = "zwp_keyboard_shortcuts_inhibit_manager_v1";
+    let number = app.heard.globals.iter().find(|global| global.1 == name).unwrap().0;
+    let manager: ZwpKeyboardShortcutsInhibitManagerV1 = registry.bind(number, 1, &handle, ());
+    manager.inhibit_shortcuts(&window.surface, &app.seat, &handle, ());
+    let mut all = AllKeys::default();
+    until("the app has all keys", || {
+        queue.roundtrip(&mut all).unwrap();
+        all.0.then_some(())
+    });
+    leaves(&mut keyboard, "while an app has all keys");
+
+    // It reads nothing from here on, and has a dialog open that keeps every key.
+    let mut shell = seat.connect_as(Client::Shell);
+    let dialog = shell.surface(Role::Dialog, "question", None, (200, 100));
+    dialog.role.open();
+    shell.fill(&dialog, 0xff20_2020);
+    until("the dialog has the keyboard", || {
+        shell.sync();
+        tap(&mut keyboard, B);
+        keys(&shell).contains(&(B.into(), false)).then_some(())
+    });
+    leaves(&mut keyboard, "while a shell hangs with a dialog open");
 }

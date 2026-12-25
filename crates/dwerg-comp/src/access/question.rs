@@ -1,16 +1,18 @@
 //! What an app may do only after the user has said yes: the question, which the shell shows, and the answer.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_desktop_v1::{DwergDesktopV1, Question as Wire};
 use smithay::reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface};
 
 use super::Kind;
 use crate::{State, state::ClientState};
 
-/// How often the user is asked for one client while it is connected. One that takes its wish back and has it again, or
-/// says another id each time, could fill the screen with questions otherwise.
+/// How often the user is asked for programs of one kind in [`A_WHILE`]. One that takes its wish back and has it again, says
+/// another id each time or connects anew could fill the screen with questions otherwise.
 const MOST_ASKED: usize = 3;
+const A_WHILE: Duration = Duration::from_secs(600);
 
 /// What is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +23,7 @@ pub(crate) enum About {
 
 /// Who asks: an app by its id, or the client of one that says none.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Who {
+pub(crate) enum Who {
     App(String),
     Client(ClientId),
 }
@@ -42,8 +44,8 @@ pub(crate) struct Questions {
     all: VecDeque<Question>,
     /// The settings come before these.
     answers: Vec<(About, Who, bool)>,
-    /// The clients that asked, each as often as it did.
-    asked: Vec<ClientId>,
+    /// The programs that asked in the last while, each as often as it did.
+    asked: Vec<(Kind, Time)>,
 }
 
 impl State {
@@ -56,17 +58,20 @@ impl State {
             }),
             Who::Client(_) => None,
         };
+        let now = self.now();
         let Questions { all, answers, asked, .. } = &mut self.access.questions;
         let said = answers.iter().find(|(of, by, _)| (*of, by) == (about, &who)).map(|(.., yes)| *yes);
         if let Some(yes) = set.or(said) {
             return yes;
         }
-        let client = surface.client().map(|client| client.id());
-        let clients = self.display.backend_handle();
-        asked.retain(|id| clients.get_client_data(id.clone()).is_ok());
-        let may = asked.iter().filter(|id| Some(*id) == client.as_ref()).count() < MOST_ASKED;
-        if may && !all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
-            asked.extend(client);
+        if all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
+            return false;
+        }
+        let client = surface.client();
+        let Some(data) = client.as_ref().and_then(|client| client.get_data::<ClientState>()) else { return false };
+        asked.retain(|(_, at)| now - *at < A_WHILE);
+        if asked.iter().filter(|(kind, _)| *kind == data.kind).count() < MOST_ASKED {
+            asked.push((data.kind.clone(), now));
             all.push_back(Question { serial: 0, about, who, surface: surface.clone() });
             self.ask_next();
         }
@@ -74,7 +79,7 @@ impl State {
     }
 
     /// Nothing for what no app is.
-    fn who(&self, surface: &WlSurface) -> Option<Who> {
+    pub(crate) fn who(&self, surface: &WlSurface) -> Option<Who> {
         let client = surface.client()?;
         let id = match &client.get_data::<ClientState>()?.kind {
             Kind::Sandboxed { app_id, .. } => app_id.clone().unwrap_or_default(),

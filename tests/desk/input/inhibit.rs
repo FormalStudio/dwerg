@@ -121,7 +121,10 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     close(&mut app, own);
     press(&desk, &[SUPER, SPACE]);
     assert_eq!(done(&desk), ["restore-shortcuts", "input-next"]);
-    assert!(!has_all(&mut app, &inhibitor));
+    let mut again = crate::windows::app(&desk);
+    let own = open(&desk, &mut again, "org.example.Machine");
+    close(&mut again, own);
+    assert!(!has_all(&mut app, &inhibitor), "nor does another connection of it");
 
     // Who goes to another app and comes back wants to go on.
     let mut other = crate::windows::app(&desk);
@@ -196,6 +199,25 @@ fn an_app_that_always_wants_something_else_is_asked_about_three_times() {
     }
     let asked = shell.asked();
     assert_eq!(asked.iter().filter(|(_, app)| app.is_some()).count(), 3, "{asked:?}");
+}
+
+#[test]
+fn an_app_that_connects_again_and_again_is_asked_about_three_times_in_a_while() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut asks = |times: u32| {
+        for _ in 0..times {
+            let mut app = app(&desk);
+            let window = open(&desk, &mut app, "");
+            wants_all(&mut app, &window);
+        }
+        shell.asked().iter().filter(|(_, app)| app.is_some()).count()
+    };
+    assert_eq!(asks(5), 3);
+    desk.advance(ms(599_000));
+    assert_eq!(asks(1), 0);
+    desk.advance(ms(2000));
+    assert_eq!(asks(5), 3);
 }
 
 #[test]

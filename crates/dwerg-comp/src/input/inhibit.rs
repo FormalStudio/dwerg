@@ -3,7 +3,7 @@
 
 use dwerg_settings::{Action, keys::Works};
 use smithay::{
-    reexports::wayland_server::{Client, DisplayHandle, Resource, backend::ClientId},
+    reexports::wayland_server::DisplayHandle,
     wayland::keyboard_shortcuts_inhibit::{
         KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
         KeyboardShortcutsInhibitorSeat,
@@ -12,8 +12,7 @@ use smithay::{
 
 use crate::{
     State,
-    access::{About, Kind},
-    state::ClientState,
+    access::{About, Who},
 };
 
 pub(super) struct Inhibit {
@@ -21,8 +20,8 @@ pub(super) struct Inhibit {
     /// That of the surface which has all keys now.
     active: Option<KeyboardShortcutsInhibitor>,
     /// The app that the user took them back from. It has them again when the user comes back from another app, and not when
-    /// it gives the keyboard to another surface of its own.
-    taken_back: Option<ClientId>,
+    /// it gives the keyboard to another surface of its own, whichever of its connections has that.
+    taken_back: Option<Who>,
 }
 
 impl Inhibit {
@@ -36,19 +35,16 @@ pub(super) fn is_never_an_apps(action: Action) -> bool {
     matches!(action, Action::RestoreShortcuts | Action::StopInputCapture)
 }
 
-/// Whether a client is a part of the desktop.
-fn is_ours(client: &Client) -> bool {
-    client.get_data::<ClientState>().is_some_and(|data| matches!(data.kind, Kind::Shell | Kind::Lock))
-}
-
 impl State {
     /// Gives all keys to the app that has the keyboard, if it wants them and the user allows it. Once for each turn of the
     /// event loop.
     pub(crate) fn look_at_inhibitors(&mut self) {
         self.withdraw_for_the_dead();
         let focus = self.keyboard_focus();
-        let used = focus.as_ref().and_then(Resource::client).filter(|client| !is_ours(client));
-        self.input.inhibit.taken_back.take_if(|from| used.is_some_and(|client| client.id() != *from));
+        if self.input.inhibit.taken_back.is_some() {
+            let used = focus.as_ref().and_then(|surface| self.who(surface));
+            self.input.inhibit.taken_back.take_if(|from| used.is_some_and(|who| who != *from));
+        }
         let wants = focus.filter(|_| self.input.inhibit.taken_back.is_none());
         let wants = wants.and_then(|surface| self.seats.seat().keyboard_shortcuts_inhibitor_for_surface(&surface));
         let gets = wants.filter(|one| self.is_allowed(About::Shortcuts, one.wl_surface()));
@@ -69,8 +65,8 @@ impl State {
 
     /// The user wants the keys of the desktop back.
     pub(super) fn restore_shortcuts(&mut self) {
-        if let Some(from) = self.input.inhibit.active.as_ref().and_then(|one| one.wl_surface().client()) {
-            self.input.inhibit.taken_back = Some(from.id());
+        if let Some(from) = self.input.inhibit.active.as_ref().and_then(|one| self.who(one.wl_surface())) {
+            self.input.inhibit.taken_back = Some(from);
             self.look_at_inhibitors();
         }
     }

@@ -245,3 +245,12 @@ fn terminal(key: u32) -> Option<i32> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_function_key_has_its_terminal() {
+        assert!((59..=68).chain([87, 88]).filter_map(super::terminal).eq(1..=12));
+        assert_eq!([58, 69, 86, 89].map(super::terminal), [None; 4]);
+    }
+}

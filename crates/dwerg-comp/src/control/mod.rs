@@ -81,14 +81,12 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
-    /// Move it by this much so many times, each of them sent by itself.
-    PointerBySteps {
-        /// Logical pixels.
-        x: f64,
-        /// Logical pixels.
-        y: f64,
+    /// The same command so many times, each of them sent by itself.
+    Repeat {
         /// How many.
         times: u32,
+        /// One that answers nothing.
+        command: Box<Command>,
     },
     /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
     KeyLost {
@@ -533,10 +531,9 @@ impl State {
             Command::PointerBy { x, y } => {
                 self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
             }
-            Command::PointerBySteps { x, y, times } => {
-                let (by, raw) = (Point::new(x, y), Point::new(x * 2., y * 2.));
+            Command::Repeat { times, command } => {
                 for _ in 0..times {
-                    self.hands_did(HandEvent::PointerBy { by, raw });
+                    self.command(Command::clone(&command))?;
                     self.display.flush_clients().map_err(|error| error.to_string())?;
                 }
             }
