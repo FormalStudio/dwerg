@@ -94,6 +94,29 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
 }
 
+/// A commit of Xwayland is held back like that of any app: a large picture is read by a thread, and one that a GPU draws is
+/// waited for.
+#[test]
+fn a_window_whose_picture_takes_time_is_seen_once_that_is_there() {
+    let desk = Desk::start(&["800x600"]);
+    desk.control(&Command::Apart);
+    let app = x11_app(&desk);
+    let large = app.window("large", (0, 0, 600, 500), BLUE);
+    app.configure(large, &at(20, 20));
+    open(&desk, &app, large, "large");
+    desk.until("it is seen", |_| seen(&desk, BLUE) == Some([20., 20., 600., 500.]));
+
+    let size = (120, 80);
+    desk.control(&Command::Ready { size, ready: false });
+    let drawn = app.window("drawn", (0, 0, 120, 80), GREEN);
+    app.configure(drawn, &at(650, 500));
+    app.show(drawn);
+    desk.until("its picture is waited for", |report| report.waiting > 0);
+    assert_eq!(seen(&desk, GREEN), None);
+    desk.control(&Command::Ready { size, ready: true });
+    desk.until("it is seen", |_| seen(&desk, GREEN) == Some([650., 500., 120., 80.]));
+}
+
 /// Types a letter, and says which windows heard of what key.
 fn typed(desk: &Desk, app: &X11App) -> Vec<(u32, u8)> {
     app.events();

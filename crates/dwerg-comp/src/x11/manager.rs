@@ -11,7 +11,10 @@ use smithay::{
             self,
             connection::Connection as _,
             errors::{ConnectionError, ReplyError},
-            protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus},
+            protocol::{
+                xfixes::{ClientDisconnectFlags, ConnectionExt as _},
+                xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask, InputFocus},
+            },
         },
     },
     utils::{Logical, Rectangle},
@@ -71,6 +74,10 @@ struct Window {
 impl Manager {
     pub fn new(wm: X11Wm) -> Result<Self, ReplyError> {
         let atoms = Atoms::new(wm.connection())?.reply()?;
+        // `-terminate` counts the clients that have not said this, and the window manager is there for the others.
+        let connection = wm.connection();
+        connection.xfixes_query_version(6, 0)?.reply()?;
+        connection.xfixes_set_client_disconnect_mode(ClientDisconnectFlags::TERMINATE)?;
         let manager = Self { wm, atoms, windows: BTreeMap::new(), focused: None, screen: Screen::default() };
         manager.support()?;
         Ok(manager)
