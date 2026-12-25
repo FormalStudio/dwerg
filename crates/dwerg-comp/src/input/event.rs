@@ -138,10 +138,17 @@ impl State {
         if !matches!(event, E::Key { pressed: true, .. }) {
             self.input.waiting.note(&event, false, now);
         }
+        if matches!(event, E::PointerTo(_) | E::PointerBy { .. } | E::Button { pressed: true, .. } | E::Scroll(_)) {
+            self.pointer_is_aimed();
+        }
         match event {
             E::Key { key, pressed } => {
+                if pressed {
+                    self.key_is_aimed(key);
+                }
                 let ours = self.key(key, pressed);
                 if pressed {
+                    self.key_was_aimed();
                     self.input.waiting.note(&event, ours, now);
                 }
                 self.aim_again();

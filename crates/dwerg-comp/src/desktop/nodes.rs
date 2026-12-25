@@ -313,6 +313,18 @@ impl DesktopState {
         self.screens.insert(output, screen);
     }
 
+    /// What fills an output fills it in another size.
+    pub(super) fn resize_layers(&self, scene: &mut Scene, output: OutputId, size: Size) {
+        let Some(screen) = self.screens.get(&output) else { return };
+        let holders = [screen.backdrop, screen.blurred, screen.first];
+        let inside = [screen.blurred, screen.first].map(|holder| scene.children(holder).to_vec());
+        for node in holders.into_iter().chain(inside.into_iter().flatten()) {
+            if let Some(node) = scene.node_mut(node) {
+                node.rect = Rect::new(0., 0., size.width, size.height).into();
+            }
+        }
+    }
+
     /// Forgets an output, whose nodes go with it.
     pub(crate) fn forget_output(&mut self, scene: &mut Scene, output: OutputId) {
         if let Some(screen) = self.screens.remove(&output) {

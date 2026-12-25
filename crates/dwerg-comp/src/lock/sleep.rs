@@ -256,19 +256,37 @@ impl State {
         }
     }
 
-    /// Whether there is a display that no lid covers.
+    /// Whether there is a display that no lid covers, or one on its way.
     fn has_monitor(&self) -> bool {
-        self.backend.outputs().iter().any(|info| !info.builtin)
+        self.backend.outputs().iter().any(|info| !info.builtin) || self.outputs.a_monitor_comes()
+    }
+
+    /// Whether a panel is left out for a monitor that is not waited for any longer.
+    pub(crate) fn a_panel_is_left_out(&self) -> bool {
+        let there = self.backend.outputs();
+        self.lid.closed
+            && there.iter().all(|info| info.builtin && self.outputs.info(info.id).is_none())
+            && !there.is_empty()
+            && !self.outputs.waits_for_monitor()
     }
 
     /// The displays without the panel, while that is behind a closed lid and there is another one. Its windows go there, and
     /// its pipe is switched off. Alone it stays as it is: nobody could switch it on again if the lid said nothing more.
+    ///
+    /// While the other one is waited for, a panel that is dark stays so, or everything would move there for a link that only
+    /// drops. One that is in use stays that.
     pub(crate) fn beside_lid(&mut self, all: Vec<OutputInfo>) -> Vec<OutputInfo> {
-        let covered = self.lid.closed && all.iter().any(|info| !info.builtin);
         let panels = || all.iter().filter(|info| info.builtin);
         let is_back = panels().any(|info| self.outputs.info(info.id).is_none());
-        if covered || (is_back && !self.are_all_dark()) {
-            panels().for_each(|panel| self.backend.power(panel.id, !covered));
+        let has_monitor = all.iter().any(|info| !info.builtin);
+        let covered = self.lid.closed && (has_monitor || is_back && self.outputs.waits_for_monitor());
+        if covered || is_back {
+            let lit = !covered && !self.outputs.dark && !self.are_all_dark();
+            panels().for_each(|panel| self.backend.power(panel.id, lit));
+        }
+        if covered {
+            panels().for_each(|panel| self.output_stays_away(panel.id));
+            self.wait_for_no_panel();
         }
         all.into_iter().filter(|info| !(covered && info.builtin)).collect()
     }
