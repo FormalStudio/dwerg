@@ -9,7 +9,7 @@ use dwerg_test::Desk;
 use super::{A, BLUE, key, lose_and, ms, on, two};
 use crate::windows::{
     app,
-    client::{App, Part},
+    client::{App, Part, Window},
     rgba, shell,
 };
 
@@ -342,4 +342,39 @@ fn a_display_that_stays_misses_no_frame_for_one_that_comes() {
     let seen: Vec<_> = report.frames.iter().filter(|frame| frame.output == 1 && frame.changed).collect();
     let longest = seen.windows(2).map(|two| two[1].seen_at - two[0].seen_at).max().unwrap();
     assert!(seen.len() > 55 && longest < 17_000_000, "{} frames, {longest} ns", seen.len());
+}
+
+/// Paints a window blue but for a spot, and says that only the spot is new.
+fn spot(app: &mut App, window: &Window, color: u32) {
+    let buffer = app.buffer((300, 200), |x, y| if x < 20 && y < 20 { color } else { BLUE });
+    window.surface.attach(Some(&buffer), 0, 0);
+    window.surface.damage_buffer(0, 0, 20, 20);
+    window.surface.commit();
+    app.sync();
+}
+
+#[test]
+fn a_display_that_comes_back_has_all_that_changed_meanwhile() {
+    for size in [None, Some((800, 600))] {
+        let (desk, mut app, window) = two();
+        for color in [GREEN, BLUE, GREEN, BLUE] {
+            spot(&mut app, &window, color);
+            desk.frame();
+        }
+        desk.control(&Command::Lose { output: 2 });
+        spot(&mut app, &window, GREEN);
+        desk.advance(ms(100));
+        desk.control(&Command::ComeBack { output: 2 });
+        if let Some(size) = size {
+            desk.control(&Command::Refuse { output: 2, size });
+        }
+        pictures(&desk);
+        desk.control(&Command::Lit { output: 2 });
+        desk.advance(ms(500));
+        let there = desk.capture(2);
+        assert!(there.bounds(rgba(GREEN)).is_some() && there.bounds(rgba(BLUE)).is_some(), "{size:?}");
+        desk.control(&Command::DrawAfresh);
+        desk.frame();
+        assert!(there.pixels == desk.capture(2).pixels, "{size:?}: it owes something to what was there before");
+    }
 }

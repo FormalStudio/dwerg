@@ -350,6 +350,12 @@ impl Headless {
     pub fn pretend(&mut self, gpus: Vec<Gpu>, plane: Option<Plane>) {
         (self.gpus, self.plane) = (gpus, plane);
     }
+
+    /// Has the next frame of every output drawn whole, from the clients' pictures alone.
+    pub fn forget(&mut self) {
+        self.renderer.forget_drawn();
+        self.screens.values_mut().for_each(|screen| screen.target.forget());
+    }
 }
 
 impl Backend for Headless {
@@ -418,7 +424,7 @@ impl Backend for Headless {
             return Err(BackendError::Unavailable("this frame was to fail".into()));
         }
         if screen.holds.is_some_and(|(first, times)| (first..first + times).contains(&screen.given)) {
-            let (submission, way) = (Submission::Unchanged, Way::without_planes(frame));
+            let (submission, way) = (Submission::Held, Way::without_planes(frame));
             return Ok(Submitted { submission, counters: Counters::default(), way });
         }
         // From the renderer's own count, which has every pass and not only those that `draw` knows of.
@@ -449,7 +455,9 @@ impl Backend for Headless {
             screen.flipped_at = screen.shown_at;
         }
         let (at, made) = (screen.shown_at, Some((thread, gpu)));
-        let presented = Presented { at, sequence: 0, kind: Kind::Vsync, seen: true, made };
+        // A variable rate has no refreshes to count.
+        let sequence = if screen.vrr { 0 } else { (at.since_start().as_nanos() / screen.period().as_nanos()) as u64 };
+        let presented = Presented { at, sequence, kind: Kind::Vsync, seen: true, made };
         let submission = if changed { Submission::Timed(presented) } else { Submission::Unchanged };
         let device = screen.info.device;
         self.busy.thread = thread;

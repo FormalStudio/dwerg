@@ -126,3 +126,34 @@ fn a_display_that_was_on_its_way_leaves_nothing_behind() {
     give_panel(&mut shell);
     seat.lit(2);
 }
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_still_picture_is_whole_on_a_display_that_comes_back() {
+    const WINDOW: u32 = 0xe0_1b24;
+    let (card, seat, mut shell) = stage(&[]);
+    card.plug(1, true);
+    give_panel(&mut shell);
+    seat.lit(2);
+    seat.act(&Command::Pointer { x: 1500., y: 400. });
+    let mut app = seat.connect_as(Client::Sandboxed);
+    let window = app.window("still", (900, 700), 0xff00_0000 | WINDOW);
+    app.sync();
+    drop(window);
+    let device = card.open();
+    let whole = || device.shown(1) == Some([PANEL, WINDOW]);
+    until("the window is seen", || whole().then_some(()));
+    // Its buffers and what the compositor knows of them are filled.
+    for x in 0..20 {
+        seat.act(&Command::PointerBy { x: -f64::from(x), y: 0. });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for wait in [100, 300, 700, 100] {
+        card.plug(1, false);
+        std::thread::sleep(Duration::from_millis(wait));
+        card.plug(1, true);
+        until("it is lit with all of it", || whole().then_some(()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(whole(), "{:06x?}", device.shown(1));
+    }
+}

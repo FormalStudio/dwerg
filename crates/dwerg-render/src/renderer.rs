@@ -31,7 +31,7 @@ use crate::{
     offscreen::Shows,
     picture::{Kept, buffer_rect},
     pool::{Format, KEEP},
-    small::Small,
+    small::{self, Small},
     tools::{Tools, area},
 };
 
@@ -271,6 +271,13 @@ impl Renderer {
         self.shown.remove(&id);
     }
 
+    /// Has every element count as new, and the small copies of windows made again. For tests that hold a frame of which only
+    /// a part was drawn against one that owes nothing to those before it.
+    pub fn forget_drawn(&mut self) {
+        self.seen.clear();
+        self.pictures.values_mut().for_each(Kept::forget);
+    }
+
     /// Lets go of buffers that were drawn into and are gone. The next frame does that too, but there may be none for hours.
     pub fn forget_buffers(&mut self) -> Result<(), Error> {
         Ok(self.gles.cleanup_texture_cache()?)
@@ -393,7 +400,7 @@ impl Renderer {
     /// motion of the scene has its copy from the start, or it would be made in the middle of that motion.
     fn small(&mut self, id: ContentId, texels: f64, shrinks: bool, now: Time) -> Result<Option<Second>, Error> {
         let Some(kept) = self.pictures.get_mut(&id) else { return Ok(None) };
-        let wanted = texels > 2.001;
+        let wanted = small::is_for(texels);
         if !wanted {
             if let Some(small) = kept.small.as_mut().filter(|_| shrinks) {
                 small.used = now;

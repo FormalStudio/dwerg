@@ -798,7 +798,7 @@ impl Backend for Tty {
                 };
                 self.handle.insert_source(timer, over).map_err(|error| failed(&error))?;
             }
-            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
+            return Ok(Submitted { submission: Submission::Held, counters, way });
         }
         if !different {
             screen.shown_at = frame.time;
@@ -834,7 +834,8 @@ impl Backend for Tty {
     fn light(&mut self, output: OutputId, frame: Option<&Frame>) {
         let Card { fd, gbm, renderer, displays, .. } = &mut self.card;
         let Some(screen) = displays.ready(output) else { return };
-        // The first frame after the lock is handed over also when it looks like this one, since it says what is seen.
+        // The next frame is drawn whole and handed over, also when it looks like this one. Nothing says before that what is
+        // seen, and the compositor's buffers have what was there before the display went.
         (screen.first, screen.locks) = (None, true);
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
             let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);

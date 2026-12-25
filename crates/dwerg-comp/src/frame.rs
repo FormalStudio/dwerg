@@ -17,7 +17,7 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::Monotonic,
-    wayland::compositor::is_sync_subsurface,
+    wayland::{compositor::is_sync_subsurface, presentation::Refresh},
 };
 
 use crate::{
@@ -142,6 +142,8 @@ struct Progress {
     record: Option<Record>,
     ring: Ring,
     feedback: Option<OutputPresentationFeedback>,
+    /// When a frame was last seen, by the display's own count of its refreshes.
+    count: Option<(Time, u64)>,
     /// The last frame shows the lock, and the display did not keep an older one instead.
     under_lock: bool,
     /// The time that the last frame shows.
@@ -322,7 +324,8 @@ impl State {
         }
         progress.stage = Stage::Drawn;
         // The first one after the lock always looks different. What is not shown now is held back behind an older one.
-        progress.under_lock = locked.is_some() && !(owes_lock && submission == Submission::Unchanged);
+        let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
+        progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
@@ -332,10 +335,12 @@ impl State {
         if let Some(progress) = self.frames.outputs.get_mut(&output) {
             progress.played = played;
         }
-        let changed = submission != Submission::Unchanged;
         let presented = match submission {
             Submission::Timed(presented) => presented,
-            _ => Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true, made: None },
+            _ => {
+                let sequence = self.count_at(output, shown_at);
+                Presented { at: shown_at, sequence, kind: Kind::Vsync, seen: true, made: None }
+            }
         };
         let seen_at = presented.at;
         let captured = self.capture(output, &frame);
@@ -372,7 +377,8 @@ impl State {
                 log.frames.push(record);
             }
         }
-        if changed {
+        // A picture without a difference is seen in the frame that is there. One that is held back is not.
+        if submission != Submission::Held {
             self.take_feedback(output);
         }
         self.keep_buffers(&frame);
@@ -555,7 +561,8 @@ impl State {
         tracing::info!(?output, on, "a display was switched");
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.off = !on;
-        (progress.changed, progress.record) = (None, None);
+        // Its count can begin anew with the next pipe.
+        (progress.changed, progress.record, progress.count) = (None, None, None);
         if on {
             progress.dirty = true;
             return self.replan();
@@ -655,6 +662,21 @@ impl State {
         progress.feedback = Some(feedback);
     }
 
+    /// The display's own count at a refresh for which it was given nothing, or 0 without one. With a variable rate nobody
+    /// knows how often it has shown the last frame again.
+    fn count_at(&self, output: OutputId, at: Time) -> u64 {
+        let Some((seen, count)) = self.frames.outputs.get(&output).and_then(|progress| progress.count) else {
+            return 0;
+        };
+        match self.backend.refresh(output) {
+            Refresh::Fixed(period) if !period.is_zero() => {
+                let since = at.since_start().saturating_sub(seen.since_start());
+                count + (since.as_secs_f64() / period.as_secs_f64()).round() as u64
+            }
+            _ => count,
+        }
+    }
+
     /// The last submitted frame of an output is seen now. For the backend, when it answered
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
@@ -676,6 +698,9 @@ impl State {
                     presented.made.map_or((record.began, record.began), |(a, b)| (nanos(a), nanos(b)));
                 progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), ..record });
             }
+        }
+        if presented.sequence > 0 {
+            progress.count = Some((presented.at, presented.sequence));
         }
         self.sync.release_buffers(output);
         self.fifo.note_seen(output, presented.at);

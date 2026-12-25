@@ -148,7 +148,7 @@ impl Look {
             (What::Fill(color), true) if color.a >= 1. => shape.inside(),
             (What::Picture { picture, map, .. }, true) => match quad.paint {
                 Paint::Picture { source, .. } | Paint::Wallpaper { source, .. } => {
-                    picture::opaque(picture, source, &shape.own, map.is_exact(), shape.inside())
+                    picture::opaque(picture, source, &shape.own, map.reach(), shape.inside())
                 }
                 _ => Vec::new(),
             },
