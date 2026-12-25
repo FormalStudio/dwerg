@@ -24,3 +24,7 @@ waits-for = "dev/vm/run"
 limit = 10
 unit = "% of the pictures drawn after a row of frames that moved only the pointer that come later than planned"
 waits-for = "dev/vm/run"
+
+[watching-a-turn]
+limit = 5
+unit = "µs in each turn of the main thread for the timer that says when it does not come to rest"

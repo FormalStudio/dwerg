@@ -276,14 +276,14 @@ fn is_more(old: &str, new: &str) -> bool {
     old.len() <= new.len() && new.as_bytes().ends_with(&old.as_bytes()[first..])
 }
 
-/// Where a value ends. The span of a `[[list]]` is only its first header.
-fn end(value: &Spanned<DeValue>) -> usize {
+/// The end of a value. The place of a table with a header is only that header.
+fn end(value: &Spanned<DeValue<'_>>) -> usize {
     let below = match value.get_ref() {
-        DeValue::Array(values) => values.iter().map(end).max(),
+        DeValue::Array(all) => all.iter().map(end).max(),
         DeValue::Table(table) => table.values().map(end).max(),
         _ => None,
     };
-    value.span().end.max(below.unwrap_or_default())
+    below.unwrap_or(0).max(value.span().end)
 }
 
 /// The lines of a key and its value, or of what is there in the place of the table that it is in.

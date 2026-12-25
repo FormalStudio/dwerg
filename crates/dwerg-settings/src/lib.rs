@@ -33,6 +33,7 @@ mod read;
 mod record;
 mod search;
 mod sections;
+mod startups;
 mod system;
 mod watch;
 mod windows;
@@ -57,6 +58,7 @@ pub use sections::{
     Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, Overview, PICTURES,
     Picture, Privacy, Scheme,
 };
+pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
 pub use windows::{Button, ButtonSet, Gnome, Side, TitleBar, Windows};

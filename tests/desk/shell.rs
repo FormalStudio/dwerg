@@ -1,11 +1,17 @@
 //! A GPUI shell that the compositor starts itself: `crates/dwerg-shell/examples/fixture.rs`, with a panel on every output and
 //! a popup.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Client, Desk, DeskOptions, Report, Role, ScriptedClient, budget, golden, probe, program};
 
+/// Longer than a shell has to answer.
+const HANGS: Duration = Duration::from_secs(6);
+/// What a shell has to come to the desktop's own protocol.
+const STARTS: Duration = Duration::from_secs(10);
+/// `BTN_LEFT`.
+const LEFT: u32 = 0x110;
 /// Longer than a popup takes to open.
 const OPENING: Duration = Duration::from_millis(500);
 
@@ -129,4 +135,53 @@ fn a_panel_gives_its_edge_back_unless_its_shell_died() {
     drop(shell);
     desk.until("the shell is gone", |r| r.surfaces.is_empty());
     popup_is_at(&mut desk.connect_as(Client::Shell), 40);
+}
+
+/// Presses on the middle of the first panel.
+fn press_the_panel(desk: &Desk) {
+    desk.control(&Command::Pointer { x: 320., y: 16. });
+    for pressed in [true, false] {
+        desk.control(&Command::Button { code: LEFT, pressed });
+    }
+}
+
+#[test]
+fn a_shell_that_hangs_is_replaced_once_it_is_used() {
+    let desk = start(ClockKind::Real);
+    let shell = desk.until("everything is drawn", drawn).shell.unwrap();
+    std::process::Command::new("kill").args(["-STOP", &shell.to_string()]).status().unwrap();
+    std::thread::sleep(HANGS);
+    assert_eq!(desk.report().shell, Some(shell), "it was asked at rest");
+    press_the_panel(&desk);
+    let used = Instant::now();
+    desk.until("there is another shell", |r| r.shell.is_some_and(|pid| pid != shell) && drawn(r));
+    println!("replaced after {:?}", used.elapsed());
+}
+
+#[test]
+fn a_shell_that_still_starts_has_the_time_it_takes() {
+    let begin = Instant::now();
+    let desk = Desk::with(DeskOptions {
+        outputs: vec!["640x480@60".into()],
+        clock: ClockKind::Real,
+        shell: vec!["sleep".into(), "1000".into()],
+    });
+    let shell = desk.until("it runs", |r| r.shell.is_some()).shell;
+    // It stands for the program above, and answers nothing.
+    let mut starts = desk.connect_as_a_shell_that_starts();
+    starts.window("a", (400, 300), 0xff00_ff00);
+    desk.until("it has a window", |r| r.windows.len() == 1);
+    desk.control(&Command::Pointer { x: 320., y: 240. });
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    desk.until("it is ended", |r| r.shell != shell);
+    assert!(begin.elapsed() >= STARTS, "after {:?}", begin.elapsed());
+}
+
+#[test]
+fn a_shell_that_answers_stays() {
+    let desk = start(ClockKind::Real);
+    let shell = desk.until("everything is drawn", drawn).shell;
+    press_the_panel(&desk);
+    std::thread::sleep(HANGS);
+    assert_eq!(desk.report().shell, shell);
 }
