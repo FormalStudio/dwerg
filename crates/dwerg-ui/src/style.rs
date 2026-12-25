@@ -139,8 +139,10 @@ impl Style {
             ..OsTheme::default()
         });
         let theme = DWERG_MAP.iter().fold(ThemeRefinement::new(), |theme, (token, key)| {
-            // An app's popover is white in light and its text not quite black. The shell has them the other way round.
+            // An app's popover is white in light and its text not quite black. The shell has them the other way round. What
+            // lies over a picture is lighter in an app.
             let shell = || match *token {
+                "osd" => Some(rgb(0x2e2e33).into()),
                 "surface" if !options.dark => Some(rgb(0xfafafb).into()),
                 "text" if !options.dark => Some(rgb(0x222226).into()),
                 _ => None,
@@ -327,6 +329,7 @@ mod tests {
     fn gnomes_colours_are_those_of_the_spec() {
         let [dark, light] = [true, false].map(|dark| style(dark, Colours::default()).shell);
         for (shell, spec) in [(dark, ["#36363a", "#47474c", "#ffffff"]), (light, ["#fafafb", "#ffffff", "#222226"])] {
+            assert_eq!([shell.osd, shell.on_osd].map(to_hex), ["#2e2e33", "#ffffff"]);
             let shown = [shell.surface, shell.card, shell.text];
             for (shown, spec) in shown.into_iter().zip(spec.map(|hex| parse_hex(hex).unwrap())) {
                 assert!(contrast(shown, spec) < 1.03, "{} for {}", to_hex(shown), to_hex(spec));
