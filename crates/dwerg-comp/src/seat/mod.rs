@@ -64,6 +64,8 @@ pub struct Seats {
     seat: Seat<State>,
     /// On the desktop.
     pointer: Point,
+    /// Where it was when the button went down that a surface has it by.
+    pressed_at: Point,
     /// The surface that was under the pointer last and the point in it, or that there was none, so that a frame in which
     /// nothing moved below it is not a movement. None when the pointer itself moved.
     sent: Option<Option<(WlSurface, Point)>>,
@@ -113,6 +115,7 @@ impl Seats {
             _text_input: text_input::Manager::new(display, &seat),
             seat,
             pointer: Point::default(),
+            pressed_at: Point::default(),
             sent: None,
             moved_below: false,
             pressed_buttons: BTreeSet::new(),
@@ -333,13 +336,9 @@ impl State {
     }
 
     fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
-        // Smithay subtracts the second value from the pointer's place, which has to give the point in the surface.
-        let focus = under.map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
-        let event = MotionEvent {
-            location: (at.x, at.y).into(),
-            serial: SERIAL_COUNTER.next_serial(),
-            time: self.input_time(),
-        };
+        let grabbed = pointer.grab_start_data().and_then(|start| start.focus).map(|(surface, _)| surface);
+        let (location, focus) = self.hand_for(at, under, grabbed.as_ref());
+        let event = MotionEvent { location, serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         self.send_place(pointer, focus, event);
     }
 
@@ -450,6 +449,9 @@ impl State {
             button,
             state: if pressed { ButtonState::Pressed } else { ButtonState::Released },
         };
+        if pressed && !pointer.is_grabbed() {
+            self.seats.pressed_at = self.pointer();
+        }
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
@@ -667,6 +669,10 @@ impl SeatHandler for State {
             && !self.is_locks(surface)
         {
             return;
+        }
+        if let CursorImageStatus::Surface(surface) = &image {
+            // Xwayland has one for as long as it runs.
+            self.scale_of_x11(surface);
         }
         self.set_cursor(image);
     }

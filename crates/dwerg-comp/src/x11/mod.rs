@@ -8,6 +8,7 @@
 //! one says of itself, copied. Everything that touches the window manager goes through [`State::in_x11`], where a panic ends
 //! and a clock runs ([`watch`]). Both cost the X11 apps, and nothing else.
 
+mod arrange;
 mod display;
 mod manager;
 mod place;
@@ -43,10 +44,13 @@ use smithay::{
 };
 
 pub(crate) use said::Said;
+pub(crate) use screen::is_xwayland;
 
 use crate::{State, process};
+use arrange::Screens;
 use display::Display;
 use manager::Manager;
+use screen::Outputs;
 use watch::Watch;
 
 /// How long Xwayland stays after its last client, in seconds. Many a script starts one small program after the other.
@@ -66,6 +70,9 @@ pub struct X11 {
     listens: bool,
     server: Option<Server>,
     starts: u64,
+    /// The displays as X11 has them, which are there before Xwayland is.
+    screens: Screens,
+    outputs: Outputs,
     /// How many calls into the module are under way.
     depth: u32,
     /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
@@ -95,6 +102,8 @@ impl X11 {
             listens: false,
             server: None,
             starts: 0,
+            screens: Screens::default(),
+            outputs: Outputs::default(),
             depth: 0,
             lost: false,
             #[cfg(feature = "test-control")]
@@ -114,6 +123,11 @@ impl X11 {
             Some(name) => command.env("DISPLAY", name),
             None => command.env_remove("DISPLAY"),
         };
+    }
+
+    /// Points of X11 for each of the desktop's, where windows are.
+    pub(crate) fn scale(&self) -> f64 {
+        self.screens.scale
     }
 
     /// Whether this is the Xwayland that runs.

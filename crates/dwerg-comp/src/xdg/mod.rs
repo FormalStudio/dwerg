@@ -35,7 +35,7 @@ use smithay::{
 use crate::{
     State, TimerId,
     shell_process::hang::xdg_shell,
-    surface::geometry,
+    surface::{geometry, limits_of, of_x11},
     wm::{asked::Opens, rules::Video},
     x11::Said,
 };
@@ -52,7 +52,7 @@ struct X11Window {
     /// Its number in X11.
     number: u32,
     said: Said,
-    limits: Limits,
+    turns: Option<x11::Turns>,
     /// Where it has gone and with which size, until its picture has that.
     next: Option<Rect>,
 }
@@ -279,7 +279,7 @@ impl Xdg {
             return false;
         };
         if let Some(window) = entry.toplevel.x11() {
-            return window.commits_size(whole(entry.size));
+            return window.commits_size(entry.size);
         }
         with_states(entry.toplevel.wl_surface(), |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
@@ -330,7 +330,8 @@ impl Entry {
             (xdg_toplevel::State::Suspended, matches!(self.sight, Sight::Suspended)),
         ];
         let Toplevel::Xdg(toplevel) = &self.toplevel else {
-            let resized = whole(size) != whole(self.size);
+            // Its points can be smaller than those of the desktop.
+            let resized = size != self.size;
             if resized {
                 (self.size, self.resize) = (size, Some(SERIAL_COUNTER.next_serial()));
             }
@@ -370,8 +371,7 @@ impl Entry {
             Toplevel::Xdg(toplevel) => toplevel,
             // Xwayland draws a window with the size that it was given.
             Toplevel::X11(window) => {
-                let is = geometry(&window.surface).is_some_and(|is| whole(is.size()) == whole(self.size));
-                return self.resize.is_none() || is;
+                return self.resize.is_none() || window.has_size(self.size);
             }
         };
         let answered = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));
@@ -381,11 +381,15 @@ impl Entry {
 
 /// The smallest and the largest size a window takes. A side without a limit is 0 in the protocol.
 fn limits(root: &WlSurface) -> (Size, Option<Size>) {
-    let SurfaceCachedState { min_size, max_size, .. } =
-        with_states(root, |states| *states.cached_state.get::<SurfaceCachedState>().current());
-    let most = |side: i32| if side > 0 { f64::from(side) } else { f64::INFINITY };
-    let max = (max_size.w > 0 || max_size.h > 0).then(|| Size::new(most(max_size.w), most(max_size.h)));
-    (Size::new(min_size.w.into(), min_size.h.into()), max)
+    let (min, max) = of_x11(root).map(limits_of).unwrap_or_else(|| {
+        let SurfaceCachedState { min_size, max_size, .. } =
+            with_states(root, |states| *states.cached_state.get::<SurfaceCachedState>().current());
+        let side = |size: smithay::utils::Size<i32, _>| (f64::from(size.w), f64::from(size.h));
+        (side(min_size), side(max_size))
+    });
+    let most = |side: f64| if side > 0. { side } else { f64::INFINITY };
+    let max = (max.0 > 0. || max.1 > 0.).then(|| Size::new(most(max.0), most(max.1)));
+    (Size::new(min.0, min.1), max)
 }
 
 impl State {

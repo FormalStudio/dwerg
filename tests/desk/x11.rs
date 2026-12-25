@@ -2,6 +2,7 @@
 
 mod client;
 mod faults;
+mod sizes;
 
 use client::{Place, X11App, x11_app};
 use dwerg_comp::control::Command;

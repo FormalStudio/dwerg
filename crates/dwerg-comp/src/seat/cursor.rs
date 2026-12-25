@@ -314,8 +314,10 @@ impl State {
         let own = laid.get(own?)?;
         let hotspot = with_states(surface, |states| {
             let attributes = states.data_map.get::<CursorImageSurfaceData>()?.lock().ok()?;
-            Some(Point::new(f64::from(attributes.hotspot.x), f64::from(attributes.hotspot.y)))
+            Some(attributes.hotspot)
         })?;
+        let points = crate::surface::points(surface);
+        let hotspot = Point::new(f64::from(hotspot.x) / points, f64::from(hotspot.y) / points);
         let size = Size::new(own.rect.width, own.rect.height);
         Some(Look { id: own.content, source: own.source, size, hotspot })
     }

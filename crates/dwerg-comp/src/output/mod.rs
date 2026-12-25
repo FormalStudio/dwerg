@@ -83,6 +83,12 @@ struct Globals {
     others: Option<GlobalId>,
 }
 
+impl Globals {
+    fn all(self) -> impl Iterator<Item = GlobalId> {
+        self.others.into_iter().chain([self.own])
+    }
+}
+
 /// Whether it is the shell or the lock.
 fn is_own(client: &Client) -> bool {
     client.get_data::<ClientState>().is_some_and(|data| matches!(data.kind, Kind::Shell | Kind::Lock))
@@ -270,7 +276,10 @@ impl State {
             let Some(entry) = self.outputs.entries.get_mut(&id) else { continue };
             entry.apart = false;
             if entry.globals.others.is_none() {
-                let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| !is_own(client));
+                let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| {
+                    // Xwayland has outputs of its own.
+                    !is_own(client) && !crate::x11::is_xwayland(client)
+                });
                 entry.globals.others = Some(others);
                 self.outputs.fresh.insert(id);
             }
@@ -295,7 +304,7 @@ impl State {
         // One that goes over all of them is another one now.
         self.want_wallpaper();
         self.place_cursor();
-        left.into_iter().for_each(|(output, globals)| self.retire(output, globals));
+        left.into_iter().for_each(|(output, globals)| self.retire(output, globals.all()));
         if !self.outputs.ids().is_empty() {
             self.retire_last();
         }
@@ -313,7 +322,7 @@ impl State {
                 && let Some(entry) = self.outputs.entries.remove(&id)
             {
                 self.take_apart(id);
-                self.retire(entry.output, entry.globals);
+                self.retire(entry.output, entry.globals.all());
             }
         }
         if !self.is_held_up() {
@@ -435,15 +444,15 @@ impl State {
         let Some((last, _)) = self.outputs.last.clone() else { return };
         self.after(LAST_STAYS, move |state| {
             if let Some((output, globals)) = state.outputs.last.take_if(|(output, _)| *output == last) {
-                state.retire(output, globals);
+                state.retire(output, globals.all());
             }
         });
     }
 
     /// Tells the clients that an output is gone, once everything on it is on another.
-    fn retire(&mut self, output: Output, Globals { own, others }: Globals) {
+    pub(crate) fn retire(&mut self, output: Output, globals: impl IntoIterator<Item = GlobalId>) {
         output.leave_all();
-        for global in others.into_iter().chain([own]) {
+        for global in globals {
             self.display.disable_global::<Self>(global.clone());
             self.after(GLOBAL_STAYS, move |state| state.display.remove_global::<Self>(global));
         }

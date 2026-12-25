@@ -4,27 +4,57 @@ use std::{io, path::Path};
 
 use dwerg_layout::{OutputId, Rect};
 use smithay::{
-    reexports::x11rb::{
-        connection::Connection as _,
-        errors::ConnectionError,
-        protocol::xproto::{AtomEnum, PropMode},
-        wrapper::ConnectionExt as _,
+    output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
+    reexports::{
+        wayland_server::{Client, backend::GlobalId},
+        x11rb::{
+            connection::Connection as _,
+            errors::ConnectionError,
+            protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
+            wrapper::ConnectionExt as _,
+        },
     },
-    utils::{Logical, Rectangle},
+    utils::{Logical, Rectangle, Transform},
+    xwayland::XWaylandClientData,
 };
 
 use super::{
+    arrange::{Display, Holds, Screens},
     manager::{Atoms, Manager},
-    place::to_x11,
 };
 use crate::State;
+
+/// The size of the pointer on a display of scale 1.
+const CURSOR: f64 = 24.;
+/// How much of the resources is read, in words of the protocol.
+const MOST_RESOURCES: u32 = 16_384;
 
 /// What was told last.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Screen {
-    primary: Option<OutputId>,
+    primary: Option<String>,
+    scale: f64,
     /// Each output with its free part, the primary one first.
     parts: Vec<(Rect, Rect)>,
+}
+
+/// The outputs that Xwayland sees, which nobody else does.
+#[derive(Default)]
+pub(super) struct Outputs(Vec<(Seen, Output, GlobalId)>);
+
+/// What Xwayland is told of one. One with another name is another output.
+#[derive(Clone, Debug, PartialEq)]
+struct Seen {
+    of: OutputId,
+    holds: Holds,
+    name: String,
+    rect: Rectangle<i32, Logical>,
+    refresh: i32,
+}
+
+/// Whether a client is Xwayland, whichever one runs.
+pub(crate) fn is_xwayland(client: &Client) -> bool {
+    client.get_data::<XWaylandClientData>().is_some()
 }
 
 /// Leaves the name of the display where `dwerg-session` finds it, which gives it to the programs of the session.
@@ -48,8 +78,7 @@ fn free(parts: &[(Rect, Rect)]) -> Rect {
 }
 
 fn sides(rect: Rect) -> [u32; 4] {
-    let Rectangle { loc, size }: Rectangle<i32, Logical> = to_x11(rect);
-    [loc.x, loc.y, size.w, size.h].map(|side| side as u32)
+    [rect.x, rect.y, rect.width, rect.height].map(|side| side as i32 as u32)
 }
 
 impl Manager {
@@ -64,6 +93,34 @@ impl Manager {
         set(self.atoms._NET_WORKAREA, &sides(free(parts)))?;
         set(self.atoms._GTK_WORKAREAS_D0, &parts.iter().flat_map(|(_, free)| sides(*free)).collect::<Vec<_>>())?;
         connection.flush()
+    }
+
+    /// One size of text holds for all displays, and toolkits read it in one of these two places.
+    fn tell_scale(&mut self, scale: f64) -> Result<(), Box<dyn std::error::Error>> {
+        let (dots, cursor) = (96. * scale, (CURSOR * scale).round() as i32);
+        let whole = scale.floor().max(1.);
+        let settings = [
+            ("Xft/DPI", (dots * 1024.).round() as i32),
+            ("Gdk/WindowScalingFactor", whole as i32),
+            // GTK multiplies this one by the factor above.
+            ("Gdk/UnscaledDPI", (dots * 1024. / whole).round() as i32),
+            ("Gtk/CursorThemeSize", cursor),
+        ];
+        self.wm.set_xsettings(settings.into_iter().map(|(name, value)| (name.to_owned(), value.into())))?;
+        let (connection, root) = (self.wm.connection(), self.root());
+        let (name, kind) = (AtomEnum::RESOURCE_MANAGER, AtomEnum::STRING);
+        let before = connection.get_property(false, root, name, kind, 0, MOST_RESOURCES)?.reply()?.value;
+        // The user's own lines, as xrdb leaves them there, stay.
+        let own =
+            |line: &&[u8]| !line.starts_with(b"Xft.dpi:") && !line.starts_with(b"Xcursor.size:") && !line.is_empty();
+        let mut lines: Vec<u8> = Vec::new();
+        for line in before.split(|byte| *byte == b'\n').filter(own) {
+            lines.extend_from_slice(line);
+            lines.push(b'\n');
+        }
+        lines.extend_from_slice(format!("Xft.dpi:\t{}\nXcursor.size:\t{cursor}\n", dots.round()).as_bytes());
+        connection.change_property8(PropMode::REPLACE, root, name, kind, &lines)?;
+        Ok(connection.flush()?)
     }
 
     /// Says that the names above mean something here.
@@ -86,30 +143,119 @@ impl Manager {
 impl State {
     /// Tells X11 of the displays when something is new. At the end of each turn.
     pub(crate) fn tell_x11_screen(&mut self) {
-        if self.x11.manager().is_none() {
+        if self.x11.display.is_none() {
             return;
         }
+        self.arrange_x11();
         let layout = self.desktop.layout();
-        let primary = layout.primary_output();
-        let mut all = self.outputs.ids();
-        all.sort_by_key(|id| Some(*id) != primary);
-        let parts = all.into_iter().filter_map(|id| Some((self.outputs.rect(id)?, layout.work_area(id)?))).collect();
-        let screen = Screen { primary, parts };
+        let screens = &self.x11.screens;
+        let parts = screens.displays.iter().flat_map(|display| {
+            let free = layout.work_area(display.id).unwrap_or(display.rect);
+            screens.parts(display.id, display.rect).into_iter().zip(screens.parts(display.id, free))
+        });
+        let parts = parts.map(|(own, free)| (own.to_f64(), free.to_f64()));
+        let parts = parts.map(|(own, free)| (rect_of(own), rect_of(free))).collect();
+        let primary = screens.primary().and_then(|screen| self.x11.outputs.of(screen.of, screen.holds)).cloned();
+        let screen = Screen { primary: primary.as_ref().map(Output::name), scale: screens.scale, parts };
         if self.x11.manager().is_none_or(|manager| manager.screen == screen) {
             return;
         }
-        let output = primary.and_then(|id| self.outputs.output(id)).cloned();
         self.in_x11(|state| {
             let Some(manager) = state.x11.manager() else { return };
+            if manager.screen.scale != screen.scale
+                && let Err(error) = manager.tell_scale(screen.scale)
+            {
+                tracing::debug!(%error, "X11 was not told the size of text");
+            }
             if let Err(error) = manager.tell_free(&screen.parts) {
                 tracing::debug!(%error, "X11 was not told what is free");
             }
             // It does not know a display that has just come, and says so when it does.
-            if let Err(error) = manager.wm.set_randr_primary_output(output.as_ref()) {
+            if let Err(error) = manager.wm.set_randr_primary_output(primary.as_ref()) {
                 tracing::debug!(%error, "X11 has no primary display");
             }
             manager.screen = screen;
         });
+    }
+
+    /// Arranges the displays anew when one is new, has gone or has another place. While a window of X11 is open the scale stays,
+    /// since most programs read it once.
+    fn arrange_x11(&mut self) {
+        let primary = self.desktop.layout().primary_output();
+        let mut all = self.outputs.ids();
+        all.sort_by_key(|id| Some(*id) != primary);
+        let display = |id: OutputId| {
+            let (rect, info) = (self.outputs.rect(id)?, self.outputs.info(id)?);
+            Some(Display { id, rect, size: info.size, scale: info.scale })
+        };
+        let displays: Vec<_> = all.into_iter().filter_map(display).collect();
+        // With no display left everything stays where it was.
+        if displays.is_empty() {
+            return;
+        }
+        let stays = !self.xdg.x11_windows().is_empty() && self.x11.scale() > 0.;
+        let scale = if stays { self.x11.scale() } else { Screens::scale_for(&displays) };
+        if self.x11.screens.displays == displays && self.x11.scale() == scale {
+            return;
+        }
+        self.x11.screens = Screens::new(displays, scale);
+        self.show_x11_outputs();
+        for id in self.xdg.x11_windows() {
+            self.place_x11_window_anew(id);
+        }
+    }
+
+    fn show_x11_outputs(&mut self) {
+        let screens = &self.x11.screens;
+        let seen = |screen: &super::arrange::Screen| {
+            let info = self.outputs.info(screen.of)?;
+            let is_only = screens.all.iter().filter(|other| other.of == screen.of).count() == 1;
+            let name = if is_only || screen.holds == Holds::Games {
+                info.name.clone()
+            } else {
+                format!("{}-windows", info.name)
+            };
+            Some(Seen { of: screen.of, holds: screen.holds, name, rect: screen.rect, refresh: info.refresh })
+        };
+        let wanted: Vec<_> = screens.all.iter().filter_map(seen).collect();
+        let mut before = std::mem::take(&mut self.x11.outputs.0);
+        for seen in wanted {
+            let known = before.iter().position(|(known, ..)| known.name == seen.name && known.of == seen.of);
+            let entry = known.map(|index| before.swap_remove(index));
+            let (known, output, global) = match entry {
+                Some((known, output, global)) => (Some(known), output, Some(global)),
+                None => (None, self.x11_output(&seen), None),
+            };
+            if known.as_ref() != Some(&seen) {
+                let mode = Mode { size: (seen.rect.size.w, seen.rect.size.h).into(), refresh: seen.refresh };
+                output.modes().into_iter().filter(|other| *other != mode).for_each(|other| output.delete_mode(other));
+                output.change_current_state(
+                    Some(mode),
+                    Some(Transform::Normal),
+                    Some(Scale::Integer(1)),
+                    Some(seen.rect.loc),
+                );
+                output.set_preferred(mode);
+            }
+            let global =
+                global.unwrap_or_else(|| output.create_global_with_filter::<Self, _>(&self.display, is_xwayland));
+            self.x11.outputs.0.push((seen, output, global));
+        }
+        before.into_iter().for_each(|(_, output, global)| self.retire(output, [global]));
+    }
+
+    fn x11_output(&self, seen: &Seen) -> Output {
+        let physical = self.outputs.output(seen.of).map(Output::physical_properties);
+        Output::new(
+            seen.name.clone(),
+            physical.unwrap_or_else(|| PhysicalProperties {
+                size: (0, 0).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Unknown".into(),
+                model: "Unknown".into(),
+                serial_number: "Unknown".into(),
+            }),
+        )
     }
 
     /// Something else than the desktop has changed what X11 knows of the displays.
@@ -118,6 +264,16 @@ impl State {
             manager.screen = Screen::default();
         }
     }
+}
+
+impl Outputs {
+    fn of(&self, id: OutputId, holds: Holds) -> Option<&Output> {
+        self.0.iter().find(|(seen, ..)| seen.of == id && seen.holds == holds).map(|(_, output, _)| output)
+    }
+}
+
+fn rect_of(rect: Rectangle<f64, Logical>) -> Rect {
+    Rect::new(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h)
 }
 
 #[cfg(test)]

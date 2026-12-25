@@ -140,6 +140,12 @@ impl X11App {
         property.value32().map(Iterator::collect).unwrap_or_default()
     }
 
+    pub fn property_text(&self, window: u32, name: &str) -> String {
+        let (name, any) = (self.atom(name), AtomEnum::ANY);
+        let property = self.connection.get_property(false, window, name, any, 0, 1024).unwrap().reply().unwrap();
+        String::from_utf8(property.value).unwrap()
+    }
+
     /// Whether `_NET_WM_STATE` of a window has a word.
     pub fn is(&self, window: u32, state: &str) -> bool {
         self.property(window, "_NET_WM_STATE").contains(&self.atom(state))
