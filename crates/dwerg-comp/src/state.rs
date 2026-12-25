@@ -1,6 +1,6 @@
 use std::{
     ffi::OsString,
-    os::unix::net::UnixStream,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::PathBuf,
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
@@ -20,7 +20,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind},
+    access::{self, Access, Grants, Kind},
     backend::{Backend, BackendError},
     desktop::DesktopState,
     fifo::Fifo,
@@ -91,6 +91,8 @@ pub(crate) struct ClientState {
     pub kind: Kind,
     /// It has had a window.
     pub had_window: AtomicBool,
+    /// Its process, which keeps its number for us.
+    pub process: Option<OwnedFd>,
 }
 
 impl ClientData for ClientState {
@@ -146,8 +148,12 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data =
-            ClientState { compositor: CompositorClientState::default(), kind, had_window: AtomicBool::new(false) };
+        let data = ClientState {
+            compositor: CompositorClientState::default(),
+            kind,
+            had_window: AtomicBool::new(false),
+            process: access::process(&stream),
+        };
         if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
             tracing::warn!(%error, "a client could not be added");
         }

@@ -111,7 +111,7 @@ fn only_roots(path: &Path) -> bool {
     path.is_absolute() && path.ancestors().all(guarded)
 }
 
-fn pidfd(stream: &UnixStream) -> Option<OwnedFd> {
+pub(super) fn pidfd(stream: &UnixStream) -> Option<OwnedFd> {
     let mut fd: libc::c_int = -1;
     let mut length = size_of_val(&fd) as libc::socklen_t;
     // SAFETY: both pointers are to locals of the size that is named.

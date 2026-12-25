@@ -2,6 +2,7 @@
 //! here: whether Super is still pressed for itself, whether a held key goes on, and whether a hand waits for the next frame.
 
 use dwerg_layout::Point;
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 
 use super::scroll::Scroll;
 use crate::State;
@@ -115,9 +116,12 @@ impl State {
                 let ours = self.key(key, pressed);
                 if pressed {
                     self.input.waiting.note(&event, ours, now);
+                } else {
+                    self.switch_let_go();
                 }
             }
             E::KeyLost { key } => {
+                self.cancel_switch(Reason::Desktop);
                 self.key(key, false);
             }
             E::PointerTo(to) => self.pointer_goes_to(to),

@@ -36,7 +36,8 @@ impl WindowMenu {
         let sheet = near.window().update(cx, |_, window, cx| {
             Sheet::new(sections, |look| &look.desktop, Box::new(move |_| px(room as f32)), window, cx)
         })?;
-        let options = SurfaceOptions { role: Role::Popup, name: "window-menu", display: None, size: sheet.size() };
+        let options =
+            SurfaceOptions { role: Role::Popup, name: "window-menu".into(), display: None, size: sheet.size() };
         let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
         let listener = move |event, cx: &mut App| {
             // Until then it can be seen.

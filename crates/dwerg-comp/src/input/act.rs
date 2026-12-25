@@ -4,7 +4,7 @@ use dwerg_layout::{Command, OutputId, Spot, Tile, View, WindowId, WindowState, W
 use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::{
     Action,
-    keys::{Corner, Scope, Side},
+    keys::{Corner, Cycle, Scope, Side},
 };
 
 use crate::State;
@@ -33,7 +33,7 @@ impl State {
             Action::Tell(name) => self.tell_action(name),
             Action::Close => {
                 if let Some(window) = self.window_in_use() {
-                    self.xdg.close(window);
+                    self.close_window(window);
                 }
             }
             Action::Minimise => self.change_window(|state| state.minimized = true),
@@ -76,7 +76,7 @@ impl State {
             Action::InputPrevious => self.next_layout(-1),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
-            Action::Switch { .. }
+            Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
             | Action::ChooseLayout
             | Action::Float
             | Action::Focus(_)
@@ -91,6 +91,7 @@ impl State {
             | Action::Zoom
             | Action::ZoomIn
             | Action::ZoomOut => tracing::info!(action = action.name(), "nothing does this yet"),
+            Action::Switch { which, back } => self.switch(which, back),
         }
     }
 

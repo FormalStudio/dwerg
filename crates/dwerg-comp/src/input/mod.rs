@@ -24,11 +24,11 @@ use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
 use dwerg_settings::{
     Action, Mouse, PointingStick, Settings, Touchpad,
-    keys::{Modifiers, Works},
+    keys::{Cycle, Modifiers, Works},
 };
 use smithay::reexports::wayland_server::DisplayHandle;
 
-use crate::{State, TimerId};
+use crate::{State, TimerId, seat::XKB_KEYS};
 use bindings::{Bindings, Does, Super};
 pub use event::HandEvent;
 pub(crate) use hold::kept_in;
@@ -178,6 +178,36 @@ impl State {
         }
     }
 
+    pub(crate) fn held_modifiers(&self) -> Modifiers {
+        let held = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
+        Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift }
+    }
+
+    /// The switch that a key is bound to with what is held now, and whether it goes backwards.
+    pub(crate) fn bound_switch(&self, key: u32) -> Option<(Cycle, bool)> {
+        match self.input.bindings.find(self.input.layout, key, self.held_modifiers(), self.key_scope())? {
+            Does::Action(Action::Switch { which, back }) => Some((*which, *back)),
+            _ => None,
+        }
+    }
+
+    /// The letter on a key, or the one it has on an American keyboard where that is none of these.
+    pub(crate) fn letter(&mut self, key: u32) -> Option<char> {
+        let layout = self.input.layout;
+        let keyboard = self.seats.keyboard_handle()?;
+        let own = keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().ok()?;
+            // SAFETY: nothing of the keymap is kept.
+            let keymap = unsafe { xkb.keymap() };
+            keymap.key_get_syms_by_level((key + XKB_KEYS).into(), layout, 0).first()?.key_char()
+        });
+        own.filter(char::is_ascii_alphabetic).or(match key {
+            16 => Some('q'),
+            17 => Some('w'),
+            _ => None,
+        })
+    }
+
     /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
     pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
         let over = self.works_over();
@@ -185,13 +215,11 @@ impl State {
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
             return over != Works::Always && !is_apps;
         }
-        let Some(keyboard) = self.seats.keyboard_handle() else { return false };
-        let held = keyboard.modifier_state();
+        let held = self.held_modifiers();
         if let Some(terminal) = terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some()) {
             self.switch_terminal(terminal);
             return true;
         }
-        let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
         let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
         match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
         {

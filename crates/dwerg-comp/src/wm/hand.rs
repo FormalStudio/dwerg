@@ -463,6 +463,7 @@ impl State {
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
         self.waits_no_more(window);
+        self.switch_loses(window);
         self.leave_pull(window);
     }
 }

@@ -14,7 +14,7 @@
 //! | `settings` | 2G |
 //! | `roles`, `windows` | 1C |
 //! | `session` | 2E |
-//! | `wm` | 2C |
+//! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -25,6 +25,7 @@ mod costs;
 mod dash;
 mod frames;
 mod guests;
+mod hanging;
 mod input;
 mod latch;
 mod memory;
@@ -38,6 +39,7 @@ mod session;
 mod settings;
 mod shell;
 mod stage;
+mod switcher;
 mod uploads;
 mod window_menu;
 mod windows;

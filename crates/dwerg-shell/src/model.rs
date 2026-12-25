@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, Question as About};
-pub use dwerg_protocol::client::dwerg_desktop_v1::{WindowAction, WindowState};
+pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -63,6 +63,8 @@ pub struct Window {
     pub above: bool,
     /// Whether it is on every workspace of its output.
     pub sticky: bool,
+    /// Whether its app does not answer.
+    pub hanging: bool,
 }
 
 /// A keyboard layout.
@@ -148,6 +150,19 @@ pub struct MenuOf(pub u32, pub WindowAction);
 
 impl EventEmitter<MenuOf> for Desktop {}
 
+/// What the switcher is at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Switching {
+    /// The window that is selected.
+    pub window: u32,
+    /// All that it goes through, in this order.
+    pub windows: Vec<u32>,
+    /// Whether it goes through apps, the windows of one or all windows.
+    pub mode: SwitcherMode,
+}
+
+impl EventEmitter<Switching> for Desktop {}
+
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overview {
@@ -169,6 +184,10 @@ impl Desktop {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
                 DesktopEvent::WindowMenu { window, can } => {
                     cx.emit(MenuOf(window, WindowAction::from_bits_truncate(can.into())));
+                }
+                DesktopEvent::Switcher { window, windows, mode: WEnum::Value(mode) } => {
+                    let number = |bytes: &[u8; 4]| u32::from_ne_bytes(*bytes);
+                    cx.emit(Switching { window, windows: windows.as_chunks().0.iter().map(number).collect(), mode });
                 }
                 event => {
                     if desktop.apply(event) {
@@ -212,6 +231,7 @@ impl Desktop {
                     maximized: is(WindowState::Maximized),
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
+                    hanging: is(WindowState::Hanging),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -319,6 +339,21 @@ impl Desktop {
     /// Goes to a window.
     pub fn activate(&self, window: u32) {
         self.command(|desktop| desktop.activate_window(window));
+    }
+
+    /// Has the switcher at another window.
+    pub fn select(&self, window: u32) {
+        self.command(|desktop| desktop.select_window(window));
+    }
+
+    /// Gives a window that hangs more time.
+    pub fn wait_for(&self, window: u32) {
+        self.command(|desktop| desktop.wait_for_window(window));
+    }
+
+    /// Ends the app of a window that hangs.
+    pub fn end(&self, window: u32) {
+        self.command(|desktop| desktop.end_window(window));
     }
 
     /// Asks a window to close.

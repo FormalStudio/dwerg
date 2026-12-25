@@ -7,7 +7,7 @@ mod question;
 mod windows;
 
 use std::{
-    os::unix::net::UnixStream,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
@@ -128,6 +128,11 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         }
         (Kind::Sandboxed { .. }, _) => false,
     }
+}
+
+/// The process at the other end of a connection.
+pub(crate) fn process(stream: &UnixStream) -> Option<OwnedFd> {
+    peer::pidfd(stream)
 }
 
 /// What the filters of all globals ask.

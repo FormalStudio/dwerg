@@ -5,16 +5,15 @@ use std::time::{Duration, Instant};
 
 use dwerg_ui::{
     gpui::{
-        App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-        ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled,
-        Window, div, px, size,
+        App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, Pixels,
+        Render, SharedString, Stateful, Window, px, size,
     },
-    style::{Style, Type},
+    style::Style,
 };
-use nd_adwaita::Pointer;
 
 use crate::{
     apps::Apps,
+    dialog::{self, PADDING, RADIUS, Texts, WIDTH, plain},
     focus,
     look::Look,
     model::{Desktop, Question},
@@ -22,21 +21,9 @@ use crate::{
     words,
 };
 
-/// As wide as GNOME's log out dialog.
-const WIDTH: f32 = 400.;
-const RADIUS: Pixels = px(18.);
-const PADDING: Pixels = px(24.);
-/// Between the texts and the buttons.
-const SPACING: Pixels = px(18.);
-const BUTTON_RADIUS: Pixels = px(12.);
-const BUTTON_GAP: Pixels = px(12.);
-
 /// How long nothing has to be pressed before the dialog takes anything. An app can ask at the moment when the user types or
 /// clicks for something else, and goes on with that without looking.
 const READ: Duration = Duration::from_millis(500);
-
-/// The longest name that is looked at. More than this many letters do not fit in the line anyway.
-const LONGEST: usize = 200;
 
 /// The dialog. It is kept closed while there is no question.
 pub struct Ask {
@@ -62,7 +49,8 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
         let buttons = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
         Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, since: None, taken: false }
     });
-    let options = SurfaceOptions { role: Role::Dialog, name: "question", display: None, size: size(px(WIDTH), px(1.)) };
+    let options =
+        SurfaceOptions { role: Role::Dialog, name: "question".into(), display: None, size: size(WIDTH, px(1.)) };
     let (view, heard) = (ask.clone(), ask.downgrade());
     let listener = move |event, cx: &mut App| {
         // Whatever else closed it, that was no answer.
@@ -99,7 +87,7 @@ impl Ask {
             let window = surface.window();
             let done = window.update(cx, |_, window, cx| {
                 let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window, cx))?;
-                window.resize(size(px(WIDTH), height));
+                window.resize(size(WIDTH, height));
                 ask.read_with(cx, |ask, _| ask.all.clone())?.focus(window, cx);
                 window.on_next_frame(move |_, cx| {
                     // It can be gone since.
@@ -139,19 +127,14 @@ impl Ask {
     }
 
     /// The title, the app's name and the text.
-    fn texts(&self) -> [SharedString; 3] {
+    fn texts(&self) -> Texts {
         let Some((question, app)) = &self.shown else { return Default::default() };
         [words::ALL_KEYS.into(), app.clone(), words::all_keys(&question.way_back)]
     }
 
     /// As high as its texts need, where the lowest output has room for that.
     fn height(&self, style: &Style, window: &Window, cx: &App) -> Pixels {
-        let [title, _, text] = self.texts();
-        let wide = px(WIDTH) - PADDING * 2.;
-        let name = style.text_height(&"A".into(), Type::Title, wide, window);
-        let texts =
-            style.text_height(&title, Type::Title, wide, window) + style.text_height(&text, Type::Body, wide, window);
-        let all = (PADDING * 2. + texts + name + SPACING * 3. + button_height(style)).ceil();
+        let all = dialog::height(&self.texts(), style, window);
         let lowest = self.desktop.read(cx).outputs.values().map(|output| output.size.1).min();
         lowest.map_or(all, |lowest| all.min(px(lowest as f32) - PADDING * 2.))
     }
@@ -167,68 +150,23 @@ impl Ask {
 
     fn button(&self, yes: bool, style: &Style, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let (focus, label) = (&self.buttons[usize::from(yes)], if yes { words::ALLOW } else { words::DENY });
-        let [rest, hover, press] = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
-        let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, BUTTON_RADIUS));
-        let button = style.text(div().id(label), Type::Title).role(Name::Button).aria_label(label).track_focus(focus);
-        Pointer::Own
-            .style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
-            .relative()
-            .flex()
-            .flex_1()
-            .items_center()
-            .justify_center()
-            .h(button_height(style))
-            .rounded(BUTTON_RADIUS)
-            .on_click(cx.listener(move |ask, _, _, cx| {
-                if ask.taken {
-                    ask.answer(yes, cx);
-                }
-            }))
-            .child(label)
-            .children(ring)
+        let answers = cx.listener(move |ask, _, _, cx| {
+            if ask.taken {
+                ask.answer(yes, cx);
+            }
+        });
+        dialog::button(label, focus, style, window, answers)
     }
-}
-
-/// An app's name in one line that turns nothing round.
-fn plain(name: &str) -> SharedString {
-    let is_plain = |letter: &char| {
-        let hidden = matches!(letter, '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}');
-        !letter.is_control() && !hidden
-    };
-    let name: String = name.chars().filter(is_plain).take(LONGEST).collect();
-    if name.trim().is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
-}
-
-fn button_height(style: &Style) -> Pixels {
-    style.em(19.) + px(24.)
 }
 
 impl Render for Ask {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let [title, name, text] = self.texts();
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
-        div()
-            .id("question")
-            .role(Name::AlertDialog)
-            .aria_label(title.clone())
-            .aria_description(format!("{name}. {text}"))
+        dialog::card(self.texts(), buttons, &style)
             .track_focus(&self.all)
             .capture_key_down(cx.listener(|ask, _, _, cx| ask.pressed(cx)))
             .capture_any_mouse_down(cx.listener(|ask, _, _, cx| ask.pressed(cx)))
             .on_key_down(cx.listener(|ask, event, window, cx| ask.key(event, window, cx)))
-            .size_full()
-            .bg(style.shell.surface)
-            .p(PADDING)
-            .flex()
-            .flex_col()
-            .gap(SPACING)
-            .text_color(style.shell.text)
-            .text_center()
-            .child(style.text(div(), Type::Title).flex_none().child(title))
-            .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
-            .child(style.text(div(), Type::Body).id("text").flex_1().min_h_0().overflow_y_scroll().child(text))
-            .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
     }
 }

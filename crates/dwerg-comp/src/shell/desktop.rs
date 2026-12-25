@@ -89,6 +89,7 @@ impl State {
             }
             to.done();
         }
+        self.place_window_dialogs();
         let moves = |change: &Change| !matches!(change, Change::Focus(_));
         let moved = changes.iter().any(moves);
         if moved && self.desktop.has_overview() {
@@ -187,6 +188,7 @@ impl State {
         state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
         state.set(WindowState::Urgent, self.asks(id));
+        state.set(WindowState::Hanging, self.hangs(id));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
@@ -203,15 +205,24 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
     ) {
         match request {
             Request::ActivateWindow { window } => {
-                if let Some(window) = WindowId::new(window) {
+                if let Some(window) = WindowId::new(window).filter(|window| !state.switch_goes_to(*window)) {
                     state.show(View::Desktop);
                     state.apply(Command::ActivateWindow(window));
                 }
             }
+            Request::SelectWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.select_in_switch(window));
+            }
             Request::CloseWindow { window } => {
                 if let Some(window) = WindowId::new(window) {
-                    state.xdg.close(window);
+                    state.close_window(window);
                 }
+            }
+            Request::WaitForWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.wait_for_window(window));
+            }
+            Request::EndWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.end_window(window));
             }
             Request::SetWindowState { window, state: which, on } => {
                 let window = WindowId::new(window).and_then(|id| state.desktop.layout().window(id));

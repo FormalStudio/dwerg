@@ -409,6 +409,9 @@ impl State {
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
         self.client_was_used(client.as_ref());
+        if let Some(window) = on.and_then(|on| self.xdg.window(&self.base_of(on))) {
+            self.app_was_used(window);
+        }
         self.seats.pressed = Some(Pressed { client, first });
     }
 
@@ -459,7 +462,8 @@ impl State {
             self.key_was_let_go(key);
         }
         let ended = pressed
-            && (key == ESCAPE && self.empty_hands()
+            && (self.key_switches(key)
+                || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
                 || key == ESCAPE && self.leave_overview());
@@ -523,7 +527,7 @@ impl State {
             self.seats.used = None;
             self.dismiss_menus(false);
         }
-        let focus = self.menu().cloned().or(below).filter(Resource::is_alive);
+        let focus = self.menu().cloned().or(below).filter(|focus| focus.is_alive() && !self.is_switching());
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {

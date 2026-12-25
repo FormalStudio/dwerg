@@ -6,12 +6,14 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
+    hanging::Hanging,
     look::Look,
     model::{Action, Desktop, MenuOf},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
     search::{self, Leaves, Search},
+    switcher::{self, Switcher},
     window_menu::WindowMenu,
 };
 
@@ -28,6 +30,8 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     window_menu: Entity<WindowMenu>,
     question: Option<Entity<Ask>>,
+    switcher: Option<Entity<Switcher>>,
+    _hanging: Entity<Hanging>,
 }
 
 impl Shell {
@@ -37,6 +41,7 @@ impl Shell {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
+        let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,
@@ -47,6 +52,8 @@ impl Shell {
             search: None,
             window_menu: cx.new(|_| WindowMenu::default()),
             question: None,
+            switcher: None,
+            _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
@@ -90,6 +97,9 @@ impl Shell {
             self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
+            }
+            if let Some(switcher) = &self.switcher {
+                switcher.update(cx, |switcher, cx| switcher.measure(cx));
             }
         }
     }
@@ -176,6 +186,12 @@ impl Shell {
             match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(question) => self.question = Some(question),
                 Err(error) => tracing::error!("no dialog for questions: {error:#}"),
+            }
+        }
+        if self.switcher.is_none() {
+            match switcher::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(switcher) => self.switcher = Some(switcher),
+                Err(error) => tracing::error!("no switcher: {error:#}"),
             }
         }
     }

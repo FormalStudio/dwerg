@@ -16,8 +16,8 @@ use dwerg_protocol::client::{
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
 use dwerg_ui::gpui::{
-    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, Size, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, DisplayId, Entity, Global, Pixels, Point, Render, SharedString, Size,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, WindowVisibility, point, px, size,
 };
 use nd_gpui::gpui_linux::{SurfaceRoleContext, SurfaceRoleEvents, SurfaceRoleObject, surface_role};
 use wayland_client::{
@@ -43,12 +43,12 @@ pub use dwerg_protocol::client::{
 };
 
 /// What a new surface is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SurfaceOptions {
     /// Its role.
     pub role: Role,
     /// Its name among those of the role, or empty for a role with one surface on each output.
-    pub name: &'static str,
+    pub name: SharedString,
     /// The output it stays on, or nothing for one that goes with the output in use.
     pub display: Option<DisplayId>,
     /// The size to ask for. 0 is as much as there is room for, like a panel's width.
@@ -212,7 +212,9 @@ pub fn open_surface<V: Render>(
     let link = cx.default_global::<Link>().clone();
     let made = Rc::new(RefCell::new(None));
     let listener: Listener<SurfaceEvent> = Rc::new(listener);
-    let kind = surface_role(format!("{:?}", options.role), {
+    let (role, display) = (options.role, options.display);
+    let first = options.size.map(|length| length.max(px(1.)));
+    let kind = surface_role(format!("{role:?}"), {
         let (link, made) = (link.clone(), made.clone());
         move |context| {
             let object = link.give_role(&options, context, listener.clone())?;
@@ -222,10 +224,9 @@ pub fn open_surface<V: Render>(
     });
     // GPUI sets a viewport of this size when it learns the scale, which is before the first configure, and a viewport
     // of 0 is an error.
-    let first = options.size.map(|length| length.max(px(1.)));
-    let asked = WindowOptions { display_id: options.display, ..window(kind, first) };
+    let asked = WindowOptions { display_id: display, ..window(kind, first) };
     // The next opening shows what a closed surface has, so GPUI may not stop drawing it.
-    let closes = !matches!(options.role, Role::Panel | Role::BarItem | Role::Lock);
+    let closes = !matches!(role, Role::Panel | Role::BarItem | Role::Lock);
     let window = cx.open_window(asked, |window, cx| {
         window.set_prewarmed(closes);
         build(window, cx)
@@ -323,7 +324,7 @@ impl Link {
             shared.wayland = Some(connect(&Connection::from_backend(backend))?);
         }
         let wayland = shared.wayland.as_ref().context("just connected")?;
-        let name = options.name.to_owned();
+        let name = options.name.to_string();
         let role = wayland.shell.get_surface(
             &context.surface,
             options.role,

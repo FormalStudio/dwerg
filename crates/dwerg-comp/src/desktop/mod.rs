@@ -236,6 +236,7 @@ impl State {
         }
         self.stack_leaving();
         self.stack_mark();
+        self.follow_switch();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
@@ -310,7 +311,7 @@ impl State {
 
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
-        if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
+        if let Some(window) = root.and_then(|root| self.xdg.window(root).or_else(|| self.window_of_dialog(root))) {
             self.apply(Command::ActivateWindow(window));
         }
     }

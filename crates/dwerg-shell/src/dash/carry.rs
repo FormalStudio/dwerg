@@ -129,7 +129,8 @@ impl Dash {
         let Some(index) = entries.iter().position(|entry| entry.id == press.id) else { return Ok(()) };
         let place = layout.icon(index);
         let icon = AppIcon::new(&entries[index].icon, layout.shape.icon(), window, cx);
-        let options = SurfaceOptions { role: Role::DragIcon, name: "", display: Some(self.display), size: place.size };
+        let options =
+            SurfaceOptions { role: Role::DragIcon, name: "".into(), display: Some(self.display), size: place.size };
         let dash = cx.weak_entity();
         let held = press.at - place.origin;
         let icon = open_surface(

@@ -1,9 +1,11 @@
 //! What the user does with windows.
 
 mod acts;
+mod answers;
 mod effects;
 mod games;
 mod hands;
+mod switch;
 
 use std::{collections::BTreeSet, time::Duration};
 
