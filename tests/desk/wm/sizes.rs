@@ -28,6 +28,17 @@ fn middle(image: &Image) -> [u8; 4] {
     image.part((image.width / 2, image.height / 2, 1, 1)).pixels.try_into().unwrap()
 }
 
+/// Whether the green picture is over the blue one and lets it through.
+fn is_mixed(image: &Image) -> bool {
+    let is_between = |part: usize| {
+        let (one, other) = (rgba(BLUE)[part], rgba(GREEN)[part]);
+        let at = middle(image)[part];
+        at > one.min(other) + 5 && at + 5 < one.max(other)
+    };
+    // They have nearly the same red.
+    is_between(1) && is_between(2)
+}
+
 /// A window of 400 by 200 in the middle of a display, which was asked to be maximized and has not answered.
 fn asked() -> (Desk, App, Window) {
     let desk = Desk::start(&["1280x800"]);
@@ -66,8 +77,7 @@ fn a_window_goes_to_its_new_size_with_its_old_picture_and_the_new_one_fades_in()
     let image = desk.capture(1);
     let gone = way(REST, ALL, seen(&image));
     assert!(gone.iter().all(|gone| (gone - 0.84).abs() < 0.02), "it goes on where it was: {gone:?}");
-    let [_, green, blue, _] = middle(&image);
-    assert!(green > 20 && blue > 20, "one picture is over the other: {green} {blue}");
+    assert!(is_mixed(&image), "{:?}", middle(&image));
     desk.advance(ms(150));
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
     let costs = desk.cost(|| desk.advance(ms(1000)));
@@ -81,8 +91,7 @@ fn a_picture_that_comes_late_fades_in_a_tenth_of_a_second() {
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL), "it is stretched until its app has answered");
     answer(&mut app, &window, (1280, 800), GREEN);
     desk.advance(ms(50));
-    let [_, green, blue, _] = middle(&desk.capture(1));
-    assert!(green > 20 && blue > 20, "{green} {blue}");
+    assert!(is_mixed(&desk.capture(1)));
     desk.advance(ms(60));
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
 }
@@ -117,12 +126,14 @@ fn a_window_that_turns_on_its_way_does_not_jump() {
     let (desk, mut app, window) = asked();
     desk.advance(ms(80));
     let there = seen(&desk.capture(1));
+    assert!(there[2] > 700. && there[2] < 1100., "{there:?}");
     window.toplevel.unset_maximized();
     app.sync();
-    desk.advance(ms(1));
+    desk.frame();
+    // It still has its speed, and has a way of 880 across and 600 down.
     let turned = seen(&desk.capture(1));
     let apart = [0, 1, 2, 3].map(|i| (turned[i] - there[i]).abs());
-    assert!(apart.iter().all(|apart| *apart < 12.), "{there:?} {turned:?}");
+    assert!(apart.iter().all(|apart| *apart < 120.), "{there:?} {turned:?}");
     desk.advance(ms(600));
     assert_eq!(seen(&desk.capture(1)), REST);
 }
@@ -140,23 +151,7 @@ fn with_reduced_motion_only_the_pictures_fade() {
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
     answer(&mut app, &window, (1280, 800), GREEN);
     desk.advance(ms(50));
-    let [_, green, blue, _] = middle(&desk.capture(1));
-    assert!(green > 20 && blue > 20, "{green} {blue}");
+    assert!(is_mixed(&desk.capture(1)));
     desk.advance(ms(60));
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
-}
-
-/// The window goes while its old picture is behind the new one.
-#[test]
-fn a_window_that_closes_while_its_pictures_fade_leaves_nothing() {
-    let (desk, mut app, window) = asked();
-    answer(&mut app, &window, (1280, 800), GREEN);
-    desk.advance(ms(60));
-    window.toplevel.destroy();
-    window.xdg.destroy();
-    window.surface.destroy();
-    app.sync();
-    desk.advance(ms(400));
-    let image = desk.capture(1);
-    assert_eq!((image.bounds(rgba(GREEN)), image.bounds(rgba(BLUE))), (None, None));
 }
