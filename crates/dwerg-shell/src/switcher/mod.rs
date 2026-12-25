@@ -27,7 +27,7 @@ use crate::{
     look::Look,
     model::{Desktop, SwitcherMode, Switching},
     parts::{self, Driver, Kind, Part, Stop},
-    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    surface::{Role, Surface, SurfaceEvent, SurfaceOptions, open_surface},
     words,
 };
 
@@ -186,10 +186,6 @@ impl Switcher {
                 (self.is_open, self.hovered, self.waits) = (false, None, Task::ready(()));
                 self.pointer = None;
             }
-            // Until then it can be seen.
-            SurfaceEvent::Settled(State::Closed) if !self.is_open => {
-                (self.now, self.drawn) = (None, None);
-            }
             _ => {}
         }
     }
@@ -207,7 +203,7 @@ impl Switcher {
         let app = |of: &Shown| (of.at.windows.clone(), of.selected().map(|(app, _)| app));
         if now.at.mode == SwitcherMode::AppWindows {
             now.thumbnails = several;
-        } else if let Some(before) = before.filter(|before| app(before) == app(&now)) {
+        } else if let Some(before) = before.filter(|before| self.is_open && app(before) == app(&now)) {
             now.thumbnails = before.thumbnails;
         } else {
             self.waits = Task::ready(());
