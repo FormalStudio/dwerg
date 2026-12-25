@@ -37,6 +37,7 @@ wayland-protocols = { workspace = true, features = ["client", "staging", "unstab
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 
 [dev-dependencies]
+libc.workspace = true
 dwerg-settings.workspace = true
 
 [lints]

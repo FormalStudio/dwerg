@@ -45,6 +45,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "unst
 clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
+# Of libinput 1.30. What came with later ones is declared where it is used.
+input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
 material-colors = "0.5"
@@ -52,6 +54,7 @@ png = "0.18"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+shlex = "2"
 tempfile = "3"
 thiserror = "2"
 toml = "0.9"
@@ -101,7 +104,7 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "calloop-wayland-source", "cosmic-text", "image", "libc", "rustix", "serde", "serde_json", "thiserror",
+  "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "libc", "rustix", "serde", "serde_json", "thiserror",
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
@@ -117,7 +120,7 @@ dwerg-services = [
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
-dwerg-settings = ["serde", "toml", "toml_edit", "tempfile", "notify", "thiserror", "tracing"]
+dwerg-settings = ["serde", "shlex", "toml", "toml_edit", "tempfile", "notify", "thiserror", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]
