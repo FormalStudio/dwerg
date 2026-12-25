@@ -72,6 +72,8 @@ struct Waits {
     until: Option<Time>,
     /// The screens are off or the session is locked, so losses are only noted.
     unwatched: bool,
+    /// The screens are off.
+    dark: bool,
     /// Until when those are waited for that were off with the screens.
     wakes: Option<Time>,
     /// All waits are so many times shorter, for tests on a real clock. With 0 they are what they are.
@@ -112,17 +114,19 @@ impl Waits {
         }
     }
 
-    /// Nobody sees the screens from now on, or somebody does again.
-    fn watched(&mut self, watched: bool, now: Time) {
-        if self.unwatched != watched {
+    /// Whether the screens are off from now on, and whether they show the lock.
+    fn watched(&mut self, dark: bool, locked: bool, now: Time) {
+        if self.dark != dark {
+            self.dark = dark;
+            self.wakes = (!dark).then(|| now + self.wait(WAKES));
+        }
+        if self.unwatched == (dark || locked) {
             return;
         }
-        self.unwatched = !watched;
-        (self.wakes, self.until) = (None, None);
-        if watched {
-            self.wakes = Some(now + self.wait(WAKES));
-            self.until = self.wakes.filter(|_| !self.lost.is_empty());
-        }
+        self.unwatched = dark || locked;
+        let until = now + self.wait(WAIT);
+        let until = self.wakes.map_or(until, |wakes| until.max(wakes));
+        self.until = (!self.unwatched && !self.lost.is_empty()).then_some(until);
     }
 
     /// When the wait is over, unless something happens before.
@@ -248,8 +252,8 @@ impl State {
     /// Whether somebody looks at the screens. While nobody does, a display that goes is only noted: it is off, and drops its link
     /// for that.
     pub(crate) fn screens_are_watched(&mut self) {
-        let (now, watched) = (self.now(), !self.is_locked() && !self.outputs.dark);
-        self.outputs.held.waits.watched(watched, now);
+        let (now, dark, locked) = (self.now(), self.outputs.dark, self.is_locked());
+        self.outputs.held.waits.watched(dark, locked, now);
         self.wait_for_lost();
     }
 
@@ -371,10 +375,10 @@ mod tests {
     #[test]
     fn what_goes_while_the_screens_are_off_is_looked_at_later() {
         let mut waits = Waits::default();
-        waits.watched(false, at(0));
+        waits.watched(true, false, at(0));
         waits.lost(o(1), at(100));
         assert_eq!(waits.due(), None);
-        waits.watched(true, at(60_000));
+        waits.watched(false, false, at(60_000));
         assert_eq!(waits.due(), Some(at(65_000)));
         waits.lost(o(2), at(60_500));
         assert_eq!(waits.due(), Some(at(65_000)), "one that is late to drop its link has as long");
@@ -389,10 +393,27 @@ mod tests {
     fn a_wait_that_runs_stands_still_while_nobody_looks() {
         let mut waits = Waits::default();
         waits.lost(o(1), at(0));
-        waits.watched(false, at(1000));
+        waits.watched(true, false, at(1000));
         assert!(waits.holds(o(1)) && waits.due().is_none());
-        waits.watched(true, at(9000));
+        waits.watched(false, false, at(9000));
         assert_eq!(waits.due(), Some(at(14_000)));
+    }
+
+    #[test]
+    fn a_monitor_wakes_with_the_screens_and_not_with_the_session() {
+        let mut waits = Waits::default();
+        waits.watched(false, true, at(0));
+        waits.watched(false, false, at(1000));
+        waits.lost(o(1), at(1200));
+        assert_eq!(waits.due(), Some(at(2700)), "they were on all the time");
+        waits.end();
+        waits.watched(false, true, at(10_000));
+        waits.watched(true, true, at(11_000));
+        waits.lost(o(1), at(11_100));
+        waits.watched(false, true, at(20_000));
+        assert_eq!(waits.due(), None);
+        waits.watched(false, false, at(22_000));
+        assert_eq!(waits.due(), Some(at(25_000)), "from when they went on");
     }
 
     #[test]
@@ -421,7 +442,7 @@ mod tests {
                 match below(9) {
                     0 => {
                         watched = !watched;
-                        waits.watched(watched, at(now));
+                        waits.watched(!watched && below(2) == 0, !watched, at(now));
                         since = if watched { now } else { since };
                     }
                     i => {

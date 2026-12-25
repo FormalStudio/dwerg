@@ -107,6 +107,20 @@ fn what_is_lost_for_longer_is_on_the_other_display_and_goes_back() {
 }
 
 #[test]
+fn a_display_that_goes_just_after_the_lock_was_opened_is_waited_for_as_any_other() {
+    let (desk, _app, _window) = two();
+    desk.control(&Command::Lock(true));
+    desk.advance(ms(500));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(200));
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(1499));
+    assert_eq!(on(&desk), 2);
+    desk.advance(ms(2));
+    assert_eq!(on(&desk), 1);
+}
+
+#[test]
 fn an_app_on_a_display_that_is_held_goes_on_at_its_rate() {
     let (desk, mut app, window) = two();
     desk.control(&Command::Lose { output: 2 });
