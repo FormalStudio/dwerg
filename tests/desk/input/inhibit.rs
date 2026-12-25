@@ -565,7 +565,7 @@ fn at_the_lock_nothing_is_asked_and_nothing_is_the_apps() {
     assert_eq!(late.asked(), []);
     desk.control(&Command::Lock(false));
     assert_eq!([shell.asked(), late.asked()], [ask(1, "org.example.Machine"), ask(1, "org.example.Machine")]);
-    shell.answer(1, 1);
+    shell.answer(1, Answer::Allow);
     assert!(has_all(&mut app, &inhibitor));
 
     desk.control(&Command::Lock(true));
