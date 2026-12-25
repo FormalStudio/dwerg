@@ -160,6 +160,13 @@
         Or a plain screen where it has no surface yet. Sent again after an output was added. Sleep waits for it.
       </description>
     </event>
+
+    <event name="woke">
+      <description summary="the machine has slept">
+        Or it was about to and did not. What waits for a device waits for one that may have lost its power, and has to be
+        begun anew.
+      </description>
+    </event>
   </interface>
 
   <interface name="dwerg_surface_v1" version="1">
