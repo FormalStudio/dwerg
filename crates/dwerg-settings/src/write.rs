@@ -97,6 +97,12 @@ pub fn write(
     }
 }
 
+/// Has the user's file say this of an app, by its id, or nothing: one key of its table, like `all-keys`.
+pub fn write_app(file: &Path, id: &str, key: &str, value: Option<Value>) -> Result<(), NotWritten> {
+    let key = record::key(&["apps", id, key].map(ToOwned::to_owned));
+    write(file, &key, |_| value.clone()).map(drop)
+}
+
 /// Whether it is not to be written. One that is not there is not: an editor can have moved it away for a moment.
 fn is_locked(file: &Path) -> io::Result<bool> {
     match file.metadata() {
@@ -493,6 +499,22 @@ mod tests {
         assert!(!is_right("[dock]\nrunning = true\n", true), "another key is gone");
         assert!(!is_right("[dock]\nrunning = true\nx = 1\n[bar]\nleft = []\n", true), "one came");
         assert!(!is_right("[dock]\nrunning = true\n[bar]\nleft = [\n", true), "no TOML");
+    }
+
+    #[test]
+    fn what_an_app_may_do_is_written_whatever_its_id_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        for id in ["org.example.Notes", "plain", "a b", "it's \"so\"", "back\\slash", "\u{202e}é", "x]\ny = 1\n["] {
+            fs::write(&file, "# mine\n[apps.other]\nall-keys = false\n").unwrap();
+            for yes in [true, false] {
+                write_app(&file, id, "all-keys", Some(yes.into())).unwrap();
+                let text = fs::read_to_string(&file).unwrap();
+                assert!(text.starts_with("# mine\n[apps.other]\nall-keys = false\n"), "{text}");
+                let apps = crate::tests::read(&text).apps.clone();
+                assert_eq!((apps.len(), apps[id].all_keys, apps["other"].all_keys), (2, Some(yes), Some(false)));
+            }
+        }
     }
 
     #[test]

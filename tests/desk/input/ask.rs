@@ -53,6 +53,13 @@ impl Asked {
         self.stage.key(code);
     }
 
+    /// What the user's file says of the app.
+    fn written(&self) -> Option<bool> {
+        let text = std::fs::read_to_string(self.stage.folder().join("settings.toml")).unwrap_or_default();
+        let file: toml::Table = text.parse().unwrap();
+        file.get("apps")?.get("org.example.Machines")?.get("all-keys")?.as_bool()
+    }
+
     fn is_allowed(&mut self) -> bool {
         self.app.sync();
         self.app.told(&self.inhibitor).last() == Some(&"Active")
@@ -102,6 +109,7 @@ fn what_was_typed_for_the_app_allows_nothing_and_escape_is_a_no() {
     asked.key(ESCAPE);
     asked.wait(false);
     assert!(!asked.is_allowed());
+    assert_eq!(asked.written(), None);
 }
 
 /// Presses these keys one after another, as fast as a person types. False when the machine was slower than that.
@@ -167,7 +175,19 @@ fn the_first_button_denies_and_the_second_allows() {
         asked.key(ENTER);
         asked.wait(false);
         assert_eq!(asked.is_allowed(), allows);
+        asked.stage.desk.until("the answer is in the user's file", |_| asked.written() == Some(allows));
     }
+}
+
+#[test]
+fn an_app_that_the_file_says_nothing_can_be_kept_for_is_allowed_for_now() {
+    let mut asked = asked(&"long.".repeat(60), Scene { outputs: &["800x600"], ..Scene::default() });
+    let file = asked.stage.folder().join("settings.toml");
+    let before = std::fs::read_to_string(&file).unwrap_or_default();
+    [TAB, TAB, ENTER].into_iter().for_each(|key| asked.key(key));
+    asked.wait(false);
+    assert!(asked.is_allowed());
+    assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), before);
 }
 
 /// The middle of the second button, on an output of 800x600.

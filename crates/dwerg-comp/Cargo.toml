@@ -28,15 +28,13 @@ rustix.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 smithay.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # The nested backend is a client of another compositor.
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 xcursor.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

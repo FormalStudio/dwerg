@@ -76,6 +76,8 @@ pub struct Options {
     pub settings: Option<PathBuf>,
     /// Where what is in effect is kept, for a start at which that file has a mistake.
     pub kept: Option<PathBuf>,
+    /// Where wallpapers are kept as large as a display, or none to make them each time.
+    pub wallpapers: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -260,6 +262,7 @@ impl Compositor {
             display: dh,
         };
         state.input_changed(None);
+        state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         if state.settings.overview.at_login {

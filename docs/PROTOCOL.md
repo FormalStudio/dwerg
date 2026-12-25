@@ -141,16 +141,18 @@ removes the last commit, back to when the popup opened.
 Some things an app gets only after the user has said yes, like all keys for a virtual machine. The compositor sends `question` with what it is
 about and the app, the shell shows a dialog, and the user's `answer` goes back with the serial. The question names the shortcut that takes the keys
 back, as it is set, and the dialog says it. The compositor keeps the answer until the user logs out, so that the app is asked about once, however
-often it tries. What `settings.toml` says of the app comes before the answer.
+often it tries. The shell writes what a button said to `settings.toml`, as `apps."<id>".all-keys`, for the sessions after that. What that file says
+of the app comes before the answer.
 
 * One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
   gone, the shell crashed) is no answer: it opens again, and a new shell gets the open question after its first `done`.
 * It stays open for as long as the surface that asked is there. Apps that use SDL want all keys only while they have the keyboard, and the dialog
   takes that from them. The answer holds when they ask again.
-* Only 1 is a yes. Escape is a no. The user was typing into the app when the dialog opened, so it does not begin with the focus on a button, and
+* Only 1 is a yes. Escape is a no for this session, and is not written. The user was typing into the app when the dialog opened, so it does not begin with the focus on a button, and
   it takes nothing until 500 ms have gone by without a key or a button of the mouse. Each one starts that time again, Tab and Escape too.
 * A sandbox vouches for its app's id, and `vouched` says so. Any other app says its own, and one that says none is allowed only while it is
-  connected. An answer for a vouched id does not count for an app that only says the same.
+  connected. An answer for a vouched id does not count for an app that only says the same, until it is in `settings.toml`: a program without a
+  sandbox could write that file itself. No answer is written for an app without an id, or with one that no file could be named after.
 * The id can be long and hold anything. The dialog shows the name in a line of its own, cut where it ends, without the characters that turn text
   round.
 * A program that goes on asking, as another app or in a new connection each time, brings up three questions in ten minutes that the user does not
