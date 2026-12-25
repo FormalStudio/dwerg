@@ -5,7 +5,9 @@ use std::{fs::File, io::Write, os::fd::AsFd};
 use dwerg_comp::control::Command;
 use dwerg_test::{Desk, Image, budget};
 use rustix::fs::MemfdFlags;
-use wayland_client::protocol::{wl_buffer::WlBuffer, wl_output::Transform, wl_surface::WlSurface};
+use wayland_client::protocol::{
+    wl_buffer::WlBuffer, wl_output::Transform, wl_subsurface::WlSubsurface, wl_surface::WlSurface,
+};
 use wayland_protocols::wp::{
     linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1::Flags, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1},
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
@@ -66,8 +68,13 @@ impl Canvas {
     }
 
     fn commit(&mut self, surface: &WlSurface, damage: &[Rect]) {
-        surface.attach(Some(&self.buffer()), 0, 0);
         damage.iter().for_each(|[x, y, width, height]| surface.damage_buffer(*x, *y, *width, *height));
+        self.commit_as_is(surface);
+    }
+
+    /// With the damage that the surface was told of before.
+    fn commit_as_is(&mut self, surface: &WlSurface) {
+        surface.attach(Some(&self.buffer()), 0, 0);
         surface.commit();
         self.app.sync();
     }
@@ -158,7 +165,7 @@ struct Case {
 /// A change in a buffer of 400x300.
 const SPOT: Rect = [100, 80, 10, 20];
 
-const CASES: [Case; 9] = [
+const CASES: [Case; 12] = [
     Case { what: "as it is", output: "640x480", show: |_, _| {}, damage: &[SPOT], most: 200 },
     Case { what: "a new buffer without damage", output: "640x480", show: |_, _| {}, damage: &[], most: 0 },
     // 12.5 by 25 pixels, and 4 on each side for the filter.
@@ -205,6 +212,33 @@ const CASES: [Case; 9] = [
         damage: &[SPOT],
         most: 0,
     },
+    // Each pixel across is one of the buffer, and each down is stretched: 28, and 1 on each side.
+    Case {
+        what: "stretched down",
+        output: "640x480",
+        show: |_, view| view.set_destination(400, 420),
+        damage: &[SPOT],
+        most: 12 * 32,
+    },
+    // 7.5 by 200, and 1 by 6 on each side.
+    Case {
+        what: "smaller across and larger down",
+        output: "640x480",
+        show: |_, view| {
+            view.set_source(0., 70., 400., 40.);
+            view.set_destination(300, 400);
+        },
+        damage: &[SPOT],
+        most: 10 * 213,
+    },
+    // From the mipmaps, of which a texel is 16 of the buffer: 1.25 by 20, and 3 by 25 on each side.
+    Case {
+        what: "much smaller across",
+        output: "640x480",
+        show: |_, view| view.set_destination(50, 300),
+        damage: &[SPOT],
+        most: 9 * 73,
+    },
     // 20 by 40, and 5 on each side.
     Case {
         what: "a piece made larger",
@@ -243,6 +277,9 @@ fn a_change_costs_its_own_pixels_however_the_buffer_is_shown() {
                         canvas.change(SPOT, 0xffff_ffff);
                     }
                     canvas.commit(&surface, if exact { damage } else { &[EVERYWHERE] });
+                    if !exact {
+                        desk.control(&Command::DrawAfresh);
+                    }
                     desk.frame();
                 });
                 (cost.damaged(), desk.capture(1))
@@ -250,6 +287,43 @@ fn a_change_costs_its_own_pixels_however_the_buffer_is_shown() {
             let ((drawn, picture), (all, whole)) = (run(true), run(false));
             assert!(picture == whole, "{what}, {memory:?}, {of_child}");
             assert!(drawn <= most && most < all, "{what}, {memory:?}, {of_child}: {drawn} of {all}, not {most}");
+        }
+    }
+}
+
+/// Toolkits say "everything" with the largest numbers there are, also of a buffer that is turned or has a scale.
+#[test]
+fn everything_as_damage_of_the_surface_is_all_of_the_buffer() {
+    for memory in [Memory::Ordinary, Memory::Gpu] {
+        let desk = Desk::start(&["640x480"]);
+        let mut canvas = Canvas::new(&desk, memory, (400, 300));
+        let window = window_at(&desk, &mut canvas.app, "app", (40., 40.), canvas.size, BLUE);
+        for transform in TURNS {
+            for scale in [1, 2] {
+                window.surface.set_buffer_transform(transform);
+                window.surface.set_buffer_scale(scale);
+                let mut show = |color, surface_damage| {
+                    canvas.change([0, 0, 400, 300], color);
+                    if surface_damage {
+                        window.surface.damage(0, 0, i32::MAX, i32::MAX);
+                        canvas.commit_as_is(&window.surface);
+                    } else {
+                        canvas.commit(&window.surface, &[EVERYWHERE]);
+                    }
+                    desk.frame();
+                    desk.capture(1)
+                };
+                let before = show(0xff00_ff00, false);
+                let after = show(0xffff_0000, true);
+                let count = |image: &Image, color| {
+                    image.pixels.as_chunks::<4>().0.iter().filter(|pixel| **pixel == color).count()
+                };
+                let green = [0, 255, 0, 255];
+                let size = 400 * 300 / (scale * scale) as usize;
+                assert_eq!(count(&before, green), size, "{memory:?}, {transform:?} at {scale}");
+                let left = (count(&after, green), count(&after, [255, 0, 0, 255]));
+                assert_eq!(left, (0, size), "{memory:?}, {transform:?} at {scale}");
+            }
         }
     }
 }
@@ -270,13 +344,20 @@ impl Dice {
     }
 }
 
-/// The same client on a desk, once with the damage it has and once with everything.
+/// The same client on a desk, once with the damage it has, and once with all of it drawn anew for each picture that is
+/// looked at.
 struct Twin {
     desk: Desk,
     canvas: Canvas,
     child: Canvas,
     surfaces: [WlSurface; 2],
     view: WpViewport,
+    place: WlSubsurface,
+    /// Whether the small surface waits for the commits of the large one.
+    waits: bool,
+    /// Another app's, which can hide both.
+    cover: WlSurface,
+    covered: bool,
     view_of_desk: u32,
     /// The overview opens or closes, so the windows move and shrink or grow.
     moves: bool,
@@ -296,10 +377,10 @@ const TURNS: [Transform; 8] = [
 ];
 
 impl Twin {
-    fn new(output: &str, memory: Memory, exact: bool) -> Self {
-        let desk = Desk::start(&[output]);
+    fn new((outputs, at, _): Screens, memory: Memory, exact: bool) -> Self {
+        let desk = Desk::start(outputs);
         let mut canvas = Canvas::new(&desk, memory, SIZE);
-        let window = window_at(&desk, &mut canvas.app, "app", (30., 20.), SIZE, BLUE);
+        let window = window_at(&desk, &mut canvas.app, "app", at, SIZE, BLUE);
         let view = canvas.app.bind::<WpViewporter>().get_viewport(&window.surface, &canvas.app.handle, ());
         let child = canvas.app.surface();
         let place = canvas.app.subcompositor.get_subsurface(&child, &window.surface, &canvas.app.handle, ());
@@ -312,7 +393,14 @@ impl Twin {
         std::mem::swap(&mut child_canvas.app, &mut canvas.app);
         canvas.commit(&window.surface, &[EVERYWHERE]);
         // Another app's window, through which it is seen.
-        window_at(&desk, &mut child_canvas.app, "over", (120., 60.), (60, 60), 0x8000_4000);
+        let over = &mut child_canvas.app;
+        let glass = window_at(&desk, over, "over", (at.0 + 90., at.1 + 40.), (60, 60), 0x8000_4000);
+        glass.xdg.set_window_geometry(0, 0, 60, 60);
+        let cover = over.surface();
+        let hides = over.subcompositor.get_subsurface(&cover, &glass.surface, &over.handle, ());
+        hides.set_position(-400, -300);
+        hides.set_desync();
+        glass.surface.commit();
         rest(&desk);
         Self {
             desk,
@@ -320,6 +408,10 @@ impl Twin {
             child: child_canvas,
             surfaces: [window.surface, child],
             view,
+            place,
+            waits: false,
+            cover,
+            covered: false,
             view_of_desk: 0,
             moves: false,
             exact,
@@ -341,7 +433,14 @@ impl Twin {
                 // Buffers of 192x128 can be shown at 2, turned or not.
                 root.set_buffer_scale(1 + dice.below(2));
             }
-            2 => self.view.set_destination(100 + dice.below(80), 60 + dice.below(60)),
+            2 => {
+                let (width, height) = (100 + dice.below(80), 60 + dice.below(60));
+                match dice.below(3) {
+                    0 => self.view.set_destination(SIZE.0, height),
+                    1 => self.view.set_destination(width / 6, SIZE.1),
+                    _ => self.view.set_destination(width, height),
+                }
+            }
             3 => {
                 let (x, y) = (dice.below(20), dice.below(20));
                 self.view.set_source(f64::from(x) + 0.5, f64::from(y), 40., 30.);
@@ -358,6 +457,20 @@ impl Twin {
                 self.desk.advance(ms(dice.below(300) as u64));
                 self.moves = true;
             }
+            7 => {
+                self.waits = !self.waits;
+                if self.waits { self.place.set_sync() } else { self.place.set_desync() }
+            }
+            8 => {
+                self.covered = !self.covered;
+                if self.covered {
+                    self.child.app.paint(&self.cover, (1000, 800), 0xff10_2030);
+                } else {
+                    self.cover.attach(None, 0, 0);
+                }
+                self.cover.commit();
+                self.child.app.sync();
+            }
             _ => calm = !self.moves,
         }
         for _ in 0..1 + dice.below(3) {
@@ -369,7 +482,17 @@ impl Twin {
                 let color = 0xff00_0000 | (dice.below(256) << 16 | dice.below(256) << 8 | dice.below(256)) as u32;
                 canvas.change(*rect, color);
             }
-            let damage = if self.exact { &rects[..] } else { &[EVERYWHERE] };
+            let of_surface = dice.below(12) == 0;
+            calm &= count < 30 && !of_surface;
+            let damage = match (self.exact, of_surface) {
+                (true, true) => {
+                    let surface = if of_child { &child } else { &root };
+                    surface.damage(0, 0, i32::MAX, i32::MAX);
+                    &[]
+                }
+                (true, false) => &rects[..],
+                (false, _) => &[EVERYWHERE],
+            };
             if of_child {
                 // Its surface belongs to the client of the window.
                 std::mem::swap(&mut self.child.app, &mut self.canvas.app);
@@ -382,46 +505,68 @@ impl Twin {
         calm
     }
 
-    fn image(&self) -> Image {
+    /// What its outputs show after the next frame, and the pixels that were drawn for it.
+    fn images(&self) -> (Vec<Image>, u64) {
+        if !self.exact {
+            self.desk.control(&Command::DrawAfresh);
+        }
+        let from = self.desk.report().now;
         self.desk.frame();
-        self.desk.capture(1)
+        let report = self.desk.report();
+        let drawn = report.frames.iter().filter(|frame| frame.drawn_at >= from).map(|frame| frame.damaged).sum();
+        (report.outputs.iter().map(|output| self.desk.capture(output.number)).collect(), drawn)
     }
 }
 
-fn compare(memory: Memory) {
-    for (seed, output) in ["320x240", "320x240*1.25", "480x360*1.5", "480x360*2"].into_iter().enumerate() {
+/// Outputs beside each other, where on them the window is, and the largest of their scales.
+type Screens = (&'static [&'static str], (f64, f64), f64);
+
+fn compare(memory: Memory, screens: &[Screens]) {
+    for (seed, screens) in screens.iter().enumerate() {
         let mut dice = Dice(seed as u64 + 1);
-        let [mut exact, mut whole] = [true, false].map(|exact| Twin::new(output, memory, exact));
-        let mut drawn = [0; 2];
+        let [mut exact, mut whole] = [true, false].map(|exact| Twin::new(*screens, memory, exact));
+        let (mut calm_steps, mut drawn) = (0, 0);
         for step in 0..80 {
             let seed = dice.0;
             let calm = [&mut exact, &mut whole].map(|twin| twin.step(&mut Dice(seed)))[0];
             dice.0 = dice.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let (a, b) = (exact.image(), whole.image());
+            let ((a, cost), (b, _)) = (exact.images(), whole.images());
             if calm {
-                for (drawn, twin) in drawn.iter_mut().zip([&exact, &whole]) {
-                    *drawn += twin.desk.report().frames.last().map_or(0, |frame| frame.damaged);
-                }
+                (calm_steps, drawn) = (calm_steps + 1, drawn + cost);
             }
-            if a != b {
-                let count = a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0).filter(|(a, b)| a != b);
-                panic!(
-                    "{memory:?} on {output}, step {step}: {} pixels are not what they are when all is drawn",
-                    count.count()
-                );
+            for (output, (a, b)) in a.iter().zip(&b).enumerate() {
+                let pixels = a.pixels.as_chunks::<4>().0.iter().zip(b.pixels.as_chunks::<4>().0);
+                let wrong = pixels.filter(|(a, b)| a != b).count();
+                assert_eq!(wrong, 0, "pixels of {output} are wrong, {memory:?} on {screens:?}, step {step}");
             }
         }
-        let [exact, whole] = drawn;
-        assert!(exact * 2 < whole, "{memory:?} on {output}: {exact} of {whole}");
+        let window = f64::from(SIZE.0 * SIZE.1) * screens.2 * screens.2;
+        assert!(calm_steps > 10, "{calm_steps}");
+        let share = drawn as f64 / (window * f64::from(calm_steps));
+        assert!(share < 0.5, "{memory:?} on {screens:?}: {share} of the window for each step");
     }
 }
 
+const PLACE: (f64, f64) = (30., 20.);
+const FINE: [Screens; 2] = [(&["320x240"], PLACE, 1.), (&["480x360*2"], PLACE, 2.)];
+const BETWEEN: [Screens; 2] = [(&["320x240*1.25"], PLACE, 1.25), (&["480x360*1.5"], PLACE, 1.5)];
+/// The window is on both.
+const SEVERAL: [Screens; 1] = [(&["320x240", "480x360*1.5"], (220., 20.), 1.5)];
+
 #[test]
-fn a_picture_drawn_in_pieces_is_the_whole_one_from_ordinary_memory() {
-    compare(Memory::Ordinary);
+fn a_picture_drawn_in_pieces_is_the_whole_one() {
+    compare(Memory::Ordinary, &FINE);
+    compare(Memory::Gpu, &FINE);
 }
 
 #[test]
-fn a_picture_drawn_in_pieces_is_the_whole_one_from_the_gpu() {
-    compare(Memory::Gpu);
+fn a_picture_drawn_in_pieces_is_the_whole_one_between_two_scales() {
+    compare(Memory::Ordinary, &BETWEEN);
+    compare(Memory::Gpu, &BETWEEN);
+}
+
+#[test]
+fn a_picture_drawn_in_pieces_is_the_whole_one_on_two_outputs() {
+    compare(Memory::Ordinary, &SEVERAL);
+    compare(Memory::Gpu, &SEVERAL);
 }
