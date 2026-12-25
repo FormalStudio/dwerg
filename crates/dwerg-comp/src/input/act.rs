@@ -4,7 +4,7 @@ use dwerg_layout::{Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowSta
 use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::{
     Action,
-    keys::{Corner, Cycle, Scope, Side},
+    keys::{Corner, Cycle, Scope, Side, Works},
 };
 
 use crate::State;
@@ -14,8 +14,8 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
-        if action != Action::ChooseLayout {
-            self.end_choice(false);
+        if !matches!(action, Action::Switch { .. } | Action::ChooseLayout) && action.works() != Works::Always {
+            self.end_held(Reason::Key);
         }
         match action {
             Action::Overview => self.show(match self.desktop.view() {

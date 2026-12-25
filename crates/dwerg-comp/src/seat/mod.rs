@@ -526,8 +526,7 @@ impl State {
             self.lock_used();
         }
         let ended = pressed
-            && (self.key_switches(key)
-                || self.choice_takes(key)
+            && (self.key_goes_through(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
@@ -586,7 +585,7 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
-        self.look_at_choice();
+        self.look_at_place_of_held();
         self.leave_covered_layer();
         self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();

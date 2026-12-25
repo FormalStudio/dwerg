@@ -694,7 +694,7 @@ impl State {
         }
         // It may be about to open.
         let on_switcher = on.is_some_and(|i| self.shell.surfaces[i].role == Role::Switcher);
-        closed | (!on_switcher && self.cancel_switch(Reason::Pointer))
+        closed | (!on_switcher && self.end_held(Reason::Pointer))
     }
 
     /// The popup of the shell that is open.

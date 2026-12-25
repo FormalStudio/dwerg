@@ -12,34 +12,34 @@ use crate::windows::{
     ms, shell, window_at,
 };
 
-const TAB: u32 = 15;
+pub(super) const TAB: u32 = 15;
 const Q: u32 = 16;
 const W: u32 = 17;
 const ENTER: u32 = 28;
 const A: u32 = 30;
 const L: u32 = 38;
 const ABOVE_TAB: u32 = 41;
-const SHIFT: u32 = 42;
+pub(super) const SHIFT: u32 = 42;
 const Z: u32 = 44;
-const ALT: u32 = 56;
+pub(super) const ALT: u32 = 56;
 const F4: u32 = 62;
 const F6: u32 = 64;
-const F9: u32 = 67;
+pub(super) const F9: u32 = 67;
 const UP: u32 = 103;
 const RIGHT: u32 = 106;
 const DOWN: u32 = 108;
 const PAGE_DOWN: u32 = 109;
 const VOLUME_UP: u32 = 115;
-const SUPER: u32 = 125;
+pub(super) const SUPER: u32 = 125;
 /// GNOME's blue.
 const ACCENT: [u8; 4] = [0x35, 0x84, 0xe4, 255];
 
-fn key(desk: &Desk, code: u32, pressed: bool) {
+pub(super) fn key(desk: &Desk, code: u32, pressed: bool) {
     desk.control(&Command::Key { code, pressed });
 }
 
 /// Presses a key and lets go of it.
-fn tap(desk: &Desk, code: u32) {
+pub(super) fn tap(desk: &Desk, code: u32) {
     key(desk, code, true);
     key(desk, code, false);
 }
@@ -58,7 +58,7 @@ fn with_alt(desk: &Desk, codes: &[u32]) {
 }
 
 /// The number of the window that was used last.
-fn used(desk: &Desk) -> u32 {
+pub(super) fn used(desk: &Desk) -> u32 {
     desk.report().windows.last().unwrap().0
 }
 
@@ -67,7 +67,7 @@ fn settings(desk: &Desk, toml: &str) {
 }
 
 /// Windows of these apps beside each other, numbered from 1 and each used after the one before it.
-fn windows(desk: &Desk, app: &mut App, names: &[&str]) -> Vec<Window> {
+pub(super) fn windows(desk: &Desk, app: &mut App, names: &[&str]) -> Vec<Window> {
     let at = |i: usize| (20. + 150. * i as f64, 100.);
     let open = |(i, name): (usize, &&str)| window_at(desk, app, name, at(i), (100, 100), BLUE);
     names.iter().enumerate().map(open).collect()

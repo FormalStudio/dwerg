@@ -23,9 +23,10 @@ use std::{
 
 use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{
     Action, Mouse, PointingStick, Settings, Touchpad,
-    keys::{Cycle, Modifiers, Works},
+    keys::{Modifiers, Works},
 };
 use smithay::reexports::wayland_server::DisplayHandle;
 
@@ -193,10 +194,10 @@ impl State {
         hotkeys::held(&self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default())
     }
 
-    /// The switch that a key is bound to with what is held now, and whether it goes backwards.
-    pub(crate) fn bound_switch(&self, key: u32) -> Option<(Cycle, bool)> {
+    /// The action that a key is bound to with what is held now.
+    pub(crate) fn bound_action(&self, key: u32) -> Option<Action> {
         match self.input.bindings.find(self.input.layout, key, self.held_modifiers(), self.key_scope())? {
-            Does::Action(Action::Switch { which, back }) => Some((*which, *back)),
+            Does::Action(action) => Some(*action),
             _ => None,
         }
     }
@@ -246,7 +247,7 @@ impl State {
                 // A switch that did not begin has nothing to go on with.
                 if action.repeats() && (self.is_switching() || !matches!(action, Action::Switch { .. })) {
                     self.repeat_key(key, move |state| match action {
-                        // It is over once the switch is.
+                        // This ends with the switch, during which the action itself would not work.
                         Action::Switch { which, back } => state.switch(which, back),
                         _ => _ = state.act_for_hands(action),
                     });
@@ -254,7 +255,7 @@ impl State {
                 true
             }
             Some(Does::Command(command)) if over <= Works::InOverview => {
-                self.end_choice(false);
+                self.end_held(Reason::Key);
                 self.run_command(&command);
                 true
             }

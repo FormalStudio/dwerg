@@ -7,16 +7,16 @@ use dwerg_layout::{Command, Rect, WindowId};
 use dwerg_protocol::server::{dwerg_desktop_v1::SwitcherMode, dwerg_surface_v1::Reason};
 use dwerg_scene::{Content, Node, NodeId};
 use dwerg_settings::{
-    Reach, Through,
+    Action, Reach, Through,
     keys::{Cycle, Modifiers},
 };
 use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
-use super::mark::ACCENT;
+use super::{held::Held, mark::ACCENT};
 use crate::{State, TimerId};
 
 /// The surface of the shell that shows the windows.
-const NAME: &str = "switcher";
+pub(super) const NAME: &str = "switcher";
 
 /// Codes of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
@@ -41,8 +41,7 @@ pub(super) struct Switch {
     choice: Choice,
     /// Whether the shell shows it.
     popup: bool,
-    /// Whether anything is held, which it is over with when it is let go.
-    held: bool,
+    pub held: Held,
     timer: Option<TimerId>,
     frame: Option<NodeId>,
 }
@@ -180,9 +179,7 @@ impl State {
         if self.wm.switch.is_some() {
             return self.step_switch(step);
         }
-        if self.has_window() || self.drags() {
-            return;
-        }
+        let Some(held) = self.begin_held() else { return };
         let settings = &self.settings.switcher;
         let (through, popup) = match which {
             Cycle::AltTab => (settings.alt_tab, true),
@@ -206,8 +203,6 @@ impl State {
         if which == Cycle::OfApp || back || Some(choice.selected()) == focus {
             choice.go(step);
         }
-        let held = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state());
-        let held = held.is_some_and(|held| held.logo || held.ctrl || held.alt);
         self.wm.switch = Some(Switch { choice, popup, held, timer: None, frame: None });
         // An app that hears nothing but the modifier would open its menu with it.
         self.refresh_focus();
@@ -264,10 +259,7 @@ impl State {
     }
 
     /// A key goes down. False when there is no switch it could be for.
-    pub(crate) fn key_switches(&mut self, key: u32) -> bool {
-        if self.terminal_of(key).is_some() {
-            self.cancel_switch(Reason::Key);
-        }
+    pub(super) fn key_switches(&mut self, key: u32) -> bool {
         let Some(switch) = &self.wm.switch else { return false };
         let kin: &[_] = if switch.popup {
             &[Cycle::AltTab, Cycle::SuperTab, Cycle::OfApp]
@@ -276,8 +268,11 @@ impl State {
             &[Cycle::Windows, Cycle::WindowsOfApp]
         };
         let shift = self.held_modifiers().shift;
-        let bound = self.bound_switch(key).filter(|(which, _)| kin.contains(which));
-        let step = bound.map(|(which, back)| Step::of(which, back)).or_else(|| match key {
+        let bound = self.bound_action(key).and_then(|action| match action {
+            Action::Switch { which, back } if kin.contains(&which) => Some(Step::of(which, back)),
+            _ => None,
+        });
+        let step = bound.or_else(|| match key {
             ESCAPE => Some(Step::Cancel),
             TAB => Some(Step::Next { back: shift }),
             ABOVE_TAB => Some(Step::Window { back: shift }),
@@ -332,12 +327,12 @@ impl State {
     /// Shows where a switch is now.
     fn show_switch(&mut self) {
         let Some(switch) = &mut self.wm.switch else { return };
-        let (before, wait) = (switch.timer.take(), !switch.held);
+        let (before, wait) = (switch.timer.take(), !switch.held.is_by_keys());
         if let Some(timer) = before {
             self.cancel(timer);
         }
         if wait {
-            let timer = self.after(NOTHING_HELD, Self::finish_switch);
+            let timer = self.after(NOTHING_HELD, Self::let_go_of_held);
             self.wm.switch.iter_mut().for_each(|switch| switch.timer = Some(timer));
         }
         let Some(Switch { choice, popup, .. }) = &self.wm.switch else { return };
@@ -384,14 +379,6 @@ impl State {
         }
     }
 
-    /// Keys were let go. With the last modifier the switch is over.
-    pub(crate) fn switch_let_go(&mut self) {
-        let held = self.held_modifiers();
-        if self.wm.switch.as_ref().is_some_and(|switch| switch.held) && !(held.super_ || held.ctrl || held.alt) {
-            self.finish_switch();
-        }
-    }
-
     /// A switch is over, also for a key that is still down.
     fn take_switch(&mut self) -> Option<Switch> {
         self.drop_switch_frame();
@@ -404,7 +391,7 @@ impl State {
     }
 
     /// Goes to the selected window, and in it to the dialog that was used last.
-    fn finish_switch(&mut self) {
+    pub(super) fn finish_switch(&mut self) {
         let Some(switch) = self.take_switch() else { return };
         let selected = switch.choice.selected();
         let family = self.desktop.layout().windows().filter(|window| self.head(window.id) == selected);
@@ -414,7 +401,7 @@ impl State {
     }
 
     /// Ends a switch where it began. False when there is none.
-    pub(crate) fn cancel_switch(&mut self, reason: Reason) -> bool {
+    pub(super) fn cancel_switch(&mut self, reason: Reason) -> bool {
         if self.take_switch().is_none() {
             return false;
         }

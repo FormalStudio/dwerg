@@ -120,7 +120,7 @@ impl State {
     /// The layouts are shown where they are chosen for, and the windows where the settings say.
     pub(super) fn output_of_switcher(&self, i: usize) -> Option<OutputId> {
         if self.shell.surfaces[i].name == choice::NAME {
-            return self.strips.choice.map(|choice| choice.output).or_else(|| self.output_in_use());
+            return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
         }
         match self.settings.switcher.display {
             Appears::Primary => self.desktop.layout().primary_output(),
@@ -163,8 +163,9 @@ impl State {
             self.tell_visibility(i, true);
         } else {
             object.closed(reason);
-            if s.role == Role::Switcher && s.name == choice::NAME {
-                self.strips.choice = None;
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Switcher && self.held_open() == Some(&*s.name) {
+                self.end_held(reason);
             }
             let root = self.shell.surfaces[i].surface.clone();
             self.dismiss_popups_of(&root);

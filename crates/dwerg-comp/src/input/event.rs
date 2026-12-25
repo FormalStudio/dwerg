@@ -116,13 +116,10 @@ impl State {
                 let ours = self.key(key, pressed);
                 if pressed {
                     self.input.waiting.note(&event, ours, now);
-                } else {
-                    self.switch_let_go();
                 }
             }
             E::KeyLost { key } => {
-                self.cancel_switch(Reason::Desktop);
-                self.end_choice(false);
+                self.end_held(Reason::Desktop);
                 self.key(key, false);
             }
             E::PointerTo(to) => self.pointer_goes_to(to),
