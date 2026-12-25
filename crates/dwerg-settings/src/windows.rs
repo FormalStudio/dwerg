@@ -4,7 +4,7 @@ use toml::Value;
 
 use crate::{
     Scheme, Settings,
-    record::{Either, Waits, choices, table},
+    record::{Applies, Either, Waits, choices, table},
 };
 
 table! {
@@ -27,6 +27,75 @@ table! {
         pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" { waits: Some(Waits::For("2N")),
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
+        /// Whether a window gets the focus by a click, or as soon as the pointer is on it. With `mouse` it also loses it
+        /// on the bare desktop.
+        pub focus: Focus = Focus::Click => Windows / Shown: "Window Focus" {
+            words: "follows mouse hover pointer sloppy", gnome: &["org.gnome.desktop.wm.preferences focus-mode"],
+        },
+        /// Whether a click brings a window to the front, or also the focus that came with the pointer, so many
+        /// milliseconds later.
+        pub raise: Either<Raise, u32> = Either::This(Raise::Click) => Windows / Advanced: "Raise Windows" {
+            range: Some((0., 10_000.)), unit: "ms", words: "front hover auto-raise delay",
+            gnome: &[
+                "org.gnome.desktop.wm.preferences raise-on-click",
+                "org.gnome.desktop.wm.preferences auto-raise",
+                "org.gnome.desktop.wm.preferences auto-raise-delay",
+            ],
+            import: Some(|said| Some(match [said[0], said[1]].map(|said| said.and_then(Value::as_bool)) {
+                [_, Some(true)] => said[2].cloned().unwrap_or_else(|| 500.into()),
+                [Some(false), _] => "never".into(),
+                _ => "click".into(),
+            })),
+        },
+        /// Whether a new window gets the focus: when the user asked for it, always, or never.
+        pub focus_new: FocusNew = FocusNew::Asked => Windows / Advanced: "Focus New Windows" {
+            words: "steal prevention activation",
+        },
+        /// Whether new windows open in the middle, or where there is room.
+        pub centre_new: bool = true => Windows / Advanced: "Center New Windows" {
+            words: "placement middle position", gnome: &["org.gnome.mutter center-new-windows"], applies: Applies::NewWindows,
+        },
+        /// The key that is held to move a window from anywhere in it, to resize it or to open its menu.
+        pub modifier: Modifier = Modifier::Super => Windows / Shown: "Window Action Key" {
+            words: "drag move resize super alt", gnome: &["org.gnome.desktop.wm.preferences mouse-button-modifier"],
+            import: Some(|said| match said[0]?.as_str()? {
+                "<Super>" | "<Mod4>" => Some("super".into()),
+                "<Alt>" | "<Mod1>" => Some("alt".into()),
+                "" | "disabled" => Some("none".into()),
+                _ => None,
+            }),
+        },
+        /// Whether the right button resizes a window with that key, and the middle one opens the menu. Else it is the
+        /// other way round.
+        pub modifier_resizes: bool = false => Windows / Shown: "Resize with Secondary-Click" {
+            words: "right button middle drag", gnome: &["org.gnome.desktop.wm.preferences resize-with-right-button"],
+        },
+        /// How the windows of some apps open. Each rule that fits counts, a later one over an earlier one.
+        pub rule: Vec<Rule> = Vec::new() => Windows / Shown: "Window Rules" {
+            words: "app title workspace display size maximized fullscreen floating always on top open", applies: Applies::NewWindows,
+        },
+    }
+
+    /// How the windows of an app open: `[[windows.rule]]`.
+    pub struct Rule {
+        /// The id of the app. A `*` in it is any text.
+        pub app: Option<String> = None => Windows / Shown: "App",
+        /// The title that the window has when it opens, with `*` as in the id.
+        pub title: Option<String> = None => Windows / Shown: "Title",
+        /// The number of its workspace, or the last one where there are fewer. A dialog goes with its window.
+        pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
+        /// Its display, by the connector or by maker and model.
+        pub output: Option<String> = None => Windows / Shown: "Display",
+        /// How wide it is asked to be.
+        pub width: Option<u32> = None => Windows / Shown: "Width" { range: SIDE, unit: "px" },
+        /// How high it is asked to be.
+        pub height: Option<u32> = None => Windows / Shown: "Height" { range: SIDE, unit: "px" },
+        /// The state it opens in.
+        pub state: Option<RuleState> = None => Windows / Shown: "Opens",
+        /// Whether it floats where windows are laid out, or gets a tile.
+        pub floating: Option<bool> = None => Windows / Shown: "Floating",
+        /// Whether it is over other windows.
+        pub on_top: Option<bool> = None => Windows / Shown: "Always on Top",
     }
 
     /// The switcher of apps and windows.
@@ -50,6 +119,54 @@ table! {
 }
 
 choices! {
+    /// How a window gets the focus.
+    pub enum Focus {
+        /// By a click.
+        Click = "click": "Click to Focus",
+        /// When the pointer is on it.
+        Sloppy = "sloppy": "Focus on Hover",
+        /// The same, and on the bare desktop none has it.
+        Mouse = "mouse": "Focus Follows Mouse",
+    }
+
+    /// When a window comes to the front.
+    pub enum Raise {
+        /// When it is clicked.
+        Click = "click": "On Click",
+        /// Only from a list of windows, by a key or its title bar's menu.
+        Never = "never": "Never",
+    }
+
+    /// Which new windows get the focus.
+    pub enum FocusNew {
+        /// Those the user asked for.
+        Asked = "asked": "When Asked For",
+        /// All.
+        Always = "always": "Always",
+        /// None, but for a dialog of the window in use, or where no window has the focus.
+        Never = "never": "Never",
+    }
+
+    /// The key for windows and the pointer.
+    pub enum Modifier {
+        /// Super.
+        Super = "super": "Super",
+        /// Alt, which some apps use with the pointer themselves.
+        Alt = "alt": "Alt",
+        /// None.
+        None = "none": "Disabled",
+    }
+
+    /// The state a window opens in.
+    pub enum RuleState {
+        /// As large as the desktop.
+        Maximised = "maximised": "Maximized",
+        /// As large as the display.
+        Fullscreen = "fullscreen": "Fullscreen",
+        /// Not shown.
+        Minimised = "minimised": "Minimized",
+    }
+
     /// GNOME's own value.
     pub enum Gnome {
         /// As GNOME has it.
@@ -109,7 +226,30 @@ choices! {
     }
 }
 
+/// The least and the most of a side of a window.
+const SIDE: Option<(f64, f64)> = Some((1., 16_384.));
+
+/// Whether a text is like a pattern, in which a `*` is any text.
+fn is_like(text: &str, pattern: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(mut rest) = parts.next().and_then(|first| text.strip_prefix(first)) else { return false };
+    let Some(last) = parts.next_back() else { return rest.is_empty() };
+    for part in parts {
+        let Some(at) = rest.find(part) else { return false };
+        rest = &rest[at + part.len()..];
+    }
+    rest.ends_with(last)
+}
+
 impl Windows {
+    /// The rules for a window of this app with this title, in their order. One that names no app is half written.
+    pub fn rules_for<'a>(&'a self, app: &'a str, title: &'a str) -> impl Iterator<Item = &'a Rule> {
+        self.rule.iter().filter(move |rule| {
+            rule.app.as_ref().is_some_and(|pattern| is_like(app, pattern))
+                && rule.title.as_ref().is_none_or(|pattern| is_like(title, pattern))
+        })
+    }
+
     /// The buttons of a title bar, as they are drawn from left to right.
     pub fn title_buttons(&self) -> Vec<Button> {
         use Button::{Close, Maximise, Minimise};
@@ -254,6 +394,30 @@ mod tests {
             let settings = read(&format!("windows = {{ buttons = {value}, buttons-side = {where_} }}"));
             assert_eq!(settings.windows.layout(), back);
         }
+    }
+
+    #[test]
+    fn a_rule_is_for_the_windows_that_its_patterns_fit() {
+        for (pattern, fits, fits_not) in [
+            ("org.a.B", &["org.a.B"][..], &["org.a.Bc", "xorg.a.B", ""][..]),
+            ("*", &["", "org.a.B"], &[]),
+            ("org.a.*", &["org.a.", "org.a.B"], &["org.a", "x.org.a.B"]),
+            ("*.B", &["org.a.B", ".B"], &["B", "org.a.B.c"]),
+            ("a*b*a", &["aba", "a1b2ba"], &["ab", "aa", "abab"]),
+            ("ab*ba", &["abba"], &["aba"]),
+            ("", &[""], &["a"]),
+        ] {
+            assert!(fits.iter().all(|text| is_like(text, pattern)), "{pattern}");
+            assert!(!fits_not.iter().any(|text| is_like(text, pattern)), "{pattern}");
+        }
+        let text = "[[windows.rule]]\napp = \"chat.*\"\nworkspace = 4\n[[windows.rule]]\napp = \"*\"\ntitle = \"*call*\"\n\
+                    on-top = true";
+        let windows = read(text).windows.clone();
+        let of =
+            |app, title| windows.rules_for(app, title).map(|rule| (rule.workspace, rule.on_top)).collect::<Vec<_>>();
+        assert_eq!(of("chat.Signal", "Ann"), [(Some(4), None)]);
+        assert_eq!(of("chat.Signal", "A call with Ann"), [(Some(4), None), (None, Some(true))]);
+        assert_eq!(of("org.a.B", "Ann"), []);
     }
 
     #[test]

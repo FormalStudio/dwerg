@@ -16,7 +16,8 @@ use crate::{
 pub(crate) const MOST: usize = 100;
 
 /// Lists of tables with what each of them does nothing without.
-const NEEDS: [(&str, &[&str]); 2] = [("keys.command", &["shortcut", "command"]), ("input.device", &["name"])];
+const NEEDS: [(&str, &[&str]); 3] =
+    [("keys.command", &["shortcut", "command"]), ("input.device", &["name"]), ("windows.rule", &["app"])];
 
 /// Something in a layer that does not count.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -164,7 +165,10 @@ impl Check<'_> {
                     let lacking = lacking(path, value.get_ref()).filter(|_| self.idle);
                     path.push(Step::At(number));
                     if let Some(lacking) = lacking {
-                        self.tell(path, Some(value.span().start), || format!("it does nothing without a {lacking}"));
+                        self.tell(path, Some(value.span().start), || {
+                            let article = if lacking.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
+                            format!("it does nothing without {article} {lacking}")
+                        });
                     }
                     good.extend(self.value(each, None, (value.span().start, value), path));
                     path.pop();

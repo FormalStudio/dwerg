@@ -17,7 +17,8 @@ impl Desktop {
         let parent = new.parent.and_then(|parent| self.windows.get(&parent));
         let wanted = wanted(&new);
         let screen = &self.screens[&self.opens_on(&new)];
-        let workspace = parent.map_or(screen.active, |parent| parent.workspace);
+        let chosen = new.workspace.filter(|id| self.workspaces.iter().any(|other| other.id == *id));
+        let workspace = parent.map(|parent| parent.workspace).or(chosen).unwrap_or(screen.active);
         let area = screen.output.work_area();
         // Fullscreen and in a layout it has the size it was given, which says nothing of its own.
         let own = !new.state.fullscreen && self.is_free(workspace);
@@ -33,6 +34,7 @@ impl Desktop {
             let rect = over.centered(size);
             let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect };
             match parent {
+                None if self.rules.uncentred => self.where_room_is(rect.size(), workspace, area),
                 None => self.beside_others(rect, workspace, area),
                 // A column that is not whole in the picture comes with its dialog.
                 Some(_) if over.moved_into(area) == over => rect.moved_into(area),
@@ -59,11 +61,14 @@ impl Desktop {
         self.opened += 1;
         self.windows.insert(new.id, window);
         let focus = new.focus && new.listed && self.is_visible(new.id);
-        self.insert_raised(new.id, focus || !new.listed);
+        // On a workspace that is not shown nothing is in use that it could cover or come after.
+        let is_hidden = self.screens.values().all(|screen| screen.active != workspace);
+        self.insert_raised(new.id, focus || !new.listed || is_hidden);
         if new.listed {
             // The next one to switch to, after the one in use, also where only that one's workspace is looked at.
             let last =
                 self.history.iter().rposition(|id| self.windows[id].workspace == workspace && self.is_shown(*id));
+            let last = last.map(|last| last + usize::from(is_hidden));
             self.history.insert(last.unwrap_or(self.history.len().saturating_sub(1)), new.id);
         }
         if focus {
@@ -73,8 +78,10 @@ impl Desktop {
 
     fn opens_on(&self, new: &NewWindow) -> OutputId {
         let parent = new.parent.and_then(|parent| self.windows.get(&parent));
+        let chosen = new.workspace.and_then(|id| self.workspaces.iter().find(|other| other.id == id));
         parent
             .map(|parent| self.output_of(parent.workspace))
+            .or(chosen.map(|workspace| workspace.output))
             .or(new.output.filter(|id| self.screens.contains_key(id)))
             .or(wanted(new).and_then(|rect| self.output_at(rect)))
             .unwrap_or(self.current)
@@ -83,12 +90,7 @@ impl Desktop {
     /// The place, or the next one down and to the right where no window has its corner. At the lower or right edge it goes on
     /// from the area's own corner, one step further to the right each time.
     fn beside_others(&self, place: Rect, workspace: WorkspaceId, area: Rect) -> Rect {
-        let mut taken: Vec<Point> = self
-            .windows
-            .values()
-            .filter(|window| window.workspace == workspace && window.listed && self.is_shown(window.id))
-            .map(|window| Point::new(window.rect.x, window.rect.y))
-            .collect();
+        let mut taken: Vec<_> = self.lying_on(workspace).map(|rect| Point::new(rect.x, rect.y)).collect();
         let near = |at: Rect, other: &Point| (at.x - other.x).abs() < NEAR && (at.y - other.y).abs() < NEAR;
         let (mut at, mut rows) = (place, 0.);
         // Each step uses up one of them, so it ends.
@@ -101,6 +103,25 @@ impl Desktop {
             }
         }
         at.moved_into(area)
+    }
+
+    /// The windows that a new one on this workspace would lie beside or over.
+    fn lying_on(&self, workspace: WorkspaceId) -> impl Iterator<Item = Rect> {
+        let there = move |window: &&Window| window.workspace == workspace && window.listed && self.is_shown(window.id);
+        self.windows.values().filter(there).map(|window| window.rect)
+    }
+
+    /// The first place that covers no window: in the area's corner, under one of them or to the right of one. Without any it
+    /// is a step beside those in the corner.
+    fn where_room_is(&self, size: Size, workspace: WorkspaceId, area: Rect) -> Rect {
+        let corner = Rect::new(area.x, area.y, size.width, size.height);
+        let mut others: Vec<_> = self.lying_on(workspace).collect();
+        others.sort_by(|one, other| one.y.total_cmp(&other.y).then(one.x.total_cmp(&other.x)));
+        let under = others.iter().map(|other| Rect { x: other.x, y: other.y + other.height, ..corner });
+        let right = others.iter().map(|other| Rect { x: other.x + other.width, y: other.y, ..corner });
+        let is_free = |at: &Rect| at.moved_into(area) == *at && !others.iter().any(|other| other.meets(*at));
+        let place = [corner].into_iter().chain(under).chain(right).find(is_free);
+        place.unwrap_or_else(|| self.beside_others(corner, workspace, area))
     }
 
     /// How it would be after this.

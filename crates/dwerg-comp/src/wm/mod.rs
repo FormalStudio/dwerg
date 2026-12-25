@@ -5,14 +5,18 @@ mod answers;
 pub(crate) mod asked;
 mod effects;
 mod hand;
+mod hover;
 mod mark;
 mod pull;
+mod rules;
 mod snap;
 mod switch;
 
 use std::collections::BTreeMap;
 
 use dwerg_layout::{Edges, Point, WindowId};
+
+use crate::TimerId;
 
 /// What is done with windows now.
 #[derive(Default)]
@@ -28,6 +32,8 @@ pub struct Wm {
     asked: asked::Asked,
     switch: Option<switch::Switch>,
     asked_for_life: Vec<answers::Asked>,
+    /// The focus goes to what is under the pointer then.
+    rests: Option<TimerId>,
     /// How long each answer to a size took while a border was pulled.
     #[cfg(feature = "test-control")]
     pub(crate) answers: Vec<(WindowId, std::time::Duration)>,

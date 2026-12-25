@@ -367,6 +367,7 @@ impl State {
         let allowed = new.focus && new.listed;
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
+        let opens = if new.workspace.is_some_and(|on| self.is_out_of_sight(on)) { Opens::Behind } else { opens };
         new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window, if that is.
         let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
@@ -395,10 +396,10 @@ impl State {
         let (state, output) = entry.wanted;
         let parent = entry.toplevel.parent().and_then(|parent| self.xdg.window(&parent));
         let (min_size, max_size) = limits(entry.toplevel.wl_surface());
-        #[allow(unused_mut, reason = "only a test wishes for something else")]
         let mut new = NewWindow {
             id,
             output: output.or_else(|| self.output_in_use()),
+            workspace: None,
             place: None,
             parent,
             size,
@@ -409,6 +410,7 @@ impl State {
             listed: true,
             floats: None,
         };
+        self.rule_window(&mut new);
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
             (new.place, new.listed, new.focus) = (wish.place, wish.listed, wish.focus);
@@ -478,7 +480,7 @@ impl State {
     /// The first configure of a window, or another one for what it asked for before its first picture.
     fn configure_unmapped(&mut self, id: WindowId) {
         let Some(new) = self.new_window(id, Size::default()) else { return };
-        let size = self.desktop.layout().first_size(&new).unwrap_or_default();
+        let size = self.desktop.layout().first_size(&new).unwrap_or(new.size);
         let bounds = self.bounds(new.output, new.state.fullscreen);
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         let root = entry.toplevel.wl_surface().clone();
@@ -498,9 +500,7 @@ impl State {
 
     /// The output a window belongs to.
     pub(crate) fn window_output(&self, id: WindowId) -> Option<OutputId> {
-        let layout = self.desktop.layout();
-        let workspace = layout.window(id)?.workspace;
-        layout.outputs().map(|output| output.id).find(|output| layout.workspaces(*output).any(|w| w.id == workspace))
+        self.output_with(self.desktop.layout().window(id)?.workspace)
     }
 
     /// Tells a window what the layout made of it. Called for each window that changed, while the changes are gone through,

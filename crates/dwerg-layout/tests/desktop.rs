@@ -233,6 +233,53 @@ fn a_window_that_may_not_take_the_focus_opens_behind_the_one_that_has_it() {
 }
 
 #[test]
+fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    desktop.apply(Command::Raise(w(2)));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
+    desktop.apply(Command::Focus(None));
+    assert_eq!(desktop.focus(), None);
+    // The one that was used last is the next one again.
+    desktop.apply(Command::RemoveWindow(w(3)));
+    go(&mut desktop, 1, 1);
+    go(&mut desktop, 1, 0);
+    assert_eq!(desktop.focus(), Some(w(1)));
+    state(&mut desktop, 2, WindowState { minimized: true, ..Default::default() });
+    assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
+}
+
+#[test]
+fn a_window_can_open_on_a_workspace_that_is_not_shown() {
+    let mut desktop = desktop(2, Rules { count: Count::Fixed(3), ..Rules::default() });
+    let second = row(&desktop, 1)[1];
+    open(&mut desktop, 1);
+    for raw in [2, 3] {
+        let new = NewWindow { workspace: Some(second), output: Some(o(2)), ..window(raw) };
+        desktop.apply(Command::AddWindow(new));
+    }
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1]|2 3|".into(), Some(w(1))));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(3)), "the one in front");
+}
+
+#[test]
+fn a_new_window_lies_where_there_is_room() {
+    let mut desktop = desktop(1, Rules { uncentred: true, ..Rules::default() });
+    let mut opens = |raw: u32, size: (f64, f64)| {
+        desktop.apply(Command::AddWindow(NewWindow { size: Size::new(size.0, size.1), ..window(raw) }));
+        let rect = rect(&desktop, raw);
+        (rect.x, rect.y)
+    };
+    assert_eq!(opens(1, (1200., 600.)), (0., 32.), "in the corner under the panel");
+    assert_eq!(opens(2, (1000., 400.)), (0., 632.), "under it");
+    assert_eq!(opens(3, (700., 500.)), (1200., 32.), "beside it");
+    assert_eq!(opens(4, (800., 600.)), (50., 82.), "there is no room, so it is a step from the corner");
+}
+
+#[test]
 fn levels_order_the_windows_and_a_fullscreen_one_is_over_them_while_in_use() {
     let mut desktop = desktop(1, Rules::default());
     let level = |level| WindowState { level, ..Default::default() };

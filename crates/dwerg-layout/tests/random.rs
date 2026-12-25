@@ -175,7 +175,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(48) {
+    match random.below(51) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -184,6 +184,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
                 .map(|_| Pin { workspace: random.below(9), output: o(1 + random.below(4)) })
                 .collect(),
             tiling: random.tiling(),
+            uncentred: random.one_in(2),
         }),
         1 | 2 => Command::SetOutputs(random.outputs(desktop)),
         3 => Command::SetOutput(random.output(on)),
@@ -191,6 +192,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             let rect = random.rect();
             Command::AddWindow(NewWindow {
                 output: random.one_in(3).then_some(on),
+                workspace: random.one_in(4).then_some(workspace),
                 place: random.one_in(3).then_some(Point::new(rect.x, rect.y)),
                 parent: parent.filter(|_| random.one_in(2)),
                 size: rect.size(),
@@ -239,6 +241,8 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             let (arrangement, focus) = (Arrangement::Fill(layouts::wild(random, 4)), random.one_in(3).then_some(id));
             Command::Arrange { workspace, question, arrangement, focus }
         }
+        47 | 48 => Command::Focus((!random.one_in(4)).then_some(id)),
+        49 => Command::Raise(id),
         23 | 24 => Command::SetSize { window: id, size: random.rect().size() },
         _ => Command::SetParent { window: id, parent },
     }
@@ -299,8 +303,16 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
         let away = held || !leaf || !free && desktop.floats(window.id) && is_shown(desktop, window.id);
         assert!(cover.is_some() || !away || window.restore.is_none(), "{window:?}");
         let there = cover.is_none() && window.restore.is_some();
-        let seen = || desktop.outputs().any(|output| meets(output.rect, window.rect));
-        assert!(window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen());
+        // One without a size can not be seen anywhere.
+        let seen = || {
+            desktop.outputs().any(|output| meets(output.rect, window.rect))
+                || window.rect.width == 0.
+                || window.rect.height == 0.
+        };
+        assert!(
+            window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen(),
+            "{window:?}"
+        );
         let named = desktop.tile(window.id).is_some();
         assert!(named == (free && leaf && there) || !is_shown(desktop, window.id), "{window:?}");
     }

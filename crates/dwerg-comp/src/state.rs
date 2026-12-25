@@ -176,6 +176,7 @@ impl State {
         let same_theme = themes(&settings) == themes(&self.settings);
         let before = std::mem::replace(&mut self.settings, Arc::new(settings));
         self.grant();
+        self.window_rules_changed();
         self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
@@ -273,6 +274,7 @@ impl Compositor {
             display: dh,
         };
         state.grant();
+        state.window_rules_changed();
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);

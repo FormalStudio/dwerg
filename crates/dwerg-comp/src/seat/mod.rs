@@ -221,6 +221,7 @@ impl State {
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
         self.look_below_pointer();
+        self.focus_follows();
         self.wake_cursor(true);
     }
 

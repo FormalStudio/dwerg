@@ -26,6 +26,11 @@ pub enum Command {
     /// Focus and raise a window with its dialogs, and go where it is. It is minimized no longer. Changes nothing for one
     /// in no list.
     ActivateWindow(WindowId),
+    /// Give the focus to a window where it lies, or to none until another one is used. Changes nothing for one in no list or
+    /// that nobody sees.
+    Focus(Option<WindowId>),
+    /// Put a window in front with its dialogs. The focus stays where it is.
+    Raise(WindowId),
     /// Show a workspace on its output, which is the one in use then. The focus goes to the window there that was used
     /// last, or to none.
     ///
@@ -321,6 +326,13 @@ impl Desktop {
                 }
             }
             Command::ActivateWindow(id) => self.activate(id),
+            Command::Focus(None) => self.focus = None,
+            Command::Focus(Some(id)) => {
+                if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
+                    self.set_focus(id);
+                }
+            }
+            Command::Raise(id) => self.raise(id),
             Command::ActivateWorkspace(id) => self.activate_workspace(id),
             Command::MoveToWorkspace { window, workspace } => self.move_family(window, workspace),
             Command::MoveToNewWorkspace { window, before } => {
@@ -652,6 +664,11 @@ impl Desktop {
             || self.windows.get(&id).is_some_and(|w| self.output_of(w.workspace) == self.current)
     }
 
+    /// The settings it goes by.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
     /// Whether a window is in the picture on the desktop: its workspace is the one its output shows, and neither it nor a
     /// window it is a dialog of is minimized.
     pub fn is_visible(&self, id: WindowId) -> bool {
@@ -779,6 +796,7 @@ mod tests {
         NewWindow {
             id,
             output: None,
+            workspace: None,
             place: None,
             parent: None,
             size: Size::new(800., 600.),

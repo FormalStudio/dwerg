@@ -312,7 +312,7 @@ impl State {
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
         if let Some(window) = root.and_then(|root| self.xdg.window(root).or_else(|| self.window_of_dialog(root))) {
-            self.apply(Command::ActivateWindow(window));
+            self.window_pressed(window);
         }
     }
 }
@@ -390,6 +390,7 @@ mod tests {
             self.apply(Command::AddWindow(NewWindow {
                 id: id(raw),
                 output: None,
+                workspace: None,
                 place: None,
                 parent: parent.map(id),
                 size: Size::new(800., 600.),

@@ -5,6 +5,7 @@ use std::{collections::HashMap, sync::atomic::Ordering::Relaxed, time::Duration}
 
 use dwerg_anim::Time;
 use dwerg_layout::{Command, NewWindow, OutputId, Window, WindowId};
+use dwerg_settings::FocusNew;
 use smithay::{
     input::keyboard::{Keysym, ModifiersState},
     reexports::wayland_server::{Client, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
@@ -223,6 +224,10 @@ impl State {
         }
         let layout = self.desktop.layout();
         let Some(used) = layout.focus() else { return Opens::InFront };
+        let wanted = self.settings.windows.focus_new;
+        if wanted == FocusNew::Always {
+            return Opens::InFront;
+        }
         if let Some(parent) = new.parent {
             if layout.descends(used, parent) || layout.descends(parent, used) {
                 return Opens::InFront;
@@ -231,6 +236,9 @@ impl State {
             if !is_started && self.client_of(parent) != self.client_of(used) {
                 return Opens::Behind;
             }
+        }
+        if wanted == FocusNew::Never {
+            return Opens::Behind;
         }
         let by = if let When::Now(Right::Began(by)) = &when { by.clone() } else { None };
         let output = new.output.or_else(|| layout.output_in_use());
@@ -245,7 +253,7 @@ impl State {
     }
 
     /// Whether a button or a finger is down.
-    fn holds_down(&self) -> bool {
+    pub(super) fn holds_down(&self) -> bool {
         self.wm.hold.is_some() || self.seats.are_down()
     }
 

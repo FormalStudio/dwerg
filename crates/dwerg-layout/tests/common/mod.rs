@@ -28,6 +28,7 @@ pub fn window(raw: u32) -> NewWindow {
     NewWindow {
         id: w(raw),
         output: None,
+        workspace: None,
         place: None,
         parent: None,
         size: Size::new(800., 600.),
