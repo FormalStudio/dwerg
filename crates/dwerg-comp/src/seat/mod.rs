@@ -53,7 +53,7 @@ pub(crate) struct Pressed {
     /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
     pub clients: Vec<ClientId>,
     pub first: Serial,
-    last: Serial,
+    pub last: Serial,
     /// No menu of a window has opened for it yet.
     opens_menu: bool,
 }
@@ -632,9 +632,10 @@ impl State {
             && keyboard.current_focus() != focus
         {
             self.leaves_typed();
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
+        self.x11_focus(focus.as_ref());
         self.refresh_pointer();
     }
 

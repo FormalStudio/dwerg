@@ -69,6 +69,15 @@ pub fn changes(login: Variables, manager: &Variables) -> Changes {
     wanted.into_iter().filter_map(differs).collect()
 }
 
+/// Adds the display for X11 apps, which is known once the compositor runs.
+pub fn add_x11(changes: &mut Changes, display: &str, manager: &Variables) {
+    let before = match changes.remove("DISPLAY") {
+        Some(change) => change.before,
+        None => manager.get("DISPLAY").cloned(),
+    };
+    changes.insert("DISPLAY".into(), Change { before, now: display.into() });
+}
+
 /// Those of the session itself, for when what it wrote down is lost.
 pub fn ours() -> Changes {
     OURS.map(|(name, now)| (name.to_owned(), Change { before: None, now: now.to_owned() })).into()
@@ -133,10 +142,12 @@ mod tests {
     fn what_was_there_before_is_there_again_and_nothing_else() {
         let before =
             variables(&[("PATH", "/usr/bin"), ("XDG_CURRENT_DESKTOP", "GNOME"), ("SSH_AUTH_SOCK", "/run/ssh")]);
-        let login =
-            variables(&[("PATH", "/home/a/bin:/usr/bin"), ("EDITOR", "vi=m"), ("XDG_CURRENT_DESKTOP", "Dwerg")]);
-        let changes = changes(login, &before);
+        let login = variables(&[("PATH", "/home/a/bin:/usr/bin"), ("EDITOR", "vi=m"), ("DISPLAY", ":0")]);
+        let mut changes = changes(login, &before);
         let during = after(before.clone(), &[], assignments(&changes));
+        add_x11(&mut changes, ":1", &during);
+        let during = after(during, &[], assignments(&changes));
+        assert_eq!(during["DISPLAY"], ":1");
         assert_eq!(during["PATH"], "/home/a/bin:/usr/bin");
         assert_eq!((&*during["EDITOR"], &*during["WAYLAND_DISPLAY"]), ("vi=m", DISPLAY));
         assert_eq!(during["SSH_AUTH_SOCK"], "/run/ssh", "it is not the login's");

@@ -1,0 +1,147 @@
+//! A scripted X11 app.
+
+use dwerg_test::Desk;
+use x11rb::{
+    connection::Connection as _,
+    protocol::{
+        Event,
+        xproto::{
+            Atom, AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask,
+            PropMode, WindowClass,
+        },
+    },
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+};
+
+/// Left, top, width and height.
+pub type Place = (i16, i16, u16, u16);
+
+pub struct X11App {
+    pub connection: RustConnection,
+    pub root: u32,
+    visual: u32,
+}
+
+/// `DISPLAY` of the apps on a desk.
+pub fn display(desk: &Desk) -> String {
+    desk.report().x11.expect("there is no X11 display")
+}
+
+/// Connects, which starts Xwayland for the first one.
+pub fn x11_app(desk: &Desk) -> X11App {
+    let (connection, screen) = RustConnection::connect(Some(&display(desk))).unwrap();
+    let screen = &connection.setup().roots[screen];
+    let (root, visual) = (screen.root, screen.root_visual);
+    X11App { connection, root, visual }
+}
+
+impl X11App {
+    pub fn atom(&self, name: &str) -> Atom {
+        self.connection.intern_atom(false, name.as_bytes()).unwrap().reply().unwrap().atom
+    }
+
+    /// Makes a window of one colour that is not seen yet.
+    pub fn window(&self, title: &str, (x, y, width, height): Place, color: u32) -> u32 {
+        self.create(title, (x, y, width, height), color, false)
+    }
+
+    /// Shows a menu, which no window manager has a say in.
+    pub fn menu(&self, title: &str, place: Place, color: u32) -> u32 {
+        let menu = self.create(title, place, color, true);
+        self.show(menu);
+        menu
+    }
+
+    fn create(&self, title: &str, (x, y, width, height): Place, color: u32, bare: bool) -> u32 {
+        let events = EventMask::FOCUS_CHANGE
+            | EventMask::KEY_PRESS
+            | EventMask::KEY_RELEASE
+            | EventMask::BUTTON_PRESS
+            | EventMask::BUTTON_RELEASE
+            | EventMask::STRUCTURE_NOTIFY;
+        let window = self.connection.generate_id().unwrap();
+        let more = CreateWindowAux::new()
+            .background_pixel(color & 0xff_ffff)
+            .event_mask(events)
+            .override_redirect(u32::from(bare));
+        self.connection
+            .create_window(24, window, self.root, x, y, width, height, 0, WindowClass::INPUT_OUTPUT, self.visual, &more)
+            .unwrap();
+        self.text(window, AtomEnum::WM_NAME.into(), title);
+        self.text(window, AtomEnum::WM_CLASS.into(), &format!("{title}\0{title}\0"));
+        window
+    }
+
+    pub fn text(&self, window: u32, property: Atom, text: &str) {
+        self.connection
+            .change_property8(PropMode::REPLACE, window, property, AtomEnum::STRING, text.as_bytes())
+            .unwrap();
+    }
+
+    pub fn atoms(&self, window: u32, property: &str, values: &[&str]) {
+        let values = values.iter().map(|value| self.atom(value)).collect::<Vec<_>>();
+        self.numbers(window, self.atom(property), AtomEnum::ATOM, &values);
+    }
+
+    pub fn numbers(&self, window: u32, property: Atom, kind: AtomEnum, values: &[u32]) {
+        self.connection.change_property32(PropMode::REPLACE, window, property, kind, values).unwrap();
+    }
+
+    pub fn show(&self, window: u32) {
+        self.connection.map_window(window).unwrap();
+        self.sync();
+    }
+
+    pub fn configure(&self, window: u32, to: &ConfigureWindowAux) {
+        self.connection.configure_window(window, to).unwrap();
+        self.sync();
+    }
+
+    /// Asks the window manager for something.
+    pub fn ask(&self, window: u32, what: &str, words: [u32; 5]) {
+        self.message(window, self.atom(what), words);
+        self.sync();
+    }
+
+    pub fn message(&self, window: u32, what: Atom, words: [u32; 5]) {
+        let event = ClientMessageEvent::new(32, window, what, words);
+        let to = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        self.connection.send_event(false, self.root, to, event).unwrap();
+    }
+
+    /// Asks to be something that `_NET_WM_STATE` has a word for, or not to be it any more.
+    pub fn ask_state(&self, window: u32, on: bool, [one, other]: [&str; 2]) {
+        let words = [one, other].map(|word| if word.is_empty() { 0 } else { self.atom(word) });
+        self.ask(window, "_NET_WM_STATE", [on.into(), words[0], words[1], 1, 0]);
+    }
+
+    /// Returns once Xwayland has done all that was asked of it.
+    pub fn sync(&self) {
+        self.connection.sync().unwrap();
+    }
+
+    /// What happened since the last look.
+    pub fn events(&self) -> Vec<Event> {
+        self.sync();
+        std::iter::from_fn(|| self.connection.poll_for_event().unwrap()).collect()
+    }
+
+    /// Where a window is as its app hears it.
+    pub fn place(&self, window: u32) -> Place {
+        let size = self.connection.get_geometry(window).unwrap().reply().unwrap();
+        let at = self.connection.translate_coordinates(window, self.root, 0, 0).unwrap().reply().unwrap();
+        (at.dst_x, at.dst_y, size.width, size.height)
+    }
+
+    pub fn property(&self, window: u32, name: &str) -> Vec<u32> {
+        let (name, any) = (self.atom(name), AtomEnum::ANY);
+        let property = self.connection.get_property(false, window, name, any, 0, 1024).unwrap().reply().unwrap();
+        property.value32().map(Iterator::collect).unwrap_or_default()
+    }
+
+    /// Whether `_NET_WM_STATE` of a window has a word.
+    pub fn is(&self, window: u32, state: &str) -> bool {
+        self.property(window, "_NET_WM_STATE").contains(&self.atom(state))
+    }
+}

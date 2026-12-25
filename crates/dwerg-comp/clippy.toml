@@ -22,6 +22,11 @@ reason = "call it in `dwerg_comp::process::as_the_system_has_it`"
 allow-invalid = true
 
 [[disallowed-methods]]
+path = "smithay::xwayland::XWayland::spawn_with_sockets"
+reason = "call it in `dwerg_comp::process::as_the_system_has_it`"
+allow-invalid = true
+
+[[disallowed-methods]]
 path = "smithay::xwayland::XWayland::spawn_with_inherited_env"
 reason = "call it in `dwerg_comp::process::as_the_system_has_it`"
 allow-invalid = true
