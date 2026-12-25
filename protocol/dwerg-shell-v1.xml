@@ -208,7 +208,8 @@
       <entry name="preview" value="2" summary="the target window's live picture, in its own shape, centred"/>
       <entry name="frame" value="3" summary="the rectangle of the material, for a surface that grows. At most one"/>
       <entry name="clock" value="4"
-             summary="panel and lock: as picture, with the time in it, which flies between the two when the lock comes or goes"/>
+             summary="panel and lock: as picture, with the time in it, which flies between the two when the lock comes or goes. Of its letters
+                      only the place and the size differ"/>
     </enum>
 
     <enum name="attach">
@@ -367,7 +368,7 @@
       <arg name="fade_left" type="fixed" summary="how far from the left edge it goes from nothing to all"/>
       <arg name="fade_right" type="fixed"/>
       <arg name="opacity" type="fixed" summary="0 to 1"/>
-      <arg name="color" type="uint" summary="0xAARRGGBB, not multiplied by alpha. For solid"/>
+      <arg name="color" type="uint" summary="0xAARRGGBB, not multiplied by alpha. For solid, and the ink of the panel's clock"/>
     </request>
 
     <request name="set_track">

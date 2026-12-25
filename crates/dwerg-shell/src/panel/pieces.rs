@@ -85,7 +85,8 @@ impl Pieces {
         };
         around(whole, self.clock).into_iter().for_each(|rect| cut(Kind::Picture, rect));
         if let Some(clock) = self.clock {
-            cut(Kind::Clock, clock);
+            let stop = Stop { color: self.desktop.ink, ..Stop::picture(clock) };
+            parts.push(by_overview(Kind::Clock, clock.size, stop, stop.faint(open)));
         }
         if let Some((dots, row)) = &self.dots {
             parts.extend((0..dots.count()).map(|index| self.dot(dots, *row, index)));

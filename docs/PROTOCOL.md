@@ -92,6 +92,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | The title under a window's preview | `hover` | 0 and 1 |
 | The title of Now Playing under the notch | `track` | 0 behind the bar, 1 out |
 | A long title that scrolls | `track` | `source_x` at 0 and at its end, `fade_left` and `fade_right` for the soft edges |
+| The time in the panel and at the lock | none: a `clock` part in each | The compositor flies it from the one to the other, [coming and going](design/coming-and-going.md). `color` is the panel's ink. Both write it in the same letters, 96 px at the lock where the panel has 44/3 |
 
 What cannot be said this way the shell animates itself, with one commit a frame **of that surface only**: a slider under the finger, a
 toggle's colour, a spinner. A colour that changes under a pointer is one of these, and lasts 150 ms.

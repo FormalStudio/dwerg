@@ -29,6 +29,8 @@ const LARGER: f64 = 96. / (44. / 3.);
 const CLOCK_LINE: f64 = 118.;
 const LINE: f64 = 19.;
 const CLOCK_AT: f64 = 0.14;
+/// Where on the way it takes the bar's ink: as it comes to the bar, whose ground is light when the ink is dark.
+const INK: [f64; 2] = [0.6, 0.85];
 /// How far it has come when the bar's own picture takes the place of the lock's.
 const LANDS: f64 = 0.98;
 
@@ -322,6 +324,7 @@ impl State {
         if let Some(before) = before {
             self.scene.remove(before);
         }
+        let shade = small.shade;
         let until = if large.is_some() { LANDS } else { 0. };
         let mut show = |clock: Clock, [lock, desktop]: [(f64, f64, f64); 2], [above, below]: [f64; 2]| {
             if let Some(node) = self.scene.node_mut(clock.node) {
@@ -335,7 +338,8 @@ impl State {
             };
             let stops = vec![(until, Motion::at(above)), (until + 1e-9, Motion::at(below))];
             let opacity = Value::Shared { progress, stops };
-            self.scene.insert(flight, Node { transform, opacity, ..Node::new(clock.rect, clock.content) });
+            let shade = Value::Shared { progress, stops: vec![(INK[0], Motion::at(0.)), (INK[1], Motion::at(shade))] };
+            self.scene.insert(flight, Node { transform, opacity, shade, ..Node::new(clock.rect, clock.content) });
         };
         if let Some(large) = large {
             show(large, [(1., 0., 0.), (1. / LARGER, across, down)], [1., 0.]);

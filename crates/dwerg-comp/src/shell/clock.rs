@@ -11,7 +11,10 @@ use crate::State;
 #[derive(Clone)]
 pub(crate) struct Clock {
     pub node: NodeId,
+    /// In white, as the lock has it.
     pub content: Content,
+    /// How much darker it is in the bar.
+    pub shade: f64,
     /// On its output.
     pub rect: Rect,
 }
@@ -20,12 +23,22 @@ impl State {
     /// The time that a surface of this role shows on an output.
     pub(crate) fn clock_on(&self, role: Role, output: OutputId) -> Option<Clock> {
         let s = self.shell.surfaces.iter().find(|s| s.role == role && s.on == output && s.node.is_some())?;
-        let node = s.pieces.iter().find(|piece| piece.part.kind == Kind::Clock)?.node;
+        let piece = s.pieces.iter().find(|piece| piece.part.kind == Kind::Clock)?;
+        let (node, ink) = (piece.node, piece.part.stops.first()?.color);
         let rect = |node| self.scene.node(node).map(|node| node.rect.at_rest());
         let [frame, tree, line] = [s.node?, self.surfaces.tree_node(&s.surface)?, node].map(rect);
         let (frame, tree, line) = (frame?, tree?, line?);
         let rect = Rect::new(frame.x + tree.x + line.x, frame.y + tree.y + line.y, line.width, line.height);
-        Some(Clock { node, content: self.scene.node(node)?.content.clone(), rect })
+        let mut content = self.scene.node(node)?.content.clone();
+        // A bar with dark letters has them in white below, for the overview.
+        let bar = s.parts.iter().find(|part| part.kind == Kind::Frame).and_then(|part| part.stops.first());
+        if let (Content::Picture { source, .. }, Some(bar)) = (&mut content, bar) {
+            let here = source.at_rest();
+            let zoom = here.height / line.height.max(1.);
+            *source = Rect::new(here.x, here.y + bar.rect.height * zoom, here.width, here.height).into();
+        }
+        let shade = if role == Role::Panel { 1. - f64::from(ink.r.max(ink.g).max(ink.b)) } else { 0. };
+        Some(Clock { node, content, shade, rect })
     }
 
     /// Takes the lock's surfaces from their process and leaves what they showed: a node with its pictures for each.
