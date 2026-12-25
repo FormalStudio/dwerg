@@ -5,12 +5,16 @@ mod act;
 mod bindings;
 mod command;
 mod corner;
+pub mod devices;
 mod gestures;
 mod hold;
 mod layouts;
+mod num_lock;
+pub(crate) mod scroll;
 
 use std::{collections::BTreeMap, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
 use dwerg_settings::{
     Action, Settings,
@@ -42,6 +46,12 @@ pub struct Input {
     window: Option<WindowId>,
     /// What the keymap was made from.
     names: Option<layouts::Names>,
+    devices: Option<devices::Devices>,
+    /// When what is being told of happened, by the clock of the devices.
+    at: Option<Time>,
+    wheel: scroll::Wheel,
+    /// Num Lock as it was last, once there are devices.
+    num_lock: Option<bool>,
     /// The names of the actions so far.
     #[cfg(feature = "test-control")]
     pub(crate) done: Vec<String>,
@@ -62,6 +72,10 @@ impl Input {
             of_windows: BTreeMap::new(),
             window: None,
             names: None,
+            devices: None,
+            at: None,
+            wheel: scroll::Wheel::default(),
+            num_lock: None,
             #[cfg(feature = "test-control")]
             done: Vec::new(),
         }
@@ -78,6 +92,15 @@ impl State {
         if keyboard || before.is_none_or(|before| before.keys != self.settings.keys) {
             self.bind_keys();
         }
+        let of = |settings: &Settings| (settings.touchpad, settings.mouse, settings.pointing_stick);
+        if before.is_some_and(|before| of(before) != of(&self.settings) || before.input != self.settings.input) {
+            self.set_up_devices();
+        }
+    }
+
+    /// When the hands did what is being told of now.
+    pub(crate) fn hand_time(&self) -> Time {
+        self.input.at.unwrap_or_else(|| self.now())
     }
 
     fn bind_keys(&mut self) {
@@ -123,6 +146,10 @@ impl State {
         self.super_used();
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let held = keyboard.modifier_state();
+        if let Some(terminal) = terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some()) {
+            self.switch_terminal(terminal);
+            return true;
+        }
         let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
         match self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned() {
             Some(Does::Action(action)) if action.works() >= over => {
@@ -166,5 +193,14 @@ impl State {
         if let Some(action) = action.filter(|action| alone && action.works() >= self.key_works_over()) {
             self.act(action);
         }
+    }
+}
+
+/// The virtual terminal of a function key.
+fn terminal(key: u32) -> Option<i32> {
+    match key {
+        59..=68 => Some(key as i32 - 58),
+        87 | 88 => Some(key as i32 - 76),
+        _ => None,
     }
 }

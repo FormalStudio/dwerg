@@ -1,10 +1,13 @@
 //! What keys, fingers on the touchpad and the hot corner have the desktop do.
 
 mod corner;
+mod devices;
 mod gestures;
 mod hold;
 mod keys;
 mod layouts;
+mod scroll;
+mod uinput;
 
 use dwerg_comp::control::Command;
 use dwerg_test::Desk;

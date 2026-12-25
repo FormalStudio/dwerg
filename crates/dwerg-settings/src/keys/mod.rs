@@ -1,6 +1,7 @@
 //! What keys, fingers and the corner do. A shortcut names a key by its symbol; which key of a keyboard that is depends on
 //! the layout, and is the compositor's to find out.
 
+mod devices;
 mod table;
 
 use std::{
@@ -11,6 +12,8 @@ use std::{
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use toml::Value;
+
+pub use devices::*;
 
 /// Something that a key, a gesture or a click can have the desktop do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

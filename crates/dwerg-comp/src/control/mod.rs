@@ -3,7 +3,10 @@
 
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -12,13 +15,13 @@ use dwerg_layout::{OutputId, Point, View};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_render::DeviceId;
 use dwerg_settings::{Origin, Settings};
+use rustix::fs::{Mode as FsMode, OFlags};
 use serde::{Deserialize, Serialize};
 use smithay::{
     backend::{
         allocator::{Format, Fourcc, format::FormatSet},
-        input::{Axis, AxisSource},
+        input::AxisSource,
     },
-    input::pointer::AxisFrame,
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
         wayland_server::protocol::wl_surface::WlSurface,
@@ -31,11 +34,9 @@ use crate::{
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
+    input::scroll::Scroll,
     xdg::Wish,
 };
-
-/// What a click of the wheel scrolls by, in logical pixels, as under GNOME.
-const CLICK: f64 = 10.;
 
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -101,6 +102,15 @@ pub enum Command {
         /// Down, in 120ths of a click.
         y: i32,
     },
+    /// Scroll with two fingers on the touchpad, or lift them with 0 and 0.
+    Fingers {
+        /// Logical pixels to the right.
+        x: f64,
+        /// Logical pixels down.
+        y: f64,
+    },
+    /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
+    Devices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
@@ -496,13 +506,31 @@ impl State {
             }
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
             Command::Wheel { x, y } => {
-                for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
-                    if turned != 0 {
-                        let event = AxisFrame::new(self.input_time()).source(AxisSource::Wheel);
-                        let value = f64::from(turned) / 120. * CLICK;
-                        self.pointer_axis(event.v120(axis, turned).value(axis, value));
-                    }
+                let mouse = self.settings.mouse;
+                let scroll = |turned| Scroll {
+                    source: AxisSource::Wheel,
+                    by: [None; 2],
+                    turned,
+                    speed: mouse.scroll_speed,
+                    natural: mouse.natural_scroll,
+                };
+                for turned in [[f64::from(x), 0.], [0., f64::from(y)]].into_iter().filter(|way| *way != [0.; 2]) {
+                    self.scroll(scroll(turned));
                 }
+            }
+            Command::Fingers { x, y } => {
+                let pad = self.settings.touchpad;
+                let (source, by) = (AxisSource::Finger, [Some(x), Some(y)]);
+                self.scroll(Scroll {
+                    source,
+                    by,
+                    turned: [0.; 2],
+                    speed: pad.scroll_speed,
+                    natural: pad.natural_scroll,
+                });
+            }
+            Command::Devices => {
+                self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
             Command::Touch(touch) => match touch {
                 Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
@@ -654,5 +682,19 @@ impl State {
             updates: log.map_or(0, |log| log.updates),
             actions: self.input.done.clone(),
         }
+    }
+}
+
+/// Opens the files of devices without a session.
+struct Files;
+
+impl ::input::LibinputInterface for Files {
+    fn open_restricted(&mut self, path: &Path, flags: i32) -> Result<OwnedFd, i32> {
+        let flags = OFlags::from_bits_retain(flags as u32) | OFlags::CLOEXEC;
+        rustix::fs::open(path, flags, FsMode::empty()).map_err(|error| -error.raw_os_error())
+    }
+
+    fn close_restricted(&mut self, file: OwnedFd) {
+        drop(file);
     }
 }

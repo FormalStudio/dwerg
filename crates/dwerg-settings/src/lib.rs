@@ -18,7 +18,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use check::Mistake;
-pub use keys::{Action, Gestures, Keyboard, Keys};
+pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use write::{NotWritten, PinChange, of_pin, write_pin};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
@@ -213,6 +213,9 @@ pub struct App {
     pub game: Option<bool>,
     /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
     pub hold_pointer: Option<bool>,
+    /// How far it scrolls, from 0.05 to 5 times as far as others.
+    #[serde(deserialize_with = "keys::own_scroll_speed")]
+    pub scroll_speed: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +232,10 @@ struct Values {
     keys: Keys,
     keyboard: Keyboard,
     gestures: Gestures,
+    touchpad: Touchpad,
+    mouse: Mouse,
+    pointing_stick: PointingStick,
+    input: Input,
 }
 
 /// All settings, with where each comes from.
@@ -256,6 +263,14 @@ pub struct Settings {
     pub keyboard: Keyboard,
     /// Gestures on a touchpad.
     pub gestures: Gestures,
+    /// Touchpads.
+    pub touchpad: Touchpad,
+    /// Mice.
+    pub mouse: Mouse,
+    /// Pointing sticks.
+    pub pointing_stick: PointingStick,
+    /// Single devices.
+    pub input: Input,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
 }
@@ -288,7 +303,23 @@ impl Settings {
                 return (last.clone(), mistakes);
             }
         };
-        let Values { appearance, access, apps, fonts, bar, clock, dock, overview, keys, keyboard, gestures } = values;
+        let Values {
+            appearance,
+            access,
+            apps,
+            fonts,
+            bar,
+            clock,
+            dock,
+            overview,
+            keys,
+            keyboard,
+            gestures,
+            touchpad,
+            mouse,
+            pointing_stick,
+            input,
+        } = values;
         let all = Self {
             appearance,
             access,
@@ -301,6 +332,10 @@ impl Settings {
             keys,
             keyboard,
             gestures,
+            touchpad,
+            mouse,
+            pointing_stick,
+            input,
             layers: read,
         };
         (all, mistakes)

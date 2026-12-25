@@ -17,7 +17,7 @@ use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{FilterResult, KeyboardHandle},
+        keyboard::{FilterResult, KeyboardHandle, LedState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
         tablet::TabletSeatHandler,
         touch::{GrabStartData, TouchGrab, TouchHandle},
@@ -370,9 +370,7 @@ impl State {
     }
 
     /// A wheel turned, or two fingers moved.
-    pub fn pointer_axis(&mut self, frame: AxisFrame) {
-        self.look_below_pointer();
-        self.super_used();
+    pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -401,6 +399,7 @@ impl State {
             }
             keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
             self.look_at_layout();
+            self.look_at_num_lock();
             return;
         }
         if pressed {
@@ -410,6 +409,7 @@ impl State {
             FilterResult::Intercept((key.modified_sym(), *modifiers))
         });
         self.look_at_layout();
+        self.look_at_num_lock();
         if let Some((sym, modifiers)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
@@ -447,7 +447,7 @@ impl State {
     }
 
     pub(crate) fn input_time(&self) -> InputTime {
-        InputTime::from_micros(self.now().since_start().as_micros() as u64)
+        InputTime::from_micros(self.hand_time().since_start().as_micros() as u64)
     }
 }
 
@@ -467,6 +467,10 @@ impl SeatHandler for State {
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         self.offer_selections(seat, focused);
+    }
+
+    fn led_state_changed(&mut self, _: &Seat<Self>, state: LedState) {
+        self.show_leds(state);
     }
 
     fn cursor_image(&mut self, _: &Seat<Self>, image: CursorImageStatus) {

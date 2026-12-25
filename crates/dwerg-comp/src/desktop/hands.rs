@@ -146,7 +146,7 @@ impl State {
                 self.switch_moved(switch, by)
             }
             Moves::Run { action, mut tracker, upright } => {
-                tracker.update(self.now(), along(by, upright));
+                tracker.update(self.hand_time(), along(by, upright));
                 Moves::Run { action, tracker, upright }
             }
             other => other,
@@ -174,7 +174,7 @@ impl State {
             Gesture::Run(action) => {
                 let distance = if upright { OVERVIEW } else { WORKSPACE } * factor;
                 let config = TrackerConfig { stops: vec![-1., 0., 1.], distance, fling: FLING, long: false };
-                Moves::Run { action, tracker: Tracker::new(config, self.now(), 0.), upright }
+                Moves::Run { action, tracker: Tracker::new(config, self.hand_time(), 0.), upright }
             }
             Gesture::None => Moves::Nothing,
         }
@@ -200,7 +200,7 @@ impl State {
     }
 
     fn overview_taken(&mut self, upright: bool) -> Moves {
-        let (now, shown) = (self.now(), self.moment());
+        let (now, shown) = (self.hand_time(), self.moment());
         self.begin_overview();
         let mut value = 0.;
         if let Some(progress) = self.scene.progress(self.desktop.overview) {
@@ -233,7 +233,7 @@ impl State {
         by: f64,
     ) -> Moves {
         let before = tracker.value();
-        let value = tracker.update(self.now(), by);
+        let value = tracker.update(self.hand_time(), by);
         if value == before {
             return Moves::Overview { tracker, upright, reach, way };
         }
@@ -298,7 +298,7 @@ impl State {
         let value = self.scene.progress(screen.slide)?.sample(shown).value;
         let stops = (0..screen.spaces.len()).map(|i| i as f64).collect();
         let long = self.desktop.view != View::Desktop;
-        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.now(), value))
+        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.hand_time(), value))
     }
 
     fn slide_to(&mut self, output: OutputId, to: f64) {
@@ -321,7 +321,7 @@ impl State {
             let Some(again) = again else { return Moves::Nothing };
             switch.tracker = again;
         }
-        let value = switch.tracker.update(self.now(), by);
+        let value = switch.tracker.update(self.hand_time(), by);
         if !self.settings.appearance.reduced_motion {
             self.slide_to(output, value);
             self.redraw_all();
@@ -330,7 +330,7 @@ impl State {
     }
 
     fn let_go(&mut self, motion: Moves, cancelled: bool) {
-        let now = self.now();
+        let now = self.hand_time();
         let release = |tracker: Tracker| if cancelled { tracker.cancel(now) } else { tracker.release(now) };
         match motion {
             Moves::Overview { tracker, .. } => {
