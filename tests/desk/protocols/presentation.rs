@@ -1,5 +1,6 @@
 //! When an app's picture was seen.
 
+use dwerg_comp::control::Command;
 use dwerg_test::Desk;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::WpPresentation;
 
@@ -40,4 +41,24 @@ fn an_app_hears_when_each_of_its_pictures_was_seen_or_that_it_never_was() {
     desk.advance(ms(30));
     app.sync();
     assert!(app.told(&hidden).is_empty(), "it waits until it is seen");
+}
+
+#[test]
+fn a_picture_whose_display_goes_off_before_it_was_seen_is_said_to_be_lost() {
+    let desk = Desk::start(&["640x480@10"]);
+    let mut app = app(&desk);
+    let times: WpPresentation = app.bind();
+    let window = window_at(&desk, &mut app, "app", (0., 0.), (100, 100), BLUE);
+    desk.advance(ms(300));
+    desk.control(&Command::Reset);
+    let picture = times.feedback(&window.surface, &app.handle, ());
+    app.paint(&window.surface, (100, 100), GREEN);
+    window.surface.commit();
+    app.sync();
+    while desk.report().frames.is_empty() {
+        desk.advance(ms(1));
+    }
+    desk.control(&Command::Power { output: 1, on: false });
+    app.sync();
+    assert_eq!(app.told(&picture), ["Discarded"]);
 }
