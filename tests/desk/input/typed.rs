@@ -285,14 +285,24 @@ pub fn field(app: &mut App, purpose: ContentPurpose) -> ZwpTextInputV3 {
 const OF_THE_USER: [&str; 2] = ["Key 31 down", "Key 31 up"];
 
 #[test]
-fn nothing_that_a_program_types_reaches_a_dialog_and_it_hears_nothing_of_what_the_user_does_there() {
-    let desk = Desk::start(&["640x480"]);
-    let mut program = shell(&desk);
-    let method = method(&mut program);
-    let mut asks = opens(&desk, Role::Dialog);
-    let input = field(&mut asks, ContentPurpose::Normal);
-    let tried = tries(&desk, &mut program, &method, &mut asks, &input);
-    assert_eq!(tried, (OF_THE_USER.map(str::to_owned).into(), false, vec![]));
+fn nothing_that_a_program_types_reaches_what_the_desktop_asks_and_it_hears_nothing_of_what_the_user_does_there() {
+    for role in [Role::Dialog, Role::WindowDialog, Role::Popup, Role::Panel, Role::Banner] {
+        let desk = Desk::start(&["640x480"]);
+        let _app = focused(&desk);
+        let mut program = shell(&desk);
+        let method = method(&mut program);
+        let mut asks = opens(&desk, role);
+        // GPUI says of all that has the keyboard that it is a field.
+        let input = field(&mut asks, ContentPurpose::Normal);
+        program.sync();
+        assert!(program.last(&method.0, "Activate").is_none(), "{role:?}");
+        let tried = tries(&desk, &mut program, &method, &mut asks, &input);
+        assert_eq!(tried, (OF_THE_USER.map(str::to_owned).into(), false, vec![]), "{role:?}");
+        types(&mut program, &method.2, TAB);
+        types(&mut program, &method.2, ENTER);
+        let ears = asks.keyboard.clone();
+        assert_eq!(told(&mut asks, &ears), [""; 0], "{role:?}");
+    }
 }
 
 #[test]
@@ -329,9 +339,20 @@ fn a_program_that_types_has_nothing_of_a_locked_session_and_works_on_after_it() 
 /// The shell with a part that has the keyboard.
 pub fn opens(desk: &Desk, role: Role) -> App {
     let mut shell = shell(desk);
-    let part = shell.part(role, "field", None, (300, 200));
+    if role == Role::Search {
+        desk.control(&Command::Overview { view: 1 });
+    }
+    // The dialog about a window has its number for a name.
+    let name = if role == Role::WindowDialog { "1" } else { "field" };
+    let output = matches!(role, Role::Search | Role::Panel | Role::Dash).then_some(0);
+    let part = shell.part(role, name, output, (300, 200));
+    if matches!(role, Role::Panel | Role::Dash | Role::Banner) {
+        part.role.set_keyboard(1);
+    }
     shell.fill(&part, (300, 200), BLUE);
-    part.role.open();
+    if !matches!(role, Role::Search | Role::Panel | Role::Dash) {
+        part.role.open();
+    }
     part.surface.commit();
     shell.sync();
     desk.advance(ms(1000));
@@ -345,7 +366,7 @@ fn a_field_of_the_shells_is_closed_to_programs_when_it_asks_for_a_password() {
         let desk = Desk::start(&["640x480"]);
         let mut program = shell(&desk);
         let method = method(&mut program);
-        let mut search = opens(&desk, Role::Popup);
+        let mut search = opens(&desk, Role::Search);
         let input = field(&mut search, first);
         if first != then {
             input.set_content_type(ContentHint::None, then);
@@ -364,10 +385,10 @@ fn a_field_of_the_shells_is_closed_to_programs_when_it_asks_for_a_password() {
 fn a_field_for_a_password_tells_an_input_method_nothing() {
     use ContentPurpose::{Normal, Password};
     for (role, hint, purpose, tells) in [
-        (Role::Popup, ContentHint::None, Normal, true),
-        (Role::Popup, ContentHint::None, Password, false),
-        (Role::Popup, ContentHint::HiddenText, Normal, false),
-        (Role::Popup, ContentHint::SensitiveData, Normal, false),
+        (Role::Search, ContentHint::None, Normal, true),
+        (Role::Search, ContentHint::None, Password, false),
+        (Role::Search, ContentHint::HiddenText, Normal, false),
+        (Role::Search, ContentHint::SensitiveData, Normal, false),
         (Role::Dialog, ContentHint::None, Normal, false),
     ] {
         let desk = Desk::start(&["640x480"]);
