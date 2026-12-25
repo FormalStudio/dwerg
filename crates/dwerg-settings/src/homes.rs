@@ -23,8 +23,8 @@ impl Windows {
     /// Whether a rule for this app alone has its windows open there.
     pub fn is_home(&self, app: &str, home: &Home) -> bool {
         let says = |rule: &&crate::Rule| rule.workspace.is_some() || rule.output.is_some();
-        // Not one for a certain title, which other windows of the app have not.
-        let last = self.rules_for(app, "").filter(|rule| rule.title.is_none()).filter(says).last();
+        // Without a title, so none of them is for a certain one.
+        let last = self.rules_for(app, "").filter(says).last();
         last.is_some_and(|rule| {
             rule.app.as_deref() == Some(app)
                 && rule.workspace == home.workspace
@@ -48,9 +48,10 @@ fn with_home(mut rules: Vec<Value>, app: &str, home: Option<&Home>) -> Vec<Value
         });
         return rules;
     };
-    // One that comes after it counts more.
+    // One that comes after it counts more. One for a certain title is an exception that stays one.
     let overrules = |rule: &Value| {
         text(rule, "app").is_some_and(|pattern| is_like(app, &pattern))
+            && text(rule, "title").is_none_or(|pattern| is_like("", &pattern))
             && ["workspace", "output"].iter().any(|key| rule.get(key).is_some())
     };
     let last = rules.iter().rposition(|rule| is_own(rule) || overrules(rule)).filter(|at| is_own(&rules[*at]));
@@ -104,6 +105,18 @@ mod tests {
                 "[[windows.rule]]\napp = \"a\"\n\n[[windows.rule]]\napp = \"*\"\nworkspace = 2\n\n[[windows.rule]]\n\
                  app = \"a\"\noutput = \"DP-1\"\n",
             ),
+            (
+                "[[windows.rule]]\napp = \"a\"\nworkspace = 1\n\n[[windows.rule]]\napp = \"a\"\ntitle = \"x\"\n\
+                 workspace = 2\n",
+                Some(3),
+                "[[windows.rule]]\napp = \"a\"\nworkspace = 3\noutput = \"DP-1\"\n\n[[windows.rule]]\napp = \"a\"\n\
+                 title = \"x\"\nworkspace = 2\n",
+            ),
+            (
+                "[[windows.rule]]\napp = \"a\"\nworkspace = 1\n",
+                None,
+                "[[windows.rule]]\napp = \"a\"\noutput = \"DP-1\"\n",
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("settings.toml");
@@ -115,6 +128,8 @@ mod tests {
             assert!(is_home(&home(to)) && !is_home(&home(Some(9))), "{before}");
             write_home(&file, "a", None).unwrap();
             assert!(!is_home(&home(to)), "{before}");
+            let is_empty = fs::read_to_string(&file).unwrap().trim().is_empty();
+            assert_eq!(is_empty, !["width", "*", "title"].iter().any(|kept| before.contains(kept)), "{before}");
         }
     }
 
@@ -126,6 +141,7 @@ mod tests {
             (format!("{own}, {{ app = 'a', title = 'x', workspace = 1 }}"), true),
             (format!("{own}, {{ app = 'a', on-top = true }}"), true),
             (format!("{own}, {{ app = '*', workspace = 1 }}"), false),
+            (format!("{own}, {{ app = 'a', title = '*', workspace = 1 }}"), false),
             (own.replace("'a'", "'*'"), false),
             (own.replace("DP-1", "DP-2"), false),
         ] {
@@ -139,12 +155,14 @@ mod tests {
     #[test]
     fn what_else_the_rules_say_of_the_app_stays() {
         let text = "[[windows.rule]]\napp = \"a\"\non-top = true\nworkspace = 1\n\n[[windows.rule]]\napp = \"a\"\n\
-                    title = \"x\"\nworkspace = 2\n\n[[windows.rule]]\napp = \"a\"\noutput = \"DP-2\"\n";
+                    title = \"x\"\nworkspace = 2\n\n[[windows.rule]]\napp = \"a\"\noutput = \"DP-2\"\n\n\
+                    [[windows.rule]]\napp = \"a\"\n";
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         fs::write(&file, text).unwrap();
         write_home(&file, "a", None).unwrap();
-        let after = "[[windows.rule]]\napp = \"a\"\non-top = true\n\n[[windows.rule]]\napp = \"a\"\ntitle = \"x\"\nworkspace = 2\n";
+        let after = "[[windows.rule]]\napp = \"a\"\non-top = true\n\n[[windows.rule]]\napp = \"a\"\ntitle = \"x\"\nworkspace = 2\n\n\
+                     [[windows.rule]]\napp = \"a\"\n";
         assert_eq!(fs::read_to_string(&file).unwrap().trim(), after.trim());
     }
 }
