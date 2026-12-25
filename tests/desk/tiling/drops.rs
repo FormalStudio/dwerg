@@ -91,7 +91,16 @@ fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
     carry(&mut tiles, 3, (900., 410.), (1000., 600.));
     lets_go(&mut tiles);
     assert_eq!(places(&tiles), THREE);
+    redden(&mut tiles);
+    let bare = pixel(&tiles, 250, 700);
     carry(&mut tiles, 3, (900., 410.), (100., 400.));
+    assert_eq!(place(&tiles.desk, 3)[2..], [300., 200.], "it is in the hand");
+    tiles.desk.advance(ms(500));
+    assert_ne!(pixel(&tiles, 250, 700), bare);
+    pointer(&tiles.desk, 1000., 600.);
+    tiles.desk.advance(ms(500));
+    assert_eq!(pixel(&tiles, 250, 700), bare, "it would go nowhere");
+    pointer(&tiles.desk, 100., 400.);
     tiles.desk.advance(ms(500));
     tap(&tiles, ESCAPE);
     lets_go(&mut tiles);
@@ -191,6 +200,9 @@ fn a_strip_goes_on_under_a_window_at_its_edge() {
         assert_eq!(tiles.desk.report().windows.last().unwrap().0, 6, "it is still in use");
         assert!(is_there(&tiles), "the bar shows where");
         tap(&tiles, ESCAPE);
+        tiles.answer();
+        tiles.rest();
+        assert_eq!(places(&tiles), was, "also while the button is down");
         lets_go(&mut tiles);
         assert_eq!(places(&tiles), was);
     }
@@ -217,4 +229,99 @@ fn what_is_seen_stays_where_it_is_when_a_column_lands_between() {
     carry(&mut tiles, 1, (300., 10.), (1200., 400.));
     lets_go(&mut tiles);
     assert_eq!(lefts(&tiles), [640., 0., 1280.]);
+}
+
+#[test]
+fn a_strip_stays_under_a_window_that_goes_beside_it() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    let was = place(&tiles.desk, 1);
+    carry(&mut tiles, 6, (900., 10.), (100., 400.));
+    hold(&tiles, CTRL, true);
+    pointer(&tiles.desk, 0., 400.);
+    (0..30).for_each(|_| tiles.desk.advance(ms(16)));
+    assert_eq!(place(&tiles.desk, 1), was);
+    // The hand does not have to move for the key.
+    hold(&tiles, CTRL, false);
+    (0..30).for_each(|_| tiles.desk.advance(ms(16)));
+    assert!(place(&tiles.desk, 1)[0] > was[0] + 300., "{:?} {was:?}", place(&tiles.desk, 1));
+}
+
+#[test]
+fn there_is_no_mark_while_the_strip_goes_on_and_it_stays_with_a_hand_that_trembles_at_the_end() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    redden(&mut tiles);
+    carry(&mut tiles, 6, (900., 10.), (24., 400.));
+    // The room it left is out of the picture after a second.
+    (0..70).for_each(|_| tiles.desk.advance(ms(16)));
+    for _ in 0..100 {
+        tiles.desk.advance(ms(16));
+        let picture = tiles.desk.capture(1);
+        let other = (0..1280).find(|x| !COLORS.map(rgba).contains(&picture.at(*x, 700)));
+        assert_eq!(other, None);
+    }
+    (0..200).for_each(|_| tiles.desk.advance(ms(16)));
+    let marked = pixel(&tiles, 300, 700);
+    assert_ne!(marked, rgba(RED)[..3]);
+    for y in [401., 400., 401.] {
+        pointer(&tiles.desk, 24., y);
+        tiles.desk.advance(ms(100));
+        assert_eq!(pixel(&tiles, 300, 700), marked);
+    }
+}
+
+#[test]
+fn a_window_goes_where_the_user_sees_the_others_while_the_strip_is_on_its_way() {
+    for drifts in [false, true] {
+        let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 8);
+        carry(&mut tiles, 8, (900., 10.), (300., 400.));
+        tiles.use_window(1);
+        if drifts {
+            // It goes on from where it is, and not from where it would have come to rest.
+            pointer(&tiles.desk, 0., 400.);
+            (0..3).for_each(|_| tiles.desk.advance(ms(16)));
+            let first = place(&tiles.desk, 1)[0];
+            assert!(first < -2000., "{first}");
+        } else {
+            pointer(&tiles.desk, 100., 400.);
+            lets_go(&mut tiles);
+            let mut order: Vec<_> = (1..=8).map(|number| (place(&tiles.desk, number)[0] as i32, number)).collect();
+            order.sort_unstable();
+            let order: Vec<_> = order.into_iter().map(|(_, number)| number).collect();
+            assert_eq!(order, [1, 2, 3, 4, 5, 6, 8, 7]);
+        }
+    }
+}
+
+#[test]
+fn from_one_display_to_the_next_each_strip_goes_on_from_its_own_place() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "scrolling", 8);
+    for number in [8, 7, 6, 5] {
+        let [left, top, ..] = place(&tiles.desk, number);
+        carry(&mut tiles, number, (left + 260., top + 10.), (2500., 400.));
+        lets_go(&mut tiles);
+    }
+    let there = |tiles: &Tiles| (5..=8).filter(|number| place(&tiles.desk, *number)[0] >= 1280. - 2560.).count();
+    assert_eq!(there(&tiles), 4, "{:?}", places(&tiles));
+    tiles.use_window(1);
+    tiles.rest();
+    carry(&mut tiles, 1, (300., 10.), (1279., 400.));
+    (0..20).for_each(|_| tiles.desk.advance(ms(16)));
+    let was = place(&tiles.desk, 6)[0];
+    pointer(&tiles.desk, 1280., 400.);
+    (0..3).for_each(|_| tiles.desk.advance(ms(16)));
+    let way = place(&tiles.desk, 6)[0] - was;
+    assert!((0. ..=70.).contains(&way), "{way}");
+}
+
+#[test]
+fn ctrl_gives_the_keys_small_steps_and_the_window_stays_a_tile() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    key(&mut tiles, "Alt+F7");
+    hold(&tiles, CTRL, true);
+    tap(&tiles, UP);
+    tap(&tiles, ENTER);
+    hold(&tiles, CTRL, false);
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(places(&tiles), THREE);
 }

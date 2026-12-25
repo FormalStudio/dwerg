@@ -90,7 +90,7 @@ impl State {
         }
     }
 
-    pub(super) fn forget_press(&mut self) -> Option<WindowId> {
+    fn forget_press(&mut self) -> Option<WindowId> {
         let (window, timer) = self.wm.pressed.take()?;
         self.cancel(timer);
         Some(window)

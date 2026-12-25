@@ -7,11 +7,17 @@ use dwerg_test::Desk;
 use super::{
     BLUE, ESCAPE, GREEN, app, button,
     dialogs::{dialog_of, drawn},
-    ms, pointer, shell,
+    ms, pointer,
+    rules::settings,
+    shell,
 };
-use crate::windows::{
-    client::{App, Window},
-    window_at,
+use crate::{
+    protocols::cursor::{WHITE, once, with_pointer},
+    windows::{
+        RED,
+        client::{App, Window},
+        rgba, window_at,
+    },
 };
 
 /// A desktop in the overview, and the shell that is told where windows are.
@@ -26,14 +32,13 @@ struct Overview {
 impl Overview {
     /// With a blue window of 600 by 400 and a green one of 300 by 200.
     fn new(outputs: &[&str]) -> Self {
-        Self::of(outputs, |desk, app| {
+        Self::of(Desk::start(outputs), |desk, app| {
             let blue = window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE);
             vec![blue, window_at(desk, app, "green", (800., 400.), (300, 200), GREEN)]
         })
     }
 
-    fn of(outputs: &[&str], windows: impl Fn(&Desk, &mut App) -> Vec<Window>) -> Self {
-        let desk = Desk::start(outputs);
+    fn of(desk: Desk, windows: impl Fn(&Desk, &mut App) -> Vec<Window>) -> Self {
         let shell = shell(&desk);
         let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
         let mut app = app(&desk);
@@ -138,6 +143,9 @@ fn on_the_way_back_it_goes_on_from_the_hand() {
     overview.desk.advance(ms(16));
     overview.desk.frame();
     let [left, top, width, _] = drawn(&overview.desk, 1);
+    let (x, y) = overview.middle(1);
+    let blue = overview.desk.capture(1).at(x as u32, y as u32)[2];
+    assert!(blue < 200, "it is seen through as in the hand: {blue}");
     let between = |at: f64, a: f64, b: f64| (at - a) / (b - a);
     for share in [between(top, hand[1], was[1]), between(width, hand[2], was[2])] {
         assert!((0.0..0.6).contains(&share), "{share}: {left} {top} {width}, {hand:?} {was:?}");
@@ -235,7 +243,8 @@ fn escape_and_the_end_of_the_overview_leave_it_where_it_was() {
 
 #[test]
 fn a_window_goes_with_its_dialog_and_by_a_finger_too() {
-    let mut overview = Overview::of(&["1280x800"], |desk, app| dialog_of(desk, app, (600, 400), (200, 100)).into());
+    let mut overview =
+        Overview::of(Desk::start(&["1280x800"]), |desk, app| dialog_of(desk, app, (600, 400), (200, 100)).into());
     let (x, y) = overview.middle(1);
     let touch = |touch| overview.desk.control(&Command::Touch(touch));
     touch(Touch::Down { finger: 0, x, y });
@@ -271,4 +280,154 @@ fn a_preview_whose_window_closes_in_the_hand_leaves_nothing_behind() {
     assert!(picture.pixels.chunks(4).all(|pixel| pixel[2] != 0xe4), "none of it is left");
     let (x, _) = overview.middle(2);
     assert!((x - 640.).abs() < 2., "{x}");
+}
+
+#[test]
+fn a_line_is_there_only_while_the_hand_is_between_two_workspaces() {
+    let mut overview = Overview::new(&["1280x800"]);
+    overview.carry(2, (1277., 400.));
+    overview.lets_go();
+    let (from, to) = overview.gap();
+    let middle = (from + to) / 2.;
+    let line = |overview: &Overview| {
+        overview.desk.frame();
+        overview.desk.capture(1).at(middle as u32, 300)
+    };
+    let bare = line(&overview);
+    overview.carry(1, (middle, 15.));
+    assert_eq!(line(&overview), bare, "it is above them");
+    pointer(&overview.desk, middle, 400.);
+    assert_ne!(line(&overview), bare);
+    pointer(&overview.desk, 300., 60.);
+    assert_eq!(line(&overview), bare, "the hand went on");
+    pointer(&overview.desk, middle, 400.);
+    assert_ne!(line(&overview), bare);
+    overview.desk.control(&Command::Key { code: ESCAPE, pressed: true });
+    overview.desk.advance(ms(1000));
+    assert_eq!(line(&overview), bare, "nothing is in the hand");
+}
+
+#[test]
+fn a_hand_that_only_crosses_the_next_workspace_brings_nothing_to_the_front() {
+    let mut overview = Overview::new(&["1280x800"]);
+    let own = overview.workspace(1);
+    overview.carry(1, (1277., 400.));
+    pointer(&overview.desk, 300., 60.);
+    overview.desk.advance(ms(1000));
+    assert_eq!(overview.last("Workspace", own, "active"), 1);
+}
+
+#[test]
+fn from_one_workspace_that_came_to_the_front_it_goes_on_to_the_next() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "workspaces.count = 3");
+    let mut overview =
+        Overview::of(desk, |desk, app| vec![window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE)]);
+    overview.carry(1, (1277., 400.));
+    for _ in 0..2 {
+        overview.desk.advance(ms(1500));
+        pointer(&overview.desk, 1276., 400.);
+        pointer(&overview.desk, 1277., 400.);
+    }
+    pointer(&overview.desk, 640., 400.);
+    overview.lets_go();
+    let there = overview.workspace(1);
+    assert_eq!((overview.place(there).0, overview.last("Workspace", there, "active")), (2, 1));
+}
+
+#[test]
+fn it_is_seen_on_the_display_where_the_hand_is() {
+    let overview = Overview::new(&["1280x800", "1280x800"]);
+    let bare = [1, 2].map(|output| overview.desk.capture(output).at(320, 60));
+    overview.carry(1, (1600., 60.));
+    let seen = |output| overview.desk.capture(output).at(320, 60);
+    assert!(seen(2)[2] > bare[1][2] + 20, "{:?} {bare:?}", seen(2));
+    pointer(&overview.desk, 320., 60.);
+    overview.desk.frame();
+    assert!(seen(1)[2] > bare[0][2] + 20, "{:?} {bare:?}", seen(1));
+    assert_eq!(seen(2), bare[1]);
+}
+
+#[test]
+fn a_display_that_goes_leaves_it_where_it_was() {
+    let mut overview = Overview::new(&["1280x800", "1280x800"]);
+    let (was, own) = (drawn(&overview.desk, 1), overview.workspace(1));
+    overview.carry(1, (1600., 60.));
+    overview.desk.control(&Command::Disconnect { output: 2 });
+    overview.desk.advance(ms(1000));
+    overview.desk.frame();
+    near(drawn(&overview.desk, 1), was);
+    overview.lets_go();
+    assert_eq!(overview.workspace(1), own);
+    let (x, y) = overview.middle(1);
+    assert_eq!(overview.desk.capture(1).at(x as u32, y as u32)[2], 0xe4);
+}
+
+#[test]
+fn with_reduced_motion_it_is_small_at_once() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "motion.reduced = true");
+    let overview = Overview::of(desk, |desk, app| vec![window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE)]);
+    let (x, y) = overview.middle(1);
+    pointer(&overview.desk, x, y);
+    button(&overview.desk, true);
+    pointer(&overview.desk, x + 20., y);
+    overview.desk.frame();
+    assert!((drawn(&overview.desk, 1)[2] - 256.).abs() <= 1., "{:?}", drawn(&overview.desk, 1));
+}
+
+#[test]
+fn what_opens_meanwhile_does_not_take_it_out_of_the_hand() {
+    let mut overview = Overview::new(&["1280x800"]);
+    overview.carry(1, (300., 60.));
+    let was = drawn(&overview.desk, 1);
+    let red = window_at(&overview.desk, &mut overview.app, "red", (500., 100.), (300, 200), RED);
+    overview.windows.push(red);
+    overview.desk.advance(ms(500));
+    pointer(&overview.desk, 301., 60.);
+    overview.desk.frame();
+    let now = drawn(&overview.desk, 1);
+    near(now, [was[0] + 1., was[1], was[2], was[3]]);
+}
+
+#[test]
+fn it_is_held_by_the_point_where_it_was_taken_also_when_its_dialog_is_larger() {
+    let overview =
+        Overview::of(Desk::start(&["1280x800"]), |desk, app| dialog_of(desk, app, (300, 200), (500, 300)).into());
+    overview.carry(1, (640., 80.));
+    let (x, y) = overview.middle(1);
+    assert!((x - 640.).abs() <= 1. && (y - 80.).abs() <= 1., "{x} {y}");
+}
+
+#[test]
+fn one_on_every_workspace_goes_to_none() {
+    let desk = Desk::start(&["1280x800"]);
+    settings(&desk, "[[windows.rule]]\napp = \"blue\"\nevery-workspace = true");
+    let mut overview = Overview::of(desk, |desk, app| {
+        let blue = window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE);
+        vec![blue, window_at(desk, app, "green", (800., 400.), (300, 200), GREEN)]
+    });
+    overview.carry(2, (1277., 400.));
+    overview.lets_go();
+    let (own, next) = (overview.workspace(1), overview.workspace(2));
+    let (from, to) = overview.gap();
+    let middle = (from + to) / 2.;
+    let bare = overview.desk.capture(1).at(middle as u32, 300);
+    overview.carry(1, (middle, 400.));
+    assert_eq!(overview.desk.capture(1).at(middle as u32, 300), bare, "no line says that there would be a new one");
+    overview.lets_go();
+    assert_eq!((overview.workspace(1), overview.place(next).0), (own, 1));
+}
+
+#[test]
+fn the_pointer_is_a_closed_hand_with_it() {
+    let overview = Overview::of(with_pointer(&["1280x800"]), |desk, app| {
+        vec![window_at(desk, app, "blue", (100., 100.), (600, 400), BLUE)]
+    });
+    let shape =
+        |color| once(&overview.desk, 1, |image| image.bounds(rgba(color)).is_some_and(|at| at[2..] == [8., 8.]));
+    overview.carry(1, (300., 60.));
+    shape(WHITE);
+    button(&overview.desk, false);
+    shape(RED);
 }

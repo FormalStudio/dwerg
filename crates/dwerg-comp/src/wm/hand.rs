@@ -581,9 +581,6 @@ impl State {
         }
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
-        if self.wm.pressed.is_some_and(|(pressed, _)| pressed == window) {
-            self.forget_press();
-        }
         self.waits_no_more(window);
         self.switch_loses(window);
         self.leave_pull(window);
