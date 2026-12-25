@@ -4,6 +4,8 @@ use super::{direction::key, *};
 use crate::wm::{ESCAPE, button, grab, pointer};
 
 const CTRL: u32 = 29;
+const ENTER: u32 = 28;
+const UP: u32 = 103;
 
 /// A hand takes a window by its upper edge at this point and has it at another one.
 fn carry(tiles: &mut Tiles, number: u32, from: (f64, f64), to: (f64, f64)) {
@@ -20,6 +22,10 @@ fn lets_go(tiles: &mut Tiles) {
 
 fn hold(tiles: &Tiles, code: u32, pressed: bool) {
     tiles.desk.control(&Command::Key { code, pressed });
+}
+
+fn tap(tiles: &Tiles, code: u32) {
+    [true, false].into_iter().for_each(|pressed| hold(tiles, code, pressed));
 }
 
 fn places(tiles: &Tiles) -> Vec<[f64; 4]> {
@@ -73,7 +79,7 @@ fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
     assert_eq!(places(&tiles), THREE);
     carry(&mut tiles, 3, (900., 410.), (100., 400.));
     tiles.desk.advance(ms(500));
-    [true, false].map(|pressed| hold(&tiles, ESCAPE, pressed));
+    tap(&tiles, ESCAPE);
     lets_go(&mut tiles);
     assert_eq!(places(&tiles), THREE);
 }
@@ -124,8 +130,8 @@ fn the_keys_put_a_window_among_the_others_too() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
     key(&mut tiles, "Alt+F7");
     // From the middle of its room to the lower half of the one above.
-    (0..25).for_each(|_| [true, false].iter().for_each(|pressed| hold(&tiles, 103, *pressed)));
-    [true, false].map(|pressed| hold(&tiles, 28, pressed));
+    (0..25).for_each(|_| tap(&tiles, UP));
+    tap(&tiles, ENTER);
     tiles.answer();
     tiles.rest();
     assert_eq!(places(&tiles), [THREE[0], THREE[2], THREE[1]]);
@@ -152,7 +158,7 @@ fn a_strip_goes_on_under_a_window_at_its_edge() {
         assert!(steps.iter().all(|way| (way - step).abs() < step / 5.), "{x}: {steps:?}");
         assert!((ways[29] - from - speed * 0.48).abs() < 2. * step, "{x}: {} from {from}", ways[29]);
         assert_eq!(tiles.desk.report().windows.last().unwrap().0, 6, "it is still in use");
-        [true, false].map(|pressed| hold(&tiles, ESCAPE, pressed));
+        tap(&tiles, ESCAPE);
         lets_go(&mut tiles);
         assert_eq!(places(&tiles), was);
     }

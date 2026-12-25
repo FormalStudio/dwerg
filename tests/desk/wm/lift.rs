@@ -216,7 +216,9 @@ fn escape_and_the_end_of_the_overview_leave_it_where_it_was() {
         let own = overview.workspace(1);
         overview.carry(1, (1277., 400.));
         if escape {
-            [true, false].map(|pressed| overview.desk.control(&Command::Key { code: ESCAPE, pressed }));
+            for pressed in [true, false] {
+                overview.desk.control(&Command::Key { code: ESCAPE, pressed });
+            }
         } else {
             overview.desk.control(&Command::Overview { view: 0 });
         }
