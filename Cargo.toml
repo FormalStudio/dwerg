@@ -29,7 +29,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "20d6daf4b50589b055878f86c085b8d42fc45841", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "6432578b529c4add1bb5ec44e8347d844decc03b", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev", "xwayland"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
@@ -82,6 +82,8 @@ wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
 # The size of a buffer of a connection is there from 1.23.
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
+# The version that Smithay is built with.
+x11rb = "0.14"
 xcursor = "0.3"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 zeroize = "1"

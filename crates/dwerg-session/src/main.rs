@@ -28,6 +28,9 @@ enum What {
     /// The session itself, once the user's login shell has read its files.
     #[command(hide = true)]
     Lead,
+    /// Tells the programs of the session which display X11 apps have.
+    #[command(hide = true)]
+    Display,
     /// Writes how the desktop does on this machine. It names no window, app, file or person.
     Report,
     /// Takes back what the session did to the user's systemd.
@@ -48,6 +51,7 @@ fn main() -> ExitCode {
     let done = match Arguments::parse().what {
         None => leader::through_login_shell(),
         Some(What::Lead) => leader::lead(),
+        Some(What::Display) => restore::set_x11_display(),
         Some(What::Report) => report::report().map(|text| {
             // A reader that has seen enough closes the pipe.
             std::io::stdout().write_all(text.as_bytes()).ok();
