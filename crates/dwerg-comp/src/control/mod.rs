@@ -35,7 +35,6 @@ use crate::{
     fifo::may_tear,
     frame::Log,
     input::{HandEvent, Scroll},
-    lock::Sleep,
     scanout::Scanout,
     xdg::Wish,
 };
@@ -772,7 +771,7 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
-            asleep: self.sleep != Sleep::Awake,
+            asleep: self.sleep.is_some(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),

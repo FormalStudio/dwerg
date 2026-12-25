@@ -21,7 +21,7 @@ use std::{
 };
 
 use async_io::{Async, Timer};
-use dwerg_comp::bus::{Bus, Teller};
+use dwerg_comp::bus::{Bus, News, Teller};
 use rustix::{
     event::{EventfdFlags, eventfd},
     fd::OwnedFd,
@@ -48,8 +48,12 @@ struct Facts {
     nights: AtomicU64,
     /// The one of them that nothing of the session is seen in, so that the machine need not wait any longer.
     may_sleep: AtomicU64,
+    /// The one of them that the compositor wants to know of whether it still comes.
+    asked: AtomicU64,
     /// Wakes the thread.
     changed: Async<OwnedFd>,
+    /// The compositor has asked.
+    asks: Async<OwnedFd>,
     /// The machine is to sleep.
     suspend: Async<OwnedFd>,
     /// It is to be turned off.
@@ -67,6 +71,11 @@ impl Bus for Told {
     fn may_sleep(&mut self, night: u64) {
         self.0.may_sleep.store(night, Ordering::Release);
         wake(&self.0.changed);
+    }
+
+    fn is_asleep(&mut self, night: u64) {
+        self.0.asked.store(night, Ordering::Release);
+        wake(&self.0.asks);
     }
 
     fn suspend(&mut self) {
@@ -91,9 +100,9 @@ async fn woken(event: &Async<OwnedFd>) -> io::Result<()> {
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let event = || Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-    let (locked, nights, may_sleep) = Default::default();
-    let [changed, suspend, power_off] = [event()?, event()?, event()?];
-    let facts = Arc::new(Facts { locked, nights, may_sleep, changed, suspend, power_off });
+    let (locked, nights, may_sleep, asked) = Default::default();
+    let [changed, asks, suspend, power_off] = [event()?, event()?, event()?, event()?];
+    let facts = Arc::new(Facts { locked, nights, may_sleep, asked, changed, asks, suspend, power_off });
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
     Ok(Box::new(told))
@@ -112,6 +121,10 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
                 match ended {
                     Ok(()) => return,
                     Err(error) => tracing::warn!("logind: {error}"),
+                }
+                // Nobody else will say so.
+                if !teller.tell(News::Woke) {
+                    return;
                 }
             }
             Err(error) => tracing::warn!("no system bus: {error}"),

@@ -83,6 +83,8 @@ impl Inhibitor {
 #[derive(Clone, Default)]
 struct Asked {
     inhibitors: Arc<Mutex<Vec<Inhibitor>>>,
+    /// Whether it still says that the machine is about to sleep, when it is asked.
+    prepares: Arc<Mutex<bool>>,
     suspends: Arc<Mutex<u32>>,
     ends: Arc<Mutex<u32>>,
 }
@@ -123,6 +125,11 @@ impl Manager {
 
     fn power_off(&self, _interactive: bool) {
         *self.0.ends.lock().unwrap() += 1;
+    }
+
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn preparing_for_sleep(&self) -> bool {
+        *self.0.prepares.lock().unwrap()
     }
 
     #[zbus(signal)]
@@ -365,9 +372,63 @@ impl Bus for Slow {
         self.1.borrow_mut().push(night);
     }
 
+    fn is_asleep(&mut self, night: u64) {
+        self.0.borrow_mut().is_asleep(night);
+    }
+
     fn suspend(&mut self) {}
 
     fn power_off(&mut self) {}
+}
+
+impl Machine {
+    /// Turns for a moment, in which nothing is to happen.
+    fn rests(&mut self) {
+        let begin = Instant::now();
+        self.until("nothing comes of that", |_| begin.elapsed() > Duration::from_millis(300));
+    }
+}
+
+/// logind can wait for another program for longer than the keyboard is away.
+#[test]
+fn nobody_gets_in_while_logind_says_that_the_machine_still_goes_to_sleep() {
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let (mut bus, nights) = (None, Rc::new(RefCell::new(Vec::new())));
+    let mut machine = Machine::with(dir, Some("7"), |real| {
+        let real = Rc::new(RefCell::new(real));
+        bus = Some(real.clone());
+        Box::new(Slow(real, nights.clone()))
+    });
+    let bus = bus.unwrap();
+    machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    for (round, says) in [true, false].into_iter().enumerate() {
+        logind.sleeps(true);
+        *logind.asked.prepares.lock().unwrap() = true;
+        machine.until("it could sleep", |_| nights.borrow().len() == round + 1);
+        let night = nights.borrow()[round];
+        bus.borrow_mut().is_asleep(night);
+        machine.rests();
+        key(&mut machine.compositor, ENTER, true);
+        key(&mut machine.compositor, ENTER, false);
+        machine.rests();
+        assert!(machine.compositor.state().is_locked());
+        *logind.asked.prepares.lock().unwrap() = false;
+        bus.borrow_mut().is_asleep(night - 1);
+        machine.rests();
+        key(&mut machine.compositor, ENTER, true);
+        key(&mut machine.compositor, ENTER, false);
+        machine.rests();
+        assert!(machine.compositor.state().is_locked(), "that was about another one");
+        if says {
+            bus.borrow_mut().is_asleep(night);
+            machine.unlock();
+            logind.sleeps(false);
+        }
+    }
+    drop(daemon);
+    machine.unlock();
 }
 
 #[test]

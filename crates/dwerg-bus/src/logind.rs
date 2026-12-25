@@ -29,6 +29,10 @@ trait Manager {
 
     fn power_off(&self, interactive: bool) -> zbus::Result<()>;
 
+    /// Whether it is between the two signals of [`Self::prepare_for_sleep`].
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn preparing_for_sleep(&self) -> zbus::Result<bool>;
+
     /// True before the machine sleeps, and false when it is awake again or did not sleep after all.
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
@@ -112,6 +116,22 @@ pub async fn serve(
             woken(&facts.changed).await?;
         }
     };
+    let tells_of_sleep = async {
+        loop {
+            woken(&facts.asks).await?;
+            let asked = facts.asked.load(Ordering::Acquire);
+            match manager.preparing_for_sleep().await {
+                // What was so before a signal that was heard meanwhile is so no more.
+                _ if night.get() != Some(asked) => {}
+                Ok(still) => {
+                    if !teller.tell(if still { News::Sleeps(asked) } else { News::Woke }) {
+                        return Ok(());
+                    }
+                }
+                Err(error) => tracing::warn!("logind does not say whether the machine sleeps: {error}"),
+            }
+        }
+    };
     // The answer can come after the sleep, and until then others wait to be told something.
     let sends_to_sleep = async {
         loop {
@@ -129,5 +149,6 @@ pub async fn serve(
             }
         }
     };
-    first(first(locks, nights), first(tells, first(sends_to_sleep, turns_off))).await
+    let hears = first(locks, first(nights, tells_of_sleep));
+    first(hears, first(tells, first(sends_to_sleep, turns_off))).await
 }

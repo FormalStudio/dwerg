@@ -8,9 +8,13 @@ use dwerg_settings::{Action, Lid, PowerButton};
 
 use crate::{State, TimerId, backend::OutputInfo};
 
-/// How long the lock cannot be ended, and nothing is heard of a hand, before the machine sleeps. On most machines this clock
-/// stands still while it does, so what takes longer is no sleep. On the others the end of it comes with the wake.
+/// How long nothing is heard of a hand before the machine sleeps, and how often logind is asked after that whether it still
+/// will. On most machines this clock stands still while it does.
 const FALLS_ASLEEP: Duration = Duration::from_secs(10);
+
+/// logind has so long to say whether the machine is still about to sleep. Without an answer it is awake: nobody is locked out
+/// because a bus is dead.
+const ANSWERS: Duration = Duration::from_secs(5);
 
 /// A monitor can lose its link for so long and come back. Only then the closed lid is alone.
 const LOST: Duration = Duration::from_secs(3);
@@ -18,54 +22,82 @@ const LOST: Duration = Duration::from_secs(3);
 /// The press of the power button that wakes the machine can be heard once it is awake, and must not have it sleep again.
 const WAKES: Duration = Duration::from_secs(1);
 
-/// Where the machine is on its way to sleep.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Sleep {
-    #[default]
-    Awake,
-    /// It waits until every display shows the lock. With the number of this sleep.
-    Waits(TimerId, u64),
-    /// It may sleep at any moment, until it wakes.
-    Falls(TimerId),
+/// A sleep, from when logind says that it comes until the machine is awake again or did not sleep after all. The lock cannot be
+/// ended in it.
+pub(crate) struct Night {
+    number: u64,
+    /// logind has heard that nothing of the session is seen.
+    may: bool,
+    /// Nothing is heard of a hand.
+    closed: bool,
+    /// What comes next if nothing is heard of logind.
+    next: TimerId,
 }
 
 impl State {
-    /// The machine is about to sleep, and waits a few seconds at most for us to say that it may.
-    pub(crate) fn goes_to_sleep(&mut self, night: u64) {
+    /// The machine is about to sleep, and waits a few seconds at most for us to say that it may. Said again when logind was
+    /// asked whether it still is.
+    pub(crate) fn goes_to_sleep(&mut self, number: u64) {
+        if self.sleep.as_ref().is_some_and(|night| night.number == number) {
+            return self.next_in_sleep(FALLS_ASLEEP, Self::ask_about_sleep);
+        }
         self.woke();
         self.lock();
         // The kernel lets go of what is held when it goes to sleep, which looks like a hand.
         self.close_devices();
-        // Nobody can type anything until they are open again, so that does not hang on another program for ever.
-        let end = self.after(FALLS_ASLEEP, |state| {
-            tracing::info!("nobody has said yet that the machine is awake, or that it did not sleep");
-            state.woke();
-        });
-        self.sleep = Sleep::Waits(end, night);
+        let next = self.after(FALLS_ASLEEP, Self::ask_about_sleep);
+        self.sleep = Some(Night { number, may: false, closed: true, next });
         self.lets_sleep();
+    }
+
+    /// It takes long. Whoever is there can type again, and lead to another terminal, but the session would still be seen when
+    /// the machine wakes if it were unlocked now.
+    fn ask_about_sleep(&mut self) {
+        self.open_hands();
+        let Some(night) = &self.sleep else { return };
+        let number = night.number;
+        tracing::info!("nobody has said yet that the machine is awake, or that it did not sleep");
+        self.tell_bus(|bus| bus.is_asleep(number));
+        self.next_in_sleep(ANSWERS, Self::woke);
+    }
+
+    fn next_in_sleep(&mut self, wait: Duration, then: fn(&mut Self)) {
+        let next = self.after(wait, then);
+        if let Some(night) = &mut self.sleep {
+            let before = std::mem::replace(&mut night.next, next);
+            self.cancel(before);
+        }
     }
 
     /// Lets the machine sleep once nothing of the session is seen, or when there is no lock to wait for. The displays that
     /// another session has wake with its picture, and show the lock first when they come back.
     pub(crate) fn lets_sleep(&mut self) {
-        if let Sleep::Waits(end, night) = self.sleep
-            && (self.shows_lock() || !self.is_locked() || self.backend.is_away())
+        let is_ready = self.shows_lock() || !self.is_locked() || self.backend.is_away();
+        if let Some(night) = &mut self.sleep
+            && is_ready
+            && !std::mem::replace(&mut night.may, true)
         {
-            self.sleep = Sleep::Falls(end);
-            self.tell_bus(|bus| bus.may_sleep(night));
+            let number = night.number;
+            self.tell_bus(|bus| bus.may_sleep(number));
         }
     }
 
     /// The machine is awake again, or did not sleep after all.
     pub(crate) fn woke(&mut self) {
-        if let Sleep::Waits(end, _) | Sleep::Falls(end) = std::mem::take(&mut self.sleep) {
-            self.cancel(end);
+        self.open_hands();
+        if let Some(night) = self.sleep.take() {
+            self.cancel(night.next);
             self.lock.woke = Some(self.now());
-            if !self.backend.is_away() {
-                self.reopen_devices();
-            }
             self.redraw_all();
             self.lock.objects.iter().for_each(DwergLockV1::woke);
+        }
+    }
+
+    /// Hears the hands again, when they were closed for a sleep. Another session keeps them if it has them now.
+    fn open_hands(&mut self) {
+        let was_closed = self.sleep.as_mut().is_some_and(|night| std::mem::take(&mut night.closed));
+        if was_closed && !self.backend.is_away() {
+            self.reopen_devices();
         }
     }
 

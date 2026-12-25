@@ -117,18 +117,22 @@ fn nobody_gets_in_from_when_the_machine_goes_to_sleep_until_it_wakes() {
 }
 
 #[test]
-fn hands_come_back_when_nobody_says_that_the_machine_is_awake() {
+fn a_sleep_ends_when_nobody_says_that_the_machine_still_goes_to_sleep() {
     let desk = Desk::start(&["640x480"]);
     lock(&desk);
     desk.advance(ms(100));
     for says in [true, false] {
         desk.control(&Command::Sleeps(true));
-        desk.advance(ms(9000));
-        assert!(desk.report().asleep, "it waits for the wake");
+        for _ in 0..5 {
+            desk.advance(ms(14_000));
+            assert!(desk.report().asleep, "it was asked for 4 s ago");
+            // That it still does is the answer.
+            desk.control(&Command::Sleeps(true));
+        }
         if says {
             desk.control(&Command::Sleeps(false));
         } else {
-            desk.advance(ms(1500));
+            desk.advance(ms(15_500));
         }
         assert!(!desk.report().asleep);
         assert!(desk.report().locked.0);

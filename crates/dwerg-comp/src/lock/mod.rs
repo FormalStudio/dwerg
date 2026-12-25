@@ -25,7 +25,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-pub(crate) use self::sleep::Sleep;
+pub(crate) use self::sleep::Night;
 use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as
@@ -297,7 +297,7 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
                 object.wait(wait.as_millis() as u32);
             }
             dwerg_lock_v1::Request::Unlock => {
-                if state.sleep != Sleep::Awake {
+                if state.sleep.is_some() {
                     tracing::info!("the machine falls asleep, so the lock is asked for again when it wakes");
                     state.lock_tries(Duration::ZERO, false);
                     // It ends this connection, which libwayland cannot do in the middle of a request on it.
