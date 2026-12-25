@@ -125,7 +125,8 @@ impl Themes {
 
     /// The theme of GTK 3 in a style. Not every one has a dark one beside it.
     fn gtk3(&self, name: &str, dark: bool) -> Option<String> {
-        // These are in GTK itself.
+        // GTK has these itself, but for `Adwaita-dark`: that is in `gnome-themes-extra`, and GTK is light without it, in GNOME
+        // as well.
         const BUILT_IN: [[&str; 2]; 2] = [["Adwaita", "Adwaita-dark"], ["HighContrast", "HighContrastInverse"]];
         if let Some(both) = BUILT_IN.iter().find(|both| both.contains(&name)) {
             return Some(if dark { both[1] } else { name }.into());
