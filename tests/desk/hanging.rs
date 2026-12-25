@@ -3,7 +3,7 @@
 use std::{
     os::unix::process::ExitStatusExt,
     process::{Child, Command as Process},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dwerg_comp::control::Report;
@@ -14,6 +14,25 @@ use crate::stage::*;
 struct App(Child);
 
 impl App {
+    fn start(stage: &Stage) -> Self {
+        let app = Self(Process::new(program("dwerg-window")).arg(stage.desk.socket()).spawn().unwrap());
+        stage.desk.until("the app has its window", |report| report.windows.len() == 1);
+        stage.settle();
+        app
+    }
+
+    /// Waits until its process is gone, and gives the signal that ended it.
+    fn ends(&mut self) -> Option<i32> {
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(30) {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status.signal();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the app goes on");
+    }
+
     fn signal(&self, name: &str) {
         let sent = Process::new("kill").args([name, &self.0.id().to_string()]).status().unwrap();
         assert!(sent.success());
@@ -34,6 +53,10 @@ fn dialog(report: &Report) -> Option<[f64; 4]> {
 /// Presses on the window, and lets the time go by that the app has.
 fn use_it(stage: &Stage) {
     stage.click(LEFT);
+    pass_the_limit(stage);
+}
+
+fn pass_the_limit(stage: &Stage) {
     for _ in 0..6 {
         stage.desk.advance(Duration::from_secs(1));
     }
@@ -43,9 +66,7 @@ fn use_it(stage: &Stage) {
 fn an_app_that_is_stopped_has_a_dialog_until_it_goes_on_or_is_ended() {
     let stage =
         Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
-    let mut app = App(Process::new(program("dwerg-window")).arg(stage.desk.socket()).spawn().unwrap());
-    stage.desk.until("the app has its window", |report| report.windows.len() == 1);
-    stage.settle();
+    let mut app = App::start(&stage);
     let whole = stage.desk.capture(1);
     stage.point(500., 300.);
 
@@ -71,13 +92,30 @@ fn an_app_that_is_stopped_has_a_dialog_until_it_goes_on_or_is_ended() {
     click(0.75);
     stage.rest(|report| dialog(report).is_none());
     assert!(app.0.try_wait().unwrap().is_none());
-    for _ in 0..6 {
-        stage.desk.advance(Duration::from_secs(1));
-    }
+    pass_the_limit(&stage);
     stage.rest(|report| dialog(report).is_some());
     stage.settle();
     click(0.25);
-    assert_eq!(app.0.wait().unwrap().signal(), Some(9));
+    assert_eq!(app.ends(), Some(9));
     stage.desk.until("its window is gone", |report| report.windows.is_empty());
     stage.rest(|report| dialog(report).is_none());
+}
+
+#[test]
+fn the_keyboard_waits_and_ends_too() {
+    let stage =
+        Scene { outputs: &["1280x720"], apps: &[("Notes", "text-editor")], windows: &[], ..Scene::default() }.open();
+    let mut app = App::start(&stage);
+    stage.point(500., 300.);
+    app.signal("-STOP");
+    use_it(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    stage.key(ESCAPE);
+    stage.rest(|report| dialog(report).is_none());
+    assert!(app.0.try_wait().unwrap().is_none());
+    pass_the_limit(&stage);
+    stage.rest(|report| dialog(report).is_some());
+    stage.key(TAB);
+    stage.key(ENTER);
+    assert_eq!(app.ends(), Some(9));
 }

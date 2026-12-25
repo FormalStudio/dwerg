@@ -37,6 +37,7 @@ use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
     desktop::Layer,
+    input::hotkeys::is_shells,
     lock::LockObject,
     output::Reserver,
     state::ClientState,
@@ -246,9 +247,10 @@ impl State {
         self.shell.surfaces.iter().map(info).collect()
     }
 
-    /// The switcher in the scene, also while it goes away.
+    /// The switcher that is open, also while it goes away.
     pub(crate) fn switcher_node(&self) -> Option<NodeId> {
-        self.shell.surfaces.iter().find(|s| s.role == Role::Switcher)?.node
+        let seen = |s: &&RoleSurface| s.role == Role::Switcher && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().find(seen)?.node
     }
 
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
@@ -300,7 +302,8 @@ impl State {
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
-        if pending.ready.is_some() && pending.ready == s.update {
+        let answers = pending.ready.is_some() && pending.ready == s.update;
+        if answers {
             s.update = None;
         }
         if pending.resize {
@@ -320,6 +323,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers {
+            self.click_was_heard(root);
+        }
         self.handed_over(root);
         true
     }
@@ -553,7 +559,7 @@ impl State {
         let s = &self.shell.surfaces[i];
         let rests = s.fixed.is_none() && !s.open && s.motion.is_none();
         let to = match s.role {
-            Role::Switcher => self.output_of_switcher(),
+            Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
             _ => self.output_in_use(),
         };
@@ -689,7 +695,7 @@ impl State {
         }
         // It may be about to open.
         let on_switcher = on.is_some_and(|i| self.shell.surfaces[i].role == Role::Switcher);
-        closed | (!on_switcher && self.cancel_switch(Reason::Pointer))
+        closed | (!on_switcher && self.end_held(Reason::Pointer))
     }
 
     /// The popup of the shell that is open.
@@ -706,6 +712,14 @@ impl State {
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
     pub(crate) fn is_modal(&self) -> bool {
         self.is_locked() || self.dialog().is_some()
+    }
+
+    /// Whether what has the keyboard asks the user on behalf of the desktop. A program that types there would answer for the
+    /// user, and an input method would hear the answer. All of the shell's does, a new role as well, apart from the search
+    /// entry: keys choose and press in the others. That one has a field in use says nothing, as GPUI says it of each.
+    pub(crate) fn asks_for_desktop(&self, focus: Option<&WlSurface>) -> bool {
+        let is_search = |of: &WlSurface| self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *of);
+        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !is_search(focus))
     }
 
     /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.

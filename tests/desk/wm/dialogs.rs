@@ -6,12 +6,18 @@ use wayland_protocols::xdg::{
     dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1, shell::client::xdg_toplevel::ResizeEdge,
 };
 
-use super::{BLUE, GREEN, LEFT, answer, app, asked, button, carry, drag, ms, place, pointer, pull};
+use super::{
+    BLUE, GREEN, LEFT,
+    acts::{ALT, ENTER, F7, RIGHT, keys},
+    answer, app, asked, button, carry, drag, ms, place, pointer, pull,
+};
 use crate::windows::{
     click,
     client::{App, Window},
     window_at,
 };
+
+const SUPER: u32 = 125;
 
 /// A blue window of 600 by 400 at 200, 100, and a green dialog of 200 by 100 of it.
 fn dialog(desk: &Desk, app: &mut App) -> [Window; 2] {
@@ -71,6 +77,98 @@ fn a_window_and_its_modal_dialog_go_together_and_only_the_dialog_is_used() {
     app.sync();
     desk.frame();
     assert_eq!(place(&desk, 2), [370., 250., 260., 100.]);
+}
+
+#[test]
+fn the_keys_carry_a_window_with_its_dialog() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let _windows = dialog(&desk, &mut app);
+    assert_eq!(used(&desk), 2);
+    keys(&desk, &[ALT, F7]);
+    keys(&desk, &[RIGHT]);
+    keys(&desk, &[ENTER]);
+    assert_eq!((place(&desk, 1), place(&desk, 2)), ([210., 100., 600., 400.], [410., 250., 200., 100.]));
+}
+
+#[test]
+fn nobody_takes_a_window_out_of_fullscreen_by_its_dialog() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let [window, dialog] = dialog(&desk, &mut app);
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    let stays = |how: &str| {
+        let places = (place(&desk, 1), place(&desk, 2));
+        assert_eq!(places, ([0., 0., 1280., 800.], [540., 350., 200., 100.]), "{how}");
+        assert_eq!(desk.report().fullscreen, [1], "{how}");
+    };
+    stays("before");
+    keys(&desk, &[ALT, F7]);
+    keys(&desk, &[RIGHT]);
+    stays("the keys");
+    keys(&desk, &[ENTER]);
+    carry(&desk, &mut app, &dialog, (550., 360.), (750., 460.));
+    stays("its app");
+    desk.control(&Command::Key { code: SUPER, pressed: true });
+    pointer(&desk, 550., 360.);
+    button(&desk, true);
+    pointer(&desk, 650., 410.);
+    pointer(&desk, 750., 460.);
+    button(&desk, false);
+    desk.control(&Command::Key { code: SUPER, pressed: false });
+    stays("the key with the pointer");
+}
+
+#[test]
+fn a_dialog_is_attached_for_as_long_as_its_app_says_that_it_has_to_be_answered() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (200., 100.), (600, 400), BLUE);
+    let dialog = app.bare_window();
+    dialog.toplevel.set_parent(Some(&window.toplevel));
+    app.paint(&dialog.surface, (200, 100), GREEN);
+    dialog.surface.commit();
+    let hint = app.bind::<XdgWmDialogV1>().get_xdg_dialog(&dialog.toplevel, &app.handle, ());
+    let mut then = || {
+        app.sync();
+        desk.advance(ms(600));
+        blue(&desk)
+    };
+    assert_eq!(then(), 0xe4);
+    hint.set_modal();
+    assert!(then() < 165);
+    hint.unset_modal();
+    assert_eq!(then(), 0xe4);
+}
+
+#[test]
+fn a_window_is_not_dark_behind_a_dialog_that_is_minimized() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let [_window, dialog] = dialog(&desk, &mut app);
+    desk.advance(ms(600));
+    assert!(blue(&desk) < 165);
+    dialog.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(600));
+    assert_eq!(blue(&desk), 0xe4);
+}
+
+#[test]
+fn a_window_behind_its_dialog_is_as_dark_at_once_on_a_display_that_comes_back() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let _windows = dialog(&desk, &mut app);
+    desk.advance(ms(600));
+    let dark = blue(&desk);
+    desk.control(&Command::Disconnect { output: 1 });
+    desk.advance(ms(100));
+    desk.control(&Command::Connect { output: "1280x800".into() });
+    desk.advance(ms(50));
+    let [left, top, ..] = place(&desk, 1);
+    assert_eq!(desk.capture(2).at(left as u32 + 10, top as u32 + 10)[2], dark);
 }
 
 #[test]

@@ -219,6 +219,32 @@ fn the_keys_are_taken_back_from_an_app_that_is_without_an_inhibitor_just_then() 
 
 /// One that wants the keys back could hand the focus to and fro otherwise.
 #[test]
+fn an_app_gets_its_keys_back_however_the_user_comes_back_to_it() {
+    for (windows, clicks) in [("", true), ("raise = \"never\"", true), ("focus = \"sloppy\"", false)] {
+        let desk = Desk::start(&["640x480"]);
+        let mut shell = follower(&desk);
+        let [mut one, mut other] = [app(&desk), app(&desk)];
+        window_at(&desk, &mut other, "org.example.Other", (300., 100.), (100, 100), GREEN);
+        let window = open(&desk, &mut one, "org.example.Machine");
+        let inhibitor = wants_all(&mut one, &window);
+        shell.answer(1, Answer::Allow);
+        desk.control(&Command::Settings { toml: format!("windows = {{ {windows} }}") });
+        assert!(has_all(&mut one, &inhibitor), "{windows}");
+        press(&desk, &[SUPER, ESCAPE]);
+        assert!(!has_all(&mut one, &inhibitor), "{windows}");
+        for x in [350., 150.] {
+            if clicks {
+                click(&desk, x, 150.);
+            } else {
+                desk.control(&Command::Pointer { x, y: 150. });
+                desk.advance(ms(100));
+            }
+        }
+        assert!(has_all(&mut one, &inhibitor), "{windows}");
+    }
+}
+
+#[test]
 fn an_app_that_gives_the_focus_away_does_not_get_its_keys_back_with_that() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = follower(&desk);

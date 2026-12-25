@@ -6,10 +6,11 @@ pub(crate) mod asked;
 mod behind;
 mod effects;
 mod hand;
+pub(crate) mod held;
 mod hover;
 mod mark;
 mod pull;
-mod rules;
+pub(crate) mod rules;
 mod sizes;
 mod snap;
 mod switch;
@@ -37,8 +38,11 @@ pub struct Wm {
     /// The windows that a dialog keeps from being used.
     behind: BTreeSet<WindowId>,
     asked_for_life: Vec<answers::Asked>,
-    /// The focus goes to what is under the pointer then.
+    /// The pointer went to another window, and the focus goes there when it rests.
+    crossed: bool,
     rests: Option<TimerId>,
+    /// The window that got the focus by the pointer comes to the front then.
+    raises: Option<TimerId>,
     /// How long each answer to a size took while a border was pulled.
     #[cfg(feature = "test-control")]
     pub(crate) answers: Vec<(WindowId, std::time::Duration)>,

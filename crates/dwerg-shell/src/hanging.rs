@@ -62,21 +62,22 @@ impl Hanging {
         let name_of_dialog = id.to_string().into();
         let options =
             SurfaceOptions { role: Role::WindowDialog, name: name_of_dialog, display: None, size: size(WIDTH, px(1.)) };
-        let surface = open_surface(cx, options, listener, |window, cx| {
-            let texts = [words::NOT_RESPONDING.into(), dialog::plain(&name), words::WAIT_OR_END.into()];
-            let height = dialog::height(&texts, &Look::of(cx).desktop.on(window), window);
-            window.resize(size(WIDTH, height));
-            cx.new(|cx| Dialog {
-                desktop,
-                window: id,
-                texts,
-                all: cx.focus_handle(),
-                buttons: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
-            })
-        })?;
+        let texts: Texts = [words::NOT_RESPONDING.into(), dialog::plain(&name), words::WAIT_OR_END.into()];
+        let dialog = cx.new(|cx| Dialog {
+            desktop,
+            window: id,
+            texts: texts.clone(),
+            all: cx.focus_handle(),
+            buttons: [(); 2].map(|()| cx.focus_handle().tab_stop(true)),
+        });
+        let all = dialog.read(cx).all.clone();
+        let surface = open_surface(cx, options, listener, move |_, _| dialog)?;
         surface.role().set_radius(RADIUS.into());
         let opens = surface.clone();
-        surface.window().update(cx, |_, window, _| window.on_next_frame(move |_, _| opens.open()))?;
+        surface.window().update(cx, |_, window, cx| {
+            let height = dialog::height(&texts, &Look::of(cx).desktop.on(window), window);
+            dialog::open(height, &all, window, cx, move |_| opens.open());
+        })?;
         self.open.insert(id, surface);
         Ok(())
     }
@@ -93,7 +94,7 @@ struct Dialog {
     desktop: Entity<Desktop>,
     window: u32,
     texts: Texts,
-    /// Its own, which it begins with: what is typed into the window presses no button.
+    /// See [`dialog::open`].
     all: FocusHandle,
     /// To end the app, and to wait.
     buttons: [FocusHandle; 2],

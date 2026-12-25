@@ -351,7 +351,14 @@ fn a_pressed_column_comes_into_view_when_the_hand_is_up() {
         let mut other = desktop.clone();
         other.apply(Command::ActivateWindow(w(3)));
 
-        desktop.apply(Command::Press(w(3)));
+        let mut lower = desktop.clone();
+        lower.apply(Command::Press { window: w(3), raise: false });
+        assert_eq!(
+            (lower.focus(), view(&lower), x(&lower, 3)),
+            (Some(w(3)), was.0, was.1),
+            "it stays in its place too"
+        );
+        desktop.apply(Command::Press { window: w(3), raise: true });
         assert_eq!((desktop.focus(), view(&desktop), x(&desktop, 3)), (Some(w(3)), was.0, was.1));
         // Nor when something else happens meanwhile.
         desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(9) }));
@@ -368,10 +375,10 @@ fn a_pressed_column_comes_into_view_when_the_hand_is_up() {
 #[test]
 fn a_key_moves_the_strip_also_while_a_button_is_down() {
     let mut desktop = laid(&Row, 6);
-    desktop.apply(Command::Press(w(5)));
+    desktop.apply(Command::Press { window: w(5), raise: true });
     desktop.apply(Command::ActivateWindow(w(1)));
     assert_eq!(x(&desktop, 1).0, 0.);
-    desktop.apply(Command::Press(w(2)));
+    desktop.apply(Command::Press { window: w(2), raise: true });
     let to = desktop.strip(first(&desktop)).unwrap().stops[3];
     scroll(&mut desktop, to);
     assert_eq!(view(&desktop), to);

@@ -76,6 +76,7 @@ use crate::{
     work::{Done, FORMATS, Lock, Preparation, Refusal, Work, now},
 };
 
+pub use crate::signals::hold as hold_signals;
 #[cfg(feature = "test-control")]
 pub use crate::{priority::is_raised, work::would_light};
 
@@ -140,6 +141,8 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
             SessionEvent::PauseSession => {
                 state.close_devices();
                 with(state, |tty, news| tty.pause(news));
+                // The machine may wait for a display that nobody can draw on now.
+                state.note_power();
             }
             SessionEvent::ActivateSession => {
                 with(state, |tty, news| tty.resume(news));
@@ -156,6 +159,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         };
         if let Err(error) = state.open_devices(&seat, LibinputSessionInterface::from(session), switch) {
             tracing::error!(%error, "there are no keyboards and mice");
+            state.lid_began(false);
         }
     });
     handle
@@ -829,6 +833,10 @@ impl Backend for Tty {
 
     fn shows_gone(&self) -> bool {
         self.card.displays.shows_gone()
+    }
+
+    fn is_away(&self) -> bool {
+        self.card.displays.paused()
     }
 
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {

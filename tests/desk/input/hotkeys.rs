@@ -22,7 +22,7 @@ use crate::windows::{
 const SYM_A: u32 = 0x61;
 const SYM_C: u32 = 0x63;
 const SYM_GRAVE: u32 = 0x60;
-const SYM_X: u32 = 0x78;
+pub const SYM_X: u32 = 0x78;
 const SYM_Z: u32 = 0x7a;
 pub const SYM_F9: u32 = 0xffc6;
 const SYM_KP_1: u32 = 0xffb1;

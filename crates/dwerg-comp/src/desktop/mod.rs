@@ -17,7 +17,7 @@ const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
 use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
-use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
+use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId, WindowState};
 use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
@@ -207,7 +207,11 @@ impl State {
         // Windows that open and close by themselves have other commands.
         let goes = matches!(
             command,
-            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+            Command::ActivateWindow(_)
+                | Command::Press { .. }
+                | Command::Focus(_)
+                | Command::Scroll { .. }
+                | Command::ActivateWorkspace(_)
         );
         let from = self.desktop.layout.focus();
         self.apply_for_an_app(command);
@@ -218,20 +222,23 @@ impl State {
 
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, mut command: Command) {
-        self.rule_video(&mut command);
+        self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press { window: id, .. } if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
         self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        let form = |state: WindowState| (state.minimized, state.maximized, state.fullscreen);
         if let Command::SetState { window, state } = command
-            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+            && self.desktop.layout.window(window).is_some_and(|window| form(window.state) != form(state))
         {
             self.window_leaves_hand(window);
         }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
+            // A workspace without windows can have got another layout.
+            self.tell_shell(&[]);
             return if picked {
                 self.refresh_focus()
             };
@@ -265,10 +272,12 @@ impl State {
             }
         }
         self.follow_sizes(&changes, before);
+        self.look_at_place_of_held();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();
         }
+        self.fit_videos();
         self.refresh_focus();
         self.redraw_all();
     }
@@ -423,6 +432,7 @@ mod tests {
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
                 listed: true,
+                sized: false,
                 floats: None,
                 modal: false,
             }));

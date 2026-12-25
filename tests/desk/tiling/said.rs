@@ -45,3 +45,29 @@ fn columns_are_as_wide_and_stand_where_the_file_has_them() {
     tiles.rest();
     assert_eq!(place(&tiles.desk, 2)[0], 320.);
 }
+
+#[test]
+fn a_display_has_the_layout_that_the_file_has_for_its_monitor() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 2);
+    let mine = "[[display]]\nmodel = \"Headless 1\"\nlayout = \"dwindle\"\n";
+    say(&mut tiles, mine);
+    assert_eq!(places(&tiles), [[0., 0., 640., 800.], [640., 0., 640., 800.]]);
+
+    // The shell can set another one over it, and take that back.
+    for (layout, width) in [(Some("scrolling"), 640.), (Some("free"), 300.), (None, 640.)] {
+        tiles.model.set_output_layout(1, layout.map(Into::into));
+        tiles.shell.sync();
+        tiles.answer();
+        tiles.rest();
+        assert_eq!(place(&tiles.desk, 2)[2], width, "{layout:?}");
+    }
+
+    // One for a monitor that comes later: the windows that go there get one size, that of its layout.
+    say(&mut tiles, &format!("{mine}[[display]]\nconnector = \"HEADLESS-2\"\nlayout = \"scrolling\""));
+    let heard = tiles.heard();
+    tiles.desk.control(&Command::Swap { output: 1, by: "1600x1000@60".into() });
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(places::<2>(&tiles).map(|[_, _, width, height]| (width, height)), [(800., 1000.); 2]);
+    assert_eq!(tiles.heard().iter().zip(heard).map(|(now, was)| now - was).collect::<Vec<_>>(), [1, 1]);
+}
