@@ -100,11 +100,35 @@ pub fn button_height(style: &Style) -> Pixels {
 
 /// An app's name in one line that turns nothing round.
 pub fn plain(name: &str) -> SharedString {
-    let is_plain = |letter: &char| {
-        let hidden = matches!(letter, '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}');
-        !letter.is_control() && !hidden
+    let name = clean(name, LONGEST);
+    if name.is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
+}
+
+/// What another program has written, in one line that turns nothing round and ends after so many letters.
+pub fn clean(text: &str, longest: usize) -> String {
+    let is_hidden = |letter: &char| {
+        letter.is_control()
+            || matches!(letter, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
     };
-    let name: String = name.chars().filter(is_plain).take(LONGEST).collect();
-    if name.trim().is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
+    let spaced = text.chars().map(|letter| if letter.is_whitespace() { ' ' } else { letter });
+    let mut letters = spaced.filter(|letter| !is_hidden(letter));
+    let mut kept: String = letters.by_ref().take(longest).collect();
+    if letters.next().is_some() {
+        kept.push('\u{2026}');
+    }
+    kept.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_program_writes_stays_in_its_line_and_turns_nothing_round() {
+        assert_eq!(clean("run `a'\nas \u{202e}toor\u{200b}\u{1b}[1m", 80), "run `a' as toor[1m");
+        assert_eq!(clean("abcdef", 6), "abcdef");
+        assert_eq!(clean("abcdefg", 6), "abcdef\u{2026}");
+        assert_eq!(plain("\u{202e}\n"), words::UNKNOWN_APP);
+    }
 }

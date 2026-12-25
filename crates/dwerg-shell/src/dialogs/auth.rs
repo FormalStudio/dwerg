@@ -35,6 +35,8 @@ use crate::{
 const READ: Duration = Duration::from_millis(500);
 /// How long to wait for a polkit that is not there, at first and at most.
 const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
+/// pkexec has the whole command in its text, which the program that called it has written.
+const LONGEST: usize = 400;
 const AVATAR: Pixels = px(96.);
 /// Where the entry goes after a wrong answer, and how long it takes from one place to the next.
 const SHAKE: [f32; 6] = [0., -6., 6., -6., 6., 0.];
@@ -237,7 +239,7 @@ impl Auth {
             return self.dismiss(cx);
         };
         let cookie = request.cookie.clone();
-        self.message = request.message.clone().into();
+        self.message = dialog::clean(&request.message, LONGEST).into();
         self.who = Some(who);
         self.question = words::PASSWORD.into();
         (self.note, self.opened, self.entered) = (None, None, false);
@@ -320,15 +322,16 @@ impl Auth {
     fn said(&mut self, said: Said, cx: &mut Context<Self>) {
         match said {
             Said::Asks { question, echo } => {
-                let question = question.trim_end().trim_end_matches(':');
+                let question = dialog::clean(&question, LONGEST);
+                let question = question.trim_end_matches(':');
                 self.question = if question.is_empty() { words::PASSWORD.into() } else { question.to_owned().into() };
                 (self.stage, self.asked) = (Stage::Asks { echo }, true);
                 if std::mem::take(&mut self.entered) {
                     self.enter(cx);
                 }
             }
-            Said::Tells(text) => self.note = Some(text.into()),
-            Said::Warns(text) => (self.note, self.warned) = (Some(text.into()), true),
+            Said::Tells(text) => self.note = Some(dialog::clean(&text, LONGEST).into()),
+            Said::Warns(text) => (self.note, self.warned) = (Some(dialog::clean(&text, LONGEST).into()), true),
             Said::Right => return self.answer(true, cx),
             Said::Wrong => {
                 self.secret.clear();

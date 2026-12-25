@@ -52,7 +52,8 @@ pub fn keep_private() {
     set_private(true);
 }
 
-/// The same for as long as it knows one.
+/// The same for as long as it knows one. The shell is not always private, since it would then leave no core dump when it
+/// crashes. Yama keeps the user's other programs from attaching to it before (`ptrace_scope` is 1 in Arch).
 pub fn set_private(on: bool) {
     let behavior = if on { DumpableBehavior::NotDumpable } else { DumpableBehavior::Dumpable };
     if let Err(error) = rustix::process::set_dumpable_behavior(behavior) {
