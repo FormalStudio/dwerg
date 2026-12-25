@@ -10,7 +10,7 @@ use dwerg_render::DeviceId;
 use rustix::fs::Dev;
 use smithay::{
     backend::{
-        allocator::{Format, Fourcc, dmabuf::Dmabuf, format::FormatSet},
+        allocator::{Format, Fourcc, Modifier, dmabuf::Dmabuf, format::FormatSet},
         renderer::ImportDma,
     },
     reexports::{
@@ -75,7 +75,13 @@ fn layouts(own: &Gpu, shows: Option<&Gpu>, plane: Option<&Plane>) -> (FormatSet,
         let shared = Some(both(&own.formats, &other.formats)).filter(is_some);
         return (shared.unwrap_or_else(|| own.formats.clone()), None);
     }
-    let direct = plane.map(|plane| (plane.node, both(&plane.formats, &own.formats)));
+    // Each kind of pixels is also there without a word on its layout. Offered that, a driver takes one that suits itself,
+    // so it is only offered for a plane that names no layouts at all.
+    let direct = plane.map(|plane| {
+        let all = both(&plane.formats, &own.formats);
+        let named: FormatSet = all.iter().filter(|format| format.modifier != Modifier::Invalid).copied().collect();
+        (plane.node, if is_some(&named) { named } else { all })
+    });
     (own.formats.clone(), direct.filter(|(_, formats)| is_some(formats)))
 }
 
@@ -254,8 +260,6 @@ impl DmabufHandler for State {
 
 #[cfg(test)]
 mod tests {
-    use smithay::backend::allocator::Modifier;
-
     use super::*;
 
     const TILED: Modifier = Modifier::I915_y_tiled;
@@ -304,6 +308,14 @@ mod tests {
         let (here, direct) = layouts(&apps, Some(&apps), Some(&plane));
         assert_eq!(modifiers(&here), [TILED, Modifier::Linear]);
         assert_eq!(direct.map(|(node, formats)| (node, modifiers(&formats))), Some((226 << 8, vec![TILED])));
+        let any = |named: &[Modifier]| {
+            let gpu = gpu(0, true, &[TILED, BLOCKS, Modifier::Invalid]);
+            let all: Vec<_> = named.iter().copied().chain([Modifier::Invalid]).collect();
+            let plane = Plane { node: 226 << 8, formats: formats(&all) };
+            layouts(&gpu, Some(&gpu), Some(&plane)).1.map(|(_, formats)| modifiers(&formats))
+        };
+        assert_eq!(any(&[TILED]), Some(vec![TILED]), "the GPU would take blocks, which the plane does not show");
+        assert_eq!(any(&[]), Some(vec![Modifier::Invalid]));
         let (there, direct) = layouts(&apps, Some(&other), Some(&plane));
         assert_eq!(modifiers(&there), [Modifier::Linear]);
         assert!(direct.is_none());
