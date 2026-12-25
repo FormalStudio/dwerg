@@ -285,6 +285,7 @@ impl State {
             state,
             focus: true,
             listed: true,
+            floats: None,
         };
         #[cfg(feature = "test-control")]
         if let Some(wish) = self.xdg.wishes.get(&self.xdg.info(id).app_id) {
