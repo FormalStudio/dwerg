@@ -9,6 +9,7 @@ use dwerg_scene::Value;
 use crate::{
     State,
     input::{HandEvent, ToolDid, ToolEvent},
+    surface::root_of,
 };
 
 /// What went down on a black display and is not up yet.
@@ -25,18 +26,26 @@ pub(super) struct WokenBy {
 
 impl State {
     /// Whether a press lands where nobody sees it: on a display that is off, or all black, with the session behind it that is
-    /// not locked. A key lands where the keyboard is.
+    /// not locked. A key lands on what has the keyboard, which can be a dialog on another display than the focused window.
     pub(crate) fn lands_unseen(&self, event: &HandEvent) -> bool {
         use HandEvent as E;
+        let hidden = |output| self.is_dark(output) || self.is_black(output);
         let output = match event {
-            E::Key { .. } => self.output_with_keys(),
+            E::Key { .. } => match self.keyboard_focus() {
+                None => self.output_with_keys(),
+                Some(surface) => match self.output_of(&root_of(&surface)) {
+                    None => {
+                        return !self.is_locked() && self.desktop.layout().outputs().any(|output| hidden(output.id));
+                    }
+                    known => known,
+                },
+            },
             E::Button { .. } => self.output_at(self.pointer()),
             E::TouchDown { at, .. } => self.output_at(*at),
             E::Tool(tool) => self.output_at(tool.at),
             _ => return false,
         };
-        !self.is_locked()
-            && (self.are_all_dark() || output.is_some_and(|output| self.is_dark(output) || self.is_black(output)))
+        !self.is_locked() && (self.are_all_dark() || output.is_some_and(hidden))
     }
 
     /// Whether the screensaver is all there is on an output.
