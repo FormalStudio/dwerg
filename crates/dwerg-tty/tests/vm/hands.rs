@@ -24,8 +24,8 @@ use wayland_protocols::wp::{
 };
 
 use crate::{
-    away::switch,
-    seat::{OTHER, OURS, Seat, run, terminal, until},
+    away::{moves, switch},
+    seat::{OTHER, OURS, Painter, Seat, run, terminal, until},
     uinput::{Device, KEY, REL, STEP},
     vkms::Card,
 };
@@ -292,9 +292,6 @@ fn fingers_that_are_down_while_the_terminal_is_switched_are_gone() {
 
 /// Goes to the other terminal by its keys, and back.
 fn leaves(keyboard: &mut Device, when: &str) {
-    let lost =
-        || run("journalctl", &["-b", "-o", "cat", "_COMM=dwerg-tty-desk"]).matches("not on the seat any more").count();
-    let before = lost();
     until(&format!("the keys lead to the other terminal {when}"), || {
         for (key, down) in [(CTRL, true), (ALT, true), (F6, true), (F6, false), (ALT, false), (CTRL, false)] {
             press(keyboard, key, down);
@@ -302,8 +299,6 @@ fn leaves(keyboard: &mut Device, when: &str) {
         std::thread::sleep(Duration::from_millis(100));
         (terminal() == OTHER).then_some(())
     });
-    // libseat tells nothing of a seat that is lost and back before it was heard of.
-    until("the compositor knows that the seat is gone", || (lost() > before).then_some(()));
     switch(OURS);
 }
 
@@ -368,4 +363,41 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
         keys(&shell).contains(&(B.into(), false)).then_some(())
     });
     leaves(&mut keyboard, "while a shell hangs with a dialog open");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_terminal_that_comes_back_too_fast_to_be_missed_leaves_nothing_dead() {
+    let mut keyboard = plugged(Device::keyboard("Test Keyboard"));
+    let card = Card::new(1, &[]);
+    let (seat, mut app, _window) = start(&card);
+    let missed = || {
+        let log = run("journalctl", &["--no-pager", "-o", "cat", "-b", "_COMM=dwerg-tty-desk"]);
+        log.matches("devices are opened again").count()
+    };
+    // libseat misses about one in twenty.
+    let before = missed();
+    let mut rounds = 0;
+    while missed() == before {
+        assert!(rounds < 200, "libseat missed none");
+        for key in [CTRL, ALT, F6] {
+            press(&mut keyboard, key, true);
+        }
+        until("the other terminal can be seen", || (terminal() == OTHER).then_some(()));
+        for key in [F6, ALT, CTRL] {
+            press(&mut keyboard, key, false);
+        }
+        std::thread::sleep(Duration::from_millis(rounds % 8 * 10));
+        switch(OURS);
+        app.heard.keyboard.clear();
+        until("it types again", || {
+            tap(&mut keyboard, B);
+            app.sync();
+            keys(&app).contains(&(B.into(), false)).then_some(())
+        });
+        rounds += 1;
+    }
+    let painter = Painter::start(&seat, 0);
+    moves(&seat, &[1]);
+    painter.end();
 }

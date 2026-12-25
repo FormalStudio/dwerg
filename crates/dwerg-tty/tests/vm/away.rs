@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// Waits until each of these displays shows new frames.
-fn moves(seat: &Seat, outputs: &[u32]) {
+pub fn moves(seat: &Seat, outputs: &[u32]) {
     until(&format!("{outputs:?} change"), || {
         seat.act(&dwerg_comp::control::Command::Reset);
         std::thread::sleep(Duration::from_millis(100));
