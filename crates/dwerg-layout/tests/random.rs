@@ -514,11 +514,11 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
             let rests = strip.view >= strip.stops[0] && strip.view <= *strip.stops.last().unwrap();
             assert!(rests || stays, "{strip:?}");
             assert!(strip.columns.windows(2).all(|two| two[1].x == two[0].x + two[0].width + gap), "{strip:?}");
-            // A dialog is in the picture when its window is.
+            // A dialog is in the picture when its window is. On another workspace than it, it moves no strip.
             let column = |window: &Window| {
                 lineage(desktop, window.id)
                     .find_map(|window| strip.column(window.id))
-                    .filter(|_| is_shown(desktop, window.id))
+                    .filter(|_| window.workspace == workspace.id && is_shown(desktop, window.id))
             };
             if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
@@ -1130,4 +1130,29 @@ fn nor_a_seventh() {
 #[test]
 fn nor_an_eighth() {
     run(7000..7038);
+}
+
+/// A dialog that is on every workspace leaves its window behind in a strip.
+#[test]
+fn a_strip_that_is_not_shown_does_not_go_to_the_window_of_a_dialog_that_went_along() {
+    let mut desktop = Desktop::new();
+    let strip = Tiling { layout: &Scrolling, ..Tiling::default() };
+    desktop.apply(Command::SetRules(Rules { count: Count::Fixed(2), tiling: strip, ..Rules::default() }));
+    desktop.apply(Command::SetOutputs(vec![output(1)]));
+    let [first, second] = desktop.workspaces(o(1)).map(|w| w.id).collect::<Vec<_>>()[..] else { panic!() };
+    let mut known = Known::default();
+    let state = WindowState { sticky: true, ..WindowState::default() };
+    let dialog = NewWindow { parent: Some(w(1)), focus: false, state, ..window(7) };
+    let mut goes = |command: Command| {
+        known.learn(&desktop, &command);
+        desktop.apply(command);
+        hold(&desktop, &known);
+        let window = desktop.window(w(7)).map(|window| window.workspace);
+        (desktop.focus(), window, desktop.strip(first).unwrap().view)
+    };
+    (1..=6).for_each(|raw| _ = goes(Command::AddWindow(window(raw))));
+    let (_, _, end) = goes(Command::AddWindow(dialog));
+    assert!(end > 0.);
+    assert_eq!(goes(Command::ActivateWorkspace(second)), (Some(w(7)), Some(second), end));
+    assert_eq!(goes(Command::ActivateWorkspace(first)), (Some(w(7)), Some(first), 0.), "its window is in the picture");
 }
