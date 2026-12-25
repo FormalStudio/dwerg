@@ -8,6 +8,10 @@ use crate::State;
 /// The titles that browsers give a video in a window of its own. Nothing else tells it apart.
 const PICTURES: [&str; 3] = ["Picture-in-Picture", "Picture in picture", "Picture in Picture"];
 
+fn surface_of(size: Size) -> f64 {
+    size.width * size.height
+}
+
 fn hides_others(state: WindowState) -> bool {
     state.maximized || state.fullscreen
 }
@@ -28,7 +32,8 @@ impl State {
     pub(crate) fn rule_window(&mut self, new: &mut NewWindow) {
         let info = self.xdg.info(new.id);
         // Any app can say that title, so not one that would lie over all the others.
-        let mut is_video = PICTURES.contains(&&*info.title) && !hides_others(new.state);
+        let is_small = !hides_others(new.state) && !self.is_large(new.size, new.output);
+        let mut is_video = PICTURES.contains(&&*info.title) && is_small;
         if is_video {
             (new.state.level, new.state.sticky, new.floats) = (Level::Above, true, Some(true));
         }
@@ -61,11 +66,43 @@ impl State {
         self.xdg.set_video(new.id, is_video);
     }
 
-    /// Takes from a video what its title gave it, once it would lie over all the others.
-    pub(crate) fn rule_state(&mut self, id: WindowId, state: &mut WindowState) {
-        if hides_others(*state) && self.xdg.set_video(id, false) {
+    /// Takes from a video what its title gave it, once it or a dialog of it would lie over all the others.
+    pub(crate) fn rule_video(&mut self, command: &mut Command) {
+        let (window, state) = match command {
+            Command::SetState { window, state } => (*window, state),
+            Command::AddWindow(new) => {
+                new.parent.into_iter().for_each(|parent| self.end_video(parent));
+                (new.id, &mut new.state)
+            }
+            Command::SetParent { parent: Some(parent), .. } => return self.end_video(*parent),
+            Command::SetSize { window, size } => {
+                // The user can have it larger.
+                let own = self.desktop.layout().window(*window).map(|window| window.rect.size());
+                let grows = own.is_some_and(|own| surface_of(*size) > surface_of(own));
+                if grows && self.is_large(*size, self.window_output(*window)) {
+                    self.end_video(*window);
+                }
+                return;
+            }
+            _ => return,
+        };
+        if hides_others(*state) && self.xdg.set_video(window, false) {
             (state.level, state.sticky) = (Level::Normal, false);
         }
+    }
+
+    fn end_video(&mut self, window: WindowId) {
+        let Some(state) = self.desktop.layout().window(window).map(|window| window.state) else { return };
+        if self.xdg.set_video(window, false) {
+            let state = WindowState { level: Level::Normal, sticky: false, ..state };
+            self.apply_for_an_app(Command::SetState { window, state });
+        }
+    }
+
+    /// Whether a window of this size covers more than half of what windows have of an output.
+    fn is_large(&self, size: Size, on: Option<OutputId>) -> bool {
+        let area = on.and_then(|on| self.desktop.layout().work_area(on));
+        area.is_some_and(|area| surface_of(size) > surface_of(area.size()) / 2.)
     }
 
     /// The output that a workspace is on.
