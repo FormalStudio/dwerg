@@ -4,10 +4,13 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use dwerg_shell::{
-    Shell, lock,
+    Shell,
+    light::Light,
+    lock,
     model::Desktop,
     panel::{Clock, Shown, Status},
     settings,
+    sound::Sound,
 };
 use dwerg_ui::gpui::{App, AppContext, QuitMode};
 use nd_gpui::gpui_platform;
@@ -66,6 +69,8 @@ fn main() -> ExitCode {
             desktop: cx.new(|_| Desktop::default()),
             clock: Clock::start(&settings.clock, cx),
             status: cx.new(|_| Status::default()),
+            sound: Sound::start(cx),
+            light: cx.new(|_| Light::default()),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);
