@@ -17,12 +17,11 @@ use dwerg_ui::gpui::{
 use nd_gpui::gpui_platform;
 
 /// As large as those of GNOME.
-const KEPT: [(Role, &str, f32, f32); 5] = [
+const KEPT: [(Role, &str, f32, f32); 4] = [
     (Role::Popup, "quick-settings", 380., 480.),
     (Role::Popup, "calendar", 720., 560.),
     (Role::Popup, "emoji", 360., 420.),
     (Role::Popup, "now-playing", 640., 420.),
-    (Role::Switcher, "windows", 900., 180.),
 ];
 
 struct Kept {
@@ -73,12 +72,16 @@ fn open(cx: &mut App) -> anyhow::Result<()> {
     };
     Shell::start(Settings::default(), None, shown, cx);
     for display in cx.displays() {
-        let osd =
-            SurfaceOptions { role: Role::Osd, name: "", display: Some(display.id()), size: size(px(300.), px(64.)) };
+        let osd = SurfaceOptions {
+            role: Role::Osd,
+            name: "".into(),
+            display: Some(display.id()),
+            size: size(px(300.), px(64.)),
+        };
         keep(cx, osd)?;
     }
     for (role, name, width, height) in KEPT {
-        keep(cx, SurfaceOptions { role, name, display: None, size: size(px(width), px(height)) })?;
+        keep(cx, SurfaceOptions { role, name: name.into(), display: None, size: size(px(width), px(height)) })?;
     }
     Ok(())
 }

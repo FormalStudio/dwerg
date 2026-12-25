@@ -132,7 +132,7 @@ impl Machine {
         let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
         let outputs = ["640x480".parse().unwrap()];
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
-        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into) };
+        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into), user: None };
         compositor.connect_bus(|teller| dwerg_bus::start(places, teller)).unwrap();
         Self { compositor, dir }
     }

@@ -61,6 +61,8 @@
       <entry name="bar_item" value="10" summary="an item in the panel that can wrap round the notch"/>
       <entry name="drag_icon" value="11" summary="what the pointer carries during a drag"/>
       <entry name="lock" value="12" summary="all there is to see of a locked output"/>
+      <entry name="window_dialog" value="13"
+             summary="a question about one window, in the middle of it and as if part of it. Named by the window's number"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -76,7 +78,8 @@
         first configure.
 
         With an output, the surface is for that one only. Without one it is on the output in use and goes with it,
-        which popup, banner, switcher, dialog and drag_icon can do; for the other roles that is needs_output. When
+        which popup, banner, switcher, dialog and drag_icon can do; for the other roles that is needs_output. A
+        window_dialog is made without one too, and goes with its window. When
         the output in use changes while the surface is closed, it gets wl_surface.enter, the new scale, bounds and a
         configure, and the shell draws it again. If it is opened before that picture is there, the one it has is shown
         at the right size until the new one arrives.
@@ -729,6 +732,8 @@
       <entry name="above" value="8" summary="kept over other windows"/>
       <entry name="sticky" value="16" summary="on every workspace of its output"/>
       <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
+      <entry name="hanging" value="64"
+             summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">
@@ -794,6 +799,20 @@
 
     <request name="close_window">
       <description summary="ask a window to close"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="wait_for_window">
+      <description summary="give a window that hangs more time">
+        It is not hanging any more, and is again when its app has not answered in another 5 s.
+      </description>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="end_window">
+      <description summary="end the app of a window that hangs">
+        The process is killed, with all of its windows. Ignored for a window that does not hang.
+      </description>
       <arg name="window" type="uint"/>
     </request>
 
@@ -970,10 +989,12 @@
       <description summary="what the switcher has selected">
         Sent before the switcher's update and with each further key. The compositor changes the window by itself when
         the key is let go, whether the switcher is on screen by then or not. The windows are all that it goes through, in
-        their order. With the mode apps or app_windows those of one app are together, the one used last first.
+        their order. With the mode apps or app_windows those of one app are together, the one used last first. Which
+        those are is said by counts, since a program need not say an app id.
       </description>
       <arg name="window" type="uint"/>
       <arg name="windows" type="array" summary="32 bits for each"/>
+      <arg name="counts" type="array" summary="how many of them each app has, or 1 for each window, 32 bits each"/>
       <arg name="mode" type="uint" enum="switcher_mode"/>
     </event>
 

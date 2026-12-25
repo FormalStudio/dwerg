@@ -221,10 +221,7 @@ impl State {
 
     /// Whether what is typed goes to the shell: into its search, a popup, or a panel that was gone to with the keyboard.
     fn shell_has_keys(&self) -> bool {
-        let has = |surface: WlSurface| {
-            surface.client().and_then(|client| Some(client.get_data::<ClientState>()?.kind == Kind::Shell))
-        };
-        self.borrows_keys() || self.keyboard_focus().and_then(has) == Some(true)
+        self.borrows_keys() || self.keyboard_focus().as_ref().is_some_and(is_shells)
     }
 
     /// Something was let go. Whether it had set off a hotkey. That is told in the lock as well, or an app that was talked
@@ -294,6 +291,11 @@ impl State {
             }
         }
     }
+}
+
+pub(crate) fn is_shells(surface: &WlSurface) -> bool {
+    let client = surface.client();
+    client.is_some_and(|client| client.get_data::<ClientState>().is_some_and(|data| data.kind == Kind::Shell))
 }
 
 struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);

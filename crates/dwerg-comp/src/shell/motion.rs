@@ -11,6 +11,7 @@ use dwerg_protocol::server::{
     dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
 };
 use dwerg_scene::{Color, Content, Node, Value};
+use dwerg_settings::Appears;
 use smithay::{
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::SERIAL_COUNTER,
@@ -75,6 +76,9 @@ impl Entrance {
                 Self { travel, scale: 0.9, up: rect.y + rect.height, ..plain(200) }
             }
             (Role::Switcher, _) if opening => plain(0),
+            (Role::WindowDialog, _) if opening => {
+                Self { travel: Style::new(150, Curve::EaseOutBack), scale: 0.8, ..plain(150) }
+            }
             _ => plain(100),
         }
     }
@@ -113,9 +117,15 @@ impl State {
         focused.or_else(|| layout.output_in_use()).or_else(|| self.output_in_use())
     }
 
-    /// The output of the choice, for the switcher that shows it.
-    fn output_of_choice(&self, i: usize) -> Option<OutputId> {
-        self.strips.choice.filter(|_| self.switcher(choice::NAME) == Some(i)).map(|choice| choice.output)
+    /// The layouts are shown where they are chosen for, and the windows where the settings say.
+    pub(super) fn output_of_switcher(&self, i: usize) -> Option<OutputId> {
+        if self.shell.surfaces[i].name == choice::NAME {
+            return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
+        }
+        match self.settings.switcher.display {
+            Appears::Primary => self.desktop.layout().primary_output(),
+            Appears::Pointer => self.output_in_use(),
+        }
     }
 
     /// The output a popup at the caret opens on, which is where the caret is, however it was asked for.
@@ -153,8 +163,9 @@ impl State {
             self.tell_visibility(i, true);
         } else {
             object.closed(reason);
-            if s.role == Role::Switcher && s.name == choice::NAME {
-                self.strips.choice = None;
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Switcher && self.held_open() == Some(&*s.name) {
+                self.end_held(reason);
             }
             let root = self.shell.surfaces[i].surface.clone();
             self.dismiss_popups_of(&root);
@@ -167,6 +178,7 @@ impl State {
             }
             self.dim();
         }
+        self.dim_window(i);
         if rests <= self.now() {
             self.settle(&object);
         } else {
@@ -185,8 +197,11 @@ impl State {
             self.close_popups(Some(i), why);
         }
         let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
-        let named = of_point.or_else(|| self.output_of_choice(i)).or_else(|| self.output_of_caret(i));
-        let to = named.or_else(|| self.output_for(reason));
+        let to = match role {
+            Role::Switcher => self.output_of_switcher(i),
+            Role::WindowDialog => self.output_of_dialog(i),
+            _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
+        };
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
             // What is left of a motion on the other output is not carried over.
@@ -417,10 +432,10 @@ impl State {
     }
 
     /// The keys that a switcher is open for were let go. One that is not there yet does not come any more.
-    pub(crate) fn hide_switcher(&mut self, name: &str) {
+    pub(crate) fn hide_switcher(&mut self, name: &str, reason: Reason) {
         self.shell.wanted.take_if(|wanted| wanted.name == name);
         if let Some(i) = self.switcher(name) {
-            self.set_open(i, false, Reason::Key);
+            self.set_open(i, false, reason);
         }
     }
 
