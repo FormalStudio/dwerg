@@ -19,15 +19,18 @@ const OFFSET: u32 = 8;
 
 /// The keycodes that characters were bound to, the one that was typed last at the end.
 #[derive(Default)]
-pub(super) struct Bound(Vec<(u8, u32)>);
+pub(super) struct Bound(Vec<Binding>);
+
+/// A keycode and the keysym that it was given.
+type Binding = (u8, u32);
 
 impl Bound {
     /// The keycode for each character, and which of them are still to be bound. None when there are too few without a use.
     /// `means` has what each keycode from the first on means now.
-    fn assign(&mut self, letters: &[u32], first: u8, means: &[Vec<u32>]) -> Option<(Vec<u8>, Vec<(u8, u32)>)> {
+    fn assign(&mut self, letters: &[u32], first: u8, means: &[Vec<u32>]) -> Option<(Vec<u8>, Vec<Binding>)> {
         let now = |code: u8| means.get(usize::from(code.checked_sub(first)?));
         let is_free = |code: u8| now(code).is_some_and(|means| means.iter().all(|sym| *sym == 0));
-        let is_ours = |(code, sym): (u8, u32)| now(code).is_some_and(|means| means.contains(&sym));
+        let is_ours = |(code, sym): Binding| now(code).is_some_and(|means| means.contains(&sym));
         // A new keymap may have a use for one, or has taken what it was bound to.
         self.0.retain(|bound| is_ours(*bound));
         let bound = |code: u8| self.0.iter().any(|(of, _)| *of == code);
@@ -36,7 +39,7 @@ impl Bound {
         // An app that is slow to ask finds what was typed last for as long as there are others.
         let old = self.0.iter().filter(|(_, sym)| !letters.contains(sym)).map(|(code, _)| *code);
         let mut others = spare.into_iter().chain(old).collect::<Vec<_>>().into_iter();
-        let (mut codes, mut new, mut used) = (Vec::new(), Vec::new(), Vec::<(u8, u32)>::new());
+        let (mut codes, mut new, mut used) = (Vec::new(), Vec::new(), Vec::<Binding>::new());
         for letter in letters {
             let known = used.iter().chain(&self.0).find(|(_, sym)| sym == letter).copied();
             let bound = match known {
