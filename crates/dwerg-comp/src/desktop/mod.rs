@@ -333,6 +333,7 @@ mod tests {
                 state: WindowState { fullscreen, ..WindowState::default() },
                 focus: true,
                 listed: true,
+                floats: None,
             }));
             let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());

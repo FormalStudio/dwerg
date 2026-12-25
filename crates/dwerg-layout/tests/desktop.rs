@@ -10,7 +10,7 @@ use common::{connect, desktop, o, output, row, rules, shape, w, window};
 use dwerg_anim::{Curve, Motion, Style, Time, Tracker, TrackerConfig};
 use dwerg_layout::{
     Change, Command, Count, Desktop, Displays, Edges, Insets, Level, NewWindow, Output, Picker, Pin, Point, Rect,
-    Rules, Size, Tile, View, WindowState,
+    Rules, Size, Spot, Tile, View, WindowState,
 };
 
 fn open(desktop: &mut Desktop, raw: u32) {
@@ -123,7 +123,7 @@ fn together_all_outputs_switch_in_step() {
 /// The owner's setup: nine workspaces, 4 and 8 on the built-in panel, the rest on the monitor.
 fn pinned(panel: u32, monitor: u32) -> Rules {
     let pins = [4, 8].map(|workspace| Pin { workspace, output: o(panel) }).to_vec();
-    Rules { count: Count::Fixed(9), displays: Displays::Separate, primary: Some(o(monitor)), pins }
+    Rules { count: Count::Fixed(9), displays: Displays::Separate, primary: Some(o(monitor)), pins, ..Rules::default() }
 }
 
 #[test]
@@ -339,7 +339,8 @@ fn a_window_goes_back_to_its_place_from_whatever_it_was() {
     open(&mut desktop, 1);
     let own = rect(&desktop, 1);
     let area = Rect::new(0., 32., 1920., 1048.);
-    desktop.apply(Command::Tile { window: w(1), tile: Some(Tile::Right) });
+    let on = row(&desktop, 1)[0];
+    desktop.apply(Command::Put { window: w(1), on, spot: Spot::Edge(Tile::Right) });
     assert_eq!(rect(&desktop, 1), Rect::new(960., 32., 960., 1048.));
     state(&mut desktop, 1, WindowState { maximized: true, tile: Some(Tile::Right), ..Default::default() });
     assert_eq!(rect(&desktop, 1), area);

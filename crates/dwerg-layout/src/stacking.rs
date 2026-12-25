@@ -1,6 +1,8 @@
 //! Which window is over which. `Desktop::raised` has all windows in the order they were raised in, a dialog always after
 //! its parent; what is drawn follows from that and the levels.
 
+use std::collections::BTreeSet;
+
 use crate::{Desktop, Level, Window, WindowId, WorkspaceId};
 
 impl Desktop {
@@ -19,28 +21,36 @@ impl Desktop {
         self.lineage(id).last().map(|window| window.id)
     }
 
-    /// Puts a window in front with its whole family, and in front of its siblings.
-    pub(crate) fn raise(&mut self, id: WindowId) {
+    /// The families that come to the front with a window: its own, and those of the windows it is snapped together with.
+    fn pack(&self, id: WindowId) -> BTreeSet<Option<WindowId>> {
         let family = self.family(id);
+        let group = self.group(family.unwrap_or(id)).into_iter().map(|other| self.family(other));
+        group.chain([family]).collect()
+    }
+
+    /// Puts a window in front with its whole family and its group, and in front of its siblings.
+    pub(crate) fn raise(&mut self, id: WindowId) {
+        let (family, pack) = (self.family(id), self.pack(id));
         let mut order = std::mem::take(&mut self.raised);
         // Stable, so ancestors stay behind their dialogs.
-        order.sort_by_key(|other| match self.family(*other) == family {
-            false => 0,
-            true if !self.descends(*other, id) => 1,
-            true => 2,
+        order.sort_by_key(|other| match self.family(*other) {
+            other if !pack.contains(&other) => 0,
+            other if other != family => 1,
+            _ if !self.descends(*other, id) => 2,
+            _ => 3,
         });
         self.raised = order;
     }
 
     /// Puts a new window into the order: in front, or, when it may not cover what is in use, in front of its own family
-    /// or behind that of the focus and that of a fullscreen window on its workspace.
+    /// or behind that of the focus with its group and that of a fullscreen window on its workspace.
     pub(crate) fn insert_raised(&mut self, id: WindowId, in_front: bool) {
-        let is_of = |other: &WindowId, family| self.family(*other) == family;
-        let own = self.raised.iter().rposition(|other| is_of(other, self.family(id))).map(|last| last + 1);
+        let family = self.family(id);
+        let own = self.raised.iter().rposition(|other| self.family(*other) == family).map(|last| last + 1);
         let fullscreen = self.windows.get(&id).and_then(|window| self.fullscreen_in_use(window.workspace));
         let in_use = [self.focus, fullscreen].into_iter().flatten();
-        let behind =
-            in_use.filter_map(|used| self.raised.iter().position(|other| is_of(other, self.family(used)))).min();
+        let first_of = |pack: BTreeSet<_>| self.raised.iter().position(|other| pack.contains(&self.family(*other)));
+        let behind = in_use.filter_map(|used| first_of(self.pack(used))).min();
         let at = own.or(behind).filter(|_| !in_front);
         self.raised.insert(at.unwrap_or(self.raised.len()), id);
     }
@@ -83,16 +93,18 @@ impl Desktop {
 
     /// The windows that are together on a workspace, the lowest first.
     ///
-    /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. A fullscreen
-    /// window is over those that stay on top as long as nothing else was used after it.
+    /// Within a level the one raised last is in front, and a dialog is on the level of its parent at least. Those that a
+    /// layout gave a place are under all others. A fullscreen window is over those that stay on top as long as nothing
+    /// else was used after it.
     pub(crate) fn stacked_among(&self, on: impl Fn(&Window) -> bool) -> Vec<WindowId> {
         let mut order: Vec<WindowId> =
             self.raised.iter().copied().filter(|id| self.windows.get(id).is_some_and(&on)).collect();
         let fullscreen = self.fullscreen_among(on);
         order.sort_by_key(|id| match self.level(*id) {
-            Level::OverFullscreen => 3,
-            _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 2,
-            Level::Above => 1,
+            Level::OverFullscreen => 4,
+            _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 3,
+            Level::Above => 2,
+            Level::Normal if !self.lineage(*id).all(|window| self.is_laid_out(window.id)) => 1,
             Level::Normal => 0,
         });
         order

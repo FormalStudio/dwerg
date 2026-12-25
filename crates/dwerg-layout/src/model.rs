@@ -1,6 +1,6 @@
 use std::num::NonZeroU32;
 
-use crate::{Insets, Point, Rect, Size};
+use crate::{Insets, Point, Rect, Side, Size};
 
 macro_rules! id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -106,7 +106,8 @@ pub struct WindowState {
     pub level: Level,
     /// On every workspace of its output: it is always on the active one, and comes along when that changes.
     pub sticky: bool,
-    /// At an edge of the work area.
+    /// At an edge or in a corner of the work area, where the windows of its workspace lie free. Kept while they are laid
+    /// out.
     pub tile: Option<Tile>,
 }
 
@@ -122,13 +123,60 @@ pub enum Level {
     OverFullscreen,
 }
 
-/// The half of the work area a window fills.
+/// The half or the quarter of the work area a window has. A border that was pulled makes it another share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tile {
-    /// The left one.
+    /// The left half.
     Left,
-    /// The right one.
+    /// The right half.
     Right,
+    /// The upper half.
+    Top,
+    /// The lower half.
+    Bottom,
+    /// The upper left quarter.
+    TopLeft,
+    /// The upper right quarter.
+    TopRight,
+    /// The lower left quarter.
+    BottomLeft,
+    /// The lower right quarter.
+    BottomRight,
+}
+
+impl Tile {
+    /// Where it lies from side to side and from top to bottom. A half has one of the two.
+    pub(crate) fn sides(self) -> (Option<Side>, Option<Side>) {
+        let x = match self {
+            Self::Left | Self::TopLeft | Self::BottomLeft => Some(Side::Left),
+            Self::Right | Self::TopRight | Self::BottomRight => Some(Side::Right),
+            Self::Top | Self::Bottom => None,
+        };
+        let y = match self {
+            Self::Top | Self::TopLeft | Self::TopRight => Some(Side::Top),
+            Self::Bottom | Self::BottomLeft | Self::BottomRight => Some(Side::Bottom),
+            Self::Left | Self::Right => None,
+        };
+        (x, y)
+    }
+
+    /// The one that is nearest to a place in the area.
+    pub(crate) fn nearest(place: Rect, area: Rect) -> Self {
+        let (middle, of) = (place.center(), area.center());
+        let (left, top) = (middle.x < of.x, middle.y < of.y);
+        let high = place.height > 0.9 * area.height;
+        let wide = place.width > 0.9 * area.width && !high;
+        match (left, top) {
+            (true, _) if high => Self::Left,
+            (false, _) if high => Self::Right,
+            (_, true) if wide => Self::Top,
+            (_, false) if wide => Self::Bottom,
+            (true, true) => Self::TopLeft,
+            (false, true) => Self::TopRight,
+            (true, false) => Self::BottomLeft,
+            (false, false) => Self::BottomRight,
+        }
+    }
 }
 
 /// The sides of a window that touch an edge of the work area or a neighbour, where it needs no corners and no shadow.
@@ -158,7 +206,7 @@ pub struct Window {
     /// Where it belongs on the desktop, without its shadow. Never where it is during a motion. It may lie partly or
     /// wholly outside of its output, which is always that of its workspace and never found from this.
     pub rect: Rect,
-    /// The place and size it goes back to from maximized, fullscreen or a tile.
+    /// The place and size of its own it goes back to from maximized, fullscreen or a tile of any layout.
     pub restore: Option<Rect>,
     /// The smallest size it takes.
     pub min_size: Size,
@@ -166,6 +214,13 @@ pub struct Window {
     pub max_size: Option<Size>,
     /// Whether the dash, the switcher and the overview have it. One in no list is drawn, but never has the focus.
     pub listed: bool,
+    /// Whether the user or a rule said that it floats where windows are laid out, or that it does not.
+    pub floats: Option<bool>,
+    /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
+    /// says of itself later.
+    pub loose: bool,
+    /// How many windows were opened before it.
+    pub opened: u32,
 }
 
 /// What is known of a window before it has a place.
@@ -192,4 +247,6 @@ pub struct NewWindow {
     pub focus: bool,
     /// Whether the dash, the switcher and the overview have it. An app's own notification or a tool palette asks for none of them.
     pub listed: bool,
+    /// Whether a rule says that it floats where windows are laid out, or that it does not. None to go by what it is.
+    pub floats: Option<bool>,
 }

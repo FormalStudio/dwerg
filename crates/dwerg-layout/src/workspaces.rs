@@ -15,7 +15,7 @@ impl Desktop {
         self.workspaces.iter().find(|w| w.id == workspace).map_or(self.led, |w| w.output)
     }
 
-    fn row(&self, output: OutputId) -> Vec<WorkspaceId> {
+    pub(crate) fn row(&self, output: OutputId) -> Vec<WorkspaceId> {
         self.workspaces(output).map(|w| w.id).collect()
     }
 
@@ -78,8 +78,8 @@ impl Desktop {
 
     /// Gives each window that is on another output now, or whose output is elsewhere or has another size, the same place
     /// in it, as far as it has room. That is one step from where it was, whatever the outputs and workspaces went through.
-    pub(crate) fn follow_outputs(&mut self, before: &Self) {
-        for id in self.windows.keys().copied().collect::<Vec<_>>() {
+    pub(crate) fn follow_outputs(&mut self, before: &Self, but: Option<WindowId>) {
+        for id in self.windows.keys().copied().filter(|id| Some(*id) != but).collect::<Vec<_>>() {
             let Some(was) = before.windows.get(&id) else { continue };
             let Some(on) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) else { continue };
             let (from, to) = (&before.screens[&before.output_of(was.workspace)].output, &self.screens[&on].output);
@@ -90,8 +90,9 @@ impl Desktop {
             let same = from.id == to.id || [from.id, to.id].contains(&OutputId::UNSEEN);
             let same = same && from.rect.size() == to.rect.size();
             let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
-            if let Some(window) = self.windows.get_mut(&id) {
-                let rect = window.restore.as_mut().unwrap_or(&mut window.rect);
+            let held = self.held.as_mut().filter(|held| held.window == id).map(|held| &mut held.rect);
+            let own = self.windows.get_mut(&id).map(|window| window.restore.as_mut().unwrap_or(&mut window.rect));
+            for rect in own.into_iter().chain(held) {
                 *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
                 if !same {
                     *rect = rect.moved_into(area);
@@ -110,7 +111,7 @@ impl Desktop {
         }
     }
 
-    fn on(&self, workspace: WorkspaceId) -> Vec<WindowId> {
+    pub(crate) fn on(&self, workspace: WorkspaceId) -> Vec<WindowId> {
         self.windows.values().filter(|w| w.workspace == workspace).map(|w| w.id).collect()
     }
 
