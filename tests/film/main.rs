@@ -189,7 +189,18 @@ impl Set {
         fs::create_dir_all(&folder).unwrap();
         let sound = ["-y", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", "1600x1000"];
         let mut ffmpeg = Command::new("ffmpeg");
-        ffmpeg.args(sound).args(["-framerate", "50", "-i", "-", "-c:v", "libx264rgb", "-qp", "0", "-preset", "ultrafast"]);
+        ffmpeg.args(sound).args([
+            "-framerate",
+            "50",
+            "-i",
+            "-",
+            "-c:v",
+            "libx264rgb",
+            "-qp",
+            "0",
+            "-preset",
+            "ultrafast",
+        ]);
         self.film = Some(ffmpeg.arg(folder.join(format!("{name}.mkv"))).stdin(Stdio::piped()).spawn().unwrap());
     }
 
