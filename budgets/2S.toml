@@ -47,3 +47,7 @@ unit = "commits of the shell while fingers move a strip"
 [passes-under-the-finger]
 limit = 1
 unit = "times a framebuffer is drawn into in one frame"
+
+[sizes-for-another-layout]
+limit = 1
+unit = "sizes sent to one window for a layout that was chosen, whatever was gone through"

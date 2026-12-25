@@ -233,7 +233,7 @@ pub(super) static ROWS: &[Row] = &[
     free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"]),
     free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"]),
     // Tiling layouts
-    row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]).waits("2S"),
+    row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]),
     row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),
     tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]),
     tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]),

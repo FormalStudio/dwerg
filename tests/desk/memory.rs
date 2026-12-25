@@ -1,7 +1,7 @@
 //! What the real shell keeps in memory with its popups ready, and what it gets for that. The surfaces are those of
 //! `crates/dwerg-shell/examples/kept.rs`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
@@ -41,9 +41,24 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let shell = report.shell.unwrap();
     budget!("memory", "kept-popups", probe::memory(shell));
     // What is drawn in software is shared with the compositor. A GPU has it in its own memory.
-    let status = std::fs::read_to_string(format!("/proc/{shell}/status")).unwrap();
-    let shared = status.lines().find_map(|line| line.strip_prefix("RssShmem:")?.trim().strip_suffix(" kB")).unwrap();
-    budget!("memory", "kept-popups-buffers", shared.parse::<f64>().unwrap() / 1024.);
+    let buffers = || {
+        let status = std::fs::read_to_string(format!("/proc/{shell}/status")).unwrap();
+        let shared = status.lines().find_map(|line| line.strip_prefix("RssShmem:")?.trim().strip_suffix(" kB"));
+        shared.unwrap().parse::<f64>().unwrap() / 1024.
+    };
+    budget!("memory", "kept-popups-buffers", buffers());
+    // They draw something new eleven seconds after they closed, and keep what they drew it into for ten.
+    std::thread::sleep(Duration::from_secs(22));
+    // So does the bar when the clock begins a minute.
+    let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
+    std::thread::sleep(Duration::from_secs(12_u64.saturating_sub(second)));
+    budget!("memory", "kept-popups-buffers-at-rest", buffers());
+    let name = POPUPS[0];
+    toggle(&desk, name);
+    std::thread::sleep(Duration::from_millis(400));
+    let [x, y, ..] = desk.report().surfaces.iter().find(|s| s.name == name).unwrap().rect.unwrap();
+    let at = |place: f64, corner: f64| ((place + corner) * 2.) as u32;
+    assert_eq!(desk.capture(1).at(at(x, 6.), at(y, 100.)), GREEN, "{name} lost its picture with its buffers");
 }
 
 /// Each was closed for longer than a hidden window has its buffers, and has something new to show.
