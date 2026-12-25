@@ -22,6 +22,7 @@ optdepends=(
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
     'gnome-keyring: a place for passwords'
+    'trove: a file chooser, in place of the one of GTK'
     'wireplumber: sound, with pipewire'
 )
 backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint)
@@ -39,7 +40,8 @@ build() {
     [ -z "${DWERG_PROGRAMS-}" ] || return 0
     cd "$_root"
     DWERG_VERSION=$pkgver CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
-        cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings
+        cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings \
+        --package dwerg-portal
 }
 
 package() {

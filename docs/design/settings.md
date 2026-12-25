@@ -555,7 +555,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
-| 2T | `[[display]]`: matching by monitor, `connector`, `primary`, `use`, `place` closing up when one is missing |
+| 2T | Of `[[display]]`: `scale`, `mode`, `rate`, `vrr`, `primary`, `use`, `place` closing up when one is missing. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |

@@ -25,6 +25,7 @@ mod drop;
 mod dwindle;
 mod free;
 mod geometry;
+mod homes;
 mod laid;
 mod layout;
 mod model;

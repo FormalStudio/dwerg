@@ -782,18 +782,33 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command, held: Option<Windo
         if let (Some(from), Some(to)) = (from, to.or(last)) {
             let there = Rect { x: old.x + (to.rect.x - from.rect.x), y: old.y + (to.rect.y - from.rect.y), ..old };
             let same = from.rect == to.rect || (from.id == to.id || !seen) && from.rect.size() == to.rect.size();
-            if same {
-                let there = on_an_output(after, is, there, holds);
-                assert_eq!((new, is.given), (there, was.given), "{:?}", is.id);
+            let at = |place: Rect| Rect { x: place.x + to.rect.x, y: place.y + to.rect.y, ..place };
+            // Where nobody sees it any more, since the output next to its own is gone, it is put back when that one returns.
+            let rects =
+                |desktop: &Desktop| desktop.outputs().map(|output| (output.id, output.rect)).collect::<Vec<_>>();
+            let changed = rects(before) != rects(after);
+            let put = |there: Rect, given: Option<Given>| {
+                let new = on_an_output(after, is, there, holds);
+                let place = Rect { x: there.x - to.rect.x, y: there.y - to.rect.y, ..there };
+                let away = (new != there && changed).then_some(Given { place, output: to.id, size: to.rect.size() });
+                (new, given.or(away))
+            };
+            let back = was.given.filter(|given| {
+                let meets = |place| after.outputs().any(|output| meets(place, output.rect));
+                same && (given.output, given.size) == (to.id, to.rect.size()) && meets(at(given.place))
+            });
+            if let Some(given) = back {
+                assert_eq!((new, is.given), (at(given.place), None), "{:?}", is.id);
+            } else if same {
+                assert_eq!((new, is.given), put(there, was.given), "{:?}", is.id);
             } else {
                 // Never cut down for good, however many displays it was on.
                 let place = Rect { x: old.x - from.rect.x, y: old.y - from.rect.y, ..old };
                 let given = was.given.unwrap_or(Given { place, output: from.id, size: from.rect.size() });
-                let full = Rect { x: given.place.x + to.rect.x, y: given.place.y + to.rect.y, ..given.place };
+                let full = at(given.place);
                 let is_back = (given.output, given.size) == (to.id, to.rect.size());
                 let there = if is_back { full } else { full.moved_into(to.work_area()) };
-                assert_eq!(new, on_an_output(after, is, there, holds), "{:?}", is.id);
-                assert_eq!(is.given, (!is_back).then_some(given), "{:?}", is.id);
+                assert_eq!((new, is.given), put(there, (!is_back).then_some(given)), "{:?}", is.id);
             }
         } else if !seen {
             assert_eq!(old, new, "{:?} moved", is.id);
