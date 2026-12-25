@@ -98,7 +98,7 @@ pub(crate) struct ClientState {
     pub kind: Kind,
     /// It has had a window.
     pub had_window: AtomicBool,
-    /// Its process, which keeps its number for us.
+    /// Its process, which keeps its number for us. None for the shell and the lock.
     pub process: Option<OwnedFd>,
 }
 
@@ -158,11 +158,13 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
+        // What the compositor starts has one of a pair of sockets, whose other end is the compositor's own by its credentials.
+        let is_ours = matches!(kind, Kind::Shell | Kind::Lock);
         let data = Arc::new(ClientState {
             compositor: CompositorClientState::default(),
             kind,
             had_window: AtomicBool::new(false),
-            process: access::process(&stream),
+            process: if is_ours { None } else { access::process(&stream) },
         });
         match self.display.insert_client(stream, data.clone()) {
             Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),

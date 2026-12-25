@@ -14,7 +14,7 @@ use smithay::{
     wayland::shell::{PingError, xdg::ShellClient},
 };
 
-use crate::{State, TimerId, state::ClientState};
+use crate::{State, TimerId, access::is_own, state::ClientState};
 
 /// How long an app has to answer.
 const ANSWERS: Duration = Duration::from_secs(5);
@@ -35,6 +35,14 @@ enum Since {
     /// Until then it is left alone.
     Answered(TimerId),
     Hangs,
+}
+
+/// Ends a process at once, but not the compositor's own.
+fn kill(process: &OwnedFd) -> io::Result<()> {
+    if is_own(process) {
+        return Err(io::Error::other("it is the compositor"));
+    }
+    Ok(pidfd_send_signal(process, Signal::KILL)?)
 }
 
 impl State {
@@ -138,13 +146,17 @@ impl State {
         let client = self.xdg.surface(window).and_then(Resource::client);
         let Some(client) = client.filter(|_| self.hangs(window)) else { return };
         let process = client.get_data::<ClientState>().and_then(|data| data.process.as_ref());
-        match process.map(|process| pidfd_send_signal(process, Signal::KILL)) {
+        match process.map(kill) {
             Some(Ok(())) => {}
             Some(Err(error)) => tracing::warn!(%error, "an app that hangs could not be killed"),
             None => tracing::warn!("nobody knows the process of an app that hangs"),
         }
-        // One that waits for a disk ends when that lets it, and its windows go now.
-        self.display.backend_handle().kill_client(client.id(), DisconnectReason::ConnectionClosed);
+        // One that waits for a disk ends when that lets it, and its windows go now. Not in the middle of a request, which can
+        // be one of its own.
+        let id = client.id();
+        self.handle.insert_idle(move |state| {
+            state.display.backend_handle().kill_client(id, DisconnectReason::ConnectionClosed);
+        });
     }
 
     /// Asks a window to close.
@@ -164,5 +176,18 @@ impl State {
         {
             self.cancel(timer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::process::{PidfdFlags, getpid, pidfd_open};
+
+    use super::*;
+
+    #[test]
+    fn the_compositor_does_not_end_itself() {
+        let own = pidfd_open(getpid(), PidfdFlags::empty()).unwrap();
+        assert!(kill(&own).is_err());
     }
 }
