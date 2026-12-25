@@ -7,5 +7,5 @@ mod capture;
 mod clipboard;
 pub mod cursor;
 mod list;
-mod paste;
+pub mod paste;
 mod presentation;

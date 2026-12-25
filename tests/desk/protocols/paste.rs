@@ -29,14 +29,14 @@ fn types() -> Option<Vec<String>> {
     Some([TEXT, "UTF8_STRING", "text/plain", "TEXT", "STRING"].map(str::to_owned).into())
 }
 
-struct Picker {
+pub struct Picker {
     shell: App,
     part: Part,
     method: DwergInputMethodV1,
 }
 
 impl Picker {
-    fn new(desk: &Desk) -> Self {
+    pub fn new(desk: &Desk) -> Self {
         let mut shell = shell(desk);
         let part = shell.part(Role::Popup, "emoji-picker", None, (200, 100));
         part.role.set_placement(Placement::Caret);
@@ -45,18 +45,18 @@ impl Picker {
         Self { shell, part, method }
     }
 
-    fn open(&mut self, desk: &Desk) {
+    pub fn open(&mut self, desk: &Desk) {
         desk.control(&Command::Toggle { name: "emoji-picker".into() });
         self.shell.sync();
     }
 
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.part.role.close();
         self.shell.sync();
     }
 
     /// Types this, and says what became of it.
-    fn commit(&mut self, text: &str) -> String {
+    pub fn commit(&mut self, text: &str) -> String {
         self.method.commit(text.into());
         self.shell.sync();
         self.shell.last(&self.method, "Committed").unwrap().to_owned()

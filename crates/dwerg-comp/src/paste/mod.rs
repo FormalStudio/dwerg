@@ -83,9 +83,11 @@ impl State {
         let Some((focus, keyboard)) = self.keyboard_focus().zip(self.seats.keyboard_handle()) else {
             return Way::NotDelivered;
         };
-        let is_x11 = focus.client().is_some_and(|client| self.x11.is_server(&client.id()));
-        if is_x11 || is_shells(&focus) {
+        if is_shells(&focus) {
             return Way::NotDelivered;
+        }
+        if focus.client().is_some_and(|client| self.x11.is_server(&client.id())) {
+            return self.type_into_x11(&focus, text);
         }
         self.reads_by_seat();
         if !offer_data_device_paste(&self.display, self.seats.seat(), types(), Arc::from(text)) {

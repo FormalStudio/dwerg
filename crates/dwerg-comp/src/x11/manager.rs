@@ -31,6 +31,7 @@ use super::{
     place::{from_x11, reachable, to_x11},
     said::{Said, said_by},
     screen::Screen,
+    typing::Bound,
 };
 use crate::{State, surface::root_of, xdg::Limits};
 
@@ -57,6 +58,7 @@ pub(super) struct Manager {
     /// The window that got the keyboard last.
     focused: Option<u32>,
     pub screen: Screen,
+    pub bound: Bound,
 }
 
 struct Window {
@@ -71,7 +73,8 @@ struct Window {
 impl Manager {
     pub fn new(wm: X11Wm) -> Result<Self, ReplyError> {
         let atoms = Atoms::new(wm.connection())?.reply()?;
-        let manager = Self { wm, atoms, windows: BTreeMap::new(), focused: None, screen: Screen::default() };
+        let (windows, screen, bound) = Default::default();
+        let manager = Self { wm, atoms, windows, focused: None, screen, bound };
         manager.support()?;
         Ok(manager)
     }
