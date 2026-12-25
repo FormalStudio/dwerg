@@ -1427,6 +1427,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smithay",
+ "tempfile",
  "thiserror 2.0.24",
  "tracing",
  "wayland-client",
@@ -1501,6 +1502,17 @@ dependencies = [
 [[package]]
 name = "dwerg-session"
 version = "0.1.0"
+dependencies = [
+ "async-io",
+ "clap",
+ "dwerg-settings",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "zbus 5.19.0",
+]
 
 [[package]]
 name = "dwerg-settings"
@@ -1571,6 +1583,7 @@ dependencies = [
 name = "dwerg-tty"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "drm-ffi",
  "dwerg-comp",
  "dwerg-protocol",
@@ -1586,6 +1599,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "zbus 5.19.0",
 ]
 
 [[package]]

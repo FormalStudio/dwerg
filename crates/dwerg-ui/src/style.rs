@@ -215,6 +215,19 @@ impl Style {
 
     /// How wide a line of this step is.
     pub fn text_width(&self, text: &SharedString, step: Type, window: &Window) -> Pixels {
+        let (size, run) = self.run(text, step);
+        window.text_system().layout_line(text, size, &[run], None).width
+    }
+
+    /// How high a text is when its lines are broken at this width.
+    pub fn text_height(&self, text: &SharedString, step: Type, wide: Pixels, window: &Window) -> Pixels {
+        let (size, run) = self.run(text, step);
+        let line = self.em(step.measures().1);
+        let lines = window.text_system().shape_text(text.clone(), size, &[run], Some(wide), None);
+        lines.map_or(line, |lines| lines.iter().map(|text| text.size(line).height).sum())
+    }
+
+    fn run(&self, text: &SharedString, step: Type) -> (Pixels, TextRun) {
         let (size, _, weight) = step.measures();
         let run = TextRun {
             len: text.len(),
@@ -224,7 +237,7 @@ impl Style {
             underline: None,
             strikethrough: None,
         };
-        window.text_system().layout_line(text, px(size * self.scale), &[run], None).width
+        (px(size * self.scale), run)
     }
 
     /// An element with the font, size and weight of this step.
