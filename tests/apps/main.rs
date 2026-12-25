@@ -14,7 +14,7 @@ use std::{
 };
 
 use dwerg_comp::{ClockKind, control};
-use dwerg_test::{Client, Desk, DeskOptions, Image, golden, root};
+use dwerg_test::{Client, Desk, DeskOptions, Image, Touch, golden, root};
 
 const LEFT: u32 = 272;
 const RIGHT: u32 = 273;
@@ -35,6 +35,8 @@ struct App {
     text: (f64, f64),
     /// A place on its title bar with nothing to press, or none for an app that leaves the bar to the desktop.
     bar: Option<(f64, f64)>,
+    /// Whether a finger moves it by that bar as well.
+    finger: bool,
     /// Copy and paste are with the shift key as well, and what is pasted is put behind what is there: a terminal.
     terminal: bool,
 }
@@ -213,14 +215,9 @@ fn check(app: &App) {
 
     // What another program copied takes the place of what is chosen.
     assert!(of(&desk, "wl-copy").arg(FOREIGN).status().unwrap().success());
-    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard.
-    until("the app has the keyboard again", || {
-        let said = std::fs::read(&log).unwrap();
-        let said = String::from_utf8_lossy(&said);
-        let mut changes = said.lines().rev().filter(|line| line.contains("wl_keyboard"));
-        let last = changes.find(|line| line.contains(".enter(") || line.contains(".leave("))?;
-        last.contains(".enter(").then_some(())
-    });
+    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard. It says that it is done
+    // before its window goes, and what the app has heard of all that can be late.
+    until("the app has the keyboard again", || (desk.report().windows.len() == 1).then_some(()));
     key(&desk, &with(V));
     pause(300);
     write(&desk, " 4");
@@ -251,6 +248,23 @@ fn check(app: &App) {
             let said = String::from_utf8_lossy(&said);
             said.lines().any(|line| line.contains("xdg_toplevel") && line.contains(".move(")).then_some(())
         });
+        if app.finger {
+            let at = |x: f64| (bar.0 + x, bar.1);
+            desk.touch(Touch::Down { finger: 0, x: bar.0, y: bar.1 });
+            for (x, y) in (1..=30).map(|step| at(f64::from(step) * 3.)) {
+                desk.touch(Touch::Move { finger: 0, x, y });
+                pause(10);
+            }
+            until("it asks to be moved with the finger that is on its title bar", || {
+                let said = std::fs::read(&log).unwrap();
+                let said = String::from_utf8_lossy(&said);
+                let serial = said.lines().find_map(|line| line.split_once(".down(")?.1.split(',').next())?;
+                let moves = |line: &str| line.contains(".move(") && line.ends_with(&format!(", {serial})"));
+                said.lines().any(moves).then_some(())
+            });
+            desk.touch(Touch::Up { finger: 0 });
+            pause(100);
+        }
     }
 
     let mut shell = desk.connect_as(Client::Shell);
@@ -274,19 +288,19 @@ fn check(app: &App) {
 #[test]
 fn gtk3() {
     let command = &["python3", "APPS/gtk.py", "3.0"];
-    check(&App { name: "gtk3", command, text: (22., 65.), bar: Some((300., 18.)), terminal: false });
+    check(&App { name: "gtk3", command, text: (22., 65.), bar: Some((300., 18.)), finger: false, terminal: false });
 }
 
 #[test]
 fn gtk4() {
     let command = &["python3", "APPS/gtk.py", "4.0"];
-    check(&App { name: "gtk4", command, text: (22., 65.), bar: Some((300., 18.)), terminal: false });
+    check(&App { name: "gtk4", command, text: (22., 65.), bar: Some((300., 18.)), finger: false, terminal: false });
 }
 
 #[test]
 fn qt6() {
     let command = &["python3", "APPS/qt.py", "-platform", "wayland"];
-    check(&App { name: "qt6", command, text: (6., 45.), bar: Some((300., 15.)), terminal: false });
+    check(&App { name: "qt6", command, text: (6., 45.), bar: Some((300., 15.)), finger: false, terminal: false });
 }
 
 /// Without what it asks of whoever runs it for the first time, and without its sandbox, which a container has no room for.
@@ -303,13 +317,20 @@ fn chromium() {
         "--window-size=700,500",
         "file://APPS/page.html",
     ];
-    check(&App { name: "chromium", command, text: (22., 118.), bar: Some((500., 18.)), terminal: false });
+    check(&App {
+        name: "chromium",
+        command,
+        text: (22., 118.),
+        bar: Some((500., 18.)),
+        finger: false,
+        terminal: false,
+    });
 }
 
 #[test]
 fn electron() {
     let command = &["electron", "--ozone-platform=wayland", "--no-sandbox", "APPS/electron"];
-    check(&App { name: "electron", command, text: (22., 60.), bar: None, terminal: false });
+    check(&App { name: "electron", command, text: (22., 60.), bar: None, finger: false, terminal: false });
 }
 
 #[test]
@@ -320,7 +341,7 @@ fn firefox() {
         "mkdir HOME/profile && cp APPS/firefox.js HOME/profile/user.js && \
         exec firefox --no-remote --profile HOME/profile --width 700 --height 500 file://APPS/page.html",
     ];
-    check(&App { name: "firefox", command, text: (22., 105.), bar: Some((500., 18.)), terminal: false });
+    check(&App { name: "firefox", command, text: (22., 105.), bar: Some((500., 18.)), finger: false, terminal: false });
 }
 
 #[test]
@@ -335,11 +356,18 @@ fn ghostty() {
         "-e",
         "cat",
     ];
-    check(&App { name: "ghostty", command, text: (5., 60.), bar: Some((300., 18.)), terminal: true });
+    check(&App { name: "ghostty", command, text: (5., 60.), bar: Some((300., 18.)), finger: false, terminal: true });
 }
 
 #[test]
 fn nativedesktop() {
     let command = &["APPS/../../target/apps/debug/nativedesktop-app"];
-    check(&App { name: "nativedesktop", command, text: (30., 90.), bar: Some((300., 18.)), terminal: false });
+    check(&App {
+        name: "nativedesktop",
+        command,
+        text: (30., 90.),
+        bar: Some((300., 18.)),
+        finger: true,
+        terminal: false,
+    });
 }
