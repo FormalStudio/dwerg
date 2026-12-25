@@ -2,8 +2,8 @@
 //!
 //! They go to the app that has the keyboard and are nobody else's: no key of the desktop, no hotkey, nothing of what the real
 //! keyboard holds, and no press of the user's. A program can have a layout of its own, which the app is given before its keys
-//! and which is taken back before a real one. The lock and the dialogs of the desktop get none, and no input method hears what
-//! is typed there.
+//! and which is taken back before a real one. What the desktop asks the user gets none, and no input method hears what is
+//! typed there.
 
 use std::collections::BTreeSet;
 
@@ -148,10 +148,9 @@ impl State {
         }
     }
 
-    /// Whether the session is locked, or the keyboard on a dialog of the desktop or in a field for a password. An input
-    /// method would hear there what the user types.
+    /// Whether an input method hears nothing of what the user types: the desktop asks, or an app does for a password.
     fn is_private(&self) -> bool {
-        self.is_modal() || self.secret_field().is_some()
+        self.asks_for_desktop(self.keyboard_focus().as_ref()) || self.secret_field().is_some()
     }
 
     /// Whether an input method may write into a field that an app tells of, and hear what is in it.
@@ -162,14 +161,14 @@ impl State {
         purpose: ContentPurpose,
     ) -> bool {
         self.seats.typed.secret = None;
-        !self.is_modal() && !self.method_hangs() && !asks_secret(surface, hint, purpose)
+        !self.asks_for_desktop(Some(surface)) && !self.method_hangs() && !asks_secret(surface, hint, purpose)
     }
 
     /// The surface that a program types into. A password manager can do that in an app, and nothing answers for the user in
     /// what the desktop itself asks.
     fn typed_into(&self) -> Option<WlSurface> {
-        let asks = self.is_modal() || self.secret_field().is_some_and(|surface| is_shells(&surface));
-        self.keyboard_focus().filter(|_| !asks)
+        let secret = self.secret_field().is_some_and(|surface| is_shells(&surface));
+        self.keyboard_focus().filter(|focus| !secret && !self.asks_for_desktop(Some(focus)))
     }
 
     fn keyboards_of(&self, surface: &WlSurface) -> Vec<WlKeyboard> {
