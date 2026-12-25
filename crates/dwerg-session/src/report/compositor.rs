@@ -155,8 +155,8 @@ impl Said {
             writeln!(text, "\nChanges of the displays, by seconds since the machine was started")?;
         }
         for Step { at, display, what, milliseconds, error } in &self.steps {
-            let error = error.as_ref().map(|error| format!(", {error}")).unwrap_or_default();
-            writeln!(text, "  {at:.3} {display}: {what} {milliseconds:.1} ms{error}")?;
+            let failed = error.as_ref().map(|error| failure(error)).unwrap_or_default();
+            writeln!(text, "  {at:.3} {display}: {what} {milliseconds:.1} ms{failed}")?;
         }
         if !self.gaps.is_empty() {
             writeln!(text, "\nDisplays that stood still while another one got its mode")?;
@@ -169,6 +169,12 @@ impl Said {
         }
         Ok(())
     }
+}
+
+/// An error's own words can have anything in them, a path for one, so only the kernel's number of it is told.
+fn failure(error: &str) -> String {
+    let number = error.split_once("(os error ").and_then(|(_, rest)| rest.split_once(')')?.0.parse::<u32>().ok());
+    number.map_or_else(|| ", which failed".into(), |number| format!(", which failed with the kernel's error {number}"))
 }
 
 #[cfg(test)]
@@ -185,7 +191,9 @@ mod tests {
                     { "seconds_ago": 0.76, "milliseconds": 34, "waited": 1, "thread": 1, "gpu": 31, "display": 1, "late": 30,
                       "scanout": "SECRET" }] } },
                 "HDMI-A-1": { "mode": "1920x1080@60" } },
-            "steps": [{ "at": 1.5, "display": "DP-1", "what": "link", "milliseconds": 1234.56, "error": null }],
+            "steps": [{ "at": 1.5, "display": "DP-1", "what": "link", "milliseconds": 1234.56, "error": null },
+                { "at": 2.5, "display": "DP-1", "what": "refusal", "milliseconds": 1, "error": "/home/SECRET: no (os error 22)" },
+                { "at": 3.5, "display": "DP-1", "what": "refusal", "milliseconds": 1, "error": "SECRET" }],
             "gaps": [{ "at": 2, "display": "eDP-1", "during": "DP-1", "milliseconds": 33.3, "call": 30 }]
         }"#;
         let mut text = String::new();
@@ -203,6 +211,8 @@ mod tests {
             "    34.0 ms, 0.8 s ago: the GPU 31.0, before it was begun 1.0, Dwerg's thread 1.0, the display 1.0, and 30.0 later than planned",
             "  no frame is kept to tell where its time went",
             "  1.500 DP-1: link 1234.6 ms",
+            "  2.500 DP-1: refusal 1.0 ms, which failed with the kernel's error 22",
+            "  3.500 DP-1: refusal 1.0 ms, which failed",
             "  2.000 eDP-1: 33.3 ms during DP-1, 30.0 ms of it in the kernel's call",
         ] {
             assert!(text.lines().any(|one| one == line), "no {line:?} in\n{text}");
