@@ -282,6 +282,11 @@ impl State {
         let stays = |id: OutputId| all.iter().any(|info| info.id == id);
         let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
         self.end_strokes(&goes);
+        // A preview in the hand stays there for as long as only a wait begins or ends.
+        let is_same = |info: &OutputInfo| self.outputs.info(info.id).is_some_and(|before| before.is_like(info));
+        if !goes.is_empty() || !all.iter().all(is_same) {
+            self.set_preview_down(false);
+        }
         let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();

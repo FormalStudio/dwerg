@@ -107,10 +107,15 @@ impl Desktop {
             Level::OverFullscreen => 4,
             _ if fullscreen.is_some_and(|fullscreen| self.descends(*id, fullscreen)) => 3,
             Level::Above => 2,
-            Level::Normal if !self.lineage(*id).all(|window| self.is_laid_out(window.id)) => 1,
+            Level::Normal if !self.lies_low(*id) => 1,
             Level::Normal => 0,
         });
         order
+    }
+
+    /// Whether a layout gave a window its place, and those it is a dialog of theirs.
+    pub(crate) fn lies_low(&self, id: WindowId) -> bool {
+        self.lineage(id).all(|window| self.is_laid_out(window.id))
     }
 
     /// Whether a window is not minimized, nor one it is a dialog of.
