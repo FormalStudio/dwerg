@@ -2,9 +2,9 @@
 
 use std::ops::Range;
 
-use toml_edit::Value;
+use toml::Value;
 
-use super::{Plan, line_end};
+use crate::edit::{line_end, on_one_line};
 
 /// One value of it.
 struct One {
@@ -52,15 +52,28 @@ impl List {
         Some(Self { at, head, all, end: end.into(), comma })
     }
 
-    /// The text of the file with another list.
-    pub(super) fn with(mut self, text: &str, plan: Plan) -> String {
+    /// The text of the file with another list, where `now` are the values of this one. What is in both keeps its text and
+    /// its comment, and as many as possible their places.
+    pub(super) fn with(mut self, text: &str, mut now: Vec<Value>, wanted: &[Value]) -> String {
         let new_line = line_end(text);
-        let gone: Vec<_> = plan.out.iter().rev().map(|at| self.take(*at)).collect();
-        if let Some((at, id)) = plan.into {
-            let own = gone.into_iter().next_back();
-            let (value, after) =
-                own.map_or_else(|| (Value::from(id).to_string(), String::new()), |own| (own.value, own.after));
-            self.put(at, value, after, new_line);
+        let mut more = wanted.to_vec();
+        let out: Vec<_> = (0..now.len()).filter(|at| !take_one(&mut more, &now[*at])).collect();
+        for at in out.into_iter().rev() {
+            now.remove(at);
+            self.take(at);
+        }
+        while let Some((from, mut to, value)) = step(&now, wanted) {
+            let (text, after) = match from {
+                Some(from) => {
+                    now.remove(from);
+                    to -= usize::from(from < to);
+                    let one = self.take(from);
+                    (one.value, one.after)
+                }
+                None => (on_one_line(&value), String::new()),
+            };
+            self.put(to, text, after, new_line);
+            now.insert(to, value);
         }
         self.settle(new_line);
         let mut list = format!("[{}", self.head);
@@ -120,6 +133,40 @@ impl List {
             self.end.insert_str(0, new_line);
         }
     }
+}
+
+/// Takes a value out of others, if it is there.
+fn take_one(from: &mut Vec<Value>, value: &Value) -> bool {
+    let at = from.iter().position(|one| one == value);
+    at.map(|at| from.remove(at)).is_some()
+}
+
+/// The next value that has to come to its place, with where it is now, if it is there, and where it goes.
+fn step(now: &[Value], wanted: &[Value]) -> Option<(Option<usize>, usize, Value)> {
+    // How many of the values from here to the ends can stay as they are.
+    let mut stay = vec![vec![0_usize; wanted.len() + 1]; now.len() + 1];
+    for (a, one) in now.iter().enumerate().rev() {
+        for (b, other) in wanted.iter().enumerate().rev() {
+            let both = if one == other { stay[a + 1][b + 1] + 1 } else { 0 };
+            stay[a][b] = both.max(stay[a + 1][b]).max(stay[a][b + 1]);
+        }
+    }
+    let (mut a, mut b, mut stays, mut place) = (0, 0, vec![false; now.len()], None);
+    while b < wanted.len() {
+        if a < now.len() && now[a] == wanted[b] && stay[a][b] == stay[a + 1][b + 1] + 1 {
+            stays[a] = true;
+            (a, b) = (a + 1, b + 1);
+        } else if stay[a][b] == stay[a][b + 1] {
+            // Of two that change places the later one is moved, so this is asked first.
+            place.get_or_insert((b, stays.iter().rposition(|stays| *stays).map_or(0, |last| last + 1)));
+            b += 1;
+        } else {
+            a += 1;
+        }
+    }
+    let (at, to) = place?;
+    let from = (0..now.len()).find(|from| !stays[*from] && now[*from] == wanted[at]);
+    Some((from, to, wanted[at].clone()))
 }
 
 /// What is between two values: what belongs to the line of the first, and what is before the second. With a comma, the

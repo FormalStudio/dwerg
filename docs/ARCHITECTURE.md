@@ -237,7 +237,7 @@ crates/
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
-  dwerg-settings   records, layers, the files, watched by both processes  serde, toml_edit, tempfile
+  dwerg-settings   records, layers, the files, watched by both processes  serde, toml_edit, tempfile, rustix
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          zbus
@@ -245,7 +245,7 @@ crates/
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
-  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, wlcs
+  dwerg-wlcs       the compositor as Mir's conformance suite loads it     comp, layout, settings, wlcs
 ```
 
 The first three know no Wayland and no GPU. `dwerg-layout` takes a command and returns what changed; the compositor and

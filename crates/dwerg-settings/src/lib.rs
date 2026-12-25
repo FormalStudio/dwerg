@@ -1,23 +1,46 @@
 //! The user's settings: one typed value, read from `~/.config/dwerg/settings.toml`, with the defaults in code. Must
 //! never know who reads it, or what a setting does.
 //!
-//! A value comes from one of three layers: the defaults, the plugins, the user, and a later one wins.
-//! [`Settings::origin`] says from which. Every reader has the whole [`Settings`] and swaps it for a new one; nothing
-//! changes in place.
+//! **A new setting is one field** in a `table!`, in `sections.rs` or in a file of its own for a section that has types
+//! and rules of its own, like `keys.rs`:
 //!
-//! WP 2G adds the watching, the import of the owner's settings and the bridge to GTK, WP 2B the keys. Each package adds
-//! its own section to [`Settings`] as a struct with `#[serde(default)]`.
+//! ```text
+//! /// What it does, for the reference and the Settings app.
+//! pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), words: "dash" },
+//! ```
+//!
+//! That is its key (`icon-size`), type, default, page, [`Level`] and label, and in braces what [`More`] has and is not
+//! as usual. The struct, the checks of the file, live reload, [`records`] for the Settings app and the permission dialog,
+//! and the reference (`cargo run -p dwerg-settings --example reference`) follow from it. A new section is a line in
+//! [`Values`]. An enum of names is a `choices!`, a name or a number an [`Either`], a `[[list]]` a `Vec` of a `table!`,
+//! and any other type says its [`Kind`] in [`Setting`].
+//!
+//! A value comes from one of three layers: the defaults, the plugins, the user, and a later one wins.
+//! [`Settings::origin`] says from which. Every reader has the whole [`Settings`] and swaps it for a new one, which
+//! [`Watch`] hands it whenever the file changes; nothing changes in place. [`write`](fn@write) changes one key of the file.
 #![warn(missing_docs)]
 
 mod check;
+mod edit;
+mod list;
+mod pins;
+mod record;
+mod sections;
+mod watch;
 mod write;
 
-use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
+use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use toml::Value;
 
 pub use check::Mistake;
-pub use write::{NotWritten, PinChange, of_pin, write_pin};
+pub use pins::{PinChange, of_pin, write_pin};
+pub use record::{
+    About, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records, reference,
+};
+pub use sections::{Access, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours};
+pub use watch::Watch;
+pub use write::{NotWritten, write};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
 pub fn user_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -37,196 +60,40 @@ pub enum Origin {
     User,
 }
 
-/// How things look.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Appearance {
-    /// Dark instead of light.
-    pub dark: bool,
-    /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
-    pub blur: f64,
-    /// No motion that is only for show.
-    pub reduced_motion: bool,
-    /// The cursor theme by its name, or the system's own.
-    pub cursor: Option<String>,
-    /// The size of the pointer, in logical pixels.
-    pub cursor_size: u32,
-    /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
-    pub colours: BTreeMap<String, String>,
-    /// The icon theme, by the name of its folder.
-    pub icons: String,
-}
-
-impl Default for Appearance {
-    fn default() -> Self {
-        Self {
-            dark: false,
-            blur: 1.,
-            reduced_motion: false,
-            cursor: None,
-            cursor_size: 24,
-            colours: BTreeMap::new(),
-            icons: "Adwaita".into(),
-        }
+record::table! {
+    /// The sections of the file.
+    pub struct Values {
+        /// How things look.
+        pub appearance: Appearance,
+        /// Who may do what others may not.
+        pub access: Access,
+        /// What differs for an app, by its app id.
+        pub apps: BTreeMap<String, App>,
+        /// Text.
+        pub fonts: Fonts,
+        /// The top bar.
+        pub bar: Bar,
+        /// The clock in the bar.
+        pub clock: Clock,
+        /// The dash and the dock.
+        pub dock: Dock,
     }
-}
-
-/// Text.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Fonts {
-    /// How much larger than its set size all text is.
-    pub scale: f32,
-}
-
-impl Default for Fonts {
-    fn default() -> Self {
-        Self { scale: 1. }
-    }
-}
-
-/// The top bar.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Bar {
-    /// Its items from the edge where a line of text begins.
-    pub left: Vec<String>,
-    /// Its items in the middle.
-    pub center: Vec<String>,
-    /// Its items up to the edge where a line of text ends.
-    pub right: Vec<String>,
-}
-
-impl Default for Bar {
-    fn default() -> Self {
-        let list = |items: &[&str]| items.iter().map(|item| (*item).to_owned()).collect();
-        Self {
-            left: list(&["workspaces"]),
-            center: list(&["clock"]),
-            right: list(&["plugins", "tray", "indicators", "input", "status"]),
-        }
-    }
-}
-
-/// How many hours the clock counts to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Hours {
-    /// 0 to 23.
-    #[serde(rename = "24h")]
-    Day,
-    /// Twice 1 to 12.
-    #[serde(rename = "12h")]
-    HalfDay,
-}
-
-/// The clock in the bar.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Clock {
-    /// Its hours, or the region's.
-    pub format: Option<Hours>,
-    /// The day and the month.
-    pub date: bool,
-    /// The day of the week.
-    pub weekday: bool,
-    /// The seconds.
-    pub seconds: bool,
-}
-
-impl Default for Clock {
-    fn default() -> Self {
-        Self { format: None, date: true, weekday: false, seconds: false }
-    }
-}
-
-/// What a click on an app in the dock does.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Click {
-    /// Goes to the app's window, or starts it.
-    #[default]
-    Focus,
-    /// The same, and out of sight when it is there already.
-    FocusOrMinimise,
-    /// Opens another window.
-    NewWindow,
-}
-
-/// The dash of the overview, and the dock it becomes on the desktop.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Dock {
-    /// The apps that are always in it, by the names of their desktop files.
-    pub pinned: Vec<String>,
-    /// What a click does.
-    pub click: Click,
-    /// Whether running apps that are not pinned are in it.
-    pub running: bool,
-    /// The largest size of an icon, or GNOME's.
-    pub icon_size: Option<u32>,
-}
-
-impl Default for Dock {
-    fn default() -> Self {
-        let gnome = ["Epiphany", "Calendar", "Music", "Nautilus", "Software", "TextEditor"];
-        Self {
-            pinned: gnome.iter().map(|app| format!("org.gnome.{app}")).collect(),
-            click: Click::Focus,
-            running: true,
-            icon_size: None,
-        }
-    }
-}
-
-/// Who may do what others may not.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct Access {
-    /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
-    pub programs: Vec<PathBuf>,
-    /// Sandboxed apps that may draw over others, by app id.
-    pub overlays: Vec<String>,
-}
-
-/// What differs for one app: `[apps."steam_app_620"]`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct App {
-    /// Whether its windows are games. Without it that is told from what is known of them.
-    pub game: Option<bool>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-struct Values {
-    appearance: Appearance,
-    access: Access,
-    apps: BTreeMap<String, App>,
-    fonts: Fonts,
-    bar: Bar,
-    clock: Clock,
-    dock: Dock,
 }
 
 /// All settings, with where each comes from.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
-    /// How things look.
-    pub appearance: Appearance,
-    /// Who may do what others may not.
-    pub access: Access,
-    /// What differs for an app, by its app id.
-    pub apps: BTreeMap<String, App>,
-    /// Text.
-    pub fonts: Fonts,
-    /// The top bar.
-    pub bar: Bar,
-    /// The clock in the bar.
-    pub clock: Clock,
-    /// The dash and the dock.
-    pub dock: Dock,
+    values: Values,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
+}
+
+impl Deref for Settings {
+    type Target = Values;
+
+    fn deref(&self) -> &Values {
+        &self.values
+    }
 }
 
 impl Settings {
@@ -237,38 +104,49 @@ impl Settings {
     pub fn from_layers(layers: impl IntoIterator<Item = (Origin, String)>, last: &Self) -> (Self, Vec<Mistake>) {
         let (mut read, mut mistakes) = (Vec::new(), Vec::new());
         for (origin, text) in layers {
-            let before = last.layers.iter().find(|(of, _)| *of == origin).map(|(_, table)| table);
-            let table = check::layer(&origin, &text, before, &mut mistakes);
+            let table = check::layer(&origin, &text, last.layer(&origin), &mut mistakes);
             read.push((origin, table));
         }
         read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
-        let Values { appearance, access, apps, fonts, bar, clock, dock } = match all.try_into() {
-            Ok(values) => values,
+        match all.try_into() {
+            Ok(values) => (Self { values, layers: read }, mistakes),
             Err(error) => {
                 let error: toml::de::Error = error;
-                mistakes.push(Mistake {
-                    origin: Origin::User,
-                    key: String::new(),
-                    line: None,
-                    error: error.to_string(),
-                });
-                return (last.clone(), mistakes);
+                let error = error.to_string();
+                mistakes.push(Mistake { origin: Origin::User, key: String::new(), line: None, error });
+                (last.clone(), mistakes)
             }
-        };
-        (Self { appearance, access, apps, fonts, bar, clock, dock, layers: read }, mistakes)
+        }
     }
 
-    /// Where the value of a key comes from, written as in the file: `appearance.dark`.
-    pub fn origin(&self, key: &str) -> &Origin {
-        let says = |table: &toml::Table| {
-            let mut parts = key.split('.');
-            let first = parts.next().and_then(|part| table.get(part));
-            parts.fold(first, |value, part| value?.get(part)).is_some()
-        };
-        self.layers.iter().rev().find(|(_, table)| says(table)).map_or(&Origin::Default, |(origin, _)| origin)
+    fn layer(&self, origin: &Origin) -> Option<&toml::Table> {
+        self.layers.iter().find(|(of, _)| of == origin).map(|(_, table)| table)
     }
+
+    fn said(&self, key: &str) -> Option<(&Origin, &Value)> {
+        let path = record::path(key)?;
+        // A header with nothing under it says nothing.
+        let says = |value: &&Value| value.as_table().is_none_or(|table| !table.is_empty());
+        self.layers.iter().rev().find_map(|(origin, table)| Some((origin, get(table, &path).filter(says)?)))
+    }
+
+    /// Where the value of a key comes from, written as in the file: `appearance.blur`, `apps."org.example.Notes".game`.
+    pub fn origin(&self, key: &str) -> &Origin {
+        self.said(key).map_or(&Origin::Default, |(origin, _)| origin)
+    }
+
+    /// The value of a key, written like that too, as the file would have it. Nothing when it has none, which is so for
+    /// those whose default depends on the system.
+    pub fn value(&self, key: &str) -> Option<Value> {
+        get(&toml::Table::try_from(&self.values).ok()?, &record::path(key)?).cloned()
+    }
+}
+
+fn get<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a Value> {
+    let (first, rest) = path.split_first()?;
+    rest.iter().try_fold(table.get(first)?, |value, key| value.get(key))
 }
 
 fn merge(into: &mut toml::Table, from: &toml::Table) {
@@ -317,12 +195,12 @@ mod tests {
     #[test]
     fn a_mistake_costs_its_own_key_only_and_names_its_line() {
         let last = read([(Origin::User, "[appearance]\ndark = true\n[fonts]\nscale = 1.5")]);
-        let text = "[appearance]\ndark = 3\nicons = \"Mine\"\ncolours = { a = \"#fff\", b = 1 }\n\n\
+        let text = "[appearance]\ndark = 3\nicons = \"Mine\"\ncolours = { a = \"#ffffff\", b = 1 }\n\n\
                     [dock]\npinned = [\"mine.A\"]\nrunning = 1\n[dock2]\nx = 1\ny = 2";
         let (settings, mistakes) = Settings::from_layers([(Origin::User, text.into())], &last);
         assert_eq!(settings.dock.pinned, ["mine.A"]);
         assert_eq!((settings.appearance.dark, &*settings.appearance.icons), (true, "Mine"), "dark is as it was");
-        assert_eq!(settings.appearance.colours, BTreeMap::from([("a".into(), "#fff".into())]));
+        assert_eq!(settings.value("appearance.colours").unwrap().to_string(), "{ a = \"#ffffff\" }");
         assert_eq!((settings.dock.running, settings.fonts.scale), (true, 1.), "and what it never was is the default");
         let mut told: Vec<_> = mistakes.iter().map(|mistake| (&*mistake.key, mistake.line)).collect();
         told.sort();

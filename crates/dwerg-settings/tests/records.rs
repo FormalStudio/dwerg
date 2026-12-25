@@ -1,0 +1,209 @@
+//! Every setting there is, written into files and read back, and files that are edited at random.
+
+#![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
+
+use std::{fs, path::Path};
+
+use dwerg_settings::{Form, Kind, Origin, Record, Settings, records, write};
+use toml::{Table, Value};
+
+/// Numbers that are the same in each run.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % end as u64) as usize
+    }
+
+    fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
+        &all[self.below(all.len())]
+    }
+}
+
+/// Some value of a kind.
+fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
+    let (least, most) = range.unwrap_or((0., 1000.));
+    match kind {
+        Kind::Switch => (random.below(2) == 0).into(),
+        Kind::Whole => (least as i64 + random.below((most - least) as usize + 1) as i64).into(),
+        // Quarters are the same in every kind of number.
+        Kind::Number => (least + random.below(((most - least) * 4.) as usize + 1) as f64 / 4.).into(),
+        Kind::Text | Kind::File => {
+            (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
+        }
+        Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
+        Kind::Choice(choices) => random.of(choices).value.into(),
+        Kind::Either(kinds) => {
+            let kind = random.below(kinds.len());
+            value(&kinds[kind], range, random)
+        }
+        Kind::List(form) => (0..random.below(5)).map(|_| value(&form.kind, range, random)).collect::<Vec<_>>().into(),
+        Kind::Map(form) => {
+            let names = ["bar", "a.b", "two words"];
+            let one = |name: &&str| ((*name).to_owned(), value(&form.kind, range, random));
+            Table::from_iter(names.iter().map(one)).into()
+        }
+        Kind::Table(fields) => {
+            let mut table = Table::new();
+            for field in fields {
+                if random.below(2) == 0 {
+                    let range = field.about.and_then(|about| about.more.range);
+                    table.insert(field.name.clone(), value(&field.form.kind, range, random));
+                }
+            }
+            table.into()
+        }
+    }
+}
+
+fn some(Record { form: Form { kind, .. }, about, .. }: &Record, random: &mut Random) -> Value {
+    value(kind, about.more.range, random)
+}
+
+/// A key with a name in place of the star.
+fn key(record: &Record, random: &mut Random) -> String {
+    record.key.replace('*', random.of(&["plain", "\"org.example.Notes\"", "'two words'"]))
+}
+
+fn read(file: &Path) -> Settings {
+    let text = fs::read_to_string(file).unwrap();
+    Settings::from_layers([(Origin::User, text)], &Settings::default()).0
+}
+
+#[test]
+fn every_key_goes_into_a_file_and_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    for (number, record) in records().iter().enumerate() {
+        let file = dir.path().join(format!("{number}.toml"));
+        let key = key(record, &mut random);
+        for _ in 0..12 {
+            let new = some(record, &mut random);
+            write(&file, &key, |_| Some(new.clone())).unwrap_or_else(|error| panic!("{key} = {new}: {error}"));
+            let text = fs::read_to_string(&file).unwrap();
+            let (settings, mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
+            assert_eq!((mistakes, settings.value(&key)), (vec![], Some(new)), "{key}");
+            assert_eq!(settings.origin(&key), &Origin::User);
+        }
+        write(&file, &key, |_| None).unwrap();
+        let settings = read(&file);
+        assert_eq!((settings.value(&key), settings.origin(&key)), (record.default.clone(), &Origin::Default), "{key}");
+    }
+}
+
+#[test]
+fn every_record_says_what_the_settings_app_needs() {
+    for Record { key, help, form, default, about } in records() {
+        assert!(!help.is_empty() && help.ends_with(['.', '`']), "{key}: {help:?}");
+        assert!(!about.label.is_empty() && !about.label.ends_with('.'), "{key}");
+        for name in about.more.gnome {
+            assert!(name.split(' ').count() == 2 && name.contains('.'), "{key}: {name:?} is no schema with a key");
+        }
+        let same = records().iter().filter(|record| record.key == *key).count();
+        assert_eq!(same, 1, "{key} is there twice");
+        if let Some(default) = default.as_ref().filter(|_| !key.contains('*')) {
+            let mut file = Value::Table(Table::new());
+            for part in key.split('.').rev() {
+                let inner = if file.as_table().is_some_and(Table::is_empty) { default.clone() } else { file };
+                file = Table::from_iter([(part.to_owned(), inner)]).into();
+            }
+            let (_, mistakes) =
+                Settings::from_layers([(Origin::User, toml::to_string(&file).unwrap())], &Settings::default());
+            assert_eq!(mistakes, [], "the default of {key}, {:?}", form.kind);
+        }
+    }
+}
+
+/// Files as people have them, with mistakes that are not the writer's to put right.
+const FILES: [&str; 5] = [
+    "",
+    "# Mine\n\n[appearance]\nblur = 0.5 # calm\nicons = 3 # wrong\n# colours\n[appearance.colours]\nbar = \"#000000\"\n\n\
+     [unknown] # nobody's\nx = [1, # one\n 2]\n\n[[unknown.list]]\na = nan\n[[unknown.list]]\na = 1\n\n# The end",
+    "dock.pinned = [ # all\n  \"a\", # first\n\n  # Play\n  'b', \"c\" # last\n]\ndock.running = 'no'\nclock.date = true\n\n\
+     [apps.plain]\n# A game\ngame = true\n[bar] # top\nleft = [\"clock\"]\n",
+    "bar = { left = [\"a\", 'b'], center = [] } # inline\nclock = { date = 1 }\n\n[fonts]\n  # indented\n  scale = 1.5\n",
+    "\u{feff}[bar]\r\nleft = [\r\n  \"a\", # x\r\n  \"b\"\r\n]\r\n\r\n[apps.\"org.example.Notes\"]\r\ngame = false # no",
+];
+
+/// The comments of a file, which are the text after a `#` that is outside of quotes.
+fn comments(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| {
+            let mut quote = None;
+            let at = line.char_indices().find(|(_, c)| {
+                match quote {
+                    Some(open) if open == *c => quote = None,
+                    None if matches!(c, '"' | '\'') => quote = Some(*c),
+                    _ => {}
+                }
+                quote.is_none() && *c == '#'
+            })?;
+            Some(line[at.0..].trim_end())
+        })
+        .collect()
+}
+
+/// What a file says besides one key.
+fn others(text: &str, key: &str) -> String {
+    let mut table: Table = text.trim_start_matches('\u{feff}').parse().unwrap();
+    let key: Vec<_> = toml_edit::Key::parse(key).unwrap().iter().map(|part| part.get().to_owned()).collect();
+    fn take(table: &mut Table, path: &[String]) {
+        if let [first, rest @ ..] = path {
+            if rest.is_empty() {
+                table.remove(first);
+            } else if let Some(Value::Table(below)) = table.get_mut(first) {
+                take(below, rest);
+            }
+            if table.get(first).and_then(Value::as_table).is_some_and(Table::is_empty) {
+                table.remove(first);
+            }
+        }
+    }
+    take(&mut table, &key);
+    table.to_string()
+}
+
+#[test]
+fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let (mut written, mut refused) = (0, 0);
+    for round in 0..150 {
+        fs::write(&file, FILES[round % FILES.len()]).unwrap();
+        for _ in 0..12 {
+            let before = fs::read_to_string(&file).unwrap();
+            let record = random.of(records());
+            let key = key(record, &mut random);
+            let new = (random.below(4) > 0).then(|| some(record, &mut random));
+            let result = write(&file, &key, |_| new.clone());
+            let after = fs::read_to_string(&file).unwrap();
+            let context = format!("{key} = {new:?} in\n{before}\nis\n{after}");
+            match result {
+                // Only where the user has a mistake in that key.
+                Err(error) => {
+                    refused += 1;
+                    assert!(error.to_string().contains("line "), "{error}: {context}");
+                    assert_eq!(before, after);
+                }
+                Ok(_) => {
+                    written += 1;
+                    assert_eq!(others(&before, &key), others(&after, &key), "{context}");
+                    let wanted = new.clone().or_else(|| record.default.clone());
+                    assert_eq!(read(&file).value(&key), wanted, "{context}");
+                    // A comment goes only with a value it is beside.
+                    let (old, now) = (comments(&before), comments(&after));
+                    assert!(now.len() <= old.len() && old.len() - now.len() <= 5, "{context}");
+                    assert!(now.iter().all(|comment| old.contains(comment)), "{context}");
+                    if after.contains("\r\n") && before.starts_with('\u{feff}') {
+                        assert_eq!(after.matches('\n').count(), after.matches("\r\n").count(), "{context}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(written > 1000 && refused > 20, "{written} written, {refused} refused");
+}

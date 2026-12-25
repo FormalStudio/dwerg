@@ -1,0 +1,139 @@
+//! The sections of the file whose settings need no more than a line each.
+
+use std::{collections::BTreeMap, path::PathBuf};
+
+use crate::record::{Colour, Plugin, choices, table};
+
+fn list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_owned()).collect()
+}
+
+table! {
+    /// How things look.
+    pub struct Appearance {
+        /// Dark instead of light.
+        pub dark: bool = false => Appearance / Shown: "Dark Style" {
+            words: "night theme mode", gnome: &["org.gnome.desktop.interface color-scheme"],
+        },
+        /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
+        pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
+        /// No motion that is only for show.
+        pub reduced_motion: bool = false => Accessibility / Shown: "Reduce Motion" {
+            words: "animations effects", gnome: &["org.gnome.desktop.interface enable-animations"], plugin: Plugin::Read,
+        },
+        /// The cursor theme by its name, or the system's own.
+        pub cursor: Option<String> = None => Appearance / Shown: "Cursor" {
+            words: "mouse pointer theme", gnome: &["org.gnome.desktop.interface cursor-theme"],
+        },
+        /// The size of the pointer, in logical pixels.
+        pub cursor_size: u32 = 24 => Appearance / Shown: "Cursor Size" {
+            range: Some((1., 256.)), words: "mouse pointer large", gnome: &["org.gnome.desktop.interface cursor-size"],
+        },
+        /// Colours in place of the theme's, by the names of `docs/design/shared/spec.md`, each like `#36363a`.
+        pub colours: BTreeMap<String, Colour> = BTreeMap::new() => Appearance / File: "Colours" {
+            words: "tokens theme colors",
+        },
+        /// The icon theme, by the name of its folder.
+        pub icons: String = "Adwaita".into() => Appearance / Shown: "Icons" {
+            words: "theme", gnome: &["org.gnome.desktop.interface icon-theme"],
+        },
+    }
+
+    /// Text.
+    pub struct Fonts {
+        /// How much larger than its set size all text is.
+        pub scale: f32 = 1. => Appearance / Shown: "Text Size" {
+            range: Some((0.5, 3.)), words: "large scaling factor",
+            gnome: &["org.gnome.desktop.interface text-scaling-factor"],
+        },
+    }
+
+    /// The top bar.
+    pub struct Bar {
+        /// Its items from the edge where a line of text begins.
+        pub left: Vec<String> = list(&["workspaces"]) => Bar / Shown: "Start" {
+            words: "top panel items left", plugin: Plugin::Read,
+        },
+        /// Its items in the middle.
+        pub center: Vec<String> = list(&["clock"]) => Bar / Shown: "Middle" {
+            words: "top panel items centre", plugin: Plugin::Read,
+        },
+        /// Its items up to the edge where a line of text ends.
+        pub right: Vec<String> = list(&["plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
+            words: "top panel items right", plugin: Plugin::Read,
+        },
+    }
+
+    /// The clock in the bar.
+    pub struct Clock {
+        /// Its hours, or the region's.
+        pub format: Option<Hours> = None => Region / Shown: "Time Format" {
+            words: "am pm hours", gnome: &["org.gnome.desktop.interface clock-format"],
+        },
+        /// The day and the month.
+        pub date: bool = true => Region / Shown: "Date in the Bar" {
+            words: "clock day month", gnome: &["org.gnome.desktop.interface clock-show-date"],
+        },
+        /// The day of the week.
+        pub weekday: bool = false => Region / Shown: "Day of the Week in the Bar" {
+            words: "clock", gnome: &["org.gnome.desktop.interface clock-show-weekday"],
+        },
+        /// The seconds.
+        pub seconds: bool = false => Region / Shown: "Seconds in the Bar" {
+            words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
+        },
+    }
+
+    /// The dash of the overview, and the dock it becomes on the desktop.
+    pub struct Dock {
+        /// The apps that are always in it, by the names of their desktop files.
+        pub pinned: Vec<String> = ["Epiphany", "Calendar", "Music", "Nautilus", "Software", "TextEditor"]
+            .map(|app| format!("org.gnome.{app}")).into() => Bar / Shown: "Pinned Apps" {
+            words: "dash favourites favorites launcher", gnome: &["org.gnome.shell favorite-apps"], plugin: Plugin::Read,
+        },
+        /// What a click on an app does.
+        pub click: Click = Click::Focus => Bar / Shown: "Click on an App" { words: "dash launch new instance" },
+        /// Whether running apps that are not pinned are in it.
+        pub running: bool = true => Bar / Advanced: "Running Apps" { words: "dash open" },
+        /// The largest size of an icon in pixels, or GNOME's.
+        pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), words: "dash" },
+    }
+
+    /// Who may do what others may not.
+    pub struct Access {
+        /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
+        pub programs: Vec<PathBuf> = Vec::new() => Privacy / Shown: "Allowed Programs" {
+            words: "record screen type clipboard permission", plugin: Plugin::Never,
+        },
+        /// Sandboxed apps that may draw over others, by app id.
+        pub overlays: Vec<String> = Vec::new() => Privacy / Advanced: "Allowed Overlays" {
+            words: "game flatpak permission", plugin: Plugin::Never,
+        },
+    }
+
+    /// What differs for one app: `[apps."steam_app_620"]`.
+    pub struct App {
+        /// Whether its windows are games. Without it that is told from what is known of them.
+        pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
+    }
+}
+
+choices! {
+    /// How many hours the clock counts to.
+    pub enum Hours {
+        /// 0 to 23.
+        Day = "24h": "24-hour",
+        /// Twice 1 to 12.
+        HalfDay = "12h": "AM/PM",
+    }
+
+    /// What a click on an app in the dock does.
+    pub enum Click {
+        /// Goes to the app's window, or starts it.
+        Focus = "focus": "Go to Its Window",
+        /// The same, and out of sight when it is there already.
+        FocusOrMinimise = "focus-or-minimise": "Go to Its Window or Minimize It",
+        /// Opens another window.
+        NewWindow = "new-window": "Open a New Window",
+    }
+}

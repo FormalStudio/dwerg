@@ -21,6 +21,7 @@ use dwerg_comp::{
     backend::headless::Headless,
 };
 use dwerg_layout::Point;
+use dwerg_settings::{Origin, Settings};
 use smithay::reexports::calloop::channel::{self, Channel, Event, Sender};
 use wayland_sys::{
     // Which of its names `ffi_dispatch` needs depends on how the workspace links libwayland.
@@ -97,8 +98,8 @@ fn answer(state: &mut State, call: Call) {
 fn run(calls: Channel<Waiting>) -> Result<(), Error> {
     let output = "1280x1024@60".parse().map_err(Error::Loop)?;
     let mut compositor = Compositor::new(Options::default(), |_| Headless::open(&[output], ClockKind::Real))?;
-    let mut settings = (*compositor.state().settings).clone();
-    settings.access.programs = vec![PROGRAM.into()];
+    let allowed = (Origin::User, format!("access.programs = [{PROGRAM:?}]"));
+    let (settings, _) = Settings::from_layers([allowed], &Settings::default());
     compositor.state().set_settings(settings);
     let source = compositor.state().handle().insert_source(calls, |event, _, state| match event {
         Event::Msg((call, answered)) => {

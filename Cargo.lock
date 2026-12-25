@@ -1498,11 +1498,13 @@ version = "0.1.0"
 name = "dwerg-settings"
 version = "0.1.0"
 dependencies = [
+ "rustix 1.1.7",
  "serde",
  "tempfile",
  "thiserror 2.0.24",
  "toml 0.9.12+spec-1.1.0",
  "toml_edit 0.25.22+spec-1.1.0",
+ "tracing",
 ]
 
 [[package]]
@@ -1582,6 +1584,7 @@ version = "0.1.0"
 dependencies = [
  "dwerg-comp",
  "dwerg-layout",
+ "dwerg-settings",
  "smithay",
  "tracing-subscriber",
  "wayland-sys",
