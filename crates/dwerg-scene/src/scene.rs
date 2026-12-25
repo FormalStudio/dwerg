@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ops::Mul,
     rc::Rc,
 };
 
@@ -47,6 +48,8 @@ struct Inherited {
     /// The parent's upper left corner, in device pixels.
     origin: At<Point>,
     scale: At<f64>,
+    /// Across and down, beside the scale.
+    stretch: (At<f64>, At<f64>),
     opacity: f64,
     light: f64,
     clips: Vec<Clip>,
@@ -59,6 +62,14 @@ struct Inherited {
 struct At<T> {
     now: T,
     end: T,
+}
+
+impl Mul for At<f64> {
+    type Output = Self;
+
+    fn mul(self, by: Self) -> Self {
+        Self { now: self.now * by.now, end: self.end * by.end }
+    }
 }
 
 /// The quads of a node that are not its shadows.
@@ -242,6 +253,7 @@ impl Scene {
         let from = Inherited {
             origin: At::default(),
             scale: At { now: root.scale, end: root.scale },
+            stretch: (At { now: 1., end: 1. }, At { now: 1., end: 1. }),
             opacity: 1.,
             light: 1.,
             clips: Vec::new(),
@@ -431,17 +443,21 @@ impl Sampler<'_> {
         }
         let light = parent.light * (1. - self.value(&node.shade).clamp(0., 1.));
         let zoom = self.at(&transform.scale);
-        let snap = if node.snap == Snap::Off { 0. } else { parent.snap.min(self.near(&transform.scale)) };
-        let mut axis = |start, length, origin, move_by| {
-            self.axis(&Axis { start, length, origin, move_by }, parent.scale, zoom, (node.snap, snap))
+        let near = [&transform.scale, &transform.stretch.0, &transform.stretch.1].map(|value| self.near(value));
+        let snap = if node.snap == Snap::Off { 0. } else { near.into_iter().fold(parent.snap, f64::min) };
+        let own = (self.at(&transform.stretch.0), self.at(&transform.stretch.1));
+        let stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
+        let mut axis = |start, length, origin, move_by, before: At<f64>, own: At<f64>| {
+            let axis = Axis { start, length, origin, move_by };
+            self.axis(&axis, parent.scale * before, zoom * own, (node.snap, snap))
         };
-        let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x);
-        let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y);
+        let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x, parent.stretch.0, own.0);
+        let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y, parent.stretch.1, own.1);
         let origin = At {
             now: Point::new(parent.origin.now.x + x.now.0, parent.origin.now.y + y.now.0),
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
         };
-        let scale = At { now: parent.scale.now * zoom.now, end: parent.scale.end * zoom.end };
+        let scale = parent.scale * zoom;
         let rect = Rect::new(origin.now.x, origin.now.y, x.now.1, y.now.1);
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);
         let fade = (self.value(&node.fade.0) * scale.now, self.value(&node.fade.1) * scale.now);
@@ -476,9 +492,10 @@ impl Sampler<'_> {
                 match &node.region {
                     None => self.quads.push(quad(MATERIAL, paint)),
                     Some(region) => {
+                        let (across, down) = (scale.now * stretch.0.now, scale.now * stretch.1.now);
                         let place = |part: &Rect| {
-                            let (x, y) = (rect.x + part.x * scale.now, rect.y + part.y * scale.now);
-                            Rect::new(x, y, part.width * scale.now, part.height * scale.now)
+                            let (x, y) = (rect.x + part.x * across, rect.y + part.y * down);
+                            Rect::new(x, y, part.width * across, part.height * down)
                         };
                         let region: Vec<_> = region.iter().map(place).collect();
                         // No larger than it has to be, since all of it is blurred.
@@ -512,7 +529,7 @@ impl Sampler<'_> {
         if node.clip {
             clips.push(Clip { rect, radius });
         }
-        let inherited = Inherited { origin, scale, opacity, light, clips, group, snap };
+        let inherited = Inherited { origin, scale, stretch, opacity, light, clips, group, snap };
         for child in &entry.children {
             self.visit(*child, &inherited);
         }
@@ -572,7 +589,7 @@ fn fitting(radius: Corners<f64>, rect: Rect) -> Corners<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ContentId, Level};
+    use crate::{ContentId, Level, Transform};
     use dwerg_anim::{Curve, Spring, Style};
     use std::time::Duration;
 
@@ -732,6 +749,22 @@ mod tests {
         let hit = |x, y| scene.hit(output, Time::ZERO, Point::new(x, y), |_, _| true);
         assert_eq!(hit(50., 20.), Some((id, Point::new(110., 55.))));
         assert_eq!(hit(5., 5.), None);
+    }
+
+    #[test]
+    fn a_window_is_stretched_with_all_that_is_in_it_and_its_corners_are_not() {
+        let (mut scene, output, root) = scene();
+        let color = Content::Color(Color::from_argb(0xffff_0000).into());
+        let mut window = Node { radius: 4.0.into(), ..Node::new(Rect::new(10., 10., 20., 20.), color.clone()) };
+        window.transform =
+            Transform { stretch: (1.5.into(), 0.5.into()), origin: Point::default(), ..window.transform };
+        let window = scene.insert(root, window).unwrap();
+        let part = scene.insert(window, Node { input: true, ..Node::new(Rect::new(4., 4., 8., 8.), color) }).unwrap();
+        assert_eq!(rect_of(&scene, output, window, Time::ZERO), Rect::new(20., 20., 60., 20.));
+        assert_eq!(rect_of(&scene, output, part, Time::ZERO), Rect::new(32., 24., 24., 8.));
+        let quads = scene.sample(output, Time::ZERO).unwrap().quads;
+        assert_eq!(quads.iter().find(|quad| quad.node == window).unwrap().radius, 8.0.into());
+        assert_eq!(scene.hit(output, Time::ZERO, Point::new(16., 12.), |_, _| true).unwrap().0, part);
     }
 
     #[test]

@@ -264,6 +264,9 @@ impl From<Shadow> for ShadowValue {
 pub struct Transform {
     /// 1 for its own size.
     pub scale: Value,
+    /// By how much more it is scaled across and down, for a picture that is shown in another shape than it was drawn in.
+    /// Lines, corners and shadows keep theirs.
+    pub stretch: (Value, Value),
     /// The point that stays where it is, from 0 to 1 over the rectangle.
     pub origin: Point,
     /// To the right.
@@ -274,7 +277,13 @@ pub struct Transform {
 
 impl Default for Transform {
     fn default() -> Self {
-        Self { scale: 1.0.into(), origin: Point::new(0.5, 0.5), x: 0.0.into(), y: 0.0.into() }
+        Self {
+            scale: 1.0.into(),
+            stretch: (1.0.into(), 1.0.into()),
+            origin: Point::new(0.5, 0.5),
+            x: 0.0.into(),
+            y: 0.0.into(),
+        }
     }
 }
 
