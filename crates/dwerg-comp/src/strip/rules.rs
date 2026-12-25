@@ -26,6 +26,7 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, no
     let said = &settings.tiling;
     let tiling = Tiling {
         layout: layout(said.layout),
+        together: said.together,
         displays,
         workspaces: settings
             .workspaces

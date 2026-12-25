@@ -24,6 +24,7 @@
 //! | [`idle`] | What happens while nobody does anything, and what puts it off | 2K |
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
+//! | [`x11`] | Xwayland and its window manager | 2O |
 //! | [`strip`] | Windows that are laid out, and the strip that goes past an output | 2S |
 //! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
@@ -62,6 +63,7 @@ pub mod surface;
 pub mod sync;
 mod time;
 pub mod wm;
+pub mod x11;
 pub mod xdg;
 
 pub use frame::{FrameRecord, Presented};

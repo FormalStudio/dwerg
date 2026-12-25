@@ -106,7 +106,7 @@ impl Drawn {
 impl State {
     /// A strip moves, or fingers have it. The bar comes, or turns round while it fades, and goes once the strip has been at
     /// rest for a while.
-    pub(super) fn show_bar(&mut self, workspace: WorkspaceId) {
+    pub(crate) fn show_bar(&mut self, workspace: WorkspaceId) {
         let Some((output, drawn)) = self.bar_of(workspace) else { return };
         // The display was away meanwhile, and took its nodes along.
         if self.strips.bars.get(&output).is_some_and(|bar| self.scene.node(bar.node).is_none()) {

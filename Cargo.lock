@@ -117,6 +117,7 @@ checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
  "const-random",
+ "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1672,6 +1673,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "x11rb 0.14.0",
  "zbus 5.19.0",
 ]
 
@@ -2556,7 +2558,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
- "x11rb",
+ "x11rb 0.13.2",
  "xkbcommon 0.8.0",
  "zed-scap",
  "zed-xim",
@@ -5926,7 +5928,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=20d6daf4b50589b055878f86c085b8d42fc45841#20d6daf4b50589b055878f86c085b8d42fc45841"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=6432578b529c4add1bb5ec44e8347d844decc03b#6432578b529c4add1bb5ec44e8347d844decc03b"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -5938,6 +5940,7 @@ dependencies = [
  "drm-ffi",
  "drm-fourcc",
  "drm-sys",
+ "encoding_rs",
  "errno",
  "gbm",
  "gl_generator",
@@ -5953,6 +5956,7 @@ dependencies = [
  "rand 0.10.5",
  "reis",
  "rustix 1.1.7",
+ "scopeguard",
  "siphasher",
  "smallvec",
  "tempfile",
@@ -5965,6 +5969,7 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-server",
  "wayland-sys",
+ "x11rb 0.14.0",
  "xkbcommon 0.9.0",
 ]
 
@@ -6224,7 +6229,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.7",
  "windows-sys 0.61.2",
@@ -7844,8 +7849,19 @@ dependencies = [
  "gethostname",
  "libc",
  "rustix 1.1.7",
- "x11rb-protocol",
+ "x11rb-protocol 0.13.2",
  "xcursor",
+]
+
+[[package]]
+name = "x11rb"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a8885a854a8bfdf87a301e53e41b17c5f8f33639903131338b997b1eb614f44"
+dependencies = [
+ "gethostname",
+ "rustix 1.1.7",
+ "x11rb-protocol 0.14.0",
 ]
 
 [[package]]
@@ -7853,6 +7869,12 @@ name = "x11rb-protocol"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+
+[[package]]
+name = "x11rb-protocol"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "acf4d1bc32aa46eec18caa634ec3cf4c05bfa151f12b93b510b15190f69a1ca8"
 
 [[package]]
 name = "xcb"
@@ -8203,7 +8225,7 @@ dependencies = [
  "ahash",
  "hashbrown 0.14.5",
  "log",
- "x11rb",
+ "x11rb 0.13.2",
  "xim-ctext",
  "xim-parser",
 ]

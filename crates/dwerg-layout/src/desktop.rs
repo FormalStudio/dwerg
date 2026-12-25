@@ -148,16 +148,19 @@ pub enum Command {
     },
     /// The user let go of the border. A strip that stands where it cannot rest goes back.
     EndPull,
-    /// Use a window because a button or a finger was put down on it. Until [`Command::EndPress`] its strip stays where it
-    /// is, also when the window is not whole in the picture.
-    Press {
-        /// The window.
-        window: WindowId,
-        /// Whether it comes to the front.
-        raise: bool,
-    },
+    /// Use a window because a button or a finger was put down on it. It stays behind those that cover it, and until
+    /// [`Command::EndPress`] its strip stays where it is, also when the window is not whole in the picture.
+    Press(WindowId),
     /// All buttons and fingers are up.
     EndPress,
+    /// Have a strip stand here while a hand is down that has a window over it, also where it cannot rest. The focus stays,
+    /// and [`Command::EndPress`] takes the strip back.
+    Drift {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// What [`Scroll::view`](crate::Scroll::view) is to be. It goes no farther than the ends of the strip.
+        to: f64,
+    },
     /// Move a strip to the resting place nearest to a [`Scroll::view`](crate::Scroll::view). The focus stays with its
     /// window if that is still whole in the picture, and else goes to the nearest column that is.
     Scroll {
@@ -227,7 +230,8 @@ pub enum Change {
     /// Another window has the focus, or none.
     Focus(Option<WindowId>),
     /// Its windows are in another order, are not the same ones, or one has another [`Desktop::level`] or
-    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of.
+    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one is over or under
+    /// windows of other workspaces only, as [`Desktop::stacked_with`] has them.
     Stacking(WorkspaceId),
 }
 
@@ -280,6 +284,10 @@ impl Default for Desktop {
     }
 }
 
+fn sized(rect: Rect, size: Size) -> Rect {
+    Rect { width: size.width.max(0.), height: size.height.max(0.), ..rect }
+}
+
 impl Desktop {
     /// Without outputs or windows.
     pub fn new() -> Self {
@@ -317,6 +325,13 @@ impl Desktop {
     /// Does what the command says and tells what is different. A command that names something that is gone changes
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
+        // What a window chose in the hand is its size also where it goes back to.
+        if let Command::SetSize { window, size } = command
+            && let Some(held) = self.held.as_mut().filter(|held| held.window == window)
+        {
+            held.rect = sized(held.rect, size);
+            held.given = held.given.map(|given| Given { place: sized(given.place, size), ..given });
+        }
         if let Some((window, rect)) = self.only_place(&command) {
             let moved = self.windows.get(&window).is_some_and(|w| w.restore.is_none() && w.rect != rect);
             let given = self.given_after(&command, window);
@@ -369,7 +384,7 @@ impl Desktop {
             Command::SetRect { window, rect } => self.move_to_output(window, rect),
             Command::SetSize { window, size } => {
                 if let Some(w) = self.windows.get(&window).filter(|w| w.restore.is_none()) {
-                    let rect = Rect { width: size.width.max(0.), height: size.height.max(0.), ..w.rect };
+                    let rect = sized(w.rect, size);
                     self.move_to(window, rect, self.given_after(&command, window));
                 }
             }
@@ -387,8 +402,9 @@ impl Desktop {
             Command::Ask { window, ask } => self.ask(window, ask),
             Command::Pull { window, sides, to } => self.pull(window, sides, to),
             Command::EndPull => self.pulling = None,
-            Command::Press { window, raise } => self.press(window, raise),
+            Command::Press(id) => self.press(id),
             Command::EndPress => self.pressing = None,
+            Command::Drift { workspace, to } => self.drift(workspace, to),
             Command::Scroll { workspace, to } => self.scroll(workspace, to),
             Command::SetLimits { window, min_size, max_size } => {
                 if let Some(w) = self.windows.get_mut(&window) {
@@ -626,8 +642,7 @@ impl Desktop {
     fn given_after(&self, command: &Command, id: WindowId) -> Option<Given> {
         let Command::SetSize { size, .. } = *command else { return None };
         let given = self.windows.get(&id)?.given?;
-        let place = Rect { width: size.width.max(0.), height: size.height.max(0.), ..given.place };
-        Some(Given { place, ..given })
+        Some(Given { place: sized(given.place, size), ..given })
     }
 
     fn changes_since(&self, before: &Self) -> Vec<Change> {
@@ -675,6 +690,19 @@ impl Desktop {
                 changes.push(Change::Stacking(workspace.id));
             }
         }
+        if self.raised != before.raised
+            && !changes.iter().any(|change| matches!(change, Change::Stacking(_)))
+            && let Some(front) = self.raised.last().and_then(|id| self.windows.get(id))
+        {
+            changes.push(Change::Stacking(front.workspace));
+        }
+        if changes.iter().all(|change| matches!(change, Change::Place(_)))
+            && let Some(window) = self.windows.values().find(|window| {
+                before.windows.contains_key(&window.id) && self.lies_low(window.id) != before.lies_low(window.id)
+            })
+        {
+            changes.push(Change::Stacking(window.workspace));
+        }
         if self.focus != before.focus {
             changes.push(Change::Focus(self.focus));
         }
@@ -715,13 +743,20 @@ impl Desktop {
     }
 
     pub(crate) fn activate(&mut self, id: WindowId) {
+        if self.windows.get(&id).is_some_and(|window| window.listed) {
+            self.raise(id);
+        }
+        self.go_to(id);
+    }
+
+    /// Uses a window where it is among the others.
+    pub(crate) fn go_to(&mut self, id: WindowId) {
         let Some(workspace) = self.windows.get(&id).filter(|w| w.listed).map(|w| w.workspace) else { return };
         let lineage: Vec<_> = self.lineage(id).map(|w| w.id).collect();
         for id in lineage {
             self.windows.entry(id).and_modify(|w| w.state.minimized = false);
         }
         self.show(workspace);
-        self.raise(id);
         self.set_focus(id);
     }
 

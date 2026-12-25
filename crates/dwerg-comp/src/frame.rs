@@ -298,6 +298,7 @@ impl State {
         progress.stage = Stage::Drawn;
         self.release_due(output, shown_at);
         self.pull_with_frame();
+        let drifts = self.drift_with_frame(output, shown_at);
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
@@ -332,7 +333,7 @@ impl State {
         let changed = matches!(submission, Submission::Timed(_) | Submission::Queued);
         progress.under_lock = locked.is_some() && (changed || !owes_lock);
         progress.shown_at = shown_at;
-        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
+        let moves = std::mem::replace(&mut progress.moving, frame.moving || carried || drifts) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();

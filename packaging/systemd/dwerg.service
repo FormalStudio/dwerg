@@ -11,6 +11,8 @@ Type=notify
 # Of the login that started it. The compositor is not in that login's own scope, so it cannot be told in another way.
 EnvironmentFile=%t/dwerg/login
 ExecStart=/usr/bin/dwerg --socket wayland-dwerg
+# Before the programs of the session start, which come after this unit.
+ExecStartPost=-/usr/bin/dwerg-session display
 Slice=session.slice
 # Its end closes every window, so the login screen comes back.
 Restart=no

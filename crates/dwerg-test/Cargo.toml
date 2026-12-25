@@ -48,6 +48,7 @@ async-io.workspace = true
 image.workspace = true
 libc.workspace = true
 dwerg-settings.workspace = true
+x11rb.workspace = true
 zbus.workspace = true
 
 [lints]

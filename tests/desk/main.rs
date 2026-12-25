@@ -20,6 +20,7 @@
 //! | `tiling` | 2S |
 //! | `session` | 2E |
 //! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
+//! | `x11` | 2O |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -56,3 +57,4 @@ mod uploads;
 mod window_menu;
 mod windows;
 mod wm;
+mod x11;

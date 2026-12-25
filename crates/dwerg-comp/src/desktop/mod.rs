@@ -11,7 +11,7 @@ mod upload;
 mod wallpaper;
 mod worker;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId, WindowState};
@@ -127,6 +127,8 @@ pub struct DesktopState {
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
     hovered: Option<WindowId>,
+    /// The previews that a hand carries.
+    lifted: BTreeSet<WindowId>,
     hands: hands::Hands,
     wallpaper: wallpaper::Wallpaper,
     worker: worker::Worker,
@@ -153,6 +155,7 @@ impl DesktopState {
             stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
+            lifted: BTreeSet::new(),
             hands: hands::Hands::default(),
             wallpaper: wallpaper::Wallpaper::default(),
             worker: worker::Worker::default(),
@@ -209,7 +212,7 @@ impl State {
         let goes = matches!(
             command,
             Command::ActivateWindow(_)
-                | Command::Press { .. }
+                | Command::Press(_)
                 | Command::Focus(_)
                 | Command::Scroll { .. }
                 | Command::ActivateWorkspace(_)
@@ -226,11 +229,14 @@ impl State {
         self.command_is_aimed(&command);
         self.keep_video(&mut command);
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press { window: id, .. } if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
-        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        self.desktop.jumps = matches!(
+            command,
+            Command::Pull { .. } | Command::Drift { .. } | Command::SetOutputs(_) | Command::SetOutput(_)
+        );
         let form = |state: WindowState| (state.minimized, state.maximized, state.fullscreen);
         if let Command::SetState { window, state } = command
             && self.desktop.layout.window(window).is_some_and(|window| form(window.state) != form(state))
@@ -358,7 +364,11 @@ impl State {
     /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
     /// pointer.
     pub(crate) fn press_ends(&mut self) {
-        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+        if self.has_hand_down() {
+            return;
+        }
+        self.raise_pressed();
+        if self.desktop.layout.is_pressed() {
             self.apply(Command::EndPress);
         }
     }
