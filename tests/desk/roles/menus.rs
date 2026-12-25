@@ -249,6 +249,7 @@ fn a_menu_goes_with_its_output_and_those_of_apps_have_no_motion() {
     let desk = Desk::start(&["640x480@1000", "640x480"]);
     let (mut app, mut shell) = (app(&desk), shell(&desk));
     let window = app.window((640, 480), BLACK);
+    desk.advance(ms(200));
     let popup = app.bare_popup(Some(&window.xdg), &app.below((100, 60), (10, 10, 20, 20)));
     app.show_popup(&popup, (100, 60), BLUE);
     desk.advance(ms(1));

@@ -274,7 +274,7 @@ fn a_pool_that_is_shorter_than_it_says_ends_its_client_only() {
     window.surface.attach(Some(&buffer), 0, 0);
     window.surface.commit();
     assert!(attacker.is_dead());
-    desk.frame();
+    desk.advance(ms(200));
     witness.sync();
     assert!(desk.is_alive());
     assert_eq!(desk.capture(1).at(320, 240), rgba(GREEN));
@@ -330,7 +330,7 @@ fn a_window_that_was_hidden_can_be_shown_again() {
     app.paint(&window.surface, (200, 100), GREEN);
     window.surface.commit();
     app.sync();
-    desk.frame();
+    desk.advance(ms(200));
     assert_eq!(desk.report().windows.len(), 1);
     assert_eq!(desk.capture(1).at(320, 240), rgba(GREEN));
 }
