@@ -52,7 +52,7 @@ impl Follower {
     }
 }
 
-fn wants_all(app: &mut App, window: &Window) -> Inhibitor {
+pub fn wants_all(app: &mut App, window: &Window) -> Inhibitor {
     let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
     app.sync();
     inhibitor
@@ -80,7 +80,7 @@ pub fn ask(serial: u32, app: &str) -> Vec<(u32, Option<String>)> {
 }
 
 /// The keys that went down in the app.
-fn typed(desk: &Desk, app: &mut App, keys: &[u32]) -> Vec<u32> {
+pub fn typed(desk: &Desk, app: &mut App, keys: &[u32]) -> Vec<u32> {
     app.sync();
     app.forget();
     press(desk, keys);

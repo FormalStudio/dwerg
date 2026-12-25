@@ -1,11 +1,17 @@
 //! `xx-hotkey-v1`: keys and buttons that an app hears of while another one has the focus, as push to talk needs it. An app
-//! gets combinations, keys that neither write nor go through a text, and the side buttons of a mouse. Never a plain letter,
-//! and nothing at all in the lock.
+//! gets combinations, keys that neither write nor go through a text, and the side buttons of a mouse. What writes is shared
+//! with the focused app when Ctrl or Shift is held, and never given without. Nothing fires in the lock and while the keys
+//! go to the shell.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering::Relaxed},
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::Duration,
 };
+
+use dwerg_anim::Time;
 
 use dwerg_protocol::hotkey::server::{
     xx_hotkey_manager_v1::{self, Modifiers as Held, XxHotkeyManagerV1},
@@ -14,18 +20,26 @@ use dwerg_protocol::hotkey::server::{
 use dwerg_settings::keys::{Modifiers, Works};
 use smithay::{
     input::keyboard::{Keysym, ModifiersState, xkb},
-    reexports::wayland_server::{Client, DataInit, DisplayHandle, New, Resource, WEnum, backend::ClientId},
+    reexports::wayland_server::{
+        Client, DataInit, DisplayHandle, New, Resource, WEnum, backend::ClientId, protocol::wl_surface::WlSurface,
+    },
     utils::Serial,
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
 use crate::{
     State,
-    access::{Access, Restricted},
+    access::{Access, Kind, Restricted},
+    state::ClientState,
 };
 
 /// `BTN_SIDE` to `BTN_TASK` of `linux/input-event-codes.h`.
 const SIDE_BUTTONS: std::ops::RangeInclusive<u32> = 0x113..=0x117;
+
+/// How many shared combinations the programs of one kind get in [`A_WHILE`], and at all. With one for each letter they
+/// could read what is written with Shift, and as well with a few that they change all the time.
+const MOST_SHARED: usize = 4;
+const A_WHILE: Duration = Duration::from_secs(600);
 
 /// What a hotkey is set off with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +57,15 @@ pub(crate) enum Down {
 
 type Trigger = (What, Modifiers);
 
+/// Who hears of a hotkey.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Goes {
+    /// The apps that asked for it, and nobody else.
+    ToThem,
+    /// The focused app as well, as if there were no hotkey.
+    ToAll,
+}
+
 struct Hotkey {
     object: XxHotkeyV1,
     /// What the app has described, and what it was granted.
@@ -56,6 +79,8 @@ pub(super) struct Hotkeys {
     all: Vec<Hotkey>,
     /// What is down and was theirs, with those that hear when it is let go.
     down: Vec<(Down, Vec<XxHotkeyV1>)>,
+    /// The shared combinations that were given, to whom and when.
+    shared: Vec<(Kind, Trigger, Time)>,
 }
 
 impl Hotkeys {
@@ -64,22 +89,40 @@ impl Hotkeys {
         Self::default()
     }
 
-    /// Those that this sets off.
-    fn bound_to(&self, is: impl Fn(What) -> bool, held: Modifiers) -> Vec<XxHotkeyV1> {
-        let fits = |hotkey: &&Hotkey| hotkey.bound.is_some_and(|(what, with)| with == held && is(what));
-        self.all.iter().filter(fits).map(|hotkey| hotkey.object.clone()).collect()
+    /// Whether this app gets one more shared combination.
+    fn may_share(&mut self, kind: &Kind, wanted: Trigger, now: Time) -> bool {
+        let all = &self.all;
+        self.shared.retain(|(of, trigger, given)| {
+            let has = |hotkey: &Hotkey| hotkey.bound == Some(*trigger) && kind_of(&hotkey.object).as_ref() == Some(of);
+            now - *given < A_WHILE || all.iter().any(has)
+        });
+        let its = || self.shared.iter().filter(|(of, ..)| of == kind);
+        if its().any(|(_, trigger, _)| *trigger == wanted) {
+            return true;
+        }
+        let may = its().count() < MOST_SHARED;
+        if may {
+            self.shared.push((kind.clone(), wanted, now));
+        }
+        may
     }
 }
 
-/// Whether an app may have this. One of a letter would tell it what is written elsewhere.
-fn may_have((what, held): Trigger) -> bool {
-    let combined = held.ctrl || held.alt || held.super_;
+fn kind_of(hotkey: &XxHotkeyV1) -> Option<Kind> {
+    Some(hotkey.client()?.get_data::<ClientState>()?.kind.clone())
+}
+
+/// Who hears of this when an app has it, and none if no app may. One of a letter would tell it what is written elsewhere.
+fn goes((what, held): Trigger) -> Option<Goes> {
     match what {
-        What::Button(button) => SIDE_BUTTONS.contains(&button),
+        What::Button(button) => SIDE_BUTTONS.contains(&button).then_some(Goes::ToThem),
         // It would have to wait for what else is pressed, and can not be held to talk.
-        What::Key(key) if key.is_modifier_key() => false,
+        What::Key(key) if key.is_modifier_key() => None,
         // The keypad has the same keys with and without Num Lock.
-        What::Key(key) => combined || !(writes(key) || key.is_keypad_key() || key.is_cursor_key()),
+        What::Key(key) if !(writes(key) || key.is_keypad_key() || key.is_cursor_key()) => Some(Goes::ToThem),
+        What::Key(_) if held.alt || held.super_ => Some(Goes::ToThem),
+        // Ctrl+C has to copy whoever asked for it.
+        What::Key(_) => (held.ctrl || held.shift).then_some(Goes::ToAll),
     }
 }
 
@@ -95,9 +138,9 @@ pub(super) fn held(state: &ModifiersState) -> Modifiers {
 }
 
 impl State {
-    /// Something went down. Tells the apps that have it as a hotkey, and nobody else gets it then.
+    /// Something went down. Tells the apps that have it as a hotkey. True when nobody else gets it.
     pub(crate) fn sets_off_hotkey(&mut self, down: Down, serial: Serial) -> bool {
-        if self.input.hotkeys.all.is_empty() || self.works_over() == Works::Always {
+        if self.input.hotkeys.all.is_empty() || self.works_over() == Works::Always || self.shell_has_keys() {
             return false;
         }
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
@@ -107,13 +150,33 @@ impl State {
             (What::Button(button), Down::Button(pressed)) => button == pressed,
             _ => false,
         };
-        let heard = self.input.hotkeys.bound_to(is, with);
-        let Some(last) = heard.last() else { return false };
-        self.note_use(last.client().map(|client| client.id()), serial);
+        let mut heard = Vec::new();
+        let mut taken_by = None;
+        for hotkey in &self.input.hotkeys.all {
+            let Some(trigger) = hotkey.bound.filter(|(what, held)| *held == with && is(*what)) else { continue };
+            heard.push(hotkey.object.clone());
+            if goes(trigger) == Some(Goes::ToThem) {
+                taken_by = Some(hotkey.object.client().map(|client| client.id()));
+            }
+        }
+        if heard.is_empty() {
+            return false;
+        }
         let time = self.input_time().millis();
         heard.iter().for_each(|hotkey| hotkey.triggered(serial.into(), time));
         self.input.hotkeys.down.push((down, heard));
+        // Who writes to one app has not used another one with that.
+        let Some(client) = taken_by else { return false };
+        self.note_use(client, serial);
         true
+    }
+
+    /// Whether what is typed goes to the shell: into its search, a popup, or a panel that was gone to with the keyboard.
+    fn shell_has_keys(&self) -> bool {
+        let has = |surface: WlSurface| {
+            surface.client().and_then(|client| Some(client.get_data::<ClientState>()?.kind == Kind::Shell))
+        };
+        self.borrows_keys() || self.keyboard_focus().and_then(has) == Some(true)
     }
 
     /// Something was let go. Whether it had set off a hotkey. That is told in the lock as well, or an app that was talked
@@ -149,10 +212,16 @@ impl State {
         let Some(wanted) = self.input.hotkeys.all[at].wanted else {
             return object.post_error(xx_hotkey_v1::Error::NoTrigger, "a commit without a trigger");
         };
-        if !may_have(wanted) {
+        let now = self.now();
+        let goes = goes(wanted);
+        if goes.is_none() {
             object.denied(DenyReason::NotPermitted, String::new());
         } else if self.is_the_desktops(wanted) {
             object.denied(DenyReason::AlreadyBound, String::new());
+        } else if goes == Some(Goes::ToAll)
+            && !kind_of(object).is_some_and(|kind| self.input.hotkeys.may_share(&kind, wanted, now))
+        {
+            object.denied(DenyReason::NotPermitted, String::new());
         } else {
             self.input.hotkeys.all[at].bound = Some(wanted);
             object.bound();

@@ -42,7 +42,7 @@ A sign that something of this kind is wrong: the game is slow and the GPU is les
 
 ## Voice chat over a game
 
-* **Push to talk** works in every app that asks for its key with `xx-hotkey-v1`: a combination, a function or media key, or a side button of the mouse. A plain letter is refused, since the app would hear what is written elsewhere.
+* **Push to talk** works in every app that asks for its key with `xx-hotkey-v1`: a combination, a function or media key, or a side button of the mouse. A plain letter is refused, since the app would hear what is written elsewhere. With Ctrl or Shift and a letter, as in ``Shift+` ``, the game gets the key too, and an app can have four of those.
 * **An overlay from a sandbox is asked about.** The first time a Flatpak such as Discord sets such a key, Dwerg asks "Let Discord show its overlay over games?". With a yes the app can draw over other windows and see which game runs, on which screen and whether it is in front, without a restart. The key works whatever the answer is.
 * **It is asked once for each app,** also for a voice app that has no overlay. Escape puts it off until the app starts again, and the second time it counts as a no. `apps."<id>".overlays` says yes or no beforehand and changes it later. An app outside a sandbox is not asked, and has both.
 

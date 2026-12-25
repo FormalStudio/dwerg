@@ -131,7 +131,11 @@ list, borrow keys and type. So:
   * If the real overlay turns out to look for the title, it gets the one of games. The first login shows that, with `WAYLAND_DEBUG=1`.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
-  needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
+  needs. Who else gets the key depends on what it is:
+  * *Taken from everybody else:* function and media keys, the side buttons of a mouse, and any key with Alt or Super.
+  * *Shared with the focused app:* Ctrl or Shift, or both, with a key that writes, a cursor key or the keypad. The focused app gets it as if there were no hotkey, so Ctrl+C copies whoever asked for it, and the overlay of Discord opens on Shift and the key above Tab.
+  * *Refused:* a key that writes, without a modifier, since the app would read what is written elsewhere, and what the desktop has itself. A program gets four shared ones, counted for the program and not for the connection, or it could read along with Shift and every letter. Each counts for ten minutes at least, also when it is given back, so changing them all the time does not help.
+  * Nothing fires in the lock, under a dialog of the shell such as the one for a password, and while the keys go to a field of the shell. While an app has all keys a hotkey still fires, for push to talk in a remote desktop.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
   things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. That path is what the process sees, so it counts only when our
