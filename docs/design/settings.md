@@ -84,7 +84,9 @@ after every session**:
   finds it there and does not take Dwerg's value for the user's.
 * A key goes back when its line leaves the file, and all of them at the end of the session. `dwerg-give-back` does that: the session's leader runs it when it stops, for
   whatever reason, and after a power cut an autostart entry does at the next login into any other desktop. It ends at once when nothing is borrowed or a session of Dwerg's still runs.
-* A key that no longer holds what Dwerg wrote was changed by somebody else, and stays.
+* A key that has neither what Dwerg wrote nor what it had before was changed by somebody else, and stays. One that still has the old value gets it once more: what a shell sent before it
+  died can be on its way yet, and the service writes in the order in which it was told.
+* `dconf` has five seconds. What went wrong is told, and tried once again ten seconds later. A value that `dconf` does not take stays in the ledger alone, and the others go back.
 * A key that the administrator has locked is left out, and told once.
 * A theme is named only when it is installed. A font's hinting and smoothing need `font-rendering = 'manual'` beside them, which goes with them and only then.
 * Nothing is written outside of a session of Dwerg's, such as by a shell in a window or in a test.

@@ -8,9 +8,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::{self, File, TryLockError},
-    io::{self, ErrorKind, Write},
+    io::{self, ErrorKind, Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,11 @@ use crate::{Accent, Antialiasing, Either, Hinting, Hours, Origin, Scheme, Settin
 
 /// All of the keys are under it.
 const FOLDER: &str = "/org/gnome/desktop/";
+
+/// How long one run of `dconf` can take.
+const LONGEST: Duration = Duration::from_secs(5);
+/// How long a session's lock can outlive it: a program that it was just starting has all of its files until it runs.
+const FORKS: Duration = Duration::from_secs(1);
 
 /// A key of GNOME's, the settings it is made from, and its value. That is nothing where GNOME has none that fits.
 type Key = (&'static str, &'static [&'static str], fn(&Settings, &Themes) -> Option<Value>);
@@ -218,61 +224,107 @@ impl Places {
         File::open(self.folder())?.sync_all()
     }
 
-    fn run(&self, arguments: &[&str], sent: &str) -> io::Result<String> {
-        let mut dconf = Command::new(&self.dconf);
-        dconf.args(arguments).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut run = dconf.spawn()?;
-        let sent = run.stdin.take().map_or(Ok(()), |mut to| to.write_all(sent.as_bytes()));
-        let ran = run.wait_with_output()?;
-        if !ran.status.success() {
-            let why = String::from_utf8_lossy(&ran.stderr);
-            return Err(io::Error::other(format!("dconf {}: {}, {}", arguments.join(" "), ran.status, why.trim())));
+    /// Runs `dconf`, for a time that has an end. Files and no pipes, since what it has started may outlive it.
+    fn run(&self, dconf: &mut Command, sent: &str) -> io::Result<()> {
+        let mut input = tempfile::tempfile()?;
+        input.write_all(sent.as_bytes())?;
+        input.rewind()?;
+        let mut errors = tempfile::tempfile()?;
+        let mut runs = dconf.stdin(input).stderr(errors.try_clone()?).spawn()?;
+        let start = Instant::now();
+        let ended = loop {
+            if let Some(ended) = runs.try_wait()? {
+                break ended;
+            }
+            if start.elapsed() > LONGEST {
+                runs.kill()?;
+                runs.wait()?;
+                return Err(io::Error::new(ErrorKind::TimedOut, format!("no answer to {dconf:?}")));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        if ended.success() {
+            return Ok(());
         }
-        sent?;
-        String::from_utf8(ran.stdout).map_err(io::Error::other)
+        let mut why = Vec::new();
+        errors.rewind()?;
+        errors.read_to_end(&mut why)?;
+        Err(io::Error::other(format!("{dconf:?}: {ended}, {}", String::from_utf8_lossy(&why).trim())))
     }
 
-    /// What the keys have now, as GLib writes it. What the system has set for everybody is there as well.
+    fn ask(&self, dconf: &mut Command) -> io::Result<String> {
+        let mut told = tempfile::tempfile()?;
+        self.run(dconf.stdout(told.try_clone()?), "")?;
+        let mut text = String::new();
+        told.rewind()?;
+        told.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    /// Has `dconf` write. It prints nothing then, and has the lock as its output: should this process die, the next one
+    /// waits until what is left of it has said to the service what it had to say.
+    fn change(&self, arguments: &[&str], sent: &str, lock: &File) -> io::Result<()> {
+        self.run(Command::new(&self.dconf).args(arguments).stdout(lock.try_clone()?), sent)
+    }
+
+    /// What the user has set, as GLib writes it, and nothing of what the system has for everybody. It is what is on the
+    /// disk: what the service has not come to yet is not in it.
     fn now(&self) -> io::Result<BTreeMap<String, String>> {
-        let dump = self.run(&["dump", FOLDER], "")?;
+        let profile = self.session.with_file_name("dwerg-gnome.profile");
+        fs::write(&profile, "user-db:user\n")?;
+        let dump = self.ask(Command::new(&self.dconf).args(["dump", FOLDER]).env("DCONF_PROFILE", profile))?;
         Ok(gnome::lines(&dump).map(|(folder, key, value)| (format!("{folder}/{key}"), value.to_owned())).collect())
     }
 
     /// The keys that the user may not change. One of them in a write, and `dconf` writes nothing at all.
     fn locked(&self) -> io::Result<BTreeSet<String>> {
-        let locked = self.run(&["list-locks", FOLDER], "")?;
+        let locked = self.ask(Command::new(&self.dconf).args(["list-locks", FOLDER]))?;
         Ok(locked.lines().filter_map(|key| key.strip_prefix(FOLDER)).map(ToOwned::to_owned).collect())
     }
 
-    /// What the user has set, where a key has this. What the system has set is not the user's.
-    fn own(&self, name: &str, now: Option<&String>) -> io::Result<Option<String>> {
-        let Some(now) = now else { return Ok(None) };
-        let usual = self.run(&["read", "-d", &format!("{FOLDER}{name}")], "")?;
-        Ok((usual.trim() != now).then(|| now.clone()))
-    }
-
-    /// Writes all of them in one step, and then takes away those that had nothing.
-    fn put(&self, values: &BTreeMap<String, Option<String>>) -> io::Result<()> {
-        let mut text = String::new();
-        for (name, value) in values {
-            if let (Some((folder, key)), Some(value)) = (name.rsplit_once('/'), value) {
-                text += &format!("[{folder}]\n{key}={value}\n");
+    /// Writes all of them in one step, and then takes away those that had nothing. What `dconf` does not take is returned,
+    /// each with the reason: one bad value is no reason to leave the others.
+    fn put(&self, values: &BTreeMap<String, Option<String>>, lock: &File) -> io::Result<BTreeMap<String, io::Error>> {
+        let line = |(name, value): (&String, &Option<String>)| {
+            let (folder, key) = name.rsplit_once('/')?;
+            Some((name.clone(), format!("[{folder}]\n{key}={}\n", value.as_ref()?)))
+        };
+        let lines: Vec<_> = values.iter().filter_map(line).collect();
+        let load = |text: &str| match self.change(&["load", FOLDER], text, lock) {
+            // It does not answer to the others either.
+            Err(error) if error.kind() == ErrorKind::TimedOut => Err(error),
+            done => Ok(done.err()),
+        };
+        let mut bad = BTreeMap::new();
+        if !lines.is_empty() && load(&lines.iter().map(|(_, text)| &**text).collect::<String>())?.is_some() {
+            for (name, text) in lines {
+                if let Some(error) = load(&text)? {
+                    bad.insert(name, error);
+                }
             }
         }
-        if !text.is_empty() {
-            self.run(&["load", FOLDER], &text)?;
-        }
         for (name, _) in values.iter().filter(|(_, value)| value.is_none()) {
-            self.run(&["reset", &format!("{FOLDER}{name}")], "")?;
+            self.change(&["reset", &format!("{FOLDER}{name}")], "", lock)?;
         }
-        Ok(())
+        Ok(bad)
     }
 }
 
+/// What is told of the keys that `dconf` did not take.
+fn told(bad: &BTreeMap<String, io::Error>) -> io::Result<()> {
+    let Some(first) = bad.values().next() else { return Ok(()) };
+    let names = bad.keys().map(|name| format!("{FOLDER}{name}")).collect::<Vec<_>>().join(", ");
+    Err(io::Error::other(format!("{names} is not written: {first}")))
+}
+
 impl Lent {
-    /// Whether a key still has what Dwerg wrote. Whoever has changed it since has the last word.
-    fn holds(&self, now: Option<&String>) -> bool {
-        now.is_some_and(|now| self.wrote.iter().any(|wrote| same(wrote, now)))
+    /// Whether a key has what Dwerg wrote, or still what it had before: that write may be on its way to the service, which
+    /// outlives who sent it. Whoever has changed the key since has the last word.
+    fn is_ours(&self, now: Option<&String>) -> bool {
+        match now {
+            Some(now) => self.wrote.iter().chain(&self.before).any(|one| same(one, now)),
+            None => self.before.is_none(),
+        }
     }
 }
 
@@ -285,7 +337,8 @@ fn same(a: &str, b: &str) -> bool {
 pub struct Bridge {
     places: Places,
     themes: Themes,
-    /// What was said last. Nothing at the start of the shell, which can be another one in the same session.
+    /// What was said last. Nothing after an error, and at the start of the shell, which can be another one in the same
+    /// session.
     said: Option<BTreeMap<String, Value>>,
     /// The keys that the user may not change, once that was told.
     locked: BTreeSet<String>,
@@ -324,7 +377,9 @@ impl Bridge {
         if self.said.as_ref() == Some(&wanted) {
             return Ok(());
         }
-        let _lock = self.places.lock()?;
+        // Who fails on the way knows no more what is there.
+        let before = self.said.take();
+        let lock = self.places.lock()?;
         let mut ledger = self.places.read()?;
         if ledger.is_empty() && wanted.is_empty() {
             self.said = Some(wanted);
@@ -336,21 +391,22 @@ impl Bridge {
             tracing::warn!("the system has a lock on org/gnome/desktop/{name}, so GTK's apps do not follow that");
         }
         let changed = |name: &&String| {
-            self.said.as_ref().is_none_or(|said| said.get(*name) != wanted.get(*name)) && !locked.contains(*name)
+            before.as_ref().is_none_or(|said| said.get(*name) != wanted.get(*name)) && !locked.contains(*name)
         };
         let names: BTreeSet<_> = ledger.keys().chain(wanted.keys()).filter(changed).cloned().collect();
         let mut writes = BTreeMap::new();
         for name in names {
             let now = there.get(&name);
-            let lent = ledger.remove(&name).filter(|lent| lent.holds(now));
+            let lent = ledger.remove(&name).filter(|lent| lent.is_ours(now));
             let new = wanted.get(&name).map(variant);
             let is_there = now.zip(new.as_ref()).is_some_and(|(now, new)| same(now, new));
             match (lent, new) {
                 (Some(mut lent), Some(new)) => {
-                    if is_there {
-                        lent.wrote = vec![new];
-                    } else {
-                        lent.wrote.push(new.clone());
+                    // After a crash another value can still be on its way there.
+                    if !is_there || before.is_none() || lent.wrote.len() > 1 {
+                        if !lent.wrote.contains(&new) {
+                            lent.wrote.push(new.clone());
+                        }
                         writes.insert(name.clone(), Some(new));
                     }
                     ledger.insert(name, lent);
@@ -360,49 +416,59 @@ impl Bridge {
                     ledger.insert(name, lent);
                 }
                 (None, Some(new)) if !is_there => {
-                    let before = self.places.own(&name, now)?;
-                    ledger.insert(name.clone(), Lent { before, wrote: vec![new.clone()] });
+                    ledger.insert(name.clone(), Lent { before: now.cloned(), wrote: vec![new.clone()] });
                     writes.insert(name, Some(new));
                 }
                 (None, _) => {}
             }
         }
         self.places.write(&ledger)?;
-        self.places.put(&writes)?;
+        let bad = self.places.put(&writes, &lock)?;
         ledger.retain(|name, lent| {
+            if bad.contains_key(name) {
+                return true;
+            }
             if let Some(value) = writes.get(name).and_then(Option::as_ref).filter(|_| wanted.contains_key(name)) {
                 lent.wrote = vec![value.clone()];
             }
             wanted.contains_key(name) || locked.contains(name)
         });
         self.places.write(&ledger)?;
+        told(&bad)?;
         self.locked = locked;
         self.said = Some(wanted);
         Ok(())
     }
 }
 
-/// Gives back all that is lent, where a key still has what Dwerg wrote, and returns how many keys that were. Nothing is
-/// done while a session of Dwerg's lives. `variable` is the environment.
-pub fn give_back(variable: impl Fn(&str) -> Option<OsString>) -> io::Result<usize> {
+/// Gives back all that is lent, where nobody else has changed a key since, and returns how many keys that were. While a
+/// session of Dwerg's lives it does and returns nothing, and what the keys had stays written down. `variable` is the
+/// environment.
+pub fn give_back(variable: impl Fn(&str) -> Option<OsString>) -> io::Result<Option<usize>> {
     let places = Places::of(&variable)?;
     if !places.ledger.exists() {
-        return Ok(0);
+        return Ok(Some(0));
     }
     let session = places.session()?;
-    match session.try_lock() {
-        Err(TryLockError::WouldBlock) => return Ok(0),
-        done => done.map_err(io::Error::from)?,
+    let start = Instant::now();
+    loop {
+        match session.try_lock() {
+            Err(TryLockError::WouldBlock) if start.elapsed() > FORKS => return Ok(None),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+            done => break done.map_err(io::Error::from)?,
+        }
     }
-    let _lock = places.lock()?;
+    let lock = places.lock()?;
     let mut ledger = places.read()?;
     let (there, locked) = (places.now()?, places.locked()?);
-    let kept: Ledger = ledger.extract_if(.., |name, _| locked.contains(name)).collect();
-    let ours = ledger.into_iter().filter(|(name, lent)| lent.holds(there.get(name)));
-    let writes: BTreeMap<_, _> = ours.map(|(name, lent)| (name, lent.before)).collect();
-    places.put(&writes)?;
+    let mut kept: Ledger = ledger.extract_if(.., |name, _| locked.contains(name)).collect();
+    ledger.retain(|name, lent| lent.is_ours(there.get(name)));
+    let writes: BTreeMap<_, _> = ledger.iter().map(|(name, lent)| (name.clone(), lent.before.clone())).collect();
+    let bad = places.put(&writes, &lock)?;
+    kept.extend(ledger.into_iter().filter(|(name, _)| bad.contains_key(name)));
     places.write(&kept)?;
-    Ok(writes.len())
+    told(&bad)?;
+    Ok(Some(writes.len()))
 }
 
 /// A value as GLib reads it.

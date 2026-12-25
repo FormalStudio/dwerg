@@ -37,7 +37,7 @@ fn begin(gnome: &Gnome, text: &str) -> Bridge {
 }
 
 fn end(gnome: &Gnome) -> usize {
-    give_back(gnome.session("GNOME")).unwrap()
+    give_back(gnome.session("GNOME")).unwrap().unwrap()
 }
 
 #[test]
@@ -113,7 +113,8 @@ fn gnome_is_as_it_was_after_a_session() {
     ];
     let same = |key: &String| key.replace("=1.1000000000000001", "=1.1");
     assert_eq!(gnome.keys().iter().map(same).collect::<Vec<_>>(), during.map(|key| same(&key.into())));
-    assert_eq!((end(&gnome), gnome.keys() == before), (0, false), "it is in use");
+    assert_eq!(give_back(gnome.session("GNOME")).unwrap(), None, "it is in use");
+    assert!(gnome.keys() != before && gnome.ledger().is_some());
     drop(bridge);
     assert_eq!(end(&gnome), 5);
     assert_eq!((gnome.keys(), gnome.ledger()), (before, None));
@@ -186,8 +187,21 @@ fn a_crash_in_the_middle_loses_nothing() {
             gnome.repair();
         }
         drop(bridge);
+        gnome.runs();
         end(&gnome);
         assert_eq!((gnome.keys(), gnome.ledger()), (before.clone(), None));
+        let wrote = gnome.runs().iter().any(|run| run.starts_with("load"));
+        assert!(wrote, "what Dwerg wrote may still be on its way, so the old value is behind it in any case");
+        // Where one good value was before that.
+        let mut bridge = begin(&gnome, HERE);
+        gnome.crash(after);
+        bridge.tell(&settings(&HERE.replace("Inter 11", "Inter 13"))).unwrap_err();
+        gnome.repair();
+        let now = if after { "Inter 13" } else { "Inter 11" };
+        assert!(gnome.keys().contains(&format!("interface/font-name='{now}'")));
+        drop(bridge);
+        end(&gnome);
+        assert_eq!((gnome.keys(), gnome.ledger()), (before.clone(), None), "after the second of two");
         // Also when the way back is cut off.
         drop(begin(&gnome, HERE));
         gnome.crash(after);
@@ -221,7 +235,7 @@ fn the_last_of_two_sessions_gives_back() {
     let first = begin(&gnome, HERE);
     let second = begin(&gnome, HERE);
     drop(first);
-    assert_eq!((end(&gnome), gnome.keys().len()), (0, 5));
+    assert_eq!((give_back(gnome.session("GNOME")).unwrap(), gnome.keys().len()), (None, 5));
     drop(second);
     assert_eq!((end(&gnome), gnome.keys()), (5, before));
 }
@@ -273,4 +287,162 @@ fn a_dconf_that_is_not_there_is_told_and_nothing_is_lent() {
         bridge.tell(&settings(HERE)).unwrap_err();
         assert_eq!(gnome.ledger(), None);
     }
+}
+
+/// Whether this runs with the real `dconf`.
+fn is_real() -> bool {
+    std::env::var_os("DWERG_DCONF").is_some()
+}
+
+#[test]
+fn what_is_still_on_its_way_when_the_shell_dies_does_not_stay() {
+    if !is_real() {
+        return;
+    }
+    let gnome = gnome();
+    let before = gnome.own();
+    let mut bridge = Bridge::start(gnome.session("Dwerg")).unwrap().unwrap();
+    gnome.hold(true);
+    let error = bridge.tell(&settings(HERE)).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert_eq!(gnome.own(), before, "none of it is on the disk yet");
+    drop(bridge);
+    let given = std::thread::scope(|both| {
+        let session = gnome.session("GNOME");
+        let gives = both.spawn(move || give_back(session));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        gnome.hold(false);
+        gives.join().unwrap()
+    });
+    assert_eq!(given.unwrap(), Some(5));
+    gnome.settle();
+    assert_eq!((gnome.own(), gnome.ledger()), (before.clone(), None));
+
+    // As long as it is held up, what was there is not forgotten.
+    let bridge = begin(&gnome, HERE);
+    drop(bridge);
+    gnome.hold(true);
+    give_back(gnome.session("GNOME")).unwrap_err();
+    gnome.hold(false);
+    end(&gnome);
+    gnome.settle();
+    assert_eq!((gnome.own(), gnome.ledger()), (before, None));
+}
+
+/// What the next test kills. Alone it does nothing.
+#[test]
+fn a_shell_to_be_killed() {
+    let Some(path) = std::env::var_os("DWERG_DCONF_FOLDER") else { return };
+    let session = move |name: &str| if name == "PATH" { Some(path.clone()) } else { std::env::var_os(name) };
+    let mut bridge = Bridge::start(session).unwrap().unwrap();
+    for size in (10..20).cycle() {
+        bridge.tell(&settings(&HERE.replace("Inter 11", &format!("Inter {size}")))).unwrap();
+        bridge.tell(&settings("[appearance]\nstyle = \"light\"\ncursor-size = 48")).unwrap();
+    }
+}
+
+#[test]
+fn a_shell_killed_at_any_time_leaves_gnome_as_it_was() {
+    let gnome = gnome();
+    let before = gnome.own();
+    let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut lent = 0;
+    let rounds = if is_real() { 300 } else { 15 };
+    for round in 0..rounds {
+        let session = gnome.session("Dwerg");
+        let mut shell = std::process::Command::new(std::env::current_exe().unwrap());
+        shell.args(["--exact", "a_shell_to_be_killed"]).stdout(std::process::Stdio::null());
+        for name in ["HOME", "XDG_DATA_DIRS", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "XDG_CURRENT_DESKTOP"] {
+            shell.env(name, session(name).unwrap());
+        }
+        shell.env("DBUS_SESSION_BUS_ADDRESS", "there").env("DWERG_DCONF_FOLDER", session("PATH").unwrap());
+        let mut shell = shell.spawn().unwrap();
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        // Most from its first write on, and some while it starts.
+        let start = std::time::Instant::now();
+        while round % 5 != 0 && gnome.ledger().is_none() && start.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        std::thread::sleep(std::time::Duration::from_micros(random % 150_000));
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        lent += usize::from(gnome.ledger().is_some());
+        end(&gnome);
+        gnome.settle();
+        assert_eq!((gnome.own(), gnome.ledger()), (before.clone(), None), "round {round}");
+    }
+    assert!(lent > rounds / 3, "only {lent} of {rounds} had lent something");
+}
+
+#[test]
+fn after_a_write_that_failed_the_old_value_is_written_again() {
+    let gnome = gnome();
+    let mut bridge = begin(&gnome, HERE);
+    gnome.crash(true);
+    bridge.tell(&settings(&HERE.replace("Inter 11", "Inter 13"))).unwrap_err();
+    gnome.repair();
+    bridge.tell(&settings(HERE)).unwrap();
+    assert!(gnome.keys().contains(&"interface/font-name='Inter 11'".into()), "{:?}", gnome.keys());
+}
+
+#[test]
+fn a_dconf_that_hangs_is_not_waited_for_without_end() {
+    let gnome = gnome();
+    let before = gnome.keys();
+    let mut bridge = Bridge::start(gnome.session("Dwerg")).unwrap().unwrap();
+    gnome.hang();
+    assert_eq!(bridge.tell(&settings(HERE)).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    gnome.repair();
+    drop(bridge);
+    end(&gnome);
+    assert_eq!((gnome.keys(), gnome.ledger()), (before, None));
+}
+
+#[test]
+fn one_bad_value_does_not_keep_the_others() {
+    let gnome = gnome();
+    let before = gnome.keys();
+    drop(begin(&gnome, HERE));
+    gnome.spoil("'Geist 11'", "'Geist 11");
+    let error = give_back(gnome.session("GNOME")).unwrap_err().to_string();
+    assert!(error.contains("/org/gnome/desktop/interface/font-name is not written"), "{error}");
+    let but_font = |keys: Vec<String>| keys.into_iter().filter(|key| !key.contains("font-name")).collect::<Vec<_>>();
+    assert_eq!(but_font(gnome.keys()), but_font(before.clone()));
+    let ledger = gnome.ledger().unwrap();
+    assert!(ledger.contains("Inter 11") && !ledger.contains("color-scheme"), "{ledger}");
+    gnome.spoil("'Geist 11", "'Geist 11'");
+    assert_eq!(end(&gnome), 1);
+    assert_eq!((gnome.keys(), gnome.ledger()), (before, None));
+}
+
+#[test]
+fn a_key_that_was_set_to_what_the_system_has_stays_set() {
+    let gnome = Gnome::new(&[("interface/icon-theme", "'SiteIcons'")], &[]);
+    gnome.set("interface/icon-theme", "'SiteIcons'");
+    let before = gnome.own();
+    assert_eq!(before, ["interface/icon-theme='SiteIcons'"]);
+    drop(begin(&gnome, "[appearance]\nicons = \"Papirus\""));
+    assert_eq!(gnome.own(), ["interface/icon-theme='Papirus'"]);
+    end(&gnome);
+    assert_eq!((gnome.own(), gnome.ledger()), (before, None));
+}
+
+#[test]
+fn a_key_that_is_locked_while_it_is_lent_goes_back_when_it_can() {
+    let gnome = gnome();
+    let before = gnome.own();
+    let mut bridge = begin(&gnome, HERE);
+    gnome.lock(&["interface/font-name"]);
+    bridge.tell(&settings(&HERE.replace("light", "dark").replace("Inter 11", "Inter 13"))).unwrap();
+    assert!(gnome.own().contains(&"interface/color-scheme='prefer-dark'".into()), "the others go on");
+    drop(bridge);
+    assert_eq!(end(&gnome), 4);
+    let but_font = |keys: Vec<String>| keys.into_iter().filter(|key| !key.contains("font-name")).collect::<Vec<_>>();
+    assert_eq!(but_font(gnome.own()), but_font(before.clone()));
+    assert!(gnome.ledger().unwrap().contains("Geist 11"));
+    gnome.lock(&[]);
+    assert_eq!(end(&gnome), 1);
+    assert_eq!((gnome.own(), gnome.ledger()), (before, None));
 }
