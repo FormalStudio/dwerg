@@ -3,6 +3,7 @@
 //! [`dwerg_layout`] says where everything rests. A window that has another place then goes there by the spring, and what
 //! moves a whole strip is one offset that all of its windows have. No window hears a size of any of that.
 
+mod bar;
 pub(crate) mod choice;
 mod keys;
 mod rules;
@@ -28,6 +29,8 @@ pub(crate) struct Offset {
     view: Option<f64>,
     /// It was sent somewhere since it was asked last.
     begins: bool,
+    /// The last time it was there at once.
+    jumped: bool,
     /// Fingers have it, with the first column that is seen: a window of that, and where in the strip it is.
     held: Option<(WindowId, f64)>,
     /// What brings it to its place after them.
@@ -48,11 +51,13 @@ impl Offset {
             // What is left of that column came or went, and the column stays under the fingers.
             let is = strip.and_then(|strip| strip.column(*window)).map_or(*x, |column| column.x);
             self.left.shift(by - (is - std::mem::replace(x, is)));
-        } else if by != 0. && !jumps {
+        } else if by != 0. && jumps {
+            (self.begins, self.jumped) = (true, true);
+        } else if by != 0. {
             let speed = self.left.sample(now).speed;
             self.left.shift(by);
             self.left.release(now, Release { target: 0., speed, spring });
-            self.begins = true;
+            (self.begins, self.jumped) = (true, false);
         }
     }
 
@@ -66,7 +71,7 @@ impl Offset {
     /// The fingers let it go at a speed, to the place it has or gets now.
     pub fn let_go(&mut self, now: Time, release: Release) {
         self.left.release(now, Release { target: 0., speed: -release.speed, ..release });
-        (self.held, self.begins, self.spring) = (None, true, Some(release.spring));
+        (self.held, self.begins, self.jumped, self.spring) = (None, true, false, Some(release.spring));
     }
 
     /// Whether it was sent somewhere, once for each time.
@@ -139,6 +144,7 @@ pub(crate) fn part(layout: &Desktop, id: WindowId) -> Part {
 #[derive(Debug, Default)]
 pub(crate) struct Strips {
     rests: BTreeMap<WorkspaceId, TimerId>,
+    bars: BTreeMap<OutputId, bar::Bar>,
     /// The key that goes through the layouts is held.
     pub(crate) choice: Option<choice::Choice>,
     /// Those of displays. A monitor keeps its number while the session lasts.
@@ -155,6 +161,14 @@ impl State {
     pub(crate) fn strips_begin(&mut self) {
         let now = self.now();
         for (workspace, offset) in self.desktop.strips_sent() {
+            if offset.jumped {
+                // With reduced motion the bar is all that says where the view went. Else a hand has the strip, or it is on
+                // another display.
+                if self.settings.motion.reduced {
+                    self.show_bar(workspace);
+                }
+                continue;
+            }
             let there = rests_at(now, |time| offset.is_settled(time));
             let timer = self.at(there, move |state| state.strip_is_there(workspace));
             if let Some(before) = self.strips.rests.insert(workspace, timer) {
@@ -165,7 +179,9 @@ impl State {
                 let seen = view - offset.at(shown).value;
                 self.wake_strip(workspace, (seen.min(view), seen.max(view)), None);
             }
+            self.show_bar(workspace);
         }
+        self.bars_follow();
         self.strip_changes_under_fingers();
     }
 
