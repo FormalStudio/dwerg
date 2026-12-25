@@ -68,6 +68,31 @@ fn logind_locks_the_session_and_hears_of_it_but_can_not_unlock_it() {
     }
 }
 
+/// What a driver does not show it may still show once it has set the mode.
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_display_that_takes_no_frame_of_the_lock_is_off_until_it_does() {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=frames=bad-frames"], &[]);
+    seat.lit(1);
+    let mut app = seat.connect_as(Client::Sandboxed);
+    let window = app.window("secret", SIZE, 0xffe0_1b24);
+    app.commit(&window.surface, SIZE, 0xffe0_1b24);
+    app.sync();
+    for _ in 0..3 {
+        sleep(Duration::from_millis(300));
+        fs::write(seat.file("bad-frames"), "").unwrap();
+        seat.act(&Command::Lock(true));
+        sleep(Duration::from_millis(500));
+        assert_eq!((seat.report().locked, pipes(&card)), ((true, false), vec![true]));
+        until("it is off", || (pipes(&card) == [false]).then_some(()));
+        assert_eq!(seat.report().locked, (true, true));
+        until("it is on again, with the lock", || (pipes(&card) == [true] && seat.report().locked.1).then_some(()));
+        assert!(!seat.file("bad-frames").exists());
+        seat.act(&Command::Lock(false));
+    }
+}
+
 /// Nobody is without a way out of a lock that is of no use, and the session is as locked afterwards.
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]

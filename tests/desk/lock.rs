@@ -3,6 +3,7 @@
 
 mod process;
 mod screen;
+mod sleep;
 mod typing;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
@@ -463,11 +464,65 @@ fn a_display_that_refuses_frames_is_tried_until_it_shows_the_lock() {
     secret(&desk, &mut app);
     desk.advance(ms(1000));
     lock(&desk);
-    desk.advance(ms(1000));
+    desk.advance(ms(900));
     assert_eq!(desk.report().locked, (true, false));
+    // Then it is switched off, with what is on it, and tried again for as long as it takes.
+    desk.advance(ms(200));
+    assert_eq!(desk.report().locked, (true, true));
+    desk.advance(ms(1000));
+    assert_eq!(desk.report().locked, (true, false), "it is lit again and refuses that too");
     desk.advance(ms(60_000));
     assert_eq!(desk.report().locked, (true, true));
     assert!(is_black(&desk.capture(1)));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(100));
+    assert!(!is_black(&desk.capture(1)));
+}
+
+#[test]
+fn a_display_that_was_switched_off_for_the_lock_is_lit_when_the_user_is_in() {
+    let desk = Desk::start(&["640x480+fails=2x30"]);
+    let is_on = || desk.report().outputs[0].on;
+    desk.advance(ms(100));
+    lock(&desk);
+    desk.advance(ms(1100));
+    assert!(!is_on());
+    desk.control(&Command::Lock(false));
+    assert!(is_on());
+}
+
+#[test]
+fn a_panel_that_the_lock_put_out_stays_off_behind_its_lid() {
+    for unlocks in [false, true] {
+        let desk = Desk::start(&["640x480+notch=60x20+fails=2x30", "800x600"]);
+        desk.advance(ms(100));
+        lock(&desk);
+        desk.advance(ms(1100));
+        assert_eq!(desk.report().outputs.iter().map(|output| output.on).collect::<Vec<_>>(), [false, true]);
+        desk.control(&Command::Lid(true));
+        if unlocks {
+            desk.control(&Command::Lock(false));
+            lock(&desk);
+        }
+        desk.advance(ms(2000));
+        assert_eq!(desk.report().locked, (true, true), "the panel is lit where nobody sees it");
+        desk.control(&Command::Lid(false));
+        assert!(desk.report().outputs.iter().all(|output| output.on));
+    }
+}
+
+#[test]
+fn a_panel_that_is_still_on_behind_its_lid_is_waited_for() {
+    let desk = Desk::start(&["640x480+notch=60x20+stays", "800x600"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    desk.control(&Command::Lid(true));
+    lock(&desk);
+    desk.advance(ms(100));
+    assert_eq!(desk.report().locked, (true, false), "the kernel would light it with the session when it wakes");
+    desk.control(&Command::Lid(false));
+    desk.advance(ms(100));
+    assert_eq!(desk.report().locked, (true, true));
 }
 
 #[test]

@@ -98,6 +98,7 @@ impl State {
         }
         self.want_wallpaper();
         self.look_soon(id);
+        self.share_lid();
     }
 
     /// A display that was to come does not: it takes no mode, its cable was pulled, or another session has the card. For the
@@ -109,13 +110,13 @@ impl State {
             self.cancel(timer);
         }
         if self.outputs.held.holds(output) {
-            return self.sync.drop_buffers(output);
-        }
-        if let Some(entry) = self.outputs.entries.remove(&output) {
+            self.sync.drop_buffers(output);
+        } else if let Some(entry) = self.outputs.entries.remove(&output) {
             self.take_apart(output);
             self.retire(entry.output, entry.globals);
         }
         self.look_at_start();
+        self.share_lid();
     }
 
     /// Something is different that a display on its way may have waited for.

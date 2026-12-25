@@ -18,7 +18,7 @@
 //! | `roles`, `windows` | 1C |
 //! | `tiling` | 2S |
 //! | `session` | 2E |
-//! | `wm` | 2C |
+//! | `hanging`, `switcher`, `window_menu`, `wm` | 2C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -32,6 +32,7 @@ mod displays;
 mod frame_ring;
 mod frames;
 mod guests;
+mod hanging;
 mod input;
 mod latch;
 mod lock;
@@ -46,6 +47,7 @@ mod session;
 mod settings;
 mod shell;
 mod stage;
+mod switcher;
 mod tiling;
 mod uploads;
 mod window_menu;

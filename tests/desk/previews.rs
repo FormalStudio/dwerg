@@ -88,7 +88,7 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     let settings = "appearance.style = \"dark\"\ndock.pinned = []";
     let windows = ["Files", "Notes"];
     let scene = Scene { outputs: &["1280x960"], apps: &APPS, windows: &windows, settings, ..Scene::default() };
-    let mut stage = scene.open();
+    let stage = scene.open();
     stage.overview(1);
     let report = stage.desk.report();
     let front = report.windows.last().unwrap().1.clone();
@@ -106,8 +106,8 @@ fn the_button_closes_a_window_and_the_icon_goes_to_it() {
     hover(&stage, (x + width - 5) as f64, (y - 5) as f64);
     assert!(button() == hovered, "nothing is pressed any more");
     stage.click(LEFT);
-    stage.app.sync();
-    assert_eq!(stage.app.heard.closing, [stage.windows[1].toplevel.clone()]);
+    stage.app.borrow_mut().sync();
+    assert_eq!(stage.app.borrow().heard.closing, [stage.windows[1].toplevel.clone()]);
     assert!(stage.desk.report().surfaces.iter().any(|s| s.role == u32::from(Role::Search) && s.rect.is_some()));
     // The lower part of the icon, which is on nothing.
     stage.point((x + width / 2) as f64, (y + height + 20) as f64);
@@ -156,12 +156,12 @@ fn what_a_window_wears_at_every_scale_and_from_the_right() {
 
 #[test]
 fn a_title_that_changes_on_the_desktop_costs_nothing() {
-    let mut stage = one("Shopping");
+    let stage = one("Shopping");
     let cost = stage.desk.cost(|| {
         for i in 0..10 {
             stage.windows[0].toplevel.set_title(format!("{i}%"));
             stage.windows[0].surface.commit();
-            stage.app.sync();
+            stage.app.borrow_mut().sync();
             stage.desk.advance(Duration::from_millis(100));
         }
     });
@@ -174,15 +174,15 @@ fn a_title_that_changes_on_the_desktop_costs_nothing() {
 #[test]
 fn what_the_window_under_the_pointer_wears_is_over_the_others_and_not_in_the_way_of_the_dash() {
     let settings = "appearance.style = \"dark\"\ndock.pinned = []";
-    let mut stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
-    let place = |stage: &mut Stage, name: &str, place, size| {
+    let stage = Scene { outputs: &["1280x640"], apps: &APPS, windows: &[], settings, ..Scene::default() }.open();
+    let place = |stage: &Stage, name: &str, place, size| {
         let (app, level) = (format!("org.example.{name}"), Level::Normal);
         stage.desk.control(&Command::Wish { app: app.clone(), place: Some(place), level, listed: true, focus: true });
-        stage.app.window(&app, size, 0xff80_8080)
+        stage.app.borrow_mut().window(&app, size, 0xff80_8080)
     };
     // In two rows, whose titles have no room of their own.
-    let _notes = [(10., 40.), (440., 40.), (870., 40.)].map(|at| place(&mut stage, "Notes", at, (400, 260)));
-    let _files = [(10., 320.), (440., 320.), (870., 320.)].map(|at| place(&mut stage, "Files", at, (400, 260)));
+    let _notes = [(10., 40.), (440., 40.), (870., 40.)].map(|at| place(&stage, "Notes", at, (400, 260)));
+    let _files = [(10., 320.), (440., 320.), (870., 320.)].map(|at| place(&stage, "Files", at, (400, 260)));
     stage.overview(1);
     let [x, y, width, height] = stage.previews()[1];
     hover(&stage, (x + width / 2) as f64, (y + height / 2) as f64);

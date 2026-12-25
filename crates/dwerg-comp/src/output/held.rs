@@ -7,6 +7,7 @@ use dwerg_layout::{Command, OutputId, Point};
 use dwerg_settings::Action;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
+use super::Outputs;
 use crate::{State, backend::OutputInfo, time::TimerId};
 
 /// From a loss to the end of the wait. Another loss begins it anew for all.
@@ -141,7 +142,25 @@ impl Waits {
     }
 }
 
+impl Outputs {
+    /// Whether a display that no lid covers is waited for, and not for longer than the wait takes.
+    pub(crate) fn waits_for_monitor(&self) -> bool {
+        self.held.waits.due().is_some()
+            && self.entries.iter().any(|(id, entry)| self.held.holds(*id) && !entry.info.builtin)
+    }
+}
+
 impl State {
+    /// The lid covers the panel, so it is known why that is gone. One that is on its way back goes when it is lit.
+    pub(crate) fn wait_for_no_panel(&mut self) {
+        let now = self.now();
+        for (id, entry) in &self.outputs.entries {
+            if entry.info.builtin && entry.coming.is_none() {
+                self.outputs.held.waits.back(*id, now);
+            }
+        }
+    }
+
     /// Looks whether the session still waits for a display that it began with.
     pub(super) fn look_at_start(&mut self) {
         let waits =
@@ -254,8 +273,13 @@ impl State {
     /// for that.
     pub(crate) fn screens_are_watched(&mut self) {
         let (now, dark, locked) = (self.now(), self.outputs.dark, self.is_locked());
+        let waited = self.outputs.waits_for_monitor();
         self.outputs.held.waits.watched(dark, locked, now);
         self.wait_for_lost();
+        // There is no end to the wait now, and a panel behind a closed lid would stay dark for as long.
+        if waited && !self.outputs.waits_for_monitor() {
+            self.settle_outputs(self.backend.outputs());
+        }
     }
 
     /// Somebody uses what is on an output. If they cannot see it, everything goes to where they can.

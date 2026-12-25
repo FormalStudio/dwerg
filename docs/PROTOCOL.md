@@ -19,8 +19,9 @@ The shell supplies a picture and a role. The compositor decides where it is, wha
 | `popup` | in use | `open`, a key, a click | popup; popup material, shadow | while open, unless it has an input method | closes it, and goes no further |
 | `banner` | primary | `open` | banner; popup material, shadow | with `set_keyboard` | nothing |
 | `osd` | one each | a key, `open` | OSD; popup material | none, and lets the pointer through | nothing |
-| `switcher` | in use | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
+| `switcher` | primary, or the one with the pointer by `switcher.display` | its key | OSD; popup material, shadow | none: the compositor reads the keys itself | cancels it |
 | `dialog` | in use | `open` | dialog; popup material over dimmed outputs | while open, nobody else gets it | nothing: it is modal |
+| `window_dialog` | its window's | `open`; its name is the window's number | in the window, over its pictures, which are darkened; popup material, shadow | while its window has the focus | nothing |
 | `drag_icon` | in use | during a drag | drag; nothing | none | |
 | `lock` | one each | while locked | lock; black | always | |
 
@@ -164,6 +165,12 @@ no for this session the second time. Neither is written.
 * A program that goes on asking, as another app or in a new connection each time, brings up three questions in ten minutes that the user does not
   say yes to. After that it is refused, which is in the log. A sandbox counts as the program that made it. This is a wall for an app in a sandbox. One
   without can start others that count for themselves.
+
+## An app that does not answer
+
+The compositor asks an app with `xdg_wm_base.ping` when the user presses something in a window, types into it or closes it, at most once a second. After
+5 s without an answer the window is `hanging`, and the shell opens a `window_dialog` over it. `wait_for_window` gives it another 5 s, `end_window` kills
+the process. When the app answers after all, the state goes and the shell closes the dialog. An app that nobody uses is never asked, so it sleeps on.
 
 ## Changing the colours
 

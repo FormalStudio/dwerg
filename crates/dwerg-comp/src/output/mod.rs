@@ -152,6 +152,11 @@ impl Outputs {
         self.held.holds(id)
     }
 
+    /// Whether a display that no lid covers is on its way.
+    pub(crate) fn a_monitor_comes(&self) -> bool {
+        self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
+    }
+
     /// Whether an output is on its way and not in the layout.
     pub(crate) fn is_new(&self, id: OutputId) -> bool {
         self.entries.get(&id).is_some_and(|entry| entry.coming.is_some()) && !self.held.holds(id)
@@ -223,13 +228,17 @@ impl State {
     }
 
     /// Gives the layout and the clients these outputs and the held ones, and takes all others away but those on their way.
-    fn settle_outputs(&mut self, mut all: Vec<OutputInfo>) {
+    fn settle_outputs(&mut self, all: Vec<OutputInfo>) {
+        let mut all = self.beside_lid(all);
         let held =
             self.outputs.entries.values().map(|entry| &entry.info).filter(|info| self.outputs.held.holds(info.id));
         let held: Vec<_> = held.cloned().collect();
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
+        let stays = |id: OutputId| all.iter().any(|info| info.id == id);
+        let goes: Vec<_> = self.outputs.ids().into_iter().filter(|id| !stays(*id)).collect();
+        self.end_strokes(&goes);
         self.displays_come(&all);
         let hand = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
@@ -285,6 +294,7 @@ impl State {
         }
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
+        self.share_lid();
     }
 
     /// Nothing moves under a hand, so a display that is lit while one holds something is only for the shell until it has let go.

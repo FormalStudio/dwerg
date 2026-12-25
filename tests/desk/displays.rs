@@ -2,6 +2,7 @@
 
 mod comes;
 mod hands;
+mod lid;
 mod random;
 
 use std::time::Duration;

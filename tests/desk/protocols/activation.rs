@@ -13,7 +13,10 @@ use wayland_protocols::xdg::{
 };
 
 use crate::guests::nested::Nested;
-use crate::input::hotkeys::{F9, NONE, SYM_F9, wants};
+use crate::input::{
+    hotkeys::{F9, NONE, SYM_F9, wants},
+    typed::{keyboard, types},
+};
 use crate::windows::{
     BLUE, GREEN, LEFT, RED, app, click,
     client::{App, Window},
@@ -848,4 +851,43 @@ fn a_window_that_an_app_opens_on_its_hotkey_is_in_front_until_another_app_is_use
     activate(&mut two.first, &own, &film);
     press_key(&two);
     assert!(!opens_in_front(&mut two, 1));
+}
+
+/// Of a program that has a keyboard, in the way that one has for which the user allowed it.
+fn program_types(two: &Two, keys: &[u32]) {
+    let mut program = shell(&two.desk);
+    let keyboard = keyboard(&mut program, None);
+    keys.iter().for_each(|key| types(&mut program, &keyboard, *key));
+}
+
+#[test]
+fn what_a_program_types_is_no_use_of_an_app_and_no_typing() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    let chosen = token(&mut two.shell, None);
+    let mut slow = app(&two.desk);
+    program_types(&two, &[A, A, A, ENTER]);
+    opens(&mut two, &mut slow, Some(&chosen));
+    assert_eq!(two.state(), (3, vec![]), "what the user started before it still comes in front");
+
+    let mut two = self::two();
+    program_types(&two, &[A, A, A]);
+    assert!(opens_in_front(&mut two, 0), "nobody is typing");
+}
+
+#[test]
+fn the_serial_of_a_key_that_a_program_typed_brings_nothing_to_the_front() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    let to_second = token(&mut two.shell, None);
+    let [first, second] = two.windows.clone();
+    activate(&mut two.second, &to_second, &second);
+    program_types(&two, &[A]);
+    two.second.sync();
+    let typed = two.second.serial(&two.second.keyboard);
+    let to_first = token(&mut two.shell, None);
+    activate(&mut two.first, &to_first, &first);
+    let own = token(&mut two.second, Some(typed));
+    activate(&mut two.second, &own, &second);
+    assert_eq!(two.state(), (1, vec![2]));
 }
