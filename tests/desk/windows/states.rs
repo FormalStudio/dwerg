@@ -120,7 +120,7 @@ fn a_window_goes_to_the_output_it_asks_to_be_fullscreen_on() {
         app.sync();
         assert!(is_sized(&app, &window, (800, 600)), "{}", configured(&app, &window));
         answer(&mut app, &window, (800, 600));
-        desk.advance(ms(200));
+        desk.advance(ms(300));
         assert_eq!(desk.capture(2).at(400, 300), rgba(GREEN));
         assert_ne!(desk.capture(1).at(320, 240), rgba(GREEN));
     }

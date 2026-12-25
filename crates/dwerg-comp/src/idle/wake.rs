@@ -3,11 +3,13 @@
 
 use std::collections::BTreeSet;
 
+use dwerg_layout::OutputId;
 use dwerg_scene::Value;
 
 use crate::{
     State,
     input::{HandEvent, ToolDid, ToolEvent},
+    surface::root_of,
 };
 
 /// What went down on a black display and is not up yet.
@@ -23,17 +25,37 @@ pub(super) struct WokenBy {
 }
 
 impl State {
-    /// Whether a display is off, or all black, with the session behind it that is not locked.
-    pub(crate) fn hides_session(&self) -> bool {
+    /// Whether a press lands where nobody sees it: on a display that is off, or all black, with the session behind it that is
+    /// not locked. A key lands on what has the keyboard, which can be a dialog on another display than the focused window.
+    pub(crate) fn lands_unseen(&self, event: &HandEvent) -> bool {
+        use HandEvent as E;
+        let hidden = |output| self.is_dark(output) || self.is_black(output);
+        let output = match event {
+            E::Key { .. } => match self.keyboard_focus() {
+                None => self.output_with_keys(),
+                Some(surface) => match self.output_of(&root_of(&surface)) {
+                    None => {
+                        return !self.is_locked() && self.desktop.layout().outputs().any(|output| hidden(output.id));
+                    }
+                    known => known,
+                },
+            },
+            E::Button { .. } => self.output_at(self.pointer()),
+            E::TouchDown { at, .. } => self.output_at(*at),
+            E::Tool(tool) => self.output_at(tool.at),
+            _ => return false,
+        };
+        !self.is_locked() && (self.are_all_dark() || output.is_some_and(hidden))
+    }
+
+    /// Whether the screensaver is all there is on an output.
+    fn is_black(&self, output: OutputId) -> bool {
         let now = self.now();
-        let is_black = |node| match self.scene.node(node).map(|node| &node.opacity) {
+        let settled = |node| match self.scene.node(node).map(|node| &node.opacity) {
             Some(Value::Own(opacity)) => opacity.is_settled(now),
             _ => false,
         };
-        let idle = &self.idle;
-        let mut savers = idle.savers.iter().filter(|(.., black)| *black >= 1.);
-        !self.is_locked()
-            && (!idle.dark.is_empty() || idle.all_dark.is_some() || savers.any(|(_, node, _)| is_black(*node)))
+        self.idle.savers.iter().any(|(on, node, black)| *on == output && *black >= 1. && settled(*node))
     }
 
     /// Takes what woke a display, or belongs to it, out of what the hands did. A key is only noted, and a pen still moves.
