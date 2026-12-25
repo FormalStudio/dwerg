@@ -14,7 +14,7 @@ const OLD: u32 = 0xffe0_1b24;
 const NEW: u32 = 0xff2e_c27e;
 const SIZE: (i32, i32) = (200, 40);
 /// In the middle of an OSD on an output of 640 by 480, and of a switcher.
-const OSD: (u32, u32) = (320, 380);
+const OSD: (u32, u32) = (320, 401);
 const SWITCHER: (u32, u32) = (320, 240);
 
 fn osd(desk: &Desk) -> (App, Part) {
