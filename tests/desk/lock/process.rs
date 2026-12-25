@@ -187,7 +187,7 @@ fn one_that_stays_after_the_lock_shows_nothing_and_is_ended() {
     assert!(old.is_some());
     for _ in 0..20 {
         locked.desk.control(&Command::Pointer { x: 1., y: 1. });
-        std::thread::sleep(ms(5));
+        std::thread::sleep(ms(20));
         let report = locked.desk.report();
         assert!(report.surfaces.is_empty(), "{:?}", report.surfaces);
     }
@@ -196,7 +196,7 @@ fn one_that_stays_after_the_lock_shows_nothing_and_is_ended() {
     locked.set("works");
     locked.desk.control(&Command::AskLock);
     locked.until("the new one shows", |report| report.lock.is_some() && report.lock != old && locked.is_green());
-    std::thread::sleep(ms(50));
+    std::thread::sleep(ms(200));
     assert!(locked.desk.report().locked.0);
     locked.gets_in();
 }

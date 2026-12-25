@@ -68,6 +68,7 @@ fn main() {
             return;
         }
         screens.iter().for_each(|screen| client.fill(screen, GREEN));
-        std::thread::sleep(Duration::from_millis(5));
+        // Long enough that a test can find everything at rest on a busy machine.
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
