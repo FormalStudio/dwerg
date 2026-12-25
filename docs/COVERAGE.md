@@ -125,6 +125,7 @@ which that list does not have.
 | --- | --- | --- |
 | Input source switcher | must | 2B, shown by 2M |
 | Input methods with candidates | should | 2B for the protocol, 4D for the popup |
+| Programs that type (`wtype`, an input method that hands keys on) | should | 2B |
 | On-screen keyboard | should | 4D |
 | Text scale and reduced motion | must | 1D |
 | High contrast | should | 4D |

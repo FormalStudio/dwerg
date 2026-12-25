@@ -29,7 +29,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "8c33b9b0097c7cb4d897a58b2e0e88476524346a", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "157203c42793c6bf1f72e2549f43ef7121eae819", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
@@ -71,6 +71,7 @@ uuid = { version = "1", features = ["v5"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
+wayland-protocols-misc = "0.3"
 wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
 # The size of a buffer of a connection is there from 1.23.
@@ -139,7 +140,7 @@ dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
   "dwerg-comp", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
-  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
+  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-misc", "wayland-protocols-wlr",
 ]
 
 [patch.crates-io]

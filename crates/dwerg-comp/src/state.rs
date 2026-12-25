@@ -254,7 +254,7 @@ impl Compositor {
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
             buses: Buses::default(),
-            seats: Seats::new(&dh, options.pointer),
+            seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
             desktop,
             wm: Wm::default(),
@@ -321,6 +321,7 @@ impl State {
         self.look_below_pointer();
         self.look_at_questions();
         self.look_at_inhibitors();
+        self.look_at_methods();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {

@@ -131,6 +131,15 @@ use wayland_protocols::{
         },
     },
 };
+use wayland_protocols_misc::{
+    zwp_input_method_v2::client::{
+        zwp_input_method_keyboard_grab_v2::ZwpInputMethodKeyboardGrabV2,
+        zwp_input_method_manager_v2::ZwpInputMethodManagerV2, zwp_input_method_v2::ZwpInputMethodV2,
+    },
+    zwp_virtual_keyboard_v1::client::{
+        zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1,
+    },
+};
 use wayland_protocols_wlr::{
     foreign_toplevel::v1::client::{
         zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
@@ -771,6 +780,11 @@ keep! {
     ZwpPointerConstraintsV1,
     XxHotkeyManagerV1,
     XxHotkeyV1,
+    ZwpInputMethodKeyboardGrabV2,
+    ZwpInputMethodManagerV2,
+    ZwpInputMethodV2,
+    ZwpVirtualKeyboardManagerV1,
+    ZwpVirtualKeyboardV1,
     ZwpKeyboardShortcutsInhibitManagerV1,
     ZwpKeyboardShortcutsInhibitorV1,
     ZwpRelativePointerManagerV1,

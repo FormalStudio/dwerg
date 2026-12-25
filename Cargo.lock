@@ -1614,6 +1614,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
 ]
 
@@ -5803,7 +5804,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=8c33b9b0097c7cb4d897a58b2e0e88476524346a#8c33b9b0097c7cb4d897a58b2e0e88476524346a"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=157203c42793c6bf1f72e2549f43ef7121eae819#157203c42793c6bf1f72e2549f43ef7121eae819"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -6814,6 +6815,7 @@ checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
+ "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
  "wayland-server",

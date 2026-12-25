@@ -14,6 +14,7 @@ mod overlays;
 mod pen;
 mod scroll;
 mod table;
+pub mod typed;
 mod uinput;
 
 use dwerg_comp::control::Command;

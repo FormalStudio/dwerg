@@ -5,7 +5,7 @@ master plus a short queue of patches, one commit per fix. It replaces the pin `a
 which ShojiWM keeps using and which nothing here touches.
 
 * Base: upstream `907cdaa7` (2026-12-22). `formal` left upstream at `5fb12b87` (2026-07-29), 169 commits earlier.
-* Head: `8c33b9b0097c7cb4d897a58b2e0e88476524346a`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
+* Head: `157203c42793c6bf1f72e2549f43ef7121eae819`. The tags `dwerg-2026-12-24` (`09195117`) and `dwerg-2026-12-24-2` (`2507dfec`)
   keep the heads from before the two reviews, for whoever still pins them.
 * wayland-rs: the fork's `a7bbd722`. Upstream asks for `wayland-backend ^0.3.15`; the fork's is 0.3.16 and `cargo tree`
   shows it in use. crates.io has 0.3.17, which adds `Send` and `Sync` to the client's `ReadEventsGuard` and has none of the fork's three fixes. So no `dwerg` branch there.
@@ -56,6 +56,8 @@ which ShojiWM keeps using and which nothing here touches.
 | `d38e4a91` | `shm::BufferMemory` lets another thread read a buffer without its `wl_buffer`, and says when the file was too short | The thread that uploads must not post errors or send the last release: a client's objects belong to the main thread | No |
 | `8ecf9578` | A reset of an atomic surface waits for the commits and tests of other threads | It destroys the mode's blob, which their request may name. Dwerg waits by itself, and the fork should not count on that | No |
 | `8c33b9b0` | `zwp_linux_dmabuf_v1` is offered in version 5, not 6 | Version 6 has no `main_device` event. Mesa from 26.3 on binds it and then ignores what a window is told of its display's plane, so no fullscreen OpenGL or Vulkan window is scanned out. **Goes back to 6** when Mesa takes feedback without a main device. It has not been reported to Mesa. For 2R: below 6 a client does not say which GPU its buffer is for (`set_sampling_device`), so `dmabuf_imported` goes on asking each, and `NodeFilter::Node` would keep clients' buffers from the planes | No |
+| `198116ea` | `TextInputActivation::input_method_may_use`: a field that is withheld tells an input method nothing and gets nothing from it | A password dialog, the lock, and fields of the shell's for a password. Smithay forwarded the text around the caret whatever the compositor said | No |
+| `157203c4` | The grab of an input method gets no keys while a field is withheld from it | It would read the password from the keys | No |
 
 A client that never commits the parent does not get its subsurface shown since `b9feb6dd`. wlroots (`subsurface_handle_parent_commit`) and
 Mutter (`meta_wayland_surface_apply_placement_ops`) do the same, and mpv (`flip_page`), GTK (`has_pending_subsurface_commits`), Chromium

@@ -11,6 +11,7 @@ mod fingers;
 pub(crate) mod tablet;
 mod text_input;
 mod theme;
+mod typed;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +20,7 @@ use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{FilterResult, KeyboardHandle, KeyboardSource, LedState},
+        keyboard::{KeyboardHandle, KeyboardSource, LedState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
         touch::{GrabStartData, TouchGrab, TouchHandle},
     },
@@ -30,6 +31,7 @@ use smithay::{
 
 use crate::{
     State,
+    access::Access,
     desktop::Hand,
     input::hotkeys::Down,
     lock,
@@ -78,6 +80,7 @@ pub struct Seats {
     cursor: cursor::Cursor,
     behind: behind::Behind,
     tablets: tablet::Tablets,
+    typed: typed::Typed,
     _text_input: text_input::Manager,
     _gestures: PointerGesturesState,
     _shapes: CursorShapeManagerState,
@@ -90,7 +93,7 @@ impl Seats {
         buttons || self.tablets.are_pressed() || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
     }
 
-    pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
+    pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool, access: &Access) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
         if let Err(error) = seat.add_keyboard(Default::default(), 500, 30) {
@@ -115,6 +118,7 @@ impl Seats {
             below_menus: None,
             cursor: cursor::Cursor::new(shows_pointer),
             behind: behind::Behind::default(),
+            typed: typed::Typed::new(display, access),
             tablets: tablet::Tablets::new(display),
             _gestures: PointerGesturesState::new::<State>(display),
             _shapes: CursorShapeManagerState::new::<State>(display),
@@ -487,12 +491,21 @@ impl State {
                 self.forget_commits();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
-            let mut typed = None;
-            keyboard.input::<(), _>(self, code, state, serial, time, |_, modifiers, key| {
-                typed = Some((key.modified_sym(), *modifiers));
-                FilterResult::Forward
+            let to_method = self.goes_to_method(key, pressed);
+            if !to_method {
+                self.reads_by_seat();
+            }
+            let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {
+                (key.modified_sym(), *modifiers)
             });
-            if let Some((key, modifiers)) = typed.filter(|_| pressed) {
+            let Some(((key, modifiers), changed)) = typed else { return false };
+            if to_method {
+                // It does not hear of keys that others took, and those can have changed what is held.
+                keyboard.input_forward(self, code, state, serial, time, true);
+            } else {
+                keyboard.input_forward_bypassing_grab(self, code, state, serial, time, changed);
+            }
+            if pressed {
                 self.key_typed(key, modifiers);
             }
             self.look_at_layout();
@@ -547,6 +560,7 @@ impl State {
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
+            self.leaves_typed();
             keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
