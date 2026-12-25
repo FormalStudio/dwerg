@@ -70,7 +70,7 @@ table! {
             words: "idle brightness", gnome: &["org.gnome.settings-daemon.plugins.power idle-dim"], plugin: Plugin::Never,
         },
         /// What the power button does.
-        pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" { waits: Some(Waits::For("2K")),
+        pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" {
             words: "sleep shut down", gnome: &["org.gnome.settings-daemon.plugins.power power-button-action"],
             plugin: Plugin::Never,
             import: Some(|said| Some(match said[0]?.as_str()? {
@@ -79,6 +79,14 @@ table! {
                 "nothing" => "nothing",
                 _ => return None,
             }.into())),
+        },
+        /// What closing the lid does, without another display.
+        pub lid: Lid = Lid::Suspend => Power / Shown: "When the Lid Is Closed" {
+            words: "laptop sleep suspend lock", plugin: Plugin::Never,
+        },
+        /// The same while there is another display.
+        pub lid_docked: Lid = Lid::Nothing => Power / Advanced: "When the Lid Is Closed With Another Display" {
+            words: "laptop sleep suspend lock dock monitor", plugin: Plugin::Never,
         },
         /// Whether a battery that is low turns on the power saver.
         pub saver_on_low_battery: bool = true => Power / Shown: "Automatic Power Saver" { waits: Some(Waits::For("3E")),
@@ -118,7 +126,7 @@ table! {
     /// Workspaces.
     pub struct Workspaces {
         /// How many there are, or `dynamic` for one more than are in use.
-        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" { waits: Some(Waits::For("2C")),
+        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" {
             range: Some((1., 36.)), words: "virtual desktops fixed dynamic",
             gnome: &["org.gnome.mutter dynamic-workspaces", "org.gnome.desktop.wm.preferences num-workspaces"],
             import: Some(|said| match said[0].and_then(Value::as_bool) {
@@ -127,7 +135,7 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2C")),
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2M")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
         /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
@@ -156,6 +164,16 @@ choices! {
         PowerOff = "power-off": "Power Off",
         /// Nothing.
         Nothing = "nothing": "Nothing",
+    }
+
+    /// What happens when the lid is closed.
+    pub enum Lid {
+        /// The session is locked and the machine sleeps.
+        Suspend = "suspend": "Suspend",
+        /// The session is locked.
+        Lock = "lock": "Lock",
+        /// Nothing.
+        Nothing = "nothing": "Do Nothing",
     }
 
     /// As many workspaces as are needed.

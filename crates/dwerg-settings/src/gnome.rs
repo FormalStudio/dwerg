@@ -433,6 +433,17 @@ power-button-action='hibernate'
 sleep-inactive-ac-timeout=3600
 sleep-inactive-ac-type='nothing'
 
+[org/gnome/desktop/wm/preferences]
+auto-raise=true
+auto-raise-delay=250
+focus-mode='sloppy'
+mouse-button-modifier='<Alt>'
+raise-on-click=false
+resize-with-right-button=true
+
+[org/gnome/mutter]
+center-new-windows=false
+
 [org/gnome/shell]
 enabled-extensions=['tiling-assistant@leleat-on-github', 'even-scroll@mbp14-linux']
 favorite-apps=['org.gnome.Nautilus.desktop', 'com.mitchellh.ghostty.desktop']
@@ -463,6 +474,11 @@ y={'a': <1>}
             "dock.pinned = [\"org.gnome.Nautilus\", \"com.mitchellh.ghostty\"]",
             "windows.buttons = \"minimise-close\"",
             "windows.buttons-side = \"left\"",
+            "windows.focus = \"sloppy\"",
+            "windows.raise = 250",
+            "windows.centre-new = false",
+            "windows.modifier = \"alt\"",
+            "windows.modifier-resizes = true",
             "workspaces.count = 3",
             "workspaces.names = [\"web\", \"it's\", \"dev\"]",
             "night-light.when = \"21:30-06:00\"",

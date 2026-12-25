@@ -69,8 +69,13 @@ fn start(card: &Card) -> (Seat, ScriptedClient, Window) {
     app.commit(&window.surface, (1024, 768), 0xff00_8000);
     // Only a window that fills the display is there.
     seat.act(&Command::Pointer { x: 1000., y: 750. });
-    let is_there = |event: &wl_pointer::Event| matches!(event, wl_pointer::Event::Enter { surface_x: 1000., .. });
-    hears(&mut app, "the window fills the display", |app| app.heard.pointer.iter().any(is_there).then_some(()));
+    // The pointer can be on it before it has grown to that.
+    let place = |event: &wl_pointer::Event| match event {
+        wl_pointer::Event::Enter { surface_x, .. } | wl_pointer::Event::Motion { surface_x, .. } => Some(*surface_x),
+        _ => None,
+    };
+    let is_there = |app: &ScriptedClient| app.heard.pointer.iter().rev().find_map(place) == Some(1000.);
+    hears(&mut app, "the window fills the display", |app| is_there(app).then_some(()));
     (seat, app, window)
 }
 
@@ -353,6 +358,7 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
     });
     leaves(&mut keyboard, "while the keys move a window");
     tap(&mut keyboard, ESC);
+    until("the window is back where it was", || place().filter(|is| *is == was));
 
     // A key holds a switch to the first window or another layout, and the keys lead away at the first try.
     app.heard.keyboard.clear();

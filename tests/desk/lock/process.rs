@@ -122,6 +122,7 @@ fn one_that_ends_before_or_after_it_connects_is_started_until_one_works() {
 #[test]
 fn one_that_shows_nothing_is_ended_later_each_time() {
     let locked = Locked::start("silent");
+    locked.desk.advance(ms(40));
     for (count, seconds) in [10, 20, 40].into_iter().enumerate() {
         let old = locked.at_once("it is there", |report| report.lock.is_some() && locked.starts() == count + 1).lock;
         locked.desk.advance(ms(seconds * 1000 - 500));
@@ -150,6 +151,7 @@ fn a_killed_one_leaves_black_and_is_there_again() {
 #[test]
 fn one_that_leaves_a_display_black_is_replaced() {
     let locked = Locked::start("half");
+    locked.desk.advance(ms(40));
     let first = locked.at_once("it is there", |report| report.lock.is_some() && report.surfaces.len() == 1).lock;
     locked.desk.advance(ms(9500));
     assert_eq!(locked.desk.report().lock, first);
@@ -184,6 +186,51 @@ fn another_process_has_what_is_left_of_the_wait() {
     assert_eq!(waits[0], 0);
     assert!((5000..=6000).contains(&waits[1]), "{waits:?}");
     locked.gets_in();
+}
+
+#[test]
+fn black_is_seen_before_its_process_is_started() {
+    let locked = Locked::start("works");
+    assert_eq!((locked.desk.report().lock, locked.desk.report().locked), (None, (true, false)));
+    locked.until("it is started", |report| {
+        assert!(report.locked.1 || report.lock.is_none());
+        report.lock.is_some()
+    });
+    locked.gets_in();
+}
+
+/// An update puts another one in its place, which may not know what this compositor speaks, or nothing for a moment.
+#[test]
+fn the_program_is_the_one_from_when_the_session_began() {
+    let locked = Locked::start("works");
+    locked.gets_in();
+    let folder = tempfile::tempdir_in(program("dwerg-lock").parent().unwrap()).unwrap();
+    let ours = folder.path().join("lock");
+    std::fs::hard_link(program("dwerg-lock"), &ours).unwrap();
+    let dir = locked.dir.path().display().to_string();
+    locked.desk.control(&Command::LockProgram(vec![ours.display().to_string(), dir]));
+    std::fs::remove_file(&ours).unwrap();
+    std::fs::write(&ours, "no program").unwrap();
+    for _ in 0..2 {
+        locked.desk.control(&Command::AskLock);
+        locked.gets_in();
+    }
+}
+
+/// It goes on asking to unlock, which gives it no more time.
+#[test]
+fn one_that_stays_is_ended_after_two_seconds() {
+    let locked = Locked::start("stays");
+    locked.until("it shows", |_| locked.is_green());
+    tap(&locked.desk, ENTER);
+    let old = locked.at_once("it is unlocked", |report| !report.locked.0).lock;
+    for _ in 0..19 {
+        locked.desk.advance(ms(100));
+        std::thread::sleep(ms(60));
+        assert_eq!(locked.desk.report().lock, old);
+    }
+    locked.desk.advance(ms(200));
+    locked.at_once("it is ended", |report| report.lock.is_none());
 }
 
 #[test]

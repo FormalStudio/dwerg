@@ -966,8 +966,12 @@ impl Desktop {
     }
 
     /// Uses a window that a button or a finger is down on, with its strip where it is.
-    pub(crate) fn press(&mut self, id: WindowId) {
-        self.activate(id);
+    pub(crate) fn press(&mut self, id: WindowId, raise: bool) {
+        if raise {
+            self.activate(id)
+        } else {
+            self.use_there(id)
+        }
         let pressing = self.lineage(id).find_map(|window| {
             let strip = self.strip(window.workspace)?;
             let left = strip.column(window.id)?.x - strip.view;

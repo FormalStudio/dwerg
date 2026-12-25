@@ -113,6 +113,11 @@ impl Tablets {
     pub fn are_pressed(&self) -> bool {
         self.near.as_ref().is_some_and(|near| !near.down.is_empty())
     }
+
+    /// The surface that a tool is down on, where that hears of the tool and not of a pointer.
+    pub fn drawn_on(&self) -> Option<&WlSurface> {
+        self.near.as_ref().filter(|near| near.draws())?.on.as_ref()
+    }
 }
 
 /// All that is known of how a tool is held. A wheel has no place that it stays in.

@@ -31,7 +31,7 @@ use crate::{
     frame::{Frames, Log},
     input::Input,
     layers::Layers,
-    lock::Lock,
+    lock::{LidSwitch, Lock, Night},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -143,6 +143,9 @@ pub struct State {
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
     pub(crate) lock: Lock,
+    /// The sleep that has begun and is not over.
+    pub(crate) sleep: Option<Night>,
+    pub(crate) lid: LidSwitch,
     pub(crate) buses: Buses,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
@@ -191,10 +194,12 @@ impl State {
         let same_theme = themes(&settings) == themes(&self.settings);
         let before = std::mem::replace(&mut self.settings, Arc::new(settings));
         self.grant();
+        self.window_rules_changed();
         self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.share_lid();
         self.show_wallpaper();
         self.blur_changed();
         self.show_backdrops();
@@ -313,6 +318,8 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
+            sleep: None,
+            lid: LidSwitch::default(),
             buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
@@ -329,6 +336,7 @@ impl Compositor {
         };
         state.rules_changed();
         state.grant();
+        state.window_rules_changed();
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);

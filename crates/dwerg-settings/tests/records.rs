@@ -119,7 +119,8 @@ fn every_key_goes_into_a_file_and_comes_back() {
             let (settings, mut mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
             // One that is only half made is told of, and stays.
             mistakes.retain(|_| {
-                !["keys.command", "input.device", "keyboard.layouts", "workspaces.layout"].contains(&&*key)
+                !["keys.command", "input.device", "keyboard.layouts", "windows.rule", "workspaces.layout"]
+                    .contains(&&*key)
             });
             assert_eq!((mistakes, settings.value(&key)), (vec![], Some(new)), "{key}");
             assert_eq!(settings.origin(&key), &Origin::User);
