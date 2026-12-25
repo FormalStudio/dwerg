@@ -6,6 +6,9 @@
 #![warn(missing_docs)]
 
 pub mod apps;
+pub mod audio;
+pub mod brightness;
+pub mod bus;
 pub mod clock;
 
 /// Has the kernel give this process small pages only. An app that [`apps`] starts gets them as the system has them.

@@ -9,10 +9,14 @@ publish.workspace = true
 [dependencies]
 async-io.workspace = true
 chrono.workspace = true
+fs-audio.workspace = true
 rustix.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 zbus.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true
