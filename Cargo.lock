@@ -1635,6 +1635,7 @@ name = "dwerg-services"
 version = "0.1.0"
 dependencies = [
  "async-io",
+ "blocking",
  "chrono",
  "fs-audio",
  "fs-kopuz",
@@ -1643,6 +1644,7 @@ dependencies = [
  "pipewire",
  "rustix 1.1.7",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.24",
  "tracing",
