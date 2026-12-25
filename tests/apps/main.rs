@@ -134,6 +134,15 @@ fn still(desk: &Desk) -> Image {
     last
 }
 
+/// The picture once this is on it, and more of it is different from the one before than a caret.
+fn changed(desk: &Desk, before: &Image, what: &str) -> Image {
+    until(what, || {
+        let now = still(desk);
+        let different = before.pixels.chunks(4).zip(now.pixels.chunks(4)).filter(|(a, b)| a != b).count();
+        (different > 500).then_some(now)
+    })
+}
+
 fn keep(image: &Image, name: &str) {
     golden::write(&root().join(format!("artifacts/apps/{name}.png")), image).unwrap();
 }
@@ -227,10 +236,15 @@ fn check(app: &App) {
     keep(&still(&desk), app.name);
     key(&desk, &with(C));
     let mut last = String::new();
+    // The clipboard's programs open a window for a moment, which has the keyboard then.
+    let alone = || {
+        until("the keyboard is the app's again", || (desk.report().windows.last()?.0 == window).then_some(()));
+    };
     let mut comes = |what: &str, expected: &str| {
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_secs(10) {
             last = pasted(&desk);
+            alone();
             if last.trim_end() == expected {
                 return;
             }
@@ -242,8 +256,10 @@ fn check(app: &App) {
 
     // What another program copied takes the place of what is chosen.
     assert!(of(&desk, "wl-copy").arg(FOREIGN).status().unwrap().success());
+    alone();
+    let before = still(&desk);
     key(&desk, &with(V));
-    pause(300);
+    changed(&desk, &before, "it pastes");
     write(&desk, " 4");
     pause(600);
     drag(&desk, text, end);
@@ -256,11 +272,7 @@ fn check(app: &App) {
     point(&desk, (text.0, text.1 + 60.));
     button(&desk, RIGHT, true);
     button(&desk, RIGHT, false);
-    pause(300);
-    let menu = still(&desk);
-    keep(&menu, &format!("{}-menu", app.name));
-    let changed = before.pixels.chunks(4).zip(menu.pixels.chunks(4)).filter(|(a, b)| a != b).count();
-    assert!(changed > 1000, "no menu: {changed} pixels are different");
+    keep(&changed(&desk, &before, "it has a menu"), &format!("{}-menu", app.name));
     key(&desk, &[ESCAPE]);
     pause(300);
 
