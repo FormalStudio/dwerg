@@ -169,8 +169,22 @@ fn each_row_is_what_it_says() {
 
     // Move to Workspace Right.
     let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
-    choose(&stage, 6);
+    choose(&stage, 7);
     assert!(!is_seen(&stage));
     go(&stage, NEXT);
     assert!(is_seen(&stage));
+
+    // Always Open Here, on this workspace and no longer.
+    let before = stage.settings();
+    choose(&stage, 6);
+    let rule = "[[windows.rule]]\napp = \"org.example.Notes\"\noutput = \"HEADLESS-1\"\nworkspace = 2\n";
+    stage.desk.until("the rule is written", |_| stage.settings().contains(rule));
+    // Once the shell looks different it has read the rule as well.
+    stage.follow(&stage.settings().replace("dark", "light"));
+    open_by_key(&stage);
+    golden!("shell", "window-menu-home", stage.desk.capture(1));
+    stage.key(ESCAPE);
+    stage.settle();
+    choose(&stage, 6);
+    stage.desk.until("the rule is gone", |_| stage.settings().trim_end() == before.replace("dark", "light").trim_end());
 }

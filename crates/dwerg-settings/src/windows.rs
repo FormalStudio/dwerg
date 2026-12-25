@@ -86,7 +86,8 @@ table! {
         pub app: Option<String> = None => Windows / Shown: "App",
         /// The title that the window has when it opens, with `*` as in the id.
         pub title: Option<String> = None => Windows / Shown: "Title",
-        /// The number of its workspace, or the last one where there are fewer. A dialog goes with its window.
+        /// The number of its workspace on its display, or the last one where there are fewer. Without a display they
+        /// count as for the keys. A dialog goes with its window.
         pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
         /// Its display, by the connector or by maker and model.
         pub output: Option<String> = None => Windows / Shown: "Display",
@@ -234,7 +235,7 @@ choices! {
 const SIDE: Option<(f64, f64)> = Some((1., 16_384.));
 
 /// Whether a text is like a pattern, in which a `*` is any text.
-fn is_like(text: &str, pattern: &str) -> bool {
+pub(crate) fn is_like(text: &str, pattern: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(mut rest) = parts.next().and_then(|first| text.strip_prefix(first)) else { return false };
     let Some(last) = parts.next_back() else { return rest.is_empty() };

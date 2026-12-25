@@ -28,7 +28,7 @@ use crate::{
 const READ: Duration = Duration::from_millis(500);
 
 /// The longest app id that is written into the user's file, as long as the name of a file can be.
-const LONGEST_ID: usize = 255;
+pub(crate) const LONGEST_ID: usize = 255;
 
 /// The dialog. It is kept closed while there is no question.
 pub struct Ask {

@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
@@ -14,7 +14,7 @@ use crate::{
     question::{self, Ask},
     search::{self, Leaves, Search},
     switcher::{self, Switcher},
-    window_menu::WindowMenu,
+    window_menu::{Said, WindowMenu},
 };
 
 /// The shell with all of its surfaces.
@@ -71,7 +71,9 @@ impl Shell {
     fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {
         let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
         let desktop = &self.shown.desktop;
-        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+        let file = self.apps.read(cx).file().map(ToOwned::to_owned);
+        let said = Said { windows: Rc::new(self.settings.windows.clone()), file };
+        if let Err(error) = self.window_menu.update(cx, |menu, cx| menu.open(of, desktop, said, &near, cx)) {
             tracing::error!("no window menu: {error:#}");
         }
     }

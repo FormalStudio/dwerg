@@ -55,8 +55,9 @@ impl State {
             if new.parent.is_some() {
                 continue;
             }
-            new.output = rule.output.as_deref().and_then(|name| self.output_called(name)).or(new.output);
-            new.workspace = rule.workspace.and_then(|number| self.workspace_numbered(number)).or(new.workspace);
+            let output = rule.output.as_deref().and_then(|name| self.output_called(name));
+            new.output = output.or(new.output);
+            new.workspace = rule.workspace.and_then(|number| self.workspace_numbered(number, output)).or(new.workspace);
             match rule.state {
                 Some(RuleState::Maximised) => new.state.maximized = true,
                 Some(RuleState::Fullscreen) => new.state.fullscreen = true,
@@ -127,8 +128,12 @@ impl State {
         self.outputs.ids().into_iter().find(is)
     }
 
-    /// The workspace with this number, or the last one where there are fewer.
-    fn workspace_numbered(&self, number: u32) -> Option<WorkspaceId> {
-        (1..=number as usize).rev().find_map(|number| self.desktop.layout().numbered(number))
+    /// The workspace with this number, of an output or as the keys count them, or the last one where there are fewer.
+    fn workspace_numbered(&self, number: u32, on: Option<OutputId>) -> Option<WorkspaceId> {
+        let layout = self.desktop.layout();
+        match on {
+            Some(on) => layout.workspaces(on).take(number as usize).last().map(|workspace| workspace.id),
+            None => (1..=number as usize).rev().find_map(|number| layout.numbered(number)),
+        }
     }
 }
