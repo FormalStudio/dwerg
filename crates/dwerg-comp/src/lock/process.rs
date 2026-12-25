@@ -23,12 +23,17 @@ use crate::{State, access::Kind, process, shell_process::may_be_killed, time::Ti
 const LIMIT: usize = 3;
 const MINUTE: Duration = Duration::from_secs(60);
 const WAIT: Duration = Duration::from_secs(1);
-/// One that shows nothing by then never will. This and the next are twice as long after each time that they were too short,
+/// One that has nothing on a display by then never will. This and the next are twice as long after each time that they were too short,
 /// or a machine that is out of memory would end every one before it can show itself.
 const COMES: Duration = Duration::from_secs(10);
 /// How long it can take to answer, once somebody uses it.
 const ANSWERS: Duration = Duration::from_secs(5);
 const DOUBLED: u32 = 5;
+/// So many wrong tries are free. The next one has the user wait, and each after it for twice as long up to the most. A module
+/// that counts them by itself cannot always do so here, where it runs as the user.
+const FREE: u32 = 3;
+const FIRST: Duration = Duration::from_secs(5);
+const MOST: Duration = MINUTE;
 /// How long it can take to end by itself after the lock.
 const LEAVES: Duration = Duration::from_secs(2);
 const WORDS: &str =
@@ -56,8 +61,12 @@ pub(super) struct LockProcess {
     slow: u32,
     /// When it ended, within the last minute.
     ends: Vec<Time>,
-    /// Until when no try may begin, also in the next one. The end of a process is no way around a wait.
+    /// Until when the try takes that is under way.
     tries: Option<Time>,
+    /// How many were wrong since the lock began, in all of its processes.
+    wrong: u32,
+    /// Until when no other may begin. The end of a process is no way around it.
+    rests: Option<Time>,
 }
 
 impl LockProcess {
@@ -108,7 +117,7 @@ impl State {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
         let mut command = Command::new(program);
-        let wait = lock.tries.map_or(Duration::ZERO, |until| until.max(self.now()) - self.now());
+        let wait = self.lock_rests();
         command.env("DWERG_LOCK_WAIT", wait.as_millis().to_string());
         let (mut child, ours) = process::start_client(command.args(arguments), &lock.display)?;
         let pid = child.id();
@@ -136,15 +145,36 @@ impl State {
         }
         self.lock.process.running = Some(running);
         self.insert_client(ours, Kind::Lock);
-        self.wait_for_lock(self.longer(COMES), "it shows nothing");
+        self.watch_lock();
         Ok(())
     }
 
-    /// Somebody tries to get in, and no other try begins for so long.
+    /// Somebody tries to get in, and no other try begins for so long. With no time the try is over.
     pub(super) fn lock_tries(&mut self, time: Duration, named: bool) {
         // A wrong number must not keep the user out. PAM counts in microseconds and can name no more than an hour or so.
         let most = if named { Duration::from_micros(u32::MAX.into()) } else { MINUTE };
-        self.lock.process.tries = Some(self.now() + time.min(most));
+        self.lock.process.tries = (!time.is_zero()).then(|| self.now() + time.min(most));
+    }
+
+    /// One was wrong. Gives how long the next one has to wait.
+    pub(super) fn lock_refused(&mut self) -> Duration {
+        let now = self.now();
+        let lock = &mut self.lock.process;
+        lock.wrong = lock.wrong.saturating_add(1);
+        lock.rests = lock.rests.max(Some(now + wait_after(lock.wrong)));
+        self.lock_rests()
+    }
+
+    fn lock_rests(&self) -> Duration {
+        self.lock.process.rests.map_or(Duration::ZERO, |until| until.max(self.now()) - self.now())
+    }
+
+    /// Its connection ends. How a try went that was under way is not known, so it was wrong.
+    pub(super) fn lock_leaves_try(&mut self) {
+        if let Some(until) = self.lock.process.tries.take() {
+            self.lock.process.rests = self.lock.process.rests.max(Some(until));
+            self.lock_refused();
+        }
     }
 
     fn longer(&self, time: Duration) -> Duration {
@@ -155,10 +185,6 @@ impl State {
     fn wait_for_lock(&mut self, time: Duration, why: &'static str) {
         let patience = self.after(time, move |state| {
             state.lock.process.patience = None;
-            if state.is_locked() && state.outputs.ids().is_empty() {
-                // There is nothing that it could show, or answer for.
-                return state.wait_for_lock(time, why);
-            }
             state.lock.process.slow += 1;
             tracing::error!(why, "the lock's process is ended");
             // What follows is as after any other end.
@@ -173,10 +199,21 @@ impl State {
         }
     }
 
-    /// It has drawn something.
-    pub(crate) fn lock_drawn(&mut self) {
-        if !self.lock.process.asked {
+    /// A display or a surface of the lock came or went. Whatever keeps the process from showing itself on all of them, the
+    /// next one may do better.
+    pub(crate) fn watch_lock(&mut self) {
+        if !self.is_locked() || self.lock.process.running.is_none() {
+            return;
+        }
+        // Without a display there is nothing that it could answer with.
+        self.lock.process.asked &= !self.outputs.ids().is_empty();
+        if self.lock.process.asked {
+            return;
+        }
+        if self.lock_is_whole() {
             self.be_patient(None);
+        } else if self.lock.process.patience.is_none() {
+            self.wait_for_lock(self.longer(COMES), "a display has nothing of it");
         }
     }
 
@@ -193,6 +230,7 @@ impl State {
     pub(crate) fn lock_answered(&mut self) {
         if std::mem::take(&mut self.lock.process.asked) {
             self.be_patient(None);
+            self.watch_lock();
         }
     }
 
@@ -200,6 +238,8 @@ impl State {
     pub(super) fn lock_ends(&mut self) {
         self.lock.process.ends.clear();
         self.lock.process.tries = None;
+        self.lock.process.wrong = 0;
+        self.lock.process.rests = None;
         self.lock.process.slow = 0;
         self.lock.process.asked = false;
         if let Some(next) = self.lock.process.next.take() {
@@ -249,7 +289,25 @@ impl State {
     }
 }
 
+/// How long the next try has to wait after so many wrong ones. Never for good: only the user is kept out by that.
+fn wait_after(wrong: u32) -> Duration {
+    let Some(more) = wrong.checked_sub(FREE + 1) else { return Duration::ZERO };
+    FIRST.saturating_mul(2u32.saturating_pow(more)).min(MOST)
+}
+
 fn watched(child: &Child) -> io::Result<OwnedFd> {
     let pid = Pid::from_raw(child.id() as i32).ok_or(io::ErrorKind::NotFound)?;
     Ok(pidfd_open(pid, PidfdFlags::empty())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_are_free_and_nobody_waits_for_longer_than_a_minute() {
+        let waits: Vec<_> =
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 40, u32::MAX].map(|wrong| wait_after(wrong).as_secs()).into();
+        assert_eq!(waits, [0, 0, 0, 0, 5, 10, 20, 40, 60, 60, 60, 60]);
+    }
 }

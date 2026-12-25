@@ -1,6 +1,6 @@
 //! A lock for the tests, as the compositor starts it: `dwerg-lock <directory>`. The file `mode` there says what it does this
-//! time. It adds its process number to `starts`, and to `keys` each key that is pressed, once it has answered all that came
-//! before.
+//! time. It adds its process number to `starts` and how long no try may begin to `waits`, and to `keys` each key that is
+//! pressed, once it has answered all that came before.
 //!
 //! | Mode | |
 //! | --- | --- |
@@ -8,6 +8,8 @@
 //! | `early` | ends before it connects |
 //! | `connected` | ends when it is connected |
 //! | `silent` | connects and shows nothing |
+//! | `half` | as `works`, but on the first output only |
+//! | `wrong` | as `works`, and every other key is a wrong password |
 //! | `stays` | as `works`, but goes on drawing and unlocking and does not end by itself |
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -25,6 +27,8 @@ fn main() {
     let mode = std::fs::read_to_string(dir.join("mode")).unwrap();
     let mut starts = File::options().append(true).create(true).open(dir.join("starts")).unwrap();
     writeln!(starts, "{}", std::process::id()).unwrap();
+    let mut waits = File::options().append(true).create(true).open(dir.join("waits")).unwrap();
+    writeln!(waits, "{}", std::env::var("DWERG_LOCK_WAIT").unwrap()).unwrap();
     if mode == "early" {
         std::process::exit(1);
     }
@@ -38,7 +42,8 @@ fn main() {
     }
     let lock = client.shell.as_ref().unwrap().get_lock(&client.handle, ());
     let mut screens = Vec::new();
-    for output in 0..client.outputs.len() {
+    let outputs = if mode == "half" { 1 } else { client.outputs.len() };
+    for output in 0..outputs {
         let screen = client.surface(Role::Lock, "", Some(output), (0, 0));
         client.fill(&screen, GREEN);
         screens.push(screen);
@@ -57,6 +62,9 @@ fn main() {
         if new.is_empty() {
             client.wait();
         } else {
+            if mode == "wrong" {
+                new.iter().for_each(|_| lock.wrong());
+            }
             client.sync();
             new.iter().for_each(|key| writeln!(keys, "{key}").unwrap());
         }

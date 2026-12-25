@@ -8,7 +8,7 @@ use wayland_protocols::wp::pointer_constraints::zv1::client::zwp_pointer_constra
 };
 
 use super::{RED, SUPER, key, lock, point, secret, tap};
-use crate::windows::{app, client::App, shell, window_at};
+use crate::windows::{app, client::App, ms, shell, window_at};
 
 /// `KEY_L`, `KEY_Z` and `KEY_SPACE` of `linux/input-event-codes.h`.
 const L: u32 = 38;
@@ -54,6 +54,21 @@ fn the_key_locks_over_whatever_is_open() {
         desk.control(&Command::Lock(false));
         drop(part);
     }
+}
+
+#[test]
+fn a_command_of_the_users_does_not_run_at_the_lock() {
+    let desk = Desk::start(&["640x480"]);
+    let made = desk.dir().join("made");
+    let command = format!("[[keys.command]]\nshortcut = \"Super+z\"\ncommand = \"touch {}\"", made.display());
+    desk.control(&Command::Settings { toml: command });
+    lock(&desk);
+    with_super(&desk, Z);
+    std::thread::sleep(ms(300));
+    assert!(!made.exists());
+    desk.control(&Command::Lock(false));
+    with_super(&desk, Z);
+    desk.until("it runs", |_| made.exists());
 }
 
 #[test]

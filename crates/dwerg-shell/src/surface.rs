@@ -6,13 +6,13 @@
 //!
 //! The model of the desktop comes from [`desktop`].
 
-use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll, time::Duration};
+use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll};
 
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
-    dwerg_lock_v1::DwergLockV1,
+    dwerg_lock_v1::{DwergLockV1, Event as LockEvent},
     dwerg_shell_v1::DwergShellV1,
     dwerg_surface_v1::{self, DwergSurfaceV1, Visibility},
 };
@@ -248,28 +248,15 @@ pub fn desktop(cx: &mut App, listener: impl Fn(DesktopEvent, &mut App) + 'static
     Ok(desktop)
 }
 
-/// Ends the lock, which only the process can that the compositor started for it.
-pub fn unlock(cx: &mut App) -> anyhow::Result<()> {
+/// The way to end the lock, for the process that the compositor started for it. There must be a surface first here too.
+pub fn lock(cx: &mut App, listener: impl Fn(LockEvent, &mut App) + 'static) -> anyhow::Result<DwergLockV1> {
     let link = cx.default_global::<Link>().clone();
-    let link = link.0.borrow();
+    let mut link = link.0.borrow_mut();
     let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
     let lock = wayland.shell.get_lock(&wayland.queue, ());
-    lock.unlock();
+    link.locks.insert(lock.id(), Rc::new(listener));
     wayland_flush(&lock);
-    Ok(())
-}
-
-/// Has the compositor let the next process of the lock begin no try for so long, should this one end before it says that the
-/// try is over: with a time of nothing. `named` when PAM says how long.
-pub fn trying(time: Duration, named: bool, cx: &mut App) -> anyhow::Result<()> {
-    let link = cx.default_global::<Link>().clone();
-    let link = link.0.borrow();
-    let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
-    let lock = wayland.shell.get_lock(&wayland.queue, ());
-    lock.trying(u32::try_from(time.as_millis()).unwrap_or(u32::MAX), named.into());
-    wayland_flush(&lock);
-    lock.destroy();
-    Ok(())
+    Ok(lock)
 }
 
 /// Asks for what lets the first window of an app that is about to start take the focus, and then calls `then`: at once
@@ -326,6 +313,7 @@ struct Shared {
     wayland: Option<Wayland>,
     surfaces: HashMap<ObjectId, Known>,
     desktops: HashMap<ObjectId, Listener<DesktopEvent>>,
+    locks: HashMap<ObjectId, Listener<LockEvent>>,
     drags: HashMap<ObjectId, Listener<DragEvent>>,
     tokens: HashMap<ObjectId, Then>,
 }
@@ -396,6 +384,12 @@ impl Link {
         match event {
             Event::Desktop(id, event) => {
                 let listener = self.0.borrow().desktops.get(&id).cloned();
+                if let Some(listener) = listener {
+                    listener(event, cx);
+                }
+            }
+            Event::Lock(id, event) => {
+                let listener = self.0.borrow().locks.get(&id).cloned();
                 if let Some(listener) = listener {
                     listener(event, cx);
                 }
@@ -504,6 +498,7 @@ impl SurfaceRoleObject for RoleObject {
 enum Event {
     Surface(ObjectId, dwerg_surface_v1::Event),
     Desktop(ObjectId, DesktopEvent),
+    Lock(ObjectId, LockEvent),
     Drag(ObjectId, DragEvent),
     Token(ObjectId, String),
 }
@@ -535,6 +530,12 @@ impl Dispatch<DwergDesktopV1, ()> for Heard {
         _: &QueueHandle<Self>,
     ) {
         heard.0.push(Event::Desktop(desktop.id(), event));
+    }
+}
+
+impl Dispatch<DwergLockV1, ()> for Heard {
+    fn event(heard: &mut Self, lock: &DwergLockV1, event: LockEvent, (): &(), _: &Connection, _: &QueueHandle<Self>) {
+        heard.0.push(Event::Lock(lock.id(), event));
     }
 }
 
@@ -573,8 +574,6 @@ impl Dispatch<WlRegistry, GlobalListContents> for Heard {
 }
 
 delegate_noop!(Heard: DwergShellV1);
-// It would say when every output shows the lock.
-delegate_noop!(Heard: ignore DwergLockV1);
 delegate_noop!(Heard: XdgActivationV1);
 
 #[cfg(test)]

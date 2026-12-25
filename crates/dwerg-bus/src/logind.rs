@@ -55,7 +55,10 @@ pub async fn serve(
         loop {
             let locked = facts.locked.load(Ordering::Acquire);
             if told != Some(locked) {
-                session.set_locked_hint(locked).await?;
+                // It is only a hint, and a lock that is asked for is heard all the same.
+                if let Err(error) = session.set_locked_hint(locked).await {
+                    tracing::warn!("logind does not take whether the session is locked: {error}");
+                }
                 told = Some(locked);
             }
             facts.changed().await?;

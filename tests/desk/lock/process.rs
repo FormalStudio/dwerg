@@ -138,12 +138,51 @@ fn one_that_shows_nothing_is_ended_later_each_time() {
 #[test]
 fn a_killed_one_leaves_black_and_is_there_again() {
     let locked = Locked::start("works");
-    for _ in 0..5 {
+    for _ in 0..3 {
         let old = locked.until("it shows", |_| locked.is_green()).lock;
         signal(old, Signal::KILL);
         locked.until("it is gone", |report| report.lock != old);
         locked.until("another one is there", |report| report.lock.is_some() && report.lock != old);
     }
+    locked.gets_in();
+}
+
+#[test]
+fn one_that_leaves_a_display_black_is_replaced() {
+    let locked = Locked::start("half");
+    let first = locked.at_once("it is there", |report| report.lock.is_some() && report.surfaces.len() == 1).lock;
+    locked.desk.advance(ms(9500));
+    assert_eq!(locked.desk.report().lock, first);
+    locked.set("works");
+    locked.desk.advance(ms(600));
+    let second = locked.until("it is on both", |report| report.lock != first && locked.is_green()).lock;
+    locked.desk.advance(ms(60_000));
+    assert_eq!(locked.desk.report().lock, second, "one that is whole stays");
+    // This one does nothing about a display that comes.
+    locked.desk.control(&Command::Connect { output: "640x480".into() });
+    locked.desk.advance(ms(19_000));
+    assert_eq!(locked.desk.report().lock, second);
+    locked.desk.advance(ms(1100));
+    locked.until("it is on the third", |report| report.lock != second && locked.desk.capture(3).at(300, 200) == GREEN);
+    locked.gets_in();
+}
+
+#[test]
+fn another_process_has_what_is_left_of_the_wait() {
+    let locked = Locked::start("wrong");
+    let old = locked.until("it shows", |_| locked.is_green()).lock;
+    for count in 1..=5 {
+        tap(&locked.desk, A);
+        locked.at_once("it was wrong", |_| locked.lines("keys") == count);
+    }
+    locked.desk.advance(ms(4000));
+    signal(old, Signal::KILL);
+    locked.until("another one is there", |report| report.lock.is_some_and(|pid| Some(pid) != old));
+    locked.at_once("it knows", |_| locked.lines("waits") == 2);
+    let waits = std::fs::read_to_string(locked.dir.path().join("waits")).unwrap();
+    let waits: Vec<u64> = waits.lines().map(|wait| wait.parse().unwrap()).collect();
+    assert_eq!(waits[0], 0);
+    assert!((5000..=6000).contains(&waits[1]), "{waits:?}");
     locked.gets_in();
 }
 

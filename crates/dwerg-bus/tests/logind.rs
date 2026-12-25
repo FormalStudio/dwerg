@@ -63,12 +63,17 @@ impl Manager {
     }
 }
 
-struct Session(Hints);
+struct Session {
+    hints: Hints,
+    /// Policy can keep a user from saying it.
+    refuses: bool,
+}
 
 #[interface(name = "org.freedesktop.login1.Session")]
 impl Session {
-    fn set_locked_hint(&self, locked: bool) {
-        self.0.lock().unwrap().push(locked);
+    fn set_locked_hint(&self, locked: bool) -> fdo::Result<()> {
+        self.hints.lock().unwrap().push(locked);
+        if self.refuses { Err(fdo::Error::AccessDenied("no".into())) } else { Ok(()) }
     }
 
     #[zbus(signal)]
@@ -86,11 +91,16 @@ struct Logind {
 
 impl Logind {
     fn start(dir: &Path) -> Self {
+        Self::that(dir, false)
+    }
+
+    fn that(dir: &Path, refuses: bool) -> Self {
         let hints = Hints::default();
         let bus = async_io::block_on(async {
             let builder = Builder::address(&*address(dir)).unwrap().name("org.freedesktop.login1").unwrap();
             let builder = builder.serve_at("/org/freedesktop/login1", Manager).unwrap();
-            builder.serve_at(SESSION, Session(hints.clone())).unwrap().build().await.unwrap()
+            let session = Session { hints: hints.clone(), refuses };
+            builder.serve_at(SESSION, session).unwrap().build().await.unwrap()
         });
         Self { bus, hints }
     }
@@ -179,6 +189,20 @@ fn logind_asks_for_the_lock_and_hears_when_it_is_seen_and_over() {
         machine.unlock();
         machine.until("the hint is gone", |_| logind.hints().len() == 2 * round + 1);
         assert_eq!(logind.hints().last(), Some(&false));
+    }
+}
+
+#[test]
+fn a_logind_that_takes_no_hint_is_listened_to_all_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::that(dir.path(), true);
+    let mut machine = Machine::start(dir, Some("7"));
+    for round in 0..2 {
+        machine.until("it was told", |_| logind.hints().len() == 2 * round + 1);
+        logind.signal(true);
+        machine.until("it is locked", |compositor| compositor.state().is_locked());
+        machine.unlock();
     }
 }
 

@@ -6,7 +6,7 @@ mod screen;
 mod typing;
 
 use dwerg_comp::control::{Command, Swipe, Touch};
-use dwerg_protocol::client::dwerg_shell_v1::Role;
+use dwerg_protocol::client::{dwerg_lock_v1::DwergLockV1, dwerg_shell_v1::Role};
 use dwerg_test::{Client, Desk, Image};
 use wayland_client::{
     Proxy,
@@ -307,6 +307,50 @@ fn only_the_last_connection_of_the_lock_ends_it() {
     assert_eq!(desk.report().locked, (false, false));
 }
 
+/// They are counted over all processes of a lock, until the user is in again.
+#[test]
+fn after_three_wrong_tries_each_waits_longer_and_nobody_for_more_than_a_minute() {
+    let desk = Desk::start(&["640x480"]);
+    let lock_of = |desk: &Desk| {
+        let app = App::new(desk.connect_as(Client::Lock).connection.clone());
+        let object = app.shell.as_ref().unwrap().get_lock(&app.handle, ());
+        (app, object)
+    };
+    let wait = |(app, object): &mut (App, DwergLockV1)| {
+        app.sync();
+        app.forget();
+        object.wrong();
+        app.sync();
+        app.last(object, "Wait").unwrap().to_owned()
+    };
+    let seconds = |count: u32| format!("Wait {{ milliseconds: {} }}", count * 1000);
+    lock(&desk);
+    let mut screen = lock_of(&desk);
+    for count in [0, 0, 0, 5, 10] {
+        assert_eq!(wait(&mut screen), seconds(count));
+        desk.advance(ms(u64::from(count) * 1000));
+    }
+    desk.advance(ms(3_600_000));
+    // One that is under way when its process ends was wrong, and takes as long as it would have.
+    screen.1.trying(30_000, 0);
+    screen.0.sync();
+    let mut screen = lock_of(&desk);
+    desk.advance(ms(30_000));
+    for count in [40, 60, 60] {
+        assert_eq!(wait(&mut screen), seconds(count));
+        desk.advance(ms(u64::from(count) * 1000));
+    }
+    // One that is over was not.
+    screen.1.trying(30_000, 0);
+    screen.1.trying(0, 0);
+    screen.1.unlock();
+    screen.0.sync();
+    assert!(!desk.report().locked.0);
+    lock(&desk);
+    let mut screen = lock_of(&desk);
+    assert_eq!(wait(&mut screen), seconds(0), "the user was in again");
+}
+
 #[test]
 fn each_display_has_its_surface_and_input_on_any_of_them_is_the_locks() {
     let desk = Desk::start(&["640x480", "640x480"]);
@@ -419,6 +463,22 @@ fn a_display_that_comes_shows_it_too_before_all_do() {
     assert_eq!(desk.report().locked, (true, true));
     desk.control(&Command::Disconnect { output: 1 });
     assert_eq!(desk.report().locked, (true, true), "there is nothing to show it on");
+}
+
+#[test]
+fn a_display_that_went_off_has_to_show_the_lock_again() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    secret(&desk, &mut app);
+    lock(&desk);
+    desk.advance(ms(40));
+    assert_eq!(desk.report().locked, (true, true));
+    desk.control(&Command::Power { output: 1, on: false });
+    desk.advance(ms(40));
+    desk.control(&Command::Power { output: 1, on: true });
+    assert_eq!(desk.report().locked, (true, false));
+    desk.advance(ms(1000));
+    assert_eq!(desk.report().locked, (true, true));
 }
 
 #[test]

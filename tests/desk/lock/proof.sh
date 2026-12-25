@@ -5,7 +5,9 @@ if [ "$1" = late ]; then
     [ "$(cat)" != late ]
     exit
 fi
+lock=$(sed -n 's/^PPid:\t//p' "/proc/$PPID/status")
 if [ "$1" = password ]; then
+    echo >>"/tmp/dwerg-tries-$lock"
     case $(cat) in
     right) exit 0 ;;
     hang) exec sleep 1000 ;;
@@ -15,7 +17,6 @@ if [ "$1" = password ]; then
     esac
     exit 1
 fi
-lock=$(sed -n 's/^PPid:\t//p' "/proc/$PPID/status")
 echo "Place your finger on the reader"
 echo "$PPID" >>"/tmp/dwerg-readers-$lock"
 while [ -d "/proc/$PPID" ]; do

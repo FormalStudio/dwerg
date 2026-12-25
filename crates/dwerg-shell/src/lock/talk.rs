@@ -14,6 +14,9 @@ use super::{
     wire::{Order, Said, head},
 };
 
+/// The program that this process runs, also after an update has put another one in its place.
+const OURSELVES: &str = "/proc/self/exe";
+
 /// The process of a conversation. It ends when this is dropped, also in the middle of one, and a reader is free then.
 pub struct Talk {
     process: Option<Child>,
@@ -28,7 +31,7 @@ impl Talk {
             Proof::Password => "password",
             Proof::Fingerprint => "fingerprint",
         };
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(OURSELVES);
         command.args(["--authenticate", name]).stdin(OwnedFd::from(theirs)).stdout(Stdio::null());
         let process = command.spawn()?;
         Ok(Self { process: Some(process), wire: Arc::new(Async::new(ours)?) })

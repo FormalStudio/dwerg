@@ -106,7 +106,7 @@ struct Screen {
     holds: Option<(i32, i32)>,
     /// How often a frame is drawn.
     passes: u32,
-    /// The session was locked, and it was given no frame since.
+    /// The session was locked or it went on, and it was given no frame since.
     locks: bool,
     /// Frames it was given.
     given: i32,
@@ -339,6 +339,8 @@ impl Backend for Headless {
         if let Some(screen) = self.screens.get_mut(&output)
             && std::mem::replace(&mut screen.on, on) != on
         {
+            // As on a real pipe, the first picture is a new one whatever is in it.
+            screen.locks |= on;
             self.powered.push((output, on));
         }
     }

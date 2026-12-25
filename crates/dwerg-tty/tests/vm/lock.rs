@@ -34,6 +34,11 @@ fn a_black_screen_shows_the_lock_only_with_a_frame_of_its_own() {
         seat.act(&Command::Lock(true));
         until("the lock is seen", || seat.report().locked.1.then_some(()));
         assert!(!flips.take().is_empty(), "the kernel showed nothing new, {time}");
+        // One that was off is counted again once it has a new one.
+        seat.act(&Command::Power { output: 1, on: false });
+        until("it is dark", || (!pipes(&card).contains(&true)).then_some(()));
+        seat.act(&Command::Power { output: 1, on: true });
+        until("the lock is seen again", || (pipes(&card).contains(&true) && seat.report().locked.1).then_some(()));
         seat.act(&Command::Lock(false));
     }
 }

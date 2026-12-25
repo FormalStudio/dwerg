@@ -5,14 +5,15 @@ use std::{
     collections::BTreeSet,
     fs,
     path::Path,
+    process,
     time::{Duration, Instant},
 };
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::process::{Pid, Resource, Rlimit, Signal, kill_process, prlimit, test_kill_process};
 
-use super::{BLACK, ENTER, ESCAPE, RED, button, point, tap};
+use super::{BLACK, ENTER, ESCAPE, RED, button, key, point, tap};
 use crate::{
     stage::{around, gnome},
     windows::{app, client::App, window_at},
@@ -37,10 +38,16 @@ fn install() {
     let waits = format!(
         "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok {proves} late\nauth optional pam_faildelay.so delay=24000000\n"
     );
+    // Every service asks it first, so where it finds one nobody comes in in any test.
+    let module = Path::new("/tmp").join(format!("dwerg-socket-{}.so", std::process::id()));
+    let mut compiler = process::Command::new("cc");
+    compiler.args(["-shared", "-fPIC", "-o"]).arg(&module).arg(root().join("tests/desk/lock/socket.c"));
+    assert!(compiler.status().unwrap().success());
     let service = |options: &str, proof: &str, waits: &str| {
         let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout {options}");
         // The account is one that may not log in any more, and its user is still let in again.
-        format!("{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
+        let first = format!("auth requisite {}", module.display());
+        format!("{first}\n{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
     };
     for (name, text) in
         [("dwerg", service("expose_authtok", "password", &waits)), ("dwerg-fingerprint", service("", "finger", ""))]
@@ -55,6 +62,10 @@ fn install() {
 
 impl Lock {
     fn start() -> Self {
+        Self::of(&program("dwerg-shell"))
+    }
+
+    fn of(shell: &Path) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
@@ -66,7 +77,7 @@ impl Lock {
         let set = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(|name| format!("{name}={}", home.path().display()));
         let mut command = vec!["env".into(), "LANG=en_US.UTF-8".into()];
         command.extend(set);
-        command.extend([program("dwerg-shell").display().to_string(), "--lock".into()]);
+        command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
         desk.control(&Command::AskLock);
         let mut lock = Self { desk, pid: 0, _app: app, _home: home };
@@ -98,13 +109,17 @@ impl Lock {
 
     /// Presses Enter, and gives the picture once PAM has answered. The entry is dimmer until then than in what was there.
     fn answer(&self) -> Image {
+        self.answered();
+        self.rest()
+    }
+
+    fn answered(&self) {
         let written = self.rest();
         tap(&self.desk, ENTER);
         self.desk.until("PAM has answered", |_| {
             let now = self.desk.capture(1);
             now != written && now.at(1130, 519) == written.at(1130, 519)
         });
-        self.rest()
     }
 
     /// The picture once nothing changes any more.
@@ -206,6 +221,111 @@ fn the_end_of_the_lock_is_no_way_around_the_wait() {
         lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
         lock.pid = lock.shows();
     });
+}
+
+/// The finger and three passwords are four wrong ones.
+#[test]
+fn the_fourth_wrong_one_has_the_user_wait_and_the_prompt_counts_down() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.finger("wrong");
+    for _ in 0..2 {
+        lock.write("wrong");
+        lock.answer();
+    }
+    lock.write("wrong");
+    let begin = Instant::now();
+    lock.answered();
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    let mut seen: Vec<Image> = Vec::new();
+    while !lock.is_open() {
+        assert!(begin.elapsed() < Duration::from_secs(60));
+        let now = lock.desk.capture(1);
+        if !lock.is_open() && !seen.contains(&now) {
+            seen.push(now);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(begin.elapsed() > Duration::from_secs(5), "{:?}", begin.elapsed());
+    assert!(seen.len() >= 3, "{} pictures", seen.len());
+}
+
+#[test]
+fn enter_that_is_held_is_one_try() {
+    let lock = Lock::start();
+    lock.desk.control(&Command::Settings { toml: "[keyboard]\nrepeat = true".into() });
+    lock.write("wrong");
+    key(&lock.desk, ENTER, true);
+    std::thread::sleep(Duration::from_secs(2));
+    key(&lock.desk, ENTER, false);
+    lock.rest();
+    let tries = fs::read_to_string(format!("/tmp/dwerg-tries-{}", lock.pid)).unwrap();
+    assert_eq!(tries.lines().count(), 1);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// The connection that can end the lock, and what goes over the wires to PAM, is nobody else's.
+#[test]
+fn nobody_looks_into_the_lock_or_its_conversations() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    lock.write("a");
+    lock.rest();
+    let looks = |pid: u32| {
+        let file = |name: &str| format!("/proc/{pid}/{name}");
+        fs::read_link(file("fd/0")).is_ok() || fs::File::open(file("mem")).is_ok() || fs::read(file("environ")).is_ok()
+    };
+    let children = fs::read_to_string(format!("/proc/{0}/task/{0}/children", lock.pid)).unwrap();
+    let children: Vec<u32> = children.split_whitespace().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(children.len(), 2, "one for a password and one for a finger");
+    assert!(looks(lock.desk.pid()), "the test could");
+    assert!(!looks(lock.pid) && !children.into_iter().any(looks));
+}
+
+#[test]
+fn a_program_that_was_replaced_while_it_is_locked_lets_the_user_in() {
+    let shell = program("dwerg-shell");
+    let folder = tempfile::tempdir_in(shell.parent().unwrap()).unwrap();
+    let ours = folder.path().join("dwerg-shell");
+    fs::hard_link(shell, &ours).unwrap();
+    let lock = Lock::of(&ours);
+    fs::remove_file(&ours).unwrap();
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+}
+
+/// It ends only once it was heard, or the unlock would end with it.
+#[test]
+fn a_compositor_that_is_busy_hears_of_the_unlock_later() {
+    let lock = Lock::start();
+    lock.waits_for_finger();
+    let desk = Pid::from_raw(lock.desk.pid() as i32).unwrap();
+    kill_process(desk, Signal::STOP).unwrap();
+    lock.finger("right");
+    std::thread::sleep(Duration::from_secs(3));
+    kill_process(desk, Signal::CONT).unwrap();
+    lock.opens();
+    assert_eq!(lock.desk.log().matches("the lock's process ended").count(), 0);
+}
+
+/// One that has no file left cannot talk to PAM.
+#[test]
+fn a_lock_that_cannot_ask_pam_makes_place_for_one_that_can() {
+    let mut lock = Lock::start();
+    lock.waits_for_finger();
+    let old = lock.pid;
+    let none = Rlimit { current: Some(0), maximum: Some(0) };
+    prlimit(Pid::from_raw(old as i32), Resource::Nofile, none).unwrap();
+    lock.write("a");
+    lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
+    lock.pid = lock.shows();
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
 }
 
 #[test]

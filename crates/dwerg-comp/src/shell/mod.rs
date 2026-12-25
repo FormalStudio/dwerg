@@ -380,7 +380,7 @@ impl State {
             self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
         }
         if first && role == Role::Lock {
-            self.lock_drawn();
+            self.watch_lock();
         }
         if first && !opens(role) && visible(role, self.desktop.view()) {
             self.tell_visibility(i, true);
@@ -418,6 +418,9 @@ impl State {
         self.scene.remove(node);
         if role == Role::Panel {
             self.reserve(on, Reserver::Panel, Insets::default());
+        }
+        if role == Role::Lock {
+            self.watch_lock();
         }
     }
 
@@ -701,9 +704,17 @@ impl State {
     /// with yet.
     pub(crate) fn ask_lock(&mut self) -> bool {
         let shown = |s: &RoleSurface| s.role == Role::Lock && s.node.is_some();
-        let found = self.shell.surfaces.iter().position(shown);
-        found.into_iter().for_each(|i| self.configure(i));
-        found.is_some()
+        let all: Vec<_> = (0..self.shell.surfaces.len()).filter(|i| shown(&self.shell.surfaces[*i])).collect();
+        all.iter().for_each(|i| self.configure(*i));
+        !all.is_empty()
+    }
+
+    /// Whether every display that can be seen has a picture of the lock's process.
+    pub(crate) fn lock_is_whole(&self) -> bool {
+        let has = |output: &OutputId| {
+            self.shell.surfaces.iter().any(|s| s.role == Role::Lock && s.node.is_some() && s.on == *output)
+        };
+        self.outputs.ids().iter().all(|output| self.is_off(*output) || has(output))
     }
 
     /// The lock is over, and its surfaces are nothing any more, whatever their process still does with them.

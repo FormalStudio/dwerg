@@ -162,6 +162,7 @@ impl State {
         if let Some(covers) = &mut self.lock.covers {
             covers.shown.retain(|output| outputs.contains(output));
         }
+        self.watch_lock();
         let all = self.shows_lock();
         let Some(covers) = &mut self.lock.covers else { return };
         if std::mem::replace(&mut covers.all, all) != all && all {
@@ -180,6 +181,7 @@ impl State {
 
     /// Ends the connection of the last process, and with it what it shows.
     fn drop_lock_client(&mut self) {
+        self.lock_leaves_try();
         if let Some(client) = self.lock.client.take() {
             self.display.backend_handle().kill_client(client, DisconnectReason::ConnectionClosed);
         }
@@ -206,20 +208,28 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
         &self,
         state: &mut State,
         client: &Client,
-        _: &DwergLockV1,
+        object: &DwergLockV1,
         request: dwerg_lock_v1::Request,
         _: &DisplayHandle,
         _: &mut DataInit<'_, State>,
     ) {
         // One of an earlier lock can still be on its way out.
-        if let dwerg_lock_v1::Request::Trying { milliseconds, named } = request
-            && state.lock.client == Some(client.id())
-        {
-            state.lock_tries(Duration::from_millis(milliseconds.into()), named != 0);
+        if !state.is_locked() || state.lock.client != Some(client.id()) {
+            return;
         }
-        if matches!(request, dwerg_lock_v1::Request::Unlock) && state.lock.client == Some(client.id()) {
-            state.end_lock();
-            state.lock_ends();
+        match request {
+            dwerg_lock_v1::Request::Trying { milliseconds, named } => {
+                state.lock_tries(Duration::from_millis(milliseconds.into()), named != 0);
+            }
+            dwerg_lock_v1::Request::Wrong => {
+                let wait = state.lock_refused();
+                object.wait(wait.as_millis() as u32);
+            }
+            dwerg_lock_v1::Request::Unlock => {
+                state.end_lock();
+                state.lock_ends();
+            }
+            _ => {}
         }
     }
 
