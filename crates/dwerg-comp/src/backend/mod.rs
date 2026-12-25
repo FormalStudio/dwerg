@@ -13,7 +13,7 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use crate::{latch::Kind, output::Identity};
+use crate::{Presented, latch::Kind, output::Identity};
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -120,8 +120,8 @@ pub struct Schedule {
 pub enum Submission {
     /// It looks like the last one, so it is not shown. The compositor goes on as if it had been.
     Unchanged,
-    /// It is seen at this time, and the backend says nothing more.
-    Timed(Time),
+    /// It is seen then, and the backend says nothing more.
+    Timed(Presented),
     /// The backend calls [`State::presented`](crate::State::presented) when it is seen.
     Queued,
 }

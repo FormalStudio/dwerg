@@ -51,6 +51,15 @@ pub struct Flight {
     pub overlaid: bool,
 }
 
+impl Flight {
+    /// When it was handed over and when it was drawn, of a frame that was seen at a moment.
+    pub fn made(&self, seen: Time) -> (Time, Time) {
+        // The flip can be heard of before the fence.
+        let done = if self.drawing { seen } else { self.done.min(seen) };
+        ((self.began + self.thread).min(done), done)
+    }
+}
+
 /// What came of drawing a frame.
 pub struct Drawn {
     /// Whether there is something to hand over.
