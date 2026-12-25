@@ -90,3 +90,61 @@ fn a_display_that_is_not_used_has_no_pipe_unless_it_is_the_only_one() {
     say(&seat, name, "");
     seat.lit(2);
 }
+
+/// Tries a set of displays, and says whether it is in force, or could be.
+fn is_tried(seat: &Seat, toml: &str, test: bool) -> bool {
+    let before = seat.report().decided.len();
+    seat.act(&Command::TryDisplays { toml: toml.into(), test });
+    until("it is decided", || seat.report().decided.get(before).map(Result::is_ok))
+}
+
+/// The size of each display that is lit.
+fn sizes(seat: &Seat) -> Vec<(i32, i32)> {
+    let offers = seat.report().offers.into_iter();
+    offers.filter_map(|offer| offer.modes.get(offer.mode?).map(|mode| (mode.0, mode.1))).collect()
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_set_that_is_refused_leaves_every_display_as_it_was() {
+    let card = Card::new(2, &[]);
+    let [one, two] = [0, 1].map(|at| format!("[[display]]\nconnector = '{}'\n", card.connectors()[at]));
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=refuse=800x600,doubt=640x480"], &[]);
+    seat.lit(2);
+    let best = sizes(&seat);
+    assert_eq!(best.len(), 2);
+    let lit = |seat: &Seat| {
+        let said = seat.displays();
+        said["steps"].as_array().unwrap().iter().filter(|step| step["what"] == "link").count()
+    };
+    let before = lit(&seat);
+    let other = format!("{one}mode = '1280x720'\n{two}");
+    // The driver is asked, and nothing changes for that.
+    assert!(is_tried(&seat, &format!("{other}mode = '800x600'"), true));
+    assert!(!is_tried(&seat, &format!("{other}mode = '640x480'"), true));
+    assert!(!is_tried(&seat, &format!("{other}mode = '640x480'"), false));
+    assert_eq!((sizes(&seat), lit(&seat)), (best.clone(), before), "none was lit anew");
+    // This one passes the test and is refused when it is set.
+    assert!(!is_tried(&seat, &format!("{other}mode = '800x600'"), false));
+    until("both are as before", || (sizes(&seat) == best).then_some(()));
+    assert!(is_tried(&seat, &format!("{other}use = 'off'"), false));
+    assert_eq!(sizes(&seat), [(1280, 720)]);
+    assert_eq!(seat.report().offers.len(), 2, "the other one is still offered");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_display_that_was_never_lit_is_offered_and_can_be_tried() {
+    let card = Card::new(2, &[]);
+    let name = &card.connectors()[1];
+    let off = format!("[[display]]\nconnector = '{name}'\nuse = 'off'");
+    card.plug(1, false);
+    let seat = Seat::start(&card, "");
+    seat.lit(1);
+    seat.act(&Command::Settings { toml: off.clone() });
+    card.plug(1, true);
+    let offers = until("both are offered", || Some(seat.report().offers).filter(|offers| offers.len() == 2));
+    assert_eq!(offers.iter().filter(|offer| offer.mode.is_none() && offer.modes.len() > 1).count(), 1);
+    assert!(is_tried(&seat, &off.replace("off", "extend"), false));
+    seat.lit(2);
+}

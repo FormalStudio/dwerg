@@ -41,6 +41,8 @@ pub struct Monitor {
     /// What the kernel says of a camera in the panel, in the pixels of the whole panel.
     cutout: Option<Cutout>,
     pub hdr: Option<Hdr>,
+    /// Whether its rate can vary, if the driver says so.
+    pub can_vary: Option<bool>,
     /// Whether its link has failed since its mode was set, so that it has to be set again.
     pub link_failed: bool,
 }
@@ -93,6 +95,12 @@ impl Monitor {
     /// Puts its modes in the order that the settings ask for.
     pub fn order(&mut self, said: &Display) {
         self.modes = in_order(&self.listed, self.wish, said);
+    }
+
+    /// All modes that it says it has, and the one that is tried first whatever is said, if it lists none like that.
+    pub fn listed(&self) -> Vec<Mode> {
+        let made = self.wish.and(self.modes.first()).filter(|first| !self.listed.contains(first));
+        self.listed.iter().chain(made).copied().collect()
     }
 
     /// What of it cannot be seen in a mode, in device pixels.
@@ -179,6 +187,7 @@ pub fn probe(card: &DrmDeviceFd, connector: connector::Handle, wish: impl Fn(&st
         crtcs,
         cutout: Cutout::read(card, &name),
         hdr: edid.as_ref().and_then(hdr),
+        can_vary: number("vrr_capable").map(|is| is == 1),
         name,
         link_failed: number("link-status") == Some(FAILED),
     }))
@@ -341,6 +350,7 @@ impl Monitor {
             crtcs,
             cutout: None,
             hdr: None,
+            can_vary: None,
             link_failed: false,
         }
     }

@@ -4,6 +4,7 @@ mod coming;
 mod held;
 mod identity;
 mod place;
+mod tried;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -11,6 +12,7 @@ use std::{
 };
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
+use dwerg_settings::Display;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::{
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
@@ -19,9 +21,18 @@ use smithay::{
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
-pub use self::identity::{Identity, recognise};
-use self::{coming::Coming, held::Held};
-use crate::{State, access::Kind, backend::OutputInfo, protocols::Of, state::ClientState};
+use self::{coming::Coming, held::Held, tried::Trial};
+pub use self::{
+    identity::{Identity, recognise},
+    tried::{NotTried, Shown},
+};
+use crate::{
+    State,
+    access::Kind,
+    backend::{Offer, OutputInfo},
+    protocols::Of,
+    state::ClientState,
+};
 
 /// Who keeps windows away from an output's edges. Each knows its own part only, and [`State::reserve`] adds them up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,8 +115,18 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
-    /// Which of the settings' displays each is, by its place there.
-    pub(crate) said: BTreeMap<OutputId, usize>,
+    /// What was tried and is in force. It counts before what the settings say of the same display.
+    tried: Vec<Display>,
+    trial: Option<Trial>,
+    /// What was tried of displays, and after it what the settings say.
+    records: Vec<Display>,
+    /// Which of the records each display has.
+    said: BTreeMap<OutputId, usize>,
+    /// What became of the sets that a test has tried.
+    #[cfg(feature = "test-control")]
+    pub(crate) decided: Vec<Result<(), NotTried>>,
+    /// What the monitors offered when that was looked at last.
+    offers: Vec<(Offer, Option<Shown>)>,
     /// Those that no app has heard of yet.
     fresh: BTreeSet<OutputId>,
     /// The screens are to be off.
@@ -119,7 +140,13 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
+            tried: Vec::new(),
+            trial: None,
+            records: Vec::new(),
             said: BTreeMap::new(),
+            #[cfg(feature = "test-control")]
+            decided: Vec::new(),
+            offers: Vec::new(),
             fresh: BTreeSet::new(),
             dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
@@ -293,6 +320,7 @@ impl State {
         }
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
+        self.look_at_offers();
     }
 
     /// Nothing moves under a hand, so a display that is lit while one holds something is only for the shell until it has let go.

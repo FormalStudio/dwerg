@@ -237,6 +237,14 @@ A staying display never gets another mode, rate or buffer format for the sake of
 
 **One that the settings put out** goes when another one is lit, without the wait. If all are put out, or the others go, the first of them is lit all the same.
 
+**A set that somebody tries** (`State::try_displays`, `output/tried.rs`) is all or nothing: a program that arranges displays, or a new mode with its question. It counts before the settings until those say something else of a display that is there, or the session ends. Only the layout of windows stays the settings'.
+
+1. What no monitor lists is refused at once, and so is a set that uses no display.
+2. The driver is asked for all displays together, in one commit with `TEST_ONLY` on the `display` thread, since that takes the kernel's modeset locks. If it says no, it is asked once more with the staying displays without their overlay planes. Nothing is lit or dark for it. With displays on two GPUs it is one commit for each.
+3. Then each display changes in its own turn, as for the settings. If one refuses its mode or gets no pipe, all go back to what was there before.
+
+So most refusals come before anything is dark. **These can still go black, and come back:** a driver that says yes in the test and no when the mode is set, a link that does not hold the mode, and a second GPU that refuses after the displays of the first have changed. A display with no mode said is only asked for its best one, though a lower one would be tried when it is lit.
+
 **When a driver touches them anyway.** With `ALLOW_MODESET` a driver may add other displays to a commit. The kernel knows which and does not tell: "Should add affected_crtc mask to the ATOMIC IOCTL as an output so compositors know what's going on" is a `FIXME` in `drm_atomic_check_only`. **So a test commit says whether it is possible, never whether it is seen.** From the drivers' sources (Linux master, 2026-12-24):
 
 | | When | What it is |

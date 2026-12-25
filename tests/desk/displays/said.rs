@@ -85,8 +85,8 @@ fn the_primary_display_is_the_one_in_the_settings_while_it_is_there() {
 #[test]
 fn nobody_waits_for_a_display_that_the_settings_put_out() {
     let (desk, _app, _window) = two();
-    say(&desk, "[[display]]\nmodel = 'Headless 2'\nuse = 'off'");
-    assert_eq!(on(&desk), 2);
     desk.control(&Command::Lose { output: 2 });
+    assert_eq!((on(&desk), outputs(&desk)), (2, vec![1, 2]));
+    say(&desk, "[[display]]\nmodel = 'Headless 2'\nuse = 'off'");
     assert_eq!((on(&desk), outputs(&desk)), (1, vec![1]));
 }

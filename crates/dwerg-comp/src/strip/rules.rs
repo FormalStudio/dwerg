@@ -51,8 +51,7 @@ impl State {
         let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
         let said = &self.settings.display;
         let of = ids.into_iter().zip(of_monitors(said, &monitors));
-        self.outputs.said = of.filter_map(|(id, at)| Some((id, at?))).collect();
-        let of = self.outputs.said.iter().filter_map(|(id, at)| Some((*id, layout(said.get(*at)?.layout?))));
+        let of = of.filter_map(|(id, at)| Some((id, layout(said.get(at?)?.layout?))));
         // The first one counts.
         let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).chain(of).collect();
         self.apply(Command::SetRules(rules(&self.settings, displays, self.desktop.layout().rules())));
@@ -65,6 +64,9 @@ impl State {
         for OutputInfo { id, identity, .. } in all {
             let monitor = Monitor::from(identity.clone());
             others |= self.strips.monitors.insert(*id, monitor.clone()) != Some(monitor);
+        }
+        if others {
+            self.look_up_displays();
         }
         if others && !self.settings.display.is_empty() {
             self.rules_changed();

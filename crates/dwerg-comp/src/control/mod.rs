@@ -215,6 +215,13 @@ pub enum Command {
         /// As in the user's file. What it leaves out is at its default.
         toml: String,
     },
+    /// Try a set of displays in place of what the settings say of them. The report says what came of it.
+    TryDisplays {
+        /// The displays, as in the user's file.
+        toml: String,
+        /// Only ask whether that can be.
+        test: bool,
+    },
     /// Connect another display.
     Connect {
         /// Like those the compositor starts with, `1920x1080@120*2`.
@@ -422,6 +429,10 @@ pub struct Report {
     pub pointer: (f64, f64),
     /// The outputs.
     pub outputs: Vec<Output>,
+    /// The monitors that are connected.
+    pub offers: Vec<Offer>,
+    /// What became of each set of displays that was tried.
+    pub decided: Vec<Result<(), String>>,
     /// The answers there were for displays that come: the number of the display, and whether it was a picture.
     pub first_pictures: Vec<(u32, bool)>,
     /// The shell's surfaces.
@@ -472,6 +483,21 @@ pub struct Output {
     pub period: u64,
     /// How many buffers of clients its last frame was drawn from.
     pub pictures: usize,
+}
+
+/// What a monitor offers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// The number of its output.
+    pub number: u32,
+    /// Width, height and frames in a thousand seconds of each mode.
+    pub modes: Vec<(i32, i32, i32)>,
+    /// The place of the one it has.
+    pub mode: Option<usize>,
+    /// Whether its rate can vary, if that is known.
+    pub can_vary: Option<bool>,
+    /// Whether it is an output.
+    pub shown: bool,
 }
 
 /// One of the shell's surfaces.
@@ -543,6 +569,12 @@ impl From<&FrameRecord> for Frame {
             places: record.places.iter().map(|(id, r)| (id.raw(), [r.x, r.y, r.width, r.height])).collect(),
         }
     }
+}
+
+/// The settings in the text of a user's file.
+fn settings_of(toml: String) -> Result<Settings, Box<dyn std::error::Error>> {
+    let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
+    mistakes.into_iter().next().map_or(Ok(settings), |mistake| Err(mistake.into()))
 }
 
 impl State {
@@ -705,12 +737,10 @@ impl State {
                 self.wish(app, Wish { place, level: level.into(), listed, focus });
             }
             Command::Ready { size, ready } => self.set_ready(size, ready),
-            Command::Settings { toml } => {
-                let (settings, mistakes) = Settings::from_layers([(Origin::User, toml)], &Settings::default());
-                if let Some(mistake) = mistakes.into_iter().next() {
-                    return Err(mistake.into());
-                }
-                self.set_settings(settings);
+            Command::Settings { toml } => self.set_settings(settings_of(toml)?),
+            Command::TryDisplays { toml, test } => {
+                let wanted = settings_of(toml)?.display.clone();
+                self.try_displays(wanted, test, |state, result| state.outputs.decided.push(result));
             }
             Command::Connect { output } => {
                 let output = output.parse()?;
@@ -834,7 +864,16 @@ impl State {
             let windows = self.desktop.layout().all_windows().map(|window| window.id);
             windows.filter(|id| self.xdg.surface(*id).is_some_and(so)).map(|id| id.raw()).collect()
         };
+        let offer = |(offer, shown): (crate::backend::Offer, Option<_>)| Offer {
+            number: offer.id.raw(),
+            modes: offer.modes.iter().map(|mode| (mode.size.0, mode.size.1, mode.refresh)).collect(),
+            mode: offer.mode,
+            can_vary: offer.can_vary,
+            shown: shown.is_some(),
+        };
         Report {
+            offers: self.offers().into_iter().map(offer).collect(),
+            decided: self.outputs.decided.clone(),
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),

@@ -4,6 +4,7 @@ mod comes;
 mod hands;
 mod random;
 mod said;
+mod tried;
 
 use std::time::Duration;
 

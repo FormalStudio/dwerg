@@ -89,9 +89,10 @@ fn say(serial: usize, mode: Option<u16>, r#use: Use) -> Display {
 enum Doing {
     Clear,
     Look(Vec<connector::Handle>, Vec<connector::Handle>),
+    Test,
     Prepare(Box<Prepare>),
     Light(connector::Handle),
-    Darken(connector::Handle),
+    Darken(connector::Handle, crtc::Handle),
     PutOut(crtc::Handle),
 }
 
@@ -215,6 +216,12 @@ impl World {
                 Doing::Clear
             }
             Step::Look { known, asked } => Doing::Look(known, asked),
+            Step::Test(wants) => {
+                let pipes: Vec<_> = wants.iter().flatten().filter_map(|want| Some(u32::from(want.mode?.0))).collect();
+                let is_each_once = pipes.iter().collect::<BTreeSet<_>>().len() == pipes.len();
+                self.check(is_each_once, "two displays are to have the same pipe");
+                Doing::Test
+            }
             Step::Prepare(what) => {
                 let serial: usize = what.monitor.identity.serial.parse().unwrap();
                 let id = *self.numbers.entry(serial).or_insert(what.id);
@@ -247,7 +254,7 @@ impl World {
                 let (id, crtc) = screen.unwrap();
                 self.check(self.displays.shows(id), "it is still seen, and nobody says so");
                 self.flips.retain(|other| *other != crtc);
-                Doing::Darken(connector)
+                Doing::Darken(connector, crtc)
             }
             Step::PutOut(screen) => {
                 self.check(screen.home, "a part of it is away");
@@ -258,9 +265,10 @@ impl World {
         let what = match &doing {
             Doing::Clear => "clear".into(),
             Doing::Look(known, asked) => format!("look, {known:?} known and {asked:?} asked"),
+            Doing::Test => "test".into(),
             Doing::Prepare(what) => format!("prepare {} from mode {}", what.monitor.identity.serial, what.first),
             Doing::Light(connector) => format!("light {connector:?}"),
-            Doing::Darken(connector) => format!("darken {connector:?}"),
+            Doing::Darken(connector, _) => format!("darken {connector:?}"),
             Doing::PutOut(crtc) => format!("put out {crtc:?}"),
         };
         self.note(what);
@@ -288,6 +296,7 @@ impl World {
     fn finish(&mut self) {
         let Some(doing) = self.doing.take() else { return };
         match doing {
+            Doing::Test => _ = self.displays.tested(),
             Doing::Clear => {
                 let result = self.switched_off();
                 self.note(format!("cleared: {result:?}"));
@@ -362,16 +371,16 @@ impl World {
                 }
                 self.displays.set(connector, &result);
             }
-            Doing::Darken(connector) => {
+            Doing::Darken(connector, crtc) => {
                 let result = self.switched_off();
                 self.note(format!("dark: {result:?}"));
                 match &result {
-                    Ok(()) => {
-                        let crtc = self.displays.on(connector).unwrap().crtc;
-                        self.on.remove(&crtc.into());
-                    }
-                    // Nobody asks again and again. It stays on until it is wished off anew.
-                    Err(Refusal::Driver(_)) if !self.away && !self.displays.foreign => {
+                    Ok(()) => _ = self.on.remove(&crtc.into()),
+                    // Nobody asks again and again. It stays on until it is wished off anew. One that was to get another mode
+                    // meanwhile goes in any case.
+                    Err(Refusal::Driver(_))
+                        if !self.away && !self.displays.foreign && self.displays.on(connector).is_some() =>
+                    {
                         self.wishes.get_mut(&socket(connector)).unwrap().0 = true;
                     }
                     Err(_) => {}
@@ -446,6 +455,9 @@ impl World {
         self.note(format!("of {serial} is said: mode {mode:?} and {:?}", r#use));
         self.staying.retain(|at, _| self.sockets[*at] != Some(serial));
         self.refusals.clear();
+        if self.dice.one_in(3) {
+            self.displays.try_out(&self.said);
+        }
         self.displays.set_said(&self.said);
     }
 
@@ -682,6 +694,9 @@ impl World {
         self.check(self.waits.is_empty(), "the compositor waits for a frame that nobody tells it of");
         self.check(self.coming.is_empty(), "the compositor waits for a display that does not come");
         let lit = |at: usize| self.displays.entries.get(&handle(at).into()).map(|entry| &entry.place);
+        let there = self.sockets.iter().flatten().filter(|serial| **serial != HEADSET).count();
+        self.check(self.displays.offers().len() == there, "a monitor has no number");
+        self.check(self.displays.keeps_to(0) == Some(Ok(())), "nobody hears that nothing more happens");
         let (mut dark, mut unused) = (0, 0);
         let used = |at: usize| self.sockets[at].is_some_and(|serial| !self.is_said_off(serial));
         let has_screen = |at: usize| matches!(lit(at), Some(Place::Screen(_)));
@@ -789,6 +804,40 @@ fn a_mode_of_the_settings_is_set_and_one_that_is_refused_gives_way_to_the_best()
     let number = world.numbers.clone();
     assert_eq!(say_all(&mut world, &[say(0, Some(1), Use::Extend)]), [(0, 1), (1, 1)]);
     assert_eq!(world.numbers, number, "each is the same display in another mode");
+}
+
+#[test]
+fn a_set_is_asked_for_whole_and_judged_by_what_becomes_of_it() {
+    let mut world = World::new(1);
+    (world.sockets, world.obeys, world.pipes) = ([Some(0), Some(2), None], true, 2);
+    assert_eq!(settled(&mut world), [(0, 0), (2, 2)]);
+    let asked = |world: &mut World, said: &[Display]| {
+        world.displays.try_out(said);
+        let Some(Step::Test(wants)) = world.displays.next() else { panic!("the driver is not asked") };
+        assert!(world.displays.tested());
+        let what = |want: &Want| (socket(want.connector), want.mode.map(|(_, mode)| number(&mode)));
+        wants.map(|wants| wants.iter().map(what).collect::<Vec<_>>())
+    };
+    assert_eq!(asked(&mut world, &[]), Ok(vec![]), "all have what they are to have");
+    let set = [say(0, Some(1), Use::Extend), say(2, None, Use::Off)];
+    assert_eq!(asked(&mut world, &set), Ok(vec![(1, None), (0, Some(1))]));
+    world.sockets[2] = Some(1);
+    (world.news, world.staying) = (true, BTreeMap::new());
+    settled(&mut world);
+    assert!(asked(&mut world, &[say(1, None, Use::Extend)]).is_err(), "there are two pipes");
+    assert_eq!(asked(&mut world, &[say(0, None, Use::Off)]), Ok(vec![(0, None), (2, Some(0))]));
+
+    world.sockets[2] = None;
+    let mut becomes = |said: &[Display]| {
+        (world.said, world.news) = (said.to_vec(), true);
+        (world.refusals, world.staying) = Default::default();
+        world.displays.set_said(said);
+        settled(&mut world);
+        [1, 0].map(|first| world.displays.keeps_to(first).unwrap().is_ok())
+    };
+    assert_eq!(becomes(&[say(0, Some(1), Use::Extend)]), [true, true]);
+    assert_eq!(becomes(&[say(2, Some(1), Use::Extend)]), [false, true], "the driver does not set this mode");
+    assert_eq!(becomes(&[say(2, None, Use::Off)]), [true, true]);
 }
 
 #[test]

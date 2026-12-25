@@ -1,7 +1,7 @@
 //! What the settings say of each display, as far as no mode is set for it: its scale, its place and which one is primary.
 
 use dwerg_layout::{OutputId, Rect};
-use dwerg_settings::{Display, Place, Use};
+use dwerg_settings::{Display, Place, Use, of_monitors};
 
 use crate::{State, backend::OutputInfo};
 
@@ -11,14 +11,26 @@ const STEPS: f64 = 120.;
 impl State {
     /// What the settings say of a display.
     fn said_of(&self, id: OutputId) -> Option<&Display> {
-        self.settings.display.get(*self.outputs.said.get(&id)?)
+        self.outputs.records.get(*self.outputs.said.get(&id)?)
     }
 
-    /// The settings say something else of displays.
-    pub(crate) fn displays_changed(&mut self) {
-        self.backend.set_displays(&self.settings.display);
+    /// Finds what is said of each display.
+    pub(crate) fn look_up_displays(&mut self) {
+        let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
+        self.outputs.records = [self.outputs.tried.as_slice(), &self.settings.display].concat();
+        let of = ids.into_iter().zip(of_monitors(&self.outputs.records, &monitors));
+        self.outputs.said = of.filter_map(|(id, at)| Some((id, at?))).collect();
+    }
+
+    /// Something else is said of displays.
+    pub(super) fn displays_changed(&mut self) {
+        self.look_up_displays();
+        self.backend.set_displays(&self.outputs.records);
         // Those that get no other mode change now, and the others when they are lit again.
         self.settle_outputs(self.backend.outputs());
+        if self.is_put_out() {
+            self.give_up_lost();
+        }
     }
 
     /// Notes which displays these are, and puts what the settings say in place of what suits them.
@@ -41,7 +53,7 @@ impl State {
 
     /// The first of the settings' primary displays that is there comes before all others, which makes it that.
     pub(super) fn primary_first(&self, order: &mut [OutputId]) {
-        let said = self.settings.display.iter().enumerate().filter(|(_, said)| said.primary == Some(true));
+        let said = self.outputs.records.iter().enumerate().filter(|(_, said)| said.primary == Some(true));
         let primary =
             said.filter_map(|(at, _)| order.iter().position(|id| self.outputs.said.get(id) == Some(&at))).next();
         if let Some(at) = primary {

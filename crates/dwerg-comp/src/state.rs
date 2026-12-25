@@ -181,7 +181,7 @@ impl State {
         self.show_backdrops();
         self.rules_changed();
         if before.display != self.settings.display {
-            self.displays_changed();
+            self.settings_said_displays(&before.display);
         }
         if before.motion.reduced != self.settings.motion.reduced {
             // What is on its way or under a hand is at its place then.
