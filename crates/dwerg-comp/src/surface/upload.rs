@@ -8,9 +8,10 @@
 use std::{
     sync::{
         Arc, Mutex, OnceLock, PoisonError,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, RecvTimeoutError},
     },
     thread::JoinHandle,
+    time::Duration,
 };
 
 use smithay::{
@@ -46,6 +47,9 @@ const PIECES: usize = 16;
 
 /// `wl_display.error.implementation`. The buffer that was wrong may not be there any more to name.
 const IMPLEMENTATION: u32 = 3;
+
+/// How long the end of the session waits for the thread. A client's file can be on a disk that does not answer.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 type Piece = Rectangle<i32, Pixels>;
 
@@ -152,7 +156,8 @@ struct UnderWay {
 #[derive(Default)]
 pub(crate) struct Uploads {
     thread: Option<mpsc::Sender<Order>>,
-    end: Option<JoinHandle<()>>,
+    /// The thread, and a channel that closes when it is done.
+    end: Option<(JoinHandle<()>, Receiver<()>)>,
     under_way: Vec<UnderWay>,
     /// There can be none, so everything is done on the main thread.
     failed: bool,
@@ -165,9 +170,17 @@ pub(crate) struct Uploads {
 impl Drop for Uploads {
     fn drop(&mut self) {
         self.thread = None;
-        if let Some(Err(_)) = self.end.take().map(JoinHandle::join) {
-            tracing::warn!("the thread for large pictures ended in the middle of one");
+        if let Some((thread, done)) = self.end.take() {
+            wait(thread, &done, PATIENCE);
         }
+    }
+}
+
+fn wait(thread: JoinHandle<()>, done: &Receiver<()>, patience: Duration) {
+    if done.recv_timeout(patience) == Err(RecvTimeoutError::Timeout) {
+        tracing::error!("the thread for large pictures does not end, and is left behind");
+    } else if thread.join().is_err() {
+        tracing::warn!("the thread for large pictures ended in the middle of one");
     }
 }
 
@@ -308,8 +321,12 @@ impl State {
         };
         self.handle.insert_source(done, ready).map_err(|error| error.to_string())?;
         let thread = std::thread::Builder::new().name("upload".into());
-        let thread = thread.spawn(move || read_all(context, &work, &tell));
-        self.surfaces.uploads.end = Some(thread.map_err(|error| error.to_string())?);
+        let (ends, end) = mpsc::channel::<()>();
+        let thread = thread.spawn(move || {
+            let _ends = ends;
+            read_all(context, &work, &tell);
+        });
+        self.surfaces.uploads.end = Some((thread.map_err(|error| error.to_string())?, end));
         Ok(jobs)
     }
 }
@@ -361,4 +378,22 @@ fn read(
     // SAFETY: the call takes nothing and only waits.
     gles.with_context(|gl| unsafe { gl.Finish() })?;
     Ok(texture)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_end_of_the_session_does_not_wait_for_a_thread_that_hangs() {
+        let (_keeps_it, hangs) = mpsc::channel::<()>();
+        let (ends, end) = mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ends = ends;
+            let _ = hangs.recv();
+        });
+        let begin = std::time::Instant::now();
+        wait(thread, &end, Duration::from_millis(50));
+        assert!(begin.elapsed() < Duration::from_secs(5));
+    }
 }
