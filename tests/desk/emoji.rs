@@ -387,6 +387,7 @@ fn a_secret_field_gets_a_sign_and_nothing_is_remembered() {
         writing.write("waving hand");
         writing.chord(&[ALT], DOWN);
         writing.stage.key(ONE + 3);
+        writing.stage.key(ENTER);
         writing.open();
         writing.write("waving hand");
         writing.stage.key(ENTER);
