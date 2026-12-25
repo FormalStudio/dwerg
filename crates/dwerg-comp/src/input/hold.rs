@@ -3,6 +3,8 @@
 //!
 //! A lock holds while its window has the keyboard, whatever is drawn over the window meanwhile and wherever its output goes.
 
+use std::cell::RefCell;
+
 use dwerg_layout::{Point, Rect, View};
 use smithay::{
     input::pointer::{PointerHandle, RelativeMotionEvent},
@@ -10,9 +12,9 @@ use smithay::{
         DisplayHandle, Resource,
         protocol::{wl_pointer::WlPointer, wl_surface::WlSurface},
     },
-    utils::{Logical, Serial},
+    utils::{Logical, Rectangle, Serial},
     wayland::{
-        compositor::{RectangleKind, RegionAttributes},
+        compositor::{RectangleKind, RegionAttributes, SurfaceAttributes, with_states},
         pointer_constraints::{
             ConstraintRemove, PointerConstraint, PointerConstraintsHandler, PointerConstraintsState,
             with_pointer_constraint,
@@ -52,39 +54,108 @@ impl Globals {
     }
 }
 
-/// Where a pointer gets to that wants to go from one point to another and does not leave these rectangles.
+/// How many rectangles a region is taken for what it is with. More than any program has, of those that mean something by
+/// them, and few enough to go through for each motion of a mouse.
+const MOST_RECTS: usize = 1024;
+
+/// Where a pointer gets to that wants to go from one point to another and does not leave these rectangles. It goes along
+/// their edges, and on from one to the next where they touch.
 pub(super) fn kept_in(rects: &[Rect], from: Point, to: Point) -> Point {
-    let inside = |at: Point| rects.iter().find(|rect| rect.contains(at));
-    if inside(to).is_some() {
+    let holds = |at: Point| rects.iter().find(|rect| rect.contains(at));
+    if holds(to).is_some() {
         return to;
     }
-    inside(from).or(rects.first()).map_or(to, |rect| {
-        let side = |at: f64, start: f64, length: f64| at.min(start + length - 1.).max(start);
-        Point::new(side(to.x, rect.x, rect.width), side(to.y, rect.y, rect.height))
+    let Some(mut rect) = holds(from).or(rects.first()) else { return to };
+    let side = |at: f64, start: f64, length: f64| at.min(start + length - 1.).max(start);
+    loop {
+        let at = Point::new(side(to.x, rect.x, rect.width), side(to.y, rect.y, rect.height));
+        let on = |at: f64, to: f64| at + (to - at).clamp(-1., 1.);
+        let (x, y) = (on(at.x, to.x), on(at.y, to.y));
+        // Each is nearer than the one before, so this ends.
+        let next = [Point::new(x, at.y), Point::new(at.x, y)].into_iter().filter(|next| *next != at).find_map(holds);
+        match next.filter(|next| *next != rect) {
+            Some(next) => rect = next,
+            None => return at,
+        }
+    }
+}
+
+/// The parts of a rectangle that another one does not cover.
+fn without(rect: Rect, hole: Rect) -> impl Iterator<Item = Rect> {
+    let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+    let (left, top) = (hole.x.clamp(rect.x, right), hole.y.clamp(rect.y, bottom));
+    let (hole_right, hole_bottom) = (hole.x + hole.width, hole.y + hole.height);
+    let (end, low) = (hole_right.clamp(rect.x, right), hole_bottom.clamp(rect.y, bottom));
+    let all = if end > left && low > top {
+        [
+            Rect::new(rect.x, rect.y, rect.width, top - rect.y),
+            Rect::new(rect.x, low, rect.width, bottom - low),
+            Rect::new(rect.x, top, left - rect.x, low - top),
+            Rect::new(end, top, right - end, low - top),
+        ]
+    } else {
+        [rect, Rect::default(), Rect::default(), Rect::default()]
+    };
+    all.into_iter().filter(|rect| rect.width > 0. && rect.height > 0.)
+}
+
+/// The rectangle around all that a region adds.
+fn around(region: &RegionAttributes) -> Rect {
+    let mut rects =
+        region.rects.iter().filter(|(kind, _)| matches!(kind, RectangleKind::Add)).map(|(_, rect)| rect_of(rect));
+    let first = rects.next().unwrap_or_default();
+    rects.fold(first, |a, b| {
+        let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+        let (right, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
+        Rect::new(x, y, right - x, bottom - y)
     })
 }
 
-/// The part of a surface that a confinement is for, as rectangles in it.
-fn parts(region: Option<&RegionAttributes>, size: Rect) -> Vec<Rect> {
-    let Some(region) = region else { return vec![size] };
-    let adds = region.rects.iter().filter(|(kind, _)| matches!(kind, RectangleKind::Add));
-    let rects = adds.map(|(_, rect)| {
-        let rect = Rect::new(rect.loc.x.into(), rect.loc.y.into(), rect.size.w.into(), rect.size.h.into());
-        let (right, bottom) = ((rect.x + rect.width).min(size.width), (rect.y + rect.height).min(size.height));
-        let (x, y) = (rect.x.max(0.), rect.y.max(0.));
-        Rect::new(x, y, right - x, bottom - y)
-    });
-    rects.filter(|rect| rect.width > 0. && rect.height > 0.).collect()
+fn rect_of(rect: &Rectangle<i32, Logical>) -> Rect {
+    Rect::new(rect.loc.x.into(), rect.loc.y.into(), rect.size.w.into(), rect.size.h.into())
 }
 
-fn is_in(region: Option<&RegionAttributes>, at: Point) -> bool {
-    region.is_none_or(|region| region.contains((at.x.floor() as i32, at.y.floor() as i32)))
+/// A region as rectangles that do not cover each other.
+fn parts(region: &RegionAttributes) -> Vec<Rect> {
+    if region.rects.len() > MOST_RECTS {
+        return vec![around(region)];
+    }
+    let mut parts = Vec::new();
+    for (kind, rect) in &region.rects {
+        let rect = rect_of(rect);
+        parts = parts.into_iter().flat_map(|part| without(part, rect)).collect();
+        if matches!(kind, RectangleKind::Add) && rect.width > 0. && rect.height > 0. {
+            parts.push(rect);
+        }
+        if parts.len() > MOST_RECTS {
+            return vec![around(region)];
+        }
+    }
+    parts
+}
+
+/// The part of a surface that a constraint of it is for, as its last commit has it. None for all of it.
+#[derive(Default)]
+struct Part(RefCell<Option<Vec<Rect>>>);
+
+fn with_part<T>(surface: &WlSurface, f: impl FnOnce(&mut Option<Vec<Rect>>) -> T) -> T {
+    with_states(surface, |states| f(&mut states.data_map.get_or_insert(Part::default).0.borrow_mut()))
+}
+
+/// Whether the part that a constraint of a surface is for has this point.
+fn is_in(surface: &WlSurface, at: Point) -> bool {
+    with_part(surface, |part| part.as_ref().is_none_or(|part| part.iter().any(|rect| rect.contains(at))))
 }
 
 impl State {
     /// The surface that has the pointer to itself.
     pub(crate) fn pointer_holder(&self) -> Option<&WlSurface> {
         self.input.hold.as_ref().map(|held| &held.surface)
+    }
+
+    /// Whether it is locked where it is.
+    pub(crate) fn pointer_is_locked(&self) -> bool {
+        self.input.hold.as_ref().is_some_and(|held| held.at.is_some())
     }
 
     /// Whether an app may keep the pointer in a surface: its window has the keyboard, and no menu of somebody else is open.
@@ -108,8 +179,11 @@ impl State {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let Some((surface, at)) = on.filter(|(surface, _)| self.may_hold(surface)) else { return };
         let Some(corner) = self.geometry_corner(&self.base_of(surface)) else { return };
+        if !is_in(surface, at) {
+            return;
+        }
         let locks = with_pointer_constraint(surface, &pointer, |constraint| {
-            let constraint = constraint.filter(|constraint| is_in(constraint.region(), at))?;
+            let constraint = constraint?;
             constraint.activate();
             Some(matches!(&*constraint, PointerConstraint::Locked(_)))
         });
@@ -127,6 +201,29 @@ impl State {
                 constraint.deactivate();
             }
         });
+        // The app is told where it is now, once.
+        self.forget_below_pointer();
+    }
+
+    /// Makes regions of a surface that was committed quick to look through.
+    pub(crate) fn simplify_regions(&mut self, surface: &WlSurface) {
+        with_states(surface, |states| {
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            if let Some(region) = &mut attributes.current().input_region
+                && region.rects.len() > MOST_RECTS
+            {
+                let all = around(region);
+                let (loc, size) = ((all.x as i32, all.y as i32), (all.width as i32, all.height as i32));
+                region.rects = vec![(RectangleKind::Add, Rectangle::new(loc.into(), size.into()))];
+            }
+        });
+        let Some(pointer) = self.seats.pointer_handle() else { return };
+        let constrained = with_pointer_constraint(surface, &pointer, |constraint| {
+            constraint.map(|constraint| constraint.region().map(parts))
+        });
+        if let Some(part) = constrained {
+            with_part(surface, |own| *own = part);
+        }
     }
 
     pub(super) fn base_of(&self, surface: &WlSurface) -> WlSurface {
@@ -164,22 +261,22 @@ impl State {
         Some(Rect::new(0., 0., rect.width, rect.height))
     }
 
-    /// The part of a surface that its constraint is for.
-    fn held_region(&self, surface: &WlSurface) -> Option<RegionAttributes> {
-        let pointer = self.seats.pointer_handle()?;
-        with_pointer_constraint(surface, &pointer, |constraint| constraint?.region().cloned())
-    }
-
     fn is_in_part(&self, surface: &WlSurface, at: Point) -> bool {
-        self.size_of(surface).is_some_and(|size| size.contains(at))
-            && is_in(self.held_region(surface).as_ref(), at)
-            && takes_input(surface, at)
+        self.size_of(surface).is_some_and(|size| size.contains(at)) && is_in(surface, at) && takes_input(surface, at)
     }
 
     /// Where a pointer gets to in a surface that it is confined to.
     fn kept_in_surface(&self, surface: &WlSurface, from: Point, to: Point) -> Point {
         let Some(size) = self.size_of(surface) else { return from };
-        let at = kept_in(&parts(self.held_region(surface).as_ref(), size), from, to);
+        let within = |rect: &Rect| {
+            let (x, y) = (rect.x.max(0.), rect.y.max(0.));
+            let (right, bottom) = ((rect.x + rect.width).min(size.width), (rect.y + rect.height).min(size.height));
+            Some(Rect::new(x, y, right - x, bottom - y)).filter(|rect| rect.width > 0. && rect.height > 0.)
+        };
+        let part = with_part(surface, |part| {
+            part.as_ref().map_or(vec![size], |part| part.iter().filter_map(within).collect())
+        });
+        let at = kept_in(&part, from, to);
         if self.is_in_part(surface, at) { at } else { from }
     }
 
@@ -196,30 +293,47 @@ impl State {
 
     /// The pointer moved by this much, and by so much before the speed of the settings was applied.
     pub(crate) fn pointer_moved_by(&mut self, by: Point, raw: Point) {
-        self.look_below_pointer();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let event = RelativeMotionEvent {
             delta: (by.x, by.y).into(),
             delta_unaccel: (raw.x, raw.y).into(),
             time: self.input_time(),
         };
-        pointer.relative_motion(self, None, &event);
+        self.send_relative(&pointer, &event);
         let from = self.pointer();
         let to = Point::new(from.x + by.x, from.y + by.y);
+        if self.goes_freely(to) {
+            let at = self.pointer();
+            self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+        }
+    }
+
+    /// The pointer moved to a place, as that of a tablet or of a window in another desktop does.
+    pub(crate) fn pointer_goes_to(&mut self, to: Point) {
+        self.goes_freely(to);
+    }
+
+    /// Moves the pointer as far as it may go. False when an app or a game holds it.
+    fn goes_freely(&mut self, to: Point) -> bool {
+        let from = self.pointer();
         if let Some(Held { surface, at }) = &self.input.hold {
             let corner = if at.is_none() { self.surface_corner(surface) } else { None };
-            let Some(corner) = corner else { return pointer.frame(self) };
-            let inside = |at: Point| Point::new(at.x - corner.x, at.y - corner.y);
-            let at = self.kept_in_surface(surface, inside(from), inside(to));
-            return self.pointer_moved(Point::new(corner.x + at.x, corner.y + at.y));
+            if let Some(corner) = corner {
+                let inside = |at: Point| Point::new(at.x - corner.x, at.y - corner.y);
+                let at = self.kept_in_surface(surface, inside(from), inside(to));
+                self.pointer_moved(Point::new(corner.x + at.x, corner.y + at.y));
+            } else if let Some(pointer) = self.seats.pointer_handle() {
+                self.end_relative(&pointer);
+            }
+            return false;
         }
         if let Some(screen) = self.screen_that_holds() {
-            return self.pointer_moved(kept_in(&[screen], from, to));
+            self.pointer_moved(kept_in(&[screen], from, to));
+            return false;
         }
         let outputs: Vec<_> = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).collect();
-        let at = kept_in(&outputs, from, to);
-        self.pointer_moved(at);
-        self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+        self.pointer_moved(kept_in(&outputs, from, to));
+        true
     }
 
     /// Puts the pointer where the app that has it wants it, as long as that is seen there and nothing over it.
@@ -233,19 +347,20 @@ impl State {
 }
 
 impl PointerConstraintsHandler for State {
-    fn new_constraint(&mut self, _: &WlSurface, _: &PointerHandle<Self>) {
+    fn new_constraint(&mut self, surface: &WlSurface, _: &PointerHandle<Self>) {
+        self.simplify_regions(surface);
         // One is only looked at again when something has moved, for all this knows.
         self.forget_below_pointer();
     }
 
     fn remove_constraint(&mut self, surface: &WlSurface, _: &PointerHandle<Self>, how: ConstraintRemove) {
         let held = self.input.hold.take_if(|held| held.surface == *surface).is_some();
+        self.forget_below_pointer();
         if let ConstraintRemove::Destroyed(PointerConstraint::Locked(lock)) = how
             && let Some(hint) = lock.cursor_position_hint().filter(|_| held && surface.is_alive())
         {
             self.put_pointer(surface, Point::new(hint.x, hint.y));
         }
-        self.forget_below_pointer();
     }
 }
 
@@ -260,7 +375,7 @@ impl PointerWarpHandler for State {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         // The serial of an earlier visit is no leave to move it.
         let has = pointer.current_focus().as_ref() == Some(&surface) && pointer.last_enter() == Some(serial);
-        if has && self.input.hold.is_none() {
+        if has && self.input.hold.is_none() && self.may_hold(&surface) {
             self.put_pointer(&surface, Point::new(at.x, at.y));
         }
     }

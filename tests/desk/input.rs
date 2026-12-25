@@ -1,5 +1,6 @@
 //! What keys, fingers on the touchpad and the hot corner have the desktop do.
 
+mod behind;
 mod corner;
 mod devices;
 mod gestures;

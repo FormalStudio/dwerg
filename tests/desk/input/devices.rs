@@ -207,6 +207,34 @@ fn a_mouse_moves_the_pointer_and_scrolls_and_is_flat_when_it_should_be() {
 }
 
 #[test]
+fn a_finger_on_a_screen_is_where_it_is_put_down() {
+    if !has_devices() {
+        return;
+    }
+    let mut screen = Device::screen("Dwerg Test Screen");
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    listen(&desk, 1);
+    app.sync();
+    app.forget();
+    screen.begin();
+    screen.fingers(1, (25., 30.), (50., 0.), 5);
+    screen.lift(1);
+    until("the finger is up", || {
+        app.sync();
+        app.told(&app.touch).iter().any(|event| event.starts_with("Up")).then_some(())
+    });
+    let events = app.told(&app.touch);
+    let of = |kind: &str| events.iter().copied().filter(|event| event.starts_with(kind)).collect::<Vec<_>>();
+    // libinput counts a coordinate as the middle of what the hardware tells apart.
+    let near = |(x, y): (f64, f64), at: (f64, f64)| (x - at.0).abs() < 0.2 && (y - at.1).abs() < 0.2;
+    assert!(near(numbers(&of("Down"), ["x", "y"])[0], (160., 240.)), "{events:?}");
+    let moves = numbers(&of("Motion"), ["x", "y"]);
+    assert!(moves.len() == 5 && near(moves[4], (480., 240.)), "{events:?}");
+}
+
+#[test]
 fn a_keyboard_that_is_pulled_out_lets_go_of_its_keys() {
     if !has_devices() {
         return;

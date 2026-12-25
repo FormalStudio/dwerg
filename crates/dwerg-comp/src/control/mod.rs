@@ -81,6 +81,25 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
+    /// Move it by this much so many times, each of them sent by itself.
+    PointerBySteps {
+        /// Logical pixels.
+        x: f64,
+        /// Logical pixels.
+        y: f64,
+        /// How many.
+        times: u32,
+    },
+    /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
+    KeyLost {
+        /// Its number from `linux/input-event-codes.h`.
+        code: u32,
+    },
+    /// The same with a button.
+    ButtonLost {
+        /// Its number from `linux/input-event-codes.h`.
+        code: u32,
+    },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
     /// Give programs no picture of the screen, or give them pictures again.
@@ -118,10 +137,12 @@ pub enum Command {
     Swipe(Swipe),
     /// Pinch with fingers on the touchpad.
     Pinch(Pinch),
-    /// Rest fingers on the touchpad, this many, or none any more.
+    /// Rest fingers on the touchpad.
     Rest {
-        /// How many. At 0 they are lifted.
+        /// How many.
         fingers: u32,
+        /// They were there, and are lifted.
+        lifted: bool,
     },
     /// Press or let go of a key.
     Key {
@@ -512,6 +533,15 @@ impl State {
             Command::PointerBy { x, y } => {
                 self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
             }
+            Command::PointerBySteps { x, y, times } => {
+                let (by, raw) = (Point::new(x, y), Point::new(x * 2., y * 2.));
+                for _ in 0..times {
+                    self.hands_did(HandEvent::PointerBy { by, raw });
+                    self.display.flush_clients().map_err(|error| error.to_string())?;
+                }
+            }
+            Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),
+            Command::ButtonLost { code } => self.hands_did(HandEvent::ButtonLost { button: code }),
             Command::Button { code, pressed } => self.hands_did(HandEvent::Button { button: code, pressed }),
             Command::Wheel { x, y } => {
                 let mouse = self.settings.mouse;
@@ -551,8 +581,10 @@ impl State {
                 Pinch::Move { scale } => HandEvent::PinchMoved { by: Point::default(), scale, rotation: 0. },
                 Pinch::End { cancelled } => HandEvent::PinchEnded { cancelled },
             }),
-            Command::Rest { fingers: 0 } => self.hands_did(HandEvent::HoldEnded { cancelled: false }),
-            Command::Rest { fingers } => self.hands_did(HandEvent::HoldBegun(fingers)),
+            Command::Rest { fingers, lifted: true } => {
+                self.hands_did(HandEvent::HoldEnded { fingers, cancelled: false });
+            }
+            Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),

@@ -76,7 +76,7 @@ impl State {
     pub(crate) fn touch_cancelled(&mut self) {
         self.cancel_drag();
         self.seats.swallowed_fingers.clear();
-        self.overview_press_cancelled();
+        self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));
         self.lose_fingers();
     }
 

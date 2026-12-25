@@ -1,13 +1,25 @@
 //! Locks, confinement, the screen of a game, and a mouse that counts by itself.
 
+use dwerg_protocol::client::dwerg_surface_v1::Placement;
+use dwerg_test::Role;
 use wayland_client::{Proxy as _, protocol::wl_surface::WlSurface};
 use wayland_protocols::wp::{
-    pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+    pointer_constraints::zv1::client::{
+        zwp_confined_pointer_v1::ZwpConfinedPointerV1,
+        zwp_locked_pointer_v1::ZwpLockedPointerV1,
+        zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
+    },
     pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
     relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
 };
 
+use wayland_protocols_wlr::layer_shell::v1::client::{
+    zwlr_layer_shell_v1::Layer,
+    zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity},
+};
+
 use super::*;
+use crate::guests::layers;
 use crate::windows::{
     BLUE, GREEN, RED, app,
     client::{App, Window},
@@ -257,12 +269,321 @@ fn an_app_moves_the_pointer_in_its_own_surface_while_it_is_there() {
     go(&desk, 150., 160.);
     warp.warp_pointer(&window.surface, &app.pointer, 7., 8., serial);
     assert_eq!(place(&mut app), (50., 60.), "that was for the visit before");
-    // A window of somebody else's is over that part.
+    // Somebody else's surface is over that part, and takes no keys.
     let mut other = crate::windows::app(&desk);
-    window_at(&desk, &mut other, "other", (100., 100.), (30, 30), BLUE);
+    let note = layers::bare(&other, None, Layer::Top);
+    note.layer.set_anchor(Anchor::Top | Anchor::Left);
+    layers::show(&mut other, &note, (130, 130), BLUE);
     let serial = app.serial(&app.pointer);
     warp.warp_pointer(&window.surface, &app.pointer, 7., 8., serial);
     assert_eq!(place(&mut app), (50., 60.));
     warp.warp_pointer(&window.surface, &app.pointer, 40., 8., serial);
     assert_eq!(place(&mut app), (40., 8.));
+}
+
+fn lock(app: &App, surface: &WlSurface) -> ZwpLockedPointerV1 {
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    constraints.lock_pointer(surface, &app.pointer, None, Lifetime::Persistent, &app.handle, ())
+}
+
+/// A confinement to rectangles: left, top, width and height. Those that are false are taken out.
+fn confine(app: &App, surface: &WlSurface, rects: &[(bool, [i32; 4])]) -> ZwpConfinedPointerV1 {
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let region = app.compositor.create_region(&app.handle, ());
+    for (adds, [x, y, width, height]) in rects {
+        if *adds { region.add(*x, *y, *width, *height) } else { region.subtract(*x, *y, *width, *height) }
+    }
+    constraints.confine_pointer(surface, &app.pointer, Some(&region), Lifetime::Persistent, &app.handle, ())
+}
+
+fn motions(app: &mut App) -> usize {
+    app.sync();
+    let count = app.told(&app.pointer).iter().filter(|event| event.starts_with("Motion")).count();
+    app.forget();
+    count
+}
+
+#[test]
+fn a_locked_pointer_is_told_of_no_place_until_the_lock_ends() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let part = app.compositor.create_surface(&app.handle, ());
+    let role = app.subcompositor.get_subsurface(&part, &window.surface, &app.handle, ());
+    role.set_desync();
+    app.paint(&part, (100, 100), RED);
+    part.commit();
+    window.surface.commit();
+    go(&desk, 150., 150.);
+    let lock = lock(&app, &part);
+    assert_eq!(names(&mut app, &lock), ["Locked"]);
+    by(&desk, 5., 5.);
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    desk.control(&Command::Button { code: LEFT, pressed: false });
+    go(&desk, 160., 160.);
+    role.set_position(20, 0);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    assert_eq!(motions(&mut app), 0);
+    lock.destroy();
+    app.sync();
+    desk.frame();
+    assert_eq!(place(&mut app), (30., 50.));
+    assert_eq!(motions(&mut app), 1);
+}
+
+#[test]
+fn a_window_in_the_background_does_not_move_the_pointer_and_neither_does_one_that_holds_it() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut back, mut front) = (app(&desk), app(&desk));
+    let window = window_at(&desk, &mut back, "back", (100., 100.), (200, 200), GREEN);
+    go(&desk, 150., 160.);
+    window_at(&desk, &mut front, "front", (400., 100.), (100, 100), BLUE);
+    let warp: WpPointerWarpV1 = back.bind();
+    back.sync();
+    let serial = back.serial(&back.pointer);
+    warp.warp_pointer(&window.surface, &back.pointer, 7., 8., serial);
+    back.sync();
+    assert_eq!(desk.report().pointer, (150., 160.));
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    desk.control(&Command::Button { code: LEFT, pressed: false });
+    let lock = lock(&back, &window.surface);
+    assert_eq!(names(&mut back, &lock), ["Locked"]);
+    warp.warp_pointer(&window.surface, &back.pointer, 7., 8., serial);
+    back.sync();
+    assert_eq!(desk.report().pointer, (150., 160.));
+    lock.destroy();
+    warp.warp_pointer(&window.surface, &back.pointer, 7., 8., serial);
+    back.sync();
+    assert_eq!(desk.report().pointer, (107., 108.));
+    confine(&back, &window.surface, &[(true, [0, 0, 50, 200])]);
+    back.sync();
+    warp.warp_pointer(&window.surface, &back.pointer, 90., 8., serial);
+    back.sync();
+    assert_eq!(desk.report().pointer, (107., 108.), "out of what it is confined to");
+}
+
+#[test]
+fn a_lock_is_for_its_region_and_one_that_never_held_the_pointer_does_not_move_it() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let region = app.compositor.create_region(&app.handle, ());
+    region.add(0, 0, 200, 50);
+    go(&desk, 150., 200.);
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let ask = |app: &App| {
+        constraints.lock_pointer(&window.surface, &app.pointer, Some(&region), Lifetime::Persistent, &app.handle, ())
+    };
+    let lock = ask(&app);
+    assert!(names(&mut app, &lock).is_empty());
+    lock.set_cursor_position_hint(20., 30.);
+    window.surface.commit();
+    lock.destroy();
+    app.sync();
+    assert_eq!(desk.report().pointer, (150., 200.));
+    let lock = ask(&app);
+    go(&desk, 150., 120.);
+    assert_eq!(names(&mut app, &lock), ["Locked"]);
+}
+
+#[test]
+fn a_pointer_that_is_told_its_place_is_held_as_a_mouse_is() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    go(&desk, 150., 150.);
+    let confined = confine(&app, &window.surface, &[(true, [10, 10, 100, 100])]);
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    go(&desk, 600., 400.);
+    assert_eq!(desk.report().pointer, (209., 209.));
+    confined.destroy();
+    app.sync();
+    go(&desk, 5000., -30.);
+    assert_eq!(desk.report().pointer, (1279., 0.), "it is on a display always");
+    fullscreen(&desk, &mut app, "steam_app_620", (640, 480));
+    go(&desk, 900., 200.);
+    assert_eq!(desk.report().pointer, (639., 200.));
+}
+
+#[test]
+fn a_game_does_not_hold_a_pointer_that_is_on_another_display() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut app = app(&desk);
+    fullscreen(&desk, &mut app, "steam_app_620", (640, 480));
+    desk.control(&Command::Overview { view: 1 });
+    go(&desk, 900., 200.);
+    close_overview(&desk);
+    by(&desk, 50., 0.);
+    assert_eq!(desk.report().pointer, (950., 200.));
+    by(&desk, -400., 0.);
+    by(&desk, 400., 0.);
+    assert_eq!(desk.report().pointer, (639., 200.), "it went back in");
+}
+
+#[test]
+fn a_confined_pointer_goes_around_a_hole_and_across_parts_that_touch() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    go(&desk, 110., 200.);
+    let ring = [(true, [0, 0, 200, 200]), (false, [50, 50, 100, 100])];
+    let confined = confine(&app, &window.surface, &ring);
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    by(&desk, 80., 0.);
+    assert_eq!(place(&mut app), (49., 100.));
+    // Down along the edge of the hole, and past its corner.
+    for _ in 0..6 {
+        by(&desk, 10., 10.);
+    }
+    assert_eq!(place(&mut app), (69., 160.));
+    confined.destroy();
+    let bands = [(true, [0, 0, 60, 200]), (true, [60, 150, 60, 50]), (true, [120, 0, 30, 200])];
+    let confined = confine(&app, &window.surface, &bands);
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    by(&desk, 900., 0.);
+    assert_eq!(place(&mut app), (149., 160.), "in one go");
+}
+
+#[test]
+fn a_region_of_very_many_rectangles_counts_as_the_one_around_them_and_costs_as_much() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let many: Vec<_> = (0..200_000).map(|i| (i % 100, 10 + i / 100 % 90)).collect();
+    let region = app.compositor.create_region(&app.handle, ());
+    for some in many.chunks(500) {
+        some.iter().for_each(|(x, y)| region.add(*x, *y, 1, 1));
+        app.sync();
+    }
+    window.surface.set_input_region(Some(&region));
+    window.surface.commit();
+    app.sync();
+    go(&desk, 150., 150.);
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let all = Lifetime::Persistent;
+    let confined = constraints.confine_pointer(&window.surface, &app.pointer, Some(&region), all, &app.handle, ());
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    let begin = std::time::Instant::now();
+    for _ in 0..50 {
+        desk.control(&Command::PointerBySteps { x: 1., y: 0., times: 10 });
+        app.sync();
+        desk.control(&Command::PointerBySteps { x: -1., y: 0., times: 10 });
+        app.sync();
+    }
+    // At 33 ms for each, as it was, these would take half a minute.
+    assert!(begin.elapsed().as_secs() < 5, "{:?}", begin.elapsed());
+    by(&desk, 500., 500.);
+    assert_eq!(place(&mut app), (99., 99.));
+    by(&desk, 0., -500.);
+    assert_eq!(place(&mut app), (99., 10.));
+}
+
+#[test]
+fn a_confined_pointer_stays_where_its_surface_takes_input() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let region = app.compositor.create_region(&app.handle, ());
+    region.add(0, 0, 80, 200);
+    window.surface.set_input_region(Some(&region));
+    window.surface.commit();
+    app.sync();
+    go(&desk, 150., 150.);
+    let confined = confine(&app, &window.surface, &[(true, [0, 0, 200, 200])]);
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    by(&desk, 60., 0.);
+    app.sync();
+    assert!(app.told(&confined).is_empty());
+    assert!(desk.report().pointer.0 < 180., "{:?}", desk.report().pointer);
+}
+
+#[test]
+fn a_confined_pointer_crosses_displays_of_another_scale() {
+    let desk = Desk::start(&["640x480", "1280x960@2"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (540., 100.), (200, 200), GREEN);
+    go(&desk, 600., 150.);
+    let confined = confine(&app, &window.surface, &[(true, [0, 0, 200, 200])]);
+    assert_eq!(names(&mut app, &confined), ["Confined"]);
+    for (step, at) in [(30., (90., 50.)), (30., (120., 50.)), (500., (199., 50.)), (-150., (49., 50.))] {
+        by(&desk, step, 0.);
+        assert_eq!(place(&mut app), at);
+    }
+    app.sync();
+    assert!(app.told(&confined).is_empty());
+}
+
+#[test]
+fn a_popup_that_types_gets_the_pointer_from_a_lock() {
+    let desk = Desk::start(&["640x480"]);
+    let mut game = app(&desk);
+    let window = window_at(&desk, &mut game, "game", (100., 100.), (200, 200), GREEN);
+    go(&desk, 150., 160.);
+    let lock = lock(&game, &window.surface);
+    assert_eq!(names(&mut game, &lock), ["Locked"]);
+    let mut shell = crate::windows::shell(&desk);
+    let picker = shell.part(Role::Popup, "emoji-picker", None, (200, 100));
+    picker.role.set_placement(Placement::Caret);
+    picker.role.get_input_method(&shell.handle, ());
+    shell.fill(&picker, (200, 100), BLUE);
+    picker.role.open();
+    picker.surface.commit();
+    shell.sync();
+    desk.advance(ms(500));
+    assert_eq!(names(&mut game, &lock), ["Unlocked"]);
+}
+
+#[test]
+fn a_press_while_the_pointer_is_locked_is_for_the_game_and_not_for_what_is_drawn_over_it() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut game, mut notes) = (app(&desk), app(&desk));
+    let window = window_at(&desk, &mut game, "game", (0., 0.), (640, 480), GREEN);
+    let note = layers::bare(&notes, None, Layer::Top);
+    note.layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+    layers::show(&mut notes, &note, (100, 100), RED);
+    let click = || {
+        desk.control(&Command::Button { code: LEFT, pressed: true });
+        desk.control(&Command::Button { code: LEFT, pressed: false });
+    };
+    go(&desk, 20., 20.);
+    click();
+    let lock = lock(&game, &window.surface);
+    assert_eq!(names(&mut game, &lock), ["Locked"]);
+    layers::show(&mut notes, &note, (640, 480), BLUE);
+    desk.frame();
+    click();
+    press(&desk, &[A]);
+    game.sync();
+    assert!(game.told(&lock).is_empty());
+    assert!(game.told(&game.keyboard).iter().any(|event| event.starts_with("Key {")), "it has the keys");
+}
+
+#[test]
+fn what_is_carried_over_the_screen_of_a_game_is_not_kept_there() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    let mut game = app(&desk);
+    let mut shell = crate::windows::shell(&desk);
+    let dock = shell.part(Role::Panel, "bar", Some(1), (0, 32));
+    shell.fill(&dock, (640, 32), BLUE);
+    let icon = shell.part(Role::DragIcon, "", None, (40, 40));
+    shell.fill(&icon, (40, 40), RED);
+    desk.advance(ms(500));
+    fullscreen(&desk, &mut game, "steam_app_620", (640, 480));
+    go(&desk, 639., 10.);
+    by(&desk, 200., 0.);
+    assert_eq!(desk.report().pointer.0, 639., "it is held");
+    desk.control(&Command::Overview { view: 1 });
+    go(&desk, 700., 10.);
+    close_overview(&desk);
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    shell.sync();
+    let drag = dock.role.start_drag(&icon.role, 20., 20., shell.serial(&shell.pointer), &shell.handle, ());
+    shell.sync();
+    by(&desk, -200., 100.);
+    by(&desk, 200., 0.);
+    assert_eq!(desk.report().pointer.0, 700.);
+    shell.sync();
+    assert!(!shell.told(&drag).iter().any(|event| event.starts_with("Cancelled")));
 }

@@ -28,9 +28,9 @@ fn pinch(desk: &Desk, fingers: u32, scales: &[f64], cancelled: bool) {
 }
 
 fn hold(desk: &Desk, fingers: u32) {
-    desk.control(&Command::Rest { fingers });
+    desk.control(&Command::Rest { fingers, lifted: false });
     desk.advance(ms(300));
-    desk.control(&Command::Rest { fingers: 0 });
+    desk.control(&Command::Rest { fingers, lifted: true });
 }
 
 /// Which view is there: Super+Alt+Up goes on from the windows to the apps, and Super+Alt+Down back. Closed afterwards.
@@ -161,10 +161,10 @@ fn a_gesture_works_where_its_action_does() {
     shell.sync();
     assert_eq!(all(), 3);
     // A dialog comes while they are down.
-    desk.control(&Command::Rest { fingers: 3 });
+    desk.control(&Command::Rest { fingers: 3, lifted: false });
     let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
     dialog.role.open();
     shell.fill(&dialog, (200, 100), GREEN);
-    desk.control(&Command::Rest { fingers: 0 });
+    desk.control(&Command::Rest { fingers: 3, lifted: true });
     assert!(done(&desk).is_empty(), "over a dialog");
 }

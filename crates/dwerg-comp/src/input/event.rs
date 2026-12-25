@@ -15,6 +15,10 @@ pub enum HandEvent {
         key: u32,
         pressed: bool,
     },
+    /// A key that was down is not any more, without a hand: another session has the seat.
+    KeyLost {
+        key: u32,
+    },
     /// The pointer is at a place.
     PointerTo(Point),
     /// The pointer goes this far, and the mouse itself went as far as `raw`.
@@ -26,6 +30,10 @@ pub enum HandEvent {
     Button {
         button: u32,
         pressed: bool,
+    },
+    /// As [`Self::KeyLost`].
+    ButtonLost {
+        button: u32,
     },
     Scroll(Scroll),
     TouchDown {
@@ -58,6 +66,7 @@ pub enum HandEvent {
     },
     HoldBegun(u32),
     HoldEnded {
+        fingers: u32,
         cancelled: bool,
     },
 }
@@ -66,12 +75,19 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
+        if !matches!(event, E::PointerTo(_) | E::PointerBy { .. }) {
+            self.catch_up();
+        }
         // Without a wildcard: whoever adds a kind says here what it means for Super.
         match event {
             E::Key { key, pressed: true } => self.key_goes_down(key),
             // Letting go of Super is what ends the tap. A hand that rests on the mouse moves it without meaning to.
             E::Key { pressed: false, .. } | E::PointerTo(_) | E::PointerBy { .. } => {}
-            E::Button { .. }
+            // So does a finger that rests on the touchpad.
+            E::HoldBegun(..=1) | E::HoldEnded { fingers: ..=1, .. } => {}
+            E::KeyLost { .. }
+            | E::Button { .. }
+            | E::ButtonLost { .. }
             | E::Scroll(_)
             | E::TouchDown { .. }
             | E::TouchMoved { .. }
@@ -88,9 +104,11 @@ impl State {
         }
         match event {
             E::Key { key, pressed } => self.key(key, pressed),
-            E::PointerTo(to) => self.pointer_moved(to),
+            E::KeyLost { key } => self.key(key, false),
+            E::PointerTo(to) => self.pointer_goes_to(to),
             E::PointerBy { by, raw } => self.pointer_moved_by(by, raw),
             E::Button { button, pressed } => self.pointer_button(button, pressed),
+            E::ButtonLost { button } => self.button_lost(button),
             E::Scroll(scroll) => self.scroll(scroll),
             E::TouchDown { finger, at } => self.touch_down(finger, at),
             E::TouchMoved { finger, to } => self.touch_moved(finger, to),
@@ -103,7 +121,7 @@ impl State {
             E::PinchMoved { by, scale, rotation } => self.pinch_moved(by, scale, rotation),
             E::PinchEnded { cancelled } => self.pinch_ended(cancelled),
             E::HoldBegun(fingers) => self.hold_begun(fingers),
-            E::HoldEnded { cancelled } => self.hold_ended(cancelled),
+            E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
         }
     }
 }

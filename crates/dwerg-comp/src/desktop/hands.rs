@@ -451,11 +451,10 @@ impl State {
         }
     }
 
-    /// The fingers on a screen turned out to mean something else.
-    pub(crate) fn overview_press_cancelled(&mut self) {
-        let is_finger = |hand| matches!(hand, Hand::Finger(_));
-        self.desktop.hands.grip.forget_others(is_finger);
-        if let Some(hand) = self.desktop.hands.grip.hand().filter(|hand| is_finger(*hand))
+    /// The presses of these hands turned out to mean something else, or nothing.
+    pub(crate) fn overview_press_cancelled(&mut self, is_one: impl Fn(Hand) -> bool) {
+        self.desktop.hands.grip.forget_others(&is_one);
+        if let Some(hand) = self.desktop.hands.grip.hand().filter(|hand| is_one(*hand))
             && let Some(motion) = self.desktop.hands.grip.end(hand)
         {
             self.let_go(motion, true);

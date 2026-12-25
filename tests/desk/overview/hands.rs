@@ -205,6 +205,9 @@ fn a_click_or_a_touch_beside_the_previews_closes() {
     point(&desk, 640., 795.);
     button(&desk, true);
     assert!(told(&mut shell, &model).is_empty(), "before it is let go");
+    desk.control(&Command::ButtonLost { code: crate::windows::LEFT });
+    assert!(told(&mut shell, &model).is_empty(), "the mouse was pulled out");
+    button(&desk, true);
     button(&desk, false);
     assert_eq!(told(&mut shell, &model), [CLOSED]);
     rest(&desk);

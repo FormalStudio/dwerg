@@ -175,8 +175,8 @@ fn super_with_anything_else_is_no_tap() {
         desk.control(&Command::Pinch(Pinch::Begin { fingers: 2 }));
         desk.control(&Command::Pinch(Pinch::End { cancelled: true }));
     });
-    held("fingers that rest", &|| drop(desk.control(&Command::Rest { fingers: 4 })));
-    held("their end", &|| drop(desk.control(&Command::Rest { fingers: 0 })));
+    held("fingers that rest", &|| drop(desk.control(&Command::Rest { fingers: 4, lifted: false })));
+    held("their end", &|| drop(desk.control(&Command::Rest { fingers: 4, lifted: true })));
     held("a finger", &|| drop(finger(Touch::Down { finger: 0, x: 10., y: 10. })));
     held("a finger that moves", &|| drop(finger(Touch::Move { finger: 0, x: 20., y: 20. })));
     held("a finger that is lifted", &|| drop(finger(Touch::Up { finger: 0 })));
@@ -197,6 +197,25 @@ fn super_with_anything_else_is_no_tap() {
     key(&desk, SUPER, true);
     desk.control(&Command::PointerBy { x: 3., y: 2. });
     key(&desk, SUPER, false);
+    assert_eq!(done(&desk), ["overview"]);
+    // So may one finger on the touchpad.
+    let rests = |lifted| drop(desk.control(&Command::Rest { fingers: 1, lifted }));
+    rests(false);
+    key(&desk, SUPER, true);
+    rests(true);
+    rests(false);
+    key(&desk, SUPER, false);
+    rests(true);
+    assert_eq!(done(&desk), ["overview"]);
+}
+
+#[test]
+fn super_on_a_keyboard_that_is_pulled_out_is_no_tap() {
+    let desk = Desk::start(&["640x480"]);
+    key(&desk, SUPER, true);
+    desk.control(&Command::KeyLost { code: SUPER });
+    assert_eq!(done(&desk), Vec::<String>::new());
+    press(&desk, &[SUPER]);
     assert_eq!(done(&desk), ["overview"]);
 }
 

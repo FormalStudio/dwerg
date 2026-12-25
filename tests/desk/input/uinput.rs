@@ -78,6 +78,15 @@ impl Device {
         Self::new(name, 1, &set, &size)
     }
 
+    /// A screen of 100 by 60 mm that feels fingers.
+    pub fn screen(name: &str) -> Self {
+        let size = [(0, 100 * FINE), (1, 60 * FINE), (SLOT, 4), (X, 100 * FINE), (Y, 60 * FINE), (ID, 65535)];
+        let codes = size.map(|(code, _)| code);
+        // `INPUT_PROP_DIRECT`.
+        let set: [(_, &[u16]); 4] = [(SET_EV, &[KEY, ABS]), (SET_KEY, &[TOUCH]), (SET_ABS, &codes), (SET_PROP, &[1])];
+        Self::new(name, 4, &set, &size)
+    }
+
     /// A mouse with a wheel that tells of eighths of a click.
     pub fn mouse(name: &str) -> Self {
         let set: [(_, &[u16]); 3] =

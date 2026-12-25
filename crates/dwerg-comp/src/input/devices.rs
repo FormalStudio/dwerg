@@ -136,7 +136,9 @@ fn set_up(device: &mut Device, settings: &Settings) {
             tell("off-while-typing", device.config_dwt_set_enabled(pad.off_while_typing > 0));
             if pad.off_while_typing > 0 && device.config_dwt_is_available() {
                 // SAFETY: as above.
-                unsafe { libinput_device_config_dwt_set_timeout(device.as_raw_mut(), pad.off_while_typing) };
+                let taken =
+                    unsafe { libinput_device_config_dwt_set_timeout(device.as_raw_mut(), pad.off_while_typing) };
+                tell("off-while-typing", if taken == 0 { Ok(()) } else { Err(DeviceConfigError::Invalid) });
             }
         }
         Kind::Mouse => {
@@ -186,12 +188,12 @@ impl State {
         context.udev_assign_seat(seat).map_err(|()| NoDevices::Seat(seat.to_owned()))?;
         let source = Generic::new(context.clone(), Interest::READ, Mode::Level);
         let listen = |_, _: &mut _, state: &mut Self| {
-            state.read_devices();
+            state.read_devices(false);
             Ok(PostAction::Continue)
         };
         self.handle.insert_source(source, listen).map_err(|error| std::io::Error::other(error.error))?;
         self.input.devices = Some(Devices { context, all: Vec::new(), switch: Box::new(switch) });
-        self.read_devices();
+        self.read_devices(false);
         self.num_lock_at_start();
         Ok(())
     }
@@ -204,17 +206,19 @@ impl State {
         if let Some(devices) = &self.input.devices {
             devices.context.suspend();
         }
-        self.read_devices();
+        self.read_devices(true);
     }
 
     /// The seat is this session's again.
     pub fn reopen_devices(&mut self) {
-        if let Some(devices) = &mut self.input.devices
-            && devices.context.resume().is_err()
-        {
-            tracing::error!("the keyboards and mice do not come back");
+        if let Some(devices) = &mut self.input.devices {
+            // They were opened without the seat if the session began while another one had it, and say nothing then.
+            devices.context.suspend();
+            if devices.context.resume().is_err() {
+                tracing::error!("the keyboards and mice do not come back");
+            }
         }
-        self.read_devices();
+        self.read_devices(false);
     }
 
     pub(super) fn switch_terminal(&mut self, to: i32) {
@@ -237,19 +241,26 @@ impl State {
         }
     }
 
-    fn read_devices(&mut self) {
+    /// Reads what they say. `all_go` when none of them stays, so that nothing that comes up now was let go of by a hand.
+    fn read_devices(&mut self, all_go: bool) {
         let Some(mut context) = self.input.devices.as_ref().map(|devices| devices.context.clone()) else { return };
         if let Err(error) = context.dispatch() {
             tracing::error!(%error, "the devices cannot be read");
         }
-        for event in &mut context {
+        let events: Vec<_> = (&mut context).collect();
+        // The devices are taken away before the session hears that the seat is, and libinput lets go of what is held on
+        // them first. Of one that is pulled out the kernel does that, which looks like a hand.
+        let is_gone = |event: &&Event| matches!(event, Event::Device(DeviceEvent::Removed(_)));
+        let gone: Vec<_> = events.iter().filter(is_gone).map(|event| event.device()).collect();
+        for event in events {
             self.input.at = time(&event).map(|at| Time::from_start(std::time::Duration::from_micros(at)));
-            self.device_said(event);
+            let lost = all_go || gone.contains(&event.device());
+            self.device_said(event, lost);
         }
         self.input.at = None;
     }
 
-    fn device_said(&mut self, event: Event) {
+    fn device_said(&mut self, event: Event, lost: bool) {
         match event {
             Event::Device(DeviceEvent::Added(event)) => {
                 let mut device = event.device();
@@ -267,18 +278,19 @@ impl State {
                 // Two keyboards can hold the same key.
                 match (event.key_state(), event.seat_key_count()) {
                     (KeyState::Pressed, 1) => self.hands_did(HandEvent::Key { key: event.key(), pressed: true }),
+                    (KeyState::Released, 0) if lost => self.hands_did(HandEvent::KeyLost { key: event.key() }),
                     (KeyState::Released, 0) => self.hands_did(HandEvent::Key { key: event.key(), pressed: false }),
                     _ => {}
                 }
             }
-            Event::Pointer(event) => self.pointer_said(event),
+            Event::Pointer(event) => self.pointer_said(event, lost),
             Event::Gesture(event) => self.gesture_said(event),
             Event::Touch(event) => self.screen_said(&event),
             _ => {}
         }
     }
 
-    fn pointer_said(&mut self, event: PointerEvent) {
+    fn pointer_said(&mut self, event: PointerEvent, lost: bool) {
         match event {
             PointerEvent::Motion(event) => {
                 let raw = Point::new(event.dx_unaccelerated(), event.dy_unaccelerated());
@@ -295,6 +307,9 @@ impl State {
             PointerEvent::Button(event) => match (event.button_state(), event.seat_button_count()) {
                 (ButtonState::Pressed, 1) => {
                     self.hands_did(HandEvent::Button { button: event.button(), pressed: true })
+                }
+                (ButtonState::Released, 0) if lost => {
+                    self.hands_did(HandEvent::ButtonLost { button: event.button() });
                 }
                 (ButtonState::Released, 0) => {
                     self.hands_did(HandEvent::Button { button: event.button(), pressed: false })
@@ -362,7 +377,9 @@ impl State {
                 HandEvent::PinchEnded { cancelled: event.cancelled() }
             }
             GestureEvent::Hold(GestureHoldEvent::Begin(event)) => HandEvent::HoldBegun(event.finger_count() as u32),
-            GestureEvent::Hold(GestureHoldEvent::End(event)) => HandEvent::HoldEnded { cancelled: event.cancelled() },
+            GestureEvent::Hold(GestureHoldEvent::End(event)) => {
+                HandEvent::HoldEnded { fingers: event.finger_count() as u32, cancelled: event.cancelled() }
+            }
             _ => return,
         });
     }

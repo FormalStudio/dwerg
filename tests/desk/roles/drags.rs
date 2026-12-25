@@ -139,6 +139,16 @@ fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
 }
 
 #[test]
+fn a_mouse_that_is_pulled_out_drops_nothing() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    let drag = scene.lift(&desk);
+    point(&desk, CORNER.0 + 250., CORNER.1 + 150.);
+    desk.control(&Command::ButtonLost { code: crate::windows::LEFT });
+    assert_eq!(scene.told(&drag).last().unwrap(), "Cancelled");
+}
+
+#[test]
 fn what_nothing_takes_flies_home() {
     let desk = Desk::start(&["640x480"]);
     let home = (CORNER.0 + 50., CORNER.1 + 50.);

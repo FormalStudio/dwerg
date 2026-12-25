@@ -5,6 +5,7 @@
 //! it. A popup that types into the focused window gets keys without that, and so do its menus. A press beside an open menu or
 //! popup closes it and goes no further.
 
+mod behind;
 mod cursor;
 mod fingers;
 mod text_input;
@@ -74,6 +75,7 @@ pub struct Seats {
     /// What would have the keyboard without a menu.
     below_menus: Option<WlSurface>,
     cursor: cursor::Cursor,
+    behind: behind::Behind,
     _text_input: text_input::Manager,
     _gestures: PointerGesturesState,
     _shapes: CursorShapeManagerState,
@@ -104,6 +106,7 @@ impl Seats {
             pressed: None,
             below_menus: None,
             cursor: cursor::Cursor::new(shows_pointer),
+            behind: behind::Behind::default(),
             _gestures: PointerGesturesState::new::<State>(display),
             _shapes: CursorShapeManagerState::new::<State>(display),
         }
@@ -254,7 +257,12 @@ impl State {
         let under = under.filter(|(surface, _)| !self.is_preview(surface));
         if self.seats.sent.as_ref() != Some(&under) {
             self.seats.sent = Some(under.clone());
-            self.send_motion(&pointer, at, under.clone());
+            // A pointer that is locked goes nowhere, whatever becomes of the surface below it.
+            let stays = self.pointer_is_locked()
+                && under.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref();
+            if !stays {
+                self.send_motion(&pointer, at, under.clone());
+            }
         }
         self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
     }
@@ -267,8 +275,7 @@ impl State {
             serial: SERIAL_COUNTER.next_serial(),
             time: self.input_time(),
         };
-        pointer.motion(self, focus, &event);
-        pointer.frame(self);
+        self.send_place(pointer, focus, event);
     }
 
     /// The window whose preview in the overview a surface is, or the label of that.
@@ -371,6 +378,15 @@ impl State {
         self.seats.pressed.as_ref()
     }
 
+    /// A button came up that no finger let go of. What the desktop would do for a click or a drop is not done.
+    pub(crate) fn button_lost(&mut self, button: u32) {
+        if self.holds(Holder::Button(button)) {
+            self.cancel_drag();
+        }
+        self.overview_press_cancelled(|hand| hand == Hand::Button(button));
+        self.pointer_button(button, false);
+    }
+
     /// The buttons that are down have nothing to do with a surface any more, and nobody hears when they are let go. For
     /// when the pointer is on none.
     pub(crate) fn swallow_buttons(&mut self) {
@@ -467,7 +483,6 @@ impl State {
     }
 }
 
-/// There are no tablets before WP 2B, but the shapes of pointers and pens come through one protocol.
 impl TabletSeatHandler for State {
     type ToolFocus = WlSurface;
 }

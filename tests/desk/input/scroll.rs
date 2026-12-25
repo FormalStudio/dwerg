@@ -74,6 +74,28 @@ fn a_wheel_and_fingers_scroll_at_their_own_speed_and_that_of_the_app() {
         })
         .sum();
     assert_eq!(turned, 30);
+    // What is left of one way is nothing to begin the other with.
+    for _ in 0..7 {
+        wheel(&desk, 0, 7);
+    }
+    heard(&mut app);
+    wheel(&desk, 0, -8);
+    assert!(heard(&mut app).contains(&"AxisValue120 VerticalScroll -1".to_owned()));
+}
+
+#[test]
+fn half_a_click_with_super_is_forgotten_when_that_is_let_go() {
+    let desk = Desk::start(&["640x480"]);
+    key(&desk, SUPER, true);
+    wheel(&desk, 0, 60);
+    key(&desk, SUPER, false);
+    wheel(&desk, 0, 15);
+    done(&desk);
+    key(&desk, SUPER, true);
+    wheel(&desk, 0, 60);
+    assert!(done(&desk).is_empty());
+    wheel(&desk, 0, 60);
+    assert_eq!(done(&desk), ["workspace-next"]);
 }
 
 #[test]
