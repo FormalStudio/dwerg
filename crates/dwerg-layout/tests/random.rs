@@ -809,7 +809,9 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
     for id in ids {
         let (was, is) = (before.window(id), after.window(id));
         let beside = |w: &Window| Window { rect: Rect::default(), restore: None, given: None, over: None, ..w.clone() };
-        let beside = |desktop: &Desktop| (desktop.window(id).map(beside), desktop.tiled(id), desktop.tile(id));
+        let beside = |desktop: &Desktop| {
+            (desktop.window(id).map(beside), desktop.tiled(id), desktop.tile(id), desktop.attached_to(id))
+        };
         let place = was.is_some() && beside(before) == beside(after);
         assert_eq!(changes.contains(&Change::Window(id)), is.is_some() && !place, "{id:?}");
         assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
