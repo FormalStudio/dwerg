@@ -1615,6 +1615,7 @@ dependencies = [
  "tracing-subscriber",
  "wayland-client",
  "wayland-protocols",
+ "wayland-protocols-misc",
  "wayland-protocols-wlr",
 ]
 
@@ -2290,7 +2291,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2354,7 +2355,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-apple"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2455,7 +2456,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -2657,7 +2658,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-wgpu"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2685,7 +2686,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-windows"
 version = "0.3.11"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3958,7 +3959,7 @@ dependencies = [
 [[package]]
 name = "nd-adwaita"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "nd-gesture",
  "nd-gpui",
@@ -3969,7 +3970,7 @@ dependencies = [
 [[package]]
 name = "nd-core"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "serde",
  "web-time",
@@ -3978,7 +3979,7 @@ dependencies = [
 [[package]]
 name = "nd-gesture"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "nd-core",
 ]
@@ -3986,7 +3987,7 @@ dependencies = [
 [[package]]
 name = "nd-gpui"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "blocking",
  "gpui-pre",
@@ -3998,7 +3999,7 @@ dependencies = [
 [[package]]
 name = "nd-icons"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "libloading",
  "xdg-mime",
@@ -4007,7 +4008,7 @@ dependencies = [
 [[package]]
 name = "nd-theme"
 version = "0.6.1"
-source = "git+https://github.com/FormalStudio/NativeDesktop?rev=1560da335568c3cca76725cf35815d0bafe5924e#1560da335568c3cca76725cf35815d0bafe5924e"
+source = "git+https://github.com/FormalStudio/NativeDesktop?rev=61a3275b61e530900d0da2195d40aad2261ef8e2#61a3275b61e530900d0da2195d40aad2261ef8e2"
 dependencies = [
  "nd-core",
  "nd-gpui",
@@ -5804,7 +5805,7 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/FormalSnake/smithay.git?rev=d27ef0e43ad2db5086e04f0432429f9c0b7f32cc#d27ef0e43ad2db5086e04f0432429f9c0b7f32cc"
+source = "git+https://github.com/FormalSnake/smithay.git?rev=20d6daf4b50589b055878f86c085b8d42fc45841#20d6daf4b50589b055878f86c085b8d42fc45841"
 dependencies = [
  "appendlist",
  "bitflags 2.13.2",
@@ -6815,6 +6816,7 @@ checksum = "6e9567599ef23e09b8dad6e429e5738d4509dfc46b3b21f32841a304d16b29c8"
 dependencies = [
  "bitflags 2.13.2",
  "wayland-backend",
+ "wayland-client",
  "wayland-protocols",
  "wayland-scanner",
  "wayland-server",
@@ -6901,6 +6903,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
+ "serde",
  "wasm-bindgen",
 ]
 

@@ -14,6 +14,7 @@ type Listed = (String, String, String, String, String, String, OwnedObjectPath, 
     gen_blocking = false
 )]
 pub trait Manager {
+    fn kill_unit(&self, name: &str, whom: &str, signal: i32) -> Result<()>;
     fn load_unit(&self, name: &str) -> Result<OwnedObjectPath>;
     fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<Listed>>;
     fn reload(&self) -> Result<()>;

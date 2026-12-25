@@ -1,0 +1,110 @@
+//! What dialogs look like: a title, the name of an app in a line of its own, a text and two buttons.
+
+use dwerg_ui::{
+    gpui::{
+        App, ClickEvent, Div, FocusHandle, InteractiveElement, ParentElement, Pixels, Role as Name, SharedString,
+        Stateful, StatefulInteractiveElement, Styled, Window, div, px, size,
+    },
+    style::{Style, Type},
+};
+use nd_adwaita::Pointer;
+
+use crate::words;
+
+/// As wide as GNOME's log out dialog.
+pub const WIDTH: Pixels = px(400.);
+pub const RADIUS: Pixels = px(18.);
+pub const PADDING: Pixels = px(24.);
+/// Between the texts and the buttons.
+const SPACING: Pixels = px(18.);
+const BUTTON_RADIUS: Pixels = px(12.);
+const BUTTON_GAP: Pixels = px(12.);
+
+/// The longest name that is looked at. More than this many letters do not fit in the line anyway.
+const LONGEST: usize = 200;
+
+/// The title, the app's name and the text.
+pub type Texts = [SharedString; 3];
+
+/// The dialog, with everything in it but what it does with keys and presses.
+pub fn card([title, name, text]: Texts, buttons: [Stateful<Div>; 2], style: &Style) -> Stateful<Div> {
+    div()
+        .id("dialog")
+        .role(Name::AlertDialog)
+        .aria_label(title.clone())
+        .aria_description(format!("{name}. {text}"))
+        .size_full()
+        .bg(style.shell.surface)
+        .p(PADDING)
+        .flex()
+        .flex_col()
+        .gap(SPACING)
+        .text_color(style.shell.text)
+        .text_center()
+        .child(style.text(div(), Type::Title).flex_none().child(title))
+        .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
+        .child(style.text(div(), Type::Body).id("text").flex_1().min_h_0().overflow_y_scroll().child(text))
+        .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
+}
+
+/// Makes the window of a dialog as high as this and opens it when it has been drawn like that. `all` is the dialog's own
+/// focus, which it begins with: keys reach nothing in a window without one, and none of them may press a button that the
+/// user has not gone to.
+pub fn open(
+    height: Pixels,
+    all: &FocusHandle,
+    window: &mut Window,
+    cx: &mut App,
+    opens: impl FnOnce(&mut App) + 'static,
+) {
+    window.resize(size(WIDTH, height));
+    all.focus(window, cx);
+    window.on_next_frame(move |_, cx| opens(cx));
+}
+
+/// As high as its texts need.
+pub fn height([title, _, text]: &Texts, style: &Style, window: &Window) -> Pixels {
+    let wide = WIDTH - PADDING * 2.;
+    let name = style.text_height(&"A".into(), Type::Title, wide, window);
+    let texts = style.text_height(title, Type::Title, wide, window) + style.text_height(text, Type::Body, wide, window);
+    (PADDING * 2. + texts + name + SPACING * 3. + button_height(style)).ceil()
+}
+
+pub fn button(
+    label: &'static str,
+    focus: &FocusHandle,
+    style: &Style,
+    window: &Window,
+    does: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let [rest, hover, press] = [0.1, 0.13, 0.16].map(|share| style.shell.text.opacity(share));
+    let ring = focus.is_focused(window).then(|| style.shell.focus_ring(false, BUTTON_RADIUS));
+    let button = style.text(div().id(label), Type::Title).role(Name::Button).aria_label(label).track_focus(focus);
+    Pointer::Own
+        .style(button.bg(rest), move |s| s.bg(hover), move |s| s.bg(press))
+        .relative()
+        .flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .h(button_height(style))
+        .rounded(BUTTON_RADIUS)
+        .on_click(does)
+        .child(label)
+        .children(ring)
+}
+
+fn button_height(style: &Style) -> Pixels {
+    style.em(19.) + px(24.)
+}
+
+/// An app's name in one line that turns nothing round.
+pub fn plain(name: &str) -> SharedString {
+    let is_plain = |letter: &char| {
+        let hidden = matches!(letter, '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        !letter.is_control() && !hidden
+    };
+    let name: String = name.chars().filter(is_plain).take(LONGEST).collect();
+    if name.trim().is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
+}

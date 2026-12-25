@@ -7,11 +7,13 @@ one user. See docs/LAB.md for the machine.
 Everything is built first, as `packaging/install` puts it into the package. The user's systemd outlives each login here
 (`loginctl enable-linger`), so that whatever a session leaves behind is there for the next one. Pictures go to artifacts/session."""
 import argparse
+import hashlib
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -26,6 +28,26 @@ OUT = REPO / "artifacts/session"
 STILL = {"quiet": 1000, "timeout": 20000}
 # More than a connection to the bus keeps for a reader that does not come.
 JOBS = 100
+# What GNOME had, for as long as Dwerg has other values in its place.
+IS_LENT = "[ -e ~/.local/state/dwerg/gnome-before.toml ]"
+# Arch Linux ARM has only a kernel with pages of 4 KiB. Apple's machines need 16, which Debian builds too.
+LARGE = "7.3.11+deb14-arm64-16k"
+LARGE_FROM = "https://snapshot.debian.org/archive/debian/20261225T000000Z/pool/main/"
+LARGE_PARTS = {
+    f"l/linux-signed-arm64/linux-binary-{LARGE}_7.3.11-1_arm64.deb": "a75987807030582b5462cb3a66d8c7d5fb16294642b6626025a7a68c3f33a0cd",
+    f"l/linux/linux-modules-{LARGE}_7.3.11-1_arm64.deb": "b7055b68c80874c055d0bdcffaa830a8748abaa1eb9af27c4d87136b68d78c86",
+    f"l/linux/linux-base-{LARGE}_7.3.11-1_arm64.deb": "15725957dbe49168b61b87392f4caac309b4397e3b9a378d04c1be45b4dd623b",
+}
+# kexec-tools is in no archive that keeps its versions, so the system call takes its place: 294 is
+# kexec_file_load on aarch64. QEMU on a Mac does not start the other processors a second time, hence one.
+KEXEC = """
+import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+kernel, initramfs = (os.open(f"/root/kernel/{name}", os.O_RDONLY) for name in ("vmlinuz", "initramfs"))
+command = open("/proc/cmdline", "rb").read().strip() + b" nr_cpus=1\\0"
+if libc.syscall(294, kernel, initramfs, ctypes.c_ulong(len(command)), command, ctypes.c_ulong(0)):
+    raise SystemExit(os.strerror(ctypes.get_errno()))
+"""
 BUS = "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 # Each asks a part of the desktop that the next session has to find as it was, and says a word when that answers.
 PARTS = {
@@ -70,8 +92,8 @@ lab = run.lab()
 class Machine:
     """The guest with the session installed."""
 
-    def __init__(self, guest):
-        self.guest = guest
+    def __init__(self, guest, large):
+        self.guest, self.large = guest, large
         self.log = lab.Log(OUT)
 
     def install(self, programs):
@@ -81,6 +103,23 @@ class Machine:
         # The stand-in of the lab's image has the same name, in a folder that goes first.
         subprocess.run([*self.guest.ssh, "tar -xm --keep-directory-symlink -C / && rm -f /usr/local/share/wayland-sessions/dwerg.desktop"],
                        input=bundle, check=True)
+        self.keep_systemd()
+
+    def install_package(self, package):
+        """As a user does it, with everything that it needs in the guest already or fetched."""
+        subprocess.run([*self.guest.ssh, f"cat >/root/{package.name}"], input=package.read_bytes(), check=True)
+        lab.say(self.guest.root(f"rm -f /usr/local/share/wayland-sessions/dwerg.desktop; pacman -U --noconfirm /root/{package.name} 2>&1 | tail -4"))
+        self.keep_systemd()
+
+    def cut_the_power(self):
+        """What was not on the disk is gone, and nothing that ends a session has run."""
+        self.guest.reset()
+        if self.large:
+            large_pages(self.guest)
+        self.keep_systemd()
+        self.before = self.environment()
+
+    def keep_systemd(self):
         self.guest.root("loginctl enable-linger lab; until systemctl --user -M lab@ is-active -q default.target; do sleep .1; done")
 
     def user(self, script):
@@ -151,6 +190,16 @@ class Machine:
         for name, ask in PARTS.items():
             assert self.user(f"{ask} >/dev/null 2>&1 && echo yes") == "yes", f"no {name}: {self.user(ask + ' 2>&1')}"
 
+    def settings(self):
+        """GNOME's, as the user has them."""
+        return self.user("dconf dump /org/gnome/desktop/")
+
+    def lend(self, state="~/.local/state"):
+        """Dwerg writes into GNOME's settings what the user has set in its own."""
+        self.user("mkdir -p ~/.config/dwerg; printf '[appearance]\nstyle = \"dark\"\n[fonts]\ninterface = \"Adwaita Sans 14\"\n' >~/.config/dwerg/settings.toml")
+        read = "dconf read /org/gnome/desktop/interface"
+        self.until("GNOME's settings are lent", f"""[ -e {state}/dwerg/gnome-before.toml ] && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
+
     def check_nothing_is_left(self, before):
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
@@ -194,9 +243,14 @@ def a_logout(m):
 
 
 def every_end_leaves_nothing(m):
-    """However the session ends, the login screen is back and the user's systemd as it was."""
+    """However the session ends, the login screen is back, and the user's systemd and GNOME's settings are as they were."""
+    # One that the user has set and one that is as GNOME has it.
+    m.user("dconf write /org/gnome/desktop/interface/font-name \"'Adwaita Sans 12'\"; dconf reset /org/gnome/desktop/interface/gtk-theme")
+    settings = m.settings()
+    assert "Adwaita Sans 12" in settings, settings
     for end in (the_end_of_the_compositor, the_end_of_the_login, a_logout):
         m.log_in("dwerg")
+        m.lend()
         m.user(f"for i in $(seq {JOBS}); do systemd-run --user --quiet --collect true; done")
         begin = time.time()
         end(m)
@@ -204,6 +258,68 @@ def every_end_leaves_nothing(m):
         lab.say(f"{end.__name__}: the login screen is back after {time.time() - begin:.1f} s")
         m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
         m.check_nothing_is_left(m.before)
+        assert m.settings() == settings, m.settings()
+        m.user("rm ~/.config/dwerg/settings.toml")
+
+
+def a_state_folder_of_the_users_own(m):
+    """Its name is one of the login's variables, and those are taken back at the end too."""
+    settings = m.settings()
+    m.user("printf 'export XDG_STATE_HOME=$HOME/states\n' >>~/.bash_profile")
+    try:
+        m.log_in("dwerg")
+        m.lend("~/states")
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        assert m.settings() == settings, m.settings()
+        m.check_nothing_is_left(m.before)
+        assert not m.user("ls ~/states/dwerg/gnome-before.toml")
+    finally:
+        m.user("sed -i '/XDG_STATE_HOME/d' ~/.bash_profile; rm -rf ~/states ~/.config/dwerg/settings.toml")
+
+
+def gnome_gets_its_settings_back_after_a_power_cut(m):
+    """No step of the session's end ran."""
+    settings = m.settings()
+    m.guest.root("sync")
+    m.log_in("dwerg")
+    m.lend()
+    m.cut_the_power()
+    assert m.user(f"{IS_LENT} && echo yes") == "yes", "what GNOME had was not on the disk"
+    m.log_in("gnome")
+    m.until("GNOME's settings are its own", f"! {IS_LENT}")
+    assert m.settings() == settings, m.settings()
+    m.user("rm -f ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
+
+
+def removing_the_package_gives_gnome_its_settings_back(m):
+    """It says so when it cannot, during a session, and does it after a power cut, when the user has no bus either."""
+    settings = m.settings()
+    remove = "pacman -R --noconfirm dwerg 2>&1"
+    m.log_in("dwerg")
+    m.lend()
+    # What the user's shell runs may neither hold up the removal nor write to root's terminal.
+    m.user("cp ~/.bash_profile /tmp/profile; printf 'sleep 1000 &\\nprintf \"dwerg-give-back: \\\\033]0;x\\\\007\\\\n\"\\n' >>~/.bash_profile")
+    said = m.guest.root(f"{remove}; cp /tmp/profile /home/lab/.bash_profile; pkill -u lab -x sleep", timeout=60)
+    assert "\033" not in said, said
+    assert "/home/lab/.local/state/dwerg/gnome-before.toml" in said and "run: dwerg-give-back" in said, said
+    m.guest.root("sync")
+    m.cut_the_power()
+    m.install_package(m.package)
+    assert "Adwaita Sans 14" in m.settings(), "nothing was left to give back"
+    m.wait_for_login_screen()
+    m.guest.root("systemctl stop user@1000.service user-runtime-dir@1000.service; [ ! -e /run/user/1000 ]")
+    said = m.guest.root(remove)
+    assert "give" not in said, said
+    m.guest.root("systemctl start user@1000.service")
+    m.keep_systemd()
+    m.log_in("gnome")
+    assert m.settings() == settings, m.settings()
+    assert m.user(f"{IS_LENT} || echo no") == "no"
+    m.user("rm -f ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
 
 
 def gnome_starts_afterwards(m):
@@ -248,6 +364,43 @@ def it_goes_before_other_programs(m):
     first = sorted(line.split() for line in m.guest.root(policies).splitlines())
     assert [one[:3] for one in first] == [["RR", "1", pid], ["RR", "2", pid]] and first[0][3] == pid, first
     assert not m.guest.root("getcap /usr/bin/dwerg*"), "a program of ours has a right of its own"
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
+def a_report_says_nothing_of_the_user(m):
+    """What a user would send to somebody else, from a session with a program that has a name to look for."""
+    m.log_in("dwerg")
+    # Its title is "Window Marked", and its app id ends in the word as well.
+    opened = m.guest("app", program=m.guest.program, send={"open": "Marked"})["t"]
+    m.guest("wait-app", event={"event": "focus", "window": "Marked"}, after=opened)
+    # A start on a machine without a GPU can take the compositor so long that it is an ordinary program for some seconds.
+    m.until("it goes before other programs", "dwerg-session report | grep -q 'before all ordinary programs'")
+    said = m.user("dwerg-session report")
+    (OUT / "report").write_text(said + "\n")
+    assert "before all ordinary programs" in said and " frames, " in said and "shell: " in said, said
+    assert "compositor: this driver does not tell" in said, said
+    assert "where the time of the last" in said and "Dwerg's thread: " in said and "the longest times with an old picture" in said, said
+    stages = [float(took) for took in re.findall(r"^    (?:before it was begun|Dwerg's thread|the GPU|the display): .*, ([\d.]+) ms$", said, re.M)]
+    assert stages and max(stages) < 5000, said
+    host = m.guest.root("cat /etc/hostname /etc/machine-id").split()
+    assert m.guest.root("uname -r").strip() not in said, said
+    for word in ["lab", "/home", "Marked", *host]:
+        assert word.lower() not in said.lower(), f"{word!r} is in the report:\n{said}"
+    a_logout(m)
+    m.wait_for_login_screen()
+    assert "does not run" in m.user("dwerg-session report")
+
+
+def a_report_ends_no_session_that_starts(m):
+    """Several people ask for one from before the login on, all the time."""
+    m.user("rm -f /tmp/reports; for n in 1 2 3 4; do systemd-run --user --quiet --unit=asks-$n sh -c 'while :; do dwerg-session report >>/tmp/reports; done'; done")
+    try:
+        m.log_in("dwerg")
+        m.until("one has the frames", "grep -q 'where the time of the last' /tmp/reports")
+        m.check_parts()
+    finally:
+        m.user("systemctl --user stop 'asks-*'; rm -f /tmp/reports")
     a_logout(m)
     m.wait_for_login_screen()
 
@@ -442,8 +595,12 @@ def gnome_has_its_settings_back(m):
     m.wait_for_login_screen()
 
 
-TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, every_end_leaves_nothing,
-         gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays, what_cannot_be_read_keeps_nobody_in]
+TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
+         a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
+         gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
+         what_cannot_be_read_keeps_nobody_in]
+# After these there is none.
+OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 
 
@@ -456,6 +613,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("tests", nargs="*")
     parser.add_argument("--host", default="studio")
+    parser.add_argument("--package", type=Path, help="install this one with pacman, in place of a build of the programs")
+    parser.add_argument("--large-pages", action="store_true", help="in a kernel with pages of 16 KiB, as Apple's machines have")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     host = lab.Host(args.host)
@@ -464,17 +623,54 @@ def main():
     if not (run.WORK / "sysroot/usr/lib/crt1.o").exists():
         with lab.Guest(host, "--cold") as guest:
             run.libraries(guest)
-    programs = build()
+    programs = None if args.package else build()
     wanted = lambda tests: [t for t in tests if not args.tests or any(part in t.__name__ for part in args.tests)]
-    for tests, options in ((wanted(TESTS), []), (wanted(WITH_TWO_GPUS), ["--gpus 2"])):
+    for tests, options in ((wanted(TESTS + (OF_THE_PACKAGE if args.package else [])), []), (wanted(WITH_TWO_GPUS), ["--gpus 2"])):
         if tests:
             with lab.Guest(host, "--cold", *options) as guest:
-                in_guest(guest, programs, tests)
+                in_guest(guest, programs, args.package, args.large_pages, tests)
 
 
-def in_guest(guest, programs, tests):
-    machine = Machine(guest)
-    machine.install(programs)
+def large_pages(guest):
+    """Goes on in a kernel whose pages are as large as on Apple's machines, with the same disk."""
+    folder = run.WORK / "16k"
+    folder.mkdir(parents=True, exist_ok=True)
+    guest.root("mkdir -p /root/kernel")
+    for part, checksum in LARGE_PARTS.items():
+        file = folder / Path(part).name
+        if not file.exists():
+            new = file.with_suffix(".new")
+            subprocess.run(["curl", "-sfL", "--retry", "3", "-o", new, LARGE_FROM + part.replace("+", "%2B")], check=True)
+            new.rename(file)
+        if hashlib.sha256(file.read_bytes()).hexdigest() != checksum:
+            raise SystemExit(f"{file} is not what it was")
+        subprocess.run([*guest.ssh, "cd /root/kernel && cat >part.deb && ar x part.deb && tar -xf data.tar.* && rm part.deb data.tar.*"],
+                       input=file.read_bytes(), check=True)
+    prepared = subprocess.run([*guest.ssh, f"""exec 2>&1; set -e; cd /root/kernel
+cp -r usr/lib/modules/{LARGE} /usr/lib/modules/; mv usr/lib/modules/{LARGE}/vmlinuz .; depmod {LARGE}
+mkinitcpio -k {LARGE} -g /root/kernel/initramfs | grep -i error || true
+python3 - <<'end'
+{KEXEC}end"""], capture_output=True, text=True)
+    if prepared.returncode:
+        raise SystemExit(f"the kernel with large pages does not load:\n{prepared.stdout}")
+    guest.labd.terminate()
+    subprocess.run([*guest.ssh, "systemd-run --quiet --on-active=1 --timer-property=AccuracySec=1ms systemctl kexec --force --force"], check=True)
+    time.sleep(5)
+    guest.push()
+    if guest.root("getconf PAGESIZE").strip() != "16384":
+        raise SystemExit("the guest is still in its first kernel")
+    lab.say("the guest has pages of 16 KiB")
+
+
+def in_guest(guest, programs, package, large, tests):
+    if large:
+        large_pages(guest)
+    machine = Machine(guest, large)
+    machine.package = package
+    if package:
+        machine.install_package(package)
+    else:
+        machine.install(programs)
     machine.before = machine.environment()
     for test in tests:
         begin = time.time()

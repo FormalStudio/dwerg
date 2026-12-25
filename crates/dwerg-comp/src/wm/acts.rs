@@ -118,6 +118,7 @@ impl State {
         }
         let reason = if at.is_some() { Reason::Pointer } else { Reason::Key };
         let at = at.unwrap_or(Point::new(window.rect.x, window.rect.y));
+        self.end_held(Reason::Desktop);
         self.want_menu(id, self.can(id), at, reason);
     }
 }

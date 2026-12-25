@@ -330,7 +330,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 ### Displays
 
 `vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
-`white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. All shown except `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
+`white-point`, `hdr-gain`, `safe-area`, `oled`, `profile` and `layout`, which is shown with the layouts under Windows and tiling. Of these `make`, `model`, `serial` and `connector` say which monitor it is for, and one with a connector alone is for whatever nothing else is said of. All shown except them, `safe-area` and `hdr-gain`. From S and O. Plugins may read `scale`, `rate` and `place` and set nothing: a new mode
 goes black for a moment, which is a dropped frame.
 
 With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that never leaves is what such a panel wears out around.

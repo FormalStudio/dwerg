@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use dwerg_comp::bus::{News, Teller};
 use zbus::{Connection, export::ordered_stream::OrderedStreamExt, proxy, zvariant::OwnedObjectPath};
 
-use crate::{Facts, first};
+use crate::{Facts, first, woken};
 
 #[proxy(
     interface = "org.freedesktop.login1.Manager",
@@ -61,7 +61,7 @@ pub async fn serve(
                 }
                 told = Some(locked);
             }
-            facts.changed().await?;
+            woken(&facts.changed).await?;
         }
     };
     first(listens, tells).await

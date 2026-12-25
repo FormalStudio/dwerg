@@ -39,7 +39,7 @@ pub fn open(display: DisplayId, desktop: Entity<Desktop>, cx: &mut App) -> anyho
         Search { desktop, field, surface: None }
     });
     let size = Look::of(cx).overview.entry_size();
-    let options = SurfaceOptions { role: Role::Search, name: "", display: Some(display), size };
+    let options = SurfaceOptions { role: Role::Search, name: "".into(), display: Some(display), size };
     let (view, heard) = (search.clone(), search.downgrade());
     let listener = move |event, cx: &mut App| {
         // While it closes it still shows what was looked for.

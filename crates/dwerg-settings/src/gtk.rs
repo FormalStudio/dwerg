@@ -164,6 +164,8 @@ struct Places {
     ledger: PathBuf,
     /// Locked by each session for as long as it lives.
     session: PathBuf,
+    /// Where `dconf` keeps what the user has set.
+    values: PathBuf,
 }
 
 impl Places {
@@ -171,12 +173,15 @@ impl Places {
         let missing = |what: &str| io::Error::new(ErrorKind::NotFound, what);
         let kept = crate::kept_file(variable).ok_or_else(|| missing("neither XDG_STATE_HOME nor HOME is set"))?;
         let session = variable("XDG_RUNTIME_DIR").ok_or_else(|| missing("XDG_RUNTIME_DIR is not set"))?;
+        let config = variable("XDG_CONFIG_HOME").map(PathBuf::from).filter(|folder| folder.is_absolute());
+        let config = config.or_else(|| Some(PathBuf::from(variable("HOME")?).join(".config")));
         let programs = variable("PATH").unwrap_or_default();
         let dconf = std::env::split_paths(&programs).map(|folder| folder.join("dconf")).find(|dconf| dconf.is_file());
         Ok(Self {
             dconf: dconf.unwrap_or_else(|| "dconf".into()),
             ledger: kept.with_file_name("gnome-before.toml"),
             session: Path::new(&session).join("dwerg-gnome.lock"),
+            values: config.unwrap_or_else(|| "/".into()).join("dconf"),
         })
     }
 
@@ -203,6 +208,14 @@ impl Places {
             text => toml::from_str(&text?)
                 .map_err(|error| io::Error::other(format!("{}: {}", self.ledger.display(), error.message()))),
         }
+    }
+
+    /// Like [`Self::write`] after a key was given back, which has to be on the disk first: after a power cut in between
+    /// nobody would know any more what the key had.
+    fn write_after_giving_back(&self, ledger: &Ledger) -> io::Result<()> {
+        let there = self.values.ancestors().find_map(|folder| File::open(folder).ok());
+        there.map(rustix::fs::syncfs).transpose()?;
+        self.write(ledger)
     }
 
     /// It is on the disk when this returns.
@@ -434,7 +447,7 @@ impl Bridge {
             }
             wanted.contains_key(name) || locked.contains(name)
         });
-        self.places.write(&ledger)?;
+        self.places.write_after_giving_back(&ledger)?;
         told(&bad)?;
         self.locked = locked;
         self.said = Some(wanted);
@@ -467,9 +480,14 @@ pub fn give_back(variable: impl Fn(&str) -> Option<OsString>) -> io::Result<Opti
     let writes: BTreeMap<_, _> = ledger.iter().map(|(name, lent)| (name.clone(), lent.before.clone())).collect();
     let bad = places.put(&writes, &lock)?;
     kept.extend(ledger.into_iter().filter(|(name, _)| bad.contains_key(name)));
-    places.write(&kept)?;
+    places.write_after_giving_back(&kept)?;
     told(&bad)?;
     Ok(Some(writes.len()))
+}
+
+/// Where it is written down what the keys had, for as long as any is lent. `variable` is the environment.
+pub fn lent_file(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Places::of(&variable).ok().map(|places| places.ledger).filter(|ledger| ledger.exists())
 }
 
 /// A value as GLib reads it.

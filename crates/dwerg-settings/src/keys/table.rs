@@ -129,17 +129,13 @@ pub(super) static ROWS: &[Row] = &[
     told("help", "Help", InOverview, &["Super+F1"]).gnome(Gnome::whole(media!("help"))).waits("2F"),
     // Windows
     cycle(Cycle::AltTab, false, "alt-tab", "Switch with Alt+Tab", &["Alt+Tab"])
-        .gnome(Gnome::apart(wm!("switch-applications", "switch-windows")))
-        .waits("2C"),
+        .gnome(Gnome::apart(wm!("switch-applications", "switch-windows"))),
     cycle(Cycle::AltTab, true, "alt-tab-back", "Switch with Alt+Tab, Backwards", &["Alt+Shift+Tab"])
-        .gnome(Gnome::apart(wm!("switch-applications-backward", "switch-windows-backward")))
-        .waits("2C"),
+        .gnome(Gnome::apart(wm!("switch-applications-backward", "switch-windows-backward"))),
     cycle(Cycle::SuperTab, false, "super-tab", "Switch with Super+Tab", &["Super+Tab"])
-        .gnome(Gnome::apart(wm!("switch-applications", "switch-windows")))
-        .waits("2C"),
+        .gnome(Gnome::apart(wm!("switch-applications", "switch-windows"))),
     cycle(Cycle::SuperTab, true, "super-tab-back", "Switch with Super+Tab, Backwards", &["Super+Shift+Tab"])
-        .gnome(Gnome::apart(wm!("switch-applications-backward", "switch-windows-backward")))
-        .waits("2C"),
+        .gnome(Gnome::apart(wm!("switch-applications-backward", "switch-windows-backward"))),
     cycle(
         Cycle::OfApp,
         false,
@@ -147,8 +143,7 @@ pub(super) static ROWS: &[Row] = &[
         "Switch Windows of an App",
         &["Super+AboveTab", "Alt+AboveTab"],
     )
-    .gnome(Gnome::whole(wm!("switch-group")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("switch-group"))),
     cycle(
         Cycle::OfApp,
         true,
@@ -156,17 +151,13 @@ pub(super) static ROWS: &[Row] = &[
         "Switch Windows of an App, Backwards",
         &["Super+Shift+AboveTab", "Alt+Shift+AboveTab"],
     )
-    .gnome(Gnome::whole(wm!("switch-group-backward")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("switch-group-backward"))),
     cycle(Cycle::Windows, false, "cycle-windows", "Switch Windows at Once", &["Alt+Escape"])
-        .gnome(Gnome::whole(wm!("cycle-windows")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("cycle-windows"))),
     cycle(Cycle::Windows, true, "cycle-windows-back", "Switch Windows at Once, Backwards", &["Alt+Shift+Escape"])
-        .gnome(Gnome::whole(wm!("cycle-windows-backward")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("cycle-windows-backward"))),
     cycle(Cycle::WindowsOfApp, false, "cycle-windows-of-app", "Switch Windows of an App at Once", &["Alt+F6"])
-        .gnome(Gnome::whole(wm!("cycle-group")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("cycle-group"))),
     cycle(
         Cycle::WindowsOfApp,
         true,
@@ -174,11 +165,10 @@ pub(super) static ROWS: &[Row] = &[
         "Switch Windows of an App at Once, Backwards",
         &["Alt+Shift+F6"],
     )
-    .gnome(Gnome::whole(wm!("cycle-group-backward")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("cycle-group-backward"))),
     cycle(Cycle::Regions, false, "switch-regions", "Switch Between Bar, Dash and Desktop", &["Ctrl+Alt+Tab"])
         .gnome(Gnome::whole(wm!("switch-panels")))
-        .waits("2C"),
+        .waits("4D"),
     cycle(
         Cycle::Regions,
         true,
@@ -187,7 +177,7 @@ pub(super) static ROWS: &[Row] = &[
         &["Ctrl+Alt+Shift+Tab"],
     )
     .gnome(Gnome::whole(wm!("switch-panels-backward")))
-    .waits("2C"),
+    .waits("4D"),
     cycle(
         Cycle::RegionsAtOnce,
         false,
@@ -196,7 +186,7 @@ pub(super) static ROWS: &[Row] = &[
         &["Ctrl+Alt+Escape"],
     )
     .gnome(Gnome::whole(wm!("cycle-panels")))
-    .waits("2C"),
+    .waits("4D"),
     cycle(
         Cycle::RegionsAtOnce,
         true,
@@ -205,7 +195,7 @@ pub(super) static ROWS: &[Row] = &[
         &["Ctrl+Alt+Shift+Escape"],
     )
     .gnome(Gnome::whole(wm!("cycle-panels-backward")))
-    .waits("2C"),
+    .waits("4D"),
     row(Close, "close", "Close Window", OnWindows, &["Alt+F4"]).gnome(Gnome::whole(wm!("close"))),
     row(Minimise, "minimise", "Minimize Window", OnWindows, &["Super+h"]).gnome(Gnome::whole(wm!("minimize"))),
     free(Maximise, "maximise", "Maximize Window", &["Super+Up", "Super+KP_5"])
@@ -233,7 +223,7 @@ pub(super) static ROWS: &[Row] = &[
     free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"]),
     free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"]),
     // Tiling layouts
-    row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]).waits("2S"),
+    row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]),
     row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),
     tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]),
     tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]),

@@ -213,7 +213,7 @@ pub fn open(
 ) -> anyhow::Result<Entity<Dash>> {
     let dash = cx.new(|cx| Dash::new(display, desktop, apps, largest, cx));
     let first = dash.read(cx).window_size(Grid::new(1.), cx);
-    let options = SurfaceOptions { role: Role::Dash, name: "", display: Some(display), size: first };
+    let options = SurfaceOptions { role: Role::Dash, name: "".into(), display: Some(display), size: first };
     let view = dash.clone();
     let surface = open_surface(cx, options, |_, _| {}, move |_, _| view)?;
     dash.update(cx, |dash, _| (dash.surface, dash.asked) = (Some(surface), first));

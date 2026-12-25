@@ -77,12 +77,12 @@ fn it_opens_under_the_pointer_and_a_press_outside_closes_it() {
 
 #[test]
 fn it_goes_with_its_window() {
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     let own = state(&stage);
     open_by_key(&stage);
     stage.key(DOWN);
     stage.windows[0].toplevel.set_maximized();
-    stage.app.sync();
+    stage.app.borrow_mut().sync();
     stage.settle();
     assert_eq!(state(&stage)[2], 960.);
     stage.key(ENTER);
@@ -90,8 +90,8 @@ fn it_goes_with_its_window() {
     assert_eq!(state(&stage), own, "the row says and does the other thing by now");
 
     open_by_key(&stage);
-    let _other = stage.app.window("org.example.Other", (200, 100), 0xff40_4040);
-    stage.app.sync();
+    let _other = stage.app.borrow_mut().window("org.example.Other", (200, 100), 0xff40_4040);
+    stage.app.borrow_mut().sync();
     stage.rest(|report| !is_open(report));
     stage.settle();
     assert!(!is_open(&stage.desk.report()), "another one is in use");
@@ -99,10 +99,10 @@ fn it_goes_with_its_window() {
 
 #[test]
 fn it_closes_with_its_window() {
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     open_by_key(&stage);
     stage.windows[0].toplevel.destroy();
-    stage.app.sync();
+    stage.app.borrow_mut().sync();
     stage.settle();
     assert!(!is_open(&stage.desk.report()));
 }
@@ -143,7 +143,7 @@ fn each_row_is_what_it_says() {
         stage.settle();
     };
     // Always on Top: another window that opens there comes to lie behind it.
-    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
     choose(&stage, 4);
     let [left, top, ..] = state(&stage);
     let wish = |place| Command::Wish {
@@ -154,8 +154,8 @@ fn each_row_is_what_it_says() {
         focus: true,
     };
     stage.desk.control(&wish((left, top)));
-    let _other = stage.app.window("org.example.Other", (400, 300), 0xff20_2020);
-    stage.app.sync();
+    let _other = stage.app.borrow_mut().window("org.example.Other", (400, 300), 0xff20_2020);
+    stage.app.borrow_mut().sync();
     stage.settle();
     assert!(is_seen(&stage));
     go(&stage, NEXT);

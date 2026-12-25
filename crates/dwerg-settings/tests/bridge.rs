@@ -446,3 +446,30 @@ fn a_key_that_is_locked_while_it_is_lent_goes_back_when_it_can() {
     assert_eq!(end(&gnome), 1);
     assert_eq!((gnome.own(), gnome.ledger()), (before, None));
 }
+
+/// After a power cut in between, nobody would know what the keys had.
+#[test]
+fn what_is_given_back_is_on_the_disk_before_it_is_forgotten() {
+    const UNLINK: &str = if cfg!(target_arch = "x86_64") { "catch syscall unlink" } else { "catch syscall unlinkat" };
+    let gnome = gnome();
+    drop(begin(&gnome, HERE));
+    let environment = gnome.session("GNOME");
+    let names = ["HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_DATA_DIRS"];
+    // The script that stands in for `dconf` needs the system's programs too.
+    let mut path = environment("PATH").unwrap();
+    path.push(":");
+    path.push(std::env::var_os("PATH").unwrap());
+    let traced = std::process::Command::new("/usr/bin/gdb")
+        .args(["-batch", "-ex", "set confirm off", "-ex", "catch syscall syncfs", "-ex", UNLINK])
+        .args((0..40).flat_map(|n| ["-ex", if n == 0 { "run" } else { "continue" }]))
+        .arg(env!("CARGO_BIN_EXE_dwerg-give-back"))
+        .envs(names.iter().filter_map(|name| Some((name, environment(name)?))))
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&traced.stdout);
+    let lines: Vec<_> = text.lines().collect();
+    let last = |what: &str| lines.iter().rposition(|line| line.contains("(call to") && line.contains(what));
+    let (synced, forgotten) = (last("syncfs"), last("unlink"));
+    assert!(synced.is_some() && synced < forgotten, "{text}{}", String::from_utf8_lossy(&traced.stderr));
+}

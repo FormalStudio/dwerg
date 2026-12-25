@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1, OutputFlags, OverviewState, Question as About};
-pub use dwerg_protocol::client::dwerg_desktop_v1::{WindowAction, WindowState};
+pub use dwerg_protocol::client::dwerg_desktop_v1::{SwitcherMode, WindowAction, WindowState};
 use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
@@ -63,6 +63,8 @@ pub struct Window {
     pub above: bool,
     /// Whether it is on every workspace of its output.
     pub sticky: bool,
+    /// Whether its app does not answer.
+    pub hanging: bool,
 }
 
 /// A keyboard layout.
@@ -129,6 +131,8 @@ pub struct Desktop {
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
+    /// What the key that chooses a layout for windows has selected last: the workspace and the layout's name.
+    pub selected: Option<(u32, String)>,
     /// Where the overview is or is going.
     pub overview: Overview,
     /// Whether it is on its way there.
@@ -146,11 +150,32 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 
+/// The compositor is to open a surface that is not there: its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted(pub String);
+
+impl EventEmitter<Wanted> for Desktop {}
+
 /// The menu of a window is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuOf(pub u32);
 
 impl EventEmitter<MenuOf> for Desktop {}
+
+/// What the switcher is at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Switching {
+    /// The window that is selected.
+    pub window: u32,
+    /// All that it goes through, in this order.
+    pub windows: Vec<u32>,
+    /// How many of them each app has, or 1 for each window.
+    pub counts: Vec<u32>,
+    /// Whether it goes through apps, the windows of one or all windows.
+    pub mode: SwitcherMode,
+}
+
+impl EventEmitter<Switching> for Desktop {}
 
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -171,9 +196,14 @@ impl Desktop {
         let commands = surface::desktop(cx, move |event, cx| {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
+                DesktopEvent::Wanted { name, .. } => cx.emit(Wanted(name)),
                 DesktopEvent::WindowMenu { window, can } => {
                     desktop.can = Some(WindowAction::from_bits_truncate(can.into()));
                     cx.emit(MenuOf(window));
+                }
+                DesktopEvent::Switcher { window, windows, counts, mode: WEnum::Value(mode) } => {
+                    let numbers = |bytes: &[u8]| bytes.as_chunks().0.iter().copied().map(u32::from_ne_bytes).collect();
+                    cx.emit(Switching { window, windows: numbers(&windows), counts: numbers(&counts), mode });
                 }
                 event => {
                     if desktop.apply(event) {
@@ -217,6 +247,7 @@ impl Desktop {
                     maximized: is(WindowState::Maximized),
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
+                    hanging: is(WindowState::Hanging),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -246,6 +277,10 @@ impl Desktop {
             }
             DesktopEvent::ActiveLayout { index } => {
                 self.layout = index as usize;
+                return true;
+            }
+            DesktopEvent::LayoutSelected { workspace, layout } => {
+                self.selected = Some((workspace, layout));
                 return true;
             }
             DesktopEvent::Overview { state } | DesktopEvent::OverviewSettled { state } => {
@@ -324,9 +359,29 @@ impl Desktop {
         self.command(|desktop| desktop.set_layout(next as u32));
     }
 
+    /// Has the windows of a workspace laid out in another way.
+    pub fn lay_out(&self, workspace: u32, layout: &str) {
+        self.command(|desktop| desktop.set_workspace_layout(workspace, Some(layout.to_owned())));
+    }
+
     /// Goes to a window.
     pub fn activate(&self, window: u32) {
         self.command(|desktop| desktop.activate_window(window));
+    }
+
+    /// Has the switcher at another window.
+    pub fn select(&self, window: u32) {
+        self.command(|desktop| desktop.select_window(window));
+    }
+
+    /// Gives a window that hangs more time.
+    pub fn wait_for(&self, window: u32) {
+        self.command(|desktop| desktop.wait_for_window(window));
+    }
+
+    /// Ends the app of a window that hangs.
+    pub fn end(&self, window: u32) {
+        self.command(|desktop| desktop.end_window(window));
     }
 
     /// Asks a window to close.

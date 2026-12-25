@@ -53,7 +53,7 @@
       <entry name="popup" value="2" summary="one panel under the bar or at the caret. One is open at a time"/>
       <entry name="banner" value="3" summary="a notification under the bar"/>
       <entry name="osd" value="4" summary="volume, brightness and the like. One for each output"/>
-      <entry name="switcher" value="5" summary="the window and app switcher"/>
+      <entry name="switcher" value="5" summary="the window and app switcher, and the choice of a layout"/>
       <entry name="grid_page" value="6" summary="one page of the app grid, named by its number from 0"/>
       <entry name="search" value="7" summary="the overview's search entry and results"/>
       <entry name="labels" value="8" summary="names, icons and close buttons of the window previews"/>
@@ -61,6 +61,8 @@
       <entry name="bar_item" value="10" summary="an item in the panel that can wrap round the notch"/>
       <entry name="drag_icon" value="11" summary="what the pointer carries during a drag"/>
       <entry name="lock" value="12" summary="all there is to see of a locked output"/>
+      <entry name="window_dialog" value="13"
+             summary="a question about one window, in the middle of it and as if part of it. Named by the window's number"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -76,7 +78,8 @@
         first configure.
 
         With an output, the surface is for that one only. Without one it is on the output in use and goes with it,
-        which popup, banner, switcher, dialog and drag_icon can do; for the other roles that is needs_output. When
+        which popup, banner, switcher, dialog and drag_icon can do; for the other roles that is needs_output. A
+        window_dialog is made without one too, and goes with its window. When
         the output in use changes while the surface is closed, it gets wl_surface.enter, the new scale, bounds and a
         configure, and the shell draws it again. If it is opened before that picture is there, the one it has is shown
         at the right size until the new one arrives.
@@ -729,6 +732,8 @@
       <entry name="above" value="8" summary="kept over other windows"/>
       <entry name="sticky" value="16" summary="on every workspace of its output"/>
       <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
+      <entry name="hanging" value="64"
+             summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">
@@ -797,6 +802,20 @@
       <arg name="window" type="uint"/>
     </request>
 
+    <request name="wait_for_window">
+      <description summary="give a window that hangs more time">
+        It is not hanging any more, and is again when its app has not answered in another 5 s.
+      </description>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="end_window">
+      <description summary="end the app of a window that hangs">
+        The process is killed, with all of its windows. Ignored for a window that does not hang.
+      </description>
+      <arg name="window" type="uint"/>
+    </request>
+
     <request name="set_window_state">
       <description summary="turn one state of a window on or off"/>
       <arg name="window" type="uint"/>
@@ -856,6 +875,24 @@
         is on the screen.
       </description>
       <arg name="serial" type="uint" summary="of the wallpaper this answers, or 0 for a change of theme"/>
+    </request>
+
+    <request name="set_workspace_layout">
+      <description summary="lay out the windows of a workspace in another way">
+        The choice stays with the workspace, also on another output. Without one the workspace has the layout of its
+        output. This closes the choice that a key has open. A name that is not known is ignored.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
+    </request>
+
+    <request name="set_output_layout">
+      <description summary="lay out the windows of an output in another way">
+        For its workspaces without a choice of their own, also those made later. It is kept for the monitor until the
+        session ends. A name that is not known is ignored.
+      </description>
+      <arg name="output" type="uint"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for what those say"/>
     </request>
 
     <request name="answer">
@@ -952,10 +989,12 @@
       <description summary="what the switcher has selected">
         Sent before the switcher's update and with each further key. The compositor changes the window by itself when
         the key is let go, whether the switcher is on screen by then or not. The windows are all that it goes through, in
-        their order. With the mode apps or app_windows those of one app are together, the one used last first.
+        their order. With the mode apps or app_windows those of one app are together, the one used last first. Which
+        those are is said by counts, since a program need not say an app id.
       </description>
       <arg name="window" type="uint"/>
       <arg name="windows" type="array" summary="32 bits for each"/>
+      <arg name="counts" type="array" summary="how many of them each app has, or 1 for each window, 32 bits each"/>
       <arg name="mode" type="uint" enum="switcher_mode"/>
     </event>
 
@@ -1046,6 +1085,25 @@
 
     <event name="done">
       <description summary="the model is whole again"/>
+    </event>
+
+    <event name="workspace_layout">
+      <description summary="how the windows of a workspace are laid out">
+        Sent in the group of the workspace when it is new, and when it changes. "free", "dwindle" and "scrolling" are
+        always there; others can come from plugins.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" summary="as in the settings"/>
+      <arg name="own" type="uint" summary="1 when it was chosen for this workspace, 0 when it is that of its output"/>
+    </event>
+
+    <event name="layout_selected">
+      <description summary="what the key that chooses a layout has selected">
+        Sent before the update of the switcher named window-layout, and with each further key. The compositor changes
+        the layout by itself when the keys held with it are let go, whether the switcher is on screen by then or not.
+      </description>
+      <arg name="workspace" type="uint"/>
+      <arg name="layout" type="string" summary="as in the settings"/>
     </event>
   </interface>
 </protocol>

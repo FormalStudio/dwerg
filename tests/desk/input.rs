@@ -11,8 +11,11 @@ mod inhibit;
 pub mod keys;
 mod layouts;
 mod overlays;
+pub mod pen;
 mod scroll;
+mod silent;
 mod table;
+pub mod typed;
 mod uinput;
 
 use dwerg_comp::control::Command;

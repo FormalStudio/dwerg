@@ -76,6 +76,7 @@ use crate::{
     work::{Done, FORMATS, Lock, Preparation, Refusal, Work, now},
 };
 
+pub use crate::signals::hold as hold_signals;
 #[cfg(feature = "test-control")]
 pub use crate::{priority::is_raised, work::would_light};
 
