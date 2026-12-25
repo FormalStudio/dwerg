@@ -71,7 +71,12 @@ impl State {
         let on = layout.active_workspace(output)?;
         let edge =
             snap(layout.output(output)?, at, self.settings.tiling.edges).filter(|_| !self.holds_window(Holder::Keys));
-        if layout.is_free(on) || edge == Some(Snap::Maximized) {
+        if layout.is_free(on) {
+            // With Ctrl it goes among those that are tiled there.
+            let among = self.holds_ctrl().then(|| layout.over(window, on, at)).flatten();
+            return among.map(Snap::Place).or(edge);
+        }
+        if edge == Some(Snap::Maximized) {
             return edge;
         }
         // The user points at what is seen, and a strip may still be on its way.
@@ -83,8 +88,12 @@ impl State {
     /// Whether a window in the hand goes among those that are laid out. Ctrl turns it round, except for the keys, which go
     /// in small steps with it.
     pub(super) fn is_for_a_tile(&self, window: WindowId) -> bool {
+        self.desktop.layout().floats(window) == self.holds_ctrl()
+    }
+
+    fn holds_ctrl(&self) -> bool {
         let ctrl = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().ctrl);
-        self.desktop.layout().floats(window) == (ctrl && !self.holds_window(Holder::Keys))
+        ctrl && !self.holds_window(Holder::Keys)
     }
 
     /// A key went down or up, and may have been Ctrl.

@@ -9,7 +9,7 @@ use std::{
 use crate::{
     Arrangement, Ask, Axis, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets,
     Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Rules, Scroll, Side, Size, Spot, Step, Tile,
-    WindowId, WorkspaceId, tiles::nearest,
+    Window, WindowId, WorkspaceId, tiles::nearest,
 };
 
 /// The windows of a workspace, laid out.
@@ -328,6 +328,24 @@ impl Desktop {
         laid.tile(id).filter(|_| there).map(|(tile, _)| tile)
     }
 
+    /// The open room next to a snapped window in its group, and its place. None while another group has a window there.
+    pub fn room_beside(&self, id: WindowId) -> Option<(Tile, Rect)> {
+        self.tile(id)?;
+        let on = self.windows.get(&id)?.workspace;
+        let Arrangement::Free { groups } = self.arrangement(on)? else { return None };
+        let whole = Rect::new(0., 0., 1., 1.);
+        let room = groups.iter().find(|group| group.contains(id))?.room_beside(id, whole)?;
+        let area = self.output_under(on)?.work_area();
+        let [left, right] = [room.x, room.x + room.width].map(|x| (area.x + x * area.width).round());
+        let [top, bottom] = [room.y, room.y + room.height].map(|y| (area.y + y * area.height).round());
+        let rect = Rect::new(left, top, right - left, bottom - top);
+        let is_taken = |window: &Window| {
+            let (across, down) = (window.rect.center().x, window.rect.center().y);
+            window.workspace == on && self.tile(window.id).is_some() && rect.contains(Point::new(across, down))
+        };
+        (!self.windows.values().any(is_taken)).then(|| (Tile::nearest(room, whole), rect))
+    }
+
     /// The tile that the focus or a window goes to in a direction: the nearest one that shares a part of that side, and
     /// among several the one used last. From a window that floats it is the nearest one from its middle, or the one under
     /// that. None at the end of a tree or a strip, and among free windows.
@@ -414,7 +432,7 @@ impl Desktop {
     }
 
     /// The windows that are snapped together with one.
-    pub(crate) fn group(&self, id: WindowId) -> Vec<WindowId> {
+    pub fn group(&self, id: WindowId) -> Vec<WindowId> {
         let arrangement = self.windows.get(&id).and_then(|window| self.arrangement(window.workspace));
         let Some(Arrangement::Free { groups }) = arrangement else { return Vec::new() };
         groups.iter().find(|group| group.contains(id)).map(Node::windows).unwrap_or_default()
