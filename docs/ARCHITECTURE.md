@@ -639,6 +639,7 @@ input event -> main thread, stamped with its kernel time
   deadlines of each output, first over the GPU and then over the thread, with the slowest of the last 32 frames as the cost (`crates/dwerg-comp/src/latch.rs`, first tried in the spike). Outputs on
   two GPUs share the thread and not the GPU, so there each GPU has a queue of its own in the plan. A window
   that spans both gets callbacks from the faster one that is awake, and the scale of the one that shows most of it.
+* **A display that was just lit gives way** for 500 ms: its frames are planned into what the others leave (`Job::gives_way`), so no frame of a display that stays begins earlier for it and shows older input. Its first picture keeps the GPU as a frame does, and that time is not learned as the cost of the next one.
 * **An output with a frame pending is not in the plan** until the fence of that frame signals. The fence is a source of the event loop, so nothing waits for it. Without this rule an output whose GPU
   was held up stayed first in the queue, and the other GPU's screen missed 236 frames of 1.3 ms each. With it, 3.
 * **The cost is learned for each GPU,** and the first frame after a rest has a record of its own. The Intel chip took 9 to 11 ms for a frame of 1.4 ms when it had to wake up, so a screen that

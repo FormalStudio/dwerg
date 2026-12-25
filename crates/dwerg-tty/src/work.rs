@@ -366,6 +366,11 @@ impl Drawn {
         Ok(Self { picture, fence, drawn_under })
     }
 
+    /// Another handle of what says when the GPU is done with it, unless it is.
+    pub fn fence(&self) -> Option<OwnedFd> {
+        self.fence.as_ref()?.try_clone().ok()
+    }
+
     /// Waits for the GPU, before the kernel's locks are taken that other displays need for their frames.
     fn wait(&self) {
         let Some(fence) = &self.fence else { return };

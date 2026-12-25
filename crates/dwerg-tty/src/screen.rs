@@ -92,6 +92,10 @@ pub struct Drawn {
 /// How long the pointer waits for the next picture of a game on a display with a variable rate, since the last one.
 const HELD: Duration = Duration::from_millis(25);
 
+/// How long a display that was just lit gives way to the others. Its frames are not cheap yet and nobody knows what they cost,
+/// and one of them a refresh later is seen by nobody. Not longer, for it would come last for good on a GPU without room.
+const NEW: Duration = Duration::from_millis(500);
+
 /// How long after a frame the next one counts as the first after a rest, in refreshes.
 const REST: u32 = 4;
 
@@ -114,6 +118,8 @@ pub struct Screen {
     pub shown_at: Time,
     /// When a picture that was different was seen last. A display with a variable rate counts from there.
     flipped_at: Time,
+    /// When the picture was seen that its mode was set with.
+    lit_at: Time,
     /// What the next frame is, by the last plan.
     kind: Kind,
     /// The picture its mode was set with, until another one is seen.
@@ -211,6 +217,7 @@ impl Screen {
             early: None,
             shown_at: Time::ZERO,
             flipped_at: Time::ZERO,
+            lit_at: Time::ZERO,
             kind: Kind::Follows,
             picture: None,
             first: None,
@@ -275,6 +282,7 @@ impl Screen {
             needs,
             margin: self.costs.margin().max(needs).max(ahead.unwrap_or_default()),
             at_once: wanted.begins == Begins::AtOnce,
+            gives_way: now < self.lit_at + NEW,
         })
     }
 
@@ -533,6 +541,8 @@ impl Screen {
             self.did.refused += u64::from(refused);
             self.did.variable += u64::from(self.varies());
             self.did.variable_refused = self.vrr.refused();
+        } else {
+            self.lit_at = at;
         }
         Some((flight, at))
     }

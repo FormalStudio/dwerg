@@ -144,7 +144,8 @@ impl Waits {
 impl State {
     /// Looks whether the session still waits for a display that it began with.
     pub(super) fn look_at_start(&mut self) {
-        let waits = self.outputs.with_coming().into_iter().any(|id| self.outputs.is_new(id)) || self.backend.brings_more();
+        let waits =
+            self.outputs.with_coming().into_iter().any(|id| self.outputs.is_new(id)) || self.backend.brings_more();
         self.outputs.held.has_begun |= !waits && !self.outputs.held.is_new();
     }
 

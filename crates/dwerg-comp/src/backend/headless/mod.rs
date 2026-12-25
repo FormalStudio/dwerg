@@ -173,7 +173,8 @@ impl Screen {
         let (output, device, free, needs) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
         let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
         let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
-        let job = Job { output, device, pace, pending: None, free, thread, gpu, usual, needs, margin, at_once };
+        let (pending, gives_way) = (None, false);
+        let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }

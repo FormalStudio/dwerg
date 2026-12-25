@@ -11,6 +11,7 @@
 mod clock;
 mod displays;
 mod fence;
+mod gpu;
 mod monitor;
 mod planes;
 mod priority;
@@ -219,7 +220,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         wishes,
         tell,
         handle: handle.clone(),
-        idle_since: Time::ZERO,
+        gpu: gpu::Gpu::default(),
         going: None,
         lock: Lock::default(),
         report,
@@ -373,8 +374,7 @@ struct Tty {
     wishes: Vec<(String, Wish)>,
     tell: Sender<Done>,
     handle: LoopHandle<'static, State>,
-    /// When the GPU was done with the last frame.
-    idle_since: Time,
+    gpu: gpu::Gpu,
     /// The display that is being switched off, without the parts that the thread has.
     going: Option<Box<Screen>>,
     lock: Lock,
@@ -637,7 +637,7 @@ impl Tty {
 
     /// The GPU is done with a frame.
     fn drawn(&mut self, output: OutputId, number: u64, at: Time, news: &mut News) {
-        let before = std::mem::replace(&mut self.idle_since, at);
+        let before = self.gpu.drew(at);
         if let Some(screen) = self.card.displays.screens_mut().find(|screen| screen.info.id == output) {
             screen.finished(number, before, at);
         }
@@ -765,7 +765,7 @@ impl Backend for Tty {
         }
         let jobs: Vec<_> =
             wanted.iter().filter_map(|wanted| displays.lit_mut(wanted.output)?.job(now, wanted)).collect();
-        let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
+        let until = displays.screens().filter_map(|screen| screen.busy_until()).chain(self.gpu.busy_until()).max();
         let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
         latch::plan(now, &busy, &jobs)
     }
@@ -841,7 +841,25 @@ impl Backend for Tty {
         if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
             let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
             match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
-                Ok(drawn) => (screen.first, screen.last) = (Some(drawn), Some(frame.clone())),
+                Ok(drawn) => {
+                    let until = now() + screen.costs.expected(latch::Kind::Rested).gpu;
+                    let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                        let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
+                        with(state, |tty, news| {
+                            tty.gpu.drew_first(output, at);
+                            news.replan = true;
+                        });
+                        Ok(PostAction::Remove)
+                    };
+                    if let Some(fence) = drawn.fence() {
+                        let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+                        match self.handle.insert_source(source, reached) {
+                            Ok(_) => self.gpu.draws_first(output, until),
+                            Err(error) => tracing::warn!(%error, "nobody hears when a first picture is drawn"),
+                        }
+                    }
+                    (screen.first, screen.last) = (Some(drawn), Some(frame.clone()));
+                }
                 Err(error) => tracing::warn!(%error, output = screen.info.name, "its first picture is black"),
             }
         }
