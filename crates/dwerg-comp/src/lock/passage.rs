@@ -209,15 +209,7 @@ impl State {
                 [focus, bar, stack].into_iter().for_each(|progress| self.scene.remove_progress(progress));
                 continue;
             };
-            let screen = Screen {
-                output,
-                over,
-                paper,
-                focus,
-                bar,
-                stack,
-                windows: Vec::new(),
-            };
+            let screen = Screen { output, over, paper, focus, bar, stack, windows: Vec::new() };
             if over.is_some() {
                 screens.push(screen);
                 continue;
@@ -333,8 +325,8 @@ impl State {
             let windows = screen.windows.iter().rev().enumerate();
             let windows = windows.map(|(i, (_, progress))| (*progress, next * i as u32, WINDOW_LEAVES));
             let stack = std::iter::once((screen.stack, Duration::ZERO, WINDOW_LEAVES));
-            let rest = [screen.focus, screen.bar]
-                .map(|progress| (progress, Duration::ZERO, screen.over.unwrap_or(LEAVE)));
+            let rest =
+                [screen.focus, screen.bar].map(|progress| (progress, Duration::ZERO, screen.over.unwrap_or(LEAVE)));
             for (progress, wait, style) in rest.into_iter().chain(stack).chain(windows) {
                 if let Some(motion) = self.scene.progress_mut(progress) {
                     let wait = if motion.is_settled(now) { wait } else { Duration::ZERO };
@@ -396,9 +388,7 @@ impl State {
             if let Some(node) = self.window_stack(screen.output) {
                 (node.group, node.opacity) = (false, 1.0.into());
             }
-            [screen.focus, screen.bar, screen.stack]
-                .into_iter()
-                .for_each(|it| self.scene.remove_progress(it));
+            [screen.focus, screen.bar, screen.stack].into_iter().for_each(|it| self.scene.remove_progress(it));
         }
         if !passage.comes {
             for paper in self.lock.papers.values() {
