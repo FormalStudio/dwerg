@@ -2,6 +2,7 @@
 
 mod acts;
 mod answers;
+mod by_key;
 mod effects;
 mod games;
 mod hands;

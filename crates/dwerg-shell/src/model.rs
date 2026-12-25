@@ -126,6 +126,8 @@ pub struct Desktop {
     recent: Vec<u32>,
     /// The focused window.
     pub focus: Option<u32>,
+    /// All that can be done with the window whose menu was asked for last.
+    pub can: Option<WindowAction>,
     /// The keyboard layouts, in the order they are switched in.
     pub layouts: Vec<Layout>,
     layout: usize,
@@ -146,9 +148,9 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 
-/// The menu of a window is asked for, with all that can be done with it now.
+/// The menu of a window is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MenuOf(pub u32, pub WindowAction);
+pub struct MenuOf(pub u32);
 
 impl EventEmitter<MenuOf> for Desktop {}
 
@@ -185,7 +187,8 @@ impl Desktop {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
                 DesktopEvent::WindowMenu { window, can } => {
-                    cx.emit(MenuOf(window, WindowAction::from_bits_truncate(can.into())));
+                    desktop.can = Some(WindowAction::from_bits_truncate(can.into()));
+                    cx.emit(MenuOf(window));
                 }
                 DesktopEvent::Switcher { window, windows, mode: WEnum::Value(mode) } => {
                     let number = |bytes: &[u8; 4]| u32::from_ne_bytes(*bytes);
@@ -253,6 +256,9 @@ impl Desktop {
                     self.recent.retain(|known| *known != window);
                     self.recent.push(window);
                 }
+            }
+            DesktopEvent::WindowCan { can, .. } => {
+                self.can = Some(WindowAction::from_bits_truncate(can.into()));
             }
             DesktopEvent::Layout { index, short_name, name } => {
                 self.layouts.truncate(index as usize);

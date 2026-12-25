@@ -72,6 +72,14 @@ impl Pull {
     fn has(&self, window: WindowId) -> bool {
         self.told.contains_key(&window)
     }
+
+    /// Where the corner belongs with the hand there. It goes only the ways that are pulled.
+    fn corner_for(&self, hand: Point) -> Point {
+        let (Edges { left, right, top, bottom }, still) = (self.sides, self.asked.0);
+        let x = if left || right { (hand.x + self.by.x).round() } else { still.x };
+        let y = if top || bottom { (hand.y + self.by.y).round() } else { still.y };
+        Point::new(x, y)
+    }
 }
 
 impl State {
@@ -119,10 +127,7 @@ impl State {
     /// The hand went somewhere else. That is looked at with the next frame, for a mouse says it several times before.
     pub(super) fn pull_to(&mut self, hand: Point) {
         let Some(pull) = &mut self.wm.pull else { return };
-        let still = pull.asked.0;
-        let (x, y) = ((hand.x + pull.by.x).round(), (hand.y + pull.by.y).round());
-        let (across, down) = (pull.sides.left || pull.sides.right, pull.sides.top || pull.sides.bottom);
-        pull.together.pull(Point::new(if across { x } else { still.x }, if down { y } else { still.y }));
+        pull.together.pull(pull.corner_for(hand));
         pull.moved = true;
         self.redraw_all();
     }
@@ -182,6 +187,34 @@ impl State {
         if let Some(pull) = &mut self.wm.pull {
             pull.timer = timer;
         }
+    }
+
+    /// Where the hand is with the border where it has got to with the hand there, which is not past what the windows can be.
+    pub(super) fn hand_at_border(&self, hand: Point) -> Point {
+        let Some(pull) = &self.wm.pull else { return hand };
+        let (window, sides, to) = (pull.window, pull.sides, pull.corner_for(hand));
+        let rect = match pull.alone {
+            Some(from) => Some(self.pulled_alone(window, sides, from, to)),
+            None => {
+                let layout = self.desktop.layout().imagine(Command::Pull { window, sides, to });
+                layout.window(window).map(|window| window.rect)
+            }
+        };
+        let at = rect.map_or(to, |rect| corner(rect, sides));
+        let (across, down) = (sides.left || sides.right, sides.top || sides.bottom);
+        Point::new(if across { at.x - pull.by.x } else { hand.x }, if down { at.y - pull.by.y } else { hand.y })
+    }
+
+    /// Ends the pull with the border where the hand has it, whatever the windows have answered by now.
+    pub(super) fn pull_to_the_end(&mut self) {
+        let Some(pull) = &self.wm.pull else { return };
+        let to = pull.together.wanted();
+        if to != pull.asked.0 {
+            let windows: Vec<_> = pull.told.keys().copied().collect();
+            self.pull_layout(to);
+            windows.into_iter().for_each(|window| self.ask_for_size(window));
+        }
+        self.finish_pull();
     }
 
     /// Has the layout put the border somewhere, and remembers where that puts the windows.

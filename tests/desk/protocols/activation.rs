@@ -6,7 +6,9 @@ use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::{
     activation::v1::client::xdg_activation_v1::XdgActivationV1,
-    foreign::zv2::client::{zxdg_exporter_v2::ZxdgExporterV2, zxdg_importer_v2::ZxdgImporterV2},
+    foreign::zv2::client::{
+        zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2, zxdg_importer_v2::ZxdgImporterV2,
+    },
     shell::client::xdg_toplevel::XdgToplevel,
 };
 
@@ -566,6 +568,39 @@ fn a_dialog_of_another_app_opens_over_the_window_that_it_was_given() {
         let [x, y, ..] = two.desk.report().places.iter().find(|(id, _)| *id == 3).unwrap().1;
         assert_eq!((x, y) == (25., 125.), given);
     }
+}
+
+#[test]
+fn all_dialogs_of_an_import_lose_their_window_with_it() {
+    let mut two = two();
+    let exported = two.first.bind::<ZxdgExporterV2>().export_toplevel(&two.windows[0], &two.first.handle, ());
+    two.first.sync();
+    let handle = two.first.last(&exported, "Handle").unwrap().split('"').nth(1).unwrap().to_owned();
+    let importer = two.second.bind::<ZxdgImporterV2>();
+    let imports = [(); 2].map(|()| importer.import_toplevel(handle.clone(), &two.second.handle, ()));
+    let mut opens = |imported: &ZxdgImportedV2| {
+        let dialog = two.second.bare_window();
+        imported.set_parent_of(&dialog.surface);
+        two.second.paint(&dialog.surface, (50, 50), RED);
+        dialog.surface.commit();
+        dialog
+    };
+    let _dialogs = [opens(&imports[0]), opens(&imports[0]), opens(&imports[1])];
+    let parents = |two: &mut Two| {
+        two.first.sync();
+        two.second.sync();
+        two.shell.sync();
+        [3, 4, 5].map(|number| {
+            let window = format!("Window {{ window: {number},");
+            let told = two.shell.last(&two.model, &window).unwrap();
+            told.split_once("parent: ").unwrap().1.split(',').next().unwrap().parse::<u32>().unwrap()
+        })
+    };
+    assert_eq!(parents(&mut two), [1, 1, 1]);
+    imports[0].destroy();
+    assert_eq!(parents(&mut two), [0, 0, 1]);
+    exported.destroy();
+    assert_eq!(parents(&mut two), [0, 0, 0]);
 }
 
 #[test]

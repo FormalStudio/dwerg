@@ -41,15 +41,15 @@ impl State {
     /// The surfaces hear no more of a hand that holds something from now on. What that is has to be known before.
     pub(crate) fn take_hand(&mut self, holder: Holder) {
         match (holder, self.seats.pointer_handle()) {
-            (Holder::Button(_), Some(pointer)) => {
+            (Holder::Button(_) | Holder::Keys, Some(pointer)) => {
                 pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time());
             }
-            (Holder::Button(_), None) | (Holder::Keys, _) => {}
+            (Holder::Button(_) | Holder::Keys, None) => {}
             (Holder::Finger(_), _) => self.lose_fingers(),
         }
         self.refresh_pointer();
         self.look_below_pointer();
-        if matches!(holder, Holder::Button(_)) {
+        if !matches!(holder, Holder::Finger(_)) {
             self.swallow_buttons();
         }
     }

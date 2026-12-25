@@ -1,6 +1,6 @@
 //! The menu of a window, by the real shell.
 
-use dwerg_comp::control::{Command, Report};
+use dwerg_comp::control::{Command, Level, Report};
 use dwerg_test::golden;
 
 use crate::stage::*;
@@ -73,4 +73,104 @@ fn it_opens_under_the_pointer_and_a_press_outside_closes_it() {
     stage.click(LEFT);
     stage.settle();
     assert!(stage.desk.capture(1) == before);
+}
+
+#[test]
+fn it_goes_with_its_window() {
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let own = state(&stage);
+    open_by_key(&stage);
+    stage.key(DOWN);
+    stage.windows[0].toplevel.set_maximized();
+    stage.app.sync();
+    stage.settle();
+    assert_eq!(state(&stage)[2], 960.);
+    stage.key(ENTER);
+    stage.settle();
+    assert_eq!(state(&stage), own, "the row says and does the other thing by now");
+
+    open_by_key(&stage);
+    let _other = stage.app.window("org.example.Other", (200, 100), 0xff40_4040);
+    stage.app.sync();
+    stage.rest(|report| !is_open(report));
+    stage.settle();
+    assert!(!is_open(&stage.desk.report()), "another one is in use");
+}
+
+#[test]
+fn it_closes_with_its_window() {
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    open_by_key(&stage);
+    stage.windows[0].toplevel.destroy();
+    stage.app.sync();
+    stage.settle();
+    assert!(!is_open(&stage.desk.report()));
+}
+
+#[test]
+fn two_presses_right_after_each_other_leave_one_menu() {
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let press = |code, pressed| Command::Key { code, pressed };
+    let twice = [(ALT, true), (SPACE, true), (SPACE, false), (SPACE, true), (SPACE, false), (ALT, false)];
+    stage.desk.control(&Command::Together(twice.map(|(code, pressed)| press(code, pressed)).into()));
+    stage.rest(is_open);
+    stage.settle();
+    let menus = stage.desk.report().surfaces.iter().filter(|surface| surface.name == "window-menu").count();
+    assert!(menus == 1 && is_open(&stage.desk.report()));
+}
+
+/// Whether the window of the scene is seen at its middle.
+fn is_seen(stage: &Stage) -> bool {
+    let [left, top, width, height] = state(stage);
+    let picture = stage.desk.capture(1);
+    let at = ((top + height / 2.) as usize * picture.width as usize + (left + width / 2.) as usize) * 4;
+    picture.pixels[at..at + 3] == [0x80; 3]
+}
+
+#[test]
+fn each_row_is_what_it_says() {
+    const NEXT: u32 = 109;
+    let choose = |stage: &Stage, row: usize| {
+        open_by_key(stage);
+        (0..row).for_each(|_| stage.key(DOWN));
+        stage.key(ENTER);
+        stage.settle();
+    };
+    let go = |stage: &Stage, code: u32| {
+        stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+        stage.press(code);
+        stage.desk.control(&Command::Key { code: SUPER, pressed: false });
+        stage.settle();
+    };
+    // Always on Top: another window that opens there comes to lie behind it.
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 4);
+    let [left, top, ..] = state(&stage);
+    let wish = |place| Command::Wish {
+        app: "org.example.Other".into(),
+        place: Some(place),
+        level: Level::Normal,
+        listed: true,
+        focus: true,
+    };
+    stage.desk.control(&wish((left, top)));
+    let _other = stage.app.window("org.example.Other", (400, 300), 0xff20_2020);
+    stage.app.sync();
+    stage.settle();
+    assert!(is_seen(&stage));
+    go(&stage, NEXT);
+    assert!(!is_seen(&stage), "it is on one workspace");
+
+    // Always on Visible Workspace.
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 5);
+    go(&stage, NEXT);
+    assert!(is_seen(&stage));
+
+    // Move to Workspace Right.
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 6);
+    assert!(!is_seen(&stage));
+    go(&stage, NEXT);
+    assert!(is_seen(&stage));
 }

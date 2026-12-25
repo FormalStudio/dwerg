@@ -45,6 +45,11 @@ impl Together {
         self.wanted = to;
     }
 
+    /// Where the pointer pulled the border last.
+    pub fn wanted(&self) -> Point {
+        self.wanted
+    }
+
     /// A window has a picture of the size it was asked for last. Says how long that took, or nothing when it was not asked.
     pub fn answered(&mut self, id: WindowId, now: Duration) -> Option<Duration> {
         let member = self.windows.get_mut(&id)?;

@@ -775,7 +775,7 @@ impl Backend for Tty {
                 };
                 self.handle.insert_source(timer, over).map_err(|error| failed(&error))?;
             }
-            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
+            return Ok(Submitted { submission: Submission::Held, counters, way });
         }
         if !different {
             screen.shown_at = frame.time;
