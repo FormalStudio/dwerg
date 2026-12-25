@@ -233,6 +233,74 @@ fn a_window_that_may_not_take_the_focus_opens_behind_the_one_that_has_it() {
 }
 
 #[test]
+fn a_window_in_the_hand_stays_the_last_used_when_one_opens_where_it_came_from() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let from = row(&desktop, 1)[0];
+    open(&mut desktop, 2);
+    desktop.apply(Command::Hold(Some(w(2))));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(2)));
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(from), ..window(3) }));
+    assert_eq!(desktop.focus(), Some(w(2)));
+    assert_eq!(desktop.windows().last().map(|window| window.id), Some(w(2)));
+}
+
+#[test]
+fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    desktop.apply(Command::Raise(w(2)));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
+    desktop.apply(Command::Focus(None));
+    assert_eq!(desktop.focus(), None);
+    // The one that was used last is the next one again.
+    desktop.apply(Command::RemoveWindow(w(3)));
+    go(&mut desktop, 1, 1);
+    go(&mut desktop, 1, 0);
+    assert_eq!(desktop.focus(), Some(w(1)));
+    state(&mut desktop, 2, WindowState { minimized: true, ..Default::default() });
+    assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
+    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(4) }));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
+}
+
+#[test]
+fn a_window_can_open_on_a_workspace_that_is_not_shown() {
+    let mut desktop = desktop(2, Rules { count: Count::Fixed(3), ..Rules::default() });
+    let second = row(&desktop, 1)[1];
+    open(&mut desktop, 1);
+    for raw in [2, 3] {
+        let new = NewWindow { workspace: Some(second), output: Some(o(2)), ..window(raw) };
+        desktop.apply(Command::AddWindow(new));
+    }
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1]|2 3|".into(), Some(w(1))));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(3)), "the one in front");
+    // Also where the one in front there is a game: nobody is in it.
+    go(&mut desktop, 1, 0);
+    state(&mut desktop, 3, WindowState { fullscreen: true, ..Default::default() });
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(second), ..window(4) }));
+    assert_eq!(shape(&desktop, 1), "[1]|2 3 4|");
+}
+
+#[test]
+fn a_new_window_lies_where_there_is_room() {
+    let mut desktop = desktop(1, Rules { uncentred: true, ..Rules::default() });
+    let mut opens = |raw: u32, size: (f64, f64)| {
+        desktop.apply(Command::AddWindow(NewWindow { size: Size::new(size.0, size.1), ..window(raw) }));
+        let rect = rect(&desktop, raw);
+        (rect.x, rect.y)
+    };
+    assert_eq!(opens(1, (1200., 600.)), (0., 32.), "in the corner under the panel");
+    assert_eq!(opens(2, (1000., 400.)), (0., 632.), "under it");
+    assert_eq!(opens(3, (700., 500.)), (1200., 32.), "beside it");
+    assert_eq!(opens(4, (800., 600.)), (50., 82.), "there is no room, so it is a step from the corner");
+}
+
+#[test]
 fn levels_order_the_windows_and_a_fullscreen_one_is_over_them_while_in_use() {
     let mut desktop = desktop(1, Rules::default());
     let level = |level| WindowState { level, ..Default::default() };
@@ -703,6 +771,8 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     assert!(!opened(1., &|new| NewWindow { place, ..new }).state.maximized, "it knows its place");
     let state = WindowState { fullscreen: true, ..WindowState::default() };
     assert!(!opened(1., &|new| NewWindow { state, ..new }).state.maximized, "it was told to be that large");
+    let wanted = opened(0.9, &|new| NewWindow { sized: true, ..new });
+    assert!(!wanted.state.maximized && wanted.rect.size() == Size::new(area.width, (area.height * 0.9).round()));
 }
 
 #[test]

@@ -63,7 +63,10 @@ pub use sections::{
 pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
-pub use windows::{Appears, Button, ButtonSet, Gnome, Reach, Side, Switcher, Through, TitleBar, Windows};
+pub use windows::{
+    Appears, Button, ButtonSet, Focus, FocusNew, Gnome, Modifier, Raise, Reach, Rule, RuleState, Side, Switcher,
+    Through, TitleBar, Windows,
+};
 pub use write::{NotWritten, write, write_app};
 
 /// The folder for what can be made again. `variable` is the environment.
