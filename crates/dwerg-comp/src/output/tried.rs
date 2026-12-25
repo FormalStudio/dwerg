@@ -23,7 +23,7 @@ pub(super) struct Trial {
     done: Answer,
 }
 
-/// How a display that is lit is shown.
+/// How a display that is lit is shown. One that mirrors another has what that one has.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shown {
     /// Its scale.
@@ -58,7 +58,10 @@ fn can_be(offers: &[Offer], said: &[Display]) -> Result<(), NotTried> {
 impl State {
     /// Each monitor that is connected, also one that is not used. How it is shown is there for one that is lit.
     pub fn offers(&self) -> Vec<(Offer, Option<Shown>)> {
-        let shown = |id| Some(Shown { scale: self.outputs.info(id)?.scale, rect: self.outputs.rect(id)? });
+        let shown = |id| {
+            let id = self.outputs.shown_by(id);
+            Some(Shown { scale: self.outputs.info(id)?.scale, rect: self.outputs.rect(id)? })
+        };
         let with_shown = |offer: Offer| {
             let shown = offer.mode.and_then(|_| shown(offer.id));
             (offer, shown)

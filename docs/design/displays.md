@@ -302,7 +302,11 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 * **The size of text for X11 stays while an X11 window is open,** also when the display with the largest scale comes or goes. It is chosen anew when the last one has closed. X11 programs read it once, and a change makes them half or twice as large.
 * **A display lease** (a headset) is not a display: `non-desktop` connectors are left out from step 1.
 
-**Mirroring** is in scope, since Super+P has it. A mirror is a second picture of the primary display, scaled to fit with black at the sides. It is no output in the model and to no app, so switching it on or off moves nothing. It draws at its own rate from the same scene. A projector is remembered like any monitor, with `use` in its [`[[display]]`](settings.md#displays): `"extend"`, `"mirror"` or `"off"`. The only display there is is always on.
+**Mirroring** is in scope, since Super+P has it. A mirror is a second picture of the primary display, scaled to fit with black at the sides. It is no output in the model and to no app, so switching it on or off moves nothing. It draws at its own rate from the same scene (`output/mirror.rs`), and an app's pace is that of the primary display. A projector is remembered like any monitor, with `use` in its [`[[display]]`](settings.md#displays): `"extend"`, `"mirror"` or `"off"`. The only display there is is always on.
+
+* **It comes** as any other, but waits for no wallpaper and no panel, since the primary display has them. Its first picture has no window in it either. When it goes, nobody waits for it.
+* **From a mirror to a display of its own** it goes on as a mirror until its wallpaper and its panel are there, 500 ms at most. The other way round its windows go to the primary display at once, and are at home again afterwards.
+* **It is locked, dark and lit** with the primary display. Without one to mirror, as with the lid closed, it is that itself. If all are to mirror, one of them does not.
 
 ## Two graphics cards
 

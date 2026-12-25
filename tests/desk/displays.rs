@@ -3,6 +3,7 @@
 mod comes;
 mod hands;
 mod lid;
+mod mirror;
 mod random;
 mod said;
 mod tried;

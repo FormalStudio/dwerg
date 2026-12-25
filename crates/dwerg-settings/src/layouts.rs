@@ -66,6 +66,8 @@ choices! {
     pub enum Use {
         /// It has a part of the desktop of its own.
         Extend = "extend": "Extend",
+        /// It shows what the primary one does.
+        Mirror = "mirror": "Mirror",
         /// It is dark, as if it was not there.
         Off = "off": "Off",
     }

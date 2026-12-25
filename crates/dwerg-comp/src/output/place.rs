@@ -10,7 +10,7 @@ const STEPS: f64 = 120.;
 
 impl State {
     /// What the settings say of a display.
-    fn said_of(&self, id: OutputId) -> Option<&Display> {
+    pub(super) fn said_of(&self, id: OutputId) -> Option<&Display> {
         self.outputs.records.get(*self.outputs.said.get(&id)?)
     }
 
@@ -43,12 +43,14 @@ impl State {
         }
     }
 
-    /// Whether the settings have put out a display that is held, so that nobody waits for it.
+    /// Whether the settings have put out a display that is held, or have it mirror another one, so that nobody waits for it.
     pub(super) fn is_put_out(&self) -> bool {
         let (held, there): (Vec<_>, Vec<_>) =
             self.outputs.ids().into_iter().partition(|id| self.outputs.held.holds(*id));
         !there.is_empty()
-            && held.into_iter().any(|id| self.said_of(id).is_some_and(|said| said.r#use == Some(Use::Off)))
+            && held
+                .into_iter()
+                .any(|id| self.said_of(id).is_some_and(|said| matches!(said.r#use, Some(Use::Off | Use::Mirror))))
     }
 
     /// The first of the settings' primary displays that is there comes before all others, which makes it that.

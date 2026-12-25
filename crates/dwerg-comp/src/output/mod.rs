@@ -3,6 +3,7 @@
 mod coming;
 mod held;
 mod identity;
+mod mirror;
 mod place;
 mod tried;
 
@@ -21,7 +22,7 @@ use smithay::{
     wayland::output::{OutputHandler, OutputManagerState},
 };
 
-use self::{coming::Coming, held::Held, tried::Trial};
+use self::{coming::Coming, held::Held, mirror::Mirror, tried::Trial};
 pub use self::{
     identity::{Identity, recognise},
     tried::{NotTried, Shown},
@@ -115,6 +116,9 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
+    /// The displays that show what this output does.
+    mirrors: BTreeMap<OutputId, Mirror>,
+    mirrored: Option<OutputId>,
     /// What was tried and is in force. It counts before what the settings say of the same display.
     tried: Vec<Display>,
     trial: Option<Trial>,
@@ -140,6 +144,8 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
+            mirrors: BTreeMap::new(),
+            mirrored: None,
             tried: Vec::new(),
             trial: None,
             records: Vec::new(),
@@ -167,10 +173,10 @@ impl Outputs {
         self.fresh.clear();
     }
 
-    /// All that show something.
+    /// All that show something, the mirrors among them.
     pub(crate) fn lit(&self) -> Vec<OutputId> {
         let lit = self.entries.iter().filter(|(id, entry)| entry.coming.is_none() || self.held.holds(**id));
-        lit.map(|(id, _)| *id).collect()
+        lit.map(|(id, _)| *id).chain(self.lit_mirrors()).collect()
     }
 
     /// The same with those that are on their way.
@@ -185,7 +191,7 @@ impl Outputs {
 
     /// Whether a display that no lid covers is on its way.
     pub(crate) fn a_monitor_comes(&self) -> bool {
-        self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
+        self.a_mirror_comes() || self.entries.values().any(|entry| entry.coming.is_some() && !entry.info.builtin)
     }
 
     /// Whether an output is on its way and not in the layout.
@@ -203,9 +209,9 @@ impl Outputs {
         self.entries.get(&id).and_then(|entry| entry.coming.as_ref()).is_some_and(|coming| coming.told)
     }
 
-    /// What the backend said of an output.
+    /// What the backend said of an output, or of a mirror.
     pub fn info(&self, id: OutputId) -> Option<&OutputInfo> {
-        self.entries.get(&id).map(|entry| &entry.info)
+        self.entries.get(&id).map(|entry| &entry.info).or_else(|| self.mirror(id))
     }
 
     /// Where it is on the desktop.
@@ -269,6 +275,7 @@ impl State {
         let held: Vec<_> = held.cloned().collect();
         // Before they are there, so that no window gets a size of another scale or layout first.
         self.say_of(&mut all);
+        let mirrors = self.take_mirrors(&mut all, !held.is_empty());
         self.set_apart(&mut all);
         all.extend(held);
         self.outputs.held.sort(&mut all);
@@ -331,6 +338,7 @@ impl State {
             self.retire_last();
         }
         new.into_iter().for_each(|id| self.redraw(id));
+        self.set_mirrors(mirrors);
         self.note_power();
         self.look_at_offers();
         self.share_lid();
@@ -376,13 +384,17 @@ impl State {
         self.scene.remove_output(id);
         self.forget_left();
         self.end_captures(Of::Output(id));
+        self.forget_pictures(id);
+        self.drop_papers();
+    }
+
+    fn forget_pictures(&mut self, id: OutputId) {
         self.remove_frames(id);
         for device in self.backend.devices() {
             if let Some(renderer) = self.backend.renderer(device) {
                 renderer.forget_output(id);
             }
         }
-        self.drop_papers();
     }
 
     /// Makes what the shell and the scene know of a display, or brings it up to another mode.

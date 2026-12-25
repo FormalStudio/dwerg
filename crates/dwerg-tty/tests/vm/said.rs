@@ -7,7 +7,7 @@ use dwerg_test::budget;
 
 use crate::{
     power::pipes,
-    seat::{Awake, Flips, Painter, Seat, until},
+    seat::{Awake, Flips, OTHER, OURS, Painter, Seat, moves, switch, until},
     vkms::Card,
 };
 
@@ -91,6 +91,47 @@ fn a_display_that_is_not_used_has_no_pipe_unless_it_is_the_only_one() {
     seat.lit(2);
 }
 
+/// How often a display was lit so far.
+fn lit(seat: &Seat) -> usize {
+    seat.displays()["steps"].as_array().unwrap().iter().filter(|step| step["what"] == "link").count()
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_mirror_goes_on_in_its_mode_and_comes_back_as_one() {
+    let card = Card::new(2, &[]);
+    let name = &card.connectors()[1];
+    let seat = Seat::start(&card, "");
+    seat.lit(2);
+    seat.act(&Command::Hasten { times: 20 });
+    let painter = Painter::start(&seat, 0);
+    let _awake = Awake::start();
+    let before = lit(&seat);
+    for _ in 0..5 {
+        say(&seat, name, "use = 'mirror'");
+        seat.lit(1);
+        moves(&seat, &[1, 2]);
+        say(&seat, name, "");
+        seat.lit(2);
+    }
+    assert_eq!(lit(&seat), before, "no mode is set for it");
+    say(&seat, name, "use = 'mirror'");
+    seat.lit(1);
+    card.plug(1, false);
+    until("its pipe is off", || (pipes(&card).iter().filter(|on| **on).count() == 1).then_some(()));
+    card.plug(1, true);
+    moves(&seat, &[1, 2]);
+    assert_eq!(seat.report().outputs.len(), 1);
+    // Another terminal, and the lock on both.
+    switch(OTHER);
+    switch(OURS);
+    moves(&seat, &[1, 2]);
+    seat.act(&Command::LockProgram(vec!["true".into()]));
+    seat.act(&Command::Lock(true));
+    until("both show the lock", || (seat.report().locked == (true, true)).then_some(()));
+    painter.end();
+}
+
 /// Tries a set of displays, and says whether it is in force, or could be.
 fn is_tried(seat: &Seat, toml: &str, test: bool) -> bool {
     let before = seat.report().decided.len();
@@ -113,10 +154,6 @@ fn a_set_that_is_refused_leaves_every_display_as_it_was() {
     seat.lit(2);
     let best = sizes(&seat);
     assert_eq!(best.len(), 2);
-    let lit = |seat: &Seat| {
-        let said = seat.displays();
-        said["steps"].as_array().unwrap().iter().filter(|step| step["what"] == "link").count()
-    };
     let before = lit(&seat);
     let other = format!("{one}mode = '1280x720'\n{two}");
     // The driver is asked, and nothing changes for that.
