@@ -430,6 +430,8 @@ pub struct Report {
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
     pub caret: Option<[f64; 4]>,
+    /// How many nodes and how many progresses the scene has.
+    pub scene: (usize, usize),
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
     /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
@@ -833,6 +835,7 @@ impl State {
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
+            scene: self.scene.size(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
