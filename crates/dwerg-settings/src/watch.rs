@@ -3,9 +3,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ffi::{OsStr, OsString},
+    fs::File,
     io,
     mem::MaybeUninit,
-    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
     path::{Component, Path, PathBuf},
     sync::Arc,
     thread,
@@ -28,13 +32,16 @@ use crate::{
 /// How long nothing has to happen before the file is read, since many programs write in steps, and how long at most.
 const QUIET: Duration = Duration::from_millis(50);
 const LONGEST: Duration = Duration::from_secs(1);
-/// How long a file has to be away or empty before the settings are the defaults: some editors take it away first.
+/// How long a file has to be away or empty before the settings are the defaults: some editors take it away first. While
+/// somebody has it open to write it does not count, since a busy disk can hold them up for longer.
 pub(crate) const GONE: Duration = Duration::from_millis(300);
 /// How often in that time it is looked at again, and one that is no TOML any more too: it may be half written.
 const LOOKS: u32 = 3;
 /// How long after an error it is tried again, which is twice as long after each one up to the longest.
 const AGAIN: Duration = Duration::from_millis(250);
 const LAST_AGAIN: Duration = Duration::from_secs(60);
+/// The same number on all that Dwerg runs on, and missing in `libc`.
+const F_SETSIG: libc::c_int = 10;
 /// As many links as the kernel follows.
 const LINKS: usize = 40;
 
@@ -224,7 +231,19 @@ impl Files {
                 Err(unread) => unread.error.kind() != io::ErrorKind::InvalidData,
             };
             // Also after the longest time: who writes without a pause may just have emptied it.
-            if (self.said && !says || self.whole && !whole) && looks < LOOKS {
+            let doubt = self.said && !says || self.whole && !whole;
+            if doubt {
+                // Who writes through another name of it ends without an event here, so that is not waited for alone. One that
+                // ended since the file was read has left an event.
+                let written = is_written(&self.file);
+                match self.wait(stop, Some(Instant::now() + if written { LONGEST } else { Duration::ZERO })) {
+                    Woken::Stopped => return None,
+                    Woken::Changed => continue,
+                    Woken::Late if written => continue,
+                    Woken::Late => {}
+                }
+            }
+            if doubt && looks < LOOKS {
                 looks += 1;
                 let next = Instant::now() + GONE / LOOKS;
                 loop {
@@ -337,10 +356,28 @@ fn folders(file: &Path) -> BTreeMap<PathBuf, BTreeSet<OsString>> {
     folders
 }
 
+/// Whether somebody has the file open to write. An event would come too late: the kernel sends it when the file has been
+/// emptied, and on a busy disk that can take long. What it does tell at once is that nobody can be promised a file that
+/// stays as it is. It tells that only to the owner, so of the files of others this knows nothing.
+fn is_written(file: &Path) -> bool {
+    let Ok(file) = File::open(file) else { return false };
+    let ask = |what, value: libc::c_int| {
+        // SAFETY: neither of the two requests takes a pointer, and the descriptor is open until the end of the function.
+        match unsafe { libc::fcntl(file.as_raw_fd(), what, value) } {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    };
+    // Who opens it to write before the file is closed here makes the kernel send a signal, and the usual one ends the process.
+    let asked = ask(F_SETSIG, libc::SIGURG).and_then(|()| ask(libc::F_SETLEASE, libc::F_RDLCK));
+    asked.is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
         fs,
+        io::Write,
         os::unix::fs::{PermissionsExt, symlink},
         sync::mpsc::{Receiver, RecvTimeoutError, channel},
     };
@@ -617,13 +654,35 @@ mod tests {
         }
     }
 
+    /// As on a busy disk, between the two steps of an editor that writes in place.
+    #[test]
+    fn a_file_that_somebody_empties_is_waited_for_until_it_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let (_, told, _watch) = start(&file);
+        for (value, half) in [(0.2, ""), (0.3, "[appearance]\nblur = ")] {
+            let mut writer = fs::File::create(&file).unwrap();
+            writer.write_all(half.as_bytes()).unwrap();
+            // Wakes it, and says nothing about the writer.
+            mode(&file, 0o600);
+            assert_eq!(told.recv_timeout(LONGEST + GONE * 3).unwrap_err(), RecvTimeoutError::Timeout, "{half:?}");
+            writer.write_all(blur(value).strip_prefix(half).unwrap().as_bytes()).unwrap();
+            drop(writer);
+            assert_eq!(next(&told), (value, vec![]));
+        }
+        // Whoever closes it as it is means it.
+        drop(fs::File::create(&file).unwrap());
+        assert_eq!(next(&told).0, 1.);
+    }
+
     #[test]
     fn a_file_that_is_written_all_the_time_is_read_after_a_while() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         fs::write(&file, blur(0.1)).unwrap();
         let (_, told, _watch) = start(&file);
-        let end = Instant::now() + LONGEST * 4;
+        let end = Instant::now() + Duration::from_secs(20);
         let mut first = None;
         while Instant::now() < end && first.is_none() {
             fs::write(&file, blur(0.2)).unwrap();
@@ -652,19 +711,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
         fs::write(&file, blur(0.1)).unwrap();
-        let (_, told, _watch) = start(&file);
+        // Tests of one process are threads as well, so it is told which of them is the watch's.
+        let (send, told) = channel();
+        let (_, _, watch) = Watch::start(&file, None, move |_, _| {
+            let _ = send.send(rustix::thread::gettid());
+        });
+        let _watch = watch.unwrap();
         fs::write(&file, blur(0.2)).unwrap();
-        next(&told);
-        // Tests of one process are threads as well, so all the watches there are are counted.
+        let thread = told.recv_timeout(Duration::from_secs(20)).unwrap();
         let switches = || -> Vec<String> {
-            let tasks = fs::read_dir("/proc/self/task").unwrap().flatten().map(|task| task.path());
-            let ours =
-                tasks.filter(|task| fs::read_to_string(task.join("comm")).is_ok_and(|name| name == "settings\n"));
-            ours.map(|task| fs::read_to_string(task.join("status")).unwrap())
-                .flat_map(|status| {
-                    status.lines().filter(|line| line.contains("ctxt")).map(str::to_owned).collect::<Vec<_>>()
-                })
-                .collect()
+            let status = fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
+            status.lines().filter(|line| line.contains("ctxt")).map(str::to_owned).collect()
         };
         // It goes to sleep after it has told.
         let mut before = switches();
