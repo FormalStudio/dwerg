@@ -80,6 +80,8 @@ fn two_thousand_changes_at_any_distance_end_with_all_displays_and_take_no_frame(
     let card = Card::new(3, &[]);
     let seat = Seat::start(&card, "");
     seat.lit(3);
+    // It takes longer than the displays stay on without a hand.
+    seat.act(&Command::Settings { toml: "power.screen-off = 0".into() });
     seat.act(&Command::Hasten { times: 10 });
     let painter = Painter::start(&seat, 0);
     let _awake = Awake::start();
