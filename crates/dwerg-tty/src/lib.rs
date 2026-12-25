@@ -69,6 +69,9 @@ use crate::{
     work::{Done, Lock, Preparation, Refusal, Work, now},
 };
 
+#[cfg(feature = "test-control")]
+pub use crate::work::would_light;
+
 /// The one GPU.
 const GPU: DeviceId = DeviceId(0);
 

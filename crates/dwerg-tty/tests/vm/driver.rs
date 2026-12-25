@@ -8,7 +8,7 @@ use rustix::process::{Pid, PidfdFlags, PidfdGetfdFlags, pidfd_getfd, pidfd_open}
 use smithay::reexports::drm::Device as _;
 
 use crate::{
-    seat::{Awake, Buffers, Commit, Commits, Flips, Game, Painter, Seat, until},
+    seat::{Awake, Buffers, Commit, Commits, Flips, Game, Painter, Seat, run, until},
     vkms::{Card, Device, Plane},
 };
 
@@ -255,4 +255,23 @@ fn a_pointer_without_a_plane_is_drawn_in_time() {
         "{display:#}"
     );
     budget!("display", "missed-with-a-drawn-pointer", missed);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_display_that_has_to_stay_dark_does() {
+    let card = Card::new(2, &[]);
+    let names = card.connectors();
+    let only = format!("DWERG_TROUBLE=only={}", names[0]);
+    let gpu = format!("DWERG_GPU={}", card.path());
+    let program = std::env::var("DWERG_TTY_DESK").unwrap();
+    let would_light = |environment: &[&str]| run("env", &[environment, &[&program, "would-light"]].concat());
+    assert_eq!(would_light(&[&gpu]).lines().count(), 2);
+    assert_eq!(would_light(&[&gpu, &only]).trim(), names[0]);
+    let seat = Seat::start_with(&card, "", &[&only]);
+    seat.lit(1);
+    std::thread::sleep(Duration::from_secs(1));
+    let report = seat.displays();
+    let lit: Vec<_> = report["displays"].as_object().unwrap().keys().collect();
+    assert_eq!(lit, [&names[0]], "{report:#}");
 }

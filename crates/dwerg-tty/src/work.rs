@@ -328,7 +328,7 @@ impl Drop for Black {
 fn light(compositor: &Compositor, card: DrmDeviceFd) -> Result<Black, String> {
     let surface = compositor.surface();
     #[cfg(feature = "test-control")]
-    trouble::light(surface.pending_mode())?;
+    trouble::light(&card, surface.pending_connectors(), surface.pending_mode())?;
     let (width, height) = surface.pending_mode().size();
     let black = Black::new(card, (width, height)).map_err(|error| error.to_string())?;
     let (w, h) = (i32::from(width), i32::from(height));
@@ -385,6 +385,15 @@ fn look(
         (connector, found, self::now() - began)
     };
     (gone.chain(ask.into_iter().map(probe)).collect(), others)
+}
+
+/// The names of the displays that would be lit on a card. It needs no seat and lights nothing.
+#[cfg(feature = "test-control")]
+pub fn would_light(card: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let file = std::fs::File::options().read(true).write(true).open(card)?;
+    let card = DrmDeviceFd::new(smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file)));
+    let name = |(_, found, _)| if let Found::Monitor(monitor) = found { Some(monitor.name) } else { None };
+    Ok(look(&card, &[], &[], &[]).0.into_iter().filter_map(name).collect())
 }
 
 fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
@@ -447,7 +456,10 @@ fn compositor(
 mod trouble {
     use std::time::Duration;
 
-    use smithay::reexports::drm::control::Mode;
+    use smithay::{
+        backend::drm::DrmDeviceFd,
+        reexports::drm::control::{Device as _, Mode, connector},
+    };
 
     use crate::monitor::Found;
 
@@ -456,15 +468,33 @@ mod trouble {
         text.split(',').filter_map(|part| part.split_once('=').map(|(what, how)| (what.into(), how.into()))).collect()
     }
 
+    fn only() -> Option<String> {
+        planted().into_iter().find(|(what, _)| what == "only").map(|(_, name)| name)
+    }
+
     pub fn hidden(found: Found) -> Found {
-        let only = planted().into_iter().find(|(what, _)| what == "only");
-        match (&found, only) {
-            (Found::Monitor(monitor), Some((_, name))) if monitor.name != name => Found::NoDesktop,
+        match (&found, only()) {
+            (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
             _ => found,
         }
     }
 
-    pub fn light(mode: Mode) -> Result<(), String> {
+    /// Ends the process when a display is about to be lit that may not be.
+    pub fn light(
+        card: &DrmDeviceFd,
+        connectors: impl IntoIterator<Item = connector::Handle>,
+        mode: Mode,
+    ) -> Result<(), String> {
+        let name = |connector: connector::Handle| {
+            let info = card.get_connector(connector, false).ok()?;
+            Some(format!("{}-{}", info.interface().as_str(), info.interface_id()))
+        };
+        if let Some(only) = only()
+            && let Some(other) = connectors.into_iter().map(name).find(|name| name.as_ref() != Some(&only))
+        {
+            tracing::error!(?other, only, "a display that has to stay dark was about to be lit");
+            std::process::abort();
+        }
         for (what, how) in planted() {
             let (width, height) = mode.size();
             match what.as_str() {
