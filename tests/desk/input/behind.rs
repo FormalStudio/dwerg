@@ -1,5 +1,6 @@
 //! A mouse over an app that does not read what it is told.
 
+use wayland_client::Proxy as _;
 use wayland_protocols::wp::{
     pointer_constraints::zv1::client::zwp_pointer_constraints_v1::{Lifetime, ZwpPointerConstraintsV1},
     relative_pointer::zv1::client::{
@@ -103,4 +104,55 @@ fn an_app_that_reads_gets_every_motion_and_one_that_hangs_takes_none_from_anothe
         assert_eq!(numbers(&reads, &reads.pointer, "surface_x: ").len() as u32, i * RATE / 10);
     }
     assert!(!hangs.is_dead());
+}
+
+#[test]
+fn what_is_held_with_a_button_goes_on_over_other_windows_while_its_app_hangs() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    desk.control(&Command::Pointer { x: 110., y: 160. });
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    // Out of the window, and there for a while.
+    desk.control(&Command::Pointer { x: 400., y: 160. });
+    app.sync();
+    app.forget();
+    for _ in 0..40 {
+        mouse(&desk, 0.5, 300);
+        mouse(&desk, -0.5, 300);
+    }
+    mouse(&desk, 0.5, 100);
+    app.sync();
+    desk.advance(ms(100));
+    app.sync();
+    let told = numbers(&app, &app.pointer, "surface_x: ");
+    assert!(told.len() < 4000, "{} motions", told.len());
+    assert_eq!(told.last(), Some(&350.));
+}
+
+#[test]
+fn an_app_that_hangs_hears_of_the_way_before_it_hears_that_the_pointer_is_locked() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    desk.control(&Command::Pointer { x: 110., y: 160. });
+    let region = app.compositor.create_region(&app.handle, ());
+    region.add(50, 0, 150, 200);
+    let constraints: ZwpPointerConstraintsV1 = app.bind();
+    let all = Lifetime::Persistent;
+    let lock = constraints.lock_pointer(&window.surface, &app.pointer, Some(&region), all, &app.handle, ());
+    app.sync();
+    app.forget();
+    for _ in 0..40 {
+        mouse(&desk, 0.125, 300);
+        mouse(&desk, -0.125, 300);
+    }
+    mouse(&desk, 0.5, 100);
+    app.sync();
+    desk.advance(ms(100));
+    app.sync();
+    assert_eq!(numbers(&app, &app.pointer, "surface_x: ").last(), Some(&50.));
+    let names = app.order(&[app.pointer.id(), lock.id()]);
+    let locked = names.iter().position(|name| *name == "Locked").unwrap();
+    assert!(!names[locked..].contains(&"Motion"), "{:?}", &names[locked..]);
 }
