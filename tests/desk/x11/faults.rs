@@ -75,6 +75,14 @@ fn xwayland_ends_some_time_after_its_last_app() {
 }
 
 #[test]
+fn xwayland_ends_too_when_its_only_app_was_there_for_a_moment() {
+    let desk = Desk::start(&["800x600"]);
+    drop(x11_app(&desk));
+    assert!(xwayland(&desk).is_some());
+    desk.until("it has ended", |_| xwayland(&desk).is_none());
+}
+
+#[test]
 fn desktops_beside_each_other_have_a_display_each() {
     let desks = [0; 3].map(|_| Desk::start(&["800x600"]));
     let mut names = desks.each_ref().map(display);
