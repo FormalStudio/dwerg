@@ -84,17 +84,25 @@ impl Desktop {
             let Some(was) = before.windows.get(&id) else { continue };
             let Some(on) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) else { continue };
             let (from, to) = (&before.screens[&before.output_of(was.workspace)].output, &self.screens[&on].output);
-            if from.rect == to.rect {
-                continue;
-            }
             // An output that is only elsewhere takes its windows along, also those that are partly outside.
             let same = from.id == to.id || [from.id, to.id].contains(&OutputId::UNSEEN);
-            let same = same && from.rect.size() == to.rect.size();
+            let same = same && from.rect.size() == to.rect.size() || from.rect == to.rect;
             let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
             // The one that nobody sees stands for the last that somebody saw.
             let known = |desktop: &Self, id| if id == OutputId::UNSEEN { desktop.unseen } else { id };
             let (output, to_output) = (known(before, from.id), known(self, to.id));
+            let seen =
+                |place: Rect| to.id != OutputId::UNSEEN && self.screens.values().any(|s| s.output.rect.meets(place));
+            // It was seen on another output only, which had gone.
+            let returns = |given: Given| {
+                let place = Rect { x: given.place.x + to.rect.x, y: given.place.y + to.rect.y, ..given.place };
+                (given.output == to_output && given.size == to.rect.size() && seen(place)).then_some(place)
+            };
             let follow = |rect: &mut Rect, given: &mut Option<Given>| {
+                if let Some(place) = given.filter(|_| same).and_then(returns) {
+                    (*rect, *given) = (place, None);
+                    return;
+                }
                 if same {
                     *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
                     return;
@@ -128,7 +136,10 @@ impl Desktop {
                 let from_elsewhere = |id: &&WindowId| self.windows[*id].workspace != workspace;
                 let mut new: Vec<_> = all.iter().filter(from_elsewhere).copied().collect();
                 new.sort_by_key(|id| self.windows[id].opened);
-                new.into_iter().for_each(|id| self.comes_last(id));
+                for id in new {
+                    self.comes_last(id);
+                    self.homes.forget(id);
+                }
                 self.move_windows(&all, workspace);
             }
         }
@@ -204,7 +215,13 @@ impl Desktop {
         let (in_use, was_primary) = (self.current == id, self.led == id);
         match self.rules.displays {
             Displays::Together => {
+                // One that came in the same command has a single one.
+                self.fill(to, row.len());
                 let others = self.row(to);
+                let number = row.iter().position(|id| *id == active);
+                if let Some(number) = number.and_then(|at| others.get(at)).filter(|_| in_use) {
+                    self.screens.entry(to).and_modify(|screen| screen.active = *number);
+                }
                 for (i, workspace) in row.into_iter().enumerate() {
                     self.merge(workspace, others.get(i).copied().unwrap_or(shown));
                 }
@@ -301,6 +318,7 @@ impl Desktop {
                 self.row(*output).into_iter().partition(|id| numbered.contains(id));
             let active = self.screens[output].active;
             let shown = numbered.iter().copied().find(|id| *id == active);
+            let shown = shown.or_else(|| self.shown_last(*output).filter(|id| numbered.contains(id)));
             let kept = shown.or_else(|| self.used_last(&numbered)).or(more.first().copied());
             if let Some(kept) = kept {
                 more.into_iter().for_each(|workspace| self.merge(workspace, kept));
@@ -317,7 +335,9 @@ impl Desktop {
         if row.contains(&self.screens[&output].active) {
             return;
         }
-        if let (Some(active), Some(screen)) = (self.used_last(&row), self.screens.get_mut(&output)) {
+        if let (Some(active), Some(screen)) =
+            (self.shown_last(output).or_else(|| self.used_last(&row)), self.screens.get_mut(&output))
+        {
             screen.active = active;
         }
     }

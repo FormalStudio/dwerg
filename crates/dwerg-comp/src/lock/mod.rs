@@ -83,7 +83,7 @@ impl State {
     /// shown the lock may still show what was there before.
     pub fn shows_lock(&self) -> bool {
         self.lock.covers.as_ref().is_some_and(|covers| {
-            let outputs = self.outputs.ids();
+            let outputs = self.outputs.lit();
             let covered = |output: &OutputId| covers.shown.contains(output) || self.is_off(*output);
             // A panel behind its lid is no output of the desktop any more, and can still be on.
             let behind_lid = |info: &OutputInfo| !outputs.contains(&info.id) && self.backend.shows(info.id);
@@ -133,7 +133,7 @@ impl State {
         self.cut_passage();
         self.lock.fades = false;
         self.lock.covers = Some(Covers::default());
-        self.backend.lock();
+        self.lock_outputs();
         self.lock_captures();
         self.take_hands_off();
         self.holds_changed();
@@ -184,6 +184,7 @@ impl State {
         self.layout_of_lock(false);
         self.shell_desktops().for_each(|to| self.send_question(to));
         self.refresh_focus();
+        self.unlock_outputs();
         self.holds_changed();
         self.redraw_all();
     }
@@ -270,7 +271,7 @@ impl State {
 
     /// An output has shown the lock, came or went, or went on or off.
     pub(crate) fn cover_changed(&mut self) {
-        let outputs = self.outputs.ids();
+        let outputs = self.outputs.lit();
         if let Some(covers) = &mut self.lock.covers {
             covers.shown.retain(|output| outputs.contains(output));
         }

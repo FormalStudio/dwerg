@@ -86,7 +86,7 @@ impl Set {
             ([0x008f_c1ea, 0x00fd_f0df], &[0x00b4_c6dc, 0x0088_a6c8, 0x005d_80aa, 0x003c_5c86])
         };
         picture(&wallpaper, (1600, 1000), |u, v| photo::hills(u, v, sky, land, 3.4));
-        for folder in ["config/dwerg", "config/ghostty", "config/glib-2.0/settings", "data/applications"] {
+        for folder in ["config/dwerg", "config/ghostty", "data/applications"] {
             fs::create_dir_all(path.join(folder)).unwrap();
         }
         let style = if dark { "dark" } else { "light" };
@@ -100,12 +100,6 @@ impl Set {
         fs::write(
             path.join("config/ghostty/config"),
             format!("theme = {theme}\nfont-family = Adwaita Mono\nfont-size = 11\nwindow-padding-x = 12\nwindow-padding-y = 8\ncursor-style-blink = false\nconfirm-close-surface = false\ntitle = ~/harbour\nwindow-theme = {style}\n"),
-        )
-        .unwrap();
-        // Nobody else tells the apps: there is no settings portal here.
-        fs::write(
-            path.join("config/glib-2.0/settings/keyfile"),
-            format!("[org/gnome/desktop/interface]\ncolor-scheme='prefer-{style}'\n"),
         )
         .unwrap();
         let trove = root().join("tests/film/trove.png");
@@ -148,11 +142,17 @@ impl Set {
         let home = self.home.path();
         let known: Vec<_> = self.desk.report().windows.iter().map(|(id, ..)| *id).collect();
         let mut command = Command::new("dbus-run-session");
-        command.arg("--").arg(program).args(words).current_dir(home).env("HOME", home);
+        command
+            .arg("--")
+            .arg(root().join("tests/apps/portal"))
+            .arg(program)
+            .args(words)
+            .current_dir(home)
+            .env("HOME", home);
         command.env("XDG_RUNTIME_DIR", self.desk.dir()).env("WAYLAND_DISPLAY", self.desk.socket());
         command.env("XDG_CONFIG_HOME", home.join("config")).env("TROVE_DEMO", "1").env("NOTES_DEMO", "1");
         command.env("ND_APP_DATA_DIR", home.join("apps")).env("NO_AT_BRIDGE", "1");
-        command.env("GSETTINGS_BACKEND", "keyfile").env("TROVE_DEFAULT_VIEW", "grid");
+        command.env("XDG_CURRENT_DESKTOP", "Dwerg").env("TROVE_DEFAULT_VIEW", "grid");
         let log = fs::File::create(home.join("log")).unwrap();
         let child = command.stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap();
         let mut window = 0;

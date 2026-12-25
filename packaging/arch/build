@@ -13,8 +13,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent.parent
 # Apple's machines have pages of 16 KiB, and a program whose parts are not that far apart does not start there.
 PAGE = 0x4000
-PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back"]
-BUILD = "cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings"
+PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back", "dwerg-portal"]
+BUILD = ("cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
+         "--package dwerg-portal")
 # makepkg refuses to run as root.
 MAKE = """set -e
 rm -rf /tmp/make && install -d -o nobody /tmp/make/build /tmp/make/out

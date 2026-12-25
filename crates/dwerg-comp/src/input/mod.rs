@@ -176,7 +176,7 @@ impl State {
     /// Does what the hands ask for at this moment. False when it does not work over what is open.
     pub(crate) fn act_for_hands(&mut self, action: Action) -> bool {
         let may = self.may_act(action);
-        if may {
+        if may && !self.is_blind(action) {
             self.act(action);
         }
         may

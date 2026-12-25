@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.dwerg
+Exec=/usr/lib/xdg-desktop-portal-dwerg
+SystemdService=xdg-desktop-portal-dwerg.service

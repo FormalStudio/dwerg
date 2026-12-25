@@ -11,7 +11,7 @@ use crate::{State, desktop::FLING};
 /// A strip under the fingers. The tracker counts widths of the work area.
 #[derive(Debug)]
 pub(crate) struct Swipe {
-    output: OutputId,
+    pub(crate) output: OutputId,
     workspace: WorkspaceId,
     tracker: Tracker,
     /// How far the fingers go for one width, and how long that is.
