@@ -28,7 +28,9 @@ impl DesktopState {
         if let Some(node) = scene.node_mut(shown.node) {
             let (x, y) = ((rect.x - within.x).into(), (rect.y - within.y).into());
             node.rect = RectValue { x, y, ..node.rect.clone() };
-            node.transform = Transform { stretch: node.transform.stretch.clone(), ..Transform::default() };
+            // A picture that is stretched to the rectangle begins at its corner.
+            let (stretch, origin) = (node.transform.stretch.clone(), Point::default());
+            node.transform = Transform { stretch, origin, ..Transform::default() };
         }
         self.lifted.insert(id);
     }

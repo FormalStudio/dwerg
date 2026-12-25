@@ -14,7 +14,7 @@ mod typing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dwerg_anim::Motion;
+use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
@@ -37,11 +37,15 @@ use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
     desktop::Layer,
+    input::hotkeys::is_shells,
     lock::LockObject,
     output::Reserver,
     state::ClientState,
     surface::{Laid, picture_size, surface_size},
 };
+
+/// How a panel comes in on a display that was lit without it.
+const PANEL_FADE: Style = Style::new(200, Curve::EaseOutQuad);
 
 /// A surface with a role.
 struct RoleSurface {
@@ -146,6 +150,10 @@ pub struct Shell {
     menu: Option<(WindowId, WindowAction)>,
     drag: Option<drag::Drag>,
     keys: typing::Keys,
+    /// One has come since the session began.
+    known: bool,
+    /// The panels of these outputs fade in when they come.
+    late: BTreeSet<OutputId>,
 }
 
 /// One surface of the shell, for tests.
@@ -185,6 +193,8 @@ impl Shell {
             menu: None,
             drag: None,
             keys: typing::Keys::new(),
+            known: false,
+            late: BTreeSet::new(),
         }
     }
 
@@ -228,7 +238,8 @@ fn material(role: Role) -> Option<Material> {
 }
 
 impl State {
-    /// All surfaces of the shell.
+    /// All surfaces of the shell. Those of a client that was ended stay in the list until the display is dispatched again, and
+    /// would be taken for the next one's.
     pub fn shell_surfaces(&self) -> Vec<SurfaceInfo> {
         let info = |s: &RoleSurface| {
             let output = self.outputs.rect(s.on).unwrap_or_default();
@@ -243,12 +254,13 @@ impl State {
                 commits: s.commits,
             }
         };
-        self.shell.surfaces.iter().map(info).collect()
+        self.shell.surfaces.iter().filter(|s| s.surface.is_alive()).map(info).collect()
     }
 
-    /// The switcher in the scene, also while it goes away.
+    /// The switcher that is open, also while it goes away.
     pub(crate) fn switcher_node(&self) -> Option<NodeId> {
-        self.shell.surfaces.iter().find(|s| s.role == Role::Switcher)?.node
+        let seen = |s: &&RoleSurface| s.role == Role::Switcher && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().find(seen)?.node
     }
 
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {
@@ -300,7 +312,8 @@ impl State {
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
-        if pending.ready.is_some() && pending.ready == s.update {
+        let answers = pending.ready.is_some() && pending.ready == s.update;
+        if answers {
             s.update = None;
         }
         if pending.resize {
@@ -320,6 +333,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers {
+            self.click_was_heard(root);
+        }
         self.handed_over(root);
         true
     }
@@ -392,6 +408,9 @@ impl State {
         if role == Role::Panel {
             let height = self.frame_part(i).map_or(size.height, |frame| frame.first().height);
             self.reserve(on, Reserver::Panel, Insets { top: height, ..Insets::default() });
+        }
+        if first && role == Role::Panel && self.shell.late.remove(&on) {
+            self.fade_panel(on);
         }
         if first && role == Role::Lock {
             self.watch_lock();
@@ -559,7 +578,7 @@ impl State {
         let s = &self.shell.surfaces[i];
         let rests = s.fixed.is_none() && !s.open && s.motion.is_none();
         let to = match s.role {
-            Role::Switcher => self.output_of_switcher(),
+            Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
             _ => self.output_in_use(),
         };
@@ -695,7 +714,7 @@ impl State {
         }
         // It may be about to open.
         let on_switcher = on.is_some_and(|i| self.shell.surfaces[i].role == Role::Switcher);
-        closed | (!on_switcher && self.cancel_switch(Reason::Pointer))
+        closed | (!on_switcher && self.end_held(Reason::Pointer))
     }
 
     /// The popup of the shell that is open.
@@ -712,6 +731,14 @@ impl State {
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
     pub(crate) fn is_modal(&self) -> bool {
         self.is_locked() || self.dialog().is_some()
+    }
+
+    /// Whether what has the keyboard asks the user on behalf of the desktop. A program that types there would answer for the
+    /// user, and an input method would hear the answer. All of the shell's does, a new role as well, apart from the search
+    /// entry: keys choose and press in the others. That one has a field in use says nothing, as GPUI says it of each.
+    pub(crate) fn asks_for_desktop(&self, focus: Option<&WlSurface>) -> bool {
+        let is_search = |of: &WlSurface| self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *of);
+        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !is_search(focus))
     }
 
     /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.
@@ -789,13 +816,60 @@ impl State {
         Point::new(at.x - rect.x, at.y - rect.y)
     }
 
+    /// Whether there is a shell, or one is on its way.
+    pub(crate) fn has_shell(&self) -> bool {
+        self.shell.known || !self.shell_process.is_none()
+    }
+
+    /// Whether an output has a surface of this role with a picture that is as wide as the output.
+    pub(crate) fn shell_has(&self, role: Role, output: OutputId) -> bool {
+        let Some(width) = self.outputs.rect(output).map(|rect| rect.width) else { return false };
+        let wide = |s: &RoleSurface| surface_size(&s.surface).is_some_and(|size| size.width == width);
+        self.shell.surfaces.iter().any(|s| s.role == role && s.on == output && s.node.is_some() && wide(s))
+            || self.shell.ghosts.iter().any(|ghost| ghost.role == role && ghost.on == output)
+    }
+
+    /// An output was lit without its panel, which fades in as soon as it is there.
+    pub(crate) fn panel_comes_late(&mut self, output: OutputId) {
+        if self.shell_has(Role::Panel, output) {
+            self.fade_panel(output);
+        } else {
+            self.shell.late.insert(output);
+        }
+    }
+
+    fn fade_panel(&mut self, output: OutputId) {
+        let mut opacity = Motion::at(0.);
+        opacity.to(self.now(), 1., PANEL_FADE);
+        let layer = self.desktop.layer(output, Layer::Panel);
+        if let Some(node) = layer.and_then(|layer| self.scene.node_mut(layer)) {
+            node.opacity = Value::Own(opacity);
+        }
+        self.redraw(output);
+    }
+
+    /// An output has another size or scale, and everything on it is to be drawn for that.
+    pub(crate) fn surfaces_resized(&mut self, output: OutputId) {
+        let trees: Vec<_> = self.surfaces.trees().map(|(root, _)| root.clone()).collect();
+        trees.iter().filter(|root| self.output_of(root) == Some(output)).for_each(|root| self.scale_for(root));
+        for i in 0..self.shell.surfaces.len() {
+            if self.shell.surfaces[i].on == output {
+                self.scale_for(&self.shell.surfaces[i].surface.clone());
+                self.configure(i);
+                self.place_again(i);
+            }
+        }
+    }
+
     /// An output is gone, and what the shell has on it.
     pub(crate) fn finish_surfaces(&mut self, output: OutputId) {
         let gone: Vec<_> = self.shell.ghosts.extract_if(.., |ghost| ghost.on == output).collect();
         gone.into_iter().for_each(|ghost| self.remove_ghost(ghost));
         self.shell.dims.remove(&output);
+        self.shell.late.remove(&output);
         self.desktop.forget_output(&mut self.scene, output);
         let next = self.outputs.ids().first().copied();
+        let mut finished = Vec::new();
         for i in 0..self.shell.surfaces.len() {
             if self.shell.surfaces[i].on != output {
                 continue;
@@ -812,11 +886,13 @@ impl State {
                         self.move_to(i, next);
                     }
                 }
-                _ => {
-                    self.unmap(i);
-                    self.shell.surfaces[i].object.finished();
-                }
+                _ => finished.push(self.shell.surfaces[i].object.clone()),
             }
+        }
+        // The same display can be back before the shell has read this, and gets new ones then.
+        for object in finished {
+            self.remove_surface(&object);
+            object.finished();
         }
         self.refresh_focus();
     }
@@ -880,6 +956,7 @@ impl GlobalDispatch2<DwergShellV1, State> for Global {
         let locks = kind == Some(&Kind::Lock);
         if kind == Some(&Kind::Shell) {
             state.stop_waiting_for_the_shell();
+            state.shell.known = true;
         }
         init.init(resource, Bound { locks });
     }
@@ -924,7 +1001,9 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                 }
                 // The output of the request may have gone a moment ago, or the lock.
                 let known = (output.is_none() || fixed.is_some()) && (!self.locks || state.is_locked());
-                let Some(on) = fixed.or_else(|| state.output_in_use()).filter(|_| known) else {
+                // Before the first display is lit there is none in use.
+                let coming = || state.outputs.with_coming().first().copied();
+                let Some(on) = fixed.or_else(|| state.output_in_use()).or_else(coming).filter(|_| known) else {
                     return object.finished();
                 };
                 if let Some(on) = state.outputs.output(on) {

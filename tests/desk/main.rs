@@ -6,11 +6,12 @@
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
-//! | `lock` | 2K |
+//! | `idle`, `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
 //! | `overview` | 1F |
+//! | `displays` | 2T |
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `settings` | 2G |
@@ -27,10 +28,12 @@ mod binary;
 mod costs;
 mod damage;
 mod dash;
+mod displays;
 mod frame_ring;
 mod frames;
 mod guests;
 mod hanging;
+mod idle;
 mod input;
 mod latch;
 mod lock;

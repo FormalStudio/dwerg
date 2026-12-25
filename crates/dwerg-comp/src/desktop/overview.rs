@@ -33,6 +33,9 @@ impl State {
         if self.desktop.view == view && !self.desktop.hands.has_overview() {
             return;
         }
+        if view != View::Desktop {
+            self.all_are_used();
+        }
         self.desktop.hands.let_go();
         self.go(view, |motion, now| {
             let style = opens(motion.sample(now).value, view);

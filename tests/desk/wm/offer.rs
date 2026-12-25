@@ -1,8 +1,8 @@
 //! The other windows for the room beside one that was just tiled.
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Swipe};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_test::Desk;
+use dwerg_test::{Desk, Role};
 
 use super::{
     BLUE, ESCAPE, app, button, carry, ms, place, pointer,
@@ -14,9 +14,12 @@ use crate::windows::{
     window_at,
 };
 
+const TAB: u32 = 15;
 const ENTER: u32 = 28;
 const CTRL: u32 = 29;
+const SHIFT: u32 = 42;
 const X: u32 = 45;
+const ALT: u32 = 56;
 const LEFT: u32 = 105;
 const RIGHT: u32 = 106;
 const SUPER: u32 = 125;
@@ -34,7 +37,12 @@ struct Stage {
 
 /// Four windows of 100 x 100 beside each other, and a shell that shows the switcher.
 fn stage(outputs: &[&str]) -> Stage {
+    stage_with(outputs, "")
+}
+
+fn stage_with(outputs: &[&str], toml: &str) -> Stage {
     let desk = Desk::start(outputs);
+    settings(&desk, toml);
     let (shell, part, model) = switcher(&desk);
     let mut app = app(&desk);
     let windows = windows(&desk, &mut app, &["a", "b", "c", "d"]);
@@ -70,16 +78,18 @@ fn a_window_that_is_chosen_goes_into_the_room_until_there_is_none() {
     stage.with_super(KEYPAD_7);
     assert_eq!(place(&stage.desk, 4), [0., 0., 640., 400.]);
     // It stays without a key that is held, and lies in the middle of the room.
+    let size = stage.shell.last(&stage.part.role, "Configure").unwrap().to_owned();
+    assert_eq!(size, "", "it is told how much room there is");
     assert_eq!(stage.shown(), Some([220., 580., 200., 40.]));
-    assert_eq!(stage.told(), says(3, &[3, 2, 1], "Windows"));
+    assert_eq!(stage.told(), says(3, &[&[3], &[2], &[1]], "Windows"));
     stage.desk.advance(ms(5_000));
     tap(&stage.desk, RIGHT);
-    assert_eq!(stage.told(), says(2, &[3, 2, 1], "Windows"));
+    assert_eq!(stage.told(), says(2, &[&[3], &[2], &[1]], "Windows"));
     tap(&stage.desk, ENTER);
     assert_eq!((place(&stage.desk, 2), used(&stage.desk)), ([0., 400., 640., 400.], 2));
     // Then for the other half, by a click.
     assert_eq!(stage.shown(), Some([860., 380., 200., 40.]));
-    assert_eq!(stage.told(), says(3, &[3, 1], "Windows"));
+    assert_eq!(stage.told(), says(3, &[&[3], &[1]], "Windows"));
     stage.model.activate_window(1);
     stage.shell.sync();
     assert_eq!((place(&stage.desk, 1), used(&stage.desk)), ([640., 0., 640., 800.], 1));
@@ -164,6 +174,107 @@ fn with_ctrl_a_window_goes_among_those_that_are_tiled() {
     key(&stage.desk, CTRL, true);
     let Stage { desk, app, windows, .. } = &mut stage;
     carry(desk, app, &windows[2], (380., 110.), (320., 750.));
-    key(desk, CTRL, false);
     assert_eq!([4, 3].map(|number| place(desk, number)), [[0., 0., 640., 400.], [0., 400., 640., 400.]]);
+    // At an edge without a tile it is as without the key.
+    carry(desk, app, &windows[1], (230., 110.), (1279., 400.));
+    key(desk, CTRL, false);
+    assert_eq!(place(desk, 2), [640., 0., 640., 800.]);
+}
+
+#[test]
+fn only_windows_that_can_go_there_are_offered() {
+    let some = says(3, &[&[3], &[1]], "Windows");
+    for rule in ["workspace = 2", "every-workspace = true", "state = \"fullscreen\""] {
+        let mut stage = stage_with(&["1280x800"], &format!("[[windows.rule]]\napp = \"b\"\n{rule}"));
+        stage.with_super(LEFT);
+        assert_eq!(stage.told(), some, "{rule}");
+    }
+    for (least, most) in [((641, 0), (0, 0)), ((0, 801), (0, 0)), ((100, 100), (100, 100))] {
+        let mut stage = stage(&["1280x800"]);
+        stage.windows[1].toplevel.set_min_size(least.0, least.1);
+        stage.windows[1].toplevel.set_max_size(most.0, most.1);
+        stage.windows[1].surface.commit();
+        stage.app.sync();
+        stage.with_super(LEFT);
+        assert_eq!(stage.told(), some, "{least:?} {most:?}");
+    }
+}
+
+#[test]
+fn shift_turns_tab_round_and_does_nothing_else() {
+    let mut stage = stage(&["1280x800"]);
+    stage.with_super(LEFT);
+    assert!(stage.shown().is_some());
+    key(&stage.desk, SHIFT, true);
+    tap(&stage.desk, TAB);
+    key(&stage.desk, SHIFT, false);
+    assert_eq!(stage.told(), says(1, &[&[3], &[2], &[1]], "Windows"));
+    tap(&stage.desk, TAB);
+    assert_eq!(stage.told(), says(3, &[&[3], &[2], &[1]], "Windows"));
+}
+
+#[test]
+fn it_is_over_where_the_window_that_was_chosen_has_a_dialog() {
+    let mut stage = stage(&["1280x800"]);
+    let dialog = stage.app.bare_window();
+    dialog.toplevel.set_parent(Some(&stage.windows[1].toplevel));
+    stage.app.paint(&dialog.surface, (50, 50), BLUE);
+    dialog.surface.commit();
+    stage.app.sync();
+    stage.model.activate_window(4);
+    stage.shell.sync();
+    stage.with_super(KEYPAD_7);
+    assert!(stage.shown().is_some());
+    assert_eq!(stage.told(), says(2, &[&[2], &[3], &[1]], "Windows"));
+    tap(&stage.desk, ENTER);
+    assert_eq!((place(&stage.desk, 2), used(&stage.desk)), ([0., 400., 640., 400.], 5));
+    assert_eq!(stage.shown(), None, "the dialog is in use, and it is no tile");
+}
+
+#[test]
+fn it_is_over_when_the_room_changes() {
+    let mut stage = stage(&["1280x800"]);
+    stage.with_super(LEFT);
+    assert!(stage.shown().is_some());
+    let panel = stage.shell.part(Role::Panel, "", Some(0), (0, 32));
+    stage.shell.fill(&panel, (1280, 32), BLUE);
+    assert_eq!(stage.shown(), None);
+}
+
+#[test]
+fn it_is_on_the_display_of_the_window_and_not_on_that_of_the_pointer() {
+    let mut stage = stage(&["1280x800", "1280x800"]);
+    pointer(&stage.desk, 2000., 700.);
+    for x in [1400., 1600.] {
+        window_at(&stage.desk, &mut stage.app, "e", (x, 300.), (100, 100), BLUE);
+    }
+    pointer(&stage.desk, 1000., 700.);
+    stage.with_super(LEFT);
+    assert_eq!((place(&stage.desk, 6), stage.told()), ([1280., 0., 640., 800.], says(5, &[&[5]], "Windows")));
+    assert!(stage.shown().is_some());
+    let on = stage.desk.report().surfaces[0].output;
+    assert_eq!(on, 2);
+}
+
+#[test]
+fn a_swipe_that_tiles_leaves_a_switch_alone() {
+    let mut stage = stage_with(&["1280x800"], "gestures.three-vertical = \"tile-left\"");
+    key(&stage.desk, ALT, true);
+    tap(&stage.desk, TAB);
+    assert!(stage.shown().is_some());
+    stage.desk.swipe(Swipe::Begin { fingers: 3 });
+    (0..10).for_each(|_| drop(stage.desk.swipe(Swipe::Move { x: 0., y: -40. })));
+    stage.desk.swipe(Swipe::End { cancelled: false });
+    assert_eq!(place(&stage.desk, 4), [0., 0., 640., 800.]);
+    key(&stage.desk, ALT, false);
+    assert_eq!(used(&stage.desk), 3);
+}
+
+#[test]
+fn nothing_is_offered_in_the_overview() {
+    let mut stage = stage(&["1280x800"]);
+    stage.desk.control(&Command::Overview { view: 1 });
+    stage.desk.advance(ms(600));
+    stage.with_super(LEFT);
+    assert_eq!((place(&stage.desk, 4), stage.shown()), ([0., 0., 640., 800.], None));
 }

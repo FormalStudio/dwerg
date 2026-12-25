@@ -137,4 +137,8 @@ fn among_free_windows_only_a_tile_that_is_there_has_a_place() {
     put(&mut desktop, 3, Spot::At(below));
     let rects = [1, 3].map(|raw| desktop.window(w(raw)).unwrap().rect);
     assert_eq!(rects, [Rect::new(0., 0., 800., 450.), there]);
+    // Of two on each other it is the one in front, and never the window itself.
+    put(&mut desktop, 2, Spot::Edge(Tile::Left));
+    let on_top = |desktop: &Desktop, raw| desktop.over(w(raw), on, Point::new(400., 225.));
+    assert_eq!((on_top(&desktop, 3), on_top(&desktop, 2)), (Some(Place::Swap(w(2))), Some(Place::Swap(w(1)))));
 }

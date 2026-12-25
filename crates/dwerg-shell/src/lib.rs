@@ -8,18 +8,21 @@
 
 pub mod apps;
 pub mod dash;
+mod desktop_menu;
 mod dialog;
 mod focus;
 mod hanging;
 mod held;
 mod icon;
 mod label;
+mod layouts;
 pub mod lock;
 pub mod look;
 mod menu;
 pub mod model;
 pub mod panel;
 mod parts;
+mod popup;
 mod previews;
 mod question;
 mod search;

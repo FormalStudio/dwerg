@@ -9,8 +9,11 @@ mod behind;
 mod cursor;
 mod fingers;
 mod holder;
+mod silent;
+pub(crate) mod tablet;
 mod text_input;
 mod theme;
+mod typed;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,9 +22,8 @@ use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{FilterResult, KeyboardHandle, KeyboardSource, LedState},
+        keyboard::{KeyboardHandle, KeyboardSource, LedState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
-        tablet::TabletSeatHandler,
         touch::{GrabStartData, TouchGrab, TouchHandle},
     },
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
@@ -31,11 +33,13 @@ use smithay::{
 
 use crate::{
     State,
+    access::Access,
     desktop::Hand,
     input::hotkeys::Down,
     lock,
     surface::{root_of, takes_input},
 };
+use typed::Hears;
 
 pub(crate) use holder::Holder;
 
@@ -82,6 +86,8 @@ pub struct Seats {
     below_menus: Option<WlSurface>,
     cursor: cursor::Cursor,
     behind: behind::Behind,
+    tablets: tablet::Tablets,
+    typed: typed::Typed,
     _text_input: text_input::Manager,
     _gestures: PointerGesturesState,
     _shapes: CursorShapeManagerState,
@@ -91,10 +97,10 @@ impl Seats {
     /// Whether a button or a finger is down.
     pub(crate) fn are_down(&self) -> bool {
         let buttons = !self.pressed_buttons.is_empty() || !self.swallowed_buttons.is_empty();
-        buttons || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
+        buttons || self.tablets.are_pressed() || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
     }
 
-    pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
+    pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool, access: &Access) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
         if let Err(error) = seat.add_keyboard(Default::default(), 500, 30) {
@@ -119,6 +125,8 @@ impl Seats {
             below_menus: None,
             cursor: cursor::Cursor::new(shows_pointer),
             behind: behind::Behind::default(),
+            typed: typed::Typed::new(display, access),
+            tablets: tablet::Tablets::new(display),
             _gestures: PointerGesturesState::new::<State>(display),
             _shapes: CursorShapeManagerState::new::<State>(display),
         }
@@ -195,11 +203,8 @@ impl State {
         Some((shown.surface.clone(), point))
     }
 
-    /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
+    /// The same, for input that an open menu or popup keeps to its own client.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() || self.has_window() || self.has_preview() {
-            return None;
-        }
         self.under(at).filter(|(surface, _)| self.menus_let(surface))
     }
 
@@ -222,6 +227,7 @@ impl State {
         }
         self.pointer_drags(to);
         self.pointer_came();
+        self.focus_follows(from, to);
     }
 
     /// The desktop puts the pointer somewhere, and what that holds stays where it is.
@@ -235,7 +241,6 @@ impl State {
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
         self.look_below_pointer();
-        self.focus_follows();
         self.wake_cursor(true);
     }
 
@@ -268,11 +273,20 @@ impl State {
         !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty()) && !self.pointer_holds()
     }
 
-    /// Whether any button or finger is down.
+    /// Whether any button, finger or pen is down.
     pub(crate) fn has_hand_down(&self) -> bool {
         let seats = &self.seats;
         let hands = [&seats.pressed_buttons, &seats.swallowed_buttons, &seats.swallowed_fingers];
-        hands.iter().any(|down| !down.is_empty()) || !seats.fingers.is_empty()
+        hands.iter().any(|down| !down.is_empty()) || !seats.fingers.is_empty() || seats.tablets.are_pressed()
+    }
+
+    /// Whether a button, a finger or a pen is down that went down on this surface.
+    pub(crate) fn is_pressed_on(&self, root: &WlSurface) -> bool {
+        let is_there = |on: Option<&WlSurface>| on.is_some_and(|on| root_of(on) == *root);
+        let pointer = self.seats.pointer_handle().and_then(|pointer| pointer.current_focus());
+        !self.seats.pressed_buttons.is_empty() && is_there(pointer.as_ref())
+            || self.seats.fingers.values().any(|down| is_there(down.on.as_ref()))
+            || is_there(self.seats.tablets.drawn_on())
     }
 
     /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event
@@ -298,11 +312,16 @@ impl State {
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let held = self.held_pointer();
         let at = self.seats.pointer;
-        let under = held.or_else(|| self.focus_at(at));
+        // No surface hears of the pointer while something is carried.
+        let under =
+            held.or_else(|| self.focus_at(at).filter(|_| !self.drags() && !self.has_window() && !self.has_preview()));
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
-        let under = under.filter(|(surface, _)| !self.is_preview(surface));
-        if self.seats.sent.as_ref() != Some(&under) {
-            self.seats.sent = Some(under.clone());
+        let seen = under.filter(|(surface, _)| !self.is_preview(surface));
+        let tool = self.below_tool(at, seen.as_ref());
+        let under = seen.clone().filter(|_| tool.is_none());
+        if self.seats.sent.as_ref() != Some(&seen) {
+            self.seats.sent = Some(seen);
+            self.place_tool(at, tool);
             // A pointer that is locked goes nowhere, whatever becomes of the surface below it.
             let stays = self.pointer_is_locked()
                 && under.as_ref().map(|(surface, _)| surface) == pointer.current_focus().as_ref();
@@ -404,7 +423,7 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
-        if begins && self.window_grabbed(button) {
+        if begins && (self.window_grabbed(button) || self.desktop_pressed(button)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
@@ -520,7 +539,9 @@ impl State {
             self.lock_used();
         }
         let ended = pressed
-            && (self.key_switches(key)
+            && (self.key_woke(key)
+                || self.is_for_lock_still()
+                || self.key_goes_through(key)
                 || key == ESCAPE && self.empty_hands()
                 || self.key_moves_window(key)
                 || self.key_is_bound(key)
@@ -533,16 +554,31 @@ impl State {
                 self.forget_commits();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
-            let mut typed = None;
-            keyboard.input::<(), _>(self, code, state, serial, time, |_, modifiers, key| {
-                typed = Some((key.modified_sym(), *modifiers));
-                FilterResult::Forward
+            let hears = self.who_hears(key, pressed);
+            if hears == Hears::App {
+                self.reads_by_seat();
+            }
+            let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {
+                (key.modified_sym(), *modifiers)
             });
-            if let Some((key, modifiers)) = typed.filter(|_| pressed) {
-                self.key_typed(key, modifiers);
+            let Some((typed, changed)) = typed else { return false };
+            if hears != Hears::App {
+                self.seats.typed.holds |= changed;
+            }
+            match hears {
+                Hears::Method => {
+                    self.keep_key(key, pressed, typed);
+                    keyboard.input_forward(self, code, state, serial, time, changed);
+                }
+                Hears::App => keyboard.input_forward_bypassing_grab(self, code, state, serial, time, changed),
+                Hears::Nobody => self.reads_by_seat(),
+            }
+            if pressed {
+                self.key_typed(typed.0, typed.1);
             }
             self.look_at_layout();
             self.look_at_num_lock();
+            self.look_at_held();
             return false;
         }
         if pressed {
@@ -559,6 +595,7 @@ impl State {
         }
         self.look_at_layout();
         self.look_at_num_lock();
+        self.look_at_held();
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
@@ -577,6 +614,7 @@ impl State {
 
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
+        self.look_at_place_of_held();
         self.leave_covered_layer();
         self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
@@ -593,6 +631,7 @@ impl State {
         if let Some(keyboard) = self.seats.keyboard_handle()
             && keyboard.current_focus() != focus
         {
+            self.leaves_typed();
             keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
@@ -602,10 +641,6 @@ impl State {
     pub(crate) fn input_time(&self) -> InputTime {
         InputTime::from_micros(self.hand_time().since_start().as_micros() as u64)
     }
-}
-
-impl TabletSeatHandler for State {
-    type ToolFocus = WlSurface;
 }
 
 impl SeatHandler for State {

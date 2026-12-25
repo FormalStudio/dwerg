@@ -5,10 +5,13 @@ use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::{Cost, Desk, Image, budget, golden};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
+mod bar;
+mod choice;
 mod direction;
 mod drops;
 mod hands;
 mod said;
+mod shown;
 mod sizes;
 mod swipes;
 

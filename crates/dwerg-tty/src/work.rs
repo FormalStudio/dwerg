@@ -7,6 +7,7 @@
 
 use std::{
     io::ErrorKind,
+    os::fd::OwnedFd,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, PoisonError,
@@ -16,17 +17,24 @@ use std::{
 };
 
 use dwerg_render::Time;
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    time::Timespec,
+};
 use smithay::{
     backend::{
         allocator::{
-            Format, Fourcc,
+            Allocator as _, Format, Fourcc,
+            dmabuf::{AsDmabuf as _, Dmabuf},
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
             DrmDevice, DrmDeviceFd, PlaneConfig, PlaneState,
             compositor::{DrmCompositor, FrameError},
             exporter::gbm::{GbmFramebufferExporter, NodeFilter},
+            gbm::{GbmFramebuffer, framebuffer_from_bo},
         },
+        renderer::sync::SyncPoint,
     },
     output::OutputModeSource,
     reexports::{
@@ -64,12 +72,20 @@ pub enum Work {
     },
     /// Makes a display ready in the first mode the driver takes.
     Prepare(Box<Preparation>),
-    /// Sets the mode, with a black picture.
-    Light { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
+    /// Sets the mode, with a picture that was drawn for it or with a black one.
+    Light {
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        compositor: Box<Compositor>,
+        card: DrmDeviceFd,
+        first: Option<Drawn>,
+        lock: Lock,
+    },
     /// Switches the pipe of a display off that is lit again later.
     Darken { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
-    /// Switches a display off that is gone. Its black picture may still be seen, so that goes after it.
-    PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, black: Option<Black>, card: DrmDeviceFd },
+    /// Switches a display off that is gone. The picture its mode was set with may still be seen, so that
+    /// goes after it.
+    PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, picture: Option<Picture>, card: DrmDeviceFd },
 }
 
 /// What a display is made of.
@@ -108,7 +124,7 @@ pub enum Done {
         connector: connector::Handle,
         crtc: crtc::Handle,
         compositor: Box<Compositor>,
-        result: Result<Black, Refusal>,
+        result: Result<Picture, Refusal>,
         took: Duration,
     },
     Darkened {
@@ -263,7 +279,8 @@ impl Work {
                 let (from, result, took) = rested(from, |from| prepare(from));
                 Done::Prepared { from, result, took }
             }
-            Self::Light { connector, crtc, compositor, card } => {
+            Self::Light { connector, crtc, compositor, card, mut first, lock } => {
+                first.iter().for_each(Drawn::wait);
                 let (compositor, result, took) = rested(compositor, |compositor| {
                     // Whatever it showed before, its next frame counts on nothing.
                     if let Err(error) = compositor.reset_state() {
@@ -272,7 +289,7 @@ impl Work {
                     if let Err(error) = monitor::reset(&card, connector) {
                         tracing::warn!(%error, "what was left on a display stays");
                     }
-                    answer(&card, || light(compositor, card.clone()))
+                    answer(&card, || light(compositor, card.clone(), &mut first, &lock))
                 });
                 Done::Lit { connector, crtc, compositor, result, took }
             }
@@ -286,11 +303,11 @@ impl Work {
                 });
                 Done::Darkened { connector, crtc, compositor, result, took }
             }
-            Self::PutOut { crtc, compositor, black, card } => {
+            Self::PutOut { crtc, compositor, picture, card } => {
                 let ((), result) = with_parts((), |()| {
                     // Dropping it switches the pipe off and waits until the kernel has. It says nothing of a failure.
                     drop(compositor);
-                    drop(black);
+                    drop(picture);
                     match card.get_crtc(crtc) {
                         Ok(pipe) if pipe.mode().is_some() && !ours(&card) => Err(Refusal::Taken),
                         Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
@@ -312,9 +329,64 @@ fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// What a mode is set with. The kernel has it until the next picture is seen.
+#[expect(dead_code, reason = "each is only kept")]
+pub enum Picture {
+    Black(Black),
+    Drawn(Drawn),
+}
+
+/// The first picture of a display that comes, in a buffer like its own.
+pub struct Drawn {
+    picture: GbmFramebuffer,
+    /// Reached when the GPU is done with it.
+    fence: Option<OwnedFd>,
+    drawn_under: u64,
+}
+
+impl Drawn {
+    /// Has it drawn into a new buffer.
+    pub fn new<E: std::error::Error + 'static>(
+        compositor: &Compositor,
+        card: &DrmDeviceFd,
+        gbm: &GbmDevice<DrmDeviceFd>,
+        lock: &Lock,
+        (width, height): (i32, i32),
+        draw: impl FnOnce(&mut Dmabuf) -> Result<SyncPoint, E>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let drawn_under = lock.number();
+        let mut buffers = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+        let buffer = buffers.create_buffer(width as u32, height as u32, compositor.format(), compositor.modifiers())?;
+        let sync = draw(&mut buffer.export()?)?;
+        let fence = sync.export();
+        if fence.is_none() {
+            sync.wait().map_err(|_| "the wait for the GPU was interrupted")?;
+        }
+        let picture = framebuffer_from_bo(card, &buffer, true)?;
+        Ok(Self { picture, fence, drawn_under })
+    }
+
+    /// Another handle of what says when the GPU is done with it, unless it is.
+    pub fn fence(&self) -> Option<OwnedFd> {
+        self.fence.as_ref()?.try_clone().ok()
+    }
+
+    /// Waits for the GPU, before the kernel's locks are taken that other displays need for their frames.
+    fn wait(&self) {
+        let Some(fence) = &self.fence else { return };
+        let mut fences = [PollFd::new(fence, PollFlags::IN)];
+        if !matches!(poll(&mut fences, Some(&HANGS)), Ok(1)) {
+            tracing::warn!("the GPU is not done with the first picture of a display");
+        }
+    }
+}
+
+/// How long the GPU may take for the first picture of a display. The kernel waits for it as well where it can.
+const HANGS: Timespec = Timespec { tv_sec: 1, tv_nsec: 0 };
+
 /// A black picture in ordinary memory, which every driver can show. The kernel clears it, so it costs the GPU and the main
-/// thread nothing, and whatever a driver does with the picture that sets a mode, and for how long, nothing of the session is
-/// seen in it.
+/// thread nothing. A mode that is set anew under a picture of the session is set with this: whatever a driver does with it, and
+/// for how long, nothing of the session is seen in it.
 pub struct Black {
     card: DrmDeviceFd,
     buffer: DumbBuffer,
@@ -341,12 +413,28 @@ impl Drop for Black {
     }
 }
 
-fn light(compositor: &Compositor, card: DrmDeviceFd) -> Result<Black, String> {
+/// What was drawn is tried once. If the driver does not take that, or the session was locked since, it is black.
+fn light(
+    compositor: &Compositor,
+    card: DrmDeviceFd,
+    first: &mut Option<Drawn>,
+    lock: &Lock,
+) -> Result<Picture, String> {
     let surface = compositor.surface();
     #[cfg(feature = "test-control")]
     trouble::light(&card, surface.pending_connectors(), surface.pending_mode())?;
     let (width, height) = surface.pending_mode().size();
-    let black = Black::new(card, (width, height)).map_err(|error| error.to_string())?;
+    let (picture, fb) = match first.take().filter(|drawn| drawn.drawn_under == lock.number()) {
+        Some(drawn) => {
+            let fb = *drawn.picture.as_ref();
+            (Picture::Drawn(drawn), fb)
+        }
+        None => {
+            let black = Black::new(card, (width, height)).map_err(|error| error.to_string())?;
+            let fb = black.picture;
+            (Picture::Black(black), fb)
+        }
+    };
     let (w, h) = (i32::from(width), i32::from(height));
     let config = PlaneConfig {
         src: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
@@ -354,12 +442,12 @@ fn light(compositor: &Compositor, card: DrmDeviceFd) -> Result<Black, String> {
         transform: Transform::Normal,
         alpha: 1.,
         damage_clips: None,
-        fb: black.picture,
+        fb,
         fence: None,
     };
     let plane = PlaneState { handle: surface.plane(), config: Some(config) };
     surface.commit([plane], true).map_err(|error| error.to_string())?;
-    Ok(black)
+    Ok(picture)
 }
 
 /// Hands over the frame of a display that stays, while the `display` thread holds the kernel's locks.
@@ -369,6 +457,8 @@ pub fn flip(crtc: crtc::Handle, compositor: Box<Compositor>, number: u64, lock: 
         let began = now();
         let (compositor, result) = with_parts(compositor, |compositor| {
             lock.pass(drawn_under, || {
+                #[cfg(feature = "test-control")]
+                trouble::frame().map_err(Refusal::Driver)?;
                 compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))
             })
         });
@@ -467,10 +557,10 @@ fn compositor(
 
 /// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
 /// `refuse=1920x1080` for a size that passes the test and fails when it is set, or `refuse=off` for a pipe that stays on, `only=eDP-1` for a room in which no
-/// other display may be lit, and `link=bad` for a link that has failed while there is a file of that name in the runtime
-/// directory. A mode set takes it away.
+/// other display may be lit. `link=bad` is for a link that has failed while there is a file of that name in the runtime
+/// directory, and `frames=bad` for frames that are refused for as long. A mode set takes the file away.
 #[cfg(feature = "test-control")]
-mod trouble {
+pub mod trouble {
     use std::{path::PathBuf, time::Duration};
 
     use smithay::{
@@ -489,19 +579,23 @@ mod trouble {
         planted().into_iter().find(|(what, _)| what == "only").map(|(_, name)| name)
     }
 
-    fn bad_link() -> Option<PathBuf> {
-        let (_, name) = planted().into_iter().find(|(what, _)| what == "link")?;
+    fn bad(part: &str) -> Option<PathBuf> {
+        let (_, name) = planted().into_iter().find(|(what, _)| what == part)?;
         Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name)).filter(|path| path.exists())
     }
 
     pub fn hidden(mut found: Found) -> Found {
         if let Found::Monitor(monitor) = &mut found {
-            monitor.link_failed |= bad_link().is_some();
+            monitor.link_failed |= bad("link").is_some();
         }
         match (&found, only()) {
             (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
             _ => found,
         }
+    }
+
+    pub fn frame() -> Result<(), String> {
+        if bad("frames").is_some() { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     pub fn darken() -> Result<(), String> {
@@ -525,7 +619,7 @@ mod trouble {
             tracing::error!(?other, only, "a display that has to stay dark was about to be lit");
             std::process::abort();
         }
-        bad_link().into_iter().for_each(|path| drop(std::fs::remove_file(path)));
+        ["link", "frames"].into_iter().filter_map(bad).for_each(|path| drop(std::fs::remove_file(path)));
         for (what, how) in planted() {
             let (width, height) = mode.size();
             match what.as_str() {

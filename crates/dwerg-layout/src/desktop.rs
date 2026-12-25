@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 use crate::{
     Arrangement, Ask, Displays, Edges, Given, Layout, Level, NewWindow, Output, OutputId, Over, Place, Point, Rect,
     Rules, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    homes::Homes,
     laid::{Anchor, Held, Laid, Pulling},
 };
 
@@ -229,7 +230,7 @@ pub enum Change {
     /// Another window has the focus, or none.
     Focus(Option<WindowId>),
     /// Its windows are in another order, are not the same ones, or one has another [`Desktop::level`] or
-    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one was raised over
+    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one is over or under
     /// windows of other workspaces only, as [`Desktop::stacked_with`] has them.
     Stacking(WorkspaceId),
 }
@@ -270,6 +271,7 @@ pub struct Desktop {
     pub(crate) pressing: Option<Anchor>,
     /// The output that [`OutputId::UNSEEN`] stands for.
     pub(crate) unseen: OutputId,
+    pub(crate) homes: Homes,
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
     pub(crate) imagined: bool,
     /// How many windows were opened or came to a workspace.
@@ -280,6 +282,10 @@ impl Default for Desktop {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn sized(rect: Rect, size: Size) -> Rect {
+    Rect { width: size.width.max(0.), height: size.height.max(0.), ..rect }
 }
 
 impl Desktop {
@@ -307,6 +313,7 @@ impl Desktop {
             pulling: None,
             pressing: None,
             unseen,
+            homes: Homes::default(),
             imagined: false,
             opened: 0,
         };
@@ -318,6 +325,13 @@ impl Desktop {
     /// Does what the command says and tells what is different. A command that names something that is gone changes
     /// nothing.
     pub fn apply(&mut self, command: Command) -> Vec<Change> {
+        // What a window chose in the hand is its size also where it goes back to.
+        if let Command::SetSize { window, size } = command
+            && let Some(held) = self.held.as_mut().filter(|held| held.window == window)
+        {
+            held.rect = sized(held.rect, size);
+            held.given = held.given.map(|given| Given { place: sized(given.place, size), ..given });
+        }
         if let Some((window, rect)) = self.only_place(&command) {
             let moved = self.windows.get(&window).is_some_and(|w| w.restore.is_none() && w.rect != rect);
             let given = self.given_after(&command, window);
@@ -331,9 +345,13 @@ impl Desktop {
             Command::Put { window, spot: Spot::Own, .. } => Some(window).filter(|id| self.is_held(*id)),
             _ => None,
         };
+        let displays = matches!(command, Command::SetOutputs(_));
         match command {
-            Command::SetRules(rules) => self.rules = rules,
-            Command::SetOutputs(outputs) => self.set_outputs(outputs),
+            Command::SetRules(rules) => self.set_rules(rules),
+            Command::SetOutputs(outputs) => {
+                self.set_outputs(outputs);
+                self.workspaces_return(&before);
+            }
             Command::SetOutput(output) => {
                 if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {
                     screen.output = output;
@@ -351,11 +369,7 @@ impl Desktop {
             }
             Command::ActivateWindow(id) => self.activate(id),
             Command::Focus(None) => self.focus = None,
-            Command::Focus(Some(id)) => {
-                if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
-                    self.set_focus(id);
-                }
-            }
+            Command::Focus(Some(id)) => self.use_there(id),
             Command::Raise(id) => self.raise(id),
             Command::ActivateWorkspace(id) => self.activate_workspace(id),
             Command::MoveToWorkspace { window, workspace } => self.move_family(window, workspace),
@@ -370,7 +384,7 @@ impl Desktop {
             Command::SetRect { window, rect } => self.move_to_output(window, rect),
             Command::SetSize { window, size } => {
                 if let Some(w) = self.windows.get(&window).filter(|w| w.restore.is_none()) {
-                    let rect = Rect { width: size.width.max(0.), height: size.height.max(0.), ..w.rect };
+                    let rect = sized(w.rect, size);
                     self.move_to(window, rect, self.given_after(&command, window));
                 }
             }
@@ -401,6 +415,11 @@ impl Desktop {
             Command::SetModal { window, modal } => drop(self.windows.entry(window).and_modify(|w| w.modal = modal)),
         }
         self.share_out();
+        if displays {
+            self.go_home(&before);
+            // Those that left may have been the last ones there.
+            self.share_out();
+        }
         self.follow_outputs(&before, by_hand);
         self.settle(&before);
         self.changes_since(&before)
@@ -467,19 +486,32 @@ impl Desktop {
                 self.windows.entry(*id).and_modify(|dialog| dialog.over = Some(over));
             }
         }
+        // In their order, for another primary output has workspaces move as well.
+        let rects = |desktop: &Self| desktop.outputs().map(|output| (output.id, output.rect)).collect::<Vec<_>>();
+        let same_outputs = rects(before) == rects(self);
         for id in ids.iter().copied() {
             let place = self.place_of(id);
             // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
             let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
             let own = self.windows.get(&id).map(|window| window.restore.unwrap_or(window.rect)).unwrap_or_default();
-            let own = self.on_an_output(id, own);
+            let (put, own) = (own, self.on_an_output(id, own));
+            let on = self.windows.get(&id).map(|window| self.output_of(window.workspace)).unwrap_or(OutputId::UNSEEN);
+            let output = self.screens.get(&on).map(|screen| screen.output.rect).filter(|_| put != own && !same_outputs);
             let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
                     window.rect = place;
                 }
-                None => (window.rect, window.restore) = (own, None),
+                None => {
+                    (window.rect, window.restore) = (own, None);
+                    if let Some(output) = output {
+                        let place = Rect { x: put.x - output.x, y: put.y - output.y, ..put };
+                        // The one that nobody sees stands for the last that somebody saw.
+                        let output_id = if on == OutputId::UNSEEN { self.unseen } else { on };
+                        window.given.get_or_insert(Given { place, output: output_id, size: output.size() });
+                    }
+                }
             }
         }
         let goes_along = |w: &&Window| w.over.is_some() || self.attached_to(w.id).is_some();
@@ -490,6 +522,7 @@ impl Desktop {
         for (workspace, windows) in self.workspaces.iter_mut().zip(stacked) {
             workspace.windows = windows;
         }
+        self.note_shown();
     }
 
     /// The window that a dialog goes along with. One that the user keeps in sight goes with none, and neither do its own.
@@ -609,8 +642,7 @@ impl Desktop {
     fn given_after(&self, command: &Command, id: WindowId) -> Option<Given> {
         let Command::SetSize { size, .. } = *command else { return None };
         let given = self.windows.get(&id)?.given?;
-        let place = Rect { width: size.width.max(0.), height: size.height.max(0.), ..given.place };
-        Some(Given { place, ..given })
+        Some(Given { place: sized(given.place, size), ..given })
     }
 
     fn changes_since(&self, before: &Self) -> Vec<Change> {
@@ -664,6 +696,13 @@ impl Desktop {
         {
             changes.push(Change::Stacking(front.workspace));
         }
+        if changes.iter().all(|change| matches!(change, Change::Place(_)))
+            && let Some(window) = self.windows.values().find(|window| {
+                before.windows.contains_key(&window.id) && self.lies_low(window.id) != before.lies_low(window.id)
+            })
+        {
+            changes.push(Change::Stacking(window.workspace));
+        }
         if self.focus != before.focus {
             changes.push(Change::Focus(self.focus));
         }
@@ -691,6 +730,9 @@ impl Desktop {
         self.windows.entry(id).and_modify(|w| w.loose = true);
         let (dialogs, mut others): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.raised).into_iter().partition(|other| self.descends(*other, id));
+        for dialog in dialogs.iter().filter(|id| self.windows[*id].workspace != workspace) {
+            self.homes.forget(*dialog);
+        }
         self.move_windows(&dialogs, workspace);
         let was_behind = |others: &[WindowId]| others.iter().position(|other| *other == parent).map(|at| at + 1);
         // In front of the parent, and of the dialogs it has already.
@@ -716,6 +758,13 @@ impl Desktop {
         }
         self.show(workspace);
         self.set_focus(id);
+    }
+
+    /// Uses a window where it lies.
+    pub(crate) fn use_there(&mut self, id: WindowId) {
+        if self.is_visible(id) && self.windows.get(&id).is_some_and(|window| window.listed) {
+            self.set_focus(id);
+        }
     }
 
     fn activate_workspace(&mut self, id: WorkspaceId) {
@@ -781,8 +830,9 @@ impl Desktop {
         let Some(window) = self.windows.get_mut(&id).filter(|w| w.restore.is_none()) else { return };
         let Some(active) = active else { return self.move_to(id, rect, None) };
         (window.rect, window.given, window.over) = (rect, None, None);
-        if visible {
+        if visible && window.workspace != active {
             window.workspace = active;
+            self.homes.forget(id);
         }
     }
 
@@ -908,6 +958,7 @@ mod tests {
             state: WindowState::default(),
             focus: true,
             listed: true,
+            sized: false,
             floats: None,
             modal: false,
         }

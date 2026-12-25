@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Builds the Arch package in containers and leaves it in target/packages.
+
+  packaging/arch/build x86_64      for this kind of machine, in the image of dev/Dockerfile, which is Arch
+  packaging/arch/build aarch64     for Arch Linux ARM, against the libraries in target/vm/sysroot that `dev/vm/session` fetched"""
+import argparse
+import importlib.machinery
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+# Apple's machines have pages of 16 KiB, and a program whose parts are not that far apart does not start there.
+PAGE = 0x4000
+PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session", "dwerg-give-back", "dwerg-portal"]
+BUILD = ("cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings "
+         "--package dwerg-portal")
+# makepkg refuses to run as root.
+MAKE = """set -e
+rm -rf /tmp/make && install -d -o nobody /tmp/make/build /tmp/make/out
+sed "s/^#\\?CARCH=.*/CARCH={arch}/; s/^CHOST=.*/CHOST={arch}-unknown-linux-gnu/" /etc/makepkg.conf >/tmp/make/conf
+cp -r /src/packaging/arch /tmp/make/arch && chown -R nobody /tmp/make/arch && cd /tmp/make/arch
+setpriv --reuid nobody --clear-groups env HOME=/tmp/make BUILDDIR=/tmp/make/build PKGDEST=/tmp/make/out PACKAGER='Dwerg' \\
+    DWERG_ROOT=/src DWERG_VERSION={version} DWERG_PROGRAMS=/src/{programs} makepkg --config /tmp/make/conf --nodeps --force
+mkdir -p /src/target/packages && rm -f /src/target/packages/dwerg-*-{arch}.pkg.tar.* && cp /tmp/make/out/*.pkg.tar.* /src/target/packages/"""
+
+
+def version():
+    """What the PKGBUILD says by itself where it can ask git, which it cannot in the container of a worktree."""
+    git = lambda *of: subprocess.run(["git", "-C", REPO, *of], capture_output=True, text=True, check=True).stdout.strip()
+    number = next(line for line in (REPO / "packaging/arch/PKGBUILD").read_text().splitlines() if line.startswith("pkgver="))
+    return f"{number.removeprefix('pkgver=')}.r{git('rev-list', '--count', 'HEAD')}.g{git('rev-parse', '--short=8', 'HEAD')}"
+
+
+def cross():
+    loader = importlib.machinery.SourceFileLoader("run", str(REPO / "dev/vm/run"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("run", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    if not (module.WORK / "sysroot/usr/lib/crt1.o").exists():
+        raise SystemExit("there are no libraries to build against: run dev/vm/session once")
+    module.cross(f"DWERG_VERSION={version()} CARGO_PROFILE_RELEASE_STRIP=debuginfo {BUILD}")
+    return f"target/vm/build/{module.TARGET}/release"
+
+
+def check_pages(program):
+    said = subprocess.run([REPO / "dev/box", "readelf", "-lW", program], capture_output=True, text=True, check=True).stdout
+    apart = [int(line.split()[-1], 16) for line in said.splitlines() if line.split()[:1] == ["LOAD"]]
+    if not apart or min(apart) < PAGE:
+        raise SystemExit(f"{program} does not start on a machine with pages of 16 KiB")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("arch", choices=["x86_64", "aarch64"])
+    arch = parser.parse_args().arch
+    if arch == "aarch64":
+        programs = cross()
+        for program in PROGRAMS:
+            check_pages(f"{programs}/{program}")
+    else:
+        programs = "target/release"
+        subprocess.run([REPO / "dev/box", "sh", "-c", f"DWERG_VERSION={version()} CARGO_PROFILE_RELEASE_STRIP=debuginfo {BUILD}"], check=True)
+    subprocess.run([REPO / "dev/box", "sh", "-c", MAKE.format(arch=arch, programs=programs, version=version())], check=True)
+    for package in sorted((REPO / "target/packages").glob(f"dwerg-*-{arch}.pkg.tar.*")):
+        print(package.relative_to(REPO))
+
+
+if __name__ == "__main__":
+    main()

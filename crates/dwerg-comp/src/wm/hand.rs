@@ -1,6 +1,7 @@
 //! A window in the hand, or its border.
 
 use dwerg_layout::{Command, Edges, OutputId, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
@@ -176,17 +177,18 @@ impl State {
     }
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
+        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
         let busy = self.wm.hold.is_some() || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
-        let window = if sides.is_some() { window } else { self.desktop.layout().whole_of(window) };
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
         // At once, unlike one whose content is dragged.
         self.raise_pressed();
+        self.end_held(Reason::Desktop);
         self.wm.dropped.remove(&window);
         let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });
@@ -414,12 +416,16 @@ impl State {
 
     /// The displays are about to change. What it says is for [`State::outputs_changed`].
     pub(crate) fn outputs_change(&mut self) -> Option<Before> {
-        self.set_preview_down(false);
         // The layout takes the windows along from where the hand has them.
         self.pull_to_the_end();
         let at = self.wm.hold.as_ref()?.at;
         let display = self.output_at(at).and_then(|id| Some((id, corner(self.outputs.rect(id)?))));
         Some(Before { window: self.held_at()?, display })
+    }
+
+    /// Where the hand is that has a window or its border.
+    pub(crate) fn window_held_at(&self) -> Option<Point> {
+        self.wm.hold.as_ref().map(|hold| hold.at)
     }
 
     fn held_at(&self) -> Option<Point> {
@@ -582,9 +588,6 @@ impl State {
         }
         self.wm.late.remove(&window);
         self.wm.dropped.remove(&window);
-        if self.wm.pressed.is_some_and(|(pressed, _)| pressed == window) {
-            self.forget_press();
-        }
         self.waits_no_more(window);
         self.switch_loses(window);
         self.leave_pull(window);

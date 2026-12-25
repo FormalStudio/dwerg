@@ -122,15 +122,12 @@ impl State {
         self.redraw_all();
     }
 
-    /// Whether a window is seen that was asked for another size, and nobody pulls at it.
-    fn waits_for_picture(&self, id: WindowId) -> bool {
-        self.xdg.owes_size(id)
-            && self.pulled_size(id).is_none()
-            && self.has_effects(id)
-            && self.desktop.layout().is_shown(id)
+    /// Whether a window was asked for another size, and nobody pulls at it.
+    pub(super) fn waits_for_picture(&self, id: WindowId) -> bool {
+        self.xdg.owes_size(id) && self.pulled_size(id).is_none() && self.has_effects(id)
     }
 
-    fn stretch_until_answered(&mut self, id: WindowId, now: Time) {
+    pub(super) fn stretch_until_answered(&mut self, id: WindowId, now: Time) {
         let Some(size) = self.desktop.layout().window(id).map(|window| window.rect.size()) else { return };
         // It only goes to another place.
         if self.wm.sizes.waits.get(&id).is_some_and(|(asked, _)| *asked == size) {

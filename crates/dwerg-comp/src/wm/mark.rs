@@ -10,14 +10,12 @@ use super::{
     hand::Hold,
     snap::{Snap, snap},
 };
-use crate::{State, TimerId, seat::Holder};
+use crate::{State, TimerId, accent::ACCENT, seat::Holder};
 
 /// How long the hand is at a place until the mark comes, and until the upper edge stands for the upper half.
 const COMES: Duration = Duration::from_millis(200);
 const TURNS: Duration = Duration::from_millis(600);
 const GROWS: Style = Style::new(250, Curve::EaseOutQuad);
-/// GNOME's blue.
-pub(super) const ACCENT: Color = Color { r: 0.208, g: 0.518, b: 0.894, a: 1. };
 
 /// Where the window in the hand would go.
 pub(super) struct Mark {

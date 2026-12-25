@@ -138,6 +138,11 @@ impl Scene {
         }
     }
 
+    /// How many nodes and how many progresses there are.
+    pub fn size(&self) -> (usize, usize) {
+        (self.nodes.len(), self.progress.len())
+    }
+
     /// Reads a node.
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(&id).map(|entry| &entry.node)

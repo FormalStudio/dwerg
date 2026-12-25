@@ -154,6 +154,13 @@ class Guest:
                 raise SystemExit("the guest does not answer: " + p.stderr.decode() + self.host("serial")["serial"][-3000:])
         self.labd = subprocess.Popen([*self.ssh, "/run/lab/labd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+    def reset(self):
+        """Cuts the power, and returns when it runs again."""
+        self.host("reset")
+        self.labd.kill()
+        self.labd.wait()
+        self.push()
+
     def order(self, line):
         self.vm.stdin.write(line.encode() + b"\n")
         self.vm.stdin.flush()
@@ -179,7 +186,10 @@ class Guest:
         return reply
 
     def root(self, script, **kw):
-        return subprocess.run([*self.ssh, script], check=True, capture_output=True, text=kw.pop("text", True), **kw).stdout
+        done = subprocess.run([*self.ssh, script], capture_output=True, text=kw.pop("text", True), **kw)
+        if done.returncode:
+            raise RuntimeError(f"{script}\nended with {done.returncode}: {done.stderr}")
+        return done.stdout
 
     def __exit__(self, *_):
         if self.labd:

@@ -206,7 +206,8 @@ pub struct Window {
     /// The place and size of its own it goes back to from maximized, fullscreen or a tile of any layout.
     pub restore: Option<Rect>,
     /// Where the user put it, for as long as it is on another output, or on that one with another size. Its place there is
-    /// found from this, and it is back at its own when the output is.
+    /// found from this, and it is back at its own when the output is. Also for one that was seen on a neighbour of its output
+    /// only, for as long as that one is away.
     pub given: Option<Given>,
     /// For a dialog of a window that has a tile: how it lies to that one. It goes along with it, and its place is found
     /// from this.
@@ -296,6 +297,8 @@ pub struct NewWindow {
     pub parent: Option<WindowId>,
     /// The size it came with.
     pub size: Size,
+    /// Whether that is one the user wants, so that a large one is no reason to open maximized.
+    pub sized: bool,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.

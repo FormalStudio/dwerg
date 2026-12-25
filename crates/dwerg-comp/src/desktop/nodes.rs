@@ -313,6 +313,18 @@ impl DesktopState {
         self.screens.insert(output, screen);
     }
 
+    /// What fills an output fills it in another size.
+    pub(super) fn resize_layers(&self, scene: &mut Scene, output: OutputId, size: Size) {
+        let Some(screen) = self.screens.get(&output) else { return };
+        let holders = [screen.backdrop, screen.blurred, screen.first];
+        let inside = [screen.blurred, screen.first].map(|holder| scene.children(holder).to_vec());
+        for node in holders.into_iter().chain(inside.into_iter().flatten()) {
+            if let Some(node) = scene.node_mut(node) {
+                node.rect = Rect::new(0., 0., size.width, size.height).into();
+            }
+        }
+    }
+
     /// Forgets an output, whose nodes go with it.
     pub(crate) fn forget_output(&mut self, scene: &mut Scene, output: OutputId) {
         if let Some(screen) = self.screens.remove(&output) {
@@ -394,8 +406,9 @@ impl DesktopState {
     }
 
     /// Whether something else gives a window its size than the last time it was laid out, or an arrangement no longer does.
+    /// One that is minimized goes to the corner instead.
     pub(crate) fn is_reshaped(&self, id: WindowId) -> bool {
-        let Some(shown) = self.windows.get(&id) else { return false };
+        let Some(shown) = self.windows.get(&id).filter(|_| self.layout.is_shown(id)) else { return false };
         shown.shape != shape_of(&self.layout, id) || shown.part != Part::None && part(&self.layout, id) == Part::None
     }
 

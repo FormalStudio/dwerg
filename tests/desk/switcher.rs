@@ -1,6 +1,8 @@
 //! What Alt+Tab shows, by the real shell.
 
-use dwerg_comp::control::{Command, Report};
+use std::time::Duration;
+
+use dwerg_comp::control::{Command, Report, Touch};
 use dwerg_test::golden;
 
 use crate::stage::*;
@@ -149,4 +151,116 @@ fn beside_a_tiled_window_the_others_are_offered_in_the_room_that_is_left() {
     assert_eq!(used(&stage), "Radio");
     stage.settle();
     assert_eq!(size(&stage.desk.report()), None);
+}
+
+#[test]
+fn a_finger_and_the_wheel_choose_and_the_pointer_not_right_after_a_key() {
+    let stage = scene().open();
+    let begin = || hold(&stage, &[TAB]);
+    // Files, Music and Notes from left to right, and Music is selected.
+    begin();
+    let there = (640. + 139., 360.);
+    stage.desk.touch(Touch::Down { finger: 0, x: there.0, y: there.1 });
+    stage.desk.touch(Touch::Up { finger: 0 });
+    stage.desk.until("a finger goes there", |report| report.windows.last().unwrap().2 == "Shopping");
+    let_go(&stage);
+
+    // Notes, Files and Music from here on, and Files is selected.
+    begin();
+    stage.point(640., 360.);
+    stage.desk.control(&Command::Wheel { x: 0, y: 120 });
+    stage.rest(|_| true);
+    let_go(&stage);
+    assert_eq!(used(&stage), "Radio", "down is on");
+
+    // Music, Notes and Files.
+    stage.point(640., 100.);
+    begin();
+    stage.press(TAB);
+    for y in [350., 360., 370.] {
+        stage.desk.control(&Command::Pointer { x: 640. - 139., y });
+    }
+    stage.rest(|_| true);
+    let_go(&stage);
+    assert_eq!(used(&stage), "Downloads", "the key says it, and not a hand that touched the mouse");
+}
+
+/// Two windows of the second app, which come under it after a while.
+fn two_of_the_second() -> Stage {
+    let stage = Scene { windows: &["Notes: A", "Notes: B", "Files: C"], ..scene() }.open();
+    stage.point(640., 100.);
+    stage
+}
+
+#[test]
+fn each_time_it_opens_with_the_apps_alone() {
+    let stage = two_of_the_second();
+    let opens = || {
+        stage.desk.control(&Command::Key { code: ALT, pressed: true });
+        stage.press(TAB);
+        let size = loop {
+            stage.desk.advance(Duration::from_millis(10));
+            if let Some(size) = size(&stage.desk.report()) {
+                break size;
+            }
+        };
+        stage.press(ESCAPE);
+        let_go(&stage);
+        size.1 < 200
+    };
+    hold(&stage, &[TAB]);
+    unfold(&stage);
+    stage.press(ESCAPE);
+    let_go(&stage);
+    // The shell goes by a clock of its own, and can have been held up for the time after which they come.
+    assert!((0..5).any(|_| opens()));
+}
+
+#[test]
+fn one_begun_while_the_last_one_fades_goes_on_as_that_did() {
+    let stage = two_of_the_second();
+    hold(&stage, &[TAB]);
+    unfold(&stage);
+    let first = stage.desk.capture(1);
+    stage.press(ESCAPE);
+    stage.desk.control(&Command::Key { code: ALT, pressed: false });
+    stage.desk.advance(Duration::from_millis(40));
+    let drawn = stage.drawn();
+    stage.desk.control(&Command::Key { code: ALT, pressed: true });
+    stage.press(TAB);
+    // It has drawn the new one before it hears that the fade is over.
+    let since = std::time::Instant::now();
+    while stage.drawn() == drawn && since.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    unfold(&stage);
+    assert!(stage.desk.capture(1) == first);
+    let_go(&stage);
+    assert_eq!(used(&stage), "B");
+}
+
+#[test]
+fn more_windows_of_an_app_than_there_is_room_for_go_by() {
+    let stage = Scene { windows: &["Notes: A"; 24], ..scene() }.open();
+    hold(&stage, &[ABOVE_TAB; 12]);
+    golden!("shell", "switcher-app-windows-long", stage.desk.capture(1));
+    let_go(&stage);
+}
+
+#[test]
+fn it_has_the_room_of_a_display_that_came_later() {
+    let windows = [WINDOWS; 12].concat();
+    let stage = Scene { windows: &windows, ..scene() }.open();
+    through_windows(&stage);
+    let wide = || {
+        hold(&stage, &[TAB]);
+        let wide = size(&stage.desk.report()).unwrap().0;
+        let_go(&stage);
+        wide
+    };
+    let before = wide();
+    stage.desk.control(&Command::Swap { output: 1, by: "800x600".into() });
+    stage.settle();
+    let after = wide();
+    assert!(before > 1200 && (700..=776).contains(&after), "{before} and {after}");
 }

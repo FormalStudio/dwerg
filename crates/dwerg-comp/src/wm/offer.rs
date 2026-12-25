@@ -1,11 +1,11 @@
 //! The room beside a window that was tiled: the switcher stays open in it with the other windows, and the one that is chosen
 //! goes there.
 
-use dwerg_layout::{Rect, Tile, View, WindowId, WorkspaceId};
+use dwerg_layout::{OutputId, Rect, Tile, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::Through;
 
-use super::switch::{Choice, ENTER, ESCAPE, KEYPAD_ENTER, LEFT, RIGHT, SPACE, Step, Switch, TAB};
+use super::switch::{Choice, ENTER, ESCAPE, KEYPAD_ENTER, LEFT, NAME, RIGHT, SPACE, Step, Switch, TAB};
 use crate::State;
 
 /// `KEY_LEFTSHIFT` and `KEY_RIGHTSHIFT`, which turn Tab round.
@@ -16,6 +16,7 @@ const SHIFT: [u32; 2] = [42, 54];
 pub(super) struct Room {
     /// The window that is there.
     beside: WindowId,
+    pub output: OutputId,
     pub on: WorkspaceId,
     pub tile: Tile,
     pub rect: Rect,
@@ -26,12 +27,16 @@ impl State {
         let layout = self.desktop.layout();
         let on = layout.window(beside)?.workspace;
         let (tile, rect) = layout.room_beside(beside)?;
-        Some(Room { beside, on, tile, rect })
+        Some(Room { beside, output: self.output_with(on)?, on, tile, rect })
     }
 
     /// The user has tiled a window. Offers the others for the room that is left, if there is any and one that fits.
     pub(crate) fn offer_room(&mut self, beside: WindowId) {
-        if !self.settings.tiling.offer || !self.has_switcher() || self.is_switching() || !self.is_at_windows() {
+        if !self.settings.tiling.offer
+            || !self.has_switcher(NAME)
+            || self.held_open().is_some()
+            || !self.is_at_windows()
+        {
             return;
         }
         let Some(room) = self.room_beside(beside).filter(|_| self.desktop.layout().focus() == Some(beside)) else {
@@ -65,7 +70,7 @@ impl State {
     pub(super) fn follow_offer(&mut self) {
         let Some(room) = self.wm.switch.as_ref().and_then(|switch| switch.room) else { return };
         let layout = self.desktop.layout();
-        let stays = layout.focus() == Some(room.beside) && layout.is_visible(room.beside) && self.is_at_windows();
+        let stays = layout.focus() == Some(room.beside) && self.is_at_windows();
         if !stays || self.room_beside(room.beside) != Some(room) {
             self.cancel_switch(Reason::Desktop);
         }

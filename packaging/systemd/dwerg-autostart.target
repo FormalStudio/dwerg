@@ -4,4 +4,6 @@ PartOf=dwerg-session.target
 After=dwerg-session.target
 # Its services come from the autostart folders, through a generator of systemd's.
 Wants=xdg-desktop-autostart.target
+# Chromium opens its window without waiting for whether the user wants a dark one, so the portal is there before.
+Wants=xdg-desktop-portal.service
 CollectMode=inactive-or-failed

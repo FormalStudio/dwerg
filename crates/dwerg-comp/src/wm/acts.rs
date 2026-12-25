@@ -1,6 +1,6 @@
 //! What keys and the window menu do with a window, and which of it they can do now.
 
-use dwerg_layout::{Command, OutputId, Point, Rect, View, WindowId, WorkspaceId};
+use dwerg_layout::{Command, OutputId, Point, Rect, View, Window, WindowId, WorkspaceId};
 use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::keys::Side;
 
@@ -49,11 +49,12 @@ impl State {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id) else { return can };
         let (state, fixed) = (window.state, window.max_size == Some(window.min_size));
-        let loose = !state.fullscreen && !state.maximized;
+        let is_loose = |window: &Window| !window.state.fullscreen && !window.state.maximized;
         can.set(WindowAction::Maximize, !state.fullscreen && !state.maximized && !fixed);
         can.set(WindowAction::Restore, !state.fullscreen && state.maximized);
-        can.set(WindowAction::Move, loose);
-        can.set(WindowAction::Resize, loose && !fixed);
+        // An attached dialog moves with its window, and has a size of its own.
+        can.set(WindowAction::Move, layout.window(layout.whole_of(id)).is_some_and(is_loose));
+        can.set(WindowAction::Resize, is_loose(window) && !fixed);
         can.set(WindowAction::WorkspacePrevious, self.workspace_of(id, -1).is_some());
         can.set(WindowAction::WorkspaceNext, self.workspace_of(id, 1).is_some());
         let beside = |side| self.output_beside(self.window_output(id)?, side);
@@ -95,9 +96,10 @@ impl State {
         }
     }
 
+    /// The next output on a side. One that is held shows nothing, and is passed over.
     pub(crate) fn output_beside(&self, own: OutputId, side: Side) -> Option<OutputId> {
         let others = self.desktop.layout().outputs().map(|output| (output.id, output.rect));
-        beside(self.outputs.rect(own)?, side, others.filter(|(id, _)| *id != own))
+        beside(self.outputs.rect(own)?, side, others.filter(|(id, _)| *id != own && !self.outputs.is_held(*id)))
     }
 
     /// The workspace this many after that of a window, on its output.
@@ -118,6 +120,7 @@ impl State {
         }
         let reason = if at.is_some() { Reason::Pointer } else { Reason::Key };
         let at = at.unwrap_or(Point::new(window.rect.x, window.rect.y));
+        self.end_held(Reason::Desktop);
         self.want_menu(id, self.can(id), at, reason);
     }
 }

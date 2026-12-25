@@ -11,6 +11,7 @@
 mod clock;
 mod displays;
 mod fence;
+mod gpu;
 mod monitor;
 mod planes;
 mod priority;
@@ -39,7 +40,7 @@ use smithay::{
     backend::{
         allocator::{
             Allocator as _, Format,
-            dmabuf::AsDmabuf as _,
+            dmabuf::{AsDmabuf as _, Dmabuf},
             format::FormatSet,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
@@ -68,7 +69,7 @@ use smithay::{
 };
 
 use crate::{
-    displays::{Change, Displays, Step},
+    displays::{Change, Displays, News as Coming, Step},
     monitor::{Monitor, Wish},
     planes::Planes,
     report::{Report, What},
@@ -76,6 +77,7 @@ use crate::{
     work::{Done, FORMATS, Lock, Preparation, Refusal, Work, now},
 };
 
+pub use crate::signals::hold as hold_signals;
 #[cfg(feature = "test-control")]
 pub use crate::{priority::is_raised, work::would_light};
 
@@ -140,6 +142,8 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
             SessionEvent::PauseSession => {
                 state.close_devices();
                 with(state, |tty, news| tty.pause(news));
+                // The machine may wait for a display that nobody can draw on now.
+                state.note_power();
             }
             SessionEvent::ActivateSession => {
                 with(state, |tty, news| tty.resume(news));
@@ -156,6 +160,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         };
         if let Err(error) = state.open_devices(&seat, LibinputSessionInterface::from(session), switch) {
             tracing::error!(%error, "there are no keyboards and mice");
+            state.lid_began(false);
         }
     });
     handle
@@ -177,7 +182,11 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     handle
         .insert_source(watch, move |event, _, state| match event {
             UdevEvent::Changed { device_id } if device_id == id => with(state, |tty, news| tty.stirred(news)),
-            UdevEvent::Removed { device_id } if device_id == id => with(state, Tty::lost),
+            UdevEvent::Removed { device_id } if device_id == id => {
+                with(state, Tty::lost);
+                // Nothing comes back by itself.
+                state.give_up_lost();
+            }
             _ => {}
         })
         .map_err(|e| refused(&e))?;
@@ -214,7 +223,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         wishes,
         tell,
         handle: handle.clone(),
-        idle_since: Time::ZERO,
+        gpu: gpu::Gpu::default(),
         going: None,
         lock: Lock::default(),
         report,
@@ -321,8 +330,15 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     let Some(tty) = state.backend::<Tty>() else { return };
     act(tty, &mut news);
     let outputs = tty.card.displays.has_changed().then(|| tty.outputs());
+    let coming = tty.coming();
     if let Some(outputs) = outputs {
         state.set_outputs(outputs);
+    }
+    for (id, info) in coming {
+        match info {
+            Some(info) => state.output_comes(info),
+            None => state.output_stays_away(id),
+        }
     }
     state.note_power();
     for (output, presented) in news.presented {
@@ -361,8 +377,7 @@ struct Tty {
     wishes: Vec<(String, Wish)>,
     tell: Sender<Done>,
     handle: LoopHandle<'static, State>,
-    /// When the GPU was done with the last frame.
-    idle_since: Time,
+    gpu: gpu::Gpu,
     /// The display that is being switched off, without the parts that the thread has.
     going: Option<Box<Screen>>,
     lock: Lock,
@@ -397,6 +412,17 @@ impl Card {
 }
 
 impl Tty {
+    /// The displays that come, each with what it is in its mode, or without for one that does not after all.
+    fn coming(&mut self) -> Vec<(OutputId, Option<OutputInfo>)> {
+        let news = self.card.displays.take_news();
+        let info = |id| self.card.displays.screens().map(|screen| &screen.info).find(|info| info.id == id).cloned();
+        let one = |news| match news {
+            Coming::Comes(id) => (id, info(id)),
+            Coming::StaysAway(id) => (id, None),
+        };
+        news.into_iter().map(one).collect()
+    }
+
     /// Has the `display` thread do what comes next, if it is free.
     fn begin(&mut self, news: &mut News) {
         news.replan = true;
@@ -432,7 +458,8 @@ impl Tty {
                 };
                 screen.lights();
                 self.report.sets(&screen.info.name, now());
-                Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+                let (crtc, first, lock) = (screen.crtc, screen.first.take(), self.lock.clone());
+                Work::Light { connector, crtc, compositor, card: self.card.fd.clone(), first, lock }
             }
             Step::Darken { connector, unseen: id } => {
                 news.presented.extend(id.map(|id| (id, unseen())));
@@ -447,8 +474,8 @@ impl Tty {
             }
             Step::PutOut(mut screen) => {
                 self.report.sets(&screen.info.name, now());
-                let (crtc, compositor, black) = (screen.crtc, screen.compositor.take(), screen.black.take());
-                let work = Work::PutOut { crtc, compositor, black, card: self.card.fd.clone() };
+                let (crtc, compositor, picture) = (screen.crtc, screen.compositor.take(), screen.picture.take());
+                let work = Work::PutOut { crtc, compositor, picture, card: self.card.fd.clone() };
                 self.going = Some(screen);
                 work
             }
@@ -510,7 +537,7 @@ impl Tty {
                         let error = Some(format!("{}: {error}", screen.did.mode));
                         self.report.step(now(), &screen.info.name, What::Refusal, took, error);
                     }
-                    let result = result.map(|black| screen.black = Some(black));
+                    let result = result.map(|picture| screen.picture = Some(picture));
                     self.card.displays.set(connector, &result);
                     if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
                         self.flipped(crtc, at, sequence, news);
@@ -613,7 +640,7 @@ impl Tty {
 
     /// The GPU is done with a frame.
     fn drawn(&mut self, output: OutputId, number: u64, at: Time, news: &mut News) {
-        let before = std::mem::replace(&mut self.idle_since, at);
+        let before = self.gpu.drew(at);
         if let Some(screen) = self.card.displays.screens_mut().find(|screen| screen.info.id == output) {
             screen.finished(number, before, at);
         }
@@ -741,7 +768,7 @@ impl Backend for Tty {
         }
         let jobs: Vec<_> =
             wanted.iter().filter_map(|wanted| displays.lit_mut(wanted.output)?.job(now, wanted)).collect();
-        let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
+        let until = displays.screens().filter_map(|screen| screen.busy_until()).chain(self.gpu.busy_until()).max();
         let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
         latch::plan(now, &busy, &jobs)
     }
@@ -808,8 +835,43 @@ impl Backend for Tty {
         Ok(Submitted { submission: Submission::Queued, counters, way })
     }
 
+    fn light(&mut self, output: OutputId, frame: Option<&Frame>) {
+        let Card { fd, gbm, renderer, displays, .. } = &mut self.card;
+        let Some(screen) = displays.ready(output) else { return };
+        // The next frame is drawn whole and handed over, also when it looks like this one. Nothing says before that what is
+        // seen, and the compositor's buffers have what was there before the display went.
+        (screen.first, screen.locks) = (None, true);
+        if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
+            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
+            match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
+                Ok(drawn) => {
+                    let until = now() + screen.costs.expected(latch::Kind::Rested).gpu;
+                    let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                        let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
+                        with(state, |tty, news| {
+                            tty.gpu.drew_first(output, at);
+                            news.replan = true;
+                        });
+                        Ok(PostAction::Remove)
+                    };
+                    if let Some(fence) = drawn.fence() {
+                        let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+                        match self.handle.insert_source(source, reached) {
+                            Ok(_) => self.gpu.draws_first(output, until),
+                            Err(error) => tracing::warn!(%error, "nobody hears when a first picture is drawn"),
+                        }
+                    }
+                    (screen.first, screen.last) = (Some(drawn), Some(frame.clone()));
+                }
+                Err(error) => tracing::warn!(%error, output = screen.info.name, "its first picture is black"),
+            }
+        }
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
     fn lock(&mut self) {
         self.lock.raise();
+        self.card.displays.lock();
         self.card.displays.screens_mut().for_each(|screen| screen.locks = true);
     }
 
@@ -829,6 +891,14 @@ impl Backend for Tty {
 
     fn shows_gone(&self) -> bool {
         self.card.displays.shows_gone()
+    }
+
+    fn brings_more(&self) -> bool {
+        self.card.displays.bring_more()
+    }
+
+    fn is_away(&self) -> bool {
+        self.card.displays.paused()
     }
 
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {

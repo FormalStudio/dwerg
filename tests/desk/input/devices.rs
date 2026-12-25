@@ -9,10 +9,15 @@ use wayland_protocols::wp::{
 };
 
 use super::{
-    uinput::{Device, KEY, REL, STEP},
+    pen::{tablets, told, tool},
+    uinput::{ABS, Device, FINE, KEY, PEN, PRESSURE, REL, STEP, STYLUS, TOUCH},
     *,
 };
-use crate::windows::{GREEN, app, client::App, window_at};
+use crate::windows::{
+    GREEN, app,
+    client::{App, Made},
+    window_at,
+};
 
 const PAD: &str = "Dwerg Test Touchpad";
 const NO_GESTURES: &str = "gestures.three-vertical = \"none\"\ngestures.three-horizontal = \"none\"\n";
@@ -99,6 +104,48 @@ fn a_swipe_is_the_same_each_time_and_at_each_speed_of_a_flat_pointer() {
         let other = run(&flat(speed));
         assert!(near(&other), "{} for {speed}, not {}", way(&other), way(&still));
     }
+}
+
+#[test]
+fn three_fingers_drag_with_the_button_when_the_settings_say_so() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::touchpad(PAD);
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    let gestures = app.bind::<ZwpPointerGesturesV1>().get_swipe_gesture(&app.pointer, &app.handle, ());
+    listen(&desk, 1);
+    // Upwards, which opens the overview when three fingers do not drag. libinput takes the fast one for a swipe.
+    let mut run = |app: &mut App, toml: &str, steps: u32| {
+        settings(&desk, toml);
+        desk.control(&Command::Pointer { x: 200., y: 400. });
+        app.sync();
+        app.forget();
+        pad.begin();
+        pad.fingers(3, (15., 50.), (0., -30.), steps);
+        pad.lift(3);
+        until("the fingers are done", || {
+            app.sync();
+            let up = app.told(&app.pointer).iter().any(|event| event.contains("(Released)"));
+            let ended =
+                app.told(&gestures).iter().any(|event| event.starts_with("End") && event.contains("cancelled: 0"));
+            (up || ended).then_some(up)
+        })
+    };
+    let drags = "touchpad.three-finger-drag = true";
+    assert!(run(&mut app, drags, 150), "slowly it is a drag");
+    let events = app.told(&app.pointer);
+    let of = |kind: &str| events.iter().position(|event| event.starts_with("Button") && event.contains(kind)).unwrap();
+    let (down, up) = (of("(Pressed)"), of("(Released)"));
+    assert!(events[down].contains("button: 272"), "{}", events[down]);
+    let moves = events[down..up].iter().filter(|event| event.starts_with("Motion")).count();
+    assert!(moves > 20, "{events:?}");
+    let at = desk.report().pointer;
+    assert!(at.1 < 350., "{at:?}");
+    assert!(!run(&mut app, drags, 20), "fast it is the app's, and not the overview's");
+    assert!(!run(&mut app, NO_GESTURES, 150), "and always when they do not drag");
 }
 
 #[test]
@@ -232,6 +279,77 @@ fn a_finger_on_a_screen_is_where_it_is_put_down() {
     assert!(near(numbers(&of("Down"), ["x", "y"])[0], (160., 240.)), "{events:?}");
     let moves = numbers(&of("Motion"), ["x", "y"]);
     assert!(moves.len() == 5 && near(moves[4], (480., 240.)), "{events:?}");
+}
+
+#[test]
+fn a_pen_is_where_its_tablet_says_and_presses_as_hard() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::tablet("Dwerg Test Tablet");
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    let seat = tablets(&mut app);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    listen(&desk, 1);
+    let at = |x: i32, y: i32, hard: i32| [(ABS, 0, x * FINE), (ABS, 1, y * FINE), (ABS, PRESSURE, hard)];
+    pad.begin();
+    pad.say(&[&at(25, 30, 0)[..], &[(KEY, PEN, 1)]].concat(), STEP);
+    pad.say(&[&at(25, 30, 500)[..], &[(KEY, TOUCH, 1)]].concat(), STEP);
+    (26..=75).for_each(|x| pad.say(&at(x, 30, 1000), STEP));
+    pad.say(&[(KEY, STYLUS, 1)], STEP);
+    pad.say(&[(KEY, STYLUS, 0)], STEP);
+    pad.say(&[&at(75, 30, 0)[..], &[(KEY, TOUCH, 0)]].concat(), STEP);
+    pad.say(&[(KEY, PEN, 0)], STEP);
+    let tool = until("the pen", || {
+        app.sync();
+        (!app.made(&seat).iter().all(|made| matches!(made, Made::Tablet(_)))).then(|| tool(&mut app, &seat))
+    });
+    until("the pen is away", || {
+        app.sync();
+        app.last(&tool, "ProximityOut").map(|_| ())
+    });
+    let events: Vec<String> = app.told(&tool).into_iter().map(str::to_owned).collect();
+    let events: Vec<&str> = events.iter().map(String::as_str).collect();
+    let names = told(&mut app, &tool);
+    let moves =
+        numbers(&events.iter().copied().filter(|event| event.starts_with("Motion")).collect::<Vec<_>>(), ["x", "y"]);
+    // libinput takes the middle of the last few places.
+    let near = |(x, y): (f64, f64), at: (f64, f64)| (x - at.0).abs() < 1. && (y - at.1).abs() < 1.;
+    assert!(near(moves[0], (160., 240.)) && near(*moves.last().unwrap(), (480., 240.)), "{names:?}");
+    let count = |what: &str| names.iter().filter(|name| *name == what).count();
+    assert_eq!(["Down", "Button 331 down", "Button 331 up", "Up"].map(count), [1; 4], "{names:?}");
+    let hardest = names.iter().filter_map(|name| name.strip_prefix("Pressure ")?.parse::<u32>().ok()).max();
+    assert!(hardest.is_some_and(|hard| hard > 60_000), "{names:?}");
+}
+
+#[test]
+fn a_pen_that_is_lifted_while_there_is_no_display_is_up() {
+    if !has_devices() {
+        return;
+    }
+    let mut pad = Device::pen_display("Dwerg Test Pen Display");
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (640, 480), GREEN);
+    listen(&desk, 1);
+    let at = |hard: i32| [(ABS, 0, 50 * FINE), (ABS, 1, 30 * FINE), (ABS, PRESSURE, hard)];
+    let buttons = |app: &mut App, count: usize| {
+        until("the pen", || {
+            app.sync();
+            let told = app.told(&app.pointer).into_iter().filter(|event| event.starts_with("Button"));
+            let down: Vec<_> = told.map(|event| event.contains("Pressed")).collect();
+            (down.len() >= count).then_some(down)
+        })
+    };
+    pad.begin();
+    pad.say(&[&at(0)[..], &[(KEY, PEN, 1)]].concat(), STEP);
+    pad.say(&[&at(500)[..], &[(KEY, TOUCH, 1)]].concat(), STEP);
+    assert_eq!(buttons(&mut app, 1), [true]);
+    desk.control(&Command::Disconnect { output: 1 });
+    pad.begin();
+    pad.say(&[&at(0)[..], &[(KEY, TOUCH, 0)]].concat(), STEP);
+    assert_eq!(buttons(&mut app, 2), [true, false]);
 }
 
 #[test]

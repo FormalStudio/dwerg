@@ -26,6 +26,8 @@ const PRIVILEGED: &str = "dwerg_test_privileged_v1";
 const ROLES: &str = "dwerg_shell_v1";
 const WINDOWS: &str = "zwlr_foreign_toplevel_manager_v1";
 const OVERLAYS: &str = "zwlr_layer_shell_v1";
+const KEYBOARD: &str = "zwp_virtual_keyboard_manager_v1";
+const METHOD: &str = "zwp_input_method_manager_v2";
 const SANDBOX: &str = "wp_security_context_manager_v1";
 
 #[test]
@@ -33,12 +35,12 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     let desk = Desk::start(&["640x480"]);
     let sees = |client: Option<Client>| {
         let client = client.map_or_else(|| desk.connect(), |client| desk.connect_as(client));
-        [ROLES, PRIVILEGED, SANDBOX, WINDOWS].map(|interface| client.sees(interface))
+        [ROLES, PRIVILEGED, SANDBOX, WINDOWS, KEYBOARD, METHOD].map(|interface| client.sees(interface))
     };
-    assert_eq!(sees(Some(Client::Shell)), [true, true, true, true]);
-    assert_eq!(sees(Some(Client::Lock)), [true, false, false, false]);
-    assert_eq!(sees(None), [false, false, true, true]);
-    assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, false]);
+    assert_eq!(sees(Some(Client::Shell)), [true; 6]);
+    assert_eq!(sees(Some(Client::Lock)), [true, false, false, false, false, false]);
+    assert_eq!(sees(None), [false, false, true, true, false, false]);
+    assert_eq!(sees(Some(Client::Sandboxed)), [false; 6]);
     assert!(!desk.connect_as(Client::Sandboxed).sees(OVERLAYS));
     let toml = "apps.\"org.example.Sandboxed\".overlays = true".into();
     let mut runs = desk.connect_as(Client::Sandboxed);
@@ -46,7 +48,7 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     runs.sync();
     assert!(runs.sees(OVERLAYS) && runs.sees(WINDOWS), "the one that runs hears of it");
     assert!(desk.connect_as(Client::Sandboxed).sees(OVERLAYS), "one question gives it both");
-    assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true]);
+    assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true, false, false]);
 }
 
 #[test]
@@ -97,7 +99,9 @@ fn started(desk: &Desk, program: &str) -> Command {
 fn is_privileged(output: &[u8]) -> bool {
     let globals = str::from_utf8(output).unwrap();
     assert!(globals.contains("wl_compositor"), "it did not get as far as that: {globals:?}");
-    globals.contains(PRIVILEGED)
+    let all = [PRIVILEGED, KEYBOARD, METHOD].map(|interface| globals.contains(interface));
+    assert!(all == [all[0]; 3], "{globals:?}");
+    all[0]
 }
 
 /// Whether a program that is started by its path sees the privileged global.

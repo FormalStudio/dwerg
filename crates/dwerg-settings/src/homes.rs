@@ -119,6 +119,24 @@ mod tests {
     }
 
     #[test]
+    fn the_last_rule_for_the_app_alone_says_where_its_home_is() {
+        let own = "{ app = 'a', output = 'DP-1', workspace = 3 }";
+        for (rules, is) in [
+            (own.to_owned(), true),
+            (format!("{own}, {{ app = 'a', title = 'x', workspace = 1 }}"), true),
+            (format!("{own}, {{ app = 'a', on-top = true }}"), true),
+            (format!("{own}, {{ app = '*', workspace = 1 }}"), false),
+            (own.replace("'a'", "'*'"), false),
+            (own.replace("DP-1", "DP-2"), false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.toml");
+            fs::write(&file, format!("windows.rule = [{rules}]")).unwrap();
+            assert_eq!(read_settings(&file, None).0.windows.is_home("a", &home(Some(3))), is, "{rules}");
+        }
+    }
+
+    #[test]
     fn what_else_the_rules_say_of_the_app_stays() {
         let text = "[[windows.rule]]\napp = \"a\"\non-top = true\nworkspace = 1\n\n[[windows.rule]]\napp = \"a\"\n\
                     title = \"x\"\nworkspace = 2\n\n[[windows.rule]]\napp = \"a\"\noutput = \"DP-2\"\n";

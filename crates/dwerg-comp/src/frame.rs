@@ -211,14 +211,16 @@ impl State {
 
     /// Has an output drawn again. Call it after every change of the scene; several before the same frame are one.
     pub fn redraw(&mut self, output: OutputId) {
-        if self.mark(output) {
+        self.look_soon(output);
+        if !self.outputs.is_new(output) && self.mark(output) {
             self.replan();
         }
     }
 
     /// Has all outputs drawn again.
     pub fn redraw_all(&mut self) {
-        let marked = self.outputs.ids().into_iter().filter(|output| self.mark(*output)).count();
+        self.look_at_all_soon();
+        let marked = self.outputs.lit().into_iter().filter(|output| self.mark(*output)).count();
         if marked > 0 {
             self.replan();
         }
@@ -276,6 +278,11 @@ impl State {
                 progress.stage = next;
             }
         }
+    }
+
+    /// Whether any output has a frame that is still to be drawn.
+    pub(crate) fn has_planned(&self) -> bool {
+        self.frames.outputs.values().any(|progress| matches!(progress.stage, Stage::Planned(..)))
     }
 
     /// Whether an output shows a window that hands may play in without a word to the compositor.
@@ -390,10 +397,15 @@ impl State {
         }
         if moves {
             self.refresh_pointer();
+            // It shows a later moment than this one, and after the last one that moves nothing asks again.
+            if !(frame.moving || carried) {
+                self.at(shown_at, Self::refresh_pointer);
+            }
         }
         let shown: Vec<_> = self.shown(output).cloned().collect();
         self.end_turns(&shown);
         self.look_when_due();
+        self.light_behind();
     }
 
     /// Where the time of the last frames of each output went, for the backend's report.
@@ -541,6 +553,8 @@ impl State {
     pub fn power_new(&mut self, on: bool) {
         self.backend.power_new(on);
         self.note_power();
+        self.outputs.dark = !on;
+        self.screens_are_watched();
     }
 
     /// Hears which outputs went on or off. For the backend, when it has news of that, or of a pipe that
@@ -558,7 +572,8 @@ impl State {
         tracing::info!(?output, on, "a display was switched");
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.off = !on;
-        (progress.changed, progress.record) = (None, None);
+        // Its count can begin anew with the next pipe.
+        (progress.changed, progress.record, progress.count) = (None, None, None);
         if on {
             progress.dirty = true;
             return self.replan();
@@ -568,6 +583,24 @@ impl State {
         self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);
+    }
+
+    /// An output is held: it has no pipe, and counts as there. The clients on it go on at its rate.
+    pub(crate) fn hold_frames(&mut self, output: OutputId) {
+        if let Some(Stage::Planned(_, timer) | Stage::Failed(timer)) =
+            self.frames.outputs.get(&output).map(|progress| progress.stage)
+        {
+            self.cancel(timer);
+        }
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            (progress.stage, progress.failed) = (Stage::None, 0);
+        }
+        self.powered(output, false);
+    }
+
+    /// It has one again.
+    pub(crate) fn go_on_with_frames(&mut self, output: OutputId) {
+        self.powered(output, true);
     }
 
     /// Whether the pipe of an output is off, as the backend has told.
@@ -702,7 +735,7 @@ impl State {
 
     /// Has every output drawn as soon as it can be, also one that waits because its last frames failed. For the lock.
     pub(crate) fn restart_frames(&mut self) {
-        for output in self.outputs.ids() {
+        for output in self.outputs.lit() {
             let progress = self.frames.outputs.entry(output).or_default();
             (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
             if let Stage::Failed(again) = progress.stage {

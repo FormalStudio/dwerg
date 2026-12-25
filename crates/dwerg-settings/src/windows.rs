@@ -86,8 +86,8 @@ table! {
         pub app: Option<String> = None => Windows / Shown: "App",
         /// The title that the window has when it opens, with `*` as in the id.
         pub title: Option<String> = None => Windows / Shown: "Title",
-        /// The number of its workspace on its display, or the last one where there are fewer. Without a display they
-        /// count as for the keys. A dialog goes with its window.
+        /// The number of its workspace as for the keys, or the last one where there are fewer. One that is not on its
+        /// display counts there. A dialog goes with its window.
         pub workspace: Option<u32> = None => Windows / Shown: "Workspace" { range: Some((1., 36.)) },
         /// Its display, by the connector or by maker and model.
         pub output: Option<String> = None => Windows / Shown: "Display",
@@ -101,6 +101,8 @@ table! {
         pub floating: Option<bool> = None => Windows / Shown: "Floating",
         /// Whether it is over other windows.
         pub on_top: Option<bool> = None => Windows / Shown: "Always on Top",
+        /// Whether it is on every workspace.
+        pub every_workspace: Option<bool> = None => Windows / Shown: "Always on Visible Workspace",
     }
 
     /// The switcher of apps and windows.
@@ -423,6 +425,8 @@ mod tests {
         assert_eq!(of("chat.Signal", "Ann"), [(Some(4), None)]);
         assert_eq!(of("chat.Signal", "A call with Ann"), [(Some(4), None), (None, Some(true))]);
         assert_eq!(of("org.a.B", "Ann"), []);
+        let half = Windows { rule: vec![Rule { title: Some("Ann".into()), ..Rule::default() }], ..Windows::default() };
+        assert_eq!(half.rules_for("org.a.B", "Ann").count(), 0, "it names no app");
     }
 
     #[test]

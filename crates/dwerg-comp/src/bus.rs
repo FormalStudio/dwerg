@@ -5,16 +5,23 @@ use std::io;
 
 use smithay::reexports::calloop::channel::{self, SyncSender};
 
-use crate::{Error, State};
+use crate::{Error, State, idle::Asked};
 
 /// How many facts wait at most. More of them hold up the thread that brings them and nothing else.
 const WAIT: usize = 16;
 
 /// Something a bus has to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     /// The session has to be locked.
     Lock,
+    /// The machine is about to sleep, and waits for [`Bus::may_sleep`] with this number for a few seconds. Also the answer to
+    /// [`Bus::is_asleep`] while that is so.
+    Sleeps(u64),
+    /// It is awake again, or did not sleep after all. Also when there is nobody any more who could say so.
+    Woke,
+    /// These are all the programs that ask for something on the buses now.
+    Asked(Vec<Asked>),
 }
 
 /// Brings [`News`] to the compositor, from any thread.
@@ -32,6 +39,27 @@ impl Teller {
 pub trait Bus {
     /// Every display shows the lock, or the session is there again.
     fn locked(&mut self, locked: bool);
+
+    /// Nothing of the session is seen any more, so the machine may sleep. The answer to the [`News::Sleeps`] of that number,
+    /// and to no other: one that comes late must not have the next sleep begin before the lock is seen.
+    fn may_sleep(&mut self, night: u64);
+
+    /// Whether the machine is to sleep whenever its lid is closed. Until this is said nothing comes of that but what the
+    /// compositor does.
+    fn lid_is_yours(&mut self, yours: bool);
+
+    /// Whether the machine is still about to begin the sleep of this number. [`News::Sleeps`] or [`News::Woke`] is the answer,
+    /// if there is one.
+    fn is_asleep(&mut self, night: u64);
+
+    /// The machine is to sleep.
+    fn suspend(&mut self);
+
+    /// The machine is to be turned off.
+    fn power_off(&mut self);
+
+    /// The input method does not answer, and typing goes on without it. For the user.
+    fn input_method_hangs(&mut self);
 }
 
 /// The buses, once there are any.
@@ -41,19 +69,22 @@ pub(crate) struct Buses(Option<Box<dyn Bus>>);
 impl State {
     pub(crate) fn connect_bus(&mut self, bus: impl FnOnce(Teller) -> io::Result<Box<dyn Bus>>) -> Result<(), Error> {
         let (teller, news) = channel::sync_channel(WAIT);
-        let heard = |event, (): &mut (), state: &mut Self| {
-            if let channel::Event::Msg(News::Lock) = event {
-                state.lock();
-            }
+        let heard = |event, (): &mut (), state: &mut Self| match event {
+            channel::Event::Msg(News::Lock) => state.lock(),
+            channel::Event::Msg(News::Sleeps(night)) => state.goes_to_sleep(night),
+            channel::Event::Msg(News::Woke) => state.woke(),
+            channel::Event::Msg(News::Asked(asked)) => state.asked_on_bus(asked),
+            channel::Event::Closed => {}
         };
         self.handle.insert_source(news, heard).map_err(|error| Error::Loop(error.to_string()))?;
         self.buses.0 = Some(bus(Teller(teller))?);
         Ok(())
     }
 
-    pub(crate) fn tell_locked(&mut self, locked: bool) {
+    /// Says something to the buses there are.
+    pub(crate) fn tell_bus(&mut self, say: impl FnOnce(&mut dyn Bus)) {
         if let Some(bus) = &mut self.buses.0 {
-            bus.locked(locked);
+            say(&mut **bus);
         }
     }
 }

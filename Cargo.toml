@@ -29,14 +29,17 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "d27ef0e43ad2db5086e04f0432429f9c0b7f32cc", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "20d6daf4b50589b055878f86c085b8d42fc45841", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_libinput", "backend_session_libseat", "backend_udev"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
-nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
+nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+nd-gesture = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+nd-gpui = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+
+# The one FormalShell pin, for its service crates.
+fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
 
 anyhow = "1"
 async-io = "2"
@@ -47,6 +50,7 @@ clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
 drm-ffi = "0.9"
+futures-lite = "2"
 # Of libinput 1.30. What came with later ones is declared where it is used.
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -67,10 +71,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt", "tracing-log"] }
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+url = "2"
 uuid = { version = "1", features = ["v5"] }
 wayland-backend = "0.3"
 wayland-client = "0.31"
 wayland-protocols = "0.32"
+wayland-protocols-misc = "0.3"
 wayland-protocols-wlr = "0.3"
 wayland-scanner = "0.31"
 # The size of a buffer of a connection is there from 1.23.
@@ -126,11 +133,11 @@ dwerg-shell = [
   "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
-  "async-io", "chrono", "rustix", "zbus", "tracing", "thiserror", "serde",
+  "async-io", "chrono", "futures-lite", "image", "rustix", "zbus", "tracing", "thiserror", "serde", "ureq", "url",
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
-dwerg-settings = ["rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
+dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]
@@ -139,7 +146,7 @@ dwerg-plugin-host = ["dwerg-plugin-api"]
 dwerg-wlcs = ["dwerg-comp", "dwerg-layout", "dwerg-settings", "smithay", "tracing-subscriber", "wayland-sys", "wlcs"]
 dwerg-test = [
   "dwerg-comp", "dwerg-render", "dwerg-protocol", "drm", "png", "rustix", "serde", "serde_json", "tempfile", "toml",
-  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
+  "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-misc", "wayland-protocols-wlr",
 ]
 
 [patch.crates-io]
@@ -151,8 +158,8 @@ drm-ffi = { path = "vendor/drm-ffi" }
 wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.
-gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
+gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
+gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }

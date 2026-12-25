@@ -223,7 +223,8 @@ Super with the wheel stays GNOME's switch between workspaces.
 * **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. A window is woken before it is seen: when a key moves the view, what lies on the way, and under the fingers what is less than a width away.
 * **After 3 s without a pixel** a window is told `suspended`, on hidden workspaces and minimised as well. That is GNOME's time.
 * **A window that is being recorded** counts as seen (3B).
-* **While the strip moves** a thin bar at the lower edge shows the columns and the part in view, and goes a second later, like GTK's scroll bars. A window that opens out of view without the focus lights its part of the bar.
+* **While the strip moves** a thin bar at the lower edge shows the columns and the part in view, and goes a second later, like GTK's scroll bars. A window that opens out of view without the focus lights its part of the bar. It is as wide as 40 % of the area, 480 px at most, and is not there when every column is in view,
+  in the overview, over a fullscreen window and on a workspace that is left. It stays as long as fingers have the strip, and past the end of a strip its lighter part stays at the end.
 
 ## Both
 
@@ -334,13 +335,15 @@ Names a person can read: **Free**, **Split**, **Scrolling**. In the file they ar
 | --- | --- |
 | **Settings, "Windows and tiling"**, at the top | Three large pictures side by side, chosen like the light and dark style. Each shows its windows moving when it is pointed at or focused, and one line below: "Windows stay where you put them", "Windows share the screen", "Windows stand in a row you swipe through". With two displays a row for each. Below: gap, widths |
 | **Right click on the desktop** and on a workspace in the overview | "Window Layout" with the three, and "As the Display". It is for this workspace |
-| **Super+T** | A small popup in the middle, like the one for input languages: the three pictures with their names. Each further press goes on, letting Super go chooses. The first few times a line under the strip's picture says "Swipe with three fingers" |
+| **Super+T** | A small popup in the middle, like the one for input languages: the three pictures with their names. The first press selects the one after the layout in use and each further press goes on, as do the arrows. Letting Super go chooses, Escape leaves everything as it was. It comes up after 150 ms, so a short press just takes the next one. |
 | **Quick settings** | A tile "Window Layout" with the current name and the same three below. It is there once a layout other than Free is in use somewhere, as the Wi-Fi tile is there once there is Wi-Fi. Somebody who never tiles never sees it |
 | **Window menu**, laid out | "Float", and "Always Float" for the app, which writes a rule |
 
 * A layout of a plugin appears in each of these places beside the three, with the plugin's icon.
+* **What a screen reader gets of the popup** was read once, on 25 December 2026: a list box "Window Layout" with the options "Free", "Split" and "Scrolling", each with a click, and one of them selected. The one selected was "Free" after "Scrolling" had been chosen and the key pressed again, as on the screen.
+  For that `render` in `crates/dwerg-shell/src/layouts` called `window.activate_a11y()` and wrote `window.debug_a11y_tree_json()` to a file after each frame, with `gpui-pre`'s feature `test-support` turned on in a copy of the repository, during `cargo nextest run -p dwerg-test --test desk -E 'test(/tiling::shown::a_click/)'`. None of that is in the shell: the feature changes how its tasks run.
 * The switch happens at the choice and not while going through the list, so an app gets one new size and not three. All windows go to their new places in one movement.
-* On a workspace with a fixed number the choice is written to `[[workspaces.layout]]` in the user's file. On a dynamic one it lives as long as the workspace.
+* On a workspace with a fixed number the choice is written to `[[workspaces.layout]]` in the user's file, and "As the Display" takes it out again. The choice counts until the file says it; from then on, and as soon as something else is written there by hand, the file does. On a dynamic one it lives as long as the workspace.
 * The pictures come from a design package, in `docs/design/tiling/`: the popup, the cards, the menu, the tile, the mark for a drop, the bar under the strip.
 
 ## Settings

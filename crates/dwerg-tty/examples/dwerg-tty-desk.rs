@@ -2,7 +2,8 @@
 //! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that.
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
 //! `DWERG_TTY_TEST=kernel` its main thread is in one call of the kernel for over 200 ms whenever it was before others for
-//! a second, and with `loop` it is in its own code for that long. With `leaves` it leaves an open file to every program it
+//! a second, and with `loop` it is in its own code for that long. With `again` it does so once, and from then on it is busy
+//! whenever it can get its priority back, and goes on for a while when it does. With `leaves` it leaves an open file to every program it
 //! starts, as Mesa does with the render node of some GPUs.
 
 use std::{
@@ -25,6 +26,7 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 const STALL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dwerg_tty::hold_signals()?;
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
     let mut arguments = std::env::args_os().skip(1);
@@ -50,6 +52,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => None,
     };
     let mut compositor = Compositor::new(options, |handle| {
+        if test == "again" {
+            let timer = Timer::from_duration(Duration::from_secs(1));
+            handle.insert_source(timer, busy()).map_err(|error| BackendError::Unavailable(error.to_string()))?;
+        }
         if let Some(stall) = stalls {
             let mut before = false;
             let look = move |_, _: &mut (), _: &mut _| {
@@ -69,6 +75,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
     compositor.run()?;
     Ok(())
+}
+
+fn busy<S>() -> impl FnMut(Instant, &mut (), &mut S) -> TimeoutAction {
+    let mut had_it = false;
+    move |_, (), _| {
+        let raised = dwerg_tty::is_raised;
+        if !had_it {
+            had_it = raised();
+            if had_it {
+                spin();
+            }
+            return TimeoutAction::ToDuration(Duration::from_secs(1));
+        }
+        let begin = Instant::now();
+        while !raised() && begin.elapsed() < Duration::from_millis(60) {}
+        let begin = Instant::now();
+        while raised() && begin.elapsed() < Duration::from_millis(95) {}
+        // Long enough for the watcher to see it at rest.
+        TimeoutAction::ToDuration(Duration::from_millis(25))
+    }
 }
 
 /// The kernel looks at its limits, and tells of them, only on the way out of the call.

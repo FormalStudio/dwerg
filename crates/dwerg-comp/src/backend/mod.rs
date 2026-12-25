@@ -55,6 +55,13 @@ pub struct OutputInfo {
     pub notch: Option<Rect>,
 }
 
+impl OutputInfo {
+    /// Whether everything on it has the same place and size as on the other one.
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        (self.size, self.scale, self.refresh, self.notch) == (other.size, other.scale, other.refresh, other.notch)
+    }
+}
+
 /// A GPU that clients can draw with, as the backend found it. Knowing it does not open it.
 #[derive(Clone, Debug)]
 pub struct Gpu {
@@ -216,7 +223,17 @@ pub trait Backend: std::any::Any {
     /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
     /// was drawn after this. [`Submission::Unchanged`] and [`Submission::Held`] do not prove that. So the first frame of each
     /// output after this is shown even if it looks like the last one, or is answered with [`Submission::Held`].
+    ///
+    /// The same goes for the first picture of a display that comes. The compositor gives another one to [`light`](Self::light).
     fn lock(&mut self) {}
+
+    /// Lights an output that [`State::output_comes`](crate::State::output_comes) named, with this as its first picture, in the
+    /// commit that sets the mode. With none, or one that cannot be drawn, it is lit black: nobody waits for a second one.
+    ///
+    /// It is for the mode that was named last. The backend drops it when it names another one, when it takes the output back
+    /// with [`State::output_stays_away`](crate::State::output_stays_away), and at [`lock`](Self::lock) if the kernel does not
+    /// have it yet. It lights nothing then until it has another one, except black for a mode that it is just setting.
+    fn light(&mut self, _output: OutputId, _first: Option<&Frame>) {}
 
     /// Whether an output is to be lit. The last wish counts, and what came of it is in
     /// [`take_powered`](Self::take_powered). One that is off has no pipe, and is given no frame. Through
@@ -239,6 +256,16 @@ pub trait Backend: std::any::Any {
     /// gets another mode, and its pipe is not off yet. When that ends the backend calls
     /// [`State::note_power`](crate::State::note_power).
     fn shows_gone(&self) -> bool {
+        false
+    }
+
+    /// Whether a display is on its way, also one that [`State::output_comes`](crate::State::output_comes) did not name yet.
+    fn brings_more(&self) -> bool {
+        false
+    }
+
+    /// Whether another session has the displays. The first picture on one that comes back is a new one.
+    fn is_away(&self) -> bool {
         false
     }
 

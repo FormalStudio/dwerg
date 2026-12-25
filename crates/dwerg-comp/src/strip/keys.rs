@@ -1,7 +1,6 @@
 //! Keys that mean a tile, or the display beside the last one.
 
 use dwerg_layout::{self as layout, Ask, Command, Step};
-use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::keys::Side;
 
 use crate::State;
@@ -22,7 +21,7 @@ impl State {
         if let Some(window) = layout.focus().and_then(|window| layout.toward(window, toward(side))) {
             return self.apply(Command::ActivateWindow(window));
         }
-        let next = self.output_for(Reason::Key).and_then(|output| self.output_beside(output, side));
+        let next = self.output_with_keys().and_then(|output| self.output_beside(output, side));
         if let Some(there) = next.and_then(|next| self.desktop.layout().active_workspace(next)) {
             self.apply(Command::ActivateWorkspace(there));
         }

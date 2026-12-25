@@ -15,7 +15,7 @@ pub(super) struct Worker(Option<Sender<Job>>);
 
 impl State {
     /// Does something on the worker, and then something with what came of it here.
-    pub(super) fn work<T: Send + 'static>(
+    pub(crate) fn work<T: Send + 'static>(
         &mut self,
         job: impl FnOnce() -> T + Send + 'static,
         done: impl FnOnce(&mut Self, T) + Send + 'static,

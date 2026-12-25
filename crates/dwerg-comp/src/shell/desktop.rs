@@ -32,7 +32,10 @@ impl State {
         let layout = self.desktop.layout();
         for output in layout.outputs() {
             self.send_output(to, output.id);
-            layout.workspaces(output.id).for_each(|workspace| self.send_workspace(to, workspace.id));
+            for workspace in layout.workspaces(output.id) {
+                self.send_workspace(to, workspace.id);
+                self.send_workspace_layout(to, workspace.id);
+            }
         }
         layout.windows().for_each(|window| self.send_window(to, window.id));
         to.focus(self.listed(layout.focus()));
@@ -43,6 +46,7 @@ impl State {
             to.overview_settled(state)
         }
         self.send_layouts(to);
+        to.awake(self.awake_for());
         to.done();
         self.send_question(to);
     }
@@ -74,7 +78,9 @@ impl State {
         if changes.iter().any(is_news) {
             self.tell_menu();
         }
-        for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
+        let other_layouts = self.other_layouts();
+        let is_told = changes.iter().any(is_news) || !other_layouts.is_empty();
+        for to in self.shell.desktops.iter().filter(|_| is_told) {
             for change in changes {
                 match change {
                     Change::Output(id) => self.send_output(to, *id),
@@ -90,6 +96,7 @@ impl State {
                     Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
+            other_layouts.iter().for_each(|id| self.send_workspace_layout(to, *id));
             to.done();
         }
         self.place_window_dialogs();
@@ -134,6 +141,11 @@ impl State {
         }
     }
 
+    /// The connections that follow the model.
+    pub(crate) fn shell_models(&self) -> &[DwergDesktopV1] {
+        &self.shell.desktops
+    }
+
     /// A key of the shell's was pressed.
     pub(crate) fn tell_action(&self, name: &str) {
         self.shell.desktops.iter().for_each(|to| to.action(name.to_owned()));
@@ -148,6 +160,10 @@ impl State {
                 to.active_layout(self.layout_in_use());
             }
         }
+    }
+
+    pub(crate) fn tell_awake(&self) {
+        self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
     }
 
     pub(super) fn tell_overview(&self) {
@@ -240,7 +256,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     WEnum::Value(WindowState::Sticky) => now.sticky = on,
                     _ => return object.post_error(Error::InvalidState, "not one state the shell can set"),
                 }
-                state.apply(Command::SetState { window: id, state: now });
+                state.change_state(id, |state| *state = now);
             }
             Request::MoveWindow { window, workspace } => {
                 if let (Some(window), Some(workspace)) = (WindowId::new(window), WorkspaceId::new(workspace)) {
@@ -264,7 +280,22 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 WEnum::Value(OverviewState::Apps) => state.show(View::Apps),
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
+            Request::KeepAwake { seconds } => state.keep_awake(match seconds {
+                0 => None,
+                u32::MAX => Some(None),
+                seconds => Some(Some(seconds)),
+            }),
             Request::SetLayout { index } => state.set_layout(index),
+            Request::SetWorkspaceLayout { workspace, layout } => {
+                if let Some(workspace) = WorkspaceId::new(workspace) {
+                    state.set_workspace_layout(workspace, layout.as_deref());
+                }
+            }
+            Request::SetOutputLayout { output, layout } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.set_output_layout(output, layout.as_deref());
+                }
+            }
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
