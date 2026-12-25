@@ -45,6 +45,7 @@ use smithay::{
         },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        libinput::LibinputSessionInterface,
         renderer::{ImportDma as _, gles::GlesRenderer},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{self, UdevBackend, UdevEvent},
@@ -136,10 +137,27 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     let refused = |e: &dyn std::fmt::Display| failed("the event loop", e);
     handle
         .insert_source(notifier, |event, _, state| match event {
-            SessionEvent::PauseSession => with(state, |tty, news| tty.pause(news)),
-            SessionEvent::ActivateSession => with(state, |tty, news| tty.resume(news)),
+            SessionEvent::PauseSession => {
+                state.close_devices();
+                with(state, |tty, news| tty.pause(news));
+            }
+            SessionEvent::ActivateSession => {
+                with(state, |tty, news| tty.resume(news));
+                state.reopen_devices();
+            }
         })
         .map_err(|e| refused(&e))?;
+    handle.insert_idle(move |state| {
+        let mut terminals = session.clone();
+        let switch = move |to| {
+            if let Err(error) = terminals.change_vt(to) {
+                tracing::warn!(%error, to, "the terminal cannot be switched");
+            }
+        };
+        if let Err(error) = state.open_devices(&seat, LibinputSessionInterface::from(session), switch) {
+            tracing::error!(%error, "there are no keyboards and mice");
+        }
+    });
     handle
         .insert_source(flips, |event, stamp, state| match event {
             DrmEvent::VBlank(crtc) => {

@@ -42,6 +42,7 @@ impl State {
         } else {
             to.overview_settled(state)
         }
+        self.send_layouts(to);
         to.done();
     }
 
@@ -120,6 +121,22 @@ impl State {
                 state.tell_names();
             });
             self.tell_shell(&renamed.into_iter().map(Change::Window).collect::<Vec<_>>());
+        }
+    }
+
+    /// A key of the shell's was pressed.
+    pub(crate) fn tell_action(&self, name: &str) {
+        self.shell.desktops.iter().for_each(|to| to.action(name.to_owned()));
+    }
+
+    /// Another keyboard layout is in use, or there are other ones.
+    pub(crate) fn tell_layouts(&self, others: bool) {
+        for to in &self.shell.desktops {
+            if others {
+                self.send_layouts(to);
+            } else {
+                to.active_layout(self.layout_in_use());
+            }
         }
     }
 
@@ -220,6 +237,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 WEnum::Value(OverviewState::Apps) => state.show(View::Apps),
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
+            Request::SetLayout { index } => state.set_layout(index),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }
