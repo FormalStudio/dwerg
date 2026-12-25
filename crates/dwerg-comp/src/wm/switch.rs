@@ -250,7 +250,7 @@ impl State {
     fn is_on_a_shown_workspace(&self, id: WindowId) -> bool {
         let layout = self.desktop.layout();
         let active = self.window_output(id).and_then(|output| layout.active_workspace(output));
-        layout.window(id).is_some_and(|window| window.state.sticky || Some(window.workspace) == active)
+        layout.window(id).is_some_and(|window| Some(window.workspace) == active)
     }
 
     /// Whether keys go to a switch, and to nobody else.
