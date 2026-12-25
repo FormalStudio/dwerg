@@ -153,6 +153,11 @@ impl DesktopState {
         self.view
     }
 
+    /// Whether the overview is on its way from the desktop to the windows.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.view == View::Windows && self.rested == View::Desktop
+    }
+
     /// Whether anything of the overview is in the picture, or can be with the next frame.
     pub(crate) fn has_overview(&self) -> bool {
         self.play

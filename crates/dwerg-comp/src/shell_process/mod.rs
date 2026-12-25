@@ -54,6 +54,16 @@ impl ShellProcess {
     pub fn pid(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
     }
+
+    /// The compositor's own Wayland socket.
+    pub(crate) fn display(&self) -> &str {
+        &self.display
+    }
+
+    /// Whether a program can be put in a scope, as far as is known.
+    pub(crate) fn may_have_scope(&self) -> bool {
+        !self.unscoped && has_systemd()
+    }
 }
 
 /// Puts a program in a scope of its own, so that it is not counted as the compositor when memory runs out or a unit is
@@ -74,7 +84,7 @@ fn has_systemd() -> bool {
 }
 
 /// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
-fn may_be_killed(pid: u32) -> io::Result<()> {
+pub(crate) fn may_be_killed(pid: u32) -> io::Result<()> {
     let own = std::fs::read_to_string("/proc/self/oom_score_adj")?;
     if own.trim().parse::<i32>().is_ok_and(|own| own < 0) {
         std::fs::write(format!("/proc/{pid}/oom_score_adj"), "0")?;
@@ -93,7 +103,7 @@ impl State {
 
     /// With its own connection in `WAYLAND_SOCKET`.
     fn spawn_shell(&mut self) -> io::Result<()> {
-        if !self.shell_process.unscoped && has_systemd() {
+        if self.shell_process.may_have_scope() {
             match self.spawn_in(true) {
                 Err(error) => tracing::warn!(%error, "the shell gets no scope of its own"),
                 started => return started,
@@ -122,7 +132,7 @@ impl State {
         command.env("WAYLAND_DISPLAY", &shell.display).env("WAYLAND_SOCKET", socket);
         let mut child = process::start(&mut command)?;
         // One that ends unheard would never be started again.
-        if let Err(error) = self.watch_shell(child.id()) {
+        if let Err(error) = self.when_ended(child.id(), Self::shell_ended) {
             child.kill()?;
             child.wait()?;
             return Err(error);
@@ -187,13 +197,16 @@ impl State {
         }
     }
 
-    /// Hears of the end of the process, however it comes.
-    fn watch_shell(&mut self, pid: u32) -> io::Result<()> {
+    /// Does something at the end of a process, however that comes.
+    pub(crate) fn when_ended(&self, pid: u32, then: impl FnOnce(&mut Self) + 'static) -> io::Result<()> {
         let Some(pid) = Pid::from_raw(pid as i32) else { return Ok(()) };
         let process = pidfd_open(pid, PidfdFlags::empty())?;
         let source = Generic::new(process, Interest::READ, Mode::Level);
-        let watched = self.handle.insert_source(source, |_, _, state| {
-            state.shell_ended();
+        let mut then = Some(then);
+        let watched = self.handle.insert_source(source, move |_, _, state| {
+            if let Some(then) = then.take() {
+                then(state);
+            }
             Ok(PostAction::Remove)
         });
         watched.map(drop).map_err(|error| io::Error::other(error.to_string()))

@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 
 mod check;
+pub mod keys;
 mod write;
 
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
@@ -17,6 +18,7 @@ use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use check::Mistake;
+pub use keys::{Action, Gestures, Keyboard, Keys};
 pub use write::{NotWritten, PinChange, of_pin, write_pin};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
@@ -178,6 +180,21 @@ impl Default for Dock {
     }
 }
 
+/// The overview.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Overview {
+    /// The corner of a display that opens it when the pointer is pushed into it, or none.
+    #[serde(with = "keys::corner_or_off")]
+    pub hot_corner: Option<keys::Corner>,
+}
+
+impl Default for Overview {
+    fn default() -> Self {
+        Self { hot_corner: Some(keys::Corner::TopLeft) }
+    }
+}
+
 /// Who may do what others may not.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
@@ -206,6 +223,10 @@ struct Values {
     bar: Bar,
     clock: Clock,
     dock: Dock,
+    overview: Overview,
+    keys: Keys,
+    keyboard: Keyboard,
+    gestures: Gestures,
 }
 
 /// All settings, with where each comes from.
@@ -225,6 +246,14 @@ pub struct Settings {
     pub clock: Clock,
     /// The dash and the dock.
     pub dock: Dock,
+    /// The overview.
+    pub overview: Overview,
+    /// The key bindings.
+    pub keys: Keys,
+    /// Keyboards.
+    pub keyboard: Keyboard,
+    /// Gestures on a touchpad.
+    pub gestures: Gestures,
     /// What each layer over the defaults says, the weakest first.
     layers: Vec<(Origin, toml::Table)>,
 }
@@ -244,7 +273,7 @@ impl Settings {
         read.sort_by(|(a, _), (b, _)| a.cmp(b));
         let mut all = toml::Table::new();
         read.iter().for_each(|(_, table)| merge(&mut all, table));
-        let Values { appearance, access, apps, fonts, bar, clock, dock } = match all.try_into() {
+        let values: Values = match all.try_into() {
             Ok(values) => values,
             Err(error) => {
                 let error: toml::de::Error = error;
@@ -257,7 +286,22 @@ impl Settings {
                 return (last.clone(), mistakes);
             }
         };
-        (Self { appearance, access, apps, fonts, bar, clock, dock, layers: read }, mistakes)
+        let Values { appearance, access, apps, fonts, bar, clock, dock, overview, keys, keyboard, gestures } = values;
+        let all = Self {
+            appearance,
+            access,
+            apps,
+            fonts,
+            bar,
+            clock,
+            dock,
+            overview,
+            keys,
+            keyboard,
+            gestures,
+            layers: read,
+        };
+        (all, mistakes)
     }
 
     /// Where the value of a key comes from, written as in the file: `appearance.dark`.

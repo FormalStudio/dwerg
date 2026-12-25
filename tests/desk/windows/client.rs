@@ -72,6 +72,11 @@ use wayland_protocols::{
             zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
             zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
+        pointer_gestures::zv1::client::{
+            zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
+            zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
+            zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
+        },
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
         },
@@ -696,6 +701,10 @@ keep! {
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
+    ZwpPointerGestureHoldV1,
+    ZwpPointerGesturePinchV1,
+    ZwpPointerGestureSwipeV1,
+    ZwpPointerGesturesV1,
     ZwpPrimarySelectionDeviceManagerV1,
     ZwpPrimarySelectionOfferV1,
     ZwpTextInputManagerV3,

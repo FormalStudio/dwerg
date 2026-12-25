@@ -142,6 +142,10 @@ impl State {
         ids.iter().copied().find(on).or_else(|| ids.first().copied())
     }
 
+    pub(crate) fn is_on_output(&self, at: Point) -> bool {
+        self.outputs.ids().into_iter().any(|id| self.outputs.rect(id).is_some_and(|rect| rect.contains(at)))
+    }
+
     /// The surface that takes input at a point of the desktop, and the point in it.
     pub(crate) fn under(&self, at: Point) -> Option<(WlSurface, Point)> {
         let output = self.output_at(at)?;
@@ -194,7 +198,23 @@ impl State {
     /// The pointer moved by this much.
     pub fn pointer_moved_by(&mut self, by: Point) {
         let from = self.seats.pointer;
-        self.pointer_moved(Point::new(from.x + by.x, from.y + by.y));
+        let to = Point::new(from.x + by.x, from.y + by.y);
+        let mut at = to;
+        // Without a display there it stays on the one it is on.
+        if !self.is_on_output(to)
+            && let Some(rect) = self.output_in_use().and_then(|output| self.outputs.rect(output))
+        {
+            at.x = to.x.max(rect.x).min(rect.x + rect.width - 1.);
+            at.y = to.y.max(rect.y).min(rect.y + rect.height - 1.);
+        }
+        self.pointer_moved(at);
+        self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+    }
+
+    /// Whether a button is down that nothing is carried with.
+    pub(crate) fn has_button_down(&self) -> bool {
+        let seats = &self.seats;
+        !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty()) && !self.pointer_holds()
     }
 
     /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event
@@ -363,9 +383,12 @@ impl State {
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
-            self.desktop_key_up(key);
+            self.key_was_let_go(key);
         }
-        let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
+        let ended = pressed
+            && (key == ESCAPE && self.cancel_drag()
+                || self.key_is_bound(key)
+                || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {
@@ -374,6 +397,7 @@ impl State {
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
             keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
+            self.look_at_layout();
             return;
         }
         if pressed {
@@ -382,6 +406,7 @@ impl State {
         let typed = keyboard.input(self, code, state, serial, time, |_, modifiers, key| {
             FilterResult::Intercept((key.modified_sym(), *modifiers))
         });
+        self.look_at_layout();
         if let Some((sym, modifiers)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
@@ -400,6 +425,7 @@ impl State {
     /// Gives the keyboard to whom it belongs now.
     pub(crate) fn refresh_focus(&mut self) {
         self.leave_covered_layer();
+        self.layout_follows_window();
         let window = || self.xdg.surface(self.desktop.layout().focus()?).cloned();
         let below = self.shell_focus().or_else(|| self.layer_focus()).or_else(window);
         if self.seats.below_menus != below {

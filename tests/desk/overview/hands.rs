@@ -55,8 +55,8 @@ fn super_opens_goes_on_to_the_apps_and_closes() {
     let expected = [WINDOWS.into(), APPS.into(), settled(APPS), CLOSED.into(), settled(CLOSED)];
     assert_eq!(told(&mut shell, &model), expected);
     shell.forget();
-    // With another key, or a button of the mouse, it is no tap.
-    super_and(&desk, 30);
+    // With another key, or a button of the mouse, it is no tap. X is bound to nothing.
+    super_and(&desk, 45);
     key(&desk, SUPER, true);
     button(&desk, true);
     button(&desk, false);

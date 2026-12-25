@@ -1535,6 +1535,7 @@ dependencies = [
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
+ "dwerg-settings",
  "png 0.18.1",
  "rustix 1.1.7",
  "serde",

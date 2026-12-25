@@ -72,6 +72,13 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
+    /// Move the pointer by this much, as a mouse does.
+    PointerBy {
+        /// Logical pixels.
+        x: f64,
+        /// Logical pixels.
+        y: f64,
+    },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
     /// Give programs no picture of the screen, or give them pictures again.
@@ -98,6 +105,13 @@ pub enum Command {
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
     Swipe(Swipe),
+    /// Pinch with fingers on the touchpad.
+    Pinch(Pinch),
+    /// Rest fingers on the touchpad, this many, or none any more.
+    Rest {
+        /// How many. At 0 they are lifted.
+        fingers: u32,
+    },
     /// Press or let go of a key.
     Key {
         /// From `linux/input-event-codes.h`.
@@ -249,6 +263,19 @@ pub enum Swipe {
     End { cancelled: bool },
 }
 
+/// What two or more fingers do on the touchpad around their middle.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Pinch {
+    /// They begin, this many.
+    Begin { fingers: u32 },
+    /// They are at this distance from each other, from 1 at the start.
+    Move { scale: f64 },
+    /// They are lifted.
+    End { cancelled: bool },
+}
+
 /// Who connects to a socket of [`Command::Listen`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -316,6 +343,8 @@ pub struct Report {
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
     pub updates: u32,
+    /// What keys, gestures and the corner had the desktop do since the last reset.
+    pub actions: Vec<String>,
 }
 
 /// One output.
@@ -460,6 +489,7 @@ impl State {
                 })?;
             }
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
+            Command::PointerBy { x, y } => self.pointer_moved_by(Point::new(x, y)),
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
             Command::Wheel { x, y } => {
                 for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
@@ -481,6 +511,13 @@ impl State {
                 Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
                 Swipe::End { cancelled } => self.swipe_ended(cancelled),
             },
+            Command::Pinch(pinch) => match pinch {
+                Pinch::Begin { fingers } => self.pinch_begun(fingers),
+                Pinch::Move { scale } => self.pinch_moved(Point::default(), scale, 0.),
+                Pinch::End { cancelled } => self.pinch_ended(cancelled),
+            },
+            Command::Rest { fingers: 0 } => self.hold_ended(false),
+            Command::Rest { fingers } => self.hold_begun(fingers),
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
@@ -556,7 +593,10 @@ impl State {
                 self.set_outputs(self.backend.outputs());
             }
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
-            Command::Reset => self.frames.log = Some(Log::default()),
+            Command::Reset => {
+                self.frames.log = Some(Log::default());
+                self.input.done.clear();
+            }
             Command::Quit => self.stop(),
         }
         Ok(Reply::Done)
@@ -607,6 +647,7 @@ impl State {
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
+            actions: self.input.done.clone(),
         }
     }
 }
