@@ -45,6 +45,8 @@ pub enum Kind {
         engine: Option<String>,
         /// The app, as the sandbox names it.
         app_id: Option<String>,
+        /// The program that made the sandbox.
+        maker: Program,
     },
 }
 
@@ -96,6 +98,17 @@ pub struct Grants {
 
 /// The portal: the file it is installed as, and its unit.
 const PORTAL: (&str, &str) = ("/usr/lib/xdg-desktop-portal-dwerg", "xdg-desktop-portal-dwerg.service");
+
+impl Kind {
+    /// The program that answers for what this one does. For an app in a sandbox it is the one that made that, or a program
+    /// could be as many as it likes.
+    pub(crate) fn program(&self) -> Option<&Program> {
+        match self {
+            Self::App(program) | Self::Sandboxed { maker: program, .. } => Some(program),
+            Self::Shell | Self::Lock => None,
+        }
+    }
+}
 
 impl Program {
     fn is_portal(&self) -> bool {
@@ -218,7 +231,10 @@ fn filter(grants: &Arc<RwLock<Grants>>, global: Restricted) -> impl Fn(&Client) 
 
 impl SecurityContextHandler for State {
     fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext) {
-        let kind = Kind::Sandboxed { engine: context.sandbox_engine, app_id: context.app_id };
+        let data = self.display.backend_handle().get_client_data(context.creator_client_id).ok();
+        let kind = data.as_ref().and_then(|data| data.downcast_ref::<ClientState>()).map(|data| &data.kind);
+        let maker = kind.and_then(Kind::program).cloned().unwrap_or_default();
+        let kind = Kind::Sandboxed { engine: context.sandbox_engine, app_id: context.app_id, maker };
         let inserted = self.handle.insert_source(source, move |stream, _, state| {
             state.insert_client(stream, kind.clone());
         });
@@ -313,7 +329,11 @@ mod tests {
     #[test]
     fn a_sandboxed_app_gets_layer_shell_after_the_user_allowed_it_and_nothing_else() {
         let grants = Grants { programs: vec![], overlays: vec!["com.discordapp.Discord".into()] };
-        let app = |id: &str| Kind::Sandboxed { engine: Some("org.flatpak".into()), app_id: Some(id.into()) };
+        let app = |id: &str| Kind::Sandboxed {
+            engine: Some("org.flatpak".into()),
+            app_id: Some(id.into()),
+            maker: Program::default(),
+        };
         assert!(allows(&app("com.discordapp.Discord"), Restricted::LayerShell, &grants));
         assert!(!allows(&app("org.other.App"), Restricted::LayerShell, &grants));
         for global in PRIVILEGED.into_iter().chain([Restricted::Role, Restricted::SecurityContext]) {

@@ -25,19 +25,17 @@ pub const ALLOW: &str = "Allow";
 pub const DENY: &str = "Deny";
 
 /// `way_back` is the shortcut that ends it. Without one there are the keys that nothing can take.
-pub fn all_keys(app: &str, way_back: &str) -> SharedString {
+pub fn all_keys(way_back: &str) -> SharedString {
     let back = match way_back {
-        "" => "No shortcut is set to get them back. Ctrl+Alt+F3 always opens a text console.".into(),
+        "" => "No shortcut is set to get them back. Ctrl+Alt+F3 always takes you out of it.".into(),
         keys => format!("Press {keys} to get your shortcuts back."),
     };
-    format!("{app} wants to get every key you press, including desktop shortcuts. {back}").into()
+    format!("This app wants to get every key you press, including desktop shortcuts. {back}").into()
 }
 
 /// The same for one that may want to draw over games.
-pub fn overlays(app: &str) -> SharedString {
-    format!("Let {app} show its overlay over games?").into()
-}
-pub const OVERLAYS: &str = "It can then draw over other windows and see which game is running.";
+pub const OVERLAYS: &str = "Allow Overlay Over Games?";
+pub const OVERLAYS_TEXT: &str = "This app can then draw over other windows and see which game is running.";
 
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()

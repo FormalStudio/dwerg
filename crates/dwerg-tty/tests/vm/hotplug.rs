@@ -6,7 +6,7 @@ use dwerg_test::{Client, Role, budget};
 use smithay::reexports::drm::control::Device as _;
 
 use crate::{
-    seat::{Awake, Flips, Painter, Seat, run, until},
+    seat::{Awake, Flips, Painter, Seat, frames, run, until},
     vkms::Card,
 };
 
@@ -75,10 +75,6 @@ fn fail_the_link(seat: &Seat, card: &Card) {
     std::fs::write(&bad, "").unwrap();
     run("udevadm", &["trigger", "--action=change", &format!("/sys/class/drm/card{}", card.number)]);
     until("the mode is set again", || (!bad.exists()).then_some(()));
-}
-
-fn frames(seat: &Seat, card: &Card) -> u64 {
-    seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap()
 }
 
 #[test]

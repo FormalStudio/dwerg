@@ -1,17 +1,25 @@
 //! Apps that want all keys for themselves: the question, the answer, and the way back.
 
+use std::os::fd::AsFd as _;
+
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1};
 use dwerg_test::{Client, Role};
-use wayland_client::Proxy as _;
-use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
-    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
-    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
+use wayland_client::{Connection, Proxy as _};
+use wayland_protocols::{
+    wp::{
+        keyboard_shortcuts_inhibit::zv1::client::{
+            zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
+            zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
+        },
+        security_context::v1::client::wp_security_context_manager_v1::WpSecurityContextManagerV1,
+    },
+    xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1,
 };
 
 use super::*;
 use crate::windows::{
-    GREEN, app,
-    client::{App, Window},
+    GREEN, app, click,
+    client::{App, Part, Window},
     shell, window_at,
 };
 
@@ -131,10 +139,68 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
         assert!(!has_all(&mut app, &inhibitor), "nor another name");
     }
 
-    // Who goes to another app and comes back wants to go on.
+    // Nor does a window of another app that is there for a moment.
     let mut other = crate::windows::app(&desk);
     let window = open(&desk, &mut other, "org.example.Other");
     close(&mut other, window);
+    assert!(!has_all(&mut app, &inhibitor));
+
+    // Who comes back from another app wants to go on.
+    window_at(&desk, &mut other, "org.example.Other", (300., 100.), (100, 100), GREEN);
+    assert!(!has_all(&mut app, &inhibitor));
+    click(&desk, 150., 150.);
+    assert!(has_all(&mut app, &inhibitor));
+    assert_eq!(shell.asked(), []);
+}
+
+/// One that wants the keys back could hand the focus to and fro otherwise.
+#[test]
+fn an_app_that_gives_the_focus_away_does_not_get_its_keys_back_with_that() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let [mut app, mut other] = [app(&desk), app(&desk)];
+    let beside = window_at(&desk, &mut other, "org.example.Other", (300., 100.), (100, 100), GREEN);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Allow);
+    press(&desk, &[SUPER, ESCAPE]);
+    let give = |from: &mut App, to: &mut App, window: &Window| {
+        let token = from.bind::<XdgActivationV1>().get_activation_token(&from.handle, ());
+        token.commit();
+        from.sync();
+        let token = from.last(&token, "Done").unwrap().split('"').nth(1).unwrap().to_owned();
+        to.forget();
+        to.bind::<XdgActivationV1>().activate(token, &window.surface);
+        to.sync();
+        assert!(to.last(&to.keyboard, "Enter").is_some(), "the focus went there");
+    };
+    give(&mut app, &mut other, &beside);
+    give(&mut other, &mut app, &window);
+    assert!(!has_all(&mut app, &inhibitor));
+}
+
+/// As all apps do that use SDL.
+#[test]
+fn an_app_that_wants_the_keys_only_while_it_has_the_keyboard_can_be_allowed() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    assert_eq!(shell.asked(), ask(1, "org.example.Machine"));
+    app.forget();
+    let dialog = dialog(&mut shell.app);
+    app.sync();
+    assert!(app.last(&app.keyboard, "Leave").is_some());
+    inhibitor.destroy();
+    app.sync();
+    assert_eq!(shell.asked(), [], "it is still open");
+    shell.answer(1, Answer::Allow);
+    dialog.role.close();
+    shell.app.sync();
+    app.sync();
+    assert!(app.last(&app.keyboard, "Enter").is_some());
+    let inhibitor = wants_all(&mut app, &window);
     assert!(has_all(&mut app, &inhibitor));
     assert_eq!(shell.asked(), []);
 }
@@ -182,17 +248,17 @@ fn an_app_is_asked_about_once_whatever_it_does_and_whatever_was_said() {
 }
 
 #[test]
-fn a_question_is_gone_with_the_wish_and_with_the_app_and_the_next_one_comes() {
+fn a_question_is_gone_with_the_window_and_with_the_app_and_the_next_one_comes() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = follower(&desk);
     let [mut first, mut second, mut third] = [app(&desk), app(&desk), app(&desk)];
     let window = open(&desk, &mut first, "org.example.First");
-    let wish = wants_all(&mut first, &window);
+    wants_all(&mut first, &window);
+    let gone = window;
     let window = open(&desk, &mut second, "org.example.Second");
     let inhibitor = wants_all(&mut second, &window);
     assert_eq!(shell.asked(), ask(1, "org.example.First"), "one at a time");
-    wish.destroy();
-    first.sync();
+    close(&mut first, gone);
     assert_eq!(shell.asked(), [(1, None), (2, Some("org.example.Second".into()))]);
     // An answer that crossed it is for nobody.
     shell.answer(1, Answer::Allow);
@@ -219,8 +285,89 @@ fn an_app_that_always_wants_something_else_is_asked_about_three_times() {
         wants_all(&mut app, &window).destroy();
         app.sync();
     }
-    let asked = shell.asked();
-    assert_eq!(asked.iter().filter(|(_, app)| app.is_some()).count(), 3, "{asked:?}");
+    let mut asked = Vec::new();
+    for serial in 1..=4 {
+        asked.extend(shell.asked());
+        shell.answer(serial, Answer::Deny);
+    }
+    let names = ["org.example.Machine", "one", "two"];
+    assert_eq!(asked, (1..).zip(names.map(|name| Some(name.to_owned()))).collect::<Vec<_>>());
+}
+
+/// A terminal can start many, and each is another app for the user.
+#[test]
+fn what_the_user_has_allowed_does_not_count_and_what_was_denied_does() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    for serial in 1..=5 {
+        let mut app = app(&desk);
+        let window = open(&desk, &mut app, &format!("org.example.App{serial}"));
+        let inhibitor = wants_all(&mut app, &window);
+        assert!(shell.asked().contains(&(serial, Some(format!("org.example.App{serial}")))));
+        shell.answer(serial, Answer::Allow);
+        assert!(has_all(&mut app, &inhibitor));
+    }
+    // One that calls itself something else after each no is still the same program.
+    let mut asks = |name: &str, answer| {
+        let mut app = app(&desk);
+        let window = open(&desk, &mut app, name);
+        wants_all(&mut app, &window);
+        let asked = shell.asked().into_iter().find(|(_, app)| app.is_some());
+        asked.map(|(serial, _)| shell.answer(serial, answer)).is_some()
+    };
+    let asked = [("a", Answer::Deny), ("b", Answer::Closed), ("c", Answer::Deny), ("d", Answer::Deny)];
+    assert_eq!(asked.map(|(name, answer)| asks(name, answer)), [true, true, true, false]);
+}
+
+/// A sandbox that this app makes says it is this one.
+fn sandboxed(app: &mut App, name: &str) -> App {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("socket");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    // It is there until this end closes.
+    let (open, _end) = std::io::pipe().unwrap();
+    let manager: WpSecurityContextManagerV1 = app.bind();
+    let context = manager.create_listener(listener.as_fd(), open.as_fd(), &app.handle, ());
+    context.set_app_id(name.into());
+    context.commit();
+    app.sync();
+    App::new(Connection::from_socket(std::os::unix::net::UnixStream::connect(&path).unwrap()).unwrap())
+}
+
+#[test]
+fn a_program_counts_with_the_sandboxes_it_makes_and_other_programs_do_not() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut maker = app(&desk);
+    let mut asks = |mut app: App| {
+        let window = open(&desk, &mut app, "");
+        wants_all(&mut app, &window);
+        drop(app);
+        shell.asked().iter().filter(|(_, app)| app.is_some()).count()
+    };
+    let asked: Vec<_> = ["one", "two", "three", "four"].map(|name| asks(sandboxed(&mut maker, name))).into();
+    assert_eq!(asked, [1, 1, 1, 0]);
+    assert_eq!(asks(app(&desk)), 0, "nor the program itself");
+    assert_eq!(asks(App::new(desk.connect_as(Client::Sandboxed).connection.clone())), 1, "one of another program's");
+}
+
+#[test]
+fn an_app_that_says_the_name_of_a_sandboxed_one_does_not_have_its_answer() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut boxed = App::new(desk.connect_as(Client::Sandboxed).connection.clone());
+    let mut claims = app(&desk);
+    for (serial, app, vouched) in [(1, &mut boxed, 1), (2, &mut claims, 0)] {
+        let window = open(&desk, app, "org.example.Sandboxed");
+        let inhibitor = wants_all(app, &window);
+        shell.app.sync();
+        let told = shell.app.last(&shell.desktop, "Question").unwrap();
+        assert!(told.contains(&format!("vouched: {vouched}")), "{told}");
+        assert_eq!(shell.asked(), ask(serial, "org.example.Sandboxed"));
+        assert!(!has_all(app, &inhibitor));
+        shell.answer(serial, Answer::Allow);
+        assert!(has_all(app, &inhibitor));
+    }
 }
 
 #[test]
@@ -298,6 +445,68 @@ fn the_settings_answer_before_anybody_is_asked() {
     assert_eq!(shell.asked(), []);
 }
 
+#[test]
+fn the_settings_come_before_what_the_user_has_answered() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Deny);
+    for yes in [true, false] {
+        settings(&desk, &format!("[apps.\"org.example.Machine\"]\nall-keys = {yes}"));
+        assert_eq!(has_all(&mut app, &inhibitor), yes);
+    }
+}
+
+/// The app hears of it only when everything of that moment is done.
+#[test]
+fn a_key_right_after_the_focus_went_elsewhere_is_the_desktops() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let [mut app, mut other] = [app(&desk), app(&desk)];
+    window_at(&desk, &mut other, "org.example.Other", (300., 100.), (100, 100), GREEN);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Allow);
+    assert!(has_all(&mut app, &inhibitor));
+    let button = |pressed| Command::Button { code: LEFT, pressed };
+    let key = |code, pressed| Command::Key { code, pressed };
+    let keys = [key(SUPER, true), key(SPACE, true), key(SPACE, false), key(SUPER, false)];
+    let mut all = vec![Command::Pointer { x: 350., y: 150. }, button(true), button(false)];
+    all.extend(keys);
+    desk.control(&Command::Together(all));
+    assert_eq!(done(&desk), ["input-next"]);
+}
+
+/// Such a popup leaves the focus with the app.
+#[test]
+fn over_a_popup_that_types_the_keys_are_the_desktops() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Allow);
+    let picker = shell.app.part(Role::Popup, "emoji-picker", None, (100, 100));
+    let _method = picker.role.get_input_method(&shell.app.handle, ());
+    shell.app.fill(&picker, (100, 100), GREEN);
+    desk.control(&Command::Toggle { name: "emoji-picker".into() });
+    assert!(has_all(&mut app, &inhibitor), "it has the focus");
+    press(&desk, &[SUPER, SPACE]);
+    assert_eq!(done(&desk), ["input-next"]);
+}
+
+/// A dialog of the shell's, open.
+fn dialog(shell: &mut App) -> Part {
+    let dialog = shell.part(Role::Dialog, "question", None, (100, 100));
+    shell.fill(&dialog, (100, 100), GREEN);
+    dialog.role.open();
+    dialog.surface.commit();
+    shell.sync();
+    dialog
+}
+
 /// While something of the shell's has the keyboard the app has no keys at all.
 #[test]
 fn the_app_gives_its_keys_up_while_a_dialog_is_open() {
@@ -308,11 +517,7 @@ fn the_app_gives_its_keys_up_while_a_dialog_is_open() {
     let inhibitor = wants_all(&mut app, &window);
     shell.answer(1, Answer::Allow);
     assert!(has_all(&mut app, &inhibitor));
-    let dialog = shell.app.part(Role::Dialog, "question", None, (100, 100));
-    shell.app.fill(&dialog, (100, 100), GREEN);
-    dialog.role.open();
-    dialog.surface.commit();
-    shell.app.sync();
+    let dialog = dialog(&mut shell.app);
     assert!(!has_all(&mut app, &inhibitor));
     dialog.role.close();
     shell.app.sync();

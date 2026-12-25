@@ -49,13 +49,16 @@ impl State {
         self.protocols.activation.asking.remove(&window)
     }
 
+    fn is_shell(&self, client: &ClientId) -> bool {
+        let data = self.display.backend_handle().get_client_data(client.clone()).ok();
+        data.as_ref().and_then(|data| data.downcast_ref()).is_some_and(|data: &ClientState| data.kind == Kind::Shell)
+    }
+
     /// Whether the user did something in a client last, and the serial it gives is of that.
     fn was_used(&self, client: &ClientId, serial: Option<Serial>) -> bool {
-        let data = self.display.backend_handle().get_client_data(client.clone()).ok();
-        // The shell can give any window the focus, so its word is enough.
-        let kind = data.as_ref().and_then(|data| data.downcast_ref::<ClientState>()).map(|data| &data.kind);
         let used = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
-        kind == Some(&Kind::Shell)
+        // The shell can give any window the focus, so its word is enough.
+        self.is_shell(client)
             || used.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
     }
 
@@ -78,7 +81,8 @@ impl State {
         let focus = self.keyboard_focus().and_then(|surface| surface.client()).map(|client| client.id());
         let pressed = self.pressed();
         let still = |after: Option<Serial>| {
-            pressed.map(|pressed| pressed.last) == after || pressed.is_some_and(|pressed| pressed.client.as_ref() == of)
+            pressed.map(|pressed| pressed.last) == after
+                || pressed.is_some_and(|pressed| pressed.client.as_ref() == of)
         };
         focus.as_ref().is_some_and(|focus| Some(focus) == of) || wish.after.is_some_and(still)
     }
@@ -112,7 +116,11 @@ impl XdgActivationHandler for State {
         if self.may_give(&data) {
             self.protocols.activation.state.remove_token(&token);
             self.show(View::Desktop);
-            self.apply(Command::ActivateWindow(window));
+            if data.client_id.as_ref().is_none_or(|client| self.is_shell(client)) {
+                self.apply(Command::ActivateWindow(window));
+            } else {
+                self.apply_for_an_app(Command::ActivateWindow(window));
+            }
         } else if self.desktop.layout().focus() != Some(window) && self.protocols.activation.asking.insert(window) {
             self.tell_shell(&[Change::Window(window)]);
         }

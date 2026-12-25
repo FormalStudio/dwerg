@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, Question as About};
 use dwerg_ui::{
     gpui::{
-        App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-        MouseButton, ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement,
-        Styled, Window, div, px, size,
+        App, AppContext, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+        ParentElement, Pixels, Render, Role as Name, SharedString, Stateful, StatefulInteractiveElement, Styled,
+        Window, div, px, size,
     },
     style::{Style, Type},
 };
@@ -32,9 +32,12 @@ const SPACING: Pixels = px(18.);
 const BUTTON_RADIUS: Pixels = px(12.);
 const BUTTON_GAP: Pixels = px(12.);
 
-/// How long a question has to be there before it can be allowed. An app can ask at the moment when the user presses a key
-/// or a button for something else.
+/// How long nothing has to be pressed before the dialog takes anything. An app can ask at the moment when the user types or
+/// clicks for something else, and goes on with that without looking.
 const READ: Duration = Duration::from_millis(500);
+
+/// The longest name that is looked at. More than this many letters do not fit in the line anyway.
+const LONGEST: usize = 200;
 
 /// The dialog. It is kept closed while there is no question.
 pub struct Ask {
@@ -47,9 +50,9 @@ pub struct Ask {
     /// No, and yes.
     buttons: [FocusHandle; 2],
     surface: Option<Surface>,
-    /// When it began to show this question, and whether the last press came too early after that.
+    /// When it began to show this question or something was pressed after that, and whether it took what was pressed last.
     since: Option<Instant>,
-    early: bool,
+    taken: bool,
 }
 
 /// Makes the dialog, closed.
@@ -58,7 +61,7 @@ pub fn open(desktop: Entity<Desktop>, apps: Entity<Apps>, cx: &mut App) -> anyho
         cx.observe(&desktop, |ask: &mut Ask, _, cx| ask.follow(cx)).detach();
         cx.observe(&apps, |ask, _, cx| ask.follow(cx)).detach();
         let buttons = [(); 2].map(|()| cx.focus_handle().tab_stop(true));
-        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, since: None, early: false }
+        Ask { desktop, apps, shown: None, all: cx.focus_handle(), buttons, surface: None, since: None, taken: false }
     });
     let options = SurfaceOptions { role: Role::Dialog, name: "question", display: None, size: size(px(WIDTH), px(1.)) };
     let (view, heard) = (ask.clone(), ask.downgrade());
@@ -87,19 +90,28 @@ impl Ask {
         };
         let Some(question) = open else { return surface.close() };
         let Some(name) = self.apps.read(cx).name_of(&question.app_id) else { return };
+        let serial = question.serial;
         self.since = None;
-        self.shown = Some((question, if name.is_empty() { words::UNKNOWN_APP.into() } else { name }));
+        self.shown = Some((question, plain(&name)));
         cx.notify();
         let ask = cx.weak_entity();
         // The height of the text needs the window, which can not be read while a window is what called this.
         cx.defer(move |cx| {
             let window = surface.window();
             let done = window.update(cx, |_, window, cx| {
-                let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window))?;
+                let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window, cx))?;
                 window.resize(size(px(WIDTH), height));
                 ask.read_with(cx, |ask, _| ask.all.clone())?.focus(window, cx);
-                ask.update(cx, |ask, _| ask.since = Some(Instant::now()))?;
-                window.on_next_frame(move |_, _| surface.open());
+                window.on_next_frame(move |_, cx| {
+                    // It can be gone since.
+                    let opens = |ask: &mut Self, cx: &mut Context<Self>| {
+                        if ask.desktop.read(cx).question.as_ref().is_some_and(|open| open.serial == serial) {
+                            ask.since = Some(Instant::now());
+                            surface.open();
+                        }
+                    };
+                    ask.update(cx, opens).ok();
+                });
                 anyhow::Ok(())
             });
             if let Err(error) = done.and_then(|done| done) {
@@ -113,28 +125,40 @@ impl Ask {
             let serial = question.serial;
             self.desktop.update(cx, |desktop, cx| desktop.answer(serial, answer, cx));
         }
-    }
-
-    /// Whether the user can have seen what is asked.
-    fn is_read(&self) -> bool {
-        self.since.is_some_and(|since| since.elapsed() >= READ)
-    }
-
-    fn texts(&self) -> [SharedString; 2] {
-        match &self.shown {
-            Some((Question { about: About::Overlays, .. }, app)) => [words::overlays(app), words::OVERLAYS.into()],
-            Some((question, app)) => [words::ALL_KEYS.into(), words::all_keys(app, &question.way_back)],
-            None => Default::default(),
+        if let Some(surface) = self.surface.as_ref().filter(|_| self.desktop.read(cx).question.is_none()) {
+            surface.close();
         }
     }
 
-    /// As high as its texts need.
-    fn height(&self, style: &Style, window: &Window) -> Pixels {
-        let [title, text] = self.texts();
+    /// Something is pressed, whatever it is. It goes no further when the user can have meant it for the app.
+    fn pressed(&mut self, cx: &mut Context<Self>) {
+        self.taken = self.since.is_some_and(|since| since.elapsed() >= READ);
+        self.since = self.since.map(|_| Instant::now());
+        if !self.taken {
+            cx.stop_propagation();
+        }
+    }
+
+    /// The title, the app's name and the text.
+    fn texts(&self) -> [SharedString; 3] {
+        let Some((question, app)) = &self.shown else { return Default::default() };
+        let (title, text) = match question.about {
+            About::Overlays => (words::OVERLAYS, words::OVERLAYS_TEXT.into()),
+            _ => (words::ALL_KEYS, words::all_keys(&question.way_back)),
+        };
+        [title.into(), app.clone(), text]
+    }
+
+    /// As high as its texts need, where the lowest output has room for that.
+    fn height(&self, style: &Style, window: &Window, cx: &App) -> Pixels {
+        let [title, _, text] = self.texts();
         let wide = px(WIDTH) - PADDING * 2.;
+        let name = style.text_height(&"A".into(), Type::Title, wide, window);
         let texts =
             style.text_height(&title, Type::Title, wide, window) + style.text_height(&text, Type::Body, wide, window);
-        (PADDING * 2. + texts + SPACING * 2. + button_height(style)).ceil()
+        let all = (PADDING * 2. + texts + name + SPACING * 3. + button_height(style)).ceil();
+        let lowest = self.desktop.read(cx).outputs.values().map(|output| output.size.1).min();
+        lowest.map_or(all, |lowest| all.min(px(lowest as f32) - PADDING * 2.))
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -160,16 +184,25 @@ impl Ask {
             .justify_center()
             .h(button_height(style))
             .rounded(BUTTON_RADIUS)
-            .on_mouse_down(MouseButton::Left, cx.listener(|ask, _, _, _| ask.early = !ask.is_read()))
-            .on_click(cx.listener(move |ask, event: &ClickEvent, _, cx| {
-                let early = !ask.is_read() || !event.is_keyboard() && ask.early;
-                if !yes || !early {
+            .on_click(cx.listener(move |ask, _, _, cx| {
+                if ask.taken {
                     ask.answer(if yes { Answer::Allow } else { Answer::Deny }, cx);
                 }
             }))
             .child(label)
             .children(ring)
     }
+}
+
+/// An app's name in one line that turns nothing round.
+fn plain(name: &str) -> SharedString {
+    let is_plain = |letter: &char| {
+        let hidden = matches!(letter, '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        !letter.is_control() && !hidden
+    };
+    let name: String = name.chars().filter(is_plain).take(LONGEST).collect();
+    if name.trim().is_empty() { words::UNKNOWN_APP.into() } else { name.into() }
 }
 
 fn button_height(style: &Style) -> Pixels {
@@ -179,13 +212,16 @@ fn button_height(style: &Style) -> Pixels {
 impl Render for Ask {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = Look::of(cx).desktop.on(window);
-        let [title, text] = self.texts();
+        let [title, name, text] = self.texts();
         let buttons = [false, true].map(|yes| self.button(yes, &style, window, cx));
         div()
             .id("question")
             .role(Name::AlertDialog)
             .aria_label(title.clone())
+            .aria_description(format!("{name}. {text}"))
             .track_focus(&self.all)
+            .capture_key_down(cx.listener(|ask, _, _, cx| ask.pressed(cx)))
+            .capture_any_mouse_down(cx.listener(|ask, _, _, cx| ask.pressed(cx)))
             .on_key_down(cx.listener(|ask, event, window, cx| ask.key(event, window, cx)))
             .size_full()
             .bg(style.shell.surface)
@@ -195,8 +231,9 @@ impl Render for Ask {
             .gap(SPACING)
             .text_color(style.shell.text)
             .text_center()
-            .child(style.text(div(), Type::Title).child(title))
-            .child(style.text(div(), Type::Body).child(text))
-            .child(style.row().gap(BUTTON_GAP).children(buttons))
+            .child(style.text(div(), Type::Title).flex_none().child(title))
+            .child(style.text(div(), Type::Title).flex_none().truncate().child(name))
+            .child(style.text(div(), Type::Body).id("text").flex_1().min_h_0().overflow_y_scroll().child(text))
+            .child(style.row().flex_none().gap(BUTTON_GAP).children(buttons))
     }
 }

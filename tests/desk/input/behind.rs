@@ -195,6 +195,99 @@ fn an_app_that_hangs_survives_minutes_of_scrolling_and_hears_the_sum() {
     assert!(!sources.is_empty(), "fingers and the wheel are not one thing");
 }
 
+/// An app that has read nothing for longer than what is sent on to one that is slow.
+fn hangs(desk: &Desk, app: &mut App) {
+    window_at(desk, app, "hangs", (100., 100.), (200, 200), GREEN);
+    desk.control(&Command::Pointer { x: 110., y: 160. });
+    app.sync();
+    app.forget();
+    (0..40).for_each(|_| [0.5, -0.5].into_iter().for_each(|x| mouse(desk, x, 300)));
+}
+
+/// It reads, and hears of what has waited.
+fn wakes(desk: &Desk, app: &mut App) {
+    app.sync();
+    desk.advance(ms(100));
+    app.sync();
+}
+
+#[test]
+fn clicks_of_the_wheel_add_up_and_fingers_right_before_them_are_apart() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    hangs(&desk, &mut app);
+    often(&desk, 100, Command::Fingers { x: 0.5, y: 0.25 });
+    often(&desk, 10, Command::Wheel { x: 0, y: 120 });
+    wakes(&desk, &mut app);
+    assert_eq!(numbers(&app, &app.pointer, "discrete: "), [10.]);
+    let of = |event: &&str| event.starts_with("Axis ") || event.starts_with("AxisSource");
+    let told: Vec<_> = app.told(&app.pointer).into_iter().filter(of).collect();
+    let part = |event: &str| event.split(": ").last().unwrap().trim_end_matches([' ', '}', ')']).to_owned();
+    let parts: Vec<_> = told.iter().map(|event| part(event)).collect();
+    assert_eq!(parts, ["Value(Finger", "50.0", "25.0", "Value(Wheel", "100.0"], "{told:?}");
+}
+
+#[test]
+fn an_app_that_hangs_hears_that_the_fingers_are_lifted_without_a_wait() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    hangs(&desk, &mut app);
+    often(&desk, 100, Command::Fingers { x: 0.5, y: 0.25 });
+    desk.control(&Command::Fingers { x: 0., y: 0. });
+    app.sync();
+    assert!(app.last(&app.pointer, "AxisStop").is_some());
+    assert_eq!(numbers(&app, &app.pointer, "value: "), [50., 25.], "and first how far they went");
+}
+
+/// The protocol ends at 2^23, and a client that is told more would be ended.
+#[test]
+fn what_has_waited_is_never_more_than_one_event_can_say() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    hangs(&desk, &mut app);
+    often(&desk, 20, Command::Fingers { x: 1_000_000., y: 1_000_000. });
+    wakes(&desk, &mut app);
+    assert_eq!(numbers(&app, &app.pointer, "value: "), [4_000_000.; 2]);
+}
+
+#[test]
+fn an_app_that_reads_again_has_only_its_own_told() {
+    let desk = Desk::start(&["640x480"]);
+    let [mut one, mut two] = [app(&desk), app(&desk)];
+    window_at(&desk, &mut one, "one", (350., 100.), (200, 200), BLUE);
+    let touch = |touch| Command::Touch(touch);
+    desk.control(&touch(Touch::Down { finger: 0, x: 360., y: 160. }));
+    one.sync();
+    one.forget();
+    often(&desk, 20_000, touch(Touch::Move { finger: 0, x: 365., y: 160. }));
+    desk.control(&touch(Touch::Move { finger: 0, x: 370., y: 160. }));
+    hangs(&desk, &mut two);
+    mouse(&desk, 0.5, 100);
+    two.sync();
+    mouse(&desk, 1., 1);
+    two.sync();
+    assert_eq!(numbers(&two, &two.pointer, "surface_x: ").last(), Some(&61.));
+    one.sync();
+    assert_eq!(numbers(&one, &one.touch, " x: ").last(), Some(&15.));
+    wakes(&desk, &mut one);
+    assert_eq!(numbers(&one, &one.touch, " x: ").last(), Some(&20.));
+}
+
+#[test]
+fn a_finger_that_was_not_meant_for_an_app_moves_no_more_in_it() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 100.), (200, 200), GREEN);
+    let touch = |touch| Command::Touch(touch);
+    desk.control(&touch(Touch::Down { finger: 0, x: 110., y: 160. }));
+    app.sync();
+    app.forget();
+    often(&desk, 20_000, touch(Touch::Move { finger: 0, x: 120., y: 160. }));
+    desk.control(&touch(Touch::Cancel));
+    wakes(&desk, &mut app);
+    assert_eq!(app.order(&[app.touch.id()]).last(), Some(&"Cancel"));
+}
+
 #[test]
 fn a_finger_on_an_app_that_hangs_is_where_it_is_when_that_wakes_up() {
     let desk = Desk::start(&["640x480"]);

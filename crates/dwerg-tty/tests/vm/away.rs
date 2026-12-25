@@ -8,26 +8,9 @@ use std::{
 use dwerg_comp::scanout::Scanout;
 
 use crate::{
-    seat::{Awake, Buffers, Game, OTHER, OURS, Painter, Seat, run, shows_text, terminal, until},
+    seat::{Awake, Buffers, Game, OTHER, OURS, Painter, Seat, moves, run, shows_text, switch, until},
     vkms::{Card, Plane},
 };
-
-/// Waits until each of these displays shows new frames.
-pub fn moves(seat: &Seat, outputs: &[u32]) {
-    until(&format!("{outputs:?} change"), || {
-        seat.act(&dwerg_comp::control::Command::Reset);
-        std::thread::sleep(Duration::from_millis(100));
-        let report = seat.report();
-        let frames =
-            |output: &u32| report.frames.iter().filter(|frame| frame.output == *output && frame.changed).count();
-        outputs.iter().all(|output| frames(output) >= 3).then_some(())
-    });
-}
-
-pub fn switch(to: u32) {
-    run("chvt", &[&to.to_string()]);
-    until("the other terminal can be seen", || (terminal() == to).then_some(()));
-}
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]

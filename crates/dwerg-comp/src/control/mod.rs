@@ -30,7 +30,7 @@ use smithay::{
 
 use crate::{
     Error, FrameRecord, State,
-    access::Kind,
+    access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
@@ -88,6 +88,8 @@ pub enum Command {
         /// One that answers nothing.
         command: Box<Command>,
     },
+    /// Several in one go, before anything looks at what they have changed.
+    Together(Vec<Command>),
     /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
     KeyLost {
         /// Its number from `linux/input-event-codes.h`.
@@ -106,6 +108,15 @@ pub enum Command {
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
+    /// Switch a display on or off.
+    Power {
+        /// Its number.
+        output: u32,
+        /// Whether it is to be lit.
+        on: bool,
+    },
+    /// Light displays that come from now on, or leave them dark.
+    PowerNew(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -525,7 +536,11 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
+                    Client::Sandboxed => Kind::Sandboxed {
+                        engine: None,
+                        app_id: Some("org.example.Sandboxed".into()),
+                        maker: Program { unit: Some("sandbox.scope".into()), ..Program::default() },
+                    },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
@@ -540,6 +555,11 @@ impl State {
                 for _ in 0..times {
                     self.command(Command::clone(&command))?;
                     self.display.flush_clients().map_err(|error| error.to_string())?;
+                }
+            }
+            Command::Together(commands) => {
+                for command in commands {
+                    self.command(command)?;
                 }
             }
             Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),
@@ -585,6 +605,8 @@ impl State {
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
+            Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
+            Command::PowerNew(on) => self.power_new(on),
             Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.hands_did(HandEvent::Key { key: code, pressed }),
             Command::Compose { done, open } => {
