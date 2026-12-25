@@ -23,6 +23,7 @@
 //! | [`bus`] | What the thread that talks to D-Bus brings and hears | 2K |
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
+//! | `ring` | Where the time of the last frames went | 2A |
 //! | `ready` | Telling systemd that the desktop is there | 2E |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
 
@@ -45,6 +46,7 @@ pub mod output;
 pub mod process;
 pub mod protocols;
 mod ready;
+mod ring;
 pub mod scanout;
 pub mod seat;
 mod settings;
@@ -58,5 +60,6 @@ pub mod wm;
 pub mod xdg;
 
 pub use frame::{FrameRecord, Presented};
+pub use ring::{Gap, Spread, Timings};
 pub use state::{Compositor, Error, Options, State};
 pub use time::{ClockKind, TimerId};

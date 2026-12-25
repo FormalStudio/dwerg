@@ -110,7 +110,7 @@ dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-prot
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
   "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "rustix", "serde", "serde_json",
-  "thiserror",
+  "tempfile", "thiserror",
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [

@@ -131,10 +131,10 @@ The compositor keeps the last frames of every output, with the times it takes fo
 
 * **A ring of 8,192 records of 64 bytes for each output,** laid out when the output starts. That is 34 s at 240 Hz and 512 KB. One record per frame, nothing for a screen that stands still.
 * **A record:** when the first change for it came in, when its drawing began, when the GPU was done, when it was handed over, when it was on the screen, the planned time, whether it was scanned out or which row of the closed list was the reason, whether it had a new picture of the game, and the time since the last input.
-* **The report** has for each output the spread of each stage, and the twenty longest gaps with their stages, as seconds before the report. It names no cause.
+* **The report** has for each output the spread of each stage, and the twenty longest gaps with their stages, as seconds before the report. It names no cause. A gap is the time for which an old picture was seen although there was something newer, so a screen that rests makes none. What came in while the frame before was still on its way counts from that one's end, or one stall would be two gaps.
 * **Never written:** titles, ids and names of apps, names of files, which key or button, and when one was pressed. Of input there is only the spread of the delays, since the rhythm of typing can give away what was typed. In the ring there is no key either.
 
-Budget: 0 allocations and under 1 µs a frame, 0 wakeups at rest.
+Budget: 0 allocations and under 1 µs a frame, 0 wakeups at rest. A frame writes one record into memory that is there from the start, which a test holds; the time of that was not measured.
 
 **The test,** `tests/desk/frame_ring.rs`: on a virtual clock a fence that comes 30 ms late makes one gap. It is in the ring and in the report, at the GPU's stage and at no other. A window's title, its app id and the keys typed into it are marked words, and none of them is anywhere in the report.
 
@@ -142,7 +142,7 @@ Budget: 0 allocations and under 1 µs a frame, 0 wakeups at rest.
 
 | Part | Where | Owner |
 | --- | --- | --- |
-| The ring | `crates/dwerg-comp/src/frame.rs`, filled by `dwerg-tty` | 2A, core owner. It takes the place of the frame log that only tests have now |
+| The ring | `crates/dwerg-comp/src/ring.rs`, filled by `frame.rs` with what `dwerg-tty` says of each frame. The log with names and places in it stays, and only tests have it | 2A, core owner |
 | Its part of the report | `crates/dwerg-session/src/report` | 2E |
 | The panel | `crates/dwerg-shell/src/game_panel` | 3M |
 | What it is fed with | `crates/dwerg-comp/src/game_panel` | 3M |
