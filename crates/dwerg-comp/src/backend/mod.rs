@@ -13,7 +13,7 @@ use smithay::{
     wayland::presentation::Refresh,
 };
 
-use crate::output::Identity;
+use crate::{Presented, latch::Kind, output::Identity};
 
 /// Why a backend cannot go on.
 #[derive(Debug, thiserror::Error)]
@@ -77,6 +77,33 @@ pub struct Plane {
     pub formats: FormatSet,
 }
 
+/// An output with something new to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// Where.
+    pub output: OutputId,
+    /// How early its next frame may be begun.
+    pub begins: Begins,
+    /// What that one is. Whether it comes after a rest is for the backend to know.
+    pub kind: Kind,
+}
+
+/// How early a frame may be begun, on a display with a variable rate. On one with a fixed rate it is always late.
+///
+/// The earlier it is, the more room there is for a kernel that leaves a thread waiting, and the older is what the frame shows
+/// of the user's hands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Begins {
+    /// As late as is safe. A hand waits for it, or may.
+    #[default]
+    Late,
+    /// [Some time](crate::latch::ahead) before that, if there is as much. It is never seen later for it. No hand waits, and
+    /// nobody can feel how old a video is.
+    Ahead,
+    /// As soon as there is a buffer for it. No hand waits, and what moves in it does so by the clock, so it shows the same.
+    AtOnce,
+}
+
 /// When the next frame of an output has to be made, and when it is seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Schedule {
@@ -93,8 +120,8 @@ pub struct Schedule {
 pub enum Submission {
     /// It looks like the last one, so it is not shown. The compositor goes on as if it had been.
     Unchanged,
-    /// It is seen at the time it was drawn for, and the backend says nothing more.
-    Timed,
+    /// It is seen then, and the backend says nothing more.
+    Timed(Presented),
     /// The backend calls [`State::presented`](crate::State::presented) when it is seen.
     Queued,
 }
@@ -167,7 +194,7 @@ pub trait Backend: std::any::Any {
     /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer
     /// now, but room is left for it. An earlier answer for a frame that has not begun is void. One without an answer waits
     /// until the backend calls [`State::replan`](crate::State::replan).
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule>;
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule>;
 
     /// Draws a frame and hands it to the display.
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError>;
@@ -185,7 +212,8 @@ pub trait Backend: std::any::Any {
 
     /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
     /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
-    /// was drawn after this.
+    /// was drawn after this. [`Submission::Unchanged`] is for a frame that is held back too, and proves nothing. So the first
+    /// frame of each output after this is shown even if it looks like the last one, or is not answered with that.
     fn lock(&mut self) {}
 
     /// Whether an output is to be lit. The last wish counts, and what came of it is in

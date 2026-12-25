@@ -11,7 +11,7 @@ mod swipe;
 use std::collections::BTreeMap;
 
 use dwerg_anim::{Motion, Release, Sample, Spring, Time};
-use dwerg_layout::{Desktop, Layout, Level, OutputId, Scroll, WindowId, WorkspaceId};
+use dwerg_layout::{Desktop, Extent, Layout, Level, OutputId, Scroll, WindowId, WorkspaceId};
 use dwerg_scene::{ProgressId, Value};
 use dwerg_settings::Monitor;
 
@@ -76,6 +76,15 @@ impl Offset {
 
     pub fn at(&self, now: Time) -> Sample {
         self.left.sample(now)
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// It is at its place at once.
+    pub fn jump(&mut self) {
+        self.left = Motion::at(0.);
     }
 
     /// Whether nothing moves it by itself. Fingers may have it.
@@ -151,7 +160,11 @@ impl State {
             if let Some(before) = self.strips.rests.insert(workspace, timer) {
                 self.cancel(before);
             }
-            self.wake_strip(workspace);
+            let shown = self.moment();
+            if let Some(view) = self.desktop.layout().strip(workspace).map(|strip| strip.view) {
+                let seen = view - offset.at(shown).value;
+                self.wake_strip(workspace, (seen.min(view), seen.max(view)), None);
+            }
         }
         self.strip_changes_under_fingers();
     }
@@ -159,13 +172,22 @@ impl State {
     fn strip_is_there(&mut self, workspace: WorkspaceId) {
         self.strips.rests.remove(&workspace);
         self.arrange();
-        self.refresh_pointer();
         self.redraw_all();
     }
 
-    fn wake_strip(&mut self, workspace: WorkspaceId) {
-        let windows = self.desktop.layout().strip(workspace).into_iter().flat_map(|strip| &strip.columns);
-        let windows = windows.flat_map(|column| &column.windows);
+    /// Has the windows draw that are seen while the view goes from one place to another, but for those that are seen between
+    /// two others.
+    fn wake_strip(&mut self, workspace: WorkspaceId, views: (f64, f64), but: Option<(f64, f64)>) {
+        let layout = self.desktop.layout();
+        let output = layout.outputs().find(|output| layout.workspaces(output.id).any(|on| on.id == workspace));
+        let Some((output, strip)) = output.zip(layout.strip(workspace)) else { return };
+        let area = output.work_area().x + layout.rules().tiling.outer_gap - output.rect.x;
+        let is_seen = |column: &Extent, (from, to): (f64, f64)| {
+            column.x + column.width > from - area && column.x < to - area + output.rect.width
+        };
+        let columns = strip.columns.iter().filter(|column| is_seen(column, views));
+        let columns = columns.filter(|column| !but.is_some_and(|but| is_seen(column, but)));
+        let windows = columns.flat_map(|column| &column.windows);
         let roots: Vec<_> = windows.filter_map(|id| self.xdg.surface(*id).cloned()).collect();
         roots.iter().for_each(|root| self.wake_unseen(root));
     }

@@ -6,35 +6,35 @@ use super::*;
 use std::time::Duration;
 
 /// One width of the output, in units of the touchpad.
-const WIDTH: f64 = 400.;
+pub(super) const WIDTH: f64 = 400.;
 
-fn fingers(desk: &Desk) {
+pub(super) fn fingers(desk: &Desk) {
     desk.swipe(Swipe::Begin { fingers: 3 });
 }
 
-fn lift(desk: &Desk) {
+pub(super) fn lift(desk: &Desk) {
     desk.swipe(Swipe::End { cancelled: false });
 }
 
 /// A swipe by some widths, forward when that is more than 0. It is lifted at that speed.
-fn swipe(tiles: &Tiles, by: f64, during: u64) {
+pub(super) fn swipe(tiles: &Tiles, by: f64, during: u64) {
     fingers(&tiles.desk);
     tiles.desk.swipe_by((-by * WIDTH, 0.), ms(during));
     lift(&tiles.desk);
 }
 
-fn left(tiles: &Tiles, number: u32) -> f64 {
+pub(super) fn left(tiles: &Tiles, number: u32) -> f64 {
     place(&tiles.desk, number)[0]
 }
 
 /// Whether the workspace of the windows is in front on the first output.
-fn is_in_front(tiles: &mut Tiles) -> bool {
+pub(super) fn is_in_front(tiles: &mut Tiles) -> bool {
     tiles.rest();
     let picture = tiles.desk.capture(1);
     COLORS.map(rgba).contains(&picture.at(300, 400))
 }
 
-fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
+pub(super) fn strip(outputs: &[&str], count: usize, focus: u32) -> Tiles {
     let mut tiles = Tiles::new(outputs, "scrolling", count);
     tiles.use_window(focus);
     tiles.desk.control(&Command::Pointer { x: 640., y: 400. });

@@ -127,11 +127,15 @@ list, borrow keys and type. So:
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
-  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell.
+  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell. The question comes with the app's first hotkey, since an app that talks over others may want to be seen there too, and never over a fullscreen window. After a yes both globals are announced to the app while it runs.
   * If the real overlay turns out to look for the title, it gets the one of games. The first login shows that, with `WAYLAND_DEBUG=1`.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
-  needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
+  needs. Who else gets the key depends on what it is:
+  * *Taken from everybody else:* F1 to F24, the media keys, Pause and Scroll Lock, the side buttons of a mouse, and any key with Alt or Super.
+  * *Shared with the focused app:* Ctrl or Shift, or both, with any other key. The focused app gets it as if there were no hotkey, so Ctrl+C copies and Shift+Insert pastes whoever asked for it, and the overlay of Discord opens on Shift and the key above Tab.
+  * *Refused:* those other keys without a modifier, since the app would read what is written elsewhere, and what the desktop has itself. A key that writes in one of the user's layouts is never a function key, whatever another layout has on it. That is looked at again when the layouts change. A modifier alone, as for push to talk on the right Ctrl, is refused too: the protocol has it as a tap that is told when the key comes up, which can not be held. A program gets 64 hotkeys and four shared ones, counted for the program and not for the connection, or it could read along with Shift and every letter. Each counts for ten minutes at least, also when it is given back, so changing them all the time does not help. The limit is a wall for an app in a sandbox, whose name the sandbox gives and which can not make another one. A program outside of one can start itself under many units, and can read what the user can anyway.
+  * Nothing fires in the lock and under a dialog of the shell, such as the one for a password. While the keys go to the shell otherwise, to its search or a popup, the shared ones are silent and the others fire: who holds push to talk can look for an app. While an app has all keys a hotkey still fires, for push to talk in a remote desktop.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
   things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. That path is what the process sees, so it counts only when our
@@ -184,9 +188,10 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
+| `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
@@ -206,8 +211,17 @@ the larger margin after a rest.
 
 **Its priority.** With 54 busy threads beside it, an ordinary compositor process was late 71 times in 600 frames, one at `nice -10` 321 times, and one at `SCHED_RR` 1 never
 ([gaming-x11.md](research/gaming-x11.md#processor-time)). So the main thread runs at `SCHED_RR` 1: below PipeWire and below the kernel thread that stamps NVIDIA's flips, and reset on fork, so that nothing it starts inherits it.
-A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine: at the soft limit the kernel sends `SIGXCPU`, and the handler puts the thread back to ordinary. The other threads and the
-shell are ordinary from the start. Without the right to `SCHED_RR` the compositor runs as an ordinary process, and the report says so.
+A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine. rtkit demands one of 200 ms at most, at which the kernel ends the process. Its warning for that, `SIGXCPU` at a soft limit, does not help: the kernel looks at both limits only when the thread returns from it, so one long call, for memory or in a driver, ends the process at once. So **a thread of its own watches the time**, at `SCHED_RR` 2. Main sets a timer of 120 ms when it wakes up and turns it off before it sleeps, so nothing wakes at rest. When it runs out the watcher looks at the processor time that main has used since it slept last. From 100 ms on it makes main an ordinary thread, from outside, and asks rtkit again after 10 s, three times in a session. With less than that main has waited for its turn, and has the rest too. Without that thread there is no `SCHED_RR`.
+The limit is one of the whole process, and an ordinary user cannot raise it again. So it stays when rtkit refuses after it was set, and each program that the compositor starts has it. It counts for realtime threads only, of which rtkit asks the same. For casting: PipeWire's `module-rt` sets these limits for the whole process as well, in a compositor that has loaded it. The other threads and the
+shell are ordinary from the start. Without rtkit the compositor runs as an ordinary process, and the report says so.
+**A nice level does not do it.** Refreshes without a new frame, of one 60 Hz display on `vkms` in a virtual machine, counted like those of `dev/vm/run busy` but in every run (2E):
+
+| Load | `SCHED_RR` 1 | nice -15, from rtkit | neither |
+| --- | --- | --- | --- |
+| 12 programs for each processor that never rest | 3 of 1790 | 20 of 3586 | 13 of 3219 |
+| 3 of these, and 4 that start others all the time | 0 of 1612 | 7 of 3224 | 8 of 3222 |
+| both | **0.09%** | **0.40%** | **0.33%** |
+
 **It costs a game nothing and takes its worst moments away.** Cyberpunk 2077's benchmark, five runs of each in mixed order: the worst frame took 15 to 18 ms with `SCHED_RR` and 21 to 24 as an ordinary process, 0 or 1 hitches against 2 to 4, and the average was a little higher
 ([measured](research/gaming-x11.md#processor-time)). That was `formalwm`, which draws on the same Smithay. So the thread keeps its priority always, also while a game runs. Only a load that leaves no core free lost by it: a stand-in with 54 busy threads went from 100 to 88 frames a second.
 
@@ -233,16 +247,17 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, xcursor
-  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info
-  dwerg            the binary, which picks a backend                      comp, tty
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
+  dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
+  dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
+  dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
   dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
-  dwerg-session    the systemd session, its end, restore, report          zbus
+  dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
   dwerg-portal     the portal backend                                     protocol, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
@@ -261,7 +276,8 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 **GNOME's tokens and controls are in NativeDesktop's `nd-adwaita`,** which apps use as well, so a button is the same in both. `dwerg-ui` depends on it and adds what no app has.
 
-One async stack: async-io, with a calloop executor in the compositor and GPUI's in the shell. No tokio.
+One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
+It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
@@ -312,6 +328,40 @@ next frame will be seen.
 * **A strip is one node with one offset.** Moving it under the finger computes no layout, sends no app a size and needs no commit of the shell.
 * **Sizes are sent, never waited for,** with one exception: the windows at a border under the hand show the last size that all of them have answered, for 100 ms at most.
 * **A plugin's layout is asked with a serial and never waited for.** After 100 ms the question is withdrawn. When the plugin stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
+
+## Which window gets the focus
+
+A window that opens is asked when the user asked for it, and it is in front unless something else was used since. The rule
+is in `crates/dwerg-comp/src/wm/asked.rs`.
+
+1. The time is that of its activation token. An app that knows nothing of tokens has the one that it was started with in its
+   environment all the same: the dash, the search and the keys give one to all they start. Without a token, the first window
+   of a new process was asked for when that process began. That says nothing for a service, which begins when another
+   program needs it, as a portal does: one in a unit of systemd's that is neither a scope nor called `app-`, or one that the
+   bus has started.
+2. With a known time it opens in front, unless a key or a button went down in another app since. Then it opens behind and
+   says that it is ready. Motion and scrolling do not count. Of two apps that the user started, the older one does not cover
+   the newer once that has a window.
+3. When the time is not known (a portal's dialog, a service that has run for long), or only that the process began since, it
+   opens in front, unless the user is in the middle of typing: the last thing they did was text, three keys of it in a row,
+   each within two seconds of the one before. Enter, a shortcut or a click ends that, and the count begins anew. So `code .`
+   in a terminal brings the editor that runs to the front. A button or a finger that is held down keeps it back as well. A
+   window that is held back for this waits, and says nothing: two seconds after the last key, be it text or one that corrects
+   it, and with nothing held down, it comes in front, so that `wl-paste` in tmux gets the clipboard and lets its editor go
+   on. When the user has gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready.
+   A press in its own app ends the wait without that. For a time that is known only from the process, text is no use of
+   another app in the sense of the second point: it has the window wait, and that is all. Otherwise a letter between the
+   start of `wl-paste` and its window would hold that back for good.
+4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, or what
+   they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
+   runs in tmux does not descend from the terminal. The second point still holds.
+5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
+   after it are one start. The app used last has it too, so Ctrl+N works while somebody types. So has an app whose hotkey was
+   pressed, also over a fullscreen window. That press is no use of an app, so it holds back nothing that was started before.
+6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
+   the user started it. When no part of that window can be seen it says that it is ready.
+
+A token is good for a minute, and a process is new for as long.
 
 ## Window frames
 
@@ -617,6 +667,20 @@ input event -> main thread, stamped with its kernel time
   one of our motions runs, that is a steady 120 Hz. After a rest, the first frame goes out as soon as it is drawn, with no wait
   at all. A client's video at 24 or 60 frames sets the rate by itself.
   **Some panels take a frame only at steps.** That of an M4 laptop, 120 Hz, has 240 of them in a second: 8.3, 12.5, 16.7 ms after the last flip and nothing between, to the microsecond. No driver says so. The backend learns it from the frames it saw, and then the target is the first step that the frame can meet, and it is begun as late as that allows.
+  Three more things were measured there with a program that does nothing but flip, and no document says them:
+  * *The panel shows its picture again by itself,* after a frame that stays longer than the one before it, then a step later each time, and at every tenth step. It refuses the step after each of those. `latch::Steps` knows them (563 of 564 frames as it says), and a frame is not planned for one.
+  * *Its driver needs 1.6 to 2 ms before the step,* so 2.2 are kept.
+  * *5.8 ms before is too early.* The panel shows its last picture again first.
+
+  These three are facts of that panel and count only where the driver and the display say that it is this one (`crates/dwerg-tty/src/steps.rs`). On any other panel with steps a refused step is learned like the steps themselves: after four refusals in a row, for the frame before it as long as it was, and tried again 256 frames later. A refusal is not a frame of ours that was late, so the margin does not grow with it.
+  A panel without steps can be taken for one with them, when four frames in a row happen to fall on one. The first frame beside a step ends that.
+* **Fewer late frames are never bought with older input or with fewer frames.** So a number of late frames always stands beside the frames per second and the age of the input, and a frame is begun early only while no hand waits for it.
+* **When a hand waits:** as long as a key, a button or a finger is down, and for 500 ms after the last input that went to a client or moved something (`crates/dwerg-comp/src/input/waiting.rs`). Always, when the output shows a fullscreen window, a game or a window that tears: nothing is known here of a gamepad. The key that starts a motion of ours does not count, it is done with its press. Then every frame is begun as late as it can be.
+* **When none does,** a frame on a variable display is handed over early, 5 ms before its step at 120 Hz. The kernel leaves a woken thread behind another program's for 2 to 3 ms, also while other cores have nothing to do. That happens to our thread, where `SCHED_RR` cures it, and to the kernel's own threads that drive the panel, which no program can move. With thirty busy processes the program that only flips
+  lost 33 of 2,392 frames 2.2 ms before the step, and 1 of 2,400 with 5 ms. What moves by the clock alone, like the overview, is begun as soon as the last frame is seen, since it shows the same then. Any other frame, like that of a video, is done 5 ms before the first step that it can still meet, also when that leaves it less.
+  Fixed displays do none of this. There a client that draws after its callback would come a refresh later.
+* **The first frame of a motion** can cost ten times what the one before it did: an overview paints the whole screen where a video changed a window. So there are four records of what frames cost: the overview's first frame, the first of any other motion, the first after a rest, and all others. Before there is one for a motion, the plan leaves the GPU half a refresh for it.
+* **The slowest frame says when to begin, the usual one says which refresh to try for.** On a fixed display a popup whose picture comes just after the key would otherwise be given up on a refresh that it meets nearly always, because one motion before it was slow.
 * **A variable panel beside a fixed monitor,** which is the MacBook's normal desk, on one thread and one GPU (`crates/dwerg-comp/src/latch.rs`):
   1. The fixed output is planned first. A frame that is late there is seen a whole refresh later. The slots for its next three deadlines are kept free, on the thread and on the GPU.
   2. The panel's frame gets the latest slot that is left before its target. If the fixed output has that slot, the panel is drawn earlier and still shown at its target.
@@ -825,12 +889,44 @@ renderer's ([Measurements](#measurements)).
 | Compositor and shell at rest, PSS | 58 and 77 MB. The compositor has 82 after the overview, windows and a video |
 | Compositor, GPU memory | 53 MB at rest, 62 after use |
 | Frames and processor time at rest | none |
-| Missed frames, overview motions | 13 in 1,000, and 17 with thirty processes that keep the processor busy. **Over the budget** |
-| Missed frames, a video in a window | 8 in 1,000, and 16 under the same load |
+| Compositor, GPU memory with the display switched off | 31 MB, from 57. The second time 30, from 31. One picture stays, not explained |
 | A fullscreen OpenGL or 8-bit Vulkan client | scanned out, none missed in 605 frames |
 
-Late means more than half a step of the panel. The miss that repeats is the first frame of each overview motion: it costs the GPU 3.5 ms where the
-frame before it cost 0.4, and the plan expects what the last 32 frames cost.
+**Missed frames there,** later that day, with the main thread on `SCHED_RR`. Each row is three runs of 40 overview motions over a video, or of 20 videos of 60 frames a second in a window. Late means more than half a step of the panel, and the age is the time from the start of a frame, when it takes the input, until it is seen: median, then 95%, each from the lowest run to the highest:
+
+| | Late | Refused by the panel | Frames a second | Age, ms |
+| --- | --- | --- | --- | --- |
+| Overview, at rest | 4 of 7,049, or 0.6 in 1,000 | 2 | 83 to 84 | 8.0, 8.1 to 8.5 |
+| Overview, thirty busy processes | 57 of 7,071, or 8.1 | 37 | 83 to 84 | 8.2, 8.2 |
+| Overview, a hand on the pointer | 29 of 7,858, or 3.7 | 4 | 92 to 93 | 6.2 to 6.4, 7.4 |
+| Overview, both | 151 of 7,864, or 19 | 37 | 92 to 93 | 5.4, 7.3 to 7.8 |
+| Video, at rest | 397 of 12,976, or 31 | 371 | 60 | 4.4 to 5.1, 5.8 to 8.1 |
+| Video, thirty busy processes | 839 of 13,031, or 64 | 782 | 60 | 4.6 to 5.2, 5.5 to 8.0 |
+| Video, a hand on the pointer | 185 of 16,428, or 11 | 90 | 75 to 76 | 2.8 to 2.9, 3.6 to 5.2 |
+| Video, both | 806 of 16,329, or 49 | 407 | 75 | 3.0 to 3.4, 5.4 to 7.0 |
+
+**Only the overview at rest without a hand is within the budget,** with 0, 1 and 3 late frames in the three runs and 1 in 2,355, or 0.4 in 1,000, in one before them. The same run under load had 47 of 2,364, or 20. Everything else is over it. The program that only flips lost 3 of 5,999 frames on the idle machine, so the panel and its driver are near half the budget by themselves.
+
+**The videos that miss, miss in a row.** The panel shows its picture again a step before the video's next frame, refuses that one for a step, and can go on with that for seconds. It begins after a frame that was late, or while a video finds its pace. At rest 350 of the 397 are in 5 of 60 videos, all in one run, and the other two runs lost 5 and 15. So one run says little about a change. `latch::Steps` does not foresee it, and the program that only flips does it only after some rows of gaps.
+What was tried on the panel, and is not in the code:
+
+* A lead of 2.2, 3, 3.5, 4 and 5 ms. Each had such rows.
+* Making up for the lag at once, which kept them going, with up to 33% late.
+* Any lag, where nothing is late and the video falls to 30 or 20 frames a second.
+* Making up for it one frame later, so that one frame comes 4.2 ms later than it could. It was run in turns with the code as it is, three runs of each. The rows of the table above against these:
+
+| | Late | Refused by the panel | Frames a second | Age, ms |
+| --- | --- | --- | --- | --- |
+| Overview, at rest | 12 of 7,051, or 1.7 in 1,000 | 2 | 84 | 8.0, 8.1 to 8.6 |
+| Overview, thirty busy processes | 43 of 7,064, or 6.1 | 24 | 84 | 8.2, 8.2 |
+| Overview, a hand on the pointer | 22 of 7,799, or 2.8 | 3 | 91 to 93 | 6.3 to 6.4, 7.3 to 7.4 |
+| Overview, both | 159 of 7,836, or 20 | 38 | 92 | 5.4 to 5.5, 7.5 to 7.8 |
+| Video, at rest | 31 of 12,979, or 2.4 | 28 | 60 | 4.4 to 5.0, 5.5 to 6.3 |
+| Video, thirty busy processes | 993 of 13,038, or 76 | 918 | 60 | 4.5 to 4.9, 7.2 to 9.4 |
+| Video, a hand on the pointer | 527 of 16,462, or 32 | 381 | 75 to 76 | 3.0, 4.3 to 5.7 |
+| Video, both | 630 of 16,373, or 38 | 329 | 75 to 76 | 2.7 to 3.4, 3.3 to 6.7 |
+
+The video at rest looks cured, 31 late frames and not 397, and is not: 377 of the 397 are from one bad run of the three, and the other two lost 5 and 15, against 5, 18 and 8. With a hand the panel refused four times as many, under load more too, and the 95% of the age rose in five of those six turns, by up to 3.5 ms.
 
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
@@ -965,6 +1061,30 @@ What follows from it:
 * **What the machine has to do for it is not Dwerg's.** Dwerg changes no setting of the kernel. The largest one found, an idle governor that made games stutter, is in [`GAMES.md`](GAMES.md) for whoever sets a machine up, and `dwerg-session report` names it when it is wrong.
 * The rest of the desktop takes little from it: at rest it wakes nothing, a covered shell surface is not drawn, and memory that runs out costs a frame and not the session.
 
+## The session
+
+GDM starts `dwerg-session`, which is **the login for as long as it lives**, and everything else is a unit of the user's systemd (`packaging/systemd`):
+
+| Unit | What it is |
+| --- | --- |
+| `dwerg-session.target` | the session, bound to `graphical-session.target`, on which the user's own services and the apps hang |
+| `dwerg.service` | the compositor. It is ready with the first frame that was seen, and only then the rest starts and GDM puts its login screen away. Without a display it waits for one |
+| `dwerg-leader.service` | waits on a file lock that `dwerg-session` holds, so the kernel tells of the login's end also when that was killed. First to start and last to stop, and its last step cleans up |
+| `dwerg-autostart.target` | the programs that start with the desktop. Started once the session is complete, so none of them makes the first frame late |
+
+* **Any end is the end of all:** a logout (`systemctl --user stop graphical-session.target`, which ends the apps before the compositor), a compositor that dies, a login that is ended from outside. `dwerg-session` ends when everything has stopped, and GDM comes back. At a logout a unit of the user's that ignores `SIGTERM` holds that up for its own stop limit, 90 s if it names none.
+* **The environment is set before the first unit starts,** so nothing starts without `WAYLAND_DISPLAY`. For that the socket has a name of its own, `wayland-dwerg`, and not the next free one. The user's login shell runs first, as in other desktops, so what the profile sets is there too. The number of the login, its seat and its terminal go to the compositor only.
+* **What is set is taken back.** `dwerg-session` writes down each variable with its value from before. At the end each gets that value again, or goes, unless somebody has changed it since. The user's systemd can go on after a logout, and GNOME would find ours otherwise. For the same reason services that the bus or a socket started in this session, which the display's name in their environment tells, are stopped with it: they start again when somebody asks. One that ran before the login and was started again in it is started once more. One that the user began stays, also with a name on the bus, if the bus cannot start it by that, and so do one that is not done yet and one that serves a single connection of a socket. The ssh agent is among those that are stopped, so **the keys that were added to it in the session are gone after it.**
+* **The bus has no environment of its own** with `dbus-broker`, which starts its services through systemd. With `dbus-daemon`, services without a unit would not find the display.
+* **The keyring and the ssh agent** are the ones GNOME uses, by their sockets. Chromium and Electron use the keyring only on a desktop they know, so `GNOME_DESKTOP_SESSION_ID` is set, which they and `xdg-open` look at last.
+
+* **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
+* **The compositor's right to `SCHED_RR`** comes from rtkit, over the system's bus, as for GNOME's. It is asked beside the start and nothing waits for it; without it the thread is an ordinary one. The file has no capability: every library that the user has the compositor load, by a variable of EGL's or GBM's, would have it too, and libxkbcommon would not find the user's own layouts.
+* **The shell sees the integrated GPU's drivers only** when there are GPUs with different ones, since a program that lists them opens them all. The compositor tells them apart by the kernel's list, without opening any.
+* **NVIDIA's pool of freed buffers** is off for the compositor and the shell, by a file in NVIDIA's own folder for such profiles.
+
+`dev/vm/session` runs all of this with GDM and GNOME in turns.
+
 ## When something crashes
 
 **An app.** The shell started it as a service, and `ExecMainCode` of the unit says how its main process ended. A signal or a core dump gives one notification with "Open again", and a loop of them one and not ten. Not when the session ends, and not when the user
@@ -981,6 +1101,7 @@ protection from the out-of-memory killer it inherits, so that a shell that eats 
 
 It starts it again at once. The new shell gets the model of windows and workspaces in its first message and holds no state
 that is not in settings or the compositor. One that has not bound the shell's protocol 10 s after its start is ended, which counts as a crash.
+**One that hangs** is noticed when the user does something with it: a press, a key or a finger on something of the shell's, or a popup that is to open. Then it gets an `xdg_wm_base.ping`, and is ended when it has not answered after 5 s, which counts as a crash too. At rest it is never asked, so it costs no wakeup.
 After three crashes in a minute it starts without plugins, and the compositor says so in a message it draws itself. In the spike the overview kept animating with the shell killed, and a new shell showed its content 0.7 s after it was
 started, on a host at load 60.
 
@@ -995,8 +1116,11 @@ What makes that rare matters more:
 * Windows' places are written when they change, so session restore works after a crash too.
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
-inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts
+again, at once and from the third time in a minute on once a second. One that leaves a display that is on without a picture for 10 s, or does not answer within 5 s of a key, is ended and replaced, and each time that happens the next one has twice as long.
+Nothing the user's other programs send can end the lock. They run as the same user, so they can end the compositor, and with it the session. They cannot read a password from the lock's memory: it and its PAM processes are not dumpable, which also keeps `ptrace` out.
+**PAM runs outside of it:** each conversation has a process of its own, so a module that hangs or crashes never takes the lock with it, and Escape leads out of one that hangs. One that still looks at an answer has 10 s, or as long as PAM says that a wrong one has to wait (`PAM_FAIL_DELAY`), and no other try begins before. The compositor knows until when that is, so the end of the lock's process is no way around it either.
+**It counts the wrong tries too,** of passwords and fingers together and over all processes of a lock, because `pam_faillock` cannot always write its count for a program that runs as the user. Three are free, then the next one waits for 5 s, 10, 20, 40 and at most 60, and the prompt counts that down. Only an unlock sets it back. A try that had an answer and did not open the lock is a wrong one, also when PAM's process or the lock's ended in the middle of it. For a finger, PAM's whole conversation is one try, and one that ends with the lock's process is not counted. Services are `dwerg` and `dwerg-fingerprint` (`packaging/pam`); without the first it is `gdm-password`, `password-auth` or `login`. An account that has expired since the login is still let in, or its work would be lost. The lock is offered no clipboard and can set none, since what is pasted at a locked
 screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 
@@ -1134,7 +1258,7 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 
 ## Open questions
 
-* **The first frame of an overview motion** is late on the Apple GPU, and with it the 1 in 1,000 is [not met](#budgets). The plan has to know what an overview costs before it draws one.
+* **Rows of late frames in a video on the M4's panel,** which refuses them. Four ways to end them were tried and none is good enough ([Budgets](#budgets)). The 1 in 1,000 is met there only by the overview at rest without a hand. Owner: 2A.
 * **The old pixels between the Intel and the NVIDIA.** Owner: 2R, before its other work. The test of a cure and the way until then are under [Two GPUs](#two-gpus).
 * **A compositor on a real screen of the Intel,** a game there, and the cursor's plane on it. The screen was dark on the day of the runs. Owner: 2R.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook. The first run lit only the panel.
@@ -1143,4 +1267,4 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.
-* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The list that is built gives a game's title and the program's own windows as well, until 2B narrows it to the view of the game. It was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.
+* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The view of the game was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

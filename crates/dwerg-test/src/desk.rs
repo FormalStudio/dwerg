@@ -213,6 +213,8 @@ impl Desk {
             // llvmpipe rounds by the width of its vectors, which would be the machine's.
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
             .env_remove("WAYLAND_DISPLAY")
+            // A shell that is in a session of Dwerg's tells GTK's apps of its settings.
+            .env_remove("XDG_CURRENT_DESKTOP")
             .stdin(Stdio::null())
             .stderr(log.try_clone().unwrap())
             .stdout(log)
@@ -399,6 +401,16 @@ impl Desk {
 
     /// A scripted client of a kind the compositor treats differently.
     pub fn connect_as(&self, client: Client) -> ScriptedClient {
+        ScriptedClient::connect(&self.listen(client))
+    }
+
+    /// A shell that has not come to the desktop's own protocol yet.
+    pub fn connect_as_a_shell_that_starts(&self) -> ScriptedClient {
+        ScriptedClient::connect_without(&self.listen(Client::Shell), "dwerg_shell_v1")
+    }
+
+    /// The path of a socket for one client of this kind.
+    fn listen(&self, client: Client) -> PathBuf {
         let number = {
             let mut control = self.control.borrow_mut();
             control.1 += 1;
@@ -406,7 +418,7 @@ impl Desk {
         };
         let path = self.dir.path().join(format!("socket-{number}"));
         self.control(&control::Command::Listen { path: path.clone(), client });
-        ScriptedClient::connect(&path)
+        path
     }
 
     /// The compositor's process.

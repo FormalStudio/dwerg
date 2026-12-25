@@ -8,6 +8,7 @@ use std::{
 };
 
 use rustix::fs::OFlags;
+use toml::Value;
 
 use crate::{Mistake, Origin, Settings, parse::Lines, record};
 
@@ -86,8 +87,8 @@ pub fn read_settings(file: &Path, kept: Option<&Path>) -> (Settings, Vec<Mistake
 /// The settings that were kept, as far as they are still any, without those that can give somebody a right.
 fn last(kept: &Path) -> Settings {
     let (settings, mistakes) = settings(text(kept), &Settings::default());
-    let mut table = settings.layer(&Origin::User).cloned().unwrap_or_default();
-    record::close(&mut table, record::root());
+    let mut table = Value::Table(settings.layer(&Origin::User).cloned().unwrap_or_default());
+    record::close(&mut table, &record::root().kind);
     let (settings, _) =
         self::settings(toml::to_string(&table).map_err(|error| io::Error::other(error).into()), &Settings::default());
     mistakes.iter().for_each(|mistake| tracing::warn!("{}: {mistake}", kept.display()));
@@ -159,7 +160,7 @@ mod tests {
             fs::write(&file, text).unwrap();
             read_settings(&file, Some(&kept)).0.privacy.allowed_programs.len()
         };
-        let allowed = "[privacy]\nallowed-programs = [\"/bin/a\"]\nallowed-overlays = [\"b\"]\n";
+        let allowed = "[privacy]\nallowed-programs = [\"/bin/a\"]\n";
         assert_eq!(programs(allowed), 1);
         keep(&kept, &read_settings(&file, None).0).unwrap();
         for text in ["[privacy]\nallowed-programs = 3", "[privacy]\nallowed-programs = []\n[dock", "x"] {

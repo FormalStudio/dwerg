@@ -21,13 +21,13 @@ use smithay::{
     wayland::{
         compositor::with_states,
         shell::xdg::{
-            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+            PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
         },
     },
 };
 
-use crate::{State, TimerId, surface::geometry};
+use crate::{State, TimerId, shell_process::hang::xdg_shell, surface::geometry, wm::asked::Opens};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -99,7 +99,7 @@ pub struct Wish {
 impl Xdg {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
-            state: XdgShellState::new::<State>(display),
+            state: xdg_shell(display),
             windows: BTreeMap::new(),
             last: 0,
             popups: Vec::new(),
@@ -131,6 +131,11 @@ impl Xdg {
             })
             .unwrap_or_default()
         })
+    }
+
+    /// Whether the size that a window wants without a state is not known.
+    pub(crate) fn is_sizeless(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.sizeless)
     }
 
     /// Whether a window was asked for a size and no picture of that is seen yet.
@@ -296,6 +301,9 @@ impl State {
     /// window would, which is around the same middle.
     fn took_size(&mut self, id: WindowId, size: Size) {
         let opens = self.xdg.windows.get_mut(&id).is_some_and(|entry| std::mem::take(&mut entry.sizeless));
+        if opens && self.window_fits_hand(id, size) {
+            return;
+        }
         let layout = self.desktop.layout();
         let area = self.window_output(id).and_then(|output| layout.work_area(output)).filter(|_| opens);
         let Some((area, window)) = area.zip(layout.window(id)) else { return self.answered_late(id, size) };
@@ -307,16 +315,22 @@ impl State {
     fn map_window(&mut self, id: WindowId, size: Size) {
         let Some(mut new) = self.new_window(id, size) else { return };
         let allowed = new.focus && new.listed;
-        new.focus &= self.may_open_in_front(id);
-        let asks = allowed && !new.focus;
+        let token = self.token_of_opening(id);
+        let opens = self.may_open_in_front(&new, token.as_ref());
+        new.focus &= opens == Opens::InFront;
+        // A dialog is seen on its window, if that is.
+        let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
+        let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
         let sizeless = self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
         #[cfg(feature = "test-control")]
         self.xdg.wishes.remove(&self.xdg.info(id).app_id);
         self.apply(Command::AddWindow(new));
-        if asks {
-            self.ask_for_attention(id);
+        match opens {
+            Opens::Later(by) if allowed => self.waits_for_front(id, by),
+            _ if asks => self.ask_for_attention(id),
+            _ => {}
         }
     }
 
@@ -455,6 +469,7 @@ impl State {
             self.tree_leaves(&root, left.as_ref());
             self.popups_on_output(&root);
         }
+        self.tree_shrinks(&root, self.desktop.beyond(id));
         self.place_popups_again(&root);
     }
 
@@ -473,7 +488,11 @@ impl State {
         let before = entry.configures;
         if entry.mapped {
             let Some(mut state) = self.desktop.layout().window(id).map(|window| window.state) else { return };
+            let before = state;
             to(&mut state);
+            if state != before {
+                self.window_leaves_hand(id);
+            }
             let layout = self.desktop.layout();
             let workspace =
                 output.filter(|_| output != self.window_output(id)).and_then(|o| layout.active_workspace(o));
@@ -498,6 +517,14 @@ impl State {
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg.state
+    }
+
+    fn new_client(&mut self, client: ShellClient) {
+        self.client_can_answer(client);
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.client_answers(&client);
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {

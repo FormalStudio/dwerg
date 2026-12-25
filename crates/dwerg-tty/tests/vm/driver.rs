@@ -83,7 +83,7 @@ fn a_mode_that_cannot_be_set_makes_place_for_the_next() {
     let best = mode(&seat)["displays"][name]["mode"].as_str().unwrap().to_owned();
     drop(seat);
     let size = best.split('@').next().unwrap();
-    let seat = Seat::start_with(&card, "", &[&format!("DWERG_TROUBLE=refuse={size}")]);
+    let seat = Seat::start_with(&card, "", &[&format!("DWERG_TROUBLE=refuse={size}")], &[]);
     let report = mode(&seat);
     let other = report["displays"][name]["mode"].as_str().unwrap();
     assert!(!other.starts_with(size), "{report:#}");
@@ -100,7 +100,7 @@ fn a_mode_that_cannot_be_set_makes_place_for_the_next() {
 fn the_main_thread_asks_the_driver_nothing_while_a_mode_is_set() {
     let card = Card::new(2, &[Plane::Overlay, Plane::Cursor]);
     card.plug(1, false);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=400"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=400"], &[]);
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     let game = Game::start(&seat, &card, (640, 480), Buffers::Whole);
@@ -268,10 +268,25 @@ fn a_display_that_has_to_stay_dark_does() {
     let would_light = |environment: &[&str]| run("env", &[environment, &[&program, "would-light"]].concat());
     assert_eq!(would_light(&[&gpu]).lines().count(), 2);
     assert_eq!(would_light(&[&gpu, &only]).trim(), names[0]);
-    let seat = Seat::start_with(&card, "", &[&only]);
+    let seat = Seat::start_with(&card, "", &[&only], &[]);
     seat.lit(1);
     std::thread::sleep(Duration::from_secs(1));
     let report = seat.displays();
     let lit: Vec<_> = report["displays"].as_object().unwrap().keys().collect();
     assert_eq!(lit, [&names[0]], "{report:#}");
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_program_that_is_started_gets_no_file_of_the_gpu() {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=leaves"], &["sleep", "1000"]);
+    seat.lit(1);
+    let shell = until("the shell runs", || run("pgrep", &["-x", "sleep"]).trim().lines().next().map(str::to_owned));
+    let open = std::fs::read_dir(format!("/proc/{shell}/fd")).unwrap().flatten();
+    let files: Vec<_> = open.map(|fd| std::fs::read_link(fd.path()).unwrap()).collect();
+    assert!(
+        files.len() >= 3 && !files.iter().any(|file| file.starts_with("/dev/dri") || file.ends_with("zero")),
+        "{files:?}"
+    );
 }

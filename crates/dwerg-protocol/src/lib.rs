@@ -8,8 +8,11 @@
 pub const VERSION: u32 = 1;
 
 // The macros below read these files without telling Cargo, which would not build again after a change to one.
-const _: [&str; 2] =
-    [include_str!("../../../protocol/dwerg-shell-v1.xml"), include_str!("../../../protocol/dwerg-test-v1.xml")];
+const _: [&str; 3] = [
+    include_str!("../../../protocol/dwerg-shell-v1.xml"),
+    include_str!("../../../protocol/dwerg-test-v1.xml"),
+    include_str!("../../../protocol/xx-hotkey-v1.xml"),
+];
 
 /// The compositor's side.
 #[cfg(feature = "server")]
@@ -57,4 +60,36 @@ pub mod test {
     use self::__interfaces::*;
 
     wayland_scanner::generate_server_code!("../../protocol/dwerg-test-v1.xml");
+}
+
+/// `xx-hotkey-v1` of wayland-protocols, which has it among the experimental ones and its crate not at all.
+#[allow(missing_docs, non_camel_case_types, non_upper_case_globals, unused, clippy::all)]
+pub mod hotkey {
+    /// The compositor's side.
+    #[cfg(feature = "server")]
+    pub mod server {
+        use wayland_server::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_server::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/xx-hotkey-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_server_code!("../../protocol/xx-hotkey-v1.xml");
+    }
+
+    /// An app's side, for the tests.
+    #[cfg(feature = "client")]
+    pub mod client {
+        use wayland_client::{self, protocol::*};
+
+        pub mod __interfaces {
+            use wayland_client::protocol::__interfaces::*;
+            wayland_scanner::generate_interfaces!("../../protocol/xx-hotkey-v1.xml");
+        }
+        use self::__interfaces::*;
+
+        wayland_scanner::generate_client_code!("../../protocol/xx-hotkey-v1.xml");
+    }
 }

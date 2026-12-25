@@ -150,6 +150,9 @@ impl Renderer {
     /// Draws with a renderer that a backend made. Compiles all shaders there are.
     pub fn new(mut gles: GlesRenderer) -> Result<Self, Error> {
         let tools = Rc::new(Tools::new(&mut gles)?);
+        if let Err(error) = Small::prepare(&mut gles) {
+            tracing::warn!(%error, "the first overview will take longer to draw");
+        }
         let (pictures, seen) = (BTreeMap::new(), BTreeMap::new());
         Ok(Self { gles, tools, pictures, copies: Vec::new(), seen, shown: BTreeMap::new(), frames: 0, failed: false })
     }
@@ -266,6 +269,11 @@ impl Renderer {
     pub fn forget_output(&mut self, id: OutputId) {
         self.seen.retain(|(output, ..), _| *output != id);
         self.shown.remove(&id);
+    }
+
+    /// Lets go of buffers that were drawn into and are gone. The next frame does that too, but there may be none for hours.
+    pub fn forget_buffers(&mut self) -> Result<(), Error> {
+        Ok(self.gles.cleanup_texture_cache()?)
     }
 
     /// Frees what was not used for so long. Each frame does that with ten seconds, except for blurred wallpapers, which

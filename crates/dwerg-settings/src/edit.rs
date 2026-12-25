@@ -501,6 +501,14 @@ mod tests {
     }
 
     #[test]
+    fn the_comments_of_a_file_that_says_nothing_stay_at_its_head() {
+        let first = |text| with(text, &["bar".into(), "hide".into()], None, Some(&"always".into())).unwrap();
+        assert_eq!(first("# Mine\n"), "# Mine\n\n[bar]\nhide = \"always\"\n");
+        assert_eq!(first("# Mine\r\n\r\n"), "# Mine\r\n\r\n[bar]\r\nhide = \"always\"\r\n");
+        assert_eq!(first(""), "[bar]\nhide = \"always\"\n");
+    }
+
+    #[test]
     fn one_table_of_a_list_changes_and_the_others_stay() {
         let field = rules(RULES, |all| drop(all[0].as_table_mut().unwrap().insert("space".into(), 2.into())));
         assert_eq!(field, RULES.replace("space = 1", "space = 2"));

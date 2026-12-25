@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use crate::{
-    Arrangement, Ask, Displays, Edges, Given, Layout, NewWindow, Output, OutputId, Over, Place, Point, Rect, Rules,
-    Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
-    laid::{Held, Laid, Pulling},
+    Arrangement, Ask, Displays, Edges, Given, Layout, Level, NewWindow, Output, OutputId, Over, Place, Point, Rect,
+    Rules, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    laid::{Anchor, Held, Laid, Pulling},
 };
 
 /// Everything that can happen to the desktop.
@@ -142,6 +142,11 @@ pub enum Command {
     },
     /// The user let go of the border. A strip that stands where it cannot rest goes back.
     EndPull,
+    /// Use a window because a button or a finger was put down on it. Until [`Command::EndPress`] its strip stays where it
+    /// is, also when the window is not whole in the picture.
+    Press(WindowId),
+    /// All buttons and fingers are up.
+    EndPress,
     /// Move a strip to the resting place nearest to a [`Scroll::view`](crate::Scroll::view). The focus stays with its
     /// window if that is still whole in the picture, and else goes to the nearest column that is.
     Scroll {
@@ -240,6 +245,8 @@ pub struct Desktop {
     pub(crate) laid: BTreeMap<WorkspaceId, Arc<Laid>>,
     pub(crate) held: Option<Held>,
     pub(crate) pulling: Option<Pulling>,
+    /// The column that a hand is down on.
+    pub(crate) pressing: Option<Anchor>,
     /// The output that [`OutputId::UNSEEN`] stands for.
     pub(crate) unseen: OutputId,
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
@@ -277,6 +284,7 @@ impl Desktop {
             laid: BTreeMap::new(),
             held: None,
             pulling: None,
+            pressing: None,
             unseen,
             imagined: false,
             opened: 0,
@@ -352,6 +360,8 @@ impl Desktop {
             Command::Ask { window, ask } => self.ask(window, ask),
             Command::Pull { window, sides, to } => self.pull(window, sides, to),
             Command::EndPull => self.pulling = None,
+            Command::Press(id) => self.press(id),
+            Command::EndPress => self.pressing = None,
             Command::Scroll { workspace, to } => self.scroll(workspace, to),
             Command::SetLimits { window, min_size, max_size } => {
                 if let Some(w) = self.windows.get_mut(&window) {
@@ -381,6 +391,9 @@ impl Desktop {
             _ => return None,
         };
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
+        if self.on_an_output(id, rect) != rect {
+            return None;
+        }
         // A dialog that goes along with a window is not left where nobody sees it.
         let window = self.windows.get(&id)?;
         let seen = || self.beside_shown(window, self.laid_out_parent(id), rect) == rect;
@@ -419,13 +432,15 @@ impl Desktop {
             let place = self.place_of(id);
             // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
             let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
+            let own = self.windows.get(&id).map(|window| window.restore.unwrap_or(window.rect)).unwrap_or_default();
+            let own = self.on_an_output(id, own);
             let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
                     window.rect = place;
                 }
-                None => window.rect = window.restore.take().unwrap_or(window.rect),
+                None => (window.rect, window.restore) = (own, None),
             }
         }
         let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();
@@ -437,10 +452,12 @@ impl Desktop {
         }
     }
 
-    /// The window that a dialog goes along with.
+    /// The window that a dialog goes along with. One that the user keeps in sight goes with none, and neither do its own.
     fn laid_out_parent(&self, id: WindowId) -> Option<&Window> {
         let on = self.windows.get(&id)?.workspace;
-        self.lineage(id).skip(1).find(|over| over.workspace == on && self.is_tiled(over.id))
+        let is_laid = |over: &Window| over.id != id && over.workspace == on && self.is_tiled(over.id);
+        let kept = |window: &Window| window.state.sticky || window.state.level != Level::Normal;
+        self.lineage(id).find(|window| is_laid(window) || kept(window)).filter(|window| is_laid(window))
     }
 
     /// Whether a dialog stays as it is for now, since it or the window it goes along with is not shown or in the hand.
@@ -453,6 +470,17 @@ impl Desktop {
         let own = dialog.restore.unwrap_or(dialog.rect);
         let parent = self.windows.get(&over.window).filter(|parent| parent.workspace == dialog.workspace);
         parent.map_or(own, |parent| over.place(parent, own.size()))
+    }
+
+    /// The place that a window with its own size has, whoever gives it: one that nobody would see is moved to its output. A
+    /// dialog has its place by its window, and without a display they all keep theirs.
+    fn on_an_output(&self, id: WindowId, place: Rect) -> Rect {
+        let Some(window) = self.windows.get(&id).filter(|window| window.over.is_none()) else { return place };
+        let on = self.output_of(window.workspace);
+        if on == OutputId::UNSEEN || self.screens.values().any(|screen| screen.output.rect.meets(place)) {
+            return place;
+        }
+        place.moved_into(self.screens[&on].output.work_area())
     }
 
     /// A place for a window of which something is on its output.
@@ -663,6 +691,16 @@ impl Desktop {
     /// An output.
     pub fn output(&self, id: OutputId) -> Option<&Output> {
         self.outputs().find(|output| output.id == id)
+    }
+
+    /// What was set last with [`Command::SetRules`].
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Whether a strip waits for [`Command::EndPress`].
+    pub fn is_pressed(&self) -> bool {
+        self.pressing.is_some()
     }
 
     /// All outputs, in the order of [`Command::SetOutputs`].

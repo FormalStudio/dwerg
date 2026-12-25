@@ -21,7 +21,8 @@ fn layout(name: TilingLayout) -> &'static dyn Layout {
     }
 }
 
-fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>) -> Rules {
+/// Only what the settings say is another one.
+fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, now: &Rules) -> Rules {
     let said = &settings.tiling;
     let tiling = Tiling {
         layout: layout(said.layout),
@@ -41,7 +42,7 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>) ->
             dwerg_settings::Follow::Centre => Follow::Centre,
         },
     };
-    Rules { tiling, ..Rules::default() }
+    Rules { tiling, ..now.clone() }
 }
 
 impl State {
@@ -53,7 +54,7 @@ impl State {
         let of = of.filter_map(|(id, at)| Some((id, layout(said.get(at?)?.layout?))));
         // The first one counts.
         let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).chain(of).collect();
-        self.apply(Command::SetRules(rules(&self.settings, displays)));
+        self.apply(Command::SetRules(rules(&self.settings, displays, self.desktop.layout().rules())));
     }
 
     /// These displays are about to be there. One that goes is still known: its windows may wait for it, laid out as they
@@ -73,5 +74,19 @@ impl State {
         if others && !self.settings.display.is_empty() {
             self.rules_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_layout::{Count, Displays};
+
+    use super::*;
+
+    #[test]
+    fn what_the_settings_do_not_say_stays() {
+        let now = Rules { count: Count::Fixed(4), displays: Displays::Separate, ..Rules::default() };
+        let next = rules(&Settings::default(), Vec::new(), &now);
+        assert_eq!((next.count, next.displays), (now.count, now.displays));
     }
 }

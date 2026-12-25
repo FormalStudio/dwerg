@@ -1,6 +1,10 @@
 //! What every part of the shell draws with: colours, sizes and motion, from the user's settings and a theme's file.
 
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    collections::BTreeMap,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
 
 use nd_adwaita::{Grid, shell::Shell};
 use nd_gpui::gpui::{Div, Font, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun, Window, div, font, px, rgb};
@@ -9,6 +13,15 @@ use nd_theme::{
     color::{parse_hex, with_alpha},
     matugen::DWERG_MAP,
 };
+
+/// When the clock of all that moves began. There is one for as long as the program runs, whatever its styles become: a clock
+/// that begins again is behind what already moves, which then draws until it has caught up.
+static BEGAN: OnceLock<Instant> = OnceLock::new();
+
+/// Has the program be up for this long already, for a test of one that is. It has to come before the first style.
+pub fn up_for(time: Duration) {
+    BEGAN.get_or_init(|| Instant::now().checked_sub(time).unwrap_or_else(Instant::now));
+}
 
 /// GNOME's 11 pt.
 const BODY: f32 = 44. / 3.;
@@ -108,7 +121,6 @@ pub struct Style {
     font: SharedString,
     rtl: bool,
     still: bool,
-    since: Instant,
 }
 
 impl Style {
@@ -163,7 +175,6 @@ impl Style {
             font: options.font.clone(),
             rtl: options.rtl,
             still: options.reduced_motion,
-            since: Instant::now(),
         }
     }
 
@@ -205,7 +216,7 @@ impl Style {
 
     /// Seconds for what moves inside of a surface, or nothing when it has to be at its end at once.
     pub fn time(&self) -> Option<f64> {
-        (!self.still).then(|| self.since.elapsed().as_secs_f64())
+        (!self.still).then(|| BEGAN.get_or_init(Instant::now).elapsed().as_secs_f64())
     }
 
     /// The interface font.
@@ -215,6 +226,19 @@ impl Style {
 
     /// How wide a line of this step is.
     pub fn text_width(&self, text: &SharedString, step: Type, window: &Window) -> Pixels {
+        let (size, run) = self.run(text, step);
+        window.text_system().layout_line(text, size, &[run], None).width
+    }
+
+    /// How high a text is when its lines are broken at this width.
+    pub fn text_height(&self, text: &SharedString, step: Type, wide: Pixels, window: &Window) -> Pixels {
+        let (size, run) = self.run(text, step);
+        let line = self.em(step.measures().1);
+        let lines = window.text_system().shape_text(text.clone(), size, &[run], Some(wide), None);
+        lines.map_or(line, |lines| lines.iter().map(|text| text.size(line).height).sum())
+    }
+
+    fn run(&self, text: &SharedString, step: Type) -> (Pixels, TextRun) {
         let (size, _, weight) = step.measures();
         let run = TextRun {
             len: text.len(),
@@ -224,7 +248,7 @@ impl Style {
             underline: None,
             strikethrough: None,
         };
-        window.text_system().layout_line(text, px(size * self.scale), &[run], None).width
+        (px(size * self.scale), run)
     }
 
     /// An element with the font, size and weight of this step.

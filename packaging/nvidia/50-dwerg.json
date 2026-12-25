@@ -1,0 +1,9 @@
+{
+    "rules": [
+        { "pattern": { "feature": "procname", "matches": "dwerg" }, "profile": "Dwerg: no pool of freed buffers" },
+        { "pattern": { "feature": "procname", "matches": "dwerg-shell" }, "profile": "Dwerg: no pool of freed buffers" }
+    ],
+    "profiles": [
+        { "name": "Dwerg: no pool of freed buffers", "settings": [{ "key": "GLVidHeapReuseRatio", "value": 0 }] }
+    ]
+}

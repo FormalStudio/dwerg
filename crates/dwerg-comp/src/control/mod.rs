@@ -29,8 +29,8 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State,
-    access::Kind,
+    Error, FrameRecord, State, Timings,
+    access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
@@ -81,15 +81,15 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
-    /// Move it by this much so many times, each of them sent by itself.
-    PointerBySteps {
-        /// Logical pixels.
-        x: f64,
-        /// Logical pixels.
-        y: f64,
+    /// The same command so many times, each of them sent by itself.
+    Repeat {
         /// How many.
         times: u32,
+        /// One that answers nothing.
+        command: Box<Command>,
     },
+    /// Several in one go, before anything looks at what they have changed.
+    Together(Vec<Command>),
     /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
     KeyLost {
         /// Its number from `linux/input-event-codes.h`.
@@ -102,8 +102,12 @@ pub enum Command {
     },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
-    /// Give programs no picture of the screen, or give them pictures again.
+    /// Lock the session without starting a process for it, or unlock it as only that can otherwise.
     Lock(bool),
+    /// Lock the session as a key does.
+    AskLock,
+    /// Have this program show the lock from now on.
+    LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
@@ -140,6 +144,8 @@ pub enum Command {
     },
     /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
     Devices,
+    /// Have the devices closed, as when another session gets the seat.
+    CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
@@ -364,6 +370,10 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
+    /// The lock's process.
+    pub lock: Option<u32>,
+    /// Whether the session is locked, and whether every output has shown that.
+    pub locked: (bool, bool),
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -388,6 +398,8 @@ pub struct Report {
     pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
+    pub timings: Vec<(u32, Timings)>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
@@ -442,6 +454,8 @@ pub struct Frame {
     pub drawn_at: u64,
     /// The time it shows, in nanoseconds.
     pub shown_at: u64,
+    /// When it was seen, in nanoseconds. Later than that when it was late.
+    pub seen_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// Times a framebuffer was drawn into.
@@ -469,6 +483,7 @@ impl From<&FrameRecord> for Frame {
             output: record.output.raw(),
             drawn_at: record.drawn_at.since_start().as_nanos() as u64,
             shown_at: record.shown_at.since_start().as_nanos() as u64,
+            seen_at: record.seen_at.since_start().as_nanos() as u64,
             changed: record.changed,
             passes: record.counters.passes,
             draws: record.counters.draws,
@@ -538,7 +553,11 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
+                    Client::Sandboxed => Kind::Sandboxed {
+                        engine: None,
+                        app_id: Some("org.example.Sandboxed".into()),
+                        maker: Program { unit: Some("sandbox.scope".into()), ..Program::default() },
+                    },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
@@ -549,11 +568,15 @@ impl State {
             Command::PointerBy { x, y } => {
                 self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
             }
-            Command::PointerBySteps { x, y, times } => {
-                let (by, raw) = (Point::new(x, y), Point::new(x * 2., y * 2.));
+            Command::Repeat { times, command } => {
                 for _ in 0..times {
-                    self.hands_did(HandEvent::PointerBy { by, raw });
+                    self.command(Command::clone(&command))?;
                     self.display.flush_clients().map_err(|error| error.to_string())?;
+                }
+            }
+            Command::Together(commands) => {
+                for command in commands {
+                    self.command(command)?;
                 }
             }
             Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),
@@ -575,6 +598,7 @@ impl State {
             Command::Devices => {
                 self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
+            Command::CloseDevices => self.close_devices(),
             Command::Touch(touch) => self.hands_did(match touch {
                 Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
                 Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },
@@ -596,7 +620,12 @@ impl State {
             }
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
-            Command::Lock(locked) => self.lock_captures(locked),
+            Command::AskLock => self.lock(),
+            Command::Lock(true) => _ = self.begin_lock(),
+            Command::Lock(false) => self.end_lock(),
+            Command::LockProgram(command) => {
+                self.set_lock_program(command.into_iter().map(Into::into).collect());
+            }
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
@@ -715,6 +744,8 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
+            lock: self.lock_pid(),
+            locked: (self.is_locked(), self.shows_lock()),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
@@ -726,6 +757,7 @@ impl State {
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
+            timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

@@ -1,6 +1,7 @@
 //! `dwerg --backend nested`, as a window of the compositor under test.
 
 use std::{
+    io::{Read, Write},
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -16,7 +17,7 @@ use wayland_protocols_wlr::{
 };
 
 use super::{BLUE, GREEN, layers::overlay, short_list};
-use crate::windows::{client::App, rgba, window_at};
+use crate::windows::{client::App, ms, rgba, window_at};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -24,17 +25,61 @@ pub(crate) struct Nested(Child);
 
 impl Nested {
     pub fn start(desk: &Desk) -> Self {
-        let child = Command::new(program("dwerg"))
-            .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
+        Self::start_with(desk, &[])
+    }
+
+    pub fn start_with(desk: &Desk, variables: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(program("dwerg"));
+        command.args(Self::ARGUMENTS).envs(variables.iter().copied()).stdin(Stdio::null());
+        let nested = Self(Self::on(desk, &mut command));
+        Self::opens(desk);
+        nested
+    }
+
+    /// Starts one right after something else, that nobody is the parent of, as what is started in tmux descends from no
+    /// terminal. It ends with the desk.
+    pub fn start_apart(desk: &Desk, after: impl FnOnce()) {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo; read _; \"$0\" \"$@\" </dev/null >/dev/null &"]);
+        command.arg(program("dwerg")).args(Self::ARGUMENTS).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut shell = Self::on(desk, &mut command);
+        // It runs already, or a busy machine could take long to start it.
+        shell.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+        after();
+        shell.stdin.take().unwrap().write_all(b"\n").unwrap();
+        assert!(shell.wait().unwrap().success());
+        Self::opens(desk);
+    }
+
+    /// One that has begun and opens its window with [`Nested::goes_on`].
+    pub fn start_slowly(desk: &Desk, variables: &[(&str, &str)]) -> Self {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read _; exec \"$0\" \"$@\" </dev/null"]).arg(program("dwerg")).args(Self::ARGUMENTS);
+        command.envs(variables.iter().copied()).stdin(Stdio::piped());
+        let nested = Self(Self::on(desk, &mut command));
+        // The kernel says when it began in steps of 10 ms, and what is done in the same one could be before that.
+        std::thread::sleep(ms(20));
+        nested
+    }
+
+    pub fn goes_on(&mut self, desk: &Desk) {
+        self.0.stdin.take().unwrap().write_all(b"\n").unwrap();
+        Self::opens(desk);
+    }
+
+    const ARGUMENTS: [&str; 7] = ["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"];
+
+    fn on(desk: &Desk, command: &mut Command) -> Child {
+        command
             .env("XDG_RUNTIME_DIR", desk.dir())
             .env("WAYLAND_DISPLAY", desk.socket())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        let nested = Self(child);
+            .unwrap()
+    }
+
+    fn opens(desk: &Desk) {
         desk.until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "dwerg"));
-        nested
     }
 
     fn connect(&self, desk: &Desk) -> App {

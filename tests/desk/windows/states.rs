@@ -166,7 +166,7 @@ fn a_window_whose_surface_goes_first_ends_its_client_and_leaves_nothing() {
 fn a_window_out_of_sight_for_3_s_hears_it_and_so_with_its_first_pixel() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
-    let beside = window_at(&desk, &mut app, "beside", (-200., 100.), (200, 100), GREEN);
+    let beside = window_at(&desk, &mut app, "beside", (-199.8, 100.), (200, 100), GREEN);
     let window = window_at(&desk, &mut app, "app", (100., 100.), (200, 100), BLUE);
     // `suspended` is 9.
     let suspended = |app: &mut App, window: &Window| {

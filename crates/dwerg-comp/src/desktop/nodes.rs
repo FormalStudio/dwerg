@@ -52,6 +52,8 @@ pub(super) struct Screen {
     known: Vec<WorkspaceId>,
     /// A finger has the switch.
     pub held: bool,
+    /// How far it was from the workspace in front when something on that began to push it.
+    pub pushed: f64,
     /// How a finger let go of it, for the next change of the workspace in front.
     pub release: Option<Release>,
     /// The output's size and what is taken from its edges, as it was laid out last.
@@ -64,7 +66,7 @@ pub(super) struct Screen {
 pub(super) struct Space {
     pub id: WorkspaceId,
     /// One in each of [`WINDOW_LAYERS`].
-    nodes: [NodeId; 3],
+    pub nodes: [NodeId; 3],
     /// What clips the wallpaper, which is in it.
     pub back: NodeId,
     place: Place,
@@ -87,9 +89,10 @@ struct Place {
 pub(super) struct Shown {
     pub node: NodeId,
     pub output: OutputId,
-    workspace: WorkspaceId,
-    layer: usize,
-    part: Part,
+    pub workspace: WorkspaceId,
+    /// Which of [`WINDOW_LAYERS`].
+    pub layer: usize,
+    pub part: Part,
     size: Size,
     x: Number,
     y: Number,
@@ -282,6 +285,7 @@ impl DesktopState {
             dots,
             known: Vec::new(),
             held: false,
+            pushed: 0.,
             release: None,
             shape: None,
             rests: None,
@@ -333,7 +337,7 @@ impl DesktopState {
     }
 
     /// Where the screen has a window on the desktop.
-    fn seen(&self, id: WindowId) -> Option<Seen> {
+    pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
         let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture: None });
         self.seen.get(&id).copied().or_else(own)
     }
@@ -353,12 +357,14 @@ impl DesktopState {
             node.rect = Rect::new(x, y, size.width, size.height).into();
             node.transform.stretch = (stretch.0.into(), stretch.1.into());
         }
+        self.spread(scene, id);
     }
 
     /// Lays out everything on every output.
     pub(super) fn arrange(&mut self, scene: &mut Scene, now: Time) {
         let outputs: Vec<_> = self.layout.outputs().map(|output| output.id).collect();
         outputs.into_iter().for_each(|output| self.arrange_output(scene, output, now));
+        self.spread_all(scene);
     }
 
     /// Whether a switch of an output is on its way, or under a finger.
@@ -385,7 +391,10 @@ impl DesktopState {
         screen.shape = Some(shape);
 
         let sample = |scene: &Scene, id| scene.progress(id).map(|motion| motion.sample(now)).unwrap_or_default();
+        // Under a finger it has no speed of its own, and all that is on it had the finger's.
+        let speed = screen.release.map(|release| release.speed);
         let old_slide = sample(scene, screen.slide);
+        let old_slide = Sample { speed: speed.unwrap_or(old_slide.speed), ..old_slide };
         let sliding = self.slides(scene, screen, now);
         let stays = |i: usize| !new && (sliding || (old_slide.value - i as f64).abs() < 1.);
         let order = merged(&before, &ids, stays);
@@ -448,6 +457,9 @@ impl DesktopState {
             };
             space.place = place;
             space.strip.follow(self.layout.strip(*id), now, jumps);
+            if self.still {
+                space.strip.jump();
+            }
             let visible = self.play || sliding || i as f64 == front;
             for node in space.nodes.into_iter().chain([space.back]) {
                 if let Some(node) = scene.node_mut(node) {
@@ -555,11 +567,8 @@ impl DesktopState {
             let (x, y, scale) = (number(x, 0), number(y, 1), number(scale, 2));
             // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is
             // dragged.
-            let snap = match part {
-                Part::Tree | Part::Strip if !self.play => Snap::Whole,
-                _ if self.layout.is_placed(id) => Snap::Edges,
-                _ => Snap::Size,
-            };
+            let whole = part != Part::None && !self.play;
+            let placed = self.layout.is_placed(id);
             let node = match known {
                 Some(shown) => {
                     if (shown.workspace, shown.layer, shown.output) != (on, layer, output) {
@@ -591,7 +600,12 @@ impl DesktopState {
                 node.confined = in_strip && (self.play || sliding);
                 node.transform.stretch = (stretch.0.into(), stretch.1.into());
                 node.visible = desktop.is_some();
-                node.snap = snap;
+                node.snap = match node.snap {
+                    _ if whole => Snap::Whole,
+                    _ if placed => Snap::Edges,
+                    Snap::SizeFrom { .. } => node.snap,
+                    _ => Snap::Size,
+                };
                 let shows = |view| if view == 0 || listed { 1. } else { 0. };
                 let shows = Number::new((0..plans.len()).map(|view| Aim::Fixed(shows(view))).collect());
                 node.opacity = value(&shows);

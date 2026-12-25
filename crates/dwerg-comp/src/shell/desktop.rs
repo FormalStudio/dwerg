@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use dwerg_layout::{Change, Command, Level, OutputId, View, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::{DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
+    dwerg_desktop_v1::{Answer, DwergDesktopV1, Error, OutputFlags, OverviewState, Request, WindowState},
     dwerg_surface_v1::Reason,
 };
 use smithay::{
@@ -47,6 +47,12 @@ impl State {
         }
         self.send_layouts(to);
         to.done();
+        self.send_question(to);
+    }
+
+    /// Those that follow.
+    pub(crate) fn shell_desktops(&self) -> impl Iterator<Item = &DwergDesktopV1> {
+        self.shell.desktops.iter()
     }
 
     /// What is different, for a shell that follows.
@@ -259,6 +265,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     state.set_output_layout(output, layout.as_deref());
                 }
             }
+            Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }

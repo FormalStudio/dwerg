@@ -12,9 +12,11 @@ use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
+    dwerg_lock_v1::DwergLockV1,
     dwerg_shell_v1::{DwergShellV1, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
+use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -68,6 +70,10 @@ use wayland_protocols::{
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
         },
+        keyboard_shortcuts_inhibit::zv1::client::{
+            zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
+            zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1,
+        },
         linux_dmabuf::zv1::client::{
             zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
             zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
@@ -93,6 +99,9 @@ use wayland_protocols::{
         },
         relative_pointer::zv1::client::{
             zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
+        },
+        security_context::v1::client::{
+            wp_security_context_manager_v1::WpSecurityContextManagerV1, wp_security_context_v1::WpSecurityContextV1,
         },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
@@ -133,7 +142,7 @@ use wayland_protocols_wlr::{
 /// What the compositor said, in order.
 #[derive(Default)]
 pub struct Heard {
-    globals: Vec<(u32, String, u32)>,
+    pub globals: Vec<(u32, String, u32)>,
     /// Those that are gone, by the same numbers.
     pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
@@ -710,6 +719,8 @@ keep! {
     WpTearingControlV1,
     WpViewport,
     WpViewporter,
+    WpSecurityContextManagerV1,
+    WpSecurityContextV1,
     XdgActivationTokenV1,
     XdgActivationV1,
     XdgPopup,
@@ -724,6 +735,10 @@ keep! {
     ZwpConfinedPointerV1,
     ZwpLockedPointerV1,
     ZwpPointerConstraintsV1,
+    XxHotkeyManagerV1,
+    XxHotkeyV1,
+    ZwpKeyboardShortcutsInhibitManagerV1,
+    ZwpKeyboardShortcutsInhibitorV1,
     ZwpRelativePointerManagerV1,
     ZwpRelativePointerV1,
     ZwpPointerGestureHoldV1,
@@ -743,6 +758,7 @@ keep! {
     ExtForeignToplevelHandleV1,
     DwergShellV1,
     DwergDragV1,
+    DwergLockV1,
     DwergInputMethodV1,
     DwergDesktopV1,
 }

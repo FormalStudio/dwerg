@@ -43,12 +43,13 @@ def docker(*command, env={}):
                     "dwerg-vm", "nice", "-n", "19", *command], check=True)
 
 
-def build():
-    """The compositor and its tests. Returns where they are."""
+def cross(*commands):
+    """Runs Cargo's commands for the guest, against its own libraries."""
     root, unix = "/src/target/vm/sysroot", TARGET.replace("-", "_")
-    docker("sh", "-c", f"""flock /cache/.rustup.lock rustup target add {TARGET} 2>/dev/null
-cargo build --locked --package dwerg-tty --features test-control --example dwerg-tty-desk
-cargo test --locked --package dwerg-tty --features test-control --test vm --no-run --message-format json >/src/target/vm/tests.json""", env={
+    # Without the folder the linker takes the C library that came with it, also for a program with no other library.
+    linker = f"""printf '#!/bin/sh\\nexec /usr/bin/aarch64-linux-gnu-gcc -L{root}/usr/lib "$@"\\n' >/usr/local/bin/aarch64-linux-gnu-gcc
+chmod +x /usr/local/bin/aarch64-linux-gnu-gcc"""
+    docker("sh", "-c", "\n".join(["set -e", linker, f"flock /cache/.rustup.lock rustup target add {TARGET} 2>/dev/null", *commands]), env={
         "CARGO_INCREMENTAL": "0", "CARGO_PROFILE_DEV_DEBUG": "0", "CARGO_TARGET_DIR": "/src/target/vm/build", "CARGO_BUILD_TARGET": TARGET,
         "RUSTC_WRAPPER": "sccache", "SCCACHE_DIR": "/cache/sccache", "SCCACHE_CACHE_SIZE": "5G",
         f"CARGO_TARGET_{unix.upper()}_LINKER": "aarch64-linux-gnu-gcc",
@@ -56,6 +57,20 @@ cargo test --locked --package dwerg-tty --features test-control --test vm --no-r
         f"CC_{unix}": "aarch64-linux-gnu-gcc", f"CFLAGS_{unix}": f"--sysroot={root}",
         "PKG_CONFIG_ALLOW_CROSS": "1", "PKG_CONFIG_SYSROOT_DIR": root,
         "PKG_CONFIG_LIBDIR": f"{root}/usr/lib/pkgconfig:{root}/usr/share/pkgconfig"})
+
+
+def libraries(guest):
+    """Those of the guest, to link against."""
+    if not (WORK / "sysroot/usr/lib/crt1.o").exists():
+        (WORK / "sysroot").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["tar", "-x", "-C", str(WORK / "sysroot")], input=guest.root(LIBRARIES, text=False), check=True)
+        (WORK / "sysroot/lib").symlink_to("usr/lib")
+
+
+def build():
+    """The compositor and its tests. Returns where they are."""
+    cross("cargo build --locked --package dwerg-tty --features test-control --example dwerg-tty-desk",
+          "cargo test --locked --package dwerg-tty --features test-control --test vm --no-run --message-format json >/src/target/vm/tests.json")
     said = [json.loads(line) for line in (WORK / "tests.json").read_text().splitlines()]
     tests = next(m["executable"] for m in said if m.get("executable") and m["target"]["name"] == "vm")
     return WORK / f"build/{TARGET}/debug/examples/dwerg-tty-desk", REPO / Path(tests).relative_to("/src")
@@ -83,10 +98,7 @@ def main():
     with Guest(host, "--cold") as guest:
         release = guest.root("uname -r").strip()
         module = WORK / release / "vkms.ko"
-        if not (WORK / "sysroot/usr/lib/crt1.o").exists():
-            (WORK / "sysroot").mkdir(exist_ok=True)
-            subprocess.run(["tar", "-x", "-C", str(WORK / "sysroot")], input=guest.root(LIBRARIES, text=False), check=True)
-            (WORK / "sysroot/lib").symlink_to("usr/lib")
+        libraries(guest)
         if not module.exists():
             module.parent.mkdir(exist_ok=True)
             (module.parent / "config").write_text(guest.root("zcat /proc/config.gz"))

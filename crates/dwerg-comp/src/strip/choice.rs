@@ -78,7 +78,7 @@ impl State {
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
         let now = held(keyboard.modifier_state());
         if choice.held.iter().zip(now).any(|(was, is)| *was && !is) {
-            self.end_choice(self.shell_modal().is_none());
+            self.end_choice(!self.is_modal());
         }
     }
 

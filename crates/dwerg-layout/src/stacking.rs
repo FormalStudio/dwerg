@@ -12,7 +12,7 @@ impl Desktop {
     }
 
     /// Whether a window is `from` or a dialog of it, or of one of its dialogs.
-    pub(crate) fn descends(&self, id: WindowId, from: WindowId) -> bool {
+    pub fn descends(&self, id: WindowId, from: WindowId) -> bool {
         self.lineage(id).any(|window| window.id == from)
     }
 
@@ -87,6 +87,11 @@ impl Desktop {
     /// The windows of a workspace, the lowest first.
     pub(crate) fn stacked(&self, workspace: WorkspaceId) -> Vec<WindowId> {
         self.stacked_among(|window| window.workspace == workspace)
+    }
+
+    /// The same with one from elsewhere, which lies across the edge of its output.
+    pub fn stacked_with(&self, workspace: WorkspaceId, other: WindowId) -> Vec<WindowId> {
+        self.stacked_among(|window| window.workspace == workspace || self.descends(window.id, other))
     }
 
     /// The windows that are together on a workspace, the lowest first.

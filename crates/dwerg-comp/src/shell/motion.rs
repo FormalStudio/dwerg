@@ -111,7 +111,7 @@ impl State {
             return;
         }
         // Under a lock or a dialog it would have the keys of what is over it.
-        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.shell_modal().is_some() {
+        if open && matches!(s.role, Role::Popup | Role::Switcher) && self.is_modal() {
             return;
         }
         let s = &mut self.shell.surfaces[i];
@@ -272,6 +272,7 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        self.shell_was_used();
         let Some(output) = self.output_for(reason) else { return };
         // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
         let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
@@ -323,6 +324,7 @@ impl State {
             }
             return;
         };
+        self.shell_was_used();
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
     }

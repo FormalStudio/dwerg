@@ -11,7 +11,7 @@ use crate::{
 };
 
 /// Whether each pipe is on, in their order, as the kernel says.
-fn pipes(card: &Card) -> Vec<bool> {
+pub fn pipes(card: &Card) -> Vec<bool> {
     card.state().lines().filter_map(|line| line.trim().strip_prefix("active=")).map(|on| on == "1").collect()
 }
 
@@ -77,7 +77,7 @@ fn a_still_picture_is_drawn_anew_when_a_display_is_on_again() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn the_last_wish_counts() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=100"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=slow=100"], &[]);
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     for wait in 0..12 {
@@ -161,7 +161,7 @@ fn a_display_stays_off_when_its_terminal_is_back() {
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
 fn a_display_that_the_driver_does_not_switch_off_goes_on() {
     let card = Card::new(1, &[]);
-    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=refuse=off"]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TROUBLE=refuse=off"], &[]);
     seat.lit(1);
     let painter = Painter::start(&seat, 0);
     seat.act(&Command::Power { output: 1, on: false });

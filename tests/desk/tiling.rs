@@ -7,6 +7,7 @@ use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 mod choice;
 mod direction;
+mod hands;
 mod said;
 mod shown;
 mod swipes;
@@ -255,6 +256,30 @@ fn a_dialog_goes_along_with_its_column() {
     assert!(seen > 3, "{seen}");
 }
 
+/// Its place is on the other display while its column is out of the picture there.
+#[test]
+fn a_dialog_that_goes_out_of_the_picture_is_not_on_the_display_beside_it() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "scrolling", 6);
+    let dialog = tiles.app.bare_window();
+    dialog.toplevel.set_parent(Some(&tiles.windows[5].toplevel));
+    tiles.app.paint(&dialog.surface, (200, 100), GREEN);
+    dialog.surface.commit();
+    tiles.app.sync();
+    tiles.rest();
+    let other = tiles.desk.capture(2);
+    let (mut there, mut out) = (false, false);
+    for number in [5, 4, 3, 2, 1] {
+        tiles.use_window(number);
+        let (_, frames) = tiles.frames(2, 480);
+        there |= frames.iter().any(|frame| across(frame, 7).is_some());
+        let at = place(&tiles.desk, 7)[0];
+        out |= (1280. ..2560.).contains(&at);
+        assert!(tiles.desk.capture(2) == other, "{number}: it is on the other display, at {at}");
+    }
+    assert!(out, "no place of it was on the other display");
+    assert!(!there);
+}
+
 #[test]
 fn tiles_that_change_places_stay_side_by_side_on_the_way() {
     let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 3);
@@ -329,6 +354,7 @@ fn a_pulled_column_pushes_the_ones_beside_it() {
     tiles.app.sync();
     for x in [598., 538., 500.] {
         pointer(&tiles, x);
+        tiles.desk.frame();
         tiles.answer();
         tiles.answer();
         let (_, frames) = tiles.frames(1, 200);

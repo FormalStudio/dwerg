@@ -131,7 +131,7 @@ impl State {
             4 => [gestures.four_vertical, gestures.four_horizontal],
             _ => [Gesture::None; 2],
         };
-        let takes = does != [Gesture::None; 2] && self.shell_modal().is_none();
+        let takes = does != [Gesture::None; 2] && !self.is_modal();
         if takes {
             self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(fingers, Point::default(), does));
         }
@@ -189,7 +189,7 @@ impl State {
                 let distance = WORKSPACE * factor;
                 let output = if gesture == Gesture::Sideways && !upright {
                     match self.sideways_taken(ahead, distance) {
-                        Sideways::Strip(swipe) => return Moves::Strip(swipe),
+                        Sideways::Strip(swipe) => return Moves::Strip(*swipe),
                         Sideways::Workspaces(output) => output,
                     }
                 } else {
@@ -330,30 +330,46 @@ impl State {
 
     /// The workspaces of an output give way by some pixels while something on the one in front is pulled past its end.
     pub(crate) fn push_workspaces(&mut self, output: OutputId, by: f64) {
-        let step = self.desktop.step(output);
+        let (step, at, shown) = (self.desktop.step(output), self.front(output), self.moment());
         let Some(screen) = self.desktop.screens.get_mut(&output) else { return };
         if by == 0. && !screen.held {
             return;
         }
         let begins = !std::mem::replace(&mut screen.held, true);
-        let rests = screen.rests.take().filter(|_| begins);
-        let active = self.desktop.layout.active_workspace(output);
-        let at = screen.order().iter().position(|id| Some(*id) == active).unwrap_or(0);
+        if begins {
+            // A switch may still be on its way.
+            let seen = self.scene.progress(screen.slide).map_or(at, |slide| slide.sample(shown).value);
+            screen.pushed = seen - at;
+        }
+        let (pushed, rests) = (screen.pushed, screen.rests.take());
         if let Some(rests) = rests {
             self.cancel(rests);
         }
-        self.slide_to(output, at as f64 + by / step);
-        if begins {
+        self.slide_to(output, at + pushed + by / step);
+        if by == 0. {
+            self.let_workspaces_go(output, None);
+        }
+        if begins || by == 0. {
             self.arrange();
         }
     }
 
-    /// They go back to their place, at a speed in pixels, the next time that everything is laid out.
-    pub(crate) fn let_workspaces_go(&mut self, output: OutputId, release: Release) {
-        let step = self.desktop.step(output);
-        if let Some(screen) = self.desktop.screens.get_mut(&output).filter(|screen| screen.held) {
-            (screen.held, screen.release) = (false, Some(Release { speed: release.speed / step, ..release }));
+    /// They go to their place the next time that everything is laid out, at a speed in pixels or as a switch does.
+    pub(crate) fn let_workspaces_go(&mut self, output: OutputId, release: Option<Release>) {
+        let (step, at) = (self.desktop.step(output), self.front(output));
+        let Some(screen) = self.desktop.screens.get_mut(&output).filter(|screen| screen.held) else { return };
+        screen.held = false;
+        screen.release = release.map(|release| Release { speed: release.speed / step, ..release });
+        if self.settings.motion.reduced {
+            self.slide_to(output, at);
         }
+    }
+
+    /// Where the workspace in front is among those that an output shows.
+    fn front(&self, output: OutputId) -> f64 {
+        let active = self.desktop.layout.active_workspace(output);
+        let order = self.desktop.screens.get(&output).map(|screen| screen.order()).unwrap_or_default();
+        order.iter().position(|id| Some(*id) == active).unwrap_or(0) as f64
     }
 
     /// What the fingers have of a strip that was laid out again.
@@ -363,8 +379,8 @@ impl State {
             return;
         }
         let Some(Moves::Strip(swipe)) = grip.take(Hand::Touchpad) else { return };
-        let next = self.swipe_with_changes(swipe);
-        if let Some(swipe) = &next {
+        let mut next = self.swipe_with_changes(swipe);
+        if let Some(swipe) = &mut next {
             self.show_swipe(swipe);
         }
         self.desktop.hands.grip.put(next.map_or(Moves::Nothing, Moves::Strip));
@@ -431,7 +447,7 @@ impl State {
 
     /// A press on the overview, on a window or behind them. False when it is not for the desktop.
     pub(crate) fn overview_pressed(&mut self, root: Option<&WlSurface>, at: Point, hand: Hand) -> bool {
-        if self.desktop.view == View::Desktop || self.shell_modal().is_some() {
+        if self.desktop.view == View::Desktop || self.is_modal() {
             return false;
         }
         let on = match root {
@@ -527,7 +543,7 @@ impl State {
     /// Goes back from the apps to the windows and from there to the desktop. The search has the key first, to clear what is
     /// typed.
     pub(crate) fn leave_overview(&mut self) -> bool {
-        let back = self.desktop.view != View::Desktop && self.shell_focus().is_none() && self.shell_modal().is_none();
+        let back = self.desktop.view != View::Desktop && self.shell_focus().is_none() && !self.is_modal();
         if back {
             self.show(if self.desktop.view == View::Apps { View::Windows } else { View::Desktop });
         }

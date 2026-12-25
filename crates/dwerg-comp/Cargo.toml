@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # Lets a test drive the compositor: move its clock, press keys, read frames, open sockets for any kind of client. The
 # binary `dwerg` never turns it on, and a build without debug assertions refuses it.
-test-control = ["dep:serde", "dep:serde_json", "dwerg-protocol/test"]
+test-control = ["dep:serde_json", "dwerg-protocol/test"]
 
 [dependencies]
 calloop-wayland-source.workspace = true
@@ -22,11 +22,13 @@ dwerg-scene.workspace = true
 dwerg-settings.workspace = true
 image.workspace = true
 input.workspace = true
+jxl-oxide.workspace = true
 libc.workspace = true
 rustix.workspace = true
-serde = { workspace = true, optional = true }
+serde.workspace = true
 serde_json = { workspace = true, optional = true }
 smithay.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # The nested backend is a client of another compositor.

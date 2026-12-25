@@ -26,14 +26,6 @@ table! {
         pub layout: Option<TilingLayout> = None => Windows / Shown: "Layout" { words: "tiling", plugin: Plugin::Read },
     }
 
-    /// Workspaces.
-    pub struct Workspaces {
-        /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
-        pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
-            words: "tiling", plugin: Plugin::Read,
-        },
-    }
-
     /// The layout of one workspace: `[[workspaces.layout]]`. It does nothing without either.
     pub struct WorkspaceLayout {
         /// The number of the workspace, from 1 on.

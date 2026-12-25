@@ -22,13 +22,17 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Schedule, Submission, Submitted},
+    backend::{Begins, Schedule, Submission, Submitted, Wanted},
+    fifo::may_tear,
+    latch::Kind as Cost,
+    lock,
+    ring::{Record, Ring, Timings, nanos},
     scanout::Scanout,
     surface::{root_of, wants_frame},
 };
 
 /// A frame that was seen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Presented {
     /// When.
     pub at: Time,
@@ -38,6 +42,8 @@ pub struct Presented {
     pub kind: Kind,
     /// Whether it was seen at all. Otherwise it is only no longer waited for.
     pub seen: bool,
+    /// When it was handed over, and when the GPU was done with it, as far as the backend knows.
+    pub made: Option<(Time, Time)>,
 }
 
 /// What a frame was and cost, for tests and for the report.
@@ -49,6 +55,8 @@ pub struct FrameRecord {
     pub drawn_at: Time,
     /// The time it shows.
     pub shown_at: Time,
+    /// When it was seen, as far as that is known when it is drawn. Else the same.
+    pub seen_at: Time,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// What it cost.
@@ -112,13 +120,30 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
+    /// What the next one is, as far as is known.
+    kind: Cost,
+    /// The overview was on its way in the last one.
+    overview: bool,
+    /// The last one had a window that hands may play in with a gamepad, of which nothing is known here: one that fills the
+    /// output, a game, or one that tears.
+    played: bool,
     /// The display is switched off.
     off: bool,
     /// Something of it is captured then all the same.
     captures: Option<TimerId>,
     /// How many frames in a row could not be drawn or shown.
     failed: u32,
+    /// When the first change came in that no frame shows yet.
+    changed: Option<Time>,
+    /// The fullscreen window in the last one, and whether it has committed since.
+    window: Option<WlSurface>,
+    fresh: bool,
+    /// What the ring gets of the last one when it is seen.
+    record: Option<Record>,
+    ring: Ring,
     feedback: Option<OutputPresentationFeedback>,
+    /// The last frame shows the lock, and the display did not keep an older one instead.
+    under_lock: bool,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -197,11 +222,22 @@ impl State {
         }
     }
 
-    /// Notes that an output is different, and says whether that is news.
+    /// Notes that an output is different, and says whether that is news. An overview that opens or closes is, also when the
+    /// next frame has its time already: it has to be begun earlier. Whether anything else moves is only looked for once for
+    /// each frame, since that goes through the whole scene, and a client may commit a thousand times before the next one.
     fn mark(&mut self, output: OutputId) -> bool {
         self.capture_soon(output);
+        let (now, overview) = (self.now(), self.desktop.overview_moves());
         let progress = self.frames.outputs.entry(output).or_default();
-        !std::mem::replace(&mut progress.dirty, true) && !progress.moving
+        let known = std::mem::replace(&mut progress.dirty, true);
+        progress.changed.get_or_insert(now);
+        let before = progress.kind;
+        if overview && !progress.overview {
+            progress.kind = Cost::Opens;
+        } else if !known && !progress.moving && self.scene.sample(output, now).is_some_and(|frame| frame.moving) {
+            progress.kind = Cost::Starts;
+        }
+        !known && !progress.moving || progress.kind != before
     }
 
     /// Plans the next frame of every output that has something new to show, together, and moves the ones that have not
@@ -209,9 +245,19 @@ impl State {
     /// else.
     pub fn replan(&mut self) {
         let now = self.now();
-        let wanted: Vec<_> = self.frames.outputs.iter().filter(|(_, p)| p.wants()).map(|(output, _)| *output).collect();
+        let wants = self.frames.outputs.iter().filter(|(_, progress)| progress.wants());
+        let waits = self.input.waiting.waits(now);
+        let begins = |progress: &Progress| match progress.kind {
+            _ if waits || progress.played => Begins::Late,
+            Cost::Opens | Cost::Starts => Begins::AtOnce,
+            _ if progress.moving => Begins::AtOnce,
+            _ => Begins::Ahead,
+        };
+        let wanted: Vec<_> = wants
+            .map(|(output, progress)| Wanted { output: *output, begins: begins(progress), kind: progress.kind })
+            .collect();
         let plans = self.backend.plan(&wanted, now);
-        for output in wanted {
+        for Wanted { output, .. } in wanted {
             let stage = self.frames.outputs.get(&output).map(|progress| progress.stage).unwrap_or_default();
             let plan = plans.iter().find(|plan| plan.output == output).copied();
             let next = match (stage, plan) {
@@ -230,20 +276,39 @@ impl State {
         }
     }
 
+    /// Whether an output shows a window that hands may play in without a word to the compositor.
+    fn is_played(&self, output: OutputId, frame: &Frame) -> bool {
+        let plays = |root: &WlSurface| self.xdg.window(root).is_some() && (self.is_game(root) || may_tear(root));
+        frame.fullscreen.is_some() || self.shown(output).any(plays)
+    }
+
     fn draw(&mut self, Schedule { output, shown_at, .. }: Schedule) {
         let drawn_at = self.now();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         // What is let go of now belongs to this frame, and plans no other one.
         progress.stage = Stage::Drawn;
         self.release_due(output, shown_at);
+        self.pull_with_frame();
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;
         progress.dirty = false;
+        progress.kind = Cost::Follows;
+        progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
-        let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
+        let locked = self.locked_nodes(output);
+        let sampled = match &locked {
+            Some(nodes) => self.scene.sample_from(output, shown_at, nodes, lock::PLAIN),
+            None => self.scene.sample(output, shown_at),
+        };
+        let Some(mut frame) = sampled else { return };
         frame.cursor = self.cursor_node(output);
-        frame.fullscreen = self.fullscreen_in(output, &frame);
+        let (fullscreen, window) =
+            if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
+        frame.fullscreen = fullscreen;
+        let window = window.flatten();
+        let since_input = self.input.waiting.since(drawn_at);
+        let owes_lock = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -254,21 +319,45 @@ impl State {
             progress.shows_again(output);
         }
         progress.stage = Stage::Drawn;
+        // The first one after the lock always looks different. What is not shown now is held back behind an older one.
+        progress.under_lock = locked.is_some() && !(owes_lock && submission == Submission::Unchanged);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
         let renderer = device.and_then(|device| self.backend.renderer(device));
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
+        let played = self.is_played(output, &frame);
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            progress.played = played;
+        }
         let changed = submission != Submission::Unchanged;
+        let presented = match submission {
+            Submission::Timed(presented) => presented,
+            _ => Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true, made: None },
+        };
+        let seen_at = presented.at;
         let captured = self.capture(output, &frame);
         let scanout = self.scanout(output, &frame, way);
         *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            let fresh = std::mem::take(&mut progress.fresh) || window != progress.window;
+            progress.window = window;
+            let before = progress.ring.last().map(|last| last.seen).filter(|_| moves);
+            let since = progress.changed.take().map(nanos).or(before);
+            progress.record = changed.then(|| {
+                let [began, planned] = [drawn_at, shown_at].map(nanos);
+                let (changed, fresh) = (since.unwrap_or(began), fresh && progress.window.is_some());
+                let [handed, drawn, seen] = [began; 3];
+                Record { changed, began, handed, drawn, planned, seen, since_input, scanout, fresh }
+            });
+        }
         if self.frames.log.is_some() {
             let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(&frame));
             let record = FrameRecord {
                 output,
                 drawn_at,
                 shown_at,
+                seen_at,
                 changed,
                 counters,
                 scanout,
@@ -290,8 +379,7 @@ impl State {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
-            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true };
-            self.at(shown_at, move |state| state.presented(output, presented));
+            self.at(seen_at, move |state| state.presented(output, presented));
         }
         if moves {
             self.refresh_pointer();
@@ -299,6 +387,11 @@ impl State {
         let shown: Vec<_> = self.shown(output).cloned().collect();
         self.end_turns(&shown);
         self.look_when_due();
+    }
+
+    /// Where the time of the last frames of each output went, for the backend's report.
+    pub fn timings(&self) -> impl Iterator<Item = (OutputId, Timings)> {
+        self.frames.outputs.iter().map(|(output, progress)| (*output, progress.ring.timings(self.now())))
     }
 
     /// The shell is sent an update. Without this a test cannot tell a run without a stale picture from one in which no
@@ -337,12 +430,14 @@ impl State {
 
     /// A surface was committed, which a frame shows from now on.
     pub(crate) fn note_commit(&mut self, surface: &WlSurface) {
-        if self.frames.log.is_some() && !is_sync_subsurface(surface) {
-            let root = root_of(surface);
-            for progress in self.frames.outputs.values_mut() {
-                if !progress.committed.contains(&root) {
-                    progress.committed.push(root.clone());
-                }
+        if is_sync_subsurface(surface) {
+            return;
+        }
+        let (root, logs) = (root_of(surface), self.frames.log.is_some());
+        for progress in self.frames.outputs.values_mut() {
+            progress.fresh |= progress.window.as_ref() == Some(&root);
+            if logs && !progress.committed.contains(&root) {
+                progress.committed.push(root.clone());
             }
         }
     }
@@ -375,12 +470,19 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        // It may have the session on it still.
+        let has_to = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.failed = progress.failed.saturating_add(1);
+        // The next frame shows what this one would have.
+        if let Some(record) = progress.record.take() {
+            progress.changed = Some(Time::from_start(Duration::from_nanos(record.changed)));
+            progress.fresh |= record.fresh;
+        }
         if progress.failed == 1 {
             tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
-        progress.dirty = progress.failed <= TRIES;
+        progress.dirty = has_to || progress.failed <= TRIES;
         progress.moving &= progress.dirty;
         let wait = pause(progress.failed);
         let before = progress.stage;
@@ -405,7 +507,7 @@ impl State {
             tracing::error!(?output, "it shows an old picture until something is different");
         }
         // Its clients still wait to hear that they may draw, and would show nothing different otherwise.
-        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: false });
+        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: false, made: None });
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
@@ -440,6 +542,7 @@ impl State {
         for (output, on) in self.backend.take_powered() {
             self.powered(output, on);
         }
+        self.cover_changed();
     }
 
     /// An output has gone on, or its pipe is off now. The surfaces on one that is off are not seen, and their clients draw no
@@ -448,14 +551,21 @@ impl State {
         tracing::info!(?output, on, "a display was switched");
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.off = !on;
+        (progress.changed, progress.record) = (None, None);
         if on {
             progress.dirty = true;
             return self.replan();
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);
+    }
+
+    /// Whether the pipe of an output is off, as the backend has told.
+    pub(crate) fn is_off(&self, output: OutputId) -> bool {
+        self.frames.outputs.get(&output).is_some_and(|progress| progress.off)
     }
 
     /// Has pictures made that programs wait for of an output that is off, or of a window on it. It has no frames that they
@@ -495,12 +605,24 @@ impl State {
         self.replan();
     }
 
+    /// The trees that an output shows a part of and whose own output has the rest. That one gives them their pace.
+    fn paced_elsewhere(&self, output: OutputId) -> Vec<WlSurface> {
+        let guests = self.desktop.guests(output).filter_map(|id| {
+            let (root, home) = (self.xdg.surface(id)?, self.frames.outputs.get(&self.window_output(id)?)?);
+            let (_, nodes) = self.surfaces.trees().find(|(other, _)| *other == root)?;
+            home.shows(&nodes).then(|| root.clone())
+        });
+        guests.collect()
+    }
+
     fn take_feedback(&mut self, output: OutputId) {
+        let elsewhere = self.paced_elsewhere(output);
         let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
         let mut feedback = OutputPresentationFeedback::new(on);
-        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
+        let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
+        for (surface, _) in shown {
             take_presentation_feedback_surface_tree(
                 surface,
                 &mut feedback,
@@ -515,6 +637,7 @@ impl State {
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
         let refresh = self.backend.refresh(output);
+        let elsewhere = self.paced_elsewhere(output);
         if let Some(Stage::Failed(again)) = self.frames.outputs.get(&output).map(|progress| progress.stage) {
             self.cancel(again);
         }
@@ -522,8 +645,15 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
+        let locked = presented.seen && std::mem::take(&mut progress.under_lock);
+        let record = progress.record.take();
         if presented.seen {
             progress.shows_again(output);
+            if let Some(record) = record {
+                let (handed, drawn) =
+                    presented.made.map_or((record.began, record.began), |(a, b)| (nanos(a), nanos(b)));
+                progress.ring.push(Record { handed, drawn, seen: nanos(presented.at), ..record });
+            }
         }
         self.sync.release_buffers(output);
         self.fifo.note_seen(output, presented.at);
@@ -531,10 +661,30 @@ impl State {
         if let Some(mut feedback) = progress.feedback.take() {
             feedback.presented::<_, Monotonic>(at, refresh, presented.sequence, presented.kind);
         }
-        for (surface, _) in self.surfaces.trees().filter(|(_, nodes)| progress.shows(nodes)) {
+        let shown = self.surfaces.trees().filter(|(root, nodes)| progress.shows(nodes) && !elsewhere.contains(root));
+        for (surface, _) in shown {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
+        if locked {
+            self.lock_shown(output);
+        }
+        if presented.seen {
+            self.is_ready();
+        }
         // Another output may have waited for this one, when the GPU had no room for both.
+        self.replan();
+    }
+
+    /// Has every output drawn as soon as it can be, also one that waits because its last frames failed. For the lock.
+    pub(crate) fn restart_frames(&mut self) {
+        for output in self.outputs.ids() {
+            let progress = self.frames.outputs.entry(output).or_default();
+            (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
+            if let Stage::Failed(again) = progress.stage {
+                progress.stage = Stage::None;
+                self.cancel(again);
+            }
+        }
         self.replan();
     }
 

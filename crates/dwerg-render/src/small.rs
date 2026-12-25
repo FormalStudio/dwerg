@@ -25,6 +25,28 @@ pub(crate) struct Small {
 }
 
 impl Small {
+    /// Has the driver compile what it makes mipmaps with. It does that at the first ones, which takes 12 ms on an M4, and
+    /// those are in the first frame of an overview.
+    pub(crate) fn prepare(gles: &mut GlesRenderer) -> Result<(), GlesError> {
+        // Fewer levels can be another shader.
+        for side in [1 << LEVELS, 4] {
+            let texture = empty(gles, (side, side))?;
+            let pixels = vec![0_u8; (4 * side * side) as usize];
+            gles.with_context(|gl| {
+                // It makes none of a texture that nobody has written to.
+                // SAFETY: the context is current, the texture belongs to it, and there are as many pixels as it reads.
+                unsafe {
+                    gl.BindTexture(ffi::TEXTURE_2D, texture.tex_id());
+                    let (format, kind) = (ffi::RGBA, ffi::UNSIGNED_BYTE);
+                    gl.TexSubImage2D(ffi::TEXTURE_2D, 0, 0, 0, side, side, format, kind, pixels.as_ptr().cast());
+                    gl.BindTexture(ffi::TEXTURE_2D, 0);
+                }
+            })?;
+            mipmaps(gles, &texture)?;
+        }
+        Ok(())
+    }
+
     /// Makes it, or makes it again when the picture has changed since.
     pub(crate) fn update(
         small: &mut Option<Self>,
@@ -47,14 +69,7 @@ impl Small {
             return Ok(());
         }
         tools.paint(gles, &small.texture, size, |frame, whole| copy(frame, tools, &picture.texture, whole))?;
-        gles.with_context(|gl| {
-            // SAFETY: the context is current and the texture belongs to it.
-            unsafe {
-                gl.BindTexture(ffi::TEXTURE_2D, small.texture.tex_id());
-                gl.GenerateMipmap(ffi::TEXTURE_2D);
-                gl.BindTexture(ffi::TEXTURE_2D, 0);
-            }
-        })?;
+        mipmaps(gles, &small.texture)?;
         // The driver draws each of them from the one before.
         let mut level = size;
         for _ in 1..levels(size) {
@@ -64,6 +79,17 @@ impl Small {
         small.commit = Some(commit);
         Ok(())
     }
+}
+
+fn mipmaps(gles: &mut GlesRenderer, of: &GlesTexture) -> Result<(), GlesError> {
+    gles.with_context(|gl| {
+        // SAFETY: the context is current and the texture belongs to it.
+        unsafe {
+            gl.BindTexture(ffi::TEXTURE_2D, of.tex_id());
+            gl.GenerateMipmap(ffi::TEXTURE_2D);
+            gl.BindTexture(ffi::TEXTURE_2D, 0);
+        }
+    })
 }
 
 fn levels(size: (i32, i32)) -> u32 {

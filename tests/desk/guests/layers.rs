@@ -180,9 +180,9 @@ fn a_surface_that_takes_keys_on_demand_has_them_from_a_press_on_it_to_one_beside
     press(&desk, 400., 200.);
     assert!(tap(&desk, &mut writing));
     press(&desk, 50., 50.);
-    assert!(tap(&desk, &mut notes));
+    assert!((0..3).all(|_| tap(&desk, &mut notes)));
     window_at(&desk, &mut writing, (300., 100.), (200, 200), RED);
-    assert!(tap(&desk, &mut notes), "a window that nobody asked for");
+    assert!(tap(&desk, &mut notes), "a window that nobody asked for, while somebody is typing");
     window_at(&desk, &mut notes, (300., 100.), (200, 200), RED);
     assert!(notes.last(&notes.keyboard, "Leave").is_some() && !tap(&desk, &mut writing), "one of the app in use");
 }
@@ -230,6 +230,7 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
     let window = window_at(&desk, &mut writing, (300., 100.), (200, 200), BLUE);
     for role in [Role::Dialog, Role::Lock] {
         let client = if role == Role::Lock { Client::Lock } else { Client::Shell };
+        desk.control(&Command::Lock(role == Role::Lock));
         let mut other = App::new(desk.connect_as(client).connection.clone());
         let part = other.part(role, "", (role == Role::Lock).then_some(0), (640, 480));
         other.fill(&part, (640, 480), GREEN);
@@ -243,6 +244,7 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
         part.role.destroy();
         part.surface.destroy();
         other.sync();
+        desk.control(&Command::Lock(false));
         assert!(tap(&desk, &mut writing) && !tap(&desk, &mut runs), "{role:?}: nor afterwards");
     }
 

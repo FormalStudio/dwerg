@@ -62,7 +62,7 @@ const MOST_SPLIT: usize = 64;
 
 /// Where a pointer gets to that wants to go from one point to another and does not leave these rectangles. It goes along
 /// their edges, and on from one to the next where they touch.
-pub(super) fn kept_in(rects: &[Rect], from: Point, to: Point) -> Point {
+pub(crate) fn kept_in(rects: &[Rect], from: Point, to: Point) -> Point {
     let holds = |at: Point| rects.iter().find(|rect| rect.contains(at));
     if holds(to).is_some() {
         return to;
@@ -183,11 +183,13 @@ impl State {
         self.input.hold.as_ref().is_some_and(|held| held.at.is_some())
     }
 
-    /// Whether an app may keep the pointer in a surface: its window has the keyboard, and no menu of somebody else is open.
+    /// Whether an app may keep the pointer in a surface: its window has the keyboard, no menu of somebody else
+    /// is open, and the session is not locked.
     fn may_hold(&self, surface: &WlSurface) -> bool {
         let of = |surface: &WlSurface| self.surfaces.in_root(surface, Point::default()).map(|(root, _)| root);
         let focus = self.keyboard_focus();
-        self.desktop.view() == View::Desktop
+        !self.is_locked()
+            && self.desktop.view() == View::Desktop
             && !self.drags()
             && self.menus_let(surface)
             && focus.as_ref().and_then(of).is_some_and(|focus| of(surface) == Some(focus))
@@ -260,7 +262,7 @@ impl State {
         with_part(surface, |own| *own = part.unwrap_or_default());
     }
 
-    pub(super) fn base_of(&self, surface: &WlSurface) -> WlSurface {
+    pub(crate) fn base_of(&self, surface: &WlSurface) -> WlSurface {
         self.xdg.base(&root_of(surface))
     }
 

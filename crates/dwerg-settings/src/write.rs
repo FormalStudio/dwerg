@@ -97,6 +97,12 @@ pub fn write(
     }
 }
 
+/// Has the user's file say this of an app, by its id, or nothing: one key of its table, like `all-keys`.
+pub fn write_app(file: &Path, id: &str, key: &str, value: Option<Value>) -> Result<(), NotWritten> {
+    let key = record::key(&["apps", id, key].map(ToOwned::to_owned));
+    write(file, &key, |_| value.clone()).map(drop)
+}
+
 /// Whether it is not to be written. One that is not there is not: an editor can have moved it away for a moment.
 fn is_locked(file: &Path) -> io::Result<bool> {
     match file.metadata() {
@@ -252,8 +258,11 @@ fn replace(file: &Path, text: &str, read: Option<&str>) -> io::Result<bool> {
     new.as_file().set_permissions(before.permissions())?;
     new.as_file().sync_all()?;
     // Whoever has the lock on the folder is the only one with this name.
-    let whole = folder.join(format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(text.as_bytes())));
-    new.persist(&whole)?;
+    let whole = format!("{WHOLE}{}.{}", mark(read.as_bytes()), mark(text.as_bytes()));
+    // What is there from before a crash can be all there is of what another program saved.
+    let whole = (0..).map(|number| folder.join(format!("{whole}.{number}"))).find(|whole| !whole.exists());
+    let whole = whole.ok_or_else(|| io::Error::other("no name is left"))?;
+    new.persist_noclobber(&whole)?;
     let new = TempPath::try_from_path(whole)?;
     match exchange(new, file, read, LINGER)? {
         Swapped::Done => Ok(true),
@@ -490,6 +499,22 @@ mod tests {
         assert!(!is_right("[dock]\nrunning = true\n", true), "another key is gone");
         assert!(!is_right("[dock]\nrunning = true\nx = 1\n[bar]\nleft = []\n", true), "one came");
         assert!(!is_right("[dock]\nrunning = true\n[bar]\nleft = [\n", true), "no TOML");
+    }
+
+    #[test]
+    fn what_an_app_may_do_is_written_whatever_its_id_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        for id in ["org.example.Notes", "plain", "a b", "it's \"so\"", "back\\slash", "\u{202e}é", "x]\ny = 1\n["] {
+            fs::write(&file, "# mine\n[apps.other]\nall-keys = false\n").unwrap();
+            for yes in [true, false] {
+                write_app(&file, id, "all-keys", Some(yes.into())).unwrap();
+                let text = fs::read_to_string(&file).unwrap();
+                assert!(text.starts_with("# mine\n[apps.other]\nall-keys = false\n"), "{text}");
+                let apps = crate::tests::read(&text).apps.clone();
+                assert_eq!((apps.len(), apps[id].all_keys, apps["other"].all_keys), (2, Some(yes), Some(false)));
+            }
+        }
     }
 
     #[test]
@@ -755,6 +780,23 @@ mod tests {
             }
         }
         true
+    }
+
+    #[test]
+    fn a_write_keeps_what_a_crash_left_under_the_name_it_takes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let texts = ["", "[clock]\ndate = false\n"].map(|text| format!("# Mine\n{text}"));
+        for number in ["", ".0", ".1"] {
+            let [read, new] = texts.each_ref().map(|text| mark(text.as_bytes()));
+            fs::write(dir.path().join(format!("{WHOLE}{read}.{new}{number}")), format!("saved{number}")).unwrap();
+        }
+        fs::write(&file, &texts[0]).unwrap();
+        assert!(replace(&file, &texts[1], Some(&texts[0])).unwrap());
+        assert_eq!(fs::read_to_string(&file).unwrap(), texts[1]);
+        let mut found: Vec<_> = tidy(&file).unwrap().iter().map(|file| fs::read_to_string(file).unwrap()).collect();
+        found.sort();
+        assert_eq!(found, ["saved", "saved.0", "saved.1"]);
     }
 
     #[test]
