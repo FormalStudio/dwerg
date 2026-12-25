@@ -223,6 +223,12 @@ fn place<'a>(table: Place<'a>, path: &[Step]) -> Option<Place<'a>> {
 /// Writes a value where there is none.
 fn insert(text: &str, path: &[Step], new: &Value) -> Option<String> {
     let mut file: DocumentMut = text.parse().ok()?;
+    if file.is_empty() && !text.trim().is_empty() {
+        // The comments of a file that says nothing are its head, not its end.
+        let end = line_end(text);
+        let first = insert("", path, new)?.replace('\n', end);
+        return Some(format!("{}{end}{end}{first}", text.trim_end()));
+    }
     let [tables @ .., Step::Name(last)] = path else { return None };
     match place(Place::Table(file.as_table_mut()), tables)? {
         Place::Table(table) => drop(table.insert(last, to_item(new)?)),
@@ -318,6 +324,14 @@ mod tests {
 
     fn rule(text: &str) -> Value {
         Value::Table(text.parse().unwrap())
+    }
+
+    #[test]
+    fn the_comments_of_a_file_that_says_nothing_stay_at_its_head() {
+        let first = |text| with(text, &["bar".into(), "hide".into()], Some(&"always".into())).unwrap();
+        assert_eq!(first("# Mine\n"), "# Mine\n\n[bar]\nhide = \"always\"\n");
+        assert_eq!(first("# Mine\r\n\r\n"), "# Mine\r\n\r\n[bar]\r\nhide = \"always\"\r\n");
+        assert_eq!(first(""), "[bar]\nhide = \"always\"\n");
     }
 
     #[test]

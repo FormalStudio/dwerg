@@ -20,6 +20,8 @@ pub enum Kind {
     Colour,
     /// The path of a file or a folder.
     File,
+    /// From one time of the day to another, like `20:00-06:00`.
+    Times,
     /// One of these.
     Choice(Vec<Choice>),
     /// One of these kinds, tried in this order.
@@ -80,6 +82,7 @@ impl Kind {
             Self::Text => "a text".into(),
             Self::Colour => "a colour like \"#36363a\"".into(),
             Self::File => "a path".into(),
+            Self::Times => "two times like \"20:00-06:00\"".into(),
             Self::Choice(choices) => {
                 choices.iter().map(|choice| format!("{:?}", choice.value)).collect::<Vec<_>>().join(" or ")
             }
@@ -137,13 +140,19 @@ pub struct More {
     pub words: &'static str,
     /// GNOME's names for it, each a schema and a key: `org.gnome.desktop.interface icon-theme`.
     pub gnome: &'static [&'static str],
+    /// Makes its value from those of [`More::gnome`], in that order and without what nobody has set there. Without it
+    /// the first one is the value.
+    pub import: Option<Import>,
     /// What a plugin may do with it.
     pub plugin: Plugin,
 }
 
+/// Makes a value from GNOME's, or nothing where it has none that fits.
+pub type Import = fn(&[Option<&Value>]) -> Option<Value>;
+
 impl More {
     /// Nothing more to say.
-    pub const NONE: Self = Self { range: None, words: "", gnome: &[], plugin: Plugin::Set };
+    pub const NONE: Self = Self { range: None, words: "", gnome: &[], import: None, plugin: Plugin::Set };
 }
 
 /// What a plugin may do with a setting, once the user has allowed it.
@@ -272,7 +281,6 @@ macro_rules! kinds {
 kinds! {
     bool: Kind::Switch,
     u32: Kind::Whole,
-    f32: Kind::Number,
     f64: Kind::Number,
     String: Kind::Text,
     PathBuf: Kind::File,

@@ -34,6 +34,7 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
         Kind::Text | Kind::File => {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
+        Kind::Times => (*random.of(&["20:00-06:00", "09:30-17:05"])).into(),
         Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
         Kind::Choice(choices) => random.of(choices).value.into(),
         Kind::Either(kinds) => {
@@ -176,7 +177,12 @@ fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
         fs::write(&file, FILES[round % FILES.len()]).unwrap();
         for _ in 0..12 {
             let before = fs::read_to_string(&file).unwrap();
-            let record = random.of(records());
+            // The keys with a mistake are few among all.
+            let wrong = ["appearance.icons", "dock.running", "clock.date"];
+            let known = random.below(8) == 0;
+            let name = *random.of(&wrong);
+            let record = records().iter().find(|record| known && record.key == name);
+            let record = record.unwrap_or_else(|| random.of(records()));
             let key = key(record, &mut random);
             let new = (random.below(4) > 0).then(|| some(record, &mut random));
             let result = write(&file, &key, |_| new.clone());
@@ -206,4 +212,38 @@ fn a_file_edited_at_random_changes_in_one_key_at_a_time() {
         }
     }
     assert!(written > 1000 && refused > 20, "{written} written, {refused} refused");
+}
+
+#[test]
+fn two_who_edit_a_file_at_random_at_once_lose_nothing_of_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    for (round, before) in FILES.iter().enumerate() {
+        let file = dir.path().join(format!("{round}.toml"));
+        fs::write(&file, before).unwrap();
+        // A key with a mistake is refused, whoever writes it.
+        let mistakes = Settings::from_layers([(Origin::User, (*before).into())], &Settings::default()).1;
+        let keys: Vec<_> = records().iter().filter(|r| mistakes.iter().all(|m| m.key != r.key)).collect();
+        let edit = &|own: usize| {
+            let mut random = Random(0x9e37_79b9 + (round * 2 + own) as u64);
+            let keys: Vec<_> = keys.iter().skip(own).step_by(2).collect();
+            let mut last = std::collections::BTreeMap::new();
+            for _ in 0..80 {
+                let record = random.of(&keys);
+                // Each has a name of its own for what the user names.
+                let key = record.key.replace('*', ["one", "\"org.example.Two\""][own]);
+                let new = (random.below(4) > 0).then(|| some(record, &mut random));
+                write(&file, &key, |_| new.clone()).unwrap();
+                last.insert(key, new.or_else(|| record.default.clone()));
+            }
+            last
+        };
+        let [mut last, other] = std::thread::scope(|both| {
+            [0, 1].map(|own| both.spawn(move || edit(own))).map(|writer| writer.join().unwrap())
+        });
+        last.extend(other);
+        let settings = read(&file);
+        for (key, value) in last {
+            assert_eq!(settings.value(&key), value, "{key} in file {round}");
+        }
+    }
 }

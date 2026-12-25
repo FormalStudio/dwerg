@@ -1,0 +1,234 @@
+//! What the machine does by itself: the light at night, power, the lock, sound and the workspaces.
+
+use toml::Value;
+
+use crate::record::{Either, Kind, Plugin, Setting, choices, table};
+
+/// A day, the longest that anything here waits.
+const DAY: Option<(f64, f64)> = Some((0., 86_400.));
+
+/// A number of seconds that GNOME has beside what it does then, where doing nothing is 0 here.
+fn unless_nothing(said: &[Option<&Value>]) -> Option<Value> {
+    if said[1].and_then(Value::as_str) == Some("nothing") { Some(0.into()) } else { said[0].cloned() }
+}
+
+table! {
+    /// The colder and warmer light of the displays.
+    pub struct NightLight {
+        /// When the displays are warmer: never, from sunset to sunrise, or from one time to another as `20:00-06:00`.
+        pub when: Either<Night, Times> = Either::This(Night::Off) => Displays / Shown: "Night Light" {
+            words: "blue warm colour color temperature schedule",
+            gnome: &[
+                "org.gnome.settings-daemon.plugins.color night-light-enabled",
+                "org.gnome.settings-daemon.plugins.color night-light-schedule-automatic",
+                "org.gnome.settings-daemon.plugins.color night-light-schedule-from",
+                "org.gnome.settings-daemon.plugins.color night-light-schedule-to",
+            ],
+            import: Some(night),
+        },
+        /// How warm, in kelvin. Less is warmer.
+        pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" {
+            range: Some((1700., 4700.)), words: "night light warm blue",
+            gnome: &["org.gnome.settings-daemon.plugins.color night-light-temperature"],
+        },
+    }
+
+    /// Power.
+    pub struct Power {
+        /// How many seconds without input until the screen goes off, or 0 for never.
+        pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" {
+            range: DAY, words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
+        },
+        /// How many seconds without input until the machine sleeps while it is plugged in, or 0 for never.
+        pub suspend_plugged: u32 = 900 => Power / Shown: "Suspend When Plugged In" {
+            range: DAY, words: "automatic sleep idle", plugin: Plugin::Never,
+            gnome: &[
+                "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout",
+                "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type",
+            ],
+            import: Some(unless_nothing),
+        },
+        /// How many seconds without input until it sleeps on battery, or 0 for never.
+        pub suspend_battery: u32 = 900 => Power / Shown: "Suspend on Battery" {
+            range: DAY, words: "automatic sleep idle", plugin: Plugin::Never,
+            gnome: &[
+                "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout",
+                "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type",
+            ],
+            import: Some(unless_nothing),
+        },
+        /// Whether the screen is darker for a while before it goes off.
+        pub dim: bool = true => Power / Shown: "Dim the Screen" {
+            words: "idle brightness", gnome: &["org.gnome.settings-daemon.plugins.power idle-dim"], plugin: Plugin::Never,
+        },
+        /// What the power button does.
+        pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" {
+            words: "sleep shut down", gnome: &["org.gnome.settings-daemon.plugins.power power-button-action"],
+            plugin: Plugin::Never,
+            import: Some(|said| Some(match said[0]?.as_str()? {
+                "suspend" => "suspend",
+                "interactive" => "ask",
+                "nothing" => "nothing",
+                _ => return None,
+            }.into())),
+        },
+        /// Whether a battery that is low turns on the power saver.
+        pub saver_on_low_battery: bool = true => Power / Shown: "Automatic Power Saver" {
+            words: "battery low profile", plugin: Plugin::Never,
+            gnome: &["org.gnome.settings-daemon.plugins.power power-saver-profile-on-low-battery"],
+        },
+    }
+
+    /// The lock screen.
+    pub struct Lock {
+        /// Whether the screen is locked after it went off.
+        pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" {
+            words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never,
+        },
+        /// How many seconds after that.
+        pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" {
+            range: DAY, words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
+            plugin: Plugin::Never,
+        },
+    }
+
+    /// Sound.
+    pub struct Sound {
+        /// How much a press of a volume key changes, in percent.
+        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" {
+            range: Some((1., 20.)), words: "keys louder",
+            gnome: &["org.gnome.settings-daemon.plugins.media-keys volume-step"],
+        },
+        /// The loudest there is, in percent.
+        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" {
+            range: Some((100., 150.)), words: "over-amplification above 100 louder",
+            gnome: &["org.gnome.desktop.sound allow-volume-above-100-percent"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { 150 } else { 100 }.into())),
+        },
+    }
+
+    /// Workspaces.
+    pub struct Workspaces {
+        /// How many there are, or `dynamic` for one more than are in use.
+        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" {
+            range: Some((1., 36.)), words: "virtual desktops fixed dynamic",
+            gnome: &["org.gnome.mutter dynamic-workspaces", "org.gnome.desktop.wm.preferences num-workspaces"],
+            import: Some(|said| match said[0].and_then(Value::as_bool) {
+                Some(false) => Some(said[1].cloned().unwrap_or_else(|| 4.into())),
+                _ => Some("dynamic".into()),
+            }),
+        },
+        /// Their names, from the first one on.
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
+            words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
+        },
+    }
+}
+
+choices! {
+    /// When the night light is on without times of the user's own.
+    pub enum Night {
+        /// Never.
+        Off = "off": "Off",
+        /// From sunset to sunrise.
+        Sun = "sun": "Sunset to Sunrise",
+    }
+
+    /// What a press of the power button does.
+    pub enum PowerButton {
+        /// Has the machine sleep.
+        Suspend = "suspend": "Suspend",
+        /// Asks.
+        Ask = "ask": "Ask",
+        /// Turns it off.
+        PowerOff = "power-off": "Power Off",
+        /// Nothing.
+        Nothing = "nothing": "Nothing",
+    }
+
+    /// As many workspaces as are needed.
+    pub enum Dynamic {
+        /// One more than are in use.
+        Dynamic = "dynamic": "Dynamic",
+    }
+}
+
+fn night(said: &[Option<&Value>]) -> Option<Value> {
+    if !said[0]?.as_bool()? {
+        return Some("off".into());
+    }
+    if said[1].and_then(Value::as_bool).unwrap_or(true) {
+        return Some("sun".into());
+    }
+    let time = |said: Option<&Value>, usual: f64| {
+        let minutes = (said.and_then(Value::as_float).unwrap_or(usual) * 60.).round() as u32 % Times::DAY;
+        format!("{:02}:{:02}", minutes / 60, minutes % 60)
+    };
+    Some(format!("{}-{}", time(said[2], 20.), time(said[3], 6.)).into())
+}
+
+/// From one time of the day to another, which may be the next day's: `20:00-06:00`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Times {
+    /// Where it begins, in minutes after midnight.
+    pub from: u32,
+    /// Where it ends.
+    pub to: u32,
+}
+
+impl Times {
+    const DAY: u32 = 24 * 60;
+
+    /// Whether a minute of the day is in it.
+    pub fn contains(&self, minute: u32) -> bool {
+        let after = |minute: u32| (minute + Self::DAY - self.from) % Self::DAY;
+        after(minute) < after(self.to)
+    }
+}
+
+impl TryFrom<String> for Times {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let time = |text: &str| {
+            let (hour, minute) = text.split_once(':')?;
+            let number = |text: &str, end: u32| {
+                let digits = (1..=2).contains(&text.len()) && text.bytes().all(|digit| digit.is_ascii_digit());
+                digits.then(|| text.parse::<u32>().ok()).flatten().filter(|number| *number < end)
+            };
+            Some(number(hour, 24)? * 60 + number(minute, 60)?)
+        };
+        let both = text.split_once('-').and_then(|(from, to)| Some((time(from.trim())?, time(to.trim())?)));
+        both.filter(|(from, to)| from != to).map(|(from, to)| Self { from, to }).ok_or("no two times")
+    }
+}
+
+impl From<Times> for String {
+    fn from(Times { from, to }: Times) -> Self {
+        format!("{:02}:{:02}-{:02}:{:02}", from / 60, from % 60, to / 60, to % 60)
+    }
+}
+
+impl Setting for Times {
+    fn kind() -> Kind {
+        Kind::Times
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_go_over_midnight() {
+        let times = |text: &str| Times::try_from(text.to_owned());
+        let night = times("20:00-6:30").unwrap();
+        assert_eq!(String::from(night), "20:00-06:30");
+        assert_eq!([19 * 60 + 59, 20 * 60, 0, 389, 390].map(|at| night.contains(at)), [false, true, true, true, false]);
+        assert!(times("9:00-17:00").unwrap().contains(600));
+        for wrong in ["", "20:00", "24:00-6:00", "20:60-6:00", "+1:00-2:00", "6:00-06:00", "20-6"] {
+            times(wrong).unwrap_err();
+        }
+    }
+}
