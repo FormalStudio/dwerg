@@ -223,6 +223,8 @@ pub struct Window {
     /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
     /// says of itself later.
     pub loose: bool,
+    /// Whether it has to be answered before the window it is a dialog of can be used again.
+    pub modal: bool,
     /// How many windows were opened, or were put among others by the user, before it. Without room for all the last floats.
     pub opened: u32,
 }
@@ -286,6 +288,8 @@ pub struct NewWindow {
     pub id: WindowId,
     /// Where it asked to be, or none for the output in use.
     pub output: Option<OutputId>,
+    /// The workspace that a rule has it on, also one that is not shown. Without one it is on that which its output shows.
+    pub workspace: Option<WorkspaceId>,
     /// The point of the desktop its upper left corner asked for, or none for a place the layout chooses. Kept to the
     /// pixel, except for a state that has a place of its own.
     pub place: Option<Point>,
@@ -293,6 +297,8 @@ pub struct NewWindow {
     pub parent: Option<WindowId>,
     /// The size it came with.
     pub size: Size,
+    /// Whether that is one the user wants, so that a large one is no reason to open maximized.
+    pub sized: bool,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.
@@ -305,4 +311,6 @@ pub struct NewWindow {
     pub listed: bool,
     /// Whether a rule says that it floats where windows are laid out, or that it does not. None to go by what it is.
     pub floats: Option<bool>,
+    /// Whether it has to be answered before its parent can be used again.
+    pub modal: bool,
 }

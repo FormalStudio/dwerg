@@ -741,6 +741,8 @@
       <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
       <entry name="hanging" value="64"
              summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
+      <entry name="attached" value="128"
+             summary="a dialog that is one with its parent: they move together and are one preview. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">

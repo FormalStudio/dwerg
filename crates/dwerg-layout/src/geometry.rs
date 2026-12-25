@@ -83,6 +83,14 @@ impl Rect {
         point.x >= self.x && point.y >= self.y && point.x < self.x + self.width && point.y < self.y + self.height
     }
 
+    /// The smallest rectangle with both in it.
+    pub(crate) fn around(self, other: Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        let right = (self.x + self.width).max(other.x + other.width);
+        let bottom = (self.y + self.height).max(other.y + other.height);
+        Self::new(x, y, right - x, bottom - y)
+    }
+
     /// Whether the two have a point in common.
     pub(crate) fn meets(self, other: Self) -> bool {
         let meet = |at: f64, long: f64, from: f64, room: f64| at < from + room && from < at + long;

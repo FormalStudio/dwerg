@@ -565,13 +565,16 @@ impl DesktopState {
             let desktop = plans[0].windows.get(&id).copied();
             let own = Rect { x: seen.rect.x - shape.0.x, y: seen.rect.y - shape.0.y, ..seen.rect };
             let home = desktop.filter(|_| !self.seen.contains_key(&id)).unwrap_or(own);
-            let hovered = self.hovered == Some(id);
+            let whole = self.layout.whole_of(id);
+            let hovered = self.layout.extent(whole).filter(|_| self.hovered == Some(whole));
             let place = |view: usize| match plans[view].windows.get(&id) {
                 Some(_) if view == View::Desktop as usize => home,
-                Some(rect) if view == View::Windows as usize && hovered => {
-                    let more = (rect.width + 2. * HOVER) / rect.width.max(1.);
-                    rect.centered(Size::new(rect.width * more, rect.height * more))
-                }
+                Some(rect) if view == View::Windows as usize => hovered.map_or(*rect, |extent| {
+                    let preview = extent.mapped(window.rect, *rect);
+                    let more = (preview.width + 2. * HOVER) / preview.width.max(1.);
+                    let larger = preview.centered(Size::new(preview.width * more, preview.height * more));
+                    rect.mapped(preview, larger)
+                }),
                 Some(rect) => *rect,
                 // One that is in no list goes with the desktop.
                 None => {
@@ -822,7 +825,7 @@ impl DesktopState {
     }
 
     /// The place of a window's preview for something that goes with it: a node like that of its workspace, and in it the
-    /// point at a share of the way across and down.
+    /// point at a share of the way across and down. Dialogs that are attached to the window are part of the preview.
     pub(crate) fn beside_window(
         &self,
         window: WindowId,
@@ -836,8 +839,10 @@ impl DesktopState {
         let follows = (self.overview, screen.slide);
         let mut frame = Node::new(Rect::default(), Content::None);
         space.place.write(&mut frame, follows);
+        let (own, all) = (self.layout.window(window)?.rect, self.layout.extent(window)?);
         let value = |start: &Number, way: f64| start.plus(&shown.scale, way, now).value(follows.0, follows.1);
-        let (x, y) = (value(&shown.x, across * shown.size.width), value(&shown.y, down * shown.size.height));
+        let x = value(&shown.x, all.x - own.x + across * all.width);
+        let y = value(&shown.y, all.y - own.y + down * all.height);
         Some((frame, RectValue { x, y, width: 0.0.into(), height: 0.0.into() }))
     }
 }

@@ -227,6 +227,7 @@ impl State {
         }
         self.pointer_drags(to);
         self.pointer_came();
+        self.focus_follows(from, to);
     }
 
     /// The desktop puts the pointer somewhere, and what that holds stays where it is.
@@ -279,12 +280,13 @@ impl State {
         hands.iter().any(|down| !down.is_empty()) || !seats.fingers.is_empty() || seats.tablets.are_pressed()
     }
 
-    /// Whether a button or a finger is down that went down on this surface.
+    /// Whether a button, a finger or a pen is down that went down on this surface.
     pub(crate) fn is_pressed_on(&self, root: &WlSurface) -> bool {
         let is_there = |on: Option<&WlSurface>| on.is_some_and(|on| root_of(on) == *root);
         let pointer = self.seats.pointer_handle().and_then(|pointer| pointer.current_focus());
         !self.seats.pressed_buttons.is_empty() && is_there(pointer.as_ref())
             || self.seats.fingers.values().any(|down| is_there(down.on.as_ref()))
+            || is_there(self.seats.tablets.drawn_on())
     }
 
     /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event
@@ -346,7 +348,8 @@ impl State {
             return None;
         }
         let (root, point) = self.surfaces.in_root(surface, point)?;
-        self.xdg.window(&root).or_else(|| self.labelled(&root, point))
+        let window = self.xdg.window(&root).or_else(|| self.labelled(&root, point))?;
+        Some(self.desktop.layout().whole_of(window))
     }
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.

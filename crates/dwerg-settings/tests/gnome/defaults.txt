@@ -112,9 +112,17 @@ org.gnome.desktop.wm.keybindings switch-windows-backward @as []
 org.gnome.desktop.wm.keybindings toggle-fullscreen @as []
 org.gnome.desktop.wm.keybindings toggle-maximized ['<Alt>F10']
 org.gnome.desktop.wm.keybindings unmaximize ['<Super>Down', '<Alt>F5']
+org.gnome.desktop.wm.preferences auto-raise false
+org.gnome.desktop.wm.preferences auto-raise-delay 500
 org.gnome.desktop.wm.preferences button-layout 'appmenu:close'
+org.gnome.desktop.wm.preferences focus-mode 'click'
+org.gnome.desktop.wm.preferences mouse-button-modifier '<Super>'
 org.gnome.desktop.wm.preferences num-workspaces 4
+org.gnome.desktop.wm.preferences raise-on-click true
+org.gnome.desktop.wm.preferences resize-with-right-button false
 org.gnome.desktop.wm.preferences workspace-names @as []
+org.gnome.mutter attach-modal-dialogs false
+org.gnome.mutter center-new-windows true
 org.gnome.mutter dynamic-workspaces false
 org.gnome.mutter overlay-key 'Super'
 org.gnome.mutter.keybindings cancel-input-capture ['<Super><Shift>Escape']

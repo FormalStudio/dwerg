@@ -1,6 +1,6 @@
 //! The two things that keys go through while Super is held: the windows of the switcher and the layouts of a workspace.
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Pen, Touch};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::{Desk, Role};
 
@@ -8,10 +8,13 @@ use super::{
     button, grab, pointer,
     switch::{F9, SHIFT, SUPER, TAB, key, tap, used, windows},
 };
-use crate::windows::{
-    GREEN, app,
-    client::{App, Part},
-    ms, shell,
+use crate::{
+    input::pen::tablets,
+    windows::{
+        GREEN, app,
+        client::{App, Part},
+        ms, shell,
+    },
 };
 
 const T: u32 = 20;
@@ -97,11 +100,16 @@ impl Held {
         self.app.last(&self.app.keyboard, "Key { ").is_some_and(|told| told.contains(&format!("key: {code},")))
     }
 
-    fn press_on(&self, at: usize) {
-        let name = BOTH[at].1;
+    /// A place on one of them.
+    fn spot(&self, at: usize) -> (f64, f64) {
         let surfaces = self.desk.report().surfaces;
-        let [x, y, ..] = surfaces.iter().find(|surface| surface.name == name).unwrap().rect.unwrap();
-        pointer(&self.desk, x + 5., y + 5.);
+        let [x, y, ..] = surfaces.iter().find(|surface| surface.name == BOTH[at].1).unwrap().rect.unwrap();
+        (x + 5., y + 5.)
+    }
+
+    fn press_on(&self, at: usize) {
+        let (x, y) = self.spot(at);
+        pointer(&self.desk, x, y);
         button(&self.desk, true);
     }
 }
@@ -255,6 +263,38 @@ fn with_a_button_down_on_either_of_them_the_click_decides() {
     held.draw(0);
     held.shell.sync();
     assert_eq!((used(&held.desk), held.open()), (1, vec![]), "a click on the first window");
+}
+
+#[test]
+fn a_finger_and_a_pen_are_waited_for_as_a_button_is() {
+    let mut held = Held::new();
+    for knows_pens in [false, true] {
+        let _seat = knows_pens.then(|| tablets(&mut held.shell));
+        for (at, (_, name)) in BOTH.into_iter().enumerate() {
+            for hand in ["finger", "pen"] {
+                let how = format!("{name} with a {hand}, the shell knows pens: {knows_pens}");
+                held.begin(at);
+                let (x, y) = held.spot(at);
+                let up = if hand == "pen" {
+                    held.desk.control(&Command::Pen(Pen::Near { x, y }));
+                    held.desk.control(&Command::Pen(Pen::Tip { down: true }));
+                    Command::Pen(Pen::Tip { down: false })
+                } else {
+                    held.desk.control(&Command::Touch(Touch::Down { finger: 1, x, y }));
+                    Command::Touch(Touch::Up { finger: 1 })
+                };
+                key(&held.desk, SUPER, false);
+                held.desk.advance(ms(2000));
+                assert_eq!(held.open(), [name], "{how}: it is still down");
+                held.desk.control(&up);
+                assert_eq!(held.open(), [name], "{how}: the shell can still tell of a click");
+                held.draw(at);
+                held.shell.sync();
+                held.desk.control(&Command::Pen(Pen::Gone));
+                held.is_as_before(&how);
+            }
+        }
+    }
 }
 
 #[test]

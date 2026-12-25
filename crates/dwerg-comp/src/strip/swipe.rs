@@ -135,6 +135,7 @@ impl State {
             swipe.woken = Some((ahead.0.min(woken.0), ahead.1.max(woken.1)));
         }
         self.desktop.hold_strip(&mut self.scene, swipe.workspace, view);
+        self.show_bar(swipe.workspace);
         self.push_workspaces(swipe.output, past);
         self.redraw_all();
     }

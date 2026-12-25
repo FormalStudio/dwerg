@@ -125,5 +125,9 @@ fn a_report_that_is_asked_for_too_early_ends_nothing() {
         assert_eq!(dwerg.child.try_wait().unwrap(), None, "the signal ended it");
         assert!(begin.elapsed() < PATIENCE, "the shell is not started");
     };
-    assert!(!["SigBlk:", "SigIgn:"].iter().any(|what| has(shell, what)));
+    // Until its exec a child has every signal blocked, by the C library.
+    while ["SigBlk:", "SigIgn:"].iter().any(|what| has(shell, what)) {
+        assert!(begin.elapsed() < PATIENCE, "the shell cannot be ended by the signal");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

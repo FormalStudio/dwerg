@@ -233,6 +233,170 @@ fn a_window_that_may_not_take_the_focus_opens_behind_the_one_that_has_it() {
 }
 
 #[test]
+fn a_modal_dialog_is_used_in_place_of_its_window_and_stays_in_the_middle_of_it() {
+    let mut desktop = desktop(1, Rules::default());
+    let [first, dialog, other, second] = [1, 2, 3, 4].map(w);
+    desktop.apply(Command::AddWindow(NewWindow { size: Size::new(600., 400.), ..window(1) }));
+    let small = NewWindow { parent: Some(first), size: Size::new(200., 100.), ..window(2) };
+    desktop.apply(Command::AddWindow(NewWindow { modal: true, ..small.clone() }));
+    desktop.apply(Command::AddWindow(window(3)));
+    let middle = |desktop: &Desktop, id| desktop.window(id).unwrap().rect.center();
+    desktop.apply(Command::ActivateWindow(first));
+    assert_eq!(desktop.focus(), Some(dialog));
+    // Both go where the window goes, also in the hand.
+    let rect = Rect::new(100., 60., 600., 400.);
+    desktop.apply(Command::Hold(Some(first)));
+    desktop.apply(Command::SetRect { window: first, rect });
+    assert_eq!((middle(&desktop, first), middle(&desktop, dialog)), (rect.center(), rect.center()));
+    let on = desktop.window(first).unwrap().workspace;
+    desktop.apply(Command::Put { window: first, on, spot: Spot::Own });
+    desktop.apply(Command::SetSize { window: dialog, size: Size::new(300., 200.) });
+    assert_eq!(middle(&desktop, dialog), rect.center());
+    desktop.apply(Command::SetRect { window: dialog, rect: Rect::new(0., 0., 300., 200.) });
+    assert_eq!(middle(&desktop, dialog), rect.center());
+
+    // A dialog of the dialog comes before that.
+    desktop.apply(Command::AddWindow(NewWindow { id: second, parent: Some(dialog), focus: false, ..small }));
+    assert_eq!(desktop.focus(), Some(dialog));
+    desktop.apply(Command::SetModal { window: second, modal: true });
+    assert_eq!(desktop.focus(), Some(second));
+    desktop.apply(Command::ActivateWindow(other));
+    desktop.apply(Command::Focus(Some(first)));
+    assert_eq!(desktop.focus(), Some(second));
+    desktop.apply(Command::RemoveWindow(second));
+    assert_eq!(desktop.focus(), Some(dialog));
+
+    // One that is not attached goes its own way, and is still answered first.
+    desktop.apply(Command::SetRules(Rules { detached: true, ..Rules::default() }));
+    desktop.apply(Command::SetRect { window: dialog, rect: Rect::new(20., 40., 300., 200.) });
+    assert_eq!(desktop.window(dialog).unwrap().rect, Rect::new(20., 40., 300., 200.));
+    desktop.apply(Command::ActivateWindow(first));
+    assert_eq!(desktop.focus(), Some(dialog));
+    desktop.apply(Command::SetModal { window: dialog, modal: false });
+    desktop.apply(Command::ActivateWindow(first));
+    assert_eq!(desktop.focus(), Some(first));
+}
+
+#[test]
+fn a_window_and_its_attached_dialogs_are_one_preview() {
+    let mut desktop = desktop(1, Rules::default());
+    let sized = |raw, width, height| NewWindow { size: Size::new(width, height), ..window(raw) };
+    desktop.apply(Command::AddWindow(sized(1, 300., 200.)));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), modal: true, ..sized(2, 500., 100.) }));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), modal: true, ..sized(3, 100., 400.) }));
+    desktop.apply(Command::AddWindow(sized(4, 600., 400.)));
+    assert_eq!((desktop.whole_of(w(3)), desktop.whole_of(w(4))), (w(1), w(4)));
+    assert_eq!(desktop.extent(w(1)).unwrap().size(), Size::new(500., 400.));
+
+    let placement = desktop.placement(o(1), View::Windows).windows;
+    let [first, wide, tall, other] = [1, 2, 3, 4].map(|raw| placement.iter().find(|(id, _)| *id == w(raw)).unwrap().1);
+    let scale = first.width / 300.;
+    for (rect, size) in [(wide, (500., 100.)), (tall, (100., 400.))] {
+        assert!((rect.width - size.0 * scale).abs() < 1e-6 && (rect.height - size.1 * scale).abs() < 1e-6);
+        let (a, b) = (rect.center(), first.center());
+        assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6, "{rect:?} in the middle of {first:?}");
+        let apart = rect.x + rect.width <= other.x || other.x + other.width <= rect.x;
+        assert!(apart, "{rect:?} {other:?}");
+    }
+
+    // On its own it has a preview too.
+    desktop.apply(Command::SetRules(Rules { detached: true, ..Rules::default() }));
+    assert_eq!((desktop.whole_of(w(3)), desktop.extent(w(1)).unwrap().size()), (w(3), Size::new(300., 200.)));
+}
+
+#[test]
+fn a_dialog_is_part_of_a_window_that_is_listed_and_on_its_workspace_while_both_are_shown() {
+    let mut desktop = desktop(1, Rules::default());
+    let small = Size::new(300., 200.);
+    desktop.apply(Command::AddWindow(NewWindow { size: small, ..window(1) }));
+    let dialog = |of, raw| NewWindow { parent: Some(w(of)), modal: true, size: Size::new(500., 100.), ..window(raw) };
+    desktop.apply(Command::AddWindow(dialog(1, 2)));
+    let extent = |desktop: &Desktop| desktop.extent(w(1)).unwrap().size();
+    assert_eq!((desktop.attached_to(w(2)), extent(&desktop)), (Some(w(1)), Size::new(500., 200.)));
+    state(&mut desktop, 2, WindowState { minimized: true, ..WindowState::default() });
+    assert_eq!(extent(&desktop), small);
+
+    // It goes to another workspace, and its window stays.
+    state(&mut desktop, 2, WindowState { sticky: true, ..WindowState::default() });
+    assert_eq!(desktop.attached_to(w(2)), Some(w(1)));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.window(w(2)).unwrap().workspace, row(&desktop, 1)[1]);
+    assert_eq!((desktop.attached_to(w(2)), extent(&desktop)), (None, small));
+
+    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(3) }));
+    desktop.apply(Command::AddWindow(dialog(3, 4)));
+    assert_eq!(desktop.attached_to(w(4)), None);
+}
+
+#[test]
+fn a_window_in_the_hand_stays_the_last_used_when_one_opens_where_it_came_from() {
+    let mut desktop = desktop(1, Rules::default());
+    open(&mut desktop, 1);
+    let from = row(&desktop, 1)[0];
+    open(&mut desktop, 2);
+    desktop.apply(Command::Hold(Some(w(2))));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(2)));
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(from), ..window(3) }));
+    assert_eq!(desktop.focus(), Some(w(2)));
+    assert_eq!(desktop.windows().last().map(|window| window.id), Some(w(2)));
+}
+
+#[test]
+fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=3).for_each(|raw| open(&mut desktop, raw));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    desktop.apply(Command::Raise(w(2)));
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
+    desktop.apply(Command::Focus(None));
+    assert_eq!(desktop.focus(), None);
+    // The one that was used last is the next one again.
+    desktop.apply(Command::RemoveWindow(w(3)));
+    go(&mut desktop, 1, 1);
+    go(&mut desktop, 1, 0);
+    assert_eq!(desktop.focus(), Some(w(1)));
+    state(&mut desktop, 2, WindowState { minimized: true, ..Default::default() });
+    assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
+    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(4) }));
+    assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
+}
+
+#[test]
+fn a_window_can_open_on_a_workspace_that_is_not_shown() {
+    let mut desktop = desktop(2, Rules { count: Count::Fixed(3), ..Rules::default() });
+    let second = row(&desktop, 1)[1];
+    open(&mut desktop, 1);
+    for raw in [2, 3] {
+        let new = NewWindow { workspace: Some(second), output: Some(o(2)), ..window(raw) };
+        desktop.apply(Command::AddWindow(new));
+    }
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1]|2 3|".into(), Some(w(1))));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.focus(), Some(w(3)), "the one in front");
+    // Also where the one in front there is a game: nobody is in it.
+    go(&mut desktop, 1, 0);
+    state(&mut desktop, 3, WindowState { fullscreen: true, ..Default::default() });
+    desktop.apply(Command::AddWindow(NewWindow { workspace: Some(second), ..window(4) }));
+    assert_eq!(shape(&desktop, 1), "[1]|2 3 4|");
+}
+
+#[test]
+fn a_new_window_lies_where_there_is_room() {
+    let mut desktop = desktop(1, Rules { uncentred: true, ..Rules::default() });
+    let mut opens = |raw: u32, size: (f64, f64)| {
+        desktop.apply(Command::AddWindow(NewWindow { size: Size::new(size.0, size.1), ..window(raw) }));
+        let rect = rect(&desktop, raw);
+        (rect.x, rect.y)
+    };
+    assert_eq!(opens(1, (1200., 600.)), (0., 32.), "in the corner under the panel");
+    assert_eq!(opens(2, (1000., 400.)), (0., 632.), "under it");
+    assert_eq!(opens(3, (700., 500.)), (1200., 32.), "beside it");
+    assert_eq!(opens(4, (800., 600.)), (50., 82.), "there is no room, so it is a step from the corner");
+}
+
+#[test]
 fn levels_order_the_windows_and_a_fullscreen_one_is_over_them_while_in_use() {
     let mut desktop = desktop(1, Rules::default());
     let level = |level| WindowState { level, ..Default::default() };
@@ -703,6 +867,8 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     assert!(!opened(1., &|new| NewWindow { place, ..new }).state.maximized, "it knows its place");
     let state = WindowState { fullscreen: true, ..WindowState::default() };
     assert!(!opened(1., &|new| NewWindow { state, ..new }).state.maximized, "it was told to be that large");
+    let wanted = opened(0.9, &|new| NewWindow { sized: true, ..new });
+    assert!(!wanted.state.maximized && wanted.rect.size() == Size::new(area.width, (area.height * 0.9).round()));
 }
 
 #[test]
