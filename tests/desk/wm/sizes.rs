@@ -325,3 +325,27 @@ fn a_game_that_makes_itself_as_large_as_its_display_is_there_at_once() {
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
     assert_eq!(desk.report().fullscreen, [1]);
 }
+
+/// Some draw their shadow themselves, around what is their window.
+#[test]
+fn what_an_app_draws_around_its_window_shrinks_with_it() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    window.toplevel.set_maximized();
+    app.sync();
+    window.xdg.set_window_geometry(40, 40, 1280, 800);
+    answer(&mut app, &window, (1360, 880), BLUE);
+    desk.advance(ms(500));
+    window.toplevel.unset_maximized();
+    app.sync();
+    desk.advance(ms(500));
+    window.xdg.set_window_geometry(0, 0, 400, 200);
+    answer(&mut app, &window, (400, 200), GREEN);
+    desk.advance(ms(16));
+    let [left, top, width, height] = seen(&desk.capture(1));
+    let [across, down] = [40. * 400. / 1280., 40. * 200. / 800.];
+    let around = [REST[0] - across, REST[1] - down, REST[2] + 2. * across, REST[3] + 2. * down];
+    let is = [left, top, width, height];
+    assert!(is.iter().zip(around).all(|(is, around)| (is - around).abs() <= 1.), "{is:?} {around:?}");
+}

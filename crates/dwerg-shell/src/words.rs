@@ -15,6 +15,8 @@ pub const SPLIT: &str = "Split";
 pub const SCROLLING: &str = "Scrolling";
 
 pub const WINDOW_MENU: &str = "Window Menu";
+pub const DESKTOP_MENU: &str = "Desktop Menu";
+pub const AS_THE_DISPLAY: &str = "As the Display";
 pub const HIDE: &str = "Hide";
 pub const MAXIMIZE: &str = "Maximize";
 pub const RESTORE: &str = "Restore";
