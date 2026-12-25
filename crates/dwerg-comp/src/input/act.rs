@@ -4,7 +4,7 @@ use dwerg_layout::{Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowSta
 use dwerg_protocol::server::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Reason};
 use dwerg_settings::{
     Action,
-    keys::{Corner, Cycle, Scope, Side},
+    keys::{Corner, Cycle, Scope, Side, Works},
 };
 
 use crate::State;
@@ -14,6 +14,9 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
+        if !matches!(action, Action::Switch { .. } | Action::ChooseLayout) && action.works() != Works::Always {
+            self.end_held(Reason::Key);
+        }
         match action {
             Action::Overview => self.show(match self.desktop.view() {
                 View::Desktop => View::Windows,
@@ -80,11 +83,11 @@ impl State {
             Action::IntoColumn(side) => self.ask_for_column(side),
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
+            Action::ChooseLayout => self.choose_layout(),
             Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { which: Cycle::Regions | Cycle::RegionsAtOnce, .. }
-            | Action::ChooseLayout
             | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
@@ -98,7 +101,7 @@ impl State {
     /// What the bindings with a scope are for on the workspace in use.
     pub(crate) fn key_scope(&self) -> Scope {
         let layout = self.desktop.layout();
-        let on = self.output_for(Reason::Key).and_then(|output| layout.active_workspace(output));
+        let on = self.output_with_keys().and_then(|output| layout.active_workspace(output));
         if on.is_none_or(|on| layout.is_free(on)) { Scope::Free } else { Scope::Tiled }
     }
 
@@ -150,7 +153,7 @@ impl State {
     fn output_of_keys(&self) -> Option<OutputId> {
         let layout = self.desktop.layout();
         let several = |output: &OutputId| layout.workspaces(*output).count() > 1;
-        self.output_for(Reason::Key).filter(several).or_else(|| layout.primary_output())
+        self.output_with_keys().filter(several).or_else(|| layout.primary_output())
     }
 
     fn workspaces_in_use(&self) -> Vec<WorkspaceId> {

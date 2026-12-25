@@ -170,8 +170,9 @@ user that
 ### Memory of closed popups
 
 Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB of the shell's memory each in the spike
-([Measurements](#measurements)). The rule:
+([Measurements](#measurements)) and one buffer now. The rule:
 
+* **Only the picture is kept.** The shell gives a window's buffers back when it has drawn nothing for ten seconds, and the compositor holds the last one.
 * **One kept surface per popup,** at the scale of the output in use. When another output with another scale comes into use, the
   shell draws it again in the background.
 * **If the key comes before that is done,** the popup still opens on the next frame, with the picture there is, scaled. The sharp one replaces it
@@ -211,7 +212,7 @@ the larger margin after a rest.
 
 **Its priority.** With 54 busy threads beside it, an ordinary compositor process was late 71 times in 600 frames, one at `nice -10` 321 times, and one at `SCHED_RR` 1 never
 ([gaming-x11.md](research/gaming-x11.md#processor-time)). So the main thread runs at `SCHED_RR` 1: below PipeWire and below the kernel thread that stamps NVIDIA's flips, and reset on fork, so that nothing it starts inherits it.
-A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine. rtkit demands one of 200 ms at most, at which the kernel ends the process. Its warning for that, `SIGXCPU` at a soft limit, does not help: the kernel looks at both limits only when the thread returns from it, so one long call, for memory or in a driver, ends the process at once. So **a thread of its own watches the time**, at `SCHED_RR` 2. Main sets a timer of 120 ms when it wakes up and turns it off before it sleeps, so nothing wakes at rest. When it runs out the watcher looks at the processor time that main has used since it slept last. From 100 ms on it makes main an ordinary thread, from outside, and asks rtkit again after 10 s, three times in a session. With less than that main has waited for its turn, and has the rest too. Without that thread there is no `SCHED_RR`.
+A limit on realtime processor time (`RLIMIT_RTTIME`) keeps a loop from freezing the machine. rtkit demands one of 200 ms at most, at which the kernel ends the process. Its warning for that, `SIGXCPU` at a soft limit, does not help: the kernel looks at both limits only when the thread returns from it, so one long call, for memory or in a driver, ends the process at once. So **a thread of its own watches the time**, at `SCHED_RR` 2. Main sets a timer of 120 ms when it wakes up and turns it off before it sleeps, so nothing wakes at rest. When it runs out the watcher looks at the processor time that main has used since it slept last. From 100 ms on it makes main an ordinary thread, from outside, and asks rtkit again after 10 s. Each further time doubles that, up to ten minutes, and an hour without one makes it 10 s again. An error from rtkit counts as such a time too, and the watcher always asks for itself first, since nobody else could take main's priority away. There is no last time, since a session lives for weeks. With less than that main has waited for its turn, and has the rest too. Without that thread there is no `SCHED_RR`.
 The limit is one of the whole process, and an ordinary user cannot raise it again. So it stays when rtkit refuses after it was set, and each program that the compositor starts has it. It counts for realtime threads only, of which rtkit asks the same. For casting: PipeWire's `module-rt` sets these limits for the whole process as well, in a compositor that has loaded it. The other threads and the
 shell are ordinary from the start. Without rtkit the compositor runs as an ordinary process, and the report says so.
 **A nice level does not do it.** Refreshes without a new frame, of one 60 Hz display on `vkms` in a virtual machine, counted like those of `dev/vm/run busy` but in every run (2E):
@@ -808,7 +809,7 @@ One file per package in `budgets/`, checked by `just ci`. Three groups, because 
 | | Budget | Spike |
 | --- | --- | --- |
 | Wakeups in 20 s at rest, compositor | 0 | 0, also after 200 animations |
-| Wakeups in 20 s at rest, shell | 0, and one a minute for the clock | 0, also after 200 animations |
+| Wakeups in 20 s at rest, shell | 0, and for the clock once a minute, then once more ten seconds later to give the bar's buffers back | 0, also after 200 animations |
 | Key to the frame that shows it, with the picture that is there (quick settings, calendar, emoji) | the next frame | the next frame |
 | Commit with the serial of the key to the frame that shows it (OSD, switcher after its 150 ms) | the next frame | not tested: the spike's popup never changes |
 | Frames that show a switcher or an OSD with content of another serial, before the time limit | 0 | not tested |
@@ -849,12 +850,49 @@ since each mapping, thread stack and arena ends in a page that is partly empty.
 | one kept popup | 43 MB | 70 MB | 90 MB | 70 MB |
 | seven kept popups | 44 MB | 72 MB | 152 MB | 84 MB |
 
+* **50 MB of each figure under GPU are the compositor's,** counted by mistake: the shell inherits its open file of the GPU, and the driver counts by file.
+  The shell's own were 29 to 31, 39 and 101 MB.
 * **A kept popup costs GPU memory and nothing else.** All seven take 70 MB there and 1 MB of the process's own.
 * **Its first frame** was drawn 0.2 to 0.4 ms after the command and planned for the next refresh, 6 to 9 ms after it, in all 30 openings. The displays'
   report counted 5 missed refreshes among 456 while four of the seven were opened and closed three times each, and does not say which ones.
 * **The switch for huge pages is needed there too.** That kernel gives everybody pages of 2 MB, whether a program asks or not.
 * **GPUI draws with OpenGL there.** `wgpu` hides the Vulkan driver, which names no conformance version. With that check taken out and two displays
   without a screen, the seven popups took 214 MB on the GPU with Vulkan and 108 with OpenGL, and as much of the process's own.
+
+**What the GPU's memory is for,** on the same laptop with the log of every buffer that Mesa allocates (`DRM_IOCTL_GEM_CREATE` with its caller),
+the shell with bar, dash, previews and search on the panel, before and after the three changes below:
+
+| | Before | After, at rest |
+| --- | --- | --- |
+| A buffer of 2 MB in each window for what it draws, now 64 KB | 8.1 MB | 0.3 MB |
+| Swapchains, two or three buffers a window | 5.8 MB | 0 |
+| `wgpu`'s own buffer a window, which it copies to the swapchain in OpenGL | 2.4 MB | 0 |
+| Atlas: 1 MB for text, 4 MB for colour, now 1 | 5.1 MB | 2.1 MB |
+| The driver's own: command buffers, heaps, shaders | 6 MB | 6 MB |
+
+* **A window that has drawn nothing for ten seconds has no buffers.** The compositor holds the last one and goes on showing it, so a kept popup still opens
+  with its picture at once, and only the first thing it draws after that makes new ones. A popup that is open for longer without a change is no exception.
+* **At rest,** with displays that have no screen: the shell alone went from 26 to 14 MB, with seven kept popups from 107 to 36, of which about 24 are the popups' last pictures, which
+  the compositor holds. On the panel the seven took 33 MB. The whole machine's shared memory, where that GPU's buffers are, fell by 71 MB (169 to 98, two runs of each).
+* **What it costs:** the first highlight in the bar after a rest was drawn 4.7 ms after the pointer instead of 3.8 (medians of 5), and 2.2 while the bar is in use. The refresh is 8.3 ms.
+  On the panel three such first frames missed no refresh, and one of four popups opened after a rest missed one. Each window that drew also wakes the shell
+  once or twice in the ten seconds after, and the compositor with it.
+* **CI holds the swapchains only,** `kept-popups-buffers-at-rest` in `budgets/memory.toml`: drawn in software they are 61 MB in use and 2 at rest. What the driver takes it cannot see.
+
+**The same changes with the software renderer,** Dwerg at `f144d7cc` and `effe4ba3`, by `dev/lab/shell-memory --times 3` on GitHub's machines. No GPU driver was
+measured: the figures from the laptop above are from an earlier build of the patches. Medians in MB of the unoptimized programs, before and after, on x86-64 and aarch64:
+
+| At rest | The shell alone, x86-64 | aarch64 | With seven kept popups, x86-64 | aarch64 |
+| --- | --- | --- | --- | --- |
+| Buffers and textures GPUI asks `wgpu` for, swapchains not counted | 15.0, 1.4 | 15.0, 1.4 | 29.0, 1.9 | 29.0, 1.9 |
+| Swapchains, which software shares with the compositor | 14.1, 1.7 | 12.2, 1.7 | 78.7, 1.8 | 78.6, 1.8 |
+| PSS | 140, 135 | 133, 128 | 170, 130 | 163, 126 |
+| Private | 53.4, 53.1 | 56.0, 57.0 | 53.5, 53.6 | 56.9, 57.0 |
+
+* **In use** the first row is the same as at rest, and the other three are within 2 MB of what they were.
+* **Private memory does not fall,** since most of a buffer of 2 MB was never written and had no pages. A GPU's driver gives it all of them.
+* **No scene has a picture in colour,** so the smaller texture for those is not in the first row.
+* **On a GPU** `dev/lab/shell-memory --gpu <ssh>` measures the same scenes and lights no display. That way has not run yet.
 
 **Now Playing.** Set by what the extension shows, see [above](#now-playing). "Holds still" is each case where the extension does.
 

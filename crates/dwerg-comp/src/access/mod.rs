@@ -139,6 +139,11 @@ pub(crate) fn process(stream: &UnixStream) -> Option<OwnedFd> {
     peer::pidfd(stream)
 }
 
+/// Whether a process is this one.
+pub(crate) fn is_own(process: &OwnedFd) -> bool {
+    peer::number(process) == Some(std::process::id() as i32)
+}
+
 /// What the filters of all globals ask.
 pub struct Access {
     grants: Arc<RwLock<Grants>>,

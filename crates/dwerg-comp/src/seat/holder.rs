@@ -56,6 +56,6 @@ impl State {
 
     /// Whatever is held goes back, a window as well, and a switch ends where it began. False when there is nothing.
     pub(crate) fn empty_hands(&mut self) -> bool {
-        self.cancel_drag() | self.return_window() | self.cancel_switch(Reason::Desktop)
+        self.cancel_drag() | self.return_window() | self.end_held(Reason::Desktop)
     }
 }

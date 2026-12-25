@@ -12,10 +12,13 @@ use dwerg_protocol::server::{
 };
 use dwerg_scene::{Color, Content, Node, Value};
 use dwerg_settings::Appears;
-use smithay::{reexports::wayland_server::Resource, utils::SERIAL_COUNTER};
+use smithay::{
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::SERIAL_COUNTER,
+};
 
 use super::{RoleSurface, opens, place::Spot};
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, desktop::Layer, strip::choice};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -106,7 +109,19 @@ impl State {
         focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
     }
 
-    pub(super) fn output_of_switcher(&self) -> Option<OutputId> {
+    /// The output that keys for windows and workspaces are for, which need not have a window. The pointer may be on
+    /// another one.
+    pub(crate) fn output_with_keys(&self) -> Option<OutputId> {
+        let layout = self.desktop.layout();
+        let focused = layout.focus().and_then(|window| self.window_output(window));
+        focused.or_else(|| layout.output_in_use()).or_else(|| self.output_in_use())
+    }
+
+    /// The layouts are shown where they are chosen for, and the windows where the settings say.
+    pub(super) fn output_of_switcher(&self, i: usize) -> Option<OutputId> {
+        if self.shell.surfaces[i].name == choice::NAME {
+            return self.strips.choice.as_ref().map(|choice| choice.held.output).or_else(|| self.output_in_use());
+        }
         match self.settings.switcher.display {
             Appears::Primary => self.desktop.layout().primary_output(),
             Appears::Pointer => self.output_in_use(),
@@ -148,6 +163,10 @@ impl State {
             self.tell_visibility(i, true);
         } else {
             object.closed(reason);
+            let s = &self.shell.surfaces[i];
+            if s.role == Role::Switcher && self.held_open() == Some(&*s.name) {
+                self.end_held(reason);
+            }
             let root = self.shell.surfaces[i].surface.clone();
             self.dismiss_popups_of(&root);
             self.stop_typing(i);
@@ -179,7 +198,7 @@ impl State {
         }
         let of_point = self.shell.surfaces[i].at.and_then(|at| self.output_at(at));
         let to = match role {
-            Role::Switcher => self.output_of_switcher(),
+            Role::Switcher => self.output_of_switcher(i),
             Role::WindowDialog => self.output_of_dialog(i),
             _ => of_point.or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason)),
         };
@@ -292,6 +311,10 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        if name == choice::NAME && self.strips.choice.is_none() {
+            // No key is held that would close it.
+            return;
+        }
         self.shell_was_used();
         let Some(output) = self.output_for(reason) else { return };
         // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
@@ -305,7 +328,7 @@ impl State {
         let open = !s.open && s.opening.is_none();
         match s.role {
             Role::Osd => self.show_osd(name),
-            Role::Switcher if open => self.show_switcher(),
+            Role::Switcher if open => self.show_switcher(name),
             _ => self.set_open(i, open, reason),
         }
     }
@@ -316,6 +339,10 @@ impl State {
         let s = &mut self.shell.surfaces[i];
         let wanted = self.shell.wanted.take_if(|wanted| opens(s.role) && wanted.name == s.name);
         if let Some(wanted) = wanted.filter(|wanted| now - wanted.since < WANTED_FOR) {
+            let left = SWITCHER_WAITS.saturating_sub(now - wanted.since);
+            if s.role == Role::Switcher && !left.is_zero() {
+                return self.open_later(i, left);
+            }
             s.opening = Some(Opening { reason: wanted.reason, timer: None });
             s.at = wanted.at;
             s.wanted = Some(wanted);
@@ -375,17 +402,39 @@ impl State {
         }
     }
 
-    /// Has the switcher open for a key, or show what that key selected.
-    pub(crate) fn show_switcher(&mut self) {
-        let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) else { return };
+    fn switcher(&self, name: &str) -> Option<usize> {
+        self.shell.surfaces.iter().position(|s| s.role == Role::Switcher && s.name == name)
+    }
+
+    /// The surface of the switcher of a name, if there is one.
+    pub(crate) fn switcher_surface(&self, name: &str) -> Option<&WlSurface> {
+        self.switcher(name).map(|i| &self.shell.surfaces[i].surface)
+    }
+
+    /// Asks a switcher for a picture, which the shell makes once it has done all it was told before.
+    pub(crate) fn ask_switcher(&mut self, name: &str) {
+        if let Some(i) = self.switcher(name) {
+            self.ask(i);
+        }
+    }
+
+    /// Has a switcher open for a key, or show what that key selected.
+    pub(crate) fn show_switcher(&mut self, name: &str) {
+        let Some(i) = self.switcher(name) else {
+            if self.shell.wanted.as_ref().is_none_or(|wanted| wanted.name != name) {
+                self.toggle_surface(name, Reason::Key);
+            }
+            return;
+        };
         self.shell_was_used();
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
     }
 
-    /// Closes the switcher, also before it has opened.
-    pub(crate) fn hide_switcher(&mut self, reason: Reason) {
-        if let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) {
+    /// The keys that a switcher is open for were let go. One that is not there yet does not come any more.
+    pub(crate) fn hide_switcher(&mut self, name: &str, reason: Reason) {
+        self.shell.wanted.take_if(|wanted| wanted.name == name);
+        if let Some(i) = self.switcher(name) {
             self.set_open(i, false, reason);
         }
     }

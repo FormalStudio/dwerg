@@ -6,6 +6,7 @@ mod by_key;
 mod effects;
 mod games;
 mod hands;
+mod held;
 mod rules;
 mod switch;
 
