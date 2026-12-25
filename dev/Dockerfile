@@ -36,8 +36,11 @@ RUN pacman -Syu --noconfirm --needed \
       base-devel git rustup mold clang pkgconf just cargo-nextest sccache jq python \
       wayland wayland-protocols libinput seatd libxkbcommon libxkbcommon-x11 libxcb xkeyboard-config mesa libglvnd vulkan-swrast \
       vulkan-icd-loader libdisplay-info pixman fontconfig freetype2 pipewire pam dbus systemd-libs libxcursor \
-      adwaita-fonts adwaita-icon-theme \
+      adwaita-fonts adwaita-icon-theme xorg-xwayland \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
+# FreeType draws digits another way where it finds HarfBuzz, and every golden image has some. These two come with Xwayland, for
+# the window frames of a mode that is not used here. A desktop with GTK has both, so its digits are the other ones.
+RUN pacman -Rdd --noconfirm pango harfbuzz
 ENV DWERG_DEV=1 CARGO_HOME=/cache/cargo RUSTUP_HOME=/cache/rustup \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-fuse-ld=mold"
 WORKDIR /src
@@ -62,7 +65,7 @@ RUN pacman -Syu --noconfirm --needed cmake boost gtest \
 
 FROM ci AS dev
 RUN pacman -Syu --noconfirm --needed \
-      imagemagick vulkan-tools xorg-xwayland xwayland-satellite wayland-utils \
+      imagemagick vulkan-tools xwayland-satellite wayland-utils \
       gnome-shell mutter gnome-session gnome-control-center nautilus \
       gsettings-desktop-schemas gtk4-demos python-gobject \
       sway grim wtype wl-clipboard weston foot \

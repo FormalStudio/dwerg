@@ -7,7 +7,7 @@ use zbus::{Connection, fdo::DBusProxy, zvariant::OwnedObjectPath};
 
 use crate::{
     Failure, autostart,
-    environment::{Changes, DISPLAY, ours, parse, undo, write},
+    environment::{Changes, DISPLAY, add_x11, ours, parse, undo, write},
     folder,
     systemd::{ManagerProxy, ServiceProxy, UnitProxy, at_rest},
 };
@@ -17,6 +17,28 @@ pub const CHANGES: &str = "environment.json";
 /// The services that ran before it, in the same place.
 const SERVICES: &str = "services.json";
 const RUNNING: [&str; 2] = ["active", "activating"];
+
+/// The step after the compositor's start. It leaves its X11 display in a file, and nothing when it has none.
+pub fn set_x11_display() -> Result<(), Failure> {
+    let folder = folder()?;
+    let file = folder.join("x11-display");
+    let display = match std::fs::read_to_string(&file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        display => display?,
+    };
+    async_io::block_on(async {
+        let bus = Connection::session().await?;
+        let manager = ManagerProxy::new(&bus).await?;
+        // The change is written down before it is made, or nothing would take it back.
+        let changes = folder.join(CHANGES);
+        let mut all: Changes = serde_json::from_slice(&std::fs::read(&changes)?)?;
+        add_x11(&mut all, &display, &parse(manager.environment().await?));
+        write(&changes, serde_json::to_vec(&all)?)?;
+        manager.set_environment(&[format!("DISPLAY={display}")]).await?;
+        // The next session may have none.
+        Ok(std::fs::remove_file(file)?)
+    })
+}
 
 /// The last step of `dwerg-leader.service`, however the session ended. A part that fails keeps no other from its turn.
 pub fn restore() -> Result<(), Failure> {

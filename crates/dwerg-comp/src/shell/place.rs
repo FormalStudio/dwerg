@@ -91,7 +91,7 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         Role::Banner => (across, reserved + 12.),
         Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
-        Role::Osd => (across, output.height * 0.75),
+        Role::Osd => (across, output.height - size.height - 59.),
         Role::Switcher | Role::Dialog | Role::WindowDialog => (across, (output.height - size.height) / 2.),
         _ => popup(size, output, reserved, spot),
     };
@@ -122,6 +122,13 @@ fn popup(size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> (f64, f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The OSD of `docs/research/gnome/geometry.json`.
+    #[test]
+    fn an_osd_is_where_gnomes_is() {
+        let at = rect(Role::Osd, Size::new(248., 63.), Size::new(1920., 1080.), 32., None);
+        assert_eq!(at, Rect::new(836., 958., 248., 63.));
+    }
 
     #[test]
     fn a_popup_is_centred_under_its_anchor_and_stays_on_the_output() {

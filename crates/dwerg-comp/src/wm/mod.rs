@@ -4,10 +4,12 @@ mod acts;
 mod answers;
 pub(crate) mod asked;
 mod behind;
+mod drift;
 mod effects;
 mod hand;
 pub(crate) mod held;
 mod hover;
+mod lift;
 mod mark;
 mod pull;
 pub(crate) mod rules;
@@ -25,7 +27,9 @@ use crate::TimerId;
 #[derive(Default)]
 pub struct Wm {
     hold: Option<hand::Hold>,
+    lift: Option<lift::Lift>,
     mark: Option<mark::Mark>,
+    drift: Option<drift::Drift>,
     leaving: Vec<effects::Leaving>,
     sizes: sizes::Sizes,
     pull: Option<pull::Pull>,
@@ -41,6 +45,8 @@ pub struct Wm {
     /// The pointer went to another window, and the focus goes there when it rests.
     crossed: bool,
     rests: Option<TimerId>,
+    /// The window that a button went down on, until it comes to the front.
+    pressed: Option<(WindowId, TimerId)>,
     /// The window that got the focus by the pointer comes to the front then.
     raises: Option<TimerId>,
     /// How long each answer to a size took while a border was pulled.

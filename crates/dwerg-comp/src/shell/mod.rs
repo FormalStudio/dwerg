@@ -234,6 +234,7 @@ fn material(role: Role) -> Option<Material> {
             return None;
         }
         Role::Dash => Color::from_argb(0xff38_383b),
+        Role::Osd => Color::from_argb(0xff2e_2e33),
         _ => Color::from_argb(0xff36_363a),
     };
     Some(Material { color, blur: None, border: None })

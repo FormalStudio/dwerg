@@ -348,6 +348,9 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     (1..=3).for_each(|raw| open(&mut desktop, raw));
     assert_eq!(desktop.apply(Command::Focus(Some(w(1)))), [Change::Focus(Some(w(1)))]);
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(1))));
+    assert_eq!(desktop.apply(Command::Press(w(2))), [Change::Focus(Some(w(2)))]);
+    assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 2 3]|".into(), Some(w(2))));
+    desktop.apply(Command::Press(w(1)));
     desktop.apply(Command::Raise(w(2)));
     assert_eq!((shape(&desktop, 1), desktop.focus()), ("[1 3 2]|".into(), Some(w(1))));
     desktop.apply(Command::Focus(None));
@@ -361,6 +364,22 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
     desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(4) }));
     assert_eq!(desktop.apply(Command::Focus(Some(w(4)))), [], "an app's own notification");
+}
+
+/// It can lie over the edge of its output, and the ones there are under it then.
+#[test]
+fn a_window_that_is_raised_over_those_of_another_output_only_is_told() {
+    let mut desktop = desktop(2, Rules::default());
+    open(&mut desktop, 1);
+    let there = desktop.active_workspace(o(2)).unwrap();
+    desktop.apply(Command::ActivateWorkspace(there));
+    open(&mut desktop, 2);
+    let own = desktop.window(w(1)).unwrap().workspace;
+    assert_ne!(own, there);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(1), w(2)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), [Change::Stacking(own)]);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(2), w(1)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), []);
 }
 
 #[test]

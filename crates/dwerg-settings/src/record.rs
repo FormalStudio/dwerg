@@ -27,6 +27,10 @@ pub enum Kind {
     File,
     /// From one time of the day to another, like `20:00-06:00`.
     Times,
+    /// A width and a height in pixels, like `2560x1440`.
+    Size,
+    /// How far to the right and how far down something is, like `[1920, 0]`.
+    Place,
     /// A key with the ones held beside it, like `Super+Shift+Left`.
     Shortcut,
     /// A program and what it is given, in words as for a shell.
@@ -124,6 +128,8 @@ impl Kind {
             Self::Colour => "a colour like \"#36363a\"".into(),
             Self::File => "a path".into(),
             Self::Times => "two times like \"20:00-06:00\"".into(),
+            Self::Size => "a size like \"2560x1440\"".into(),
+            Self::Place => "a place like [1920, 0]".into(),
             Self::Shortcut => "a shortcut like \"Super+Shift+Left\"".into(),
             Self::Command => "a program and what it is given, like \"foot -e nano\"".into(),
             Self::KeyboardLayout => "a layout like \"es\" or \"us(intl)\"".into(),
@@ -516,7 +522,7 @@ macro_rules! table {
         impl $crate::record::Setting for $table {
             fn kind() -> $crate::record::Kind {
                 $crate::record::Kind::Table(vec![$($crate::record::Field {
-                    name: stringify!($name).replace('_', "-"),
+                    name: stringify!($name).trim_start_matches("r#").replace('_', "-"),
                     help: concat!($($help),+).trim_ascii(),
                     form: $crate::record::Form::of::<$type>(),
                     about: $crate::record::table!(@about $($page $level $label $($($what: $is),+)?)?),

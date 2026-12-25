@@ -237,7 +237,7 @@ impl State {
         let Some(covers) = &self.lock.covers else { return };
         let owes = |output: &OutputId| self.owes_lock(*output) && !self.is_off(*output);
         // One that its driver does not switch off has been asked once, and that is all there is to do.
-        let owing = self.outputs.ids().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
+        let owing = self.outputs.lit().into_iter().filter(|output| owes(output) && !covers.put_out.contains(output));
         let mut late: BTreeMap<_, _> = owing.map(|output| (output, covers.late.get(&output).copied())).collect();
         for (output, timer) in &mut late {
             if timer.is_none() {
