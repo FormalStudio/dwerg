@@ -6,7 +6,7 @@ use std::{io::ErrorKind, path::Path, time::Duration};
 use zbus::Connection;
 
 use crate::{
-    Failure,
+    Failure, autostart,
     environment::{Changes, DISPLAY, parse, undo},
     folder,
     systemd::{ManagerProxy, ServiceProxy, at_rest},
@@ -22,7 +22,8 @@ pub fn restore() -> Result<(), Failure> {
         let bus = Connection::session().await?;
         let manager = ManagerProxy::new(&bus).await?;
         environment(&manager, &folder).await?;
-        leftovers(&bus, &manager).await
+        leftovers(&bus, &manager).await?;
+        autostart::forget(&manager).await
     })
 }
 

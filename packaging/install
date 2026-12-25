@@ -3,13 +3,16 @@
 #
 #   packaging/install <folder of the programs> <root>
 #
-# The compositor still needs its right to go before other programs, which only root can give and a package's scriptlet does.
+# The compositor still needs its right to go before other programs, which only root can give: `packaging/arch/dwerg.install`.
 set -eu
 from=$1 root=$2
 here=$(dirname "$0")
-for program in dwerg dwerg-shell dwerg-session; do
+for program in dwerg dwerg-shell dwerg-session dwerg-give-back; do
+    # It comes with 2G.
+    [ "$program" != dwerg-give-back ] || [ -e "$from/$program" ] || continue
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*
 install -Dm644 -t "$root/usr/share/wayland-sessions" "$here/wayland-sessions/dwerg.desktop"
+install -Dm644 -t "$root/etc/nvidia/nvidia-application-profiles-rc.d" "$here"/nvidia/*
 install -Dm644 -t "$root/usr/share/xdg-desktop-portal" "$here/xdg-desktop-portal/dwerg-portals.conf"

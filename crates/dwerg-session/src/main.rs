@@ -4,6 +4,7 @@
 //! The login screen starts this program without a word. It is the login for as long as it lives, and everything else is a
 //! unit of the user's systemd: `packaging/systemd` says which, and in which order they end.
 
+mod autostart;
 mod environment;
 mod leader;
 mod restore;

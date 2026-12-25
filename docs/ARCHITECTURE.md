@@ -969,12 +969,18 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 | `dwerg-session.target` | the session, bound to `graphical-session.target`, on which the user's own services and the apps hang |
 | `dwerg.service` | the compositor. It is ready with the first frame that was seen, and only then the rest starts and GDM puts its login screen away. Without a display it waits for one |
 | `dwerg-leader.service` | waits on a file lock that `dwerg-session` holds, so the kernel tells of the login's end also when that was killed. First to start and last to stop, and its last step cleans up |
+| `dwerg-autostart.target` | the programs that start with the desktop. Started once the session is complete, so none of them makes the first frame late |
 
 * **Any end is the end of all:** a logout (`systemctl --user stop graphical-session.target`, which ends the apps before the compositor), a compositor that dies, a login that is ended from outside. `dwerg-session` ends when everything has stopped, and GDM comes back.
 * **The environment is set before the first unit starts,** so nothing starts without `WAYLAND_DISPLAY`. For that the socket has a name of its own, `wayland-dwerg`, and not the next free one. The user's login shell runs first, as in other desktops, so what the profile sets is there too. The number of the login, its seat and its terminal go to the compositor only.
 * **What is set is taken back.** `dwerg-session` writes down each variable with its value from before. At the end each gets that value again, or goes, unless somebody has changed it since. The user's systemd can go on after a logout, and GNOME would find ours otherwise. For the same reason services that were started for this session, which the socket's name in their environment tells, are stopped with it.
 * **The bus has no environment of its own** with `dbus-broker`, which starts its services through systemd. With `dbus-daemon`, services without a unit would not find the display.
 * **The keyring and the ssh agent** are the ones GNOME uses, by their sockets. Chromium and Electron use the keyring only on a desktop they know, so `GNOME_DESKTOP_SESSION_ID` is set, which they and `xdg-open` look at last.
+
+* **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
+* **The compositor's right to `SCHED_RR`** is a capability of its file, which the package's scriptlet gives, since a limit of the login would give it to every program of the user. No child has it. It has two effects: libraries that ask with `secure_getenv` do not see the environment, and no other program of the user may look into the compositor's memory or its open files, so what the report says of those comes from the compositor.
+* **The shell sees the integrated GPU's drivers only** when there are GPUs with different ones, since a program that lists them opens them all. The compositor tells them apart by the kernel's list, without opening any.
+* **NVIDIA's pool of freed buffers** is off for the compositor and the shell, by a file in NVIDIA's own folder for such profiles.
 
 `dev/vm/session` runs all of this with GDM and GNOME in turns.
 
@@ -994,6 +1000,7 @@ protection from the out-of-memory killer it inherits, so that a shell that eats 
 
 It starts it again at once. The new shell gets the model of windows and workspaces in its first message and holds no state
 that is not in settings or the compositor. One that has not bound the shell's protocol 10 s after its start is ended, which counts as a crash.
+**One that hangs** is noticed when the user does something with it: a press, a key or a finger on something of the shell's, or a popup that is to open. Then it gets an `xdg_wm_base.ping`, and is ended when it has not answered after 5 s, which counts as a crash too. At rest it is never asked, so it costs no wakeup.
 After three crashes in a minute it starts without plugins, and the compositor says so in a message it draws itself. In the spike the overview kept animating with the shell killed, and a new shell showed its content 0.7 s after it was
 started, on a host at load 60.
 

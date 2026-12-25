@@ -13,7 +13,7 @@ use std::{
 use zbus::{Connection, export::futures_core::Stream};
 
 use crate::{
-    Failure,
+    Failure, autostart,
     environment::{Variables, assignments, changes, login_lines, parse, write},
     folder, restore,
     systemd::{LoginScreenProxy, ManagerProxy, at_rest, unit},
@@ -109,6 +109,10 @@ async fn run(bus: &Connection, manager: &ManagerProxy<'_>) -> Result<(), Failure
     }
     tracing::info!("the desktop is there");
     register().await;
+    // The desktop is there without them.
+    if let Err(error) = autostart::start(manager).await {
+        tracing::warn!("the programs that start with the desktop did not: {error}");
+    }
     let target = unit(bus, manager, SESSION).await?;
     let mut states = pin!(target.receive_active_state_changed().await);
     let mut state = target.active_state().await?;

@@ -16,6 +16,7 @@ type Listed = (String, String, String, String, String, String, OwnedObjectPath, 
 pub trait Manager {
     fn load_unit(&self, name: &str) -> Result<OwnedObjectPath>;
     fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<Listed>>;
+    fn reload(&self) -> Result<()>;
     fn reset_failed_unit(&self, name: &str) -> Result<()>;
     fn set_environment(&self, assignments: &[String]) -> Result<()>;
     fn start_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;

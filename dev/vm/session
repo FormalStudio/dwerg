@@ -20,6 +20,7 @@ from PIL import Image, ImageChops
 REPO = Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "artifacts/session"
 STILL = {"quiet": 1000, "timeout": 20000}
+CAP_SYS_NICE = 23
 BUS = "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 # Each asks a part of the desktop that the next session has to find as it was, and says a word when that answers.
 PARTS = {
@@ -56,6 +57,8 @@ class Machine:
         # The stand-in of the lab's image has the same name, in a folder that goes first.
         subprocess.run([*self.guest.ssh, "tar -xm --keep-directory-symlink -C / && rm -f /usr/local/share/wayland-sessions/dwerg.desktop"],
                        input=bundle, check=True)
+        scriptlet = (REPO / "packaging/arch/dwerg.install").read_text()
+        self.guest.root(f"cd /\n{scriptlet}\npost_install")
         self.guest.root("loginctl enable-linger lab; until systemctl --user -M lab@ is-active -q default.target; do sleep .1; done")
 
     def user(self, script):
@@ -207,7 +210,63 @@ def without_a_display_it_waits(m):
     m.wait_for_login_screen()
 
 
-TESTS = [dwerg_starts, without_a_display_it_waits, every_end_leaves_nothing, gnome_starts_afterwards]
+def it_goes_before_other_programs(m):
+    """The compositor's main thread, and nothing that it starts."""
+    m.log_in("dwerg")
+    pid = m.user("systemctl --user show -P MainPID dwerg.service")
+    assert m.guest.root(f"pgrep -P {pid} -x dwerg-shell"), "the shell is no child of the compositor"
+    # The sound's threads are before others too, by a right of their own.
+    policies = f"ps -L --pid {pid} --ppid {pid} -o cls=,rtprio=,pid=,lwp= | awk '$1 == \"RR\" || $1 == \"FF\"'"
+    first = [line.split()[:4] for line in m.guest.root(policies).splitlines()]
+    assert first == [["RR", "1", pid, pid]], first
+    rights = m.guest.root("for p in $(pgrep -u lab); do echo $p $(sed -n 's/^CapPrm://p' /proc/$p/status); done").splitlines()
+    first = [one[0] for one in map(str.split, rights) if len(one) == 2 and int(one[1], 16) & 1 << CAP_SYS_NICE]
+    assert first == [pid], first
+    assert m.user(f"stat -c %U /proc/{pid}/fd") == "lab"
+    # What the kernel does when the thread did not rest for 200 ms.
+    m.user(f"kill -XCPU {pid}")
+    m.until("it is ordinary again", f"[ $(ps -p {pid} -o cls=) = TS ]")
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
+def programs_start_with_it(m):
+    """Those of the autostart folder, with their delay, and only those that are for this desktop."""
+    entry = "[Desktop Entry]\nType=Application\nName=%s\nExec=sh -c \"date +%%%%s.%%%%N >/tmp/started-%s; exec sleep 1000\"\n%s\n"
+    kinds = {"now": "", "late-one": "X-GNOME-Autostart-Delay=3", "off": "X-GNOME-Autostart-enabled=false", "gnomes": "OnlyShowIn=GNOME;"}
+    files = "\n".join(f"printf '{entry}' {name} {name} '{more}' >~/.config/autostart/{name}.desktop" for name, more in kinds.items())
+    m.user(f"cd; mkdir -p ~/.config/autostart; {files}")
+    try:
+        m.log_in("dwerg")
+        m.until("both have started", "[ -e /tmp/started-now ] && [ -e /tmp/started-late-one ]")
+        now, late = map(float, m.user("cat /tmp/started-now /tmp/started-late-one").split())
+        assert 2.5 < late - now < 5, late - now
+        assert m.user("ls /tmp/started-*").split() == ["/tmp/started-late-one", "/tmp/started-now"]
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        m.check_nothing_is_left(m.before)
+        assert not m.user("ls -d /run/user/1000/systemd/user/*autostart* 2>/dev/null; pgrep -u lab -x sleep")
+    finally:
+        m.user("; ".join(f"rm -f ~/.config/autostart/{name}.desktop /tmp/started-{name}" for name in kinds))
+
+
+def the_second_gpu_stays_closed(m):
+    """In a machine with two, and no display on the second."""
+    m.guest.root("for one in /sys/class/drm/card1-*/status; do echo off >$one; done; udevadm trigger --subsystem-match=drm")
+    m.log_in("dwerg")
+    second = m.guest.root("cd /sys/class/drm/card1/device/drm; ls -d card* render*").split()
+    for name in ("dwerg", "dwerg-shell"):
+        has = m.guest.root(f"for p in $(pgrep -u lab -x {name}); do ls -l /proc/$p/fd; done | grep -o '/dev/dri/.*' | sort -u")
+        lab.say(f"{name} has {' '.join(has.split()) or 'no GPU'}")
+        assert not {Path(one).name for one in has.split()} & set(second), has
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
+TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, every_end_leaves_nothing,
+         gnome_starts_afterwards]
+WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 
 
 def build():
@@ -228,20 +287,25 @@ def main():
         with lab.Guest(host, "--cold") as guest:
             run.libraries(guest)
     programs = build()
-    with lab.Guest(host, "--cold") as guest:
-        machine = Machine(guest)
-        machine.install(programs)
-        machine.before = machine.environment()
-        for test in TESTS:
-            if args.tests and not any(part in test.__name__ for part in args.tests):
-                continue
-            begin = time.time()
-            try:
-                test(machine)
-            except BaseException:
-                (OUT / "journal").write_text(guest.root("journalctl -b --no-pager -o short-precise"))
-                raise
-            lab.say(f"passed: {test.__name__}, {time.time() - begin:.0f} s")
+    wanted = lambda tests: [t for t in tests if not args.tests or any(part in t.__name__ for part in args.tests)]
+    for tests, options in ((wanted(TESTS), []), (wanted(WITH_TWO_GPUS), ["--gpus 2"])):
+        if tests:
+            with lab.Guest(host, "--cold", *options) as guest:
+                in_guest(guest, programs, tests)
+
+
+def in_guest(guest, programs, tests):
+    machine = Machine(guest)
+    machine.install(programs)
+    machine.before = machine.environment()
+    for test in tests:
+        begin = time.time()
+        try:
+            test(machine)
+        except BaseException:
+            (OUT / "journal").write_text(guest.root("journalctl -b --no-pager -o short-precise"))
+            raise
+        lab.say(f"passed: {test.__name__}, {time.time() - begin:.0f} s")
 
 
 if __name__ == "__main__":

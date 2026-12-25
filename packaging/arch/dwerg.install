@@ -1,0 +1,8 @@
+post_install() {
+    # The compositor's main thread goes before all ordinary ones. No program it starts can.
+    setcap cap_sys_nice=ep usr/bin/dwerg
+}
+
+post_upgrade() {
+    post_install
+}
