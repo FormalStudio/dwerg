@@ -98,6 +98,9 @@ use wayland_protocols::{
         relative_pointer::zv1::client::{
             zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
         },
+        security_context::v1::client::{
+            wp_security_context_manager_v1::WpSecurityContextManagerV1, wp_security_context_v1::WpSecurityContextV1,
+        },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
         },
@@ -714,6 +717,8 @@ keep! {
     WpTearingControlV1,
     WpViewport,
     WpViewporter,
+    WpSecurityContextManagerV1,
+    WpSecurityContextV1,
     XdgActivationTokenV1,
     XdgActivationV1,
     XdgPopup,

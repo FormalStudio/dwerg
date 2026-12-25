@@ -96,6 +96,8 @@ pub struct Question {
     pub serial: u32,
     /// The app, which can be nothing.
     pub app_id: String,
+    /// Whether a sandbox vouches for that. Otherwise the app says it itself.
+    pub vouched: bool,
     /// The shortcut that takes back what is allowed, which can be nothing.
     pub way_back: String,
 }
@@ -224,8 +226,8 @@ impl Desktop {
                 return before != (going, moves);
             }
             // One of a kind that is not known gets no answer.
-            DesktopEvent::Question { serial, about: WEnum::Value(About::Shortcuts), app_id, way_back } => {
-                self.question = Some(Question { serial, app_id, way_back });
+            DesktopEvent::Question { serial, about: WEnum::Value(About::Shortcuts), app_id, vouched, way_back } => {
+                self.question = Some(Question { serial, app_id, vouched: vouched == 1, way_back });
                 return true;
             }
             DesktopEvent::QuestionGone { serial } => {

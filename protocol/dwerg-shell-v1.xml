@@ -954,19 +954,21 @@
         it again, and a new shell gets the question with the same serial after its first done. None is sent while the
         session is locked.
 
-        An app asks while the user is typing into it, so the dialog does not begin with the focus on the button that
-        allows. Escape is a no.
+        An app asks while the user is typing into it, so the dialog does not begin with the focus on a button, and takes
+        no key and no button of the mouse, Escape included, until half a second has gone by without any. The app_id can
+        be as long as a message and hold anything, so it is shown apart from the shell's own words.
       </description>
       <arg name="serial" type="uint" summary="never 0, and not used twice for another question"/>
       <arg name="about" type="uint" enum="question"/>
       <arg name="app_id" type="string"
-           summary="vouched for by the sandbox when the app is in one. Any other app says it itself, or nothing"/>
+           summary="what the app says it is, which can be nothing"/>
+      <arg name="vouched" type="uint" summary="1 when a sandbox vouches for the app_id"/>
       <arg name="way_back" type="string"
            summary="for shortcuts, the shortcut that takes them back, as in Super+Escape. Empty when none is set"/>
     </event>
 
     <event name="question_gone">
-      <description summary="the app is gone or does not want it any more">
+      <description summary="the surface that asked is gone">
         The dialog closes.
       </description>
       <arg name="serial" type="uint"/>

@@ -30,7 +30,7 @@ use smithay::{
 
 use crate::{
     Error, FrameRecord, State,
-    access::Kind,
+    access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
@@ -88,6 +88,8 @@ pub enum Command {
         /// One that answers nothing.
         command: Box<Command>,
     },
+    /// Several in one go, before anything looks at what they have changed.
+    Together(Vec<Command>),
     /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
     KeyLost {
         /// Its number from `linux/input-event-codes.h`.
@@ -534,7 +536,11 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
+                    Client::Sandboxed => Kind::Sandboxed {
+                        engine: None,
+                        app_id: Some("org.example.Sandboxed".into()),
+                        maker: Program { unit: Some("sandbox.scope".into()), ..Program::default() },
+                    },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
@@ -549,6 +555,11 @@ impl State {
                 for _ in 0..times {
                     self.command(Command::clone(&command))?;
                     self.display.flush_clients().map_err(|error| error.to_string())?;
+                }
+            }
+            Command::Together(commands) => {
+                for command in commands {
+                    self.command(command)?;
                 }
             }
             Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),

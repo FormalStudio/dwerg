@@ -7,11 +7,11 @@ use dwerg_protocol::server::dwerg_desktop_v1::{DwergDesktopV1, Question as Wire}
 use dwerg_settings::Action;
 use smithay::reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface};
 
-use super::Kind;
+use super::{Kind, Program};
 use crate::{State, state::ClientState};
 
-/// How often the user is asked for programs of one kind in [`A_WHILE`]. One that takes its wish back and has it again, says
-/// another id each time or connects anew could fill the screen with questions otherwise.
+/// How often the user is asked for one program in [`A_WHILE`] without an answer. One that says another id each time or
+/// connects anew could fill the screen with questions otherwise.
 const MOST_ASKED: usize = 3;
 const A_WHILE: Duration = Duration::from_secs(600);
 
@@ -22,11 +22,22 @@ pub(crate) enum About {
     Shortcuts,
 }
 
-/// Who asks: an app by its id, or the client of one that says none.
+/// Who asks: an app by its id, or the client of one that says none. Any program can call itself what it likes, so an answer
+/// for a name that a sandbox vouches for is none for a program that says the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Who {
     App(String),
+    Vouched(String),
     Client(ClientId),
+}
+
+impl Who {
+    fn id(&self) -> Option<&String> {
+        match self {
+            Self::App(id) | Self::Vouched(id) => Some(id),
+            Self::Client(_) => None,
+        }
+    }
 }
 
 struct Question {
@@ -34,6 +45,7 @@ struct Question {
     serial: u32,
     about: About,
     who: Who,
+    program: Program,
     surface: WlSurface,
 }
 
@@ -45,22 +57,21 @@ pub(crate) struct Questions {
     all: VecDeque<Question>,
     /// The settings come before these.
     answers: Vec<(About, Who, bool)>,
-    /// The programs that asked in the last while, each as often as it did.
-    asked: Vec<(Kind, Time)>,
+    /// The programs that asked in the last while and have no answer, each as often as it did.
+    asked: Vec<(Program, Time)>,
+    /// Who was not asked about last, since that was too often.
+    refused: Option<Who>,
 }
 
 impl State {
     /// Whether the user lets the app of a surface do this. One who has not said gets the question.
     pub(crate) fn is_allowed(&mut self, about: About, surface: &WlSurface) -> bool {
         let Some(who) = self.who(surface) else { return false };
-        let set = match &who {
-            Who::App(id) => self.settings.apps.get(id).and_then(|app| match about {
-                About::Shortcuts => app.all_keys,
-            }),
-            Who::Client(_) => None,
-        };
+        let set = who.id().and_then(|id| self.settings.apps.get(id)).and_then(|app| match about {
+            About::Shortcuts => app.all_keys,
+        });
         let now = self.now();
-        let Questions { all, answers, asked, .. } = &mut self.access.questions;
+        let Questions { all, answers, asked, refused, .. } = &mut self.access.questions;
         let said = answers.iter().find(|(of, by, _)| (*of, by) == (about, &who)).map(|(.., yes)| *yes);
         if let Some(yes) = set.or(said) {
             return yes;
@@ -69,12 +80,16 @@ impl State {
             return false;
         }
         let client = surface.client();
-        let Some(data) = client.as_ref().and_then(|client| client.get_data::<ClientState>()) else { return false };
+        let data = client.as_ref().and_then(|client| client.get_data::<ClientState>());
+        let Some(program) = data.and_then(|data| data.kind.program()) else { return false };
         asked.retain(|(_, at)| now - *at < A_WHILE);
-        if asked.iter().filter(|(kind, _)| *kind == data.kind).count() < MOST_ASKED {
-            asked.push((data.kind.clone(), now));
-            all.push_back(Question { serial: 0, about, who, surface: surface.clone() });
+        if asked.iter().filter(|(of, _)| of == program).count() < MOST_ASKED {
+            asked.push((program.clone(), now));
+            all.push_back(Question { serial: 0, about, who, program: program.clone(), surface: surface.clone() });
             self.ask_next();
+        } else if refused.as_ref() != Some(&who) {
+            tracing::warn!(?about, ?who, ?program, "the user is not asked, since this program has asked too often");
+            *refused = Some(who);
         }
         false
     }
@@ -82,12 +97,12 @@ impl State {
     /// Nothing for what no app is.
     pub(crate) fn who(&self, surface: &WlSurface) -> Option<Who> {
         let client = surface.client()?;
-        let id = match &client.get_data::<ClientState>()?.kind {
-            Kind::Sandboxed { app_id, .. } => app_id.clone().unwrap_or_default(),
-            Kind::App(_) => self.xdg.info(self.xdg.window(&self.base_of(surface))?).app_id,
+        let who = match &client.get_data::<ClientState>()?.kind {
+            Kind::Sandboxed { app_id, .. } => Who::Vouched(app_id.clone().unwrap_or_default()),
+            Kind::App(_) => Who::App(self.xdg.info(self.xdg.window(&self.base_of(surface))?).app_id),
             Kind::Shell | Kind::Lock => return None,
         };
-        Some(if id.is_empty() { Who::Client(client.id()) } else { Who::App(id) })
+        Some(if who.id().is_some_and(String::is_empty) { Who::Client(client.id()) } else { who })
     }
 
     /// Asks the first one, if there is one and nothing is asked already.
@@ -106,14 +121,14 @@ impl State {
             let about = match about {
                 About::Shortcuts => Wire::Shortcuts,
             };
-            let id = if let Who::App(id) = who { id.clone() } else { String::new() };
+            let id = who.id().cloned().unwrap_or_default();
+            let vouched = matches!(who, Who::Vouched(_));
             let back = self.settings.keys.shortcuts(Action::RestoreShortcuts);
-            to.question(*serial, about, id, back.first().map(ToString::to_string).unwrap_or_default());
+            to.question(*serial, about, id, vouched.into(), back.first().map(ToString::to_string).unwrap_or_default());
         }
     }
 
-    /// The app does not want it any more.
-    pub(crate) fn withdraw(&mut self, about: About, surface: &WlSurface) {
+    fn withdraw(&mut self, about: About, surface: &WlSurface) {
         let all = &mut self.access.questions.all;
         let Some(at) = all.iter().position(|one| one.about == about && one.surface == *surface) else { return };
         if let Some(gone) = all.remove(at).filter(|gone| gone.serial != 0) {
@@ -133,13 +148,18 @@ impl State {
     /// The user has answered.
     pub(crate) fn answered(&mut self, serial: u32, yes: bool) {
         let all = &mut self.access.questions.all;
-        let Some(Question { about, who, .. }) = all.pop_front_if(|first| first.serial == serial && serial != 0) else {
+        let Some(Question { about, who, program, .. }) =
+            all.pop_front_if(|first| first.serial == serial && serial != 0)
+        else {
             return;
         };
         let clients = self.display.backend_handle();
         let is_there =
             |who: &Who| if let Who::Client(id) = who { clients.get_client_data(id.clone()).is_ok() } else { true };
-        let answers = &mut self.access.questions.answers;
+        let Questions { answers, asked, .. } = &mut self.access.questions;
+        if let Some(at) = asked.iter().position(|(of, _)| *of == program) {
+            asked.remove(at);
+        }
         answers.retain(|(_, who, _)| is_there(who));
         answers.push((about, who, yes));
         self.ask_next();
