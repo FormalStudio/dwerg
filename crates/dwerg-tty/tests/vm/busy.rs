@@ -40,7 +40,7 @@ fn a_busy_machine_makes_no_frame_late() {
     // There is no GPU in the machine, and Mesa's threads in place of one are ordinary ones.
     let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"]);
     seat.lit(1);
-    assert!(policy().contains("SCHED_RR"), "{}", policy());
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
     let painter = Painter::start(&seat, 0);
     let _load = Load::start();
     std::thread::sleep(Duration::from_secs(1));
@@ -54,8 +54,10 @@ fn a_busy_machine_makes_no_frame_late() {
 fn a_main_thread_that_does_not_rest_is_an_ordinary_one_again() {
     let card = Card::new(1, &[]);
     let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=loop"]);
-    assert!(policy().contains("SCHED_RR"), "{}", policy());
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
     until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
+    // Past the hard limit too, where the kernel would have ended it.
+    std::thread::sleep(Duration::from_secs(1));
     seat.lit(1);
     assert_eq!(seat.displays()["realtime"], false);
 }

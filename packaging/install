@@ -2,8 +2,6 @@
 # Puts the built programs and the session's files into a root, for the package and for the virtual machines:
 #
 #   packaging/install <folder of the programs> <root>
-#
-# The compositor still needs its right to go before other programs, which only root can give: `packaging/arch/dwerg.install`.
 set -eu
 from=$1 root=$2
 here=$(dirname "$0")
