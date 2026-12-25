@@ -289,8 +289,7 @@ fn a_window_and_its_attached_dialogs_are_one_preview() {
     assert_eq!(desktop.extent(w(1)).unwrap().size(), Size::new(500., 400.));
 
     let placement = desktop.placement(o(1), View::Windows).windows;
-    let [first, wide, tall, other] =
-        [1, 2, 3, 4].map(|raw| placement.iter().find(|(id, _)| *id == w(raw)).unwrap().1);
+    let [first, wide, tall, other] = [1, 2, 3, 4].map(|raw| placement.iter().find(|(id, _)| *id == w(raw)).unwrap().1);
     let scale = first.width / 300.;
     for (rect, size) in [(wide, (500., 100.)), (tall, (100., 400.))] {
         assert!((rect.width - size.0 * scale).abs() < 1e-6 && (rect.height - size.1 * scale).abs() < 1e-6);
