@@ -124,6 +124,13 @@ pub enum Follow {
     Centre,
 }
 
+impl Tiling {
+    /// The layout for the workspace with a number. The first one counts.
+    pub(crate) fn of_number(&self, number: u32) -> Option<&'static dyn Layout> {
+        self.workspaces.iter().find(|(of, _)| *of == number).map(|(_, layout)| *layout)
+    }
+}
+
 impl Default for Tiling {
     fn default() -> Self {
         Self {

@@ -474,6 +474,8 @@ pub struct Report {
     pub tearing: Vec<u32>,
     /// The caret of the text field in use, on the desktop: left, top, width and height.
     pub caret: Option<[f64; 4]>,
+    /// The layout of each workspace, by its name in the settings.
+    pub layouts: Vec<(u32, String)>,
     /// How many nodes and how many progresses the scene has.
     pub scene: (usize, usize),
     /// The frames since the last reset.
@@ -580,6 +582,12 @@ impl From<&FrameRecord> for Frame {
 }
 
 impl State {
+    fn layouts_of_workspaces(&self) -> Vec<(u32, String)> {
+        let layout = self.desktop.layout();
+        let all = layout.outputs().flat_map(|output| layout.workspaces(output.id));
+        all.filter_map(|of| Some((of.id.raw(), layout.layout(of.id)?.name().to_owned()))).collect()
+    }
+
     pub(crate) fn open_control(&mut self, path: &Path) -> Result<(), Error> {
         self.frames.log = Some(Log::default());
         self.listen(path, |state, stream| {
@@ -921,6 +929,7 @@ impl State {
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
+            layouts: self.layouts_of_workspaces(),
             scene: self.scene.size(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),

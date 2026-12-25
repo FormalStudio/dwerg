@@ -332,7 +332,7 @@ impl Desktop {
         };
         let displays = matches!(command, Command::SetOutputs(_));
         match command {
-            Command::SetRules(rules) => self.rules = rules,
+            Command::SetRules(rules) => self.set_rules(rules),
             Command::SetOutputs(outputs) => {
                 self.set_outputs(outputs);
                 self.workspaces_return(&before);

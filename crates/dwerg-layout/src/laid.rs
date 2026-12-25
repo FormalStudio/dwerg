@@ -8,15 +8,16 @@ use std::{
 
 use crate::{
     Arrangement, Ask, Axis, Column, Desktop, Displays, Edges, Event, Extent, Field, Follow, Free, Given, Insets,
-    Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Scroll, Side, Size, Spot, Step, Tile,
+    Layout, Level, Node, Occupant, Output, OutputId, Place, Point, Rect, Rules, Scroll, Side, Size, Spot, Step, Tile,
     WindowId, WorkspaceId, tiles::nearest,
 };
 
 /// The windows of a workspace, laid out.
 #[derive(Clone, Debug)]
 pub(crate) struct Laid {
-    /// What the user chose for this workspace.
-    chosen: Option<&'static dyn Layout>,
+    /// What the user chose for this workspace, or to have it as its display, the last one at the end. Where the settings
+    /// have a layout for its number, only what they do not say yet.
+    chosen: Vec<Option<&'static dyn Layout>>,
     /// One that cannot answer, and who does in its place.
     stand_in: Option<(&'static dyn Layout, &'static dyn Layout)>,
     layout: &'static dyn Layout,
@@ -127,7 +128,7 @@ pub(crate) struct Luggage {
 impl Default for Laid {
     fn default() -> Self {
         Self {
-            chosen: None,
+            chosen: Vec::new(),
             stand_in: None,
             layout: &Free,
             order: Vec::new(),
@@ -268,9 +269,25 @@ impl Desktop {
         self.laid.get(&workspace).map(|laid| laid.layout)
     }
 
-    /// Whether that was chosen for this workspace with [`Command::SetLayout`].
-    pub fn has_own_layout(&self, workspace: WorkspaceId) -> bool {
-        self.laid.get(&workspace).is_some_and(|laid| laid.chosen.is_some())
+    /// The layout that is for this workspace alone, by a choice with [`Command::SetLayout`] or by its number in the
+    /// settings. Without one it has that of its display.
+    pub fn own_layout(&self, workspace: WorkspaceId) -> Option<&'static dyn Layout> {
+        self.own_with(workspace, &self.laid.get(&workspace)?.chosen)
+    }
+
+    fn own_with(&self, on: WorkspaceId, chosen: &[Option<&'static dyn Layout>]) -> Option<&'static dyn Layout> {
+        chosen.last().copied().unwrap_or_else(|| self.rules.tiling.of_number(self.number(on)?))
+    }
+
+    /// The number a workspace has in the settings. Only with a fixed count it has one that stays.
+    pub fn number(&self, workspace: WorkspaceId) -> Option<u32> {
+        let output = self.output_of(workspace);
+        let place = match (self.rules.displays, self.rules.count.fixed()?) {
+            (Displays::Separate, count) => self.workspaces.iter().take(count).position(|w| w.id == workspace),
+            (Displays::Primary, _) if output != self.primary() => None,
+            _ => self.workspaces(output).position(|w| w.id == workspace),
+        };
+        place.map(|at| at as u32 + 1)
     }
 
     /// How the windows of a workspace share it.
@@ -426,19 +443,12 @@ impl Desktop {
     }
 
     /// The layout a workspace is to have by the user's choice and the settings.
-    fn layout_for(&self, on: WorkspaceId, chosen: Option<&'static dyn Layout>) -> &'static dyn Layout {
+    fn layout_for(&self, on: WorkspaceId, chosen: &[Option<&'static dyn Layout>]) -> &'static dyn Layout {
         let (tiling, output) = (&self.rules.tiling, self.output_of(on));
-        let place = match (self.rules.displays, self.rules.count.fixed()) {
-            (_, None) => None,
-            (Displays::Separate, Some(count)) => self.workspaces.iter().take(count).position(|w| w.id == on),
-            (Displays::Primary, _) if output != self.primary() => None,
-            _ => self.workspaces(output).position(|w| w.id == on),
-        };
-        let numbered = tiling.workspaces.iter().find(|(number, _)| Some(*number as usize) == place.map(|at| at + 1));
         // Windows that wait for an output have the layout of the one they were on.
         let output = if output == OutputId::UNSEEN { self.unseen } else { output };
         let display = tiling.displays.iter().find(|(id, _)| *id == output);
-        chosen.or(numbered.map(|(_, layout)| *layout)).or(display.map(|(_, l)| *l)).unwrap_or(tiling.layout)
+        self.own_with(on, chosen).or(display.map(|(_, layout)| *layout)).unwrap_or(tiling.layout)
     }
 
     /// What there is to know of a workspace.
@@ -563,7 +573,7 @@ impl Desktop {
                 && self.rules == before.rules
                 && self.output_under(on) == before.output_under(on)
                 && laid.now.area == Some(self.area(on))
-                && laid.wanted() == self.layout_for(on, laid.chosen)
+                && laid.wanted() == self.layout_for(on, &laid.chosen)
                 && (is_free(laid.layout) || used() == laid.now.followed);
             if !same {
                 touched.insert(on);
@@ -591,7 +601,7 @@ impl Desktop {
     }
 
     fn lay(&self, on: WorkspaceId, laid: &mut Laid, along: &[Luggage], before: &Self) {
-        let wanted = self.layout_for(on, laid.chosen);
+        let wanted = self.layout_for(on, &laid.chosen);
         laid.stand_in = laid.stand_in.filter(|(of, _)| *of == wanted);
         let layout = laid.stand_in.map_or(wanted, |(_, by)| by);
         let (changed, free) = (laid.layout != layout, is_free(layout));
@@ -750,14 +760,39 @@ impl Desktop {
     }
 
     pub(crate) fn choose_layout(&mut self, on: WorkspaceId, layout: Option<&'static dyn Layout>) {
-        if let Some(laid) = self.laid.get_mut(&on).filter(|laid| laid.chosen != layout) {
-            Arc::make_mut(laid).chosen = layout;
+        if self.own_layout(on) == layout {
+            return;
+        }
+        let is_numbered = self.number(on).is_some();
+        let Some(laid) = self.laid.get_mut(&on).map(Arc::make_mut) else { return };
+        if is_numbered {
+            laid.chosen.retain(|before| *before != layout);
+            laid.chosen.push(layout);
+        } else {
+            laid.chosen = layout.map(Some).into_iter().collect();
+        }
+    }
+
+    /// Takes other rules. What the settings say of a numbered workspace takes the place of a choice made before, unless
+    /// they are only behind with that: then they say what they did, or an earlier choice.
+    pub(crate) fn set_rules(&mut self, rules: Rules) {
+        let said = |desktop: &Self, on| desktop.number(on).map(|number| desktop.rules.tiling.of_number(number));
+        let chosen: Vec<_> = self.laid.iter().filter(|(_, laid)| !laid.chosen.is_empty()).map(|(on, _)| *on).collect();
+        let before: Vec<_> = chosen.into_iter().map(|on| (on, said(self, on))).collect();
+        self.rules = rules;
+        for (on, before) in before {
+            let Some(now) = said(self, on) else { continue };
+            let Some(laid) = self.laid.get_mut(&on) else { continue };
+            let is_behind = before == Some(now) || laid.chosen.contains(&now);
+            if laid.chosen.last() == Some(&now) || !is_behind {
+                Arc::make_mut(laid).chosen.clear();
+            }
         }
     }
 
     /// Lets another layout go on with the arrangement that is there.
     pub(crate) fn take_over(&mut self, on: WorkspaceId, layout: &'static dyn Layout) {
-        let Some(wanted) = self.laid.get(&on).map(|laid| self.layout_for(on, laid.chosen)) else { return };
+        let Some(wanted) = self.laid.get(&on).map(|laid| self.layout_for(on, &laid.chosen)) else { return };
         let Some(laid) = self.laid.get_mut(&on).map(Arc::make_mut) else { return };
         // Free windows and an arrangement have nothing to hand on to each other.
         if is_free(laid.layout) != is_free(layout) || is_free(wanted) != is_free(layout) {

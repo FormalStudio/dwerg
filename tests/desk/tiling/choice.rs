@@ -426,3 +426,78 @@ fn through_all_layouts_and_back_every_window_is_as_it_was() {
         assert!(place(&tiles.desk, number)[2] < 1280., "{number}");
     }
 }
+
+/// What the shell was asked to write, by the number of the workspace.
+fn saves(tiles: &mut Tiles) -> Vec<(u32, Option<String>)> {
+    tiles.shell.sync();
+    let all = tiles.shell.told(&tiles.model).into_iter().filter(|told| told.starts_with("SaveWorkspaceLayout"));
+    let number = |told: &str| told.split_once("number: ").unwrap().1.split(',').next().unwrap().parse().unwrap();
+    all.map(|told| (number(told), told.split('"').nth(1).map(ToOwned::to_owned))).collect()
+}
+
+#[test]
+fn a_choice_for_a_numbered_workspace_is_to_be_written_and_no_other() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let workspace = shown(&mut tiles, 1);
+    choose(&mut tiles, &[T]);
+    assert_eq!((told(&mut tiles, workspace), saves(&mut tiles)), (("dwindle".into(), true), vec![]));
+
+    // With a number the settings say what it has, and they say nothing yet.
+    let settings = |tiles: &Tiles, more: &str| {
+        tiles.desk.control(&Command::Settings { toml: format!("workspaces.count = 3\n{more}") });
+    };
+    settings(&tiles, "");
+    assert_eq!(told(&mut tiles, workspace), ("free".into(), false));
+    choose(&mut tiles, &[T]);
+    let mut wanted = vec![(1, Some("dwindle".to_owned()))];
+    assert_eq!((told(&mut tiles, workspace), saves(&mut tiles)), (("dwindle".into(), true), wanted.clone()));
+    // Something else in the file changes before that is there.
+    settings(&tiles, "tiling.gap = 8");
+    assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), true));
+    settings(&tiles, "[[workspaces.layout]]\nworkspace = 1\nlayout = \"dwindle\"");
+    assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), true));
+    // By hand.
+    settings(&tiles, "[[workspaces.layout]]\nworkspace = 1\nlayout = \"scrolling\"");
+    assert_eq!((told(&mut tiles, workspace), saves(&mut tiles)), (("scrolling".into(), true), wanted.clone()));
+
+    // As its display, which it is asked for twice.
+    for _ in 0..2 {
+        tiles.model.set_workspace_layout(workspace, None);
+    }
+    wanted.push((1, None));
+    assert_eq!((told(&mut tiles, workspace), saves(&mut tiles)), (("free".into(), false), wanted.clone()));
+    let third = |told: &&str| told.starts_with("Workspace {") && told.contains("index: 2,");
+    let third = tiles.shell.told(&tiles.model).into_iter().rfind(third).unwrap();
+    let third = third.split(['{', ',', ':']).nth(2).unwrap().trim().parse().unwrap();
+    tiles.model.set_workspace_layout(third, Some("scrolling".into()));
+    let number = saves(&mut tiles).last().unwrap().clone();
+    assert_eq!(number, (3, Some("scrolling".into())));
+}
+
+#[test]
+fn the_menu_of_the_desktop_waits_for_a_dialog_and_the_lock() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 0);
+    let menus = |tiles: &mut Tiles| {
+        tiles.desk.control(&Command::Pointer { x: 900., y: 700. });
+        for pressed in [true, false] {
+            tiles.desk.control(&Command::Button { code: RIGHT_BUTTON, pressed });
+        }
+        tiles.shell.sync();
+        tiles.shell.told(&tiles.model).iter().filter(|told| told.starts_with("DesktopMenu")).count()
+    };
+    assert_eq!(menus(&mut tiles), 1);
+    let dialog = tiles.shell.part(Role::Dialog, "question", None, (100, 100));
+    tiles.shell.fill(&dialog, (100, 100), GREEN);
+    dialog.role.open();
+    dialog.surface.commit();
+    tiles.shell.sync();
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 1, "a dialog is open");
+    dialog.role.close();
+    tiles.shell.sync();
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 2);
+    tiles.desk.control(&Command::Lock(true));
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 2, "the session is locked");
+}
