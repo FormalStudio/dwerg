@@ -5,8 +5,8 @@ use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Serial,
-    wayland::shell::xdg::ToplevelSurface,
 };
 
 use super::{acts::way, snap::Snap};
@@ -142,9 +142,9 @@ fn near(rect: Rect, at: Point) -> Edges {
 
 impl State {
     /// An app gives a window to the hand that pressed on it, or its border at these sides.
-    pub(crate) fn window_taken(&mut self, toplevel: &ToplevelSurface, serial: Serial, sides: Option<Edges>) {
-        let window = self.xdg.window(toplevel.wl_surface());
-        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial, toplevel.wl_surface())) {
+    pub(crate) fn window_taken(&mut self, root: &WlSurface, serial: Serial, sides: Option<Edges>) {
+        let window = self.xdg.window(root);
+        if let Some((window, (holder, from, at))) = window.zip(self.holder_of(serial, root)) {
             self.take_window(window, sides, holder, from);
             self.window_dragged(at);
         }
@@ -201,6 +201,11 @@ impl State {
     /// Whether a window or its border is in the hand, so that no surface hears of the pointer.
     pub(crate) fn has_window(&self) -> bool {
         self.wm.hold.is_some()
+    }
+
+    /// Whether this window is in a hand, or its border.
+    pub(crate) fn is_in_hand(&self, window: WindowId) -> bool {
+        self.wm.hold.as_ref().is_some_and(|hold| hold.window == window)
     }
 
     /// Whether it is in this hand.

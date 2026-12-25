@@ -40,6 +40,17 @@ use crate::{
     xdg::Wish,
 };
 
+/// How the window manager for X11 breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum X11Fault {
+    /// While the state of a window is held.
+    Panic,
+    /// In the next request of Xwayland.
+    NextRequest,
+    /// It waits for ever.
+    Hang,
+}
+
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -297,6 +308,8 @@ pub enum Command {
         /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
         plane: Option<(u64, Vec<u64>)>,
     },
+    /// Break the window manager for X11 in the middle of its work.
+    BreakX11(X11Fault),
     /// Read large pictures in a thread, as with a real display.
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
@@ -487,6 +500,8 @@ pub struct Report {
     pub caret: Option<[f64; 4]>,
     /// The layout of each workspace, by its name in the settings.
     pub layouts: Vec<(u32, String)>,
+    /// What belongs into `DISPLAY`.
+    pub x11: Option<String>,
     /// How many nodes and how many progresses the scene has.
     pub scene: (usize, usize),
     /// The frames since the last reset.
@@ -887,6 +902,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
+            Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::DrawAfresh => {
@@ -971,6 +987,7 @@ impl State {
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
             timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             layouts: self.layouts_of_workspaces(),
+            x11: self.x11.name(),
             scene: self.scene.size(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
