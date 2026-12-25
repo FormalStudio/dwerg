@@ -147,6 +147,11 @@ impl Outputs {
         self.entries.keys().copied().collect()
     }
 
+    /// Whether the display of an output is gone and waited for, so that nothing on it can be seen.
+    pub(crate) fn is_held(&self, id: OutputId) -> bool {
+        self.held.holds(id)
+    }
+
     /// Whether an output is on its way and not in the layout.
     pub(crate) fn is_new(&self, id: OutputId) -> bool {
         self.entries.get(&id).is_some_and(|entry| entry.coming.is_some()) && !self.held.holds(id)

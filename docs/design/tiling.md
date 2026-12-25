@@ -139,7 +139,7 @@ Over the tiles, wherever the user puts them, and with everything a free window c
 It is decided at the window's first commit, which has no picture yet, because its size is sent right after it. By then an app has said its parent, its limits and its name. An X11 window is asked when it wants to be shown. It is decided again when a window becomes a dialog.
 Later limits change nothing: some apps fix their size for a moment at the start, and a window in use must not jump out of its place.
 
-A dialog lies over the middle of its parent and moves with it when the strip moves. Every other floating window stays on the screen.
+A dialog lies over the middle of its parent and moves with it when the strip moves, unless the user keeps it above others or on every workspace. Every other floating window stays on the screen.
 
 ### Fullscreen, maximised, minimised
 
@@ -154,7 +154,7 @@ A tile is never smaller than the window's smallest size, and never than 200 by 1
 
 * **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If no half is large enough, the others make room: it splits the focused place, and all shares give way down to the smallest sizes.
   Only if that is not enough either does it get its leaf beside the focused one and is absent: it floats until there is room.
-* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, the one opened last first, until the rest fits, and return to their leaves when there is room.
+* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, and return to their leaves when there is room. Room is given from the oldest window on: each keeps its place if it fits beside those that have one already. So one window that is too large for the screen floats alone, and the younger ones stay.
 * **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that has no room under the others of its column has a column of its own right after it, whatever took the room: a limit that changed, a lower display, or its return from being minimised.
   `resolve` does this and the arrangement does not change, so the column is whole again when there is room. Once the user moves or resizes something in the strip, the columns stay as they are seen then. A window that is taller than the area floats.
 * **Whoever is moved gives way.** A key or a drop that would cost another window its place does nothing, and a dropped window goes back to where it was; the places it cannot have are not offered while it is dragged. In a strip a window that is dropped on a column without room for it gets a column of its own beside it.
@@ -205,6 +205,8 @@ The strip and the workspaces lie on one line, which is what GNOME's sideways wor
 4. **A swipe that begins at the end and goes on outward switches the workspace.** "At the end" means where the strip is going to rest and not where it is: after a flick to the last column a second flick outward switches at once, also while the strip is still on its way. It goes on to its end by itself while the workspace follows the finger.
    With a strip that fits the screen both ends are here, so it is GNOME's swipe.
 5. **Fingers that go down on a moving strip catch it** and move it on from where it is. Only outward, on a strip that is on its way to its end, do they switch the workspace. The first direction decides, by the distance at which every swipe chooses its axis.
+6. **A swipe that is taken away,** as when a fourth finger comes down, puts the strip back and leaves the focus.
+7. **`touchpad.natural-scroll = false` turns every swipe of the desktop round,** as in GNOME. An app hears what the fingers did.
 
 With `workspaces.displays = "primary"` a secondary display has one workspace, so nothing follows its strip: it gives way on both sides and stops there, with the wallpaper beyond it. The workspaces of the primary display do not move by a swipe over another one, as in GNOME.
 
@@ -218,7 +220,7 @@ Super with the wheel stays GNOME's switch between workspaces.
 * **A window is drawn on its workspace's output only.** The scene has a tree for each output, so nothing of the strip can appear on the next display. A free window that lies over two displays is drawn on both, which 2C builds, and it asks the model which of
   the two it has. It never decides by where the rectangle lies.
 * **During a switch between workspaces** a strip is clipped to its own workspace. A clip as large as the output must not end scanout.
-* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. When the fingers go down or a key moves the view, the windows it can reach are woken at once.
+* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. A window is woken before it is seen: when a key moves the view, what lies on the way, and under the fingers what is less than a width away.
 * **After 3 s without a pixel** a window is told `suspended`, on hidden workspaces and minimised as well. That is GNOME's time.
 * **A window that is being recorded** counts as seen (3B).
 * **While the strip moves** a thin bar at the lower edge shows the columns and the part in view, and goes a second later, like GTK's scroll bars. A window that opens out of view without the focus lights its part of the bar.

@@ -217,43 +217,36 @@ pub(super) static ROWS: &[Row] = &[
     row(ToggleMaximised, "toggle-maximised", "Maximize or Restore Window", OnWindows, &["Alt+F10"])
         .gnome(Gnome::whole(wm!("toggle-maximized"))),
     row(Fullscreen, "fullscreen", "Fullscreen", OnWindows, &[]).gnome(Gnome::whole(wm!("toggle-fullscreen"))),
-    row(Move, "move", "Move Window with the Keyboard", OnWindows, &["Alt+F7"])
-        .gnome(Gnome::whole(wm!("begin-move")))
-        .waits("2C"),
+    row(Move, "move", "Move Window with the Keyboard", OnWindows, &["Alt+F7"]).gnome(Gnome::whole(wm!("begin-move"))),
     row(Resize, "resize", "Resize Window with the Keyboard", OnWindows, &["Alt+F8"])
-        .gnome(Gnome::whole(wm!("begin-resize")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("begin-resize"))),
     row(WindowMenu, "window-menu", "Window Menu", OnWindows, &["Alt+space"])
-        .gnome(Gnome::whole(wm!("activate-window-menu")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("activate-window-menu"))),
     free(Tile(Side::Left), "tile-left", "Tile Window at the Left", &["Super+Left", "Super+KP_4"])
         .gnome(Gnome::beside(mutter!("toggle-tiled-left"), &["Super+KP_4"])),
     free(Tile(Side::Right), "tile-right", "Tile Window at the Right", &["Super+Right", "Super+KP_6"])
         .gnome(Gnome::beside(mutter!("toggle-tiled-right"), &["Super+KP_6"])),
-    free(Tile(Side::Up), "tile-top", "Tile Window at the Top", &["Super+KP_8"]).waits("2C"),
-    free(Tile(Side::Down), "tile-bottom", "Tile Window at the Bottom", &["Super+KP_2"]).waits("2C"),
-    free(TileCorner(Corner::TopLeft), "tile-top-left", "Tile Window at the Top Left", &["Super+KP_7"]).waits("2C"),
-    free(TileCorner(Corner::TopRight), "tile-top-right", "Tile Window at the Top Right", &["Super+KP_9"]).waits("2C"),
-    free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"])
-        .waits("2C"),
-    free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"])
-        .waits("2C"),
+    free(Tile(Side::Up), "tile-top", "Tile Window at the Top", &["Super+KP_8"]),
+    free(Tile(Side::Down), "tile-bottom", "Tile Window at the Bottom", &["Super+KP_2"]),
+    free(TileCorner(Corner::TopLeft), "tile-top-left", "Tile Window at the Top Left", &["Super+KP_7"]),
+    free(TileCorner(Corner::TopRight), "tile-top-right", "Tile Window at the Top Right", &["Super+KP_9"]),
+    free(TileCorner(Corner::BottomLeft), "tile-bottom-left", "Tile Window at the Bottom Left", &["Super+KP_1"]),
+    free(TileCorner(Corner::BottomRight), "tile-bottom-right", "Tile Window at the Bottom Right", &["Super+KP_3"]),
     // Tiling layouts
     row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]).waits("2S"),
-    row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]).waits("2S"),
-    tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]).waits("2S"),
-    tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]).waits("2S"),
-    tiled(Focus(Side::Up), "focus-up", "Focus Window Above", &["Super+Up"]).waits("2S"),
-    tiled(Focus(Side::Down), "focus-down", "Focus Window Below", &["Super+Down"]).waits("2S"),
-    tiled(IntoColumn(Side::Left), "into-column-left", "Into the Column at the Left", &["Super+Ctrl+Left"]).waits("2S"),
-    tiled(IntoColumn(Side::Right), "into-column-right", "Into the Column at the Right", &["Super+Ctrl+Right"])
-        .waits("2S"),
-    tiled(NextSize, "next-size", "Next Window Size", &["Super+r"]).waits("2S"),
-    tiled(PreviousSize, "previous-size", "Previous Window Size", &["Super+Shift+r"]).waits("2S"),
-    row(MoveTo(Side::Left), "move-left", "Move Window Left", OnWindows, &["Super+Shift+Left"]).waits("2S"),
-    row(MoveTo(Side::Right), "move-right", "Move Window Right", OnWindows, &["Super+Shift+Right"]).waits("2S"),
-    row(MoveTo(Side::Up), "move-up", "Move Window Up", OnWindows, &["Super+Shift+Up"]).waits("2S"),
-    row(MoveTo(Side::Down), "move-down", "Move Window Down", OnWindows, &["Super+Shift+Down"]).waits("2S"),
+    row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),
+    tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]),
+    tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]),
+    tiled(Focus(Side::Up), "focus-up", "Focus Window Above", &["Super+Up"]),
+    tiled(Focus(Side::Down), "focus-down", "Focus Window Below", &["Super+Down"]),
+    tiled(IntoColumn(Side::Left), "into-column-left", "Into the Column at the Left", &["Super+Ctrl+Left"]),
+    tiled(IntoColumn(Side::Right), "into-column-right", "Into the Column at the Right", &["Super+Ctrl+Right"]),
+    tiled(NextSize, "next-size", "Next Window Size", &["Super+r"]),
+    tiled(PreviousSize, "previous-size", "Previous Window Size", &["Super+Shift+r"]),
+    row(MoveTo(Side::Left), "move-left", "Move Window Left", OnWindows, &["Super+Shift+Left"]),
+    row(MoveTo(Side::Right), "move-right", "Move Window Right", OnWindows, &["Super+Shift+Right"]),
+    row(MoveTo(Side::Up), "move-up", "Move Window Up", OnWindows, &["Super+Shift+Up"]),
+    row(MoveTo(Side::Down), "move-down", "Move Window Down", OnWindows, &["Super+Shift+Down"]),
     row(
         ToDisplay(Side::Left),
         "to-display-left",
@@ -261,8 +254,7 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Left"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-left")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-left"))),
     row(
         ToDisplay(Side::Right),
         "to-display-right",
@@ -270,11 +262,9 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Right"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-right")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-right"))),
     row(ToDisplay(Side::Up), "to-display-up", "Move Window to the Display Above", OnWindows, &["Super+Ctrl+Shift+Up"])
-        .gnome(Gnome::whole(wm!("move-to-monitor-up")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("move-to-monitor-up"))),
     row(
         ToDisplay(Side::Down),
         "to-display-down",
@@ -282,8 +272,7 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Down"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-down")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-down"))),
     row(RotationLock, "rotation-lock", "Lock Rotation", OverPopups, &["Super+o", "XF86RotationLockToggle"])
         .gnome(Gnome::fixed(media!("rotate-video-lock", "rotate-video-lock-static")))
         .waits("2C"),

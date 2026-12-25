@@ -1,0 +1,176 @@
+//! The menu of a window, by the real shell.
+
+use dwerg_comp::control::{Command, Level, Report};
+use dwerg_test::golden;
+
+use crate::stage::*;
+
+const SPACE: u32 = 57;
+const SUPER: u32 = 125;
+
+fn is_open(report: &Report) -> bool {
+    report.surfaces.iter().any(|surface| surface.name == "window-menu" && surface.open)
+}
+
+fn open_by_key(stage: &Stage) {
+    stage.desk.control(&Command::Key { code: ALT, pressed: true });
+    stage.press(SPACE);
+    stage.desk.control(&Command::Key { code: ALT, pressed: false });
+    stage.rest(is_open);
+    stage.settle();
+}
+
+fn state(stage: &Stage) -> [f64; 4] {
+    stage.desk.report().places[0].1
+}
+
+#[test]
+fn it_opens_at_the_window_and_does_what_its_rows_say() {
+    let scene = Scene { outputs: &["960x640", "960x640"], windows: &["Notes"], ..Scene::default() };
+    let stage = scene.open();
+    let own = state(&stage);
+    open_by_key(&stage);
+    golden!("shell", "window-menu", stage.desk.capture(1));
+    stage.key(ESCAPE);
+    stage.settle();
+    assert!(stage.desk.report().surfaces.iter().all(|surface| surface.name != "window-menu"), "it is made anew");
+
+    open_by_key(&stage);
+    stage.key(DOWN);
+    stage.key(ENTER);
+    stage.settle();
+    assert_eq!(state(&stage)[2], 960., "it is maximized");
+    open_by_key(&stage);
+    golden!("shell", "window-menu-maximized", stage.desk.capture(1));
+    stage.key(DOWN);
+    stage.key(ENTER);
+    stage.settle();
+    assert_eq!(state(&stage), own);
+
+    // Its last row but one goes to the other display.
+    open_by_key(&stage);
+    stage.key(UP);
+    stage.key(UP);
+    stage.key(ENTER);
+    stage.settle();
+    assert!(state(&stage)[0] >= 960.);
+}
+
+#[test]
+fn it_opens_under_the_pointer_and_a_press_outside_closes_it() {
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let before = stage.desk.capture(1);
+    let [left, top, ..] = state(&stage);
+    stage.point(left + 200., top + 50.);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+    stage.click(RIGHT_BUTTON);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: false });
+    stage.rest(is_open);
+    stage.settle();
+    let [x, y, ..] = changed(&before, &stage.desk.capture(1));
+    assert!((x - (left as i64 + 200)).abs() <= 8 && (y - (top as i64 + 50)).abs() <= 8, "{x} {y}");
+    stage.point(20., 600.);
+    stage.click(LEFT);
+    stage.settle();
+    assert!(stage.desk.capture(1) == before);
+}
+
+#[test]
+fn it_goes_with_its_window() {
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let own = state(&stage);
+    open_by_key(&stage);
+    stage.key(DOWN);
+    stage.windows[0].toplevel.set_maximized();
+    stage.app.sync();
+    stage.settle();
+    assert_eq!(state(&stage)[2], 960.);
+    stage.key(ENTER);
+    stage.settle();
+    assert_eq!(state(&stage), own, "the row says and does the other thing by now");
+
+    open_by_key(&stage);
+    let _other = stage.app.window("org.example.Other", (200, 100), 0xff40_4040);
+    stage.app.sync();
+    stage.rest(|report| !is_open(report));
+    stage.settle();
+    assert!(!is_open(&stage.desk.report()), "another one is in use");
+}
+
+#[test]
+fn it_closes_with_its_window() {
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    open_by_key(&stage);
+    stage.windows[0].toplevel.destroy();
+    stage.app.sync();
+    stage.settle();
+    assert!(!is_open(&stage.desk.report()));
+}
+
+#[test]
+fn two_presses_right_after_each_other_leave_one_menu() {
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let press = |code, pressed| Command::Key { code, pressed };
+    let twice = [(ALT, true), (SPACE, true), (SPACE, false), (SPACE, true), (SPACE, false), (ALT, false)];
+    stage.desk.control(&Command::Together(twice.map(|(code, pressed)| press(code, pressed)).into()));
+    stage.rest(is_open);
+    stage.settle();
+    let menus = stage.desk.report().surfaces.iter().filter(|surface| surface.name == "window-menu").count();
+    assert!(menus == 1 && is_open(&stage.desk.report()));
+}
+
+/// Whether the window of the scene is seen at its middle.
+fn is_seen(stage: &Stage) -> bool {
+    let [left, top, width, height] = state(stage);
+    let picture = stage.desk.capture(1);
+    let at = ((top + height / 2.) as usize * picture.width as usize + (left + width / 2.) as usize) * 4;
+    picture.pixels[at..at + 3] == [0x80; 3]
+}
+
+#[test]
+fn each_row_is_what_it_says() {
+    const NEXT: u32 = 109;
+    let choose = |stage: &Stage, row: usize| {
+        open_by_key(stage);
+        (0..row).for_each(|_| stage.key(DOWN));
+        stage.key(ENTER);
+        stage.settle();
+    };
+    let go = |stage: &Stage, code: u32| {
+        stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+        stage.press(code);
+        stage.desk.control(&Command::Key { code: SUPER, pressed: false });
+        stage.settle();
+    };
+    // Always on Top: another window that opens there comes to lie behind it.
+    let mut stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 4);
+    let [left, top, ..] = state(&stage);
+    let wish = |place| Command::Wish {
+        app: "org.example.Other".into(),
+        place: Some(place),
+        level: Level::Normal,
+        listed: true,
+        focus: true,
+    };
+    stage.desk.control(&wish((left, top)));
+    let _other = stage.app.window("org.example.Other", (400, 300), 0xff20_2020);
+    stage.app.sync();
+    stage.settle();
+    assert!(is_seen(&stage));
+    go(&stage, NEXT);
+    assert!(!is_seen(&stage), "it is on one workspace");
+
+    // Always on Visible Workspace.
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 5);
+    go(&stage, NEXT);
+    assert!(is_seen(&stage));
+
+    // Move to Workspace Right.
+    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    choose(&stage, 6);
+    assert!(!is_seen(&stage));
+    go(&stage, NEXT);
+    assert!(is_seen(&stage));
+}

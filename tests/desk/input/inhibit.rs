@@ -2,6 +2,7 @@
 
 use std::os::fd::AsFd as _;
 
+use dwerg_comp::control::Swipe;
 use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1};
 use dwerg_test::{Client, Role};
 use wayland_client::{Connection, Proxy as _};
@@ -151,6 +152,41 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     click(&desk, 150., 150.);
     assert!(has_all(&mut app, &inhibitor));
     assert_eq!(shell.asked(), []);
+}
+
+/// The way of the fingers from one column to another is one of the user as well.
+#[test]
+fn an_app_that_the_user_comes_back_to_with_a_swipe_gets_all_keys_again() {
+    let desk = Desk::start(&["640x480@60"]);
+    settings(&desk, "tiling.layout = \"scrolling\"");
+    let mut shell = follower(&desk);
+    let [mut app, mut other] = [app(&desk), app(&desk)];
+    let column = |app: &mut App, name: &str| {
+        let window = app.bare_window();
+        window.toplevel.set_app_id(name.into());
+        app.paint(&window.surface, (100, 100), GREEN);
+        window.surface.commit();
+        app.sync();
+        window
+    };
+    column(&mut other, "org.example.Other");
+    let window = column(&mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Allow);
+    press(&desk, &[SUPER, ESCAPE]);
+    column(&mut other, "org.example.Other");
+    column(&mut other, "org.example.Other");
+    desk.advance(ms(1000));
+    assert!(!has_all(&mut app, &inhibitor));
+    app.forget();
+    // From the last two of four to the first two.
+    desk.swipe(Swipe::Begin { fingers: 3 });
+    desk.swipe_by((600., 0.), ms(400));
+    desk.swipe(Swipe::End { cancelled: false });
+    desk.advance(ms(1000));
+    app.sync();
+    assert!(app.last(&app.keyboard, "Enter").is_some(), "the focus did not go there");
+    assert!(has_all(&mut app, &inhibitor));
 }
 
 /// One that makes and destroys its inhibitor all the time can be without one when the keys are pressed.

@@ -144,6 +144,7 @@ impl State {
             E::HoldBegun(fingers) => self.hold_begun(fingers),
             E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
         }
+        self.press_ends();
         if !waited && self.input.waiting.waits(now) {
             // One that is planned may be early.
             self.replan();

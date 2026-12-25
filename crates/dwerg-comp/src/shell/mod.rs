@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{Insets, OutputId, Point, Rect, Size, View, WindowId};
 use dwerg_protocol::server::{
-    dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_desktop_v1::{DwergDesktopV1, WindowAction},
     dwerg_shell_v1::{self, DwergShellV1, Error, Role},
     dwerg_surface_v1::{self, Attach, DwergSurfaceV1, Placement, Reason, Visibility},
 };
@@ -29,7 +29,6 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2, compositor::give_role},
 };
 
-pub(crate) use drag::Holder;
 pub(crate) use motion::rests_at;
 use place::Spot;
 
@@ -74,6 +73,10 @@ struct RoleSurface {
     placement: Placement,
     /// Where an open popup is, which stays while it is open.
     spot: Option<Spot>,
+    /// The point of the desktop it was asked for at, if not at the pointer.
+    at: Option<Point>,
+    /// What it was made for.
+    wanted: Option<motion::Wanted>,
     pending: Pending,
     parts: Vec<parts::Part>,
     pieces: Vec<parts::Piece>,
@@ -141,6 +144,8 @@ pub struct Shell {
     /// What darkens each output behind a dialog.
     dims: BTreeMap<OutputId, NodeId>,
     wanted: Option<motion::Wanted>,
+    /// The window whose menu was opened last, and what could be done with it.
+    menu: Option<(WindowId, WindowAction)>,
     drag: Option<drag::Drag>,
     keys: typing::Keys,
     /// One has come since the session began.
@@ -183,6 +188,7 @@ impl Shell {
             hovered: None,
             dims: BTreeMap::new(),
             wanted: None,
+            menu: None,
             drag: None,
             keys: typing::Keys::new(),
             known: false,
@@ -311,7 +317,8 @@ impl State {
         let mapped = self.shell.surfaces[i].node.is_some();
         match picture {
             Some(size) => self.map(i, size),
-            None => self.unmap(i),
+            None if mapped => self.unmap(i),
+            None => {}
         }
         if self.shell.surfaces[i].node.is_some() != mapped {
             self.refresh_focus();
@@ -402,6 +409,7 @@ impl State {
 
     /// A surface is gone from the scene, and closed when it was open.
     fn unmap(&mut self, i: usize) {
+        self.want_again(i);
         self.forget_opening(i);
         self.leave_icon(i);
         let s = &mut self.shell.surfaces[i];
@@ -984,6 +992,8 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     anchors: Vec::new(),
                     placement: Placement::Anchor,
                     spot: None,
+                    at: None,
+                    wanted: None,
                     pending: Pending::default(),
                     parts: Vec::new(),
                     pieces: Vec::new(),

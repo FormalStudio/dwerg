@@ -759,15 +759,25 @@ impl State {
         }
         self.forget_unseen(root);
         let surface = root.clone();
-        let timer = self.at(due, move |state| {
-            state.frames.unseen.remove(&surface);
-            let first = state.outputs.ids().first().and_then(|id| state.outputs.output(*id));
-            let Some(on) = first.or_else(|| state.outputs.last()) else { return };
-            let now = state.now().since_start();
-            send_frames_surface_tree(&surface, on, now, None, |_, _| Some(on.clone()));
-            state.end_turns([&surface]);
-        });
+        let timer = self.at(due, move |state| state.let_draw_unseen(&surface));
         self.frames.unseen.insert(root.clone(), (due, timer));
+    }
+
+    fn let_draw_unseen(&mut self, root: &WlSurface) {
+        self.frames.unseen.remove(root);
+        let first = self.outputs.ids().first().and_then(|id| self.outputs.output(*id));
+        let Some(on) = first.or_else(|| self.outputs.last()) else { return };
+        let now = self.now().since_start();
+        send_frames_surface_tree(root, on, now, None, |_, _| Some(on.clone()));
+        self.end_turns([root]);
+    }
+
+    /// A tree that is in no frame can be in one soon, and need not wait any longer to draw.
+    pub(crate) fn wake_unseen(&mut self, root: &WlSurface) {
+        if let Some((_, timer)) = self.frames.unseen.get(root) {
+            self.cancel(*timer);
+            self.let_draw_unseen(root);
+        }
     }
 
     /// The tree is seen, or gone.

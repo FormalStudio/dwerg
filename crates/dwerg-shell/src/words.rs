@@ -8,6 +8,22 @@ pub const PIN: &str = "Pin to Dash";
 pub const UNPIN: &str = "Unpin";
 pub const QUIT: &str = "Quit";
 
+pub const WINDOW_MENU: &str = "Window Menu";
+pub const HIDE: &str = "Hide";
+pub const MAXIMIZE: &str = "Maximize";
+pub const RESTORE: &str = "Restore";
+pub const MOVE: &str = "Move";
+pub const RESIZE: &str = "Resize";
+pub const ON_TOP: &str = "Always on Top";
+pub const ON_ALL_WORKSPACES: &str = "Always on Visible Workspace";
+pub const WORKSPACE_LEFT: &str = "Move to Workspace Left";
+pub const WORKSPACE_RIGHT: &str = "Move to Workspace Right";
+pub const DISPLAY_LEFT: &str = "Move to Monitor Left";
+pub const DISPLAY_RIGHT: &str = "Move to Monitor Right";
+pub const DISPLAY_UP: &str = "Move to Monitor Up";
+pub const DISPLAY_DOWN: &str = "Move to Monitor Down";
+pub const CLOSE: &str = "Close";
+
 pub const TOP_BAR: &str = "Top Bar";
 pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";

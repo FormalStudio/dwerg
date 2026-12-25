@@ -11,16 +11,13 @@ use dwerg_protocol::server::{
 };
 use dwerg_scene::{Color, ContentId, Corners, NodeId, Shadow};
 use smithay::{
-    backend::input::TouchSlot,
-    reexports::wayland_server::{
-        Client, DataInit, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface,
-    },
-    utils::{SERIAL_COUNTER, Serial},
+    reexports::wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+    utils::Serial,
     wayland::Dispatch2,
 };
 
 use super::{motion::rests_at, opens};
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, desktop::Layer, seat::Holder};
 
 /// How long the shell can take to say where a dropped thing goes.
 const ANSWER: Duration = Duration::from_secs(1);
@@ -32,13 +29,6 @@ const HANDOVER: Duration = Duration::from_millis(100);
 pub(super) struct Target {
     pub id: u32,
     pub rect: Rect,
-}
-
-/// What holds the thing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Holder {
-    Button(u32),
-    Finger(TouchSlot),
 }
 
 enum Phase {
@@ -132,40 +122,6 @@ impl State {
         self.redraw_all();
     }
 
-    /// The button or the finger that went down with a serial, where that was, and where it is now. None when it did not go
-    /// down on a surface of the client that `asks`.
-    pub(crate) fn holder_of(&self, serial: Serial, asks: &WlSurface) -> Option<(Holder, Point, Point)> {
-        let own = |on: Option<&WlSurface>| on.is_some_and(|on| on.id().same_client_as(&asks.id()));
-        let pointer = self.seats.pointer_handle().filter(|pointer| pointer.has_grab(serial));
-        if let Some(start) = pointer.and_then(|pointer| pointer.grab_start_data()) {
-            if !own(start.focus.as_ref().map(|(surface, _)| surface)) {
-                return None;
-            }
-            return Some((
-                Holder::Button(start.button),
-                Point::new(start.location.x, start.location.y),
-                self.pointer(),
-            ));
-        }
-        self.finger_of(serial).filter(|(_, _, on)| own(*on)).map(|(finger, at, _)| (Holder::Finger(finger), at, at))
-    }
-
-    /// The surfaces hear no more of a hand that holds something from now on. What that is has to be known before.
-    pub(crate) fn take_hand(&mut self, holder: Holder) {
-        match (holder, self.seats.pointer_handle()) {
-            (Holder::Button(_), Some(pointer)) => {
-                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time());
-            }
-            (Holder::Button(_), None) => {}
-            (Holder::Finger(_), _) => self.lose_fingers(),
-        }
-        self.refresh_pointer();
-        self.look_below_pointer();
-        if matches!(holder, Holder::Button(_)) {
-            self.swallow_buttons();
-        }
-    }
-
     /// Whether something is held, so that no surface hears of the pointer.
     pub(crate) fn drags(&self) -> bool {
         self.shell.drag.as_ref().is_some_and(|drag| matches!(drag.phase, Phase::Held | Phase::Dropped(_)))
@@ -247,11 +203,6 @@ impl State {
         drag.object.cancelled();
         self.fly_home();
         true
-    }
-
-    /// Whatever is held goes back, a window as well. False when nothing is.
-    pub(crate) fn empty_hands(&mut self) -> bool {
-        self.cancel_drag() | self.return_window()
     }
 
     fn fly_home(&mut self) {

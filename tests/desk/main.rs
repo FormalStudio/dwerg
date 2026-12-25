@@ -16,6 +16,7 @@
 //! | `protocols` | 2D |
 //! | `settings` | 2G |
 //! | `roles`, `windows` | 1C |
+//! | `tiling` | 2S |
 //! | `session` | 2E |
 //! | `wm` | 2C |
 
@@ -45,6 +46,8 @@ mod session;
 mod settings;
 mod shell;
 mod stage;
+mod tiling;
 mod uploads;
+mod window_menu;
 mod windows;
 mod wm;

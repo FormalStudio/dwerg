@@ -14,11 +14,15 @@ use crate::{State, TimerId, desktop::Seen, surface::geometry};
 /// No side of a window is made shorter than this, whatever it says it can be.
 const LEAST: f64 = 32.;
 
+/// How many commits wait behind an answer. An app that goes on drawing without a pause does not wait for its neighbours, or
+/// it would soon have more commits waiting than a client may.
+const MOST_BEHIND: usize = 100;
+
 type Places = BTreeMap<WindowId, Rect>;
 
 pub(super) struct Pull {
     window: WindowId,
-    sides: Edges,
+    pub sides: Edges,
     /// From the hand to the corner of the window that it pulls.
     by: Point,
     /// Where a window was that has no neighbours at its border.
@@ -46,6 +50,8 @@ struct Answer {
     wait: Option<u64>,
     /// The buffer is ready.
     ready: bool,
+    /// Commits that came after it and wait behind it.
+    behind: usize,
 }
 
 /// The corner that is pulled by these sides.
@@ -65,6 +71,14 @@ fn sized(rect: Rect, sides: Edges, size: Size) -> Rect {
 impl Pull {
     fn has(&self, window: WindowId) -> bool {
         self.told.contains_key(&window)
+    }
+
+    /// Where the corner belongs with the hand there. It goes only the ways that are pulled.
+    fn corner_for(&self, hand: Point) -> Point {
+        let (Edges { left, right, top, bottom }, still) = (self.sides, self.asked.0);
+        let x = if left || right { (hand.x + self.by.x).round() } else { still.x };
+        let y = if top || bottom { (hand.y + self.by.y).round() } else { still.y };
+        Point::new(x, y)
     }
 }
 
@@ -113,10 +127,7 @@ impl State {
     /// The hand went somewhere else. That is looked at with the next frame, for a mouse says it several times before.
     pub(super) fn pull_to(&mut self, hand: Point) {
         let Some(pull) = &mut self.wm.pull else { return };
-        let still = pull.asked.0;
-        let (x, y) = ((hand.x + pull.by.x).round(), (hand.y + pull.by.y).round());
-        let (across, down) = (pull.sides.left || pull.sides.right, pull.sides.top || pull.sides.bottom);
-        pull.together.pull(Point::new(if across { x } else { still.x }, if down { y } else { still.y }));
+        pull.together.pull(pull.corner_for(hand));
         pull.moved = true;
         self.redraw_all();
     }
@@ -178,6 +189,34 @@ impl State {
         }
     }
 
+    /// Where the hand is with the border where it has got to with the hand there, which is not past what the windows can be.
+    pub(super) fn hand_at_border(&self, hand: Point) -> Point {
+        let Some(pull) = &self.wm.pull else { return hand };
+        let (window, sides, to) = (pull.window, pull.sides, pull.corner_for(hand));
+        let rect = match pull.alone {
+            Some(from) => Some(self.pulled_alone(window, sides, from, to)),
+            None => {
+                let layout = self.desktop.layout().imagine(Command::Pull { window, sides, to });
+                layout.window(window).map(|window| window.rect)
+            }
+        };
+        let at = rect.map_or(to, |rect| corner(rect, sides));
+        let (across, down) = (sides.left || sides.right, sides.top || sides.bottom);
+        Point::new(if across { at.x - pull.by.x } else { hand.x }, if down { at.y - pull.by.y } else { hand.y })
+    }
+
+    /// Ends the pull with the border where the hand has it, whatever the windows have answered by now.
+    pub(super) fn pull_to_the_end(&mut self) {
+        let Some(pull) = &self.wm.pull else { return };
+        let to = pull.together.wanted();
+        if to != pull.asked.0 {
+            let windows: Vec<_> = pull.told.keys().copied().collect();
+            self.pull_layout(to);
+            windows.into_iter().for_each(|window| self.ask_for_size(window));
+        }
+        self.finish_pull();
+    }
+
     /// Has the layout put the border somewhere, and remembers where that puts the windows.
     fn pull_layout(&mut self, to: Point) {
         let Some(pull) = &self.wm.pull else { return };
@@ -230,16 +269,25 @@ impl State {
     /// Holds back the commit of a window that has answered its size, until the others have as well. `wait` is what holds it
     /// back for its buffer.
     pub(crate) fn hold_for_border(&mut self, surface: &WlSurface, wait: Option<u64>) {
-        let Some(pull) = &self.wm.pull else { return };
-        let window = self.xdg.window(surface).filter(|window| pull.together.owes(*window));
-        let window = window.filter(|window| pull.held.iter().all(|answer| answer.window != *window));
+        let Some(pull) = &mut self.wm.pull else { return };
+        let window = self.xdg.window(surface);
+        if let Some(answer) = pull.held.iter_mut().find(|answer| Some(answer.window) == window) {
+            answer.behind += 1;
+            if answer.behind == MOST_BEHIND {
+                let window = answer.window;
+                // Not now: the transaction of this commit is still being made.
+                self.handle.insert_idle(move |state| state.answer_waits_no_more(window));
+            }
+            return;
+        }
+        let window = window.filter(|window| pull.together.owes(*window));
         let Some((window, client)) = window.filter(|window| self.xdg.answers(*window)).zip(surface.client()) else {
             return;
         };
         let barrier = Barrier::new(false);
         add_blocker(surface, barrier.clone());
         if let Some(pull) = &mut self.wm.pull {
-            pull.held.push(Answer { window, client, barrier, wait, ready: false });
+            pull.held.push(Answer { window, client, barrier, wait, ready: false, behind: 0 });
         }
         if wait.is_none() {
             // Not now: the commit does not count yet.
@@ -304,6 +352,10 @@ impl State {
             self.cancel(timer);
         }
         self.let_count(pull.held);
+        for window in pull.told.keys() {
+            let picture = self.xdg.surface(*window).and_then(geometry).map(Rect::size);
+            self.desktop.stretch(*window, picture.filter(|_| self.xdg.owes_size(*window)));
+        }
         self.show_windows_at(BTreeMap::new());
         if let (Some(_), Some(rect)) = (pull.alone, pull.asked.1.get(&pull.window)) {
             let picture = self.xdg.surface(pull.window).and_then(geometry).map(Rect::size);
@@ -318,6 +370,7 @@ impl State {
         for window in pull.told.into_keys() {
             self.window_placed(window);
         }
+        self.window_put(pull.window);
     }
 
     /// A window that may choose its size has answered with one. When its border was let go before that, the other sides stay
@@ -325,7 +378,10 @@ impl State {
     pub(crate) fn answered_late(&mut self, window: WindowId, size: Size) {
         let rect = self.desktop.layout().window(window).map(|window| window.rect);
         match self.wm.late.remove(&window).zip(rect) {
-            Some((sides, rect)) => self.apply(Command::SetRect { window, rect: sized(rect, sides, size) }),
+            Some((sides, rect)) => {
+                self.apply(Command::SetRect { window, rect: sized(rect, sides, size) });
+                self.window_put(window);
+            }
             None => self.resized(window, size),
         }
     }
@@ -338,8 +394,13 @@ impl State {
         }
         pull.together.remove(window);
         pull.told.remove(&window);
-        let answers: Vec<_> = pull.held.extract_if(.., |answer| answer.window == window).collect();
-        self.let_count(answers);
+        self.answer_waits_no_more(window);
         self.pull_on();
+    }
+
+    fn answer_waits_no_more(&mut self, window: WindowId) {
+        let Some(pull) = &mut self.wm.pull else { return };
+        let answers = pull.held.extract_if(.., |answer| answer.window == window).collect();
+        self.let_count(answers);
     }
 }

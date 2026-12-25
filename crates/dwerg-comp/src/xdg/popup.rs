@@ -301,7 +301,7 @@ impl State {
         if let Some(i) = self.xdg.popup(parent) {
             return Some((self.xdg.popups[i].node?, Default::default()));
         }
-        let window = self.xdg.window(parent).and_then(|id| self.window_node(id));
+        let window = self.xdg.window(parent).and_then(|id| self.window_inside(id));
         match window.or_else(|| self.layers.node(parent)) {
             Some(node) => Some((node, Default::default())),
             None => self.shell_popup_layer(parent, rect),
