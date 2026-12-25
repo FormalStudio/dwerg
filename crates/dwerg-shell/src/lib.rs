@@ -21,6 +21,7 @@ mod menu;
 pub mod model;
 pub mod panel;
 mod parts;
+mod popup;
 mod previews;
 mod question;
 mod search;

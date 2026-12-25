@@ -53,7 +53,7 @@ impl Shell {
             dash: None,
             search: None,
             layouts: None,
-            window_menu: cx.new(|_| WindowMenu::default()),
+            window_menu: cx.new(WindowMenu::new),
             question: None,
             switcher: None,
             _hanging: hanging,
