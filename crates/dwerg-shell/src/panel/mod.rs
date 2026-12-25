@@ -464,7 +464,9 @@ impl Panel {
     fn seat(&self, cx: &mut App) {
         let Some(bar) = &self.surface else { return };
         let seat = self.places.playing.get().map(|rect| Seat { bar: bar.clone(), rect });
-        self.shown.playing.update(cx, |playing, cx| playing.sit(self.display, seat, cx));
+        let (playing, display) = (self.shown.playing.clone(), self.display);
+        // Nobody hears of a change that is made while GPUI draws.
+        cx.defer(move |cx| playing.update(cx, |playing, cx| playing.sit(display, seat, cx)));
     }
 
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.
