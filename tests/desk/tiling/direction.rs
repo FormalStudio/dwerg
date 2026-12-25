@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn key(tiles: &mut Tiles, shortcut: &str) {
+pub fn key(tiles: &mut Tiles, shortcut: &str) {
     press(&tiles.desk, &keys(&shortcut.parse().unwrap()));
     tiles.answer();
     tiles.rest();

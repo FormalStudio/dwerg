@@ -45,7 +45,8 @@ pub use record::{
     reference,
 };
 pub use sections::{
-    App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Overview, Privacy, Scheme, Tiling, TilingLayout,
+    App, Appearance, Bar, Click, Clock, Dock, Follow, Fonts, Hours, Motion, Overview, Privacy, Scheme, Tiling,
+    TilingLayout,
 };
 pub use watch::Watch;
 pub use write::{NotWritten, write};

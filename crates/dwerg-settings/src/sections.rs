@@ -50,7 +50,27 @@ table! {
     pub struct Tiling {
         /// Whether windows lie where they are put, fill the screen, or are columns side by side that go past it.
         pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Layout" {
-            words: "tiling tiles dwindle scrolling columns strip floating",
+            words: "tiling tiles dwindle hyprland scrolling niri columns strip floating",
+        },
+        /// Between two windows side by side.
+        pub gap: f64 = 0. => Windows / Shown: "Gap" {
+            range: Some((0., 64.)), unit: "px", words: "tiling space between windows",
+        },
+        /// Between windows and the edges of the screen.
+        pub outer_gap: f64 = 0. => Windows / Shown: "Gap at the Edges" {
+            range: Some((0., 64.)), unit: "px", words: "tiling space around windows margin",
+        },
+        /// The sizes that the shortcut for the next size goes through, as shares of the screen.
+        pub widths: Vec<f64> = vec![1. / 3., 0.5, 2. / 3., 1.] => Windows / Advanced: "Sizes" {
+            range: Some((0.1, 1.)), words: "tiling preset column width next",
+        },
+        /// How wide a new column is, as a share of the screen.
+        pub column_width: f64 = 0.5 => Windows / Shown: "Width of a New Column" {
+            range: Some((0.1, 1.)), words: "tiling scrolling strip",
+        },
+        /// Where columns go when one of them gets the focus.
+        pub follow: Follow = Follow::Least => Windows / Advanced: "Show the Focused Column" {
+            words: "tiling scrolling strip centre center",
         },
     }
 
@@ -161,9 +181,17 @@ choices! {
         /// Where the user puts them.
         Free = "free": "Free",
         /// Each new one halves the one in use.
-        Dwindle = "dwindle": "Dwindle",
+        Dwindle = "dwindle": "Split",
         /// In columns, of which the screen shows a part.
         Scrolling = "scrolling": "Scrolling",
+    }
+
+    /// Where columns go when one of them gets the focus.
+    pub enum Follow {
+        /// No further than until all of it is seen.
+        Least = "least": "Move Least",
+        /// Until it is in the middle.
+        Centre = "centre": "In the Middle",
     }
 
     /// How many hours the clock counts to.
