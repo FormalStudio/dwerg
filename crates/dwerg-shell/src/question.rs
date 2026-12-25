@@ -93,9 +93,8 @@ impl Ask {
             let window = surface.window();
             let done = window.update(cx, |_, window, cx| {
                 let height = ask.read_with(cx, |ask, cx| ask.height(&Look::of(cx).desktop.on(window), window, cx))?;
-                window.resize(size(WIDTH, height));
-                ask.read_with(cx, |ask, _| ask.all.clone())?.focus(window, cx);
-                window.on_next_frame(move |_, cx| {
+                let all = ask.read_with(cx, |ask, _| ask.all.clone())?;
+                dialog::open(height, &all, window, cx, move |cx| {
                     // It can be gone since.
                     let opens = |ask: &mut Self, cx: &mut Context<Self>| {
                         if ask.desktop.read(cx).question.as_ref().is_some_and(|open| open.serial == serial) {
