@@ -222,7 +222,7 @@ impl Renderer {
     /// since this draws the small copies of windows and the blurred one of the wallpaper.
     pub fn elements(&mut self, frame: &Frame) -> Result<Vec<Element>, Error> {
         self.frames += 1;
-        self.trim(frame.time, KEEP)?;
+        self.free(frame.time, KEEP)?;
         let mut elements = Vec::with_capacity(frame.quads.len());
         for quads in frame.quads.chunk_by(|a, b| a.group.is_some() && a.group == b.group) {
             let group = quads.first().and_then(|quad| quad.group).and_then(|group| frame.groups.get(group));
@@ -268,9 +268,14 @@ impl Renderer {
         self.shown.remove(&id);
     }
 
-    /// Frees what was not used for so long. Each frame does that with ten seconds, and nothing does while there is none.
+    /// Frees what was not used for so long. Each frame does that with ten seconds, except for blurred wallpapers, which
+    /// take little memory and several passes. Nothing does while there is no frame.
     pub fn trim(&mut self, now: Time, keep: Duration) -> Result<(), Error> {
         self.copies.retain(|copy| now < copy.used + keep);
+        self.free(now, keep)
+    }
+
+    fn free(&mut self, now: Time, keep: Duration) -> Result<(), Error> {
         for kept in self.pictures.values_mut() {
             kept.small.take_if(|small| now >= small.used + keep);
         }
@@ -408,8 +413,8 @@ impl Renderer {
             copy.used = frame.time;
             return Ok(Some(copy.blurred.clone()));
         }
-        // An older version of the picture is of no use to anybody.
-        self.copies.retain(|copy| copy.of != id || copy.from.0 == from.0);
+        // An older version of the picture is of no use to anybody, nor is one for a scale that no output has any more.
+        self.copies.retain(|copy| copy.of != id || copy.from.0 == from.0 && frame.time < copy.used + KEEP);
         let size = (half(frame.size.0), half(frame.size.1));
         let lease = self.tools.pool.take(&mut self.gles, Format::Fine, size)?;
         let piece = buffer_rect(source, &kept.picture);

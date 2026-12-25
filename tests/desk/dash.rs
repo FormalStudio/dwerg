@@ -57,10 +57,14 @@ fn the_dash_is_where_gnomes_is() {
     let stage = Scene { settings: &settings, apps: &APPS, windows: &["Editor"], ..Scene::default() }.open();
     // GNOME's pictures are 1080 high, and these are the last 120 rows of it.
     let top = 1080 - 120;
-    let closed = stage.foot(1, 120);
     stage.overview(1);
     let rest = stage.foot(1, 120);
-    near("the dash", down(changed(&closed, &rest), top), gnome("overview-1", ".dash-background")[0]);
+    let all = (0..120).flat_map(|y| (0..1920).map(move |x| (x, y)));
+    near(
+        "the dash",
+        down(around(all.filter(|(x, y)| rest.at(*x, *y) != rest.at(0, 0))), top),
+        gnome("overview-1", ".dash-background")[0],
+    );
     let dot = gnome("overview-1", ".app-grid-running-dot")[0];
     let below = (91..97).flat_map(|y| (1082..1158).map(move |x| (x, y)));
     near("the dot", down(around(below.filter(|(x, y)| rest.at(*x, *y)[0] > 200)), top), dot);

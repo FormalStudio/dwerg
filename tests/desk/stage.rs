@@ -220,6 +220,15 @@ pub fn crop(image: &Image, from: u32, height: u32) -> Image {
 /// Left, top, width and height.
 pub type Rect = [i64; 4];
 
+impl Stage {
+    /// Where the overview has its previews, in the order of the windows from the lowest on. Only right after it opened.
+    pub fn previews(&self) -> Vec<Rect> {
+        let report = self.desk.report();
+        let frame = report.frames.iter().rfind(|frame| !frame.places.is_empty()).expect("windows that moved");
+        frame.places.iter().map(|(_, rect)| rect.map(|side| side.round() as i64)).collect()
+    }
+}
+
 /// The smallest rectangle round what is different in two pictures.
 pub fn changed(before: &Image, after: &Image) -> Rect {
     let places = (0..before.height).flat_map(|y| (0..before.width).map(move |x| (x, y)));

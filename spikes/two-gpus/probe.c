@@ -1,6 +1,9 @@
 // What the two GPUs of a laptop can share, and what a copy between them costs.
-// probe <pci of GPU a> <pci of GPU b> share|copy|fence|soak; SOAK=<buffers of 25 frames each>
+// probe <pci of GPU a> <pci of GPU b> share|copy|fence|soak; SOAK=<buffers of 25 frames each>, FLUSH=1 drops
+// a new buffer from the processor's cache before its first read, SCANOUT=1 asks for a buffer a display could take
 #include "gpu.h"
+#include <immintrin.h>
+#include <sys/mman.h>
 
 static struct gpu G[2];
 static const char *PATTERN = "#version 320 es\nprecision highp float;precision highp int;uniform int seed;out vec4 c;void main(){ivec2 p=ivec2(gl_FragCoord.xy);int v=p.x*7+p.y*4099+seed;c=vec4(v&255,(v>>8)&255,(p.x^p.y)&255,255)/255.;}";
@@ -267,7 +270,8 @@ static void fences(void) {
 // Frames of the first GPU read by the second through EGL, buffers fresh and reused.
 static void soak(void) {
   enum { USES = 25, W = 2560, H = 2880 };
-  int wrong = 0, bufs = getenv("SOAK") ? atoi(getenv("SOAK")) : 14;
+  double flush = 0;
+  int bufs_bad = 0, wrong = 0, bufs = getenv("SOAK") ? atoi(getenv("SOAK")) : 14;
   GLuint pat, f;
   use(&G[0]);
   pat = program(PATTERN);
@@ -278,9 +282,11 @@ static void soak(void) {
     struct buf b;
     use(&G[0]);
     if (!buf_alloc(&G[0], &b, W, H, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR)) die("alloc");
+    int raw = gbm_bo_get_fd(b.bo);
     GLuint t = buf_tex(&G[0], &b, GL_TEXTURE_2D), sf = fbo_of(t);
     use(&G[1]);
     GLuint u = buf_tex(&G[1], &b, GL_TEXTURE_EXTERNAL_OES);
+    int hurt = 0;
     for (int k = 0; k < USES; k++) {
       int seed = a * USES + k;
       use(&G[0]);
@@ -290,20 +296,35 @@ static void soak(void) {
       glUniform1i(glGetUniformLocation(pat, "seed"), seed);
       glDrawArrays(GL_TRIANGLES, 0, 3);
       int fd = fence_out(&G[0]);
+      if (getenv("FLUSH") && !k) {
+        // DMA_BUF_IOCTL_SYNC does nothing here: i915 counts the buffer as coherent.
+        glFinish();
+        double at = now_ms();
+        size_t size = lseek(raw, 0, SEEK_END);
+        char *m = mmap(NULL, size, PROT_READ, MAP_SHARED, raw, 0);
+        if (m == MAP_FAILED) die("mmap");
+        for (size_t o = 0; o < size; o += 64) _mm_clflushopt(m + o);
+        _mm_mfence();
+        munmap(m, size);
+        flush += now_ms() - at;
+      }
       use(&G[1]);
       if (!fence_in(&G[1], fd)) die("fence");
       draw_copy(&G[1], u, GL_TEXTURE_EXTERNAL_OES, f, W, H);
       glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
       int bad = check(W, H, seed, px);
-      if (bad && wrong++ < 4) printf("  buffer %d, use %d: %d pixels wrong\n", a, k, bad);
+      if (bad) wrong++, hurt = 1;
+      if (bad && wrong < 40) printf("  buffer %d, use %d: %d pixels wrong\n", a, k, bad);
     }
+    bufs_bad += hurt;
     glDeleteTextures(1, &u);
     use(&G[0]);
     glDeleteFramebuffers(1, &sf);
     glDeleteTextures(1, &t);
+    close(raw);
     gbm_bo_destroy(b.bo);
   }
-  printf("soak through EGL: %d of %d frames wrong\n", wrong, bufs * USES);
+  printf("soak through EGL: %d of %d frames wrong, in %d of %d buffers, flush %.2f ms a buffer\n", wrong, bufs * USES, bufs_bad, bufs, flush / bufs);
 }
 
 int main(int c, char **v) {

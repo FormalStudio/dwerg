@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use dwerg_anim::{Motion, Time};
 use dwerg_layout::{OutputId, Point, Rect};
@@ -6,6 +9,7 @@ use dwerg_layout::{OutputId, Point, Rect};
 use crate::{
     Blur, Clip, Color, ColorValue, Content, Corners, Frame, Group, Node, Paint, ProgressId, Quad, RectValue, Shadow,
     ShadowValue, Snap, Value,
+    progress::{Progress, Turned},
 };
 
 /// A node of the scene. Not used twice.
@@ -33,7 +37,7 @@ struct Root {
 pub struct Scene {
     nodes: BTreeMap<NodeId, Entry>,
     outputs: BTreeMap<OutputId, Root>,
-    progress: BTreeMap<ProgressId, Motion>,
+    progress: BTreeMap<ProgressId, Progress>,
     last: u64,
 }
 
@@ -187,18 +191,34 @@ impl Scene {
     /// Adds a progress for [`Value::Shared`].
     pub fn add_progress(&mut self, motion: Motion) -> ProgressId {
         let id = ProgressId(self.number());
-        self.progress.insert(id, motion);
+        self.progress.insert(id, Progress::new(motion));
         id
     }
 
     /// Reads a progress.
     pub fn progress(&self, id: ProgressId) -> Option<&Motion> {
-        self.progress.get(&id)
+        self.progress.get(&id).map(|progress| &progress.motion)
     }
 
     /// Moves a progress, and with it everything that follows it.
     pub fn progress_mut(&mut self, id: ProgressId) -> Option<&mut Motion> {
-        self.progress.get_mut(&id)
+        self.progress.get_mut(&id).map(|progress| &mut progress.motion)
+    }
+
+    /// Says that a progress is about to go elsewhere, or that a finger takes it when there is no `to`. What follows it
+    /// goes on from where it is with the speed it has. When whole numbers are on the way, it goes past the stops there
+    /// straight to its place at `to`, instead of turning a corner at each. Until [`end_turn`](Self::end_turn).
+    pub fn turn(&mut self, id: ProgressId, now: Time, to: Option<f64>) {
+        if let Some(progress) = self.progress.get_mut(&id) {
+            progress.turn(now, to);
+        }
+    }
+
+    /// A progress is where it was going, or is put somewhere else.
+    pub fn end_turn(&mut self, id: ProgressId) {
+        if let Some(progress) = self.progress.get_mut(&id) {
+            progress.end_turn();
+        }
     }
 
     /// Takes a progress away. What followed it is as at 0.
@@ -209,8 +229,16 @@ impl Scene {
     /// What an output shows at a moment, or none when there is no such output.
     pub fn sample(&self, output: OutputId, time: Time) -> Option<Frame> {
         let root = self.outputs.get(&output)?;
-        let mut sampler =
-            Sampler { scene: self, time, output: root.scale, moving: false, quads: Vec::new(), groups: Vec::new() };
+        let turned = self.progress.iter().filter_map(|(id, progress)| Some((*id, Rc::new(progress.turned(time)?))));
+        let mut sampler = Sampler {
+            scene: self,
+            time,
+            output: root.scale,
+            turned: turned.collect(),
+            moving: false,
+            quads: Vec::new(),
+            groups: Vec::new(),
+        };
         let from = Inherited {
             origin: At::default(),
             scale: At { now: root.scale, end: root.scale },
@@ -263,6 +291,8 @@ struct Sampler<'a> {
     time: Time,
     /// The scale of the output.
     output: f64,
+    /// The progresses that are not simply at their value.
+    turned: BTreeMap<ProgressId, Rc<Turned>>,
     moving: bool,
     /// The one in front comes last.
     quads: Vec<Quad>,
@@ -276,26 +306,41 @@ impl Sampler<'_> {
     }
 
     fn at(&mut self, value: &Value) -> At<f64> {
-        let (progress, stops) = match value {
-            Value::Own(motion) => return self.motion(motion),
-            Value::Shared { progress, stops } => (progress, stops),
-        };
-        let at = self.scene.progress(*progress).map_or(0., |motion| self.motion(motion).now);
-        let end = match gap(stops, at) {
-            Some((from, to, share)) => if share < 0.5 { from } else { to }.1.target(),
-            None => outer(stops, at).map_or(0., Motion::target),
-        };
-        At { now: self.between(stops, at), end }
+        match value {
+            Value::Own(motion) => self.motion(motion),
+            Value::Shared { progress, stops } => self.between(*progress, stops, Self::motion),
+            Value::Nested { progress, inner, stops } => {
+                self.between(*progress, stops, |sampler, stops| sampler.between(*inner, stops, Self::motion))
+            }
+        }
     }
 
-    fn between(&mut self, stops: &[Stop], at: f64) -> f64 {
-        match gap(stops, at) {
-            Some(((_, a), (_, b), share)) => {
-                let (a, b) = (self.motion(a).now, self.motion(b).now);
-                a + (b - a) * share
+    fn between<T>(
+        &mut self,
+        progress: ProgressId,
+        stops: &[(f64, T)],
+        of: impl Fn(&mut Self, &T) -> At<f64>,
+    ) -> At<f64> {
+        let at = self.scene.progress(progress).map_or(0., |motion| self.motion(motion).now);
+        let Some((from, to)) = around(stops, at) else { return At::default() };
+        let Some(turned) = self.turned.get(&progress).cloned() else { return self.part_way(from, to, &of) };
+        self.moving |= turned.moving;
+        let end = if let Some((to, _)) = to.filter(|(_, share)| *share >= 0.5) { of(self, to) } else { of(self, from) };
+        let mut now = 0.;
+        for (part, place) in &turned.places {
+            if let Some((from, to)) = around(stops, *place) {
+                now += part * self.part_way(from, to, &of).now;
             }
-            None => outer(stops, at).map_or(0., |motion| self.motion(motion).now),
         }
+        At { now, ..end }
+    }
+
+    fn part_way<T>(&mut self, from: &T, to: Option<(&T, f64)>, of: &impl Fn(&mut Self, &T) -> At<f64>) -> At<f64> {
+        let from = of(self, from);
+        to.map_or(from, |(to, share)| {
+            let to = of(self, to);
+            At { now: from.now + (to.now - from.now) * share, end: if share < 0.5 { from.end } else { to.end } }
+        })
     }
 
     fn value(&mut self, value: &Value) -> f64 {
@@ -305,9 +350,23 @@ impl Sampler<'_> {
     /// How near a value is to its end, from 0 to 1. Halfway between two stops of a progress, where a finger can hold it,
     /// there is none. It changes with the progress, so nothing jumps when the finger lets go.
     fn near(&self, value: &Value) -> f64 {
-        let Value::Shared { progress, stops } = value else { return 1. };
-        let at = self.scene.progress(*progress).map_or(0., |motion| motion.sample(self.time).value);
-        gap(stops, at).map_or(1., |(_, _, share)| (2. * share - 1.).abs())
+        match value {
+            Value::Own(_) => 1.,
+            Value::Shared { progress, stops } => self.nearest(*progress, stops).map_or(1., |(_, near)| near),
+            Value::Nested { progress, inner, stops } => self
+                .nearest(*progress, stops)
+                .map_or(1., |(stops, near)| near * self.nearest(*inner, stops).map_or(1., |(_, near)| near)),
+        }
+    }
+
+    fn nearest<'a, T>(&self, progress: ProgressId, stops: &'a [(f64, T)]) -> Option<(&'a T, f64)> {
+        let at = self.scene.progress(progress).map_or(0., |motion| motion.sample(self.time).value);
+        let (from, to) = around(stops, at)?;
+        let (stop, near) = match to {
+            None => (from, 1.),
+            Some((to, share)) => (if share < 0.5 { from } else { to }, (2. * share - 1.).abs()),
+        };
+        Some((stop, self.turned.get(&progress).map_or(near, |turned| turned.near)))
     }
 
     fn rect(&mut self, rect: &RectValue) -> Rect {
@@ -423,7 +482,7 @@ impl Sampler<'_> {
                         };
                         let region: Vec<_> = region.iter().map(place).collect();
                         // No larger than it has to be, since all of it is blurred.
-                        if let Some(around) = region.iter().copied().reduce(around) {
+                        if let Some(around) = region.iter().copied().reduce(hull) {
                             let mut quad = quad(MATERIAL, paint);
                             quad.clips.push(Clip { rect, radius });
                             (quad.rect, quad.radius, quad.region) = (around, 0.0.into(), Some(region));
@@ -464,7 +523,7 @@ impl Sampler<'_> {
 }
 
 /// The rectangle around two.
-fn around(a: Rect, b: Rect) -> Rect {
+fn hull(a: Rect, b: Rect) -> Rect {
     let (x, y) = (a.x.min(b.x), a.y.min(b.y));
     let (right, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
     Rect::new(x, y, right - x, bottom - y)
@@ -478,20 +537,13 @@ struct Axis<'a> {
     move_by: &'a Value,
 }
 
-/// Where a progress has a value, and the value.
-type Stop = (f64, Motion);
-
-/// The two stops a progress is between, and how much of the way it has gone from the first.
-fn gap(stops: &[Stop], at: f64) -> Option<(&Stop, &Stop, f64)> {
-    let next = stops.iter().position(|(position, _)| *position > at)?;
-    let (from, to) = (stops.get(next.checked_sub(1)?)?, &stops[next]);
-    Some((from, to, (at - from.0) / (to.0 - from.0)))
-}
-
-/// What holds below the first stop or from the last one on.
-fn outer(stops: &[Stop], at: f64) -> Option<&Motion> {
-    let stop = if stops.first().is_some_and(|(first, _)| at < *first) { stops.first() } else { stops.last() };
-    stop.map(|(_, motion)| motion)
+/// The value of the stop a progress is at or has passed, or of the first one. Between two of them also that of the next
+/// one, and how much of the way there it has gone.
+fn around<T>(stops: &[(f64, T)], at: f64) -> Option<(&T, Option<(&T, f64)>)> {
+    let next = stops.partition_point(|(position, _)| *position <= at);
+    let from = stops.get(next.saturating_sub(1))?;
+    let to = stops.get(next).filter(|_| next > 0 && at > from.0);
+    Some((&from.1, to.map(|to| (&to.1, (at - from.0) / (to.0 - from.0)))))
 }
 
 fn scaled(blur: Blur, scale: f64) -> Blur {
@@ -542,6 +594,132 @@ mod tests {
         assert_eq!(rect(&scene), Rect::new(20., 0., 40., 20.));
         scene.progress_mut(progress).unwrap().jump(3.);
         assert_eq!(rect(&scene), Rect::new(40., 0., 60., 20.));
+    }
+
+    /// Something whose place goes by 30 with each step of a switch on the desktop and by 10 in the overview. The first
+    /// progress is that of the overview.
+    fn nested() -> (Scene, OutputId, NodeId, [ProgressId; 2]) {
+        let (mut scene, output, root) = scene();
+        let [progress, inner] = [0., 0.].map(|at| scene.add_progress(Motion::at(at)));
+        let row = |step: f64| vec![(0., Motion::at(50.3)), (1., Motion::at(50.3 - step))];
+        let mut node = Node::new(Rect::new(0., 0., 10., 10.), Content::Color(Color::from_argb(0xffff_0000).into()));
+        node.rect.x = Value::Nested { progress, inner, stops: vec![(0., row(30.)), (1., row(10.))] };
+        let node = scene.insert(root, node).unwrap();
+        (scene, output, node, [progress, inner])
+    }
+
+    fn ms(ms: u64) -> Time {
+        Time::ZERO + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_place_follows_two_progresses_at_once_and_rests_on_pixels() {
+        let (mut scene, output, node, progress) = nested();
+        let mut x = |at: [f64; 2]| {
+            progress.iter().zip(at).for_each(|(id, at)| scene.progress_mut(*id).unwrap().jump(at));
+            rect_of(&scene, output, node, Time::ZERO).x
+        };
+        assert_eq!([x([0., 0.]), x([1., 0.]), x([0., 1.]), x([1., 1.])], [101., 101., 41., 81.]);
+        assert!((x([0.5, 0.5]) - 80.6).abs() < 1e-9);
+        // It leaves the whole pixels bit by bit, whichever of the two moves.
+        for step in 0..1000 {
+            let at = |step: i32| f64::from(step) / 1000.;
+            for (a, b) in [
+                ([at(step), 1.], [at(step + 1), 1.]),
+                ([1., at(step)], [1., at(step + 1)]),
+                ([at(step), at(step)], [at(step + 1), at(step + 1)]),
+            ] {
+                let (a, b) = (x(a), x(b));
+                assert!((a - b).abs() < 0.08, "{step}: {a} {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_of_two_progresses_rests_when_both_do() {
+        for (first, second) in [(100, 200), (200, 100)] {
+            let (mut scene, output, _, progress) = nested();
+            for (id, takes) in progress.iter().zip([first, second]) {
+                scene.progress_mut(*id).unwrap().to(ms(0), 1., Style::new(takes, Curve::EaseOutQuad));
+            }
+            let moving = |at| scene.sample(output, ms(at)).unwrap().moving;
+            assert!(moving(1) && moving(101) && moving(199) && !moving(200));
+        }
+    }
+
+    #[test]
+    fn a_stop_that_is_not_seen_costs_no_frame() {
+        let (mut scene, output, node, [overview, _]) = nested();
+        let Value::Nested { stops, .. } = &mut scene.node_mut(node).unwrap().rect.x else { unreachable!() };
+        stops[1].1[0].1.to(ms(0), 90., Style::new(100, Curve::EaseOutQuad));
+        assert!(!scene.sample(output, ms(50)).unwrap().moving);
+        assert_eq!(rect_of(&scene, output, node, ms(50)).x, 101.);
+        scene.progress_mut(overview).unwrap().jump(0.01);
+        assert!(scene.sample(output, ms(50)).unwrap().moving);
+    }
+
+    #[test]
+    fn a_place_of_two_progresses_turns_round_without_a_jump() {
+        let (mut scene, output, node, progress) = nested();
+        let to = |scene: &mut Scene, now, to: f64| {
+            for (id, takes) in progress.iter().zip([250, 200]) {
+                scene.progress_mut(*id).unwrap().to(now, to, Style::new(takes, Curve::EaseOutQuad));
+            }
+        };
+        to(&mut scene, ms(0), 1.);
+        // Places a tenth of a millisecond apart around the turn, from both motions.
+        let x = |scene: &Scene, micros: i64| {
+            let at = Time::ZERO + Duration::from_micros(80_000_u64.saturating_add_signed(micros));
+            rect_of(scene, output, node, at).x
+        };
+        let before = [-200, -100, 0].map(|at| x(&scene, at));
+        to(&mut scene, ms(80), 0.);
+        let after = [0, 100, 200].map(|at| x(&scene, at));
+        assert!((before[2] - after[0]).abs() < 1e-9, "{before:?} {after:?}");
+        let speeds = [before[2] - before[1], after[1] - after[0]];
+        assert!((speeds[0] - speeds[1]).abs() < 0.02 * speeds[0].abs(), "{before:?} {after:?}");
+        assert!(speeds[0].abs() > 0.001, "{before:?}");
+    }
+
+    /// The progress of an overview with three stops, and something that goes to the left on the way to the second and to
+    /// the right on the way to the third. It is where it is at a number of microseconds, before and after a turn.
+    #[test]
+    fn a_way_past_a_stop_and_every_turn_on_it_are_without_a_corner() {
+        let (mut scene, output, root) = scene();
+        let progress = scene.add_progress(Motion::at(0.));
+        let stops = [(0., 40.), (1., 10.), (2., 70.)].map(|(at, x)| (at, Rect::new(x, 0., 10., 10.)));
+        let content = Content::Color(Color::default().into());
+        let node =
+            scene.insert(root, Node { snap: Snap::Off, ..Node::new(RectValue::shared(progress, &stops), content) });
+        let node = node.unwrap();
+        let style = Style::new(250, Curve::EaseOutSine);
+        let send = |scene: &mut Scene, now, to| {
+            scene.turn(progress, now, Some(to));
+            scene.progress_mut(progress).unwrap().to(now, to, style);
+        };
+        let mut worst = 0_f64;
+        let mut last = [0.; 2];
+        for step in 0..12_000_u64 {
+            let now = Time::ZERO + Duration::from_micros(step * 100);
+            match step {
+                0 => send(&mut scene, now, 1.),
+                // On to the third before it is at the second, back, and to the first.
+                1000 => send(&mut scene, now, 2.),
+                2100 => send(&mut scene, now, 1.),
+                2300 => send(&mut scene, now, 0.),
+                2900 => send(&mut scene, now, 2.),
+                _ => {}
+            }
+            let x = rect_of(&scene, output, node, now).x;
+            // It starts at its full speed, by its curve.
+            if step > 2 {
+                worst = worst.max((x - 2. * last[1] + last[0]).abs());
+            }
+            last = [last[1], x];
+        }
+        assert_eq!(last[1], 140.);
+        // Its spring does 0.0036 at the most. Along the stops, the corner at the second one is 0.2.
+        assert!(worst < 0.005, "{worst}");
     }
 
     #[test]

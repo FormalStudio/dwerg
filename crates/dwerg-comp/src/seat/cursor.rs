@@ -154,7 +154,7 @@ impl State {
 
     /// The theme's thread has read a shape.
     pub(super) fn cursor_read(&mut self, key: Key, images: Vec<Image>) {
-        let steps = images.into_iter().map(|image| Step { id: self.new_content(), image }).collect();
+        let steps = images.into_iter().map(|image| Step { id: self.surfaces.new_content(), image }).collect();
         self.seats.cursor.shapes.insert(key, Some(steps));
         self.place_cursor();
     }

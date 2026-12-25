@@ -76,6 +76,14 @@ These came out different from `formal`:
 * **`update_cursor_position` with VRR on.** `formal` refused it. A cursor-only commit does refresh a VRR panel,
   which is right on a desktop and wrong in a game, so the caller decides.
 
+## Still to write
+
+For X11, wanted by 2O, with a test:
+
+* **An X11 socket that exists already, taken over by `XWayland::spawn`,** which starts the server at once today. The compositor holds the socket and starts Xwayland on the first connection.
+
+Not needed: an `xdg_output` with a size of its own for one client. Dwerg makes outputs for Xwayland alone (`Output::create_global_with_filter`) and leaves its `client_scale` at 1 ([ARCHITECTURE.md](../ARCHITECTURE.md#sizes-in-x11)).
+
 ## A cursor on an overlay plane
 
 Apple's display controller has a primary and an overlay plane per CRTC and no cursor plane. Upstream's overlay
@@ -176,7 +184,7 @@ renders again.
 
 | Patch | Reason |
 | --- | --- |
-| `3e794be0` refresh rate override per client | Dwerg needs what it is for, not the patch. Xwayland is one client for all X11 apps, also with `X11Wm` in the compositor, and paces them to one monitor: a GL app on the fast monitor can run at the 60 Hz of the one beside it. The way there is an `Output` that only Xwayland sees, through upstream's `Output::create_global_with_filter`. Gate in 2O |
+| `3e794be0` refresh rate override per client | Not needed. Xwayland is one client for all X11 apps, also with `X11Wm` in the compositor, and was feared to pace them to one monitor. Under anvil with a 60 Hz and a 240 Hz screen each X11 window got the rate of its own ([gaming-x11.md](gaming-x11.md#on-the-real-screens)). 2O checks it again |
 | `bbc5c5f8`, `a04c9a0c` `render_texture_to_texture`, `with_deferred_frame_flushes` | Dwerg writes its own blur, and `GlesRenderer::with_context` with `GlesTexture::tex_id` is enough for that |
 | `36d6aecc` `Output::set_subpixel` | No use in Dwerg |
 | `5f0e6ebf` `Space::refresh_with` | Dwerg does not use `Space` |

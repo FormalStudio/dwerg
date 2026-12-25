@@ -144,6 +144,12 @@ impl Surfaces {
         }
     }
 
+    /// A number for a picture of the compositor's own.
+    pub(crate) fn new_content(&mut self) -> ContentId {
+        self.last_content += 1;
+        ContentId(self.last_content)
+    }
+
     /// The root of every tree in the scene, with the nodes that show its pictures.
     pub(crate) fn trees(&self) -> impl Iterator<Item = (&WlSurface, Vec<NodeId>)> {
         self.trees.iter().map(|tree| (&tree.root, tree.nodes()))
@@ -376,7 +382,7 @@ impl State {
         let mut grown = false;
         for (surface, at) in found {
             let known = old.get(&surface).copied();
-            let content = known.map_or_else(|| self.new_content(), |(_, content)| content);
+            let content = known.map_or_else(|| self.surfaces.new_content(), |(_, content)| content);
             let Some(Imported { pictures, source, size }) = self.import(&surface) else { continue };
             for (device, picture) in pictures {
                 if let Some(renderer) = self.backend.renderer(device) {
@@ -485,12 +491,6 @@ impl State {
         let base = self.xdg.base(root);
         let of_window = || self.window_output(self.xdg.window(&base)?);
         self.shell_output(&base).or_else(|| self.layers.output(&base)).or_else(of_window)
-    }
-
-    /// The name for a new picture.
-    pub(crate) fn new_content(&mut self) -> ContentId {
-        self.surfaces.last_content += 1;
-        ContentId(self.surfaces.last_content)
     }
 
     /// Lets go of a picture on every device.

@@ -314,7 +314,8 @@ A plugin gives a tree of parts, and the shell draws it ([`plugins.md`](../resear
 | --- | --- |
 | A private protocol for colours and settings | the file does it, before the first connection, and works in a script as well |
 | Dwerg's settings read by apps directly | layers and defaults would have to be the same in two programs |
-| Kept popups, source rectangles, app-drawn pages in Settings, live dock menus | see above |
+| Kept popups, app-drawn pages in Settings, live dock menus | see above |
+| Source rectangles for menus and ordinary windows | see above. A [preview](quick-preview.md#where-it-grows-from) has one, since its icon is still there to return to |
 | Global menu in the bar | GNOME has none, and the owner's apps have a header bar |
 | `xdg-toplevel-icon` | an installed app has an icon by its id |
 | A badge counted from unread notifications | the app knows what is unread; a count of banners is another number |
@@ -339,7 +340,7 @@ What is seen most comes first, and the first three make the difference between "
 
 ## The packages
 
-Dwerg's part is in [`ROADMAP.md`](../ROADMAP.md), in the rows of 1D, 2D, 2F, 2I, 2N, 2P, 3G, 3H, 4A, 4C, 4E and 4F, and the reasons are in [`ARCHITECTURE.md`](../ARCHITECTURE.md#apps).
+Dwerg's part is in [`ROADMAP.md`](../ROADMAP.md), in the rows of 1D, 2D, 2F, 2I, 2N, 2P, 3G, 3H, 3K, 3L, 3N, 4A, 4C, 4E and 4F, and the reasons are in [`ARCHITECTURE.md`](../ARCHITECTURE.md#apps).
 
 ## The work list for NativeDesktop
 
@@ -353,6 +354,53 @@ Dwerg's part is in [`ROADMAP.md`](../ROADMAP.md), in the rows of 1D, 2D, 2F, 2I,
 | `nd-system` | a `SearchProvider` trait and a start without a window; the MPRIS and notification details above | the provider's process opens no GPU device |
 | `nd-settings`, `nd-cli` | `nd package` writes the schema, the provider's file, the bus service and the desktop actions, and fails when id and desktop file differ | the files of a packaged example are valid |
 | `nd-adwaita` | parts that plugins need and apps do not have yet; the numbers for blurred surfaces | contrast over white and black |
+
+**For live activities,** in this order. The types are in [activities.md](activities.md#the-call).
+
+| NativeDesktop | Change | Its check |
+| --- | --- | --- |
+| a trial, thrown away | an empty widget extension, built with `swiftc`, signed with a Developer ID, in a packaged example on macOS 27.3; started from the front and from an app without a Dock icon; which picture the menu bar takes with and without a notch; whether `NSSupportsLiveActivities` is needed; whether the App Intent's description can be made without Xcode's build | the answers replace "unproven" in activities.md |
+| `nd-system` | `System::activities()` with `set(ActivityId, Activity)`, `end(ActivityId, ActivityEnd)`, `left_over()`, `reach() -> ActivityReach`; `SystemEvent::Activity { id, action }`; four updates a second at most; `System::fake()` records them | the fake gets the last update of a burst of 1,000 |
+| `nd-core` | `Feature::LiveActivities` | |
+| `nd-system` on Linux | the hints where the server has `x-dwerg-live-1`; else KDE's job; else launcher progress and a notification at the end. Sends again when the name comes back | each against a scripted bus |
+| `nd-system` on Windows, macOS before 27.3 | `ITaskbarList3` and a toast updated by its tag; `NSDockTile` | |
+| `nd-system`, a Swift leaf | request, update, end and the list of what runs, on macOS 27.3 and iOS 16.1; calls behind a check of the version, so the app starts on older ones | the packaged example on macOS 26 and 27.3 |
+| `nd-cli` | `[activities]` in `nativedesktop.toml`: `nd package mac` generates and compiles the extension from one template, writes the key into `Info.plist`, signs the extension first and with its own entitlements; `nd doctor` asks for the SDK of 27.3 only then | `codesign --verify --deep --strict`, and an activity on a Mac |
+| `nd-cli`, `nd-os-ios`, `nd-os-android` | the same template on iOS, `Notification.ProgressStyle` on Android, once those are on the main branch and `nd package` knows them | |
+
+**For the quick preview:**
+
+| NativeDesktop | Change | Its check |
+| --- | --- | --- |
+| `nd::system` | `quick_look` on Linux through `org.dwerg.FilePreview1`, `false` if the name cannot be started; `quick_look_open`, `close_quick_look`; new on all systems: `on_quick_look(cx, f) -> Subscription` with `QuickLookEvent::{Moved { index }, Closed}` | a scripted viewer |
+| `nd-gpui` | `dwerg_open_origin_v1`: the rectangle of `PreviewItem::source`, sent with the token and again when the element moves, emptied when it is out of view | no commit while nothing moves |
+
+**For private windows:** `WindowOptions::private(bool)` and `Window::set_private(bool) -> CapturePrivacy`, on Windows and Android, `Unsupported` elsewhere for now ([private-sharing.md](private-sharing.md#for-apps-made-with-nd)); `[app] private = true` writes `X-Dwerg-Private=true` into the desktop file.
+
+## The work list for Trove
+
+For the [quick preview](quick-preview.md). Each step works on every desktop by itself.
+
+| Trove | Change | Its check |
+| --- | --- | --- |
+| `trove-preview` | a reader in a process of its own, `trove --read`: the open file and a socket, pixels in shared memory; Landlock and seccomp from the crate it shares with `dwerg-plugin-host`; limits; closed if the kernel lacks a rule. Thumbnailers of others only under `bwrap` | a reader made to misbehave, and the folder of hostile files |
+| the same | the spike for film and sound in that sandbox | an answer in quick-preview.md |
+| `src/quicklook.rs` | the window as a program, `trove --preview`: `org.dwerg.FilePreview1`, the next files read ahead, end after 30 s; PDF and fonts; the panes use the reader too | 50 cold starts, median and worst |
+| the same | answers `org.gnome.NautilusPreviewer2`, if started for that name | a recording of Nautilus |
+| `src/quicklook.rs`, `src/portal.rs` | the call in tabs and in `trove --pick` passes `source`, the icon's element, and follows `Moved` | the selection goes along |
+| Packaging | the service file for `org.dwerg.FilePreview` | |
+
+First the signature that both sides build on:
+
+```rust
+/// trove-preview: what the viewer asks of a reader. One reader, one file.
+pub struct Ask { pub kind: FileKind, pub fit: (u32, u32), pub part: Part }        // Part::{Whole, Page(u32), Region { x, y, width, height }}
+pub enum Answer { Pixels { size: (u32, u32), full: (u32, u32), memory: OwnedFd }, Text(TextPart), List(Vec<Entry>), Nothing(Reason) }
+impl Reader {
+    pub fn start(file: OwnedFd, limits: Limits) -> io::Result<Reader>;           // fails if the sandbox cannot be had
+    pub async fn ask(&mut self, ask: Ask) -> Result<Answer, Gone>;               // dropped: the process is ended
+}
+```
 
 ## Sources
 

@@ -4,5 +4,7 @@
 limit = 100
 unit = "MB, anonymous, the shell with bar, dash and seven kept popups at scale 2"
 slack = 5
-only = "x86_64"
-waits-for = "1G"
+
+[kept-popups-buffers]
+limit = 70
+unit = "MB, the buffers of the same surfaces, which a GPU has in its own memory"

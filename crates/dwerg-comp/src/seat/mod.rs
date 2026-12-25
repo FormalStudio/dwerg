@@ -32,6 +32,7 @@ use smithay::{
 
 use crate::{
     State,
+    desktop::Hand,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -182,6 +183,7 @@ impl State {
         if self.pointer_holds() {
             self.drag_moved(to);
         }
+        self.pointer_drags(to);
         self.seats.sent = None;
         // At once: an app that draws a line needs every one of these.
         self.refresh_pointer();
@@ -219,6 +221,7 @@ impl State {
         let at = self.seats.pointer;
         let under = self.focus_at(at);
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
+        let under = under.filter(|(surface, _)| !self.is_preview(surface));
         if self.seats.sent.as_ref() == Some(&under) {
             return;
         }
@@ -244,7 +247,7 @@ impl State {
     }
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
-    fn press(&mut self, at: Point) -> bool {
+    fn press(&mut self, at: Point, hand: Hand) -> bool {
         let under = self.under(at).map(|(surface, _)| surface);
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
@@ -261,6 +264,9 @@ impl State {
             self.redraw_all();
             return false;
         }
+        if self.overview_pressed(root.as_ref(), at, hand) {
+            return false;
+        }
         self.pressed_on(root.as_ref());
         self.layer_pressed(root.as_ref());
         self.seats.used = client;
@@ -273,6 +279,7 @@ impl State {
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
+        self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -283,11 +290,12 @@ impl State {
         }
         // What was pressed on before keeps the pointer until all buttons are up.
         let begins = pressed && !pointer.is_grabbed();
-        if begins && !self.press(self.seats.pointer) {
+        if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         if !pressed && self.seats.swallowed_buttons.remove(&button) {
+            self.overview_released(Hand::Button(button));
             return;
         }
         if pressed {
@@ -341,6 +349,7 @@ impl State {
     /// A wheel turned, or two fingers moved.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
         self.look_below_pointer();
+        self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         pointer.axis(self, frame);
         pointer.frame(self);
@@ -353,7 +362,10 @@ impl State {
         let code = (key + 8).into();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
-        let ended = pressed && key == ESCAPE && self.cancel_drag();
+        if !pressed {
+            self.desktop_key_up(key);
+        }
+        let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {

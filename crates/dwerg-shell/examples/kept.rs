@@ -1,0 +1,92 @@
+//! The real shell and what will be kept ready beside its bar and dash: five surfaces of the output in use and an OSD on
+//! each. Eleven seconds after one has closed, which is past the ten that GPUI leaves a hidden window its buffers, its
+//! colour changes from blue to green.
+
+use std::time::Duration;
+
+use dwerg_settings::Settings;
+use dwerg_shell::{
+    Shell,
+    model::Desktop,
+    panel::{Clock, Shown, Status},
+    surface::{Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+};
+use dwerg_ui::gpui::{
+    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div, px, rgb, size, white,
+};
+use nd_gpui::gpui_platform;
+
+/// As large as those of GNOME.
+const KEPT: [(Role, &str, f32, f32); 5] = [
+    (Role::Popup, "quick-settings", 380., 480.),
+    (Role::Popup, "calendar", 720., 560.),
+    (Role::Popup, "emoji", 360., 420.),
+    (Role::Popup, "now-playing", 640., 420.),
+    (Role::Switcher, "windows", 900., 180.),
+];
+
+struct Kept {
+    color: u32,
+}
+
+impl Render for Kept {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let tile = |text: &'static str| div().flex_1().h(px(48.)).rounded(px(24.)).bg(rgb(0x4a4a4f)).child(text);
+        div()
+            .size_full()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .bg(rgb(self.color))
+            .text_color(white())
+            .font_family("Adwaita Sans")
+            .text_size(px(15.))
+            .child(div().flex().gap(px(12.)).child(tile("Wi-Fi")).child(tile("Bluetooth")))
+    }
+}
+
+fn keep(cx: &mut App, options: SurfaceOptions) -> anyhow::Result<Surface> {
+    let view = cx.new(|_| Kept { color: 0x3584e4 });
+    let changes = view.clone();
+    let listener = move |event: SurfaceEvent, cx: &mut App| {
+        if event == SurfaceEvent::Settled(State::Closed) {
+            let changes = changes.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_secs(11)).await;
+                changes.update(cx, |kept, cx| {
+                    kept.color = 0x2ec27e;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    };
+    open_surface(cx, options, listener, move |_, _| view)
+}
+
+fn open(cx: &mut App) -> anyhow::Result<()> {
+    let shown = Shown {
+        desktop: cx.new(|_| Desktop::default()),
+        clock: Clock::start(&Settings::default().clock, cx),
+        status: cx.new(|_| Status::default()),
+    };
+    Shell::start(Settings::default(), None, shown, cx);
+    for display in cx.displays() {
+        let osd =
+            SurfaceOptions { role: Role::Osd, name: "", display: Some(display.id()), size: size(px(300.), px(64.)) };
+        keep(cx, osd)?;
+    }
+    for (role, name, width, height) in KEPT {
+        keep(cx, SurfaceOptions { role, name, display: None, size: size(px(width), px(height)) })?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::expect_used, reason = "the test shows the message")]
+fn main() {
+    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).with_writer(std::io::stderr).init();
+    // As the shell's own `main` does.
+    dwerg_services::use_small_pages().expect("small pages");
+    gpui_platform::application().run(|cx: &mut App| open(cx).expect("the surfaces"));
+}

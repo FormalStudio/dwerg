@@ -14,6 +14,7 @@
 mod carried;
 mod frame;
 mod node;
+mod progress;
 mod scene;
 
 pub use carried::Carried;

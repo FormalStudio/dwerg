@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Spring, Style};
-use dwerg_scene::{Blur, Color, Content, Material, Motion, Node, Time, Value};
+use dwerg_scene::{Blur, Color, Content, Material, Motion, Node, Rect, Time, Value};
 
 use dwerg_render::{ContentId, Picture, Renderer};
 use smithay::{
@@ -53,6 +53,38 @@ fn a_partial_redraw_is_a_full_one_in_every_frame_of_a_motion() {
     }
     assert!(!stage.frame().moving);
     assert!(still > 20, "only {still} of 90 frames were still and cost nothing");
+}
+
+/// Two outputs share a renderer, and the blur for one takes textures that the other's has left.
+#[test]
+fn a_blur_does_not_depend_on_what_was_blurred_before_it() {
+    let (large, small) = ((1280, 960), (960, 600));
+    let noise = |x: i32, y: i32| {
+        let part = |by: i32| ((x / 40 * by) ^ (y / 40 * (by + 6))) as u32 & 0xff;
+        0xff00_0000 | part(37) << 16 | part(53) << 8 | part(91)
+    };
+    let mut different = Vec::new();
+    for radius in [30., 37.5, 45., 60.] {
+        let blurred = |stage: &mut Stage, size: (i32, i32)| {
+            let id = stage.picture(size, 1, noise);
+            let source = Rect::new(0., 0., f64::from(size.0), f64::from(size.1));
+            let blur = Blur { radius, brightness: 1. };
+            let content = Content::Wallpaper { id, source, blur, blurred: 1.0.into() };
+            stage.insert(stage.root, Node::new(at(0., 0., source.width, source.height), content))
+        };
+        let mut stage = Stage::new(small, 1., 0xff18_181b);
+        let other = blurred(&mut stage, large);
+        let mut frame = stage.frame();
+        frame.size = large;
+        let mut target = stage.renderer.offscreen(large).unwrap();
+        stage.renderer.draw(&frame, &mut target).unwrap();
+        stage.scene.remove(other);
+        blurred(&mut stage, small);
+        let (ours, fresh) = (stage.image(), stage.afresh());
+        let count = ours.pixels.iter().zip(&fresh.pixels).filter(|(a, b)| a != b).count();
+        different.push((radius, count));
+    }
+    assert!(different.iter().all(|(_, count)| *count == 0), "{different:?}");
 }
 
 #[test]

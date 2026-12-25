@@ -14,6 +14,22 @@ pub enum View {
     Apps = 2,
 }
 
+/// The room that previews have in a workspace.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picker {
+    /// GNOME's, which reaches a little beyond the workspace's background, with icons over what is below them.
+    Gnome,
+    /// Inside the background, with what hangs from the previews.
+    Inside {
+        /// From the background's edges to the previews, and to what hangs from the lowest ones.
+        edge: f64,
+        /// How far something hangs out below a preview.
+        hangs: f64,
+        /// From there to the row below.
+        apart: f64,
+    },
+}
+
 /// Where things are on an output in one [`View`], in the output's own coordinates and not snapped to pixels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placement {
@@ -68,23 +84,23 @@ const PADDING: f64 = 12.;
 /// Between two thumbnails, and around all of them.
 const THUMBNAIL_GAP: f64 = 6.;
 const STRIP_BELOW: f64 = 8.;
-/// Between two previews.
+/// Between two previews in a row, and between GNOME's rows.
 const PREVIEW_GAP: f64 = 32.;
 const PREVIEW_MOST: f64 = 0.95;
 
 impl Desktop {
-    /// Where everything on an output is in a view, with the workspace that is active now. Answers for an output that is
-    /// gone with nothing.
+    /// Where everything on an output is in a view, with the workspace that is active now and GNOME's room for previews.
+    /// Answers for an output that is gone with nothing.
     pub fn placement(&self, output: OutputId, view: View) -> Placement {
         let active = self.active_workspace(output);
-        active.map_or_else(Placement::default, |active| self.placement_at(output, view, active))
+        active.map_or_else(Placement::default, |active| self.placement_at(output, view, active, Picker::Gnome))
     }
 
     /// The same as if `active` was the active workspace. A swipe between two workspaces is the way from one of these
     /// answers to the other, in which sticky windows stay where they are.
     ///
     /// The order of the previews does not depend on which window is in front, so using one does not mix them up.
-    pub fn placement_at(&self, output: OutputId, view: View, active: WorkspaceId) -> Placement {
+    pub fn placement_at(&self, output: OutputId, view: View, active: WorkspaceId, picker: Picker) -> Placement {
         let Some(on) = self.output(output) else { return Placement::default() };
         let row: Vec<_> = self.workspaces(output).collect();
         let Some(index) = row.iter().position(|w| w.id == active) else { return Placement::default() };
@@ -143,10 +159,21 @@ impl Desktop {
             );
             placement.workspaces.push((workspace.id, background.mapped(slot, small)));
             let windows: Vec<_> = windows.collect();
-            let previews = previews(&windows, slot, screen.height);
+            let (room, apart) = picker.room(slot, background);
+            let previews = previews(&windows, room, apart, screen.height);
             placement.windows.extend(previews.into_iter().map(|(id, rect)| (id, rect.mapped(slot, small))));
         }
         placement
+    }
+}
+
+impl Picker {
+    /// The room in a workspace, and what is between two rows in it.
+    fn room(self, slot: Rect, background: Rect) -> (Rect, f64) {
+        let Self::Inside { edge, hangs, apart } = self else { return (slot, PREVIEW_GAP) };
+        let size = Size::new(background.width - 2. * edge, background.height - 2. * edge - hangs);
+        let size = Size::new(size.width.max(0.), size.height.max(0.));
+        (Rect::new(background.x + edge, background.y + edge, size.width, size.height), hangs + apart)
     }
 }
 
@@ -264,7 +291,7 @@ impl Row {
 }
 
 /// The windows of a workspace in rows, near to where they are on the desktop.
-fn previews(windows: &[(WindowId, Rect)], room: Rect, screen_height: f64) -> Vec<(WindowId, Rect)> {
+fn previews(windows: &[(WindowId, Rect)], room: Rect, apart: f64, screen_height: f64) -> Vec<(WindowId, Rect)> {
     let mut all: Vec<_> = windows
         .iter()
         .map(|(id, rect)| Preview {
@@ -278,8 +305,8 @@ fn previews(windows: &[(WindowId, Rect)], room: Rect, screen_height: f64) -> Vec
 
     let mut best: (f64, Vec<Row>) = (f64::MIN, Vec::new());
     for count in 1..=all.len() {
-        let rows = rows(&all, room, count);
-        let score = score(&rows, room);
+        let rows = rows(&all, room, apart, count);
+        let score = score(&rows, room, apart);
         if score <= best.0 {
             break;
         }
@@ -288,7 +315,7 @@ fn previews(windows: &[(WindowId, Rect)], room: Rect, screen_height: f64) -> Vec
     let rows = best.1;
 
     let mut places: Vec<(WindowId, Rect)> = Vec::with_capacity(all.len());
-    let mut y = room.y + (room.height - total_height(&rows)) / 2.;
+    let mut y = room.y + (room.height - total_height(&rows, apart)) / 2.;
     let alone = rows.len() == 1;
     for row in &rows {
         let windows = &mut all[row.windows.clone()];
@@ -304,18 +331,18 @@ fn previews(windows: &[(WindowId, Rect)], room: Rect, screen_height: f64) -> Vec
             places.push((window.id, Rect::new(x, top, size.width, size.height)));
             x += size.width + PREVIEW_GAP;
         }
-        y += height + PREVIEW_GAP;
+        y += height + apart;
     }
     // The lowest first again.
     windows.iter().filter_map(|(id, _)| places.iter().find(|(other, _)| other == id).copied()).collect()
 }
 
-fn total_height(rows: &[Row]) -> f64 {
-    rows.iter().map(|row| row.height * row.scale).sum::<f64>() + rows.len().saturating_sub(1) as f64 * PREVIEW_GAP
+fn total_height(rows: &[Row], apart: f64) -> f64 {
+    rows.iter().map(|row| row.height * row.scale).sum::<f64>() + rows.len().saturating_sub(1) as f64 * apart
 }
 
 /// Fills rows until each has about the same width, and scales them into the room.
-fn rows(windows: &[Preview], room: Rect, count: usize) -> Vec<Row> {
+fn rows(windows: &[Preview], room: Rect, apart: f64, count: usize) -> Vec<Row> {
     let ideal = windows.iter().map(Preview::width).sum::<f64>() / count as f64;
     let mut rows = Vec::with_capacity(count);
     let mut next = 0;
@@ -336,7 +363,7 @@ fn rows(windows: &[Preview], room: Rect, count: usize) -> Vec<Row> {
         rows.push(row);
     }
     let height: f64 = rows.iter().map(|row| row.height).sum();
-    let tall = (room.height - (count - 1) as f64 * PREVIEW_GAP).max(0.) / height.max(1.);
+    let tall = (room.height - (count - 1) as f64 * apart).max(0.) / height.max(1.);
     for row in &mut rows {
         let wide = (room.width - row.gaps()).max(0.) / row.width.max(1.);
         row.scale = tall.min(wide).min(PREVIEW_MOST);
@@ -345,9 +372,9 @@ fn rows(windows: &[Preview], room: Rect, count: usize) -> Vec<Row> {
 }
 
 /// Large previews count, and a tenth of that the space they use.
-fn score(rows: &[Row], room: Rect) -> f64 {
+fn score(rows: &[Row], room: Rect, apart: f64) -> f64 {
     let scale = rows.iter().map(|row| row.scale).fold(PREVIEW_MOST, f64::min);
     let width = rows.iter().map(|row| row.width * scale + row.gaps()).fold(0., f64::max);
-    let height = rows.iter().map(|row| row.height * scale).sum::<f64>() + (rows.len() - 1) as f64 * PREVIEW_GAP;
+    let height = rows.iter().map(|row| row.height * scale).sum::<f64>() + (rows.len() - 1) as f64 * apart;
     scale + 0.1 * width * height / (room.width * room.height).max(1.)
 }
