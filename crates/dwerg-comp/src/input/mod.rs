@@ -91,7 +91,9 @@ impl State {
         self.stop_key();
         let over = self.key_works_over();
         if let Some(side) = self.input.bindings.is_super(self.input.layout, key) {
-            self.input.held = Some((key, side, self.input.held.is_none()));
+            // The end of the last press may never have come, when a keyboard was taken away.
+            let alone = self.input.held.is_none_or(|(other, ..)| other == key);
+            self.input.held = Some((key, side, alone));
             return over != Works::Always;
         }
         self.super_used();

@@ -146,6 +146,10 @@ fn super_alone_does_what_the_settings_say_for_each_of_the_two() {
     press(&desk, &[SUPER]);
     press(&desk, &[RIGHT_SUPER]);
     assert_eq!(done(&desk), ["apps"]);
+    // A keyboard that is pulled out never says that its key was let go.
+    key(&desk, SUPER, true);
+    press(&desk, &[SUPER]);
+    assert_eq!(done(&desk), ["apps"]);
     // Both at once are no tap of either.
     press(&desk, &[RIGHT_SUPER, SUPER]);
     // Neither is one with a wheel or with a key that does nothing.

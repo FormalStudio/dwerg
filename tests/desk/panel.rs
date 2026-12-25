@@ -99,13 +99,15 @@ fn keys_go_through_the_bar_and_open_what_they_are_on() {
 
 #[test]
 fn the_keyboard_goes_on_from_an_item_that_goes() {
-    let mut stage = Scene { outputs: &["1280x720"], focus: Some("focus-layouts"), ..Scene::default() }.open();
+    let stage = Scene { outputs: &["1280x720"], focus: Some("focus-bar"), ..Scene::default() }.open();
+    let layouts = |list: &str| Command::Settings { toml: format!("keyboard.layouts = {list}") };
+    stage.desk.control(&layouts(r#"["us", "es"]"#));
+    stage.rest(|_| true);
     stage.key(TAB);
     let clock = stage.bar(1, 32);
     stage.key(TAB);
     let two = stage.bar(1, 32);
-    let _second = stage.app.window("org.example.Files", (400, 300), 0xff80_8080);
-    stage.app.sync();
+    stage.desk.control(&layouts(r#"["us"]"#));
     stage.rest(|_| true);
     let one = stage.bar(1, 32);
     assert!(changed(&two, &one)[0] > 1100, "the layout is gone");
