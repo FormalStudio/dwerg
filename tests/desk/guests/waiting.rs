@@ -1,5 +1,5 @@
 //! Commits whose buffer is not ready. The test says when a buffer is, except in the last one, which needs a DRM
-//! device: `dev/vm guests::waiting` has one.
+//! device: `dev/vm/desk guests::waiting` has one.
 
 use std::{
     io::{BufRead, BufReader, Write},

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-exclude = ["spikes"]
+exclude = ["spikes", "vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -28,7 +28,7 @@ dwerg-plugin-api = { path = "crates/dwerg-plugin-api" }
 dwerg-test = { path = "crates/dwerg-test" }
 
 # The one Smithay pin. Features are added here, not in a crate, so that every crate builds the same Smithay.
-smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "4ea005f500a1bdbe8f2682db2377a7aa7ada2aa6", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm"] }
+smithay = { git = "https://github.com/FormalSnake/smithay.git", rev = "8c33b9b0097c7cb4d897a58b2e0e88476524346a", default-features = false, features = ["wayland_frontend", "renderer_gl", "use_system_lib", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_udev"] }
 
 # The one NativeDesktop pin, which the patches of GPUI at the end of this file have to be at as well.
 nd-adwaita = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
@@ -45,8 +45,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "unst
 clap = { version = "4", features = ["derive"] }
 cosmic-text = { version = "0.19", default-features = false, features = ["fontconfig", "std", "swash"] }
 drm = "0.14"
+drm-ffi = "0.9"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"
+libdisplay-info = "0.4"
 material-colors = "0.5"
 png = "0.18"
 rustix = { version = "1", features = ["event", "fs", "mm", "net", "process", "thread", "time"] }
@@ -104,7 +106,7 @@ dwerg-comp = [
   "smithay", "calloop-wayland-source", "cosmic-text", "image", "libc", "rustix", "serde", "serde_json", "thiserror",
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
-dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "rustix", "thiserror", "tracing"]
+dwerg-tty = ["dwerg-comp", "dwerg-render", "smithay", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json", "thiserror", "tracing"]
 dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
@@ -129,8 +131,11 @@ dwerg-test = [
   "tracing-subscriber", "wayland-client", "wayland-protocols", "wayland-protocols-wlr",
 ]
 
-# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
 [patch.crates-io]
+# drm-ffi 0.9.1 overruns a list that grows while it is read, as that of the framebuffers does when two threads use a card. It
+# goes when a release has the fix: https://github.com/Smithay/drm-rs/issues/256
+drm-ffi = { path = "vendor/drm-ffi" }
+# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
 wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
 wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.

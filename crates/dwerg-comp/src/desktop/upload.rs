@@ -79,7 +79,15 @@ impl State {
         for (device, texture) in upload.textures {
             if let Some(renderer) = self.backend.renderer(device) {
                 let opaque = opaque.clone();
-                let picture = Picture { texture, size, transform: Transform::Normal, opaque, buffer: None };
+                let picture = Picture {
+                    texture,
+                    size,
+                    transform: Transform::Normal,
+                    opaque,
+                    blank: false,
+                    memory: None,
+                    buffer: None,
+                };
                 renderer.set_picture(upload.id, picture);
             }
         }

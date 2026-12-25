@@ -10,7 +10,7 @@ use smithay::{
 };
 
 /// The clips a shader takes. A tree of surfaces in a window on a workspace that is shown small has two.
-const CLIPS: usize = 3;
+pub(crate) const CLIPS: usize = 3;
 /// Edges nearer than this to a whole pixel are on it.
 const ON_PIXEL: f64 = 1e-3;
 

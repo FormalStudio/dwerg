@@ -31,6 +31,7 @@ use crate::{
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
+    scanout::Scanout,
     xdg::Wish,
 };
 
@@ -178,6 +179,10 @@ pub enum Command {
         /// The number of the display's node, and the layouts of `ARGB8888` it shows without drawing.
         plane: Option<(u64, Vec<u64>)>,
     },
+    /// Read large pictures in a thread, as with a real display.
+    Apart,
+    /// That thread ends in the middle of the next one, as by a fault of a driver.
+    BreakUploads,
     /// Say what there is and what it has cost.
     Report,
     /// Forget the frames so far, so that the next report has only what follows.
@@ -367,6 +372,8 @@ pub struct Frame {
     pub draws: u64,
     /// Pixels in the damage.
     pub damaged: u64,
+    /// Whether it is a window's own buffer that is shown, and what kept it from that.
+    pub scanout: Scanout,
     /// Times a framebuffer was drawn into for programs that capture.
     pub captured: u64,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
@@ -388,6 +395,7 @@ impl From<&FrameRecord> for Frame {
             passes: record.counters.passes,
             draws: record.counters.draws,
             damaged: record.counters.damaged,
+            scanout: record.scanout,
             captured: record.captured.passes,
             stale: record.stale,
             commits: record.commits.clone(),
@@ -550,11 +558,12 @@ impl State {
                 };
                 let gpus = (0..).zip(gpus).map(gpu).collect();
                 let argb = [Fourcc::Argb8888 as u32];
-                let plane =
-                    plane.map(|(node, modifiers)| backend::Scanout { node, formats: formats(&argb, &modifiers) });
+                let plane = plane.map(|(node, modifiers)| backend::Plane { node, formats: formats(&argb, &modifiers) });
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
+            Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
+            Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::Report => return Ok(Reply::Report(Box::new(self.report()))),
             Command::Reset => self.frames.log = Some(Log::default()),
             Command::Quit => self.stop(),

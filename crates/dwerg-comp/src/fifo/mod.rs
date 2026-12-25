@@ -25,7 +25,6 @@ use smithay::{
 };
 
 use self::tearing::TearingControl;
-#[cfg(feature = "test-control")]
 pub(crate) use self::tearing::may_tear;
 use crate::{State, TimerId, latch, surface::root_of};
 
