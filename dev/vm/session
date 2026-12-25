@@ -111,10 +111,35 @@ class Machine:
         self.wait_for_login_screen()
         user = "org.freedesktop.Accounts /org/freedesktop/Accounts/User1000 org.freedesktop.Accounts.User"
         g.root(f"busctl call {user} SetSession s {session} && busctl call {user} SetSessionType s wayland")
-        view = lab.Session(g, {}, self.log)
-        view.settle(g("clock")["t"], STILL | {"expect": False})
-        view.settle(g("key", keys="Return")["t"], STILL)
-        view.settle(g("type", text=lab.PASSWORD)["t"], STILL)
+        self.choose_name()
+        lab.Session(g, {}, self.log).settle(g("type", text=lab.PASSWORD)["t"], STILL)
+
+    def choose_name(self):
+        """Returns when GDM asks for the password. What is typed before that is lost. The names come after the rest of
+        their list, and only the process that asks tells that one was taken."""
+        now = self.shown()
+        while not self.guest.root("pgrep -f '[p]am/gdm-password' || true"):
+            self.guest("key", keys="Return")
+            now = self.shown(now)
+
+    def middle(self):
+        """What GDM has there, on whichever display. Its screen is empty at first and between the names and the password."""
+        for output in self.guest("hello")["outputs"]:
+            picture = Image.open(io.BytesIO(self.guest.picture(self.guest("shot", output=output["slot"])["size"]))).convert("RGB")
+            width, height = picture.size
+            part = picture.crop((width // 3, height // 3, width * 2 // 3, height * 2 // 3))
+            if not part.getcolors(1):
+                return part.tobytes()
+
+    def shown(self, before=None):
+        """Waits until something else is there, and stays."""
+        view = lab.Session(self.guest, {}, self.log)
+        for _ in range(60):
+            now = self.middle()
+            view.settle(self.guest("clock")["t"], STILL | {"expect": False})
+            if now and now != before and now == self.middle():
+                return now
+        raise AssertionError("GDM shows nothing more")
 
     def log_in(self, session):
         """Returns when the session has its display. Everything after that is its own picture."""
@@ -480,32 +505,12 @@ def a_first_login(m):
     say, view = commands(), None
     still = lambda after, **more: view.settle(after, STILL | more)
 
-    def middle():
-        """What GDM has there, on whichever display. Its screen is empty at first and between the names and the password."""
-        for output in view.outputs:
-            picture = Image.open(io.BytesIO(m.guest.picture(m.guest("shot", output=output["slot"])["size"]))).convert("RGB")
-            width, height = picture.size
-            part = picture.crop((width // 3, height // 3, width * 2 // 3, height * 2 // 3))
-            if not part.getcolors(1):
-                return part.tobytes()
-
-    def shown(before=None):
-        """Waits until something else is there, and stays."""
-        for _ in range(60):
-            now = middle()
-            still(m.guest("clock")["t"], expect=False)
-            if now and now != before and now == middle():
-                return now
-        raise AssertionError("GDM shows nothing more")
-
     def log_in(session, chooses=True):
         """GDM has a gear only where there is something to choose."""
         nonlocal view
         m.wait_for_login_screen()
         view = lab.Session(m.guest, {}, m.log)
-        names = shown()
-        m.guest("key", keys="Return")
-        shown(names)
+        m.choose_name()
         if chooses:
             m.guest("key", keys="Tab")
             still(m.guest("key", keys="Return")["t"])
@@ -540,7 +545,7 @@ def a_first_login(m):
         m.guest("key", keys="Super+Return")
         m.until("there is a terminal", "pgrep -u lab -t pts/0 bash")
         # Until its window is there, the desktop has nothing in the middle.
-        while not middle():
+        while not m.middle():
             time.sleep(.2)
         still(m.guest("clock")["t"], expect=False)
         still(m.guest("type", text=command, gap=20)["t"])
