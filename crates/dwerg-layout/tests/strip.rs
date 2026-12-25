@@ -402,3 +402,16 @@ fn where_a_strip_centres_a_column_it_does_so_with_one_that_lands() {
     put(&mut desktop, 3, Spot::At(Place::Beside(w(4), Side::Right)));
     assert_eq!((columns(&desktop), x(&desktop, 3)), (vec![1, 2, 4, 3, 5, 6], (480., 1440.)));
 }
+
+#[test]
+fn a_column_that_was_out_of_the_picture_lands_between_those_that_are_in_it() {
+    let mut desktop = laid(&Row, 6);
+    let workspace = first(&desktop);
+    desktop.apply(Command::ActivateWindow(w(2)));
+    desktop.apply(Command::Press(w(2)));
+    desktop.apply(Command::Hold(Some(w(2))));
+    desktop.apply(Command::Drift { workspace, to: 1920. });
+    assert_eq!(x(&desktop, 3), (0., 960.));
+    put(&mut desktop, 2, Spot::At(Place::Beside(w(3), Side::Right)));
+    assert_eq!((x(&desktop, 3), x(&desktop, 2)), ((0., 960.), (960., 1920.)));
+}

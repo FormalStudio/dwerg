@@ -1,12 +1,16 @@
 //! Previews that a hand takes to another workspace or display.
 
 use dwerg_comp::control::{Command, Touch};
-use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_test::Desk;
+use dwerg_protocol::client::{
+    dwerg_desktop_v1::DwergDesktopV1,
+    dwerg_surface_v1::{Attach, Driver, Kind},
+};
+use dwerg_test::{Desk, Role};
 
 use super::{
     BLUE, ESCAPE, GREEN, app, button,
     dialogs::{dialog_of, drawn},
+    effects::open,
     ms, pointer,
     rules::settings,
     shell,
@@ -19,6 +23,8 @@ use crate::{
         rgba, window_at,
     },
 };
+
+const LABEL: u32 = 0xffff_00ff;
 
 /// A desktop in the overview, and the shell that is told where windows are.
 struct Overview {
@@ -146,6 +152,8 @@ fn on_the_way_back_it_goes_on_from_the_hand() {
     let (x, y) = overview.middle(1);
     let blue = overview.desk.capture(1).at(x as u32, y as u32)[2];
     assert!(blue < 200, "it is seen through as in the hand: {blue}");
+    let (x, y) = overview.middle(2);
+    assert_eq!(overview.desk.capture(1).at(x as u32, y as u32), rgba(GREEN), "the other one stays as it is");
     let between = |at: f64, a: f64, b: f64| (at - a) / (b - a);
     for share in [between(top, hand[1], was[1]), between(width, hand[2], was[2])] {
         assert!((0.0..0.6).contains(&share), "{share}: {left} {top} {width}, {hand:?} {was:?}");
@@ -430,4 +438,86 @@ fn the_pointer_is_a_closed_hand_with_it() {
     shape(WHITE);
     button(&overview.desk, false);
     shape(RED);
+}
+
+#[test]
+fn it_goes_where_it_is_let_go_also_when_that_is_another_workspace_by_then() {
+    let mut overview = Overview::new(&["1280x800"]);
+    overview.carry(2, (1277., 400.));
+    overview.lets_go();
+    let next = overview.workspace(2);
+    overview.carry(1, (640., 400.));
+    overview.model.activate_workspace(next);
+    overview.shell.sync();
+    overview.desk.advance(ms(1000));
+    overview.lets_go();
+    assert_eq!(overview.workspace(1), next);
+}
+
+#[test]
+fn nothing_of_the_shell_hears_of_the_pointer_or_is_beside_it_meanwhile() {
+    let mut overview = Overview::new(&["1280x800"]);
+    let panel = overview.shell.part(Role::Panel, "", Some(0), (0, 32));
+    overview.shell.fill(&panel, (1280, 32), RED);
+    let labels = overview.shell.part(Role::Labels, "", Some(0), (1280, 800));
+    overview.shell.paint(&labels.surface, (1280, 800), LABEL);
+    labels.role.add_part(Kind::Picture, Attach::WindowBottom, 1, Driver::Hover, 0, 20., 10.);
+    (0..2).for_each(|at| labels.role.add_stop(at, 0., 0., -10., 0., 20., 10., 0., 0., 0., 1., 0));
+    labels.surface.commit();
+    overview.shell.sync();
+    overview.desk.advance(ms(500));
+    let label = |overview: &Overview| overview.desk.capture(1).bounds(rgba(LABEL));
+    assert!(label(&overview).is_some());
+    overview.shell.forget();
+    overview.carry(1, (640., 10.));
+    assert_eq!(label(&overview), None);
+    overview.shell.sync();
+    assert_eq!(overview.shell.last(&overview.shell.pointer, "Enter"), None);
+    overview.lets_go();
+    assert!(label(&overview).is_some());
+}
+
+#[test]
+fn on_another_display_than_the_first_it_goes_back_from_the_hand_too() {
+    let overview = Overview::of(Desk::start(&["1280x800", "1280x800"]), |desk, app| {
+        pointer(desk, 1900., 400.);
+        vec![window_at(desk, app, "blue", (1380., 100.), (600, 400), BLUE)]
+    });
+    // Where it is drawn is told in the pixels of its display.
+    let (x, y) = overview.middle(1);
+    pointer(&overview.desk, 1280. + x, y);
+    button(&overview.desk, true);
+    pointer(&overview.desk, 1300. + x, y);
+    pointer(&overview.desk, 1580., 60.);
+    overview.desk.advance(ms(300));
+    overview.desk.frame();
+    let hand = drawn(&overview.desk, 1);
+    button(&overview.desk, false);
+    overview.desk.advance(ms(16));
+    overview.desk.frame();
+    let back = drawn(&overview.desk, 1);
+    assert!((back[0] - hand[0]).abs() < 100. && (back[1] - hand[1]).abs() < 200., "{hand:?} {back:?}");
+}
+
+#[test]
+fn one_that_has_not_answered_its_size_is_stretched_in_the_hand_too() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(300));
+    window.toplevel.set_maximized();
+    app.sync();
+    desk.advance(ms(300));
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(350));
+    pointer(&desk, 640., 400.);
+    button(&desk, true);
+    pointer(&desk, 660., 400.);
+    pointer(&desk, 640., 100.);
+    desk.advance(ms(280));
+    let picture = desk.capture(1);
+    let blue = |x: u32, y: u32| picture.at(x, y)[2];
+    // It is 256 by 160 there.
+    let [middle, corner, beside] = [blue(640, 100), blue(755, 170), blue(780, 170)];
+    assert!(middle.abs_diff(corner) < 40 && corner > beside + 20, "{middle} {corner} {beside}");
 }

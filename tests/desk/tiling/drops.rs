@@ -325,3 +325,49 @@ fn ctrl_gives_the_keys_small_steps_and_the_window_stays_a_tile() {
     tiles.rest();
     assert_eq!(places(&tiles), THREE);
 }
+
+#[test]
+fn over_a_tile_without_room_for_it_a_window_has_no_mark() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    redden(&mut tiles);
+    let window = tiles.app.bare_window();
+    window.toplevel.set_min_size(500, 350);
+    tiles.app.paint(&window.surface, (500, 350), GREEN);
+    window.surface.commit();
+    tiles.app.sync();
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(places(&tiles), THREE, "it lies over them");
+    let [left, top, ..] = place(&tiles.desk, 4);
+    let bare = pixel(&tiles, 20, 200);
+    grab(&tiles.desk, &mut tiles.app, &window, left + 250., top + 10.);
+    pointer(&tiles.desk, 320., 60.);
+    tiles.desk.advance(ms(500));
+    assert_ne!(pixel(&tiles, 20, 200), bare, "the upper half is large enough");
+    pointer(&tiles.desk, 960., 30.);
+    tiles.desk.advance(ms(500));
+    assert_eq!(pixel(&tiles, 20, 200), bare);
+    lets_go(&mut tiles);
+    assert_eq!((places(&tiles), place(&tiles.desk, 4)), (THREE.to_vec(), [710., 20., 500., 350.]));
+}
+
+#[test]
+fn a_tile_that_goes_to_the_upper_edge_is_maximized() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    carry(&mut tiles, 3, (900., 410.), (640., 0.));
+    lets_go(&mut tiles);
+    assert_eq!(place(&tiles.desk, 3), [0., 0., 1280., 800.]);
+}
+
+#[test]
+fn a_strip_that_goes_on_is_where_the_hand_has_it_with_each_frame() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    carry(&mut tiles, 6, (900., 10.), (0., 400.));
+    (0..10).for_each(|_| tiles.desk.advance(ms(16)));
+    let (_, frames) = tiles.frames(1, 320);
+    let drawn: Vec<_> = frames.iter().filter_map(|frame| across(frame, 5)).map(|(left, _)| left).collect();
+    let steps: Vec<_> = drawn.windows(2).map(|two| two[1] - two[0]).collect();
+    assert!(steps.len() > 10 && steps.iter().all(|step| (16. ..=27.).contains(step)), "{steps:?}");
+    let ahead = place(&tiles.desk, 5)[0] - drawn.last().unwrap();
+    assert!(ahead.abs() <= 1., "it follows from {ahead} away");
+}
