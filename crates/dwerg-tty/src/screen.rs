@@ -132,6 +132,15 @@ impl Pipe for Screen {
     fn overlaid(&self) -> bool {
         self.overlaid || self.flight.as_ref().is_some_and(|flight| flight.overlaid)
     }
+
+    fn lose_frame(&mut self) -> bool {
+        if let Some(compositor) = &mut self.compositor {
+            let _ = compositor.frame_submitted();
+            compositor.reset_buffer_ages();
+        }
+        self.early = None;
+        self.flight.take().is_some_and(|flight| flight.asked_for)
+    }
 }
 
 impl Screen {
@@ -371,6 +380,9 @@ impl Screen {
 
     /// The mode is about to be set with a picture that is not the compositor's.
     pub fn lights(&mut self) {
+        self.clock.forget();
+        self.steps.interrupted();
+        self.whole = true;
         self.takes_off(now(), now(), false, None);
     }
 
@@ -419,13 +431,16 @@ impl Screen {
         let period = self.clock.period();
         let mut late = period / 2;
         if flight.tears || self.varies() {
-            if !flight.tears {
+            if flight.tears {
+                self.steps.interrupted();
+            } else {
                 late = self.steps.step(period).unwrap_or(period) / 2;
-                self.steps.seen(at - self.shown_at, period);
+                self.steps.seen(at, period);
             }
             self.clock.restarted(at);
             self.shown_at = at;
         } else {
+            self.steps.interrupted();
             self.clock.flipped(at);
         }
         let ms = |time: Time| time.since_start().as_secs_f64() * 1000.;

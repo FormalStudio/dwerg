@@ -30,11 +30,18 @@ pub trait Pipe {
     fn at_home(&self) -> bool;
     /// Whether something of it is on an overlay plane.
     fn overlaid(&self) -> bool;
+    /// Its mode is set again, and what it was given to show is not seen any more. Says whether the compositor waits to hear
+    /// of that.
+    fn lose_frame(&mut self) -> bool;
 }
 
 impl<S: Pipe> Pipe for Box<S> {
     fn at_home(&self) -> bool {
         (**self).at_home()
+    }
+
+    fn lose_frame(&mut self) -> bool {
+        (**self).lose_frame()
     }
 
     fn overlaid(&self) -> bool {
@@ -96,8 +103,9 @@ pub enum Step<S> {
     Look { known: Vec<connector::Handle>, asked: Vec<connector::Handle> },
     /// Makes a display ready in one of the modes of its monitor from the first on.
     Prepare(Box<Prepare>),
-    /// Sets the mode of [`Displays::on`] this connector.
-    Light(connector::Handle),
+    /// Sets the mode of [`Displays::on`] this connector. If the compositor waits for a frame of this output, nobody will see
+    /// that one any more, and it has to hear so.
+    Light { connector: connector::Handle, unseen: Option<OutputId> },
     /// Switches a display off.
     PutOut(S),
 }
@@ -346,7 +354,8 @@ impl<S: Pipe> Displays<S> {
                 && screen.own.at_home()
             {
                 (screen.light, self.at_work) = (Light::Coming, Some(AtWork::Light));
-                return Some(Step::Light(entry.connector));
+                let unseen = screen.own.lose_frame().then_some(screen.id);
+                return Some(Step::Light { connector: entry.connector, unseen });
             }
         }
         let overlaid = self.screens().any(S::overlaid);

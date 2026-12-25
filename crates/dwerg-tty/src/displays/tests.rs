@@ -12,6 +12,8 @@ struct Fake {
     mode: usize,
     home: bool,
     overlaid: bool,
+    /// It has a frame that was not seen yet.
+    flies: bool,
 }
 
 impl Pipe for Fake {
@@ -21,6 +23,10 @@ impl Pipe for Fake {
 
     fn overlaid(&self) -> bool {
         self.overlaid
+    }
+
+    fn lose_frame(&mut self) -> bool {
+        std::mem::take(&mut self.flies)
     }
 }
 
@@ -82,6 +88,8 @@ struct World {
     news: bool,
     /// The pipes whose picture will be seen.
     flips: Vec<crtc::Handle>,
+    /// The outputs that the compositor waits for, since they have a frame that was not seen yet.
+    waits: BTreeSet<OutputId>,
     /// The displays that are to stay, by their sockets.
     staying: BTreeMap<usize, OutputId>,
     numbers: BTreeMap<usize, OutputId>,
@@ -113,6 +121,7 @@ impl World {
             away: false,
             news: false,
             flips: Vec::new(),
+            waits: BTreeSet::new(),
             staying: BTreeMap::new(),
             numbers: BTreeMap::new(),
             refusals: BTreeMap::new(),
@@ -164,7 +173,10 @@ impl World {
                 self.check(id == what.id, "a monitor has got another number");
                 Doing::Prepare(what)
             }
-            Step::Light(connector) => {
+            Step::Light { connector, unseen } => {
+                if let Some(id) = unseen {
+                    self.waits.remove(&id);
+                }
                 let home = self.displays.on(connector).is_some_and(|screen| screen.home);
                 self.check(home, "nothing to light it with");
                 Doing::Light(connector)
@@ -226,9 +238,18 @@ impl World {
                 for mode in what.first..MODES {
                     let crowded = what.crowded && self.dice.one_in(2);
                     result = match self.answer(serial, mode, takes(serial, mode).0 && !crowded) {
-                        Ok(()) => {
-                            Ok((Fake { crtc: what.crtc, id: what.id, serial, mode, home: true, overlaid: false }, mode))
-                        }
+                        Ok(()) => Ok((
+                            Fake {
+                                crtc: what.crtc,
+                                id: what.id,
+                                serial,
+                                mode,
+                                home: true,
+                                overlaid: false,
+                                flies: false,
+                            },
+                            mode,
+                        )),
                         Err(Refusal::Driver(_)) if what.crowded => Err(Refusal::Room),
                         Err(refusal) => Err(refusal),
                     };
@@ -316,7 +337,17 @@ impl World {
                     screen.overlaid = overlaid;
                 }
             }
-            5 | 6 => self.come_home(),
+            5 => self.come_home(),
+            6 => {
+                let free = self.displays.lit().find(|screen| !screen.flies).map(|screen| screen.id);
+                if let Some(id) = free.filter(|_| self.displays.ours())
+                    && let Some(screen) = self.displays.lit_mut(id)
+                {
+                    screen.flies = true;
+                    let new = self.waits.insert(id);
+                    self.check(new, "the compositor gives another frame to a display that it waits for");
+                }
+            }
             7 if std::mem::take(&mut self.news) => self.displays.stirred(),
             8..=10 => self.seen(),
             _ => self.finish(),
@@ -349,11 +380,20 @@ impl World {
             self.note(format!("seen on {connector:?}"));
             connector.into_iter().for_each(|connector| self.displays.seen(connector));
         }
+        // The other kind of picture that is seen.
+        if !self.away {
+            let landed = self.displays.screens_mut().filter(|screen| screen.flies && screen.home);
+            for screen in landed {
+                screen.flies = false;
+                self.waits.remove(&screen.id);
+            }
+        }
     }
 
     fn look_at_all(&mut self) {
         let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
         self.check(known.iter().collect::<BTreeSet<_>>().len() == known.len(), "two displays have the same number");
+        self.waits.retain(|id| known.contains(id));
         for (at, id) in &self.staying {
             self.check(known.contains(id), &format!("the display on {at} stays, and apps are told that it is gone"));
         }
@@ -389,6 +429,7 @@ impl World {
         }
         let begins = self.begin();
         self.check(!begins, "it does not come to rest");
+        self.check(self.waits.is_empty(), "the compositor waits for a frame that nobody tells it of");
         let lit = |at: usize| self.displays.entries.get(&handle(at).into()).map(|entry| &entry.place);
         let mut dark = 0;
         for at in 0..SOCKETS {

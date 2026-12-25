@@ -35,6 +35,8 @@ pub struct Presented {
     pub sequence: u64,
     /// What `wp_presentation` tells clients about it.
     pub kind: Kind,
+    /// Whether it was seen at all. Otherwise it is only no longer waited for.
+    pub seen: bool,
 }
 
 /// What a frame was and cost, for tests and for the report.
@@ -86,7 +88,7 @@ enum Stage {
     /// It waits to be seen.
     Drawn,
     /// The last one could not be drawn or shown, and it is not tried again before a [`pause`] is over.
-    Failed,
+    Failed(TimerId),
 }
 
 #[derive(Default)]
@@ -147,7 +149,7 @@ impl Progress {
 
     /// Whether the backend is to keep room for its next frame.
     fn wants(&self) -> bool {
-        (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed)
+        (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed(_))
     }
 }
 
@@ -266,7 +268,7 @@ impl State {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
-            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
+            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
         if moves {
@@ -346,11 +348,17 @@ impl State {
         if progress.failed == 1 {
             tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
-        progress.stage = Stage::Failed;
         progress.dirty = progress.failed <= TRIES;
         progress.moving &= progress.dirty;
         let wait = pause(progress.failed);
-        self.after(wait, move |state| state.try_again(output));
+        let before = progress.stage;
+        let again = self.after(wait, move |state| state.try_again(output));
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            progress.stage = Stage::Failed(again);
+        }
+        if let Stage::Planned(_, timer) | Stage::Failed(timer) = before {
+            self.cancel(timer);
+        }
         // Another output may have waited for this one.
         self.replan();
     }
@@ -365,13 +373,14 @@ impl State {
             tracing::error!(?output, "it shows an old picture until something is different");
         }
         // Its clients still wait to hear that they may draw, and would show nothing different otherwise.
-        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty() });
+        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: false });
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
     /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
-        if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
+        let stage = self.frames.outputs.remove(&output).map(|progress| progress.stage);
+        if let Some(Stage::Planned(_, timer) | Stage::Failed(timer)) = stage {
             self.cancel(timer);
         }
         self.frames.scanouts.retain(|(other, _), _| *other != output);
@@ -405,12 +414,14 @@ impl State {
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
         let refresh = self.backend.refresh(output);
+        if let Some(Stage::Failed(again)) = self.frames.outputs.get(&output).map(|progress| progress.stage) {
+            self.cancel(again);
+        }
         let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
         progress.stage = Stage::None;
-        // Without a count it is the word of nobody that something was seen.
-        if presented.sequence > 0 {
+        if presented.seen {
             progress.shows_again(output);
         }
         self.sync.release_buffers(output);

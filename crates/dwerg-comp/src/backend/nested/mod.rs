@@ -146,7 +146,7 @@ impl State {
     fn hear_host(&mut self, event: Event) {
         match event {
             Event::Shown(output) => {
-                self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty() });
+                self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: true });
             }
             Event::Free => self.replan(),
             Event::Closed(output) => {

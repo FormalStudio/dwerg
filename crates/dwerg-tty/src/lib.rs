@@ -165,8 +165,12 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         .map_err(|e| refused(&e))?;
     handle
         .insert_source(done, |message, (), state| {
-            if let Message::Msg(done) = message {
-                with(state, |tty, news| tty.finished(done, news));
+            let Message::Msg(done) = message else { return };
+            let finish = move |state: &mut State| with(state, |tty, news| tty.finished(done, news));
+            // The kernel has told of every flip up to the one that set the mode before this came. They are read first, so
+            // that one of a frame from before it is not taken for its own.
+            if let Some(tty) = state.backend::<Tty>() {
+                tty.handle.insert_idle(finish);
             }
         })
         .map_err(|e| refused(&e))?;
@@ -347,9 +351,7 @@ impl Tty {
                 let Some(device) = self.card.device.take() else {
                     return self.card.displays.cleared(&Ok(()));
                 };
-                let away = |screen: &mut Box<Screen>| Some((screen.crtc, screen.compositor.take()?));
-                let compositors = self.card.displays.screens_mut().filter_map(away).collect();
-                Work::Clear { device, compositors }
+                Work::Clear { device }
             }
             Step::Look { known, asked } => {
                 Work::Look { card: self.card.fd.clone(), known, asked, wishes: self.wishes.clone() }
@@ -364,7 +366,8 @@ impl Tty {
                 let (gbm, formats) = (self.card.gbm.clone(), self.card.formats.clone());
                 Work::Prepare(Box::new(Preparation { what, device, gbm, formats }))
             }
-            Step::Light(connector) => {
+            Step::Light { connector, unseen: id } => {
+                news.presented.extend(id.map(|id| (id, unseen())));
                 let screen = self.card.displays.on(connector);
                 let Some((screen, compositor)) =
                     screen.and_then(|screen| screen.compositor.take().map(|it| (screen, it)))
@@ -411,21 +414,8 @@ impl Tty {
     /// A thread has done its piece of work.
     fn finished(&mut self, done: Done, news: &mut News) {
         match done {
-            Done::Cleared { device, compositors, result } => {
+            Done::Cleared { device, result } => {
                 self.card.device = Some(device);
-                for (crtc, mut compositor) in compositors {
-                    let Some(screen) = self.card.displays.at(crtc) else { continue };
-                    if result.is_ok() {
-                        // Its last frame is not seen any more, and nobody says so.
-                        let _ = compositor.frame_submitted();
-                        screen.early = None;
-                        if screen.flight.take().is_some_and(|flight| flight.asked_for) {
-                            news.presented.push((screen.info.id, unseen()));
-                        }
-                        screen.clock.forget();
-                    }
-                    screen.compositor = Some(compositor);
-                }
                 self.card.displays.cleared(&result);
             }
             Done::Looked { found, others } => {
@@ -564,7 +554,7 @@ impl Tty {
             self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
             let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
             let kind = if flight.tears { clock - Kind::Vsync } else { clock };
-            news.presented.push((output, Presented { at, sequence, kind }));
+            news.presented.push((output, Presented { at, sequence, kind, seen: true }));
         } else {
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
             self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
@@ -623,7 +613,7 @@ impl Drop for Tty {
 
 /// Of a frame that nobody sees.
 fn unseen() -> Presented {
-    Presented { at: now(), sequence: 0, kind: Kind::empty() }
+    Presented { at: now(), sequence: 0, kind: Kind::empty(), seen: false }
 }
 
 impl Backend for Tty {

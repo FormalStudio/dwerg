@@ -51,13 +51,10 @@ pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExp
 /// The formats a display's own buffers can have, the best one first.
 pub const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
 
-/// The parts of displays that go to another thread, by their pipes.
-pub type Compositors = Vec<(crtc::Handle, Box<Compositor>)>;
-
 /// Something for the `display` thread.
 pub enum Work {
     /// Takes the card back from another session, and clears away what that has left on the displays.
-    Clear { device: Box<DrmDevice>, compositors: Compositors },
+    Clear { device: Box<DrmDevice> },
     /// Asks what hangs on the connectors.
     Look {
         card: DrmDeviceFd,
@@ -93,7 +90,6 @@ pub struct Ready {
 pub enum Done {
     Cleared {
         device: Box<DrmDevice>,
-        compositors: Compositors,
         result: Result<(), Refusal>,
     },
     /// With how long each took to answer, and whether there are others to ask.
@@ -243,10 +239,9 @@ impl Work {
 
     fn run(self) -> Done {
         match self {
-            Self::Clear { device, compositors } => {
-                let ((device, compositors), result, _) =
-                    rested((device, compositors), |(device, compositors)| clear(device, compositors));
-                Done::Cleared { device, compositors, result }
+            Self::Clear { device } => {
+                let (device, result, _) = rested(device, |device| clear(device));
+                Done::Cleared { device, result }
             }
             Self::Look { card, known, asked, wishes } => {
                 let (_, found) = with_parts((), |()| Ok(look(&card, &known, &asked, &wishes)));
@@ -259,6 +254,10 @@ impl Work {
             }
             Self::Light { connector, crtc, compositor, card } => {
                 let (compositor, result, took) = rested(compositor, |compositor| {
+                    // Whatever it showed before, its next frame counts on nothing.
+                    if let Err(error) = compositor.reset_state() {
+                        tracing::error!(%error, "the state of a display is not known");
+                    }
                     if let Err(error) = monitor::reset(&card, connector) {
                         tracing::warn!(%error, "what was left on a display stays");
                     }
@@ -279,7 +278,7 @@ impl Work {
     }
 }
 
-fn clear(device: &mut DrmDevice, compositors: &mut Compositors) -> Result<(), Refusal> {
+fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
     let card = device.device_fd().clone();
     let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
     if let Err(error) = cleared {
@@ -287,11 +286,6 @@ fn clear(device: &mut DrmDevice, compositors: &mut Compositors) -> Result<(), Re
             return Err(Refusal::Taken);
         }
         tracing::error!(%error, "what another session has left on the displays stays");
-    }
-    for (_, compositor) in compositors {
-        if let Err(error) = compositor.reset_state() {
-            tracing::error!(%error, "the state of a display is not known");
-        }
     }
     Ok(())
 }
@@ -451,10 +445,11 @@ fn compositor(
 
 /// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
 /// `refuse=1920x1080` for a size that passes the test and fails when it is set, `only=eDP-1` for a room in which no
-/// other display may be lit.
+/// other display may be lit, and `link=bad` for a link that has failed while there is a file of that name in the runtime
+/// directory. A mode set takes it away.
 #[cfg(feature = "test-control")]
 mod trouble {
-    use std::time::Duration;
+    use std::{path::PathBuf, time::Duration};
 
     use smithay::{
         backend::drm::DrmDeviceFd,
@@ -472,7 +467,15 @@ mod trouble {
         planted().into_iter().find(|(what, _)| what == "only").map(|(_, name)| name)
     }
 
-    pub fn hidden(found: Found) -> Found {
+    fn bad_link() -> Option<PathBuf> {
+        let (_, name) = planted().into_iter().find(|(what, _)| what == "link")?;
+        Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name)).filter(|path| path.exists())
+    }
+
+    pub fn hidden(mut found: Found) -> Found {
+        if let Found::Monitor(monitor) = &mut found {
+            monitor.link_failed |= bad_link().is_some();
+        }
         match (&found, only()) {
             (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
             _ => found,
@@ -495,6 +498,7 @@ mod trouble {
             tracing::error!(?other, only, "a display that has to stay dark was about to be lit");
             std::process::abort();
         }
+        bad_link().into_iter().for_each(|path| drop(std::fs::remove_file(path)));
         for (what, how) in planted() {
             let (width, height) = mode.size();
             match what.as_str() {
