@@ -4,7 +4,6 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     future::{pending, poll_fn},
-    path::Path,
     pin::Pin,
     task::Poll,
     time::Duration,
@@ -18,7 +17,7 @@ use zbus::{
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Value},
 };
 
-use super::{Event, Identity, News, PREFIX, Repeat, Report, kopuz, label};
+use super::{Channels, Event, Identity, News, PREFIX, Repeat, Report, cider, kopuz, label};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 pub(super) const ROOT: &str = "org.mpris.MediaPlayer2";
@@ -28,8 +27,8 @@ type Props = HashMap<String, OwnedValue>;
 type Later<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 
 /// Tells `hear` everything that happens to the players on this bus, until the bus is gone. It polls nothing, and one player
-/// that hangs holds up no other. `runtime` is the folder in which Kopuz has its own socket.
-pub async fn follow(bus: &Connection, runtime: Option<&Path>, hear: impl FnMut(Event)) -> zbus::Result<()> {
+/// that hangs holds up no other.
+pub async fn follow(bus: &Connection, channels: &Channels, hear: impl FnMut(Event)) -> zbus::Result<()> {
     let hear = RefCell::new(hear);
     let tell = |player: &str, news| (hear.borrow_mut())(Event { player: player.to_owned(), news });
     let dbus = DBusProxy::new(bus).await?;
@@ -46,7 +45,7 @@ pub async fn follow(bus: &Connection, runtime: Option<&Path>, hear: impl FnMut(E
     let players: RefCell<Vec<(String, Later<'_, ()>)>> = RefCell::default();
     let come = |name: String| {
         tell(&name, News::Came);
-        let player = Watched { bus, name: name.clone(), runtime, tell: &tell };
+        let player = Watched { bus, name: name.clone(), channels, tell: &tell };
         let run = async move {
             if let Err(error) = player.run().await {
                 tracing::warn!("{} can not be followed: {error}", player.name);
@@ -99,7 +98,7 @@ enum Wake {
 struct Watched<'a, T> {
     bus: &'a Connection,
     name: String,
-    runtime: Option<&'a Path>,
+    channels: &'a Channels,
     tell: &'a T,
 }
 
@@ -138,6 +137,10 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
         let mut position: Option<Later<'_, _>> = None;
         let mut link: Option<Later<'_, ()>> = None;
         let has_kopuz = self.name[PREFIX.len()..].starts_with("kopuz");
+        let mut cider = None;
+        if !has_kopuz && cider::is_named([&*self.name]) {
+            cider = Some(self.find_cider());
+        }
         let mut known = Props::new();
         let mut playing = false;
         let mut title = String::new();
@@ -199,7 +202,13 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
                     false
                 }
                 Wake::Identity(properties) => {
-                    self.tell(News::Identity(identity_of(&properties)));
+                    let identity = identity_of(&properties);
+                    let names = [Some(&*identity.name), identity.desktop_entry.as_deref()];
+                    if !has_kopuz && cider.is_none() && cider::is_named(names.into_iter().flatten()) {
+                        let client = cider.insert(self.find_cider()).clone();
+                        link = Some(Box::pin(self.ask_cider(client, title.clone())));
+                    }
+                    self.tell(News::Identity(identity));
                     false
                 }
                 Wake::Report(properties) => {
@@ -216,7 +225,7 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
                     is_linked.set(false);
                     // One that is paused is looked for when it says something, so that nothing wakes up for it.
                     let again = kopuz::Wait(kopuz::RETRY);
-                    link = playing.then(|| Box::pin(self.link(title.clone(), again, &is_linked)) as _);
+                    link = (has_kopuz && playing).then(|| Box::pin(self.link(title.clone(), again, &is_linked)) as _);
                     false
                 }
             };
@@ -227,7 +236,9 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
                 self.tell(News::Report(now));
                 // Players do not say where they are, so each change is a reason to ask.
                 position = Some(Box::pin(place()));
-                if has_kopuz && !is_linked.get() {
+                if let Some(client) = cider.clone() {
+                    link = Some(Box::pin(self.ask_cider(client, title.clone())));
+                } else if has_kopuz && !is_linked.get() {
                     link = Some(Box::pin(self.link(title.clone(), kopuz::Wait(Duration::ZERO), &is_linked)));
                 }
             }
@@ -235,12 +246,22 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
     }
 
     async fn link(&self, title: String, wait: kopuz::Wait, is_linked: &Cell<bool>) {
-        let Some(runtime) = self.runtime else { return pending().await };
+        let Some(runtime) = &self.channels.runtime else { return pending().await };
         let tell = |news| {
             is_linked.set(true);
             self.tell(News::Kopuz(news));
         };
         kopuz::follow(runtime, &title, wait, tell).await;
+    }
+
+    fn find_cider(&self) -> cider::Client {
+        let client = cider::Client::new(self.channels.cider, self.bus);
+        self.tell(News::Cider(cider::News::Found(client.clone())));
+        client
+    }
+
+    async fn ask_cider(&self, client: cider::Client, title: String) {
+        cider::follow(&client, &title, |news| self.tell(News::Cider(news))).await;
     }
 }
 

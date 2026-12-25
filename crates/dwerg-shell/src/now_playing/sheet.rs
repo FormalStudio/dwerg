@@ -65,6 +65,8 @@ const ROWS: (f32, f32) = (35., 52.);
 /// How much of them there is room for, and over how much they fade where there are more.
 const LIST: f32 = 240.;
 const SHADE: f32 = 18.;
+/// The button for Cider's permission, and what is free above it.
+const CONNECT: (f32, f32) = (35., 10.);
 
 const TITLE: Text = Text::new(1.2, FontWeight::BOLD);
 /// How high a title is that is cut off after two lines.
@@ -94,6 +96,7 @@ enum Key {
     Play,
     Next,
     Repeat,
+    Connect,
     /// A line of the list: the first chooses by itself.
     Row(usize),
 }
@@ -128,6 +131,8 @@ struct Shown {
     liked: Option<bool>,
     shuffle: Option<bool>,
     repeat: Option<Repeat>,
+    /// See [`Player::wants_permission`].
+    connects: Option<bool>,
     cover: usize,
     sources: Vec<Source>,
 }
@@ -191,6 +196,7 @@ impl Shown {
             liked: player.liked(),
             shuffle: player.shuffle(),
             repeat: player.repeat(),
+            connects: player.wants_permission(),
             cover: playing.covers,
             sources,
         })
@@ -216,6 +222,7 @@ impl Shown {
             Key::Play => self.can_toggle,
             Key::Next => self.can_go_next,
             Key::Repeat => self.repeat.is_some(),
+            Key::Connect => self.connects == Some(false),
             Key::Row(row) => is_unfolded && row < self.sources.len(),
         }
     }
@@ -411,7 +418,8 @@ impl Sheet {
         let Some(shown) = &self.shown else { return size(style.em(WIDTH), px(1.)) };
         let seek = if shown.length.is_some() { 6. + SEEK } else { 0. };
         let list = if self.is_unfolded { 4. + list(shown.sources.len()) } else { 0. };
-        size(style.em(WIDTH), style.em(PADDING * 2. + HEADER + seek + TIMES + 4. + PLAY + list))
+        let connect = if shown.connects.is_some() { CONNECT.0 + CONNECT.1 } else { 0. };
+        size(style.em(WIDTH), style.em(PADDING * 2. + HEADER + seek + TIMES + 4. + PLAY + connect + list))
     }
 
     /// Has the keyboard go on when what it was at is gone.
@@ -522,6 +530,13 @@ impl Sheet {
             Key::Play => Press::PlayPause,
             Key::Next => Press::Next,
             Key::Repeat => Press::Repeat,
+            Key::Connect => {
+                // An open panel would take the first click on Cider's own question.
+                self.surface.iter().for_each(Surface::close);
+                let apps = self.apps.clone();
+                self.playing.update(cx, |playing, cx| playing.raise(&apps, cx));
+                Press::Connect
+            }
         };
         self.playing.update(cx, |playing, cx| playing.press(press, cx));
     }
@@ -609,8 +624,18 @@ impl Sheet {
 }
 
 /// All that there is always one of.
-const KEYS: [Key; 9] =
-    [Key::Cover, Key::Like, Key::Seek, Key::Source, Key::Shuffle, Key::Previous, Key::Play, Key::Next, Key::Repeat];
+const KEYS: [Key; 10] = [
+    Key::Cover,
+    Key::Like,
+    Key::Seek,
+    Key::Source,
+    Key::Shuffle,
+    Key::Previous,
+    Key::Play,
+    Key::Next,
+    Key::Repeat,
+    Key::Connect,
+];
 
 /// Rounded up.
 fn seconds_left(length: Duration, position: Duration) -> u64 {
@@ -681,7 +706,7 @@ impl Sheet {
         let element = element.id(SharedString::from(format!("{key:?}"))).role(Name::Button).aria_label(name);
         let is_on = self.shown.as_ref().is_some_and(|shown| shown.has(key, true));
         if !is_on {
-            return element.opacity(DISABLED);
+            return element.when(key != Key::Connect, |element| element.opacity(DISABLED));
         }
         let places = self.places.clone();
         let element = element
@@ -1021,6 +1046,30 @@ impl Sheet {
             .child(kept(repeat))
     }
 
+    /// The button that has Cider ask the user, which waits while it does.
+    fn connect(&self, asks: bool, paint: &Paint<'_>, cx: &Context<Self>) -> Div {
+        let (hover, scale) = self.touched(Key::Connect, paint);
+        let name = if asks { words::CONNECTING } else { words::CONNECT };
+        let (wide, high) = (paint.em(INSIDE), paint.em(CONNECT.0));
+        let radius = high * scale / 2.;
+        let ring = self.is_focused(Key::Connect, paint.window);
+        let ring = ring.then(|| paint.ring(paint.side.opacity(0.8), radius, -BORDER, BORDER));
+        let face = Text::new(scale, FontWeight::NORMAL).on(paint.style.row(), paint.style);
+        let face = face
+            .absolute()
+            .left(wide * (1. - scale) / 2.)
+            .top(high * (1. - scale) / 2.)
+            .w(wide * scale)
+            .h(high * scale)
+            .justify_center()
+            .rounded(radius)
+            .bg(paint.side.opacity(0.14 - 0.04 * hover))
+            .child(name)
+            .children(ring);
+        let button = self.pressable(Key::Connect, name.into(), div().relative().size_full(), cx).child(face);
+        div().flex_none().mt(paint.em(CONNECT.1)).h(high).child(button)
+    }
+
     /// The list of the players.
     fn sources(&self, shown: &Shown, paint: &Paint<'_>, cx: &Context<Self>) -> Div {
         let all: f32 = ROWS.0 + ROWS.1 * shown.sources.len().saturating_sub(1) as f32;
@@ -1124,6 +1173,7 @@ impl Render for Sheet {
             .children(shown.length.map(|_| self.slider(&shown, share, &paint, cx)))
             .child(self.times(&shown, position, &paint, cx))
             .child(self.controls(&shown, &paint, cx))
+            .children(shown.connects.map(|asks| self.connect(asks, &paint, cx)))
             .children(self.is_unfolded.then(|| self.sources(&shown, &paint, cx)));
         all.child(content).child(paint.ring(style.shell.border, paint.em(RADIUS), -1., 1.))
     }

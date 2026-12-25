@@ -14,21 +14,28 @@ use std::{
 };
 
 use async_io::{Timer, block_on};
-use dwerg_services::media::{self, Players, Press, Repeat};
+use dwerg_services::media::{self, Channels, Players, Press, Repeat};
 use futures_lite::future;
 use zbus::{Connection, connection::Builder};
 
 mod players;
-use players::*;
+use players::{cider::*, *};
 
 /// Follows the players until `test` is done with them.
 fn follow<T>(there: &Bus, test: impl AsyncFnOnce(&Connection, &RefCell<Players>) -> T) -> T {
+    // Nobody listens there.
+    follow_with(there, 1, test)
+}
+
+/// The same with a Cider at a port.
+fn follow_with<T>(there: &Bus, cider: u16, test: impl AsyncFnOnce(&Connection, &RefCell<Players>) -> T) -> T {
+    let channels = Channels { runtime: Some(there.folder.path().into()), cider };
     block_on(async {
         let bus = there.connect().await;
         let players = RefCell::new(Players::default());
         let hear = |event| players.borrow_mut().hear(event, Instant::now());
         let follow = async {
-            media::follow(&bus, Some(there.folder.path()), hear).await.unwrap();
+            media::follow(&bus, &channels, hear).await.unwrap();
             panic!("the bus is gone");
         };
         let late = async {
@@ -51,9 +58,7 @@ fn title(players: &Players) -> Option<&str> {
 
 async fn press(bus: &Connection, players: &RefCell<Players>, press: Press) {
     let command = players.borrow_mut().press(press, Instant::now()).unwrap();
-    for event in media::carry_out(bus, command).await {
-        players.borrow_mut().hear(event, Instant::now());
-    }
+    media::carry_out(bus, command, |event| players.borrow_mut().hear(event, Instant::now())).await;
 }
 
 #[test]
@@ -174,9 +179,7 @@ fn kopuz_says_and_does_more_than_mpris() {
         kopuz.change(|kopuz| kopuz.refuses = true);
         let command = players.borrow_mut().press(Press::Like, Instant::now()).unwrap();
         assert_eq!(liked(&players.borrow()), Some(true));
-        for event in media::carry_out(own, command).await {
-            players.borrow_mut().hear(event, Instant::now());
-        }
+        media::carry_out(own, command, |event| players.borrow_mut().hear(event, Instant::now())).await;
         assert_eq!(liked(&players.borrow()), Some(false));
 
         // Another window of Kopuz likes it.
@@ -207,6 +210,115 @@ fn kopuz_says_and_does_more_than_mpris() {
     });
 }
 
+fn modes(players: &Players) -> (Option<bool>, Option<bool>, Option<Repeat>) {
+    let player = players.current().unwrap();
+    (player.liked(), player.shuffle(), player.repeat())
+}
+
+fn permission(players: &Players) -> Option<bool> {
+    players.current()?.wants_permission()
+}
+
+#[test]
+fn cider_says_and_does_more_than_mpris() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    follow_with(&bus, cider.1, async |own, players| {
+        let (connection, hears) = bus.play("cider", PLAYING).await;
+        until(players, |players| liked(players) == Some(false)).await;
+        assert_eq!(modes(&players.borrow()), (Some(false), Some(false), Some(Repeat::Off)));
+        assert_eq!(players.borrow().current().unwrap().apple_album().unwrap().storefront, "es");
+
+        // It shows at once. What Cider said before is not believed any more.
+        let command = players.borrow_mut().press(Press::Like, Instant::now()).unwrap();
+        assert_eq!(liked(&players.borrow()), Some(true));
+        media::carry_out(own, command, |event| players.borrow_mut().hear(event, Instant::now())).await;
+        press(own, players, Press::Shuffle).await;
+        press(own, players, Press::Repeat).await;
+        assert_eq!(modes(&players.borrow()), (Some(true), Some(true), Some(Repeat::Track)));
+        cider.change(|cider| assert_eq!((cider.liked, cider.shuffle, cider.repeat), (true, 1, 1)));
+        assert!(hears.try_recv().is_err(), "its player was told too");
+
+        // The user has changed it in Cider, which is heard with the next thing that happens.
+        cider.change(|cider| (cider.liked, cider.repeat) = (false, 2));
+        change(&connection, PAUSED).await;
+        until(players, |players| players.current().unwrap().repeat() == Some(Repeat::Playlist)).await;
+        assert_eq!(liked(&players.borrow()), Some(false));
+
+        // Cider is still on the track before, and then on this one.
+        cider.change(|cider| (cider.liked, cider.asked) = (true, Vec::new()));
+        change(&connection, Track { title: "Moving Tide", ..PLAYING }).await;
+        let is_behind = || cider.asked("/api/v1/playback/now-playing") > 2;
+        while !is_behind() {
+            Timer::after(Duration::from_millis(5)).await;
+        }
+        assert_eq!((title(&players.borrow()), liked(&players.borrow())), (Some("Moving Tide"), Some(false)));
+        assert!(players.borrow_mut().press(Press::Like, Instant::now()).is_none());
+        cider.change(|cider| cider.title = "Moving Tide");
+        until(players, |players| liked(players) == Some(true)).await;
+    });
+}
+
+#[test]
+fn without_its_channel_cider_has_no_order_to_choose() {
+    let bus = Bus::start();
+    follow(&bus, async |_, players| {
+        let named = Track { identity: "Cider", ..PLAYING };
+        let (_connection, _) = bus.play("chromium.instance7", named).await;
+        until(players, |players| players.current().is_some_and(|player| player.shuffle().is_none())).await;
+        until(players, |players| players.current().is_some_and(|player| player.name() == "Cider")).await;
+        assert_eq!(modes(&players.borrow()), (None, None, None));
+        assert_eq!(permission(&players.borrow()), None);
+    });
+}
+
+#[test]
+fn cider_is_asked_with_the_key_in_the_keyring() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| cider.key = Some("a key"));
+    let attributes = [("xdg:schema", "dev.formalsnake.NowPlaying"), ("app", "cider")];
+    let attributes = attributes.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+    let safe = Kept::default();
+    *safe.lock().unwrap() = Safe { is_locked: true, kept: Some((attributes, "a key".into())), asked: 0 };
+    follow_with(&bus, cider.1, async |own, players| {
+        let _keyring = keyring(&bus.address, &safe).await;
+        let (_connection, _) = bus.play("cider", PLAYING).await;
+        until(players, |players| liked(players).is_some()).await;
+        assert_eq!(permission(&players.borrow()), None);
+        press(own, players, Press::Like).await;
+        assert!(cider.change(|cider| cider.liked));
+        assert_eq!(safe.lock().unwrap().asked, 1, "the key is known from then on");
+    });
+}
+
+#[test]
+fn cider_asks_the_user_for_permission() {
+    let bus = Bus::start();
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| (cider.key, cider.asks) = (Some("a new key"), false));
+    let safe = Kept::default();
+    follow_with(&bus, cider.1, async |own, players| {
+        let _keyring = keyring(&bus.address, &safe).await;
+        let (_connection, _) = bus.play("cider", PLAYING).await;
+        until(players, |players| permission(players) == Some(false)).await;
+        assert_eq!(modes(&players.borrow()), (None, None, None));
+        // One that is too old for that.
+        press(own, players, Press::Connect).await;
+        assert_eq!(permission(&players.borrow()), Some(false));
+
+        cider.change(|cider| cider.asks = true);
+        let command = players.borrow_mut().press(Press::Connect, Instant::now()).unwrap();
+        assert_eq!(permission(&players.borrow()), Some(true));
+        assert!(players.borrow_mut().press(Press::Connect, Instant::now()).is_none(), "it asks already");
+        media::carry_out(own, command, |event| players.borrow_mut().hear(event, Instant::now())).await;
+        assert_eq!((permission(&players.borrow()), liked(&players.borrow())), (None, Some(false)));
+        let (attributes, key) = safe.lock().unwrap().kept.clone().unwrap();
+        assert_eq!((&*attributes["app"], &*attributes["xdg:schema"]), ("cider", "dev.formalsnake.NowPlaying"));
+        assert_eq!(key, "a new key");
+    });
+}
+
 /// Counts how often what it stands for is woken.
 struct Counts(AtomicUsize, Waker);
 
@@ -225,7 +337,8 @@ fn nothing_wakes_while_nothing_plays() {
         let (connection, _) = bus.play("kopuz", PLAYING).await;
         let own = bus.connect().await;
         let players = RefCell::new(Players::default());
-        let mut follow = pin!(media::follow(&own, Some(bus.folder.path()), |event| {
+        let channels = Channels { runtime: Some(bus.folder.path().into()), cider: 1 };
+        let mut follow = pin!(media::follow(&own, &channels, |event| {
             players.borrow_mut().hear(event, Instant::now());
         }));
         let counts = RefCell::new(None::<Arc<Counts>>);

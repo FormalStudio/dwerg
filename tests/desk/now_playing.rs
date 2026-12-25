@@ -11,7 +11,10 @@ use crate::{costs, stage::*};
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
 mod players;
-use players::{Bus, Kopuz, PLAYING, Track, change};
+use players::{
+    Bus, Kopuz, PLAYING, Track, change,
+    cider::{ASK, Cider},
+};
 #[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
 mod listening;
 use listening::EAR;
@@ -343,6 +346,35 @@ fn every_state_of_the_panel_is_the_extensions() {
     let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: LIGHT, ..Scene::default() });
     open_panel(&stage);
     compare("no-cover-light-2", "no-cover", 2, &stage);
+}
+
+#[test]
+fn a_cider_that_refuses_is_asked_from_the_panel() {
+    let mut band = Band::new();
+    let (own, _) = band.players.remove("kopuz").unwrap();
+    block_on(own.close()).unwrap();
+    // Where the extension's picture was taken.
+    band.play("cider", &Track { at: 87_000_000, ..song(band.folder()) });
+    let cider = Cider::start(PLAYING.title);
+    cider.change(|cider| (cider.key, cider.thinks) = (Some("a key"), true));
+    let port = format!("cider={}", cider.1);
+    let machine = ["players=still", &port];
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: DARK, machine: &machine, ..Scene::default() });
+    open_panel(&stage);
+    stage.desk.until("it can be asked", |_| sheet(&stage)[3] == 313);
+    stage.settle();
+    compare("connect-dark-2", "connect", 2, &stage);
+    let button = (183, 276);
+    click(&stage, button.0, button.1);
+    assert!(!is_open(&stage), "it would take the first click on Cider's question");
+    stage.starts("Cider");
+    open_panel(&stage);
+    golden!("2H", "connecting", part(&stage.desk.capture(1), sheet(&stage), 2));
+    click(&stage, button.0, button.1);
+    assert!(is_open(&stage));
+    cider.change(|cider| cider.thinks = false);
+    stage.desk.until("Cider has given a key", |_| sheet(&stage)[3] == 268);
+    assert_eq!(cider.asked(ASK), 1);
 }
 
 #[test]

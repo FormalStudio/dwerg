@@ -7,7 +7,6 @@ mod spectrum;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -15,7 +14,7 @@ use std::{
 use dwerg_services::{
     bus,
     media::{
-        Bus, Command, Event, Player, Players, Press, carry_out,
+        Bus, Channels, Command, Event, Player, Players, Press, carry_out,
         cover::{self, Cover},
         follow,
         spectrum::Heights,
@@ -83,19 +82,18 @@ pub struct NowPlaying {
 
 impl NowPlaying {
     /// Follows the players of the session, for as long as the shell runs.
-    pub fn start(cx: &mut App) -> Entity<Self> {
+    pub fn start(channels: Channels, cx: &mut App) -> Entity<Self> {
         let playing = cx.new(|_| Self::default());
         playing.update(cx, |_, cx| {
             cx.spawn(async move |playing, cx| {
                 let run = async {
                     let bus = bus::session().await?;
                     playing.update(cx, |playing, _| playing.bus = Some(bus.clone())).ok();
-                    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
                     let mut cx = cx.clone();
                     let hear = |event| {
                         playing.update(&mut cx, |playing, cx| playing.hear(event, cx)).ok();
                     };
-                    follow(&bus, runtime.as_deref(), hear).await
+                    follow(&bus, &channels, hear).await
                 };
                 if let Err(error) = run.await {
                     tracing::error!("no players: {error}");
@@ -190,8 +188,10 @@ impl NowPlaying {
     fn tell(&self, command: Option<Command>, cx: &mut Context<Self>) {
         let (Some(command), Some(bus)) = (command, self.bus.clone()) else { return };
         cx.spawn(async move |playing, cx| {
-            let events = carry_out(&bus, command).await;
-            playing.update(cx, |playing, cx| events.into_iter().for_each(|event| playing.hear(event, cx))).ok();
+            let hear = |event| {
+                playing.update(cx, |playing, cx| playing.hear(event, cx)).ok();
+            };
+            carry_out(&bus, command, hear).await;
         })
         .detach();
     }

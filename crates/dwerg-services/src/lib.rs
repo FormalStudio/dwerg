@@ -11,6 +11,7 @@ pub mod audio;
 pub mod brightness;
 pub mod bus;
 pub mod clock;
+mod keyring;
 pub mod media;
 pub mod text;
 
