@@ -44,6 +44,12 @@ impl State {
         }
         self.send_layouts(to);
         to.done();
+        self.send_question(to);
+    }
+
+    /// Those that follow.
+    pub(crate) fn shell_desktops(&self) -> impl Iterator<Item = &DwergDesktopV1> {
+        self.shell.desktops.iter()
     }
 
     /// What is different, for a shell that follows.
@@ -238,6 +244,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
             Request::SetLayout { index } => state.set_layout(index),
+            Request::Answer { serial, allowed } => state.answered(serial, allowed == 1),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }

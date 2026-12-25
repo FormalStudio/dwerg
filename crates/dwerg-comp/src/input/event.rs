@@ -75,7 +75,8 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
-        if !matches!(event, E::PointerTo(_) | E::PointerBy { .. }) {
+        // These are added up for an app that is behind, and what comes after them waits for none of that.
+        if !matches!(event, E::PointerTo(_) | E::PointerBy { .. } | E::Scroll(_) | E::TouchMoved { .. }) {
             self.catch_up();
         }
         // Without a wildcard: whoever adds a kind says here what it means for Super.
