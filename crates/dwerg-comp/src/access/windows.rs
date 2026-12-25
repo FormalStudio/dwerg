@@ -356,7 +356,7 @@ impl Dispatch2<ZwlrForeignToplevelHandleV1, State> for Handle {
                 state.show(View::Desktop);
                 return state.apply(Command::ActivateWindow(window));
             }
-            Request::Close => return state.xdg.close(window),
+            Request::Close => return state.close_window(window),
             Request::SetMaximized => (now.maximized, now.minimized) = (true, false),
             Request::UnsetMaximized => now.maximized = false,
             Request::SetMinimized => now.minimized = true,

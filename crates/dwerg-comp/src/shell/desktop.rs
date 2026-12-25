@@ -32,7 +32,10 @@ impl State {
         let layout = self.desktop.layout();
         for output in layout.outputs() {
             self.send_output(to, output.id);
-            layout.workspaces(output.id).for_each(|workspace| self.send_workspace(to, workspace.id));
+            for workspace in layout.workspaces(output.id) {
+                self.send_workspace(to, workspace.id);
+                self.send_workspace_layout(to, workspace.id);
+            }
         }
         layout.windows().for_each(|window| self.send_window(to, window.id));
         to.focus(self.listed(layout.focus()));
@@ -75,7 +78,9 @@ impl State {
         if changes.iter().any(is_news) {
             self.tell_menu();
         }
-        for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
+        let other_layouts = self.other_layouts();
+        let is_told = changes.iter().any(is_news) || !other_layouts.is_empty();
+        for to in self.shell.desktops.iter().filter(|_| is_told) {
             for change in changes {
                 match change {
                     Change::Output(id) => self.send_output(to, *id),
@@ -91,8 +96,10 @@ impl State {
                     Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
+            other_layouts.iter().for_each(|id| self.send_workspace_layout(to, *id));
             to.done();
         }
+        self.place_window_dialogs();
         let moves = |change: &Change| !matches!(change, Change::Focus(_));
         let moved = changes.iter().any(moves);
         if moved && self.desktop.has_overview() {
@@ -132,6 +139,11 @@ impl State {
             });
             self.tell_shell(&renamed.into_iter().map(Change::Window).collect::<Vec<_>>());
         }
+    }
+
+    /// The connections that follow the model.
+    pub(crate) fn shell_models(&self) -> &[DwergDesktopV1] {
+        &self.shell.desktops
     }
 
     /// A key of the shell's was pressed.
@@ -195,6 +207,7 @@ impl State {
         state.set(WindowState::Above, window.state.level != Level::Normal);
         state.set(WindowState::Sticky, window.state.sticky);
         state.set(WindowState::Urgent, self.asks(id));
+        state.set(WindowState::Hanging, self.hangs(id));
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
@@ -211,15 +224,24 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
     ) {
         match request {
             Request::ActivateWindow { window } => {
-                if let Some(window) = WindowId::new(window) {
+                if let Some(window) = WindowId::new(window).filter(|window| !state.switch_goes_to(*window)) {
                     state.show(View::Desktop);
                     state.apply(Command::ActivateWindow(window));
                 }
             }
+            Request::SelectWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.select_in_switch(window));
+            }
             Request::CloseWindow { window } => {
                 if let Some(window) = WindowId::new(window) {
-                    state.xdg.close(window);
+                    state.close_window(window);
                 }
+            }
+            Request::WaitForWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.wait_for_window(window));
+            }
+            Request::EndWindow { window } => {
+                WindowId::new(window).into_iter().for_each(|window| state.end_window(window));
             }
             Request::SetWindowState { window, state: which, on } => {
                 let window = WindowId::new(window).and_then(|id| state.desktop.layout().window(id));
@@ -263,6 +285,16 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 seconds => Some(Some(seconds)),
             }),
             Request::SetLayout { index } => state.set_layout(index),
+            Request::SetWorkspaceLayout { workspace, layout } => {
+                if let Some(workspace) = WorkspaceId::new(workspace) {
+                    state.set_workspace_layout(workspace, layout.as_deref());
+                }
+            }
+            Request::SetOutputLayout { output, layout } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.set_output_layout(output, layout.as_deref());
+                }
+            }
             Request::Answer { serial, answer } => state.answered(serial, answer.into_result().unwrap_or(Answer::Deny)),
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}

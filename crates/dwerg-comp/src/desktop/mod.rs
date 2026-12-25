@@ -234,6 +234,8 @@ impl State {
         }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
+            // A workspace without windows can have got another layout.
+            self.tell_shell(&[]);
             return if picked {
                 self.refresh_focus()
             };
@@ -246,6 +248,7 @@ impl State {
         }
         self.stack_leaving();
         self.stack_mark();
+        self.follow_switch();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
@@ -258,6 +261,7 @@ impl State {
                 }
             }
         }
+        self.look_at_place_of_held();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();
@@ -321,7 +325,7 @@ impl State {
 
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
-        if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
+        if let Some(window) = root.and_then(|root| self.xdg.window(root).or_else(|| self.window_of_dialog(root))) {
             self.apply(Command::Press(window));
         }
     }

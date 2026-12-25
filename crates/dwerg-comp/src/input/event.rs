@@ -2,9 +2,11 @@
 //! here: whether Super is still pressed for itself, whether a held key goes on, and whether a hand waits for the next frame.
 
 use dwerg_layout::Point;
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 
 use super::scroll::Scroll;
 use crate::State;
+pub use crate::seat::tablet::{ToolDid, ToolEvent};
 
 /// Something that the user's hands did. Points are places on the desktop, in logical pixels.
 #[derive(Clone, Debug)]
@@ -48,6 +50,8 @@ pub enum HandEvent {
         finger: u32,
     },
     TouchCancelled,
+    /// A pen or another tool of a drawing tablet.
+    Tool(ToolEvent),
     /// This many fingers on the touchpad.
     SwipeBegun(u32),
     SwipeMoved(Point),
@@ -80,14 +84,23 @@ impl State {
             self.touched();
         }
         // These are added up for an app that is behind, and what comes after them waits for none of that.
-        if !matches!(event, E::PointerTo(_) | E::PointerBy { .. } | E::Scroll(_) | E::TouchMoved { .. }) {
+        if !matches!(
+            &event,
+            E::PointerTo(_)
+                | E::PointerBy { .. }
+                | E::Scroll(_)
+                | E::TouchMoved { .. }
+                | E::Tool(ToolEvent { did: ToolDid::Moved, .. })
+        ) {
             self.catch_up();
         }
         // Without a wildcard: whoever adds a kind says here what it means for Super.
-        match event {
-            E::Key { key, pressed: true } => self.key_goes_down(key),
+        match &event {
+            E::Key { key, pressed: true } => self.key_goes_down(*key),
             // Letting go of Super is what ends the tap. A hand that rests on the mouse moves it without meaning to.
             E::Key { pressed: false, .. } | E::PointerTo(_) | E::PointerBy { .. } => {}
+            // So does one with a pen in it, and only what that touches is meant.
+            E::Tool(ToolEvent { did: ToolDid::Near(_) | ToolDid::Moved | ToolDid::Gone, .. }) => {}
             // So does a finger that rests on the touchpad.
             E::HoldBegun(..=1) | E::HoldEnded { fingers: ..=1, .. } => {}
             E::KeyLost { .. }
@@ -98,6 +111,7 @@ impl State {
             | E::TouchMoved { .. }
             | E::TouchUp { .. }
             | E::TouchCancelled
+            | E::Tool(ToolEvent { did: ToolDid::Tip(_) | ToolDid::Button { .. }, .. })
             | E::SwipeBegun(_)
             | E::SwipeMoved(_)
             | E::SwipeEnded { .. }
@@ -122,6 +136,7 @@ impl State {
                 }
             }
             E::KeyLost { key } => {
+                self.end_held(Reason::Desktop);
                 self.key(key, false);
             }
             E::PointerTo(to) => self.pointer_goes_to(to),
@@ -133,6 +148,7 @@ impl State {
             E::TouchMoved { finger, to } => self.touch_moved(finger, to),
             E::TouchUp { finger } => self.touch_up(finger),
             E::TouchCancelled => self.touch_cancelled(),
+            E::Tool(event) => self.tool_did(event),
             E::SwipeBegun(fingers) => self.swipe_begun(fingers),
             E::SwipeMoved(by) => self.swipe_moved(by),
             E::SwipeEnded { cancelled } => self.swipe_ended(cancelled),
@@ -143,6 +159,7 @@ impl State {
             E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
         }
         self.press_ends();
+        self.look_at_click();
         if !waited && self.input.waiting.waits(now) {
             // One that is planned may be early.
             self.replan();

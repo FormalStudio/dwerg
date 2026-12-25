@@ -154,6 +154,13 @@ class Guest:
                 raise SystemExit("the guest does not answer: " + p.stderr.decode() + self.host("serial")["serial"][-3000:])
         self.labd = subprocess.Popen([*self.ssh, "/run/lab/labd"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+    def reset(self):
+        """Cuts the power, and returns when it runs again."""
+        self.host("reset")
+        self.labd.kill()
+        self.labd.wait()
+        self.push()
+
     def order(self, line):
         self.vm.stdin.write(line.encode() + b"\n")
         self.vm.stdin.flush()

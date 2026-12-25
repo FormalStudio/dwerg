@@ -142,21 +142,13 @@ impl Idle {
 }
 
 impl State {
-    /// Whether an output is marked as one that wears out where a picture stands still.
-    fn is_oled(&self, output: OutputId) -> bool {
-        let Some(info) = self.outputs.info(output) else { return false };
-        let identity = &info.identity;
-        let is = [&*identity.maker, &identity.model, &identity.serial, &info.name];
-        self.settings.display.iter().find(|display| display.is(is)).is_some_and(|display| display.oled == Some(true))
-    }
-
     /// Somebody is there.
     pub(crate) fn touched(&mut self) {
         self.idle.touched = self.now();
         self.tell_activity();
         // Input only has a wait end later, and then nothing is done at each touch. What was over already waits anew.
         let anew = self.light() | self.idle.battery.take().is_some();
-        if anew || self.idle.timer.is_none() {
+        if anew {
             self.look_at_idle();
         }
     }
@@ -180,6 +172,7 @@ impl State {
         }
         if self.idle.all_dark.take().is_some() {
             self.power_new(true);
+            self.lid_waits_anew();
         }
         for output in std::mem::take(&mut self.idle.dark) {
             self.power(output, true);
@@ -189,7 +182,7 @@ impl State {
 
     /// Something that holds the displays or the machine came or went.
     pub(crate) fn holds_changed(&mut self) {
-        let (now, held) = (self.now(), self.held());
+        let (now, held) = (self.now(), self.idle_held());
         let idle = &mut self.idle;
         let before = (idle.others.held, idle.games.held, idle.machine.held);
         idle.others.set(held.others, now);
@@ -214,6 +207,9 @@ impl State {
         let settings = self.settings.clone();
         let (power, lock) = (&settings.power, &settings.lock);
         let outputs = self.outputs.ids();
+        // Those that wear out where a picture stands still.
+        let said = self.said_of_displays().into_iter();
+        let oleds: BTreeSet<_> = said.filter(|(_, said)| said.oled == Some(true)).map(|(id, _)| id).collect();
         self.idle.dark.retain(|output| outputs.contains(output));
         self.idle.savers.retain(|(output, ..)| outputs.contains(output));
         let (mut goes_dark, mut listens) = (Vec::new(), false);
@@ -221,12 +217,12 @@ impl State {
             if self.idle.dark.contains(&output) {
                 continue;
             }
-            let marked = self.is_oled(output).then_some(OLED);
+            let marked = oleds.contains(&output).then_some(OLED);
             let or =
                 |set: Option<u32>, usual: fn(Marked) -> u32| set.unwrap_or(marked.as_ref().map_or(0, |_| usual(OLED)));
             let saver = or(power.screensaver, |marked| marked.screensaver);
             let limit = or(power.game_idle, |marked| marked.game_idle);
-            let first = if saver > 0 { saver } else { power.screen_off };
+            let first = [saver, power.screen_off].into_iter().filter(|seconds| *seconds > 0).min().unwrap_or(0);
             let since = self.idle.since((marked.is_some() && limit > 0).then_some(limit), first);
             listens |= marked.is_some() && limit > 0 && self.idle.games.held;
             if due.is(since, power.screen_off) {

@@ -69,6 +69,11 @@ Mutter `src/compositor/meta-window-drag.c` unless named.
 
 * The drag threshold is 8 px (mutter `clutter-settings.c`, `dnd-drag-threshold`). Super and drag moves
   from anywhere in the window. Super and middle drag resizes; the setting `resize-with-right-button` swaps it.
+* A pen moves, resizes and opens the window menu too (mutter 49.1). An app asks with the serial of the tip or of a button
+  of the pen, while something of it is pressed: `meta_wayland_seat_get_grab_info` in `src/wayland/meta-wayland-seat.c` asks
+  touch, the pointer and then the tablets, and `meta_wayland_tablet_tool_get_grab_info` in
+  `src/wayland/meta-wayland-tablet-tool.c` knows `down_serial` and `button_serial`. Super and a press does the same as with a
+  mouse, since `meta_window_handle_ungrabbed_event` in `src/core/window.c` takes any `CLUTTER_BUTTON_PRESS`, a pen's as well.
 * **Tile zones.** The pointer decides, not the window. Within 48 px of the left or right edge of the work area:
   half tile. Between the top of the monitor and the top of the work area (in the panel): maximise. An edge shared
   with another monitor has the zone too, so a window that crosses slowly shows a preview

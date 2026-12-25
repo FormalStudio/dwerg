@@ -21,12 +21,12 @@
 #![warn(missing_docs)]
 
 mod check;
-mod display;
 mod edit;
 mod font;
 mod gnome;
 mod gtk;
 pub mod keys;
+mod layouts;
 mod list;
 mod parse;
 mod pins;
@@ -45,10 +45,10 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
-pub use display::Display;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back};
+pub use gtk::{Bridge, give_back, lent_file};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
+pub use layouts::{Display, Monitor, WorkspaceLayout, of_monitors, write_display_layout, write_workspace_layout};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
@@ -63,7 +63,7 @@ pub use sections::{
 pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
-pub use windows::{Button, ButtonSet, Gnome, Side, TitleBar, Windows};
+pub use windows::{Appears, Button, ButtonSet, Gnome, Reach, Side, Switcher, Through, TitleBar, Windows};
 pub use write::{NotWritten, write, write_app};
 
 /// The folder for what can be made again. `variable` is the environment.
@@ -111,6 +111,10 @@ record::table! {
         pub motion: Motion,
         /// How windows share a workspace.
         pub tiling: Tiling,
+        /// What differs for single displays.
+        pub display: Vec<Display> = Vec::new() => Displays / Shown: "Displays" {
+            words: "monitor screen", plugin: record::Plugin::Never,
+        },
         /// Text.
         pub fonts: Fonts,
         /// The top bar.
@@ -121,6 +125,8 @@ record::table! {
         pub dock: Dock,
         /// Windows and their title bars.
         pub windows: Windows,
+        /// The switcher of apps and windows.
+        pub switcher: Switcher,
         /// Workspaces.
         pub workspaces: Workspaces,
         /// The colder and warmer light of the displays.
@@ -129,10 +135,6 @@ record::table! {
         pub power: Power,
         /// The lock screen.
         pub lock: Lock,
-        /// What differs for one display. The first that fits counts.
-        pub display: Vec<Display> = Vec::new() => Displays / Shown: "Displays" {
-            words: "monitor screen", plugin: Plugin::Never,
-        },
         /// Sound.
         pub sound: Sound,
         /// The overview.

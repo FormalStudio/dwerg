@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
 use std::{
+    fs,
     io::{BufRead, BufReader},
     path::Path,
     process::{Child, Command, Stdio},
@@ -55,13 +56,13 @@ struct Machine {
 }
 
 impl Machine {
-    /// Whose display goes off after a second.
-    fn start() -> Self {
+    /// Whose display goes off after a second, with more lines for its settings.
+    fn start(more: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let daemon = Daemon::start(dir.path());
         // SAFETY: this is the only thread there is yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
-        let toml = "[power]\nscreen-off = 1\n[lock]\non-screen-off = false".to_owned();
+        let toml = "[power]\nscreen-off = 1\ngame-idle = 10\n[lock]\non-screen-off = false\n".to_owned() + more;
         let (settings, mistakes) = Settings::from_layers([(dwerg_settings::Origin::User, toml)], &Settings::default());
         assert!(mistakes.is_empty());
         let options = Options { clock: ClockKind::Real, ..Options::default() };
@@ -133,7 +134,7 @@ fn ask<B: zbus::export::serde::Serialize + zbus::zvariant::DynamicType>(
 #[test]
 fn a_program_holds_the_displays_by_each_name_until_it_lets_go_or_leaves() {
     type Ask = dyn Fn(&Connection) -> u32;
-    let mut machine = Machine::start();
+    let mut machine = Machine::start("");
     assert!(!machine.stays_on());
     let kinds: [(_, &Ask, _); 3] = [
         (SCREENSAVER, &|bus| ask(bus, SCREENSAVER, &("player", "a film")).unwrap(), "UnInhibit"),
@@ -175,9 +176,43 @@ fn a_program_holds_the_displays_by_each_name_until_it_lets_go_or_leaves() {
     assert!(has(SUSPEND) && !has(IDLE));
 }
 
+/// The game is this program once more, from a file in a library of Steam's.
+#[test]
+fn a_paused_game_holds_an_oled_by_a_name_only_for_its_time() {
+    let mut machine = Machine::start("[[display]]\nconnector = \"HEADLESS-1\"\noled = true");
+    let game = machine.dir.path().join("steamapps/common/game");
+    fs::create_dir_all(game.parent().unwrap()).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), &game).unwrap();
+    let mut command = Command::new(&game);
+    command.args(["--ignored", "--exact", GAME]).env(ADDRESS, address(machine.dir.path()));
+    #[allow(clippy::disallowed_methods, reason = "this process is no compositor that has to protect what it starts")]
+    let mut game = command.stdin(Stdio::piped()).spawn().unwrap();
+    let bus = machine.program();
+    machine.until("it has asked", |_| {
+        call(&bus, SESSION, "IsInhibited", &(IDLE,)).unwrap().body().deserialize::<bool>().unwrap()
+    });
+    machine.touch();
+    assert!(machine.stays_on());
+    machine.until("its time is over", |machine| machine.compositor.state().are_all_dark());
+    assert!(game.try_wait().unwrap().is_none(), "it still asks");
+    drop(game.stdin.take());
+    assert!(game.wait().unwrap().success());
+}
+
+const GAME: &str = "the_game";
+const ADDRESS: &str = "DWERG_TEST_BUS";
+
+#[test]
+#[ignore = "is started by the test above, as another program"]
+fn the_game() {
+    let bus = connect(&std::env::var(ADDRESS).unwrap());
+    ask(&bus, SESSION, &("game", 0u32, "it is played", IDLE)).unwrap();
+    std::io::stdin().read_line(&mut String::new()).unwrap();
+}
+
 #[test]
 fn a_program_that_asks_without_an_end_costs_the_desktop_nothing() {
-    let mut machine = Machine::start();
+    let mut machine = Machine::start("");
     let address = address(machine.dir.path());
     let greedy = std::thread::spawn(move || {
         let bus = connect(&address);

@@ -44,7 +44,7 @@ pub fn layer(role: Role) -> Layer {
 pub fn radius(role: Role) -> f64 {
     match role {
         Role::Popup => 36.,
-        Role::Dash | Role::Dialog | Role::Switcher => 28.,
+        Role::Dash | Role::Dialog | Role::WindowDialog | Role::Switcher => 28.,
         Role::Osd => 999.,
         Role::Banner => 24.,
         _ => 0.,
@@ -73,12 +73,12 @@ pub fn shadow(role: Role) -> Option<Shadow> {
         Role::Popup => shadow(2., 4., 0., 0.2),
         Role::Banner => shadow(2., 4., 2., 0.2),
         Role::Switcher => shadow(8., 8., 0., 0.2),
-        Role::Dialog => shadow(12., 8., 12., 0.03),
+        Role::Dialog | Role::WindowDialog => shadow(12., 8., 12., 0.03),
         _ => None,
     }
 }
 
-/// Where a role is, in its output's coordinates.
+/// Where a role is, in the coordinates of its output, or of its window for one that belongs to that.
 pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Spot>) -> Rect {
     let across = (output.width - size.width) / 2.;
     let (x, y) = match role {
@@ -92,7 +92,7 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
         Role::Osd => (across, output.height * 0.75),
-        Role::Switcher | Role::Dialog => (across, (output.height - size.height) / 2.),
+        Role::Switcher | Role::Dialog | Role::WindowDialog => (across, (output.height - size.height) / 2.),
         _ => popup(size, output, reserved, spot),
     };
     Rect::new(x.round(), y.round(), size.width, size.height)

@@ -1,6 +1,7 @@
 //! The compositor's end of D-Bus, on one thread of its own: logind, which asks for the lock and hears of it, and has the
-//! machine sleep, and the names by which programs ask that nothing goes to sleep. Must never hold up the compositor, and
-//! knows nothing of Wayland or a display: only facts pass between the two ([`dwerg_comp::bus`]).
+//! machine sleep, the names by which programs ask that nothing goes to sleep, and what the user has to know of the
+//! compositor, as a notification. Must never hold up the compositor, and knows nothing of Wayland or a display: only
+//! facts pass between the two ([`dwerg_comp::bus`]).
 //!
 //! A bus that is not there, does not answer or goes away costs nothing but what it would have asked for. It is looked for
 //! again after a while.
@@ -8,12 +9,12 @@
 
 mod logind;
 mod names;
+mod notice;
 
 use std::{
     cell::Cell,
     future::{Future, pending, poll_fn},
     io,
-    pin::pin,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -39,7 +40,7 @@ const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
 pub struct Places {
     /// The address of the system bus, or none for the machine's own.
     pub system: Option<String>,
-    /// The same of the session bus.
+    /// The address of the user's own bus, or none for the one that `DBUS_SESSION_BUS_ADDRESS` has.
     pub user: Option<String>,
     /// logind's name of the session, which `XDG_SESSION_ID` has. The process cannot be asked for it: it runs under the
     /// user's manager, which is in no session.
@@ -65,6 +66,8 @@ struct Facts {
     suspend: Async<OwnedFd>,
     /// It is to be turned off.
     power_off: Async<OwnedFd>,
+    /// As often as it is written to, the input method did not answer.
+    method_hangs: Async<OwnedFd>,
 }
 
 struct Told(Arc<Facts>);
@@ -97,6 +100,10 @@ impl Bus for Told {
     fn power_off(&mut self) {
         wake(&self.0.power_off);
     }
+
+    fn input_method_hangs(&mut self) {
+        wake(&self.0.method_hangs);
+    }
 }
 
 fn wake(event: &Async<OwnedFd>) {
@@ -121,8 +128,10 @@ fn forget(event: &Async<OwnedFd>) {
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
-    let [changed, asks, suspend, power_off] = [event()?, event()?, event()?, event()?];
-    let facts = Arc::new(Facts { locked, lid_is_loginds, nights, may_sleep, asked, changed, asks, suspend, power_off });
+    let [changed, asks, suspend, power_off, method_hangs] = [event()?, event()?, event()?, event()?, event()?];
+    let facts =
+        Facts { locked, lid_is_loginds, nights, may_sleep, asked, changed, asks, suspend, power_off, method_hangs };
+    let facts = Arc::new(facts);
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
     Ok(Box::new(told))
@@ -130,6 +139,7 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
 
 /// Stays with both buses for as long as the compositor is there.
 async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
+    let user = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
     let machine = async {
         let Some(session) = &places.session else {
             tracing::warn!("there is no XDG_SESSION_ID, so logind cannot ask for the lock and hears nothing of it");
@@ -146,19 +156,15 @@ async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
         })
         .await;
     };
-    let user = async {
-        let own = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
-        let answer = async |bus: &Connection, wait: &Cell<Duration>| {
-            let ended = names::serve(bus, event()?, teller, || wait.set(AGAIN[0])).await;
-            if ended.is_err() {
-                // Whoever asked for something is not heard of any more.
-                teller.tell(News::Asked(Vec::new()));
-            }
-            ended
-        };
-        stay("the session's bus", own, answer).await;
-    };
-    first(machine, user).await;
+    let names = stay("the session's bus", user, async |bus, wait| {
+        let ended = names::serve(bus, event()?, teller, || wait.set(AGAIN[0])).await;
+        if ended.is_err() {
+            // Whoever asked for something is not heard of any more.
+            teller.tell(News::Asked(Vec::new()));
+        }
+        ended
+    });
+    first(notice::serve(user, facts), first(machine, names)).await;
 }
 
 /// Does something with a bus, and looks for it again after a while when it is not there or ends. Until that ends without
@@ -171,8 +177,7 @@ async fn stay<'a>(
     let wait = Cell::new(AGAIN[0]);
     loop {
         let done = async {
-            // Its own executor would be one more thread.
-            let bus = place()?.internal_executor(false).build().await?;
+            let bus = connect(place()).await?;
             beside(&bus, work(&bus, &wait)).await
         };
         match done.await {
@@ -182,6 +187,11 @@ async fn stay<'a>(
         Timer::after(wait.get()).await;
         wait.set(AGAIN[1].min(wait.get() * 2));
     }
+}
+
+async fn connect(bus: zbus::Result<Builder<'_>>) -> zbus::Result<Connection> {
+    // Its own executor would be one more thread.
+    bus?.internal_executor(false).build().await
 }
 
 /// Does something with a connection while it reads and writes.
@@ -196,7 +206,9 @@ async fn beside<T>(bus: &Connection, work: impl Future<Output = T>) -> T {
 
 /// Runs both until the second is done, or the first.
 async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
-    let (mut a, mut b) = (pin!(a), pin!(b));
+    // `pin!` would keep a second place for each. These are inside each other, so that doubles with every one, up to more
+    // than a thread has.
+    let (mut a, mut b) = (Box::pin(a), Box::pin(b));
     poll_fn(|context| match a.as_mut().poll(context) {
         Poll::Pending => b.as_mut().poll(context),
         ready => ready,

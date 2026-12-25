@@ -118,7 +118,9 @@ fn every_key_goes_into_a_file_and_comes_back() {
             let text = fs::read_to_string(&file).unwrap();
             let (settings, mut mistakes) = Settings::from_layers([(Origin::User, text)], &Settings::default());
             // One that is only half made is told of, and stays.
-            mistakes.retain(|_| !["keys.command", "input.device", "keyboard.layouts"].contains(&&*key));
+            mistakes.retain(|_| {
+                !["keys.command", "input.device", "keyboard.layouts", "workspaces.layout"].contains(&&*key)
+            });
             assert_eq!((mistakes, settings.value(&key)), (vec![], Some(new)), "{key}");
             assert_eq!(settings.origin(&key), &Origin::User);
         }
@@ -158,17 +160,13 @@ fn a_wrong_value_of_any_form_is_written_over_and_reset() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     for record in records() {
         let key = record.key.replace('*', "plain");
-        // A list can be at the top of the file, with nothing above it.
-        let (above, last) = key.rsplit_once('.').unzip();
-        let last = last.unwrap_or(&key);
-        let in_above = above.map(|above| {
-            [
-                format!("{above} = {{ {last}.x = 1, {last}.y.z = 2 }}"),
-                format!("{above} = {{ {last} = {{ x.y = 1 }} }}"),
-                format!("[{above}]\n{last}.x = 1\n{last}.y = 2"),
-            ]
-        });
-        let on_top = [
+        let (above, last) = key.rsplit_once('.').unwrap_or(("", &key));
+        let in_its_section = [
+            format!("{above} = {{ {last}.x = 1, {last}.y.z = 2 }}"),
+            format!("{above} = {{ {last} = {{ x.y = 1 }} }}"),
+            format!("[{above}]\n{last}.x = 1\n{last}.y = 2"),
+        ];
+        let anywhere = [
             format!("{key}.x = 1"),
             format!("{key} = {{ x = 1 }} # why"),
             format!("[{key}]\n# why\nx = 1\ny.z = 2"),
@@ -177,7 +175,7 @@ fn a_wrong_value_of_any_form_is_written_over_and_reset() {
             format!("{key} = [[1], 'a']"),
             format!("{key} = 1979-05-27"),
         ];
-        for wrong in on_top.into_iter().chain(in_above.into_iter().flatten()) {
+        for wrong in in_its_section.into_iter().filter(|_| !above.is_empty()).chain(anywhere) {
             let text = format!("# Mine\n{wrong}\n[unknown]\nx = 1\n");
             for new in [Some(some(record, &mut random)), None] {
                 fs::write(&file, &text).unwrap();

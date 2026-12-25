@@ -135,18 +135,21 @@ fn a_lid_that_is_opened_and_closed_in_the_first_seconds_was_closed_now() {
 fn a_monitor_that_goes_while_all_is_dark_locks_the_session() {
     let desk = Desk::start(&["640x480+notch=60x20", "800x600"]);
     desk.control(&Command::LockProgram(vec!["true".into()]));
-    desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10\n[lock]\non-screen-off = false".into() });
+    desk.control(&Command::Settings { toml: "[power]\nscreen-off = 60\n[lock]\non-screen-off = false".into() });
     desk.control(&Command::Lid(true));
-    desk.advance(ms(11_000));
+    desk.advance(ms(61_000));
     desk.control(&Command::Disconnect { output: 2 });
     desk.advance(ms(1000));
     assert!(!desk.report().locked.0);
     desk.advance(ms(3000));
     assert!(desk.report().locked.0);
-    desk.advance(ms(120_000));
+    // It would be over 1 s after the key.
+    desk.advance(ms(118_000));
     assert!(!desk.report().lid_is_loginds, "it is plugged in, and may sleep on a desk");
     tap(&desk, 30);
-    desk.advance(ms(31_000));
+    desk.advance(ms(28_000));
+    assert!(!desk.report().lid_is_loginds, "the monitor has time to come back");
+    desk.advance(ms(3000));
     assert!(desk.report().lid_is_loginds, "the monitor has not come back for whoever is there");
 }
 

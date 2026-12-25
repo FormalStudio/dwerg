@@ -1,4 +1,4 @@
-//! Keyboards, mice, touchpads and touch screens, as libinput has them: which there are, their settings, and what comes from
+//! Keyboards, mice, touchpads, touch screens and drawing tablets, as libinput has them: which there are, their settings, and what comes from
 //! them. The rest of the compositor hears of it through the methods that a test calls as well.
 
 use std::{ffi::c_int, path::Path, time::Duration};
@@ -15,22 +15,29 @@ use ::input::{
         keyboard::{KeyState, KeyboardEventTrait as _},
         pointer::{Axis, ButtonState, PointerEventTrait as _, PointerScrollEvent},
         switch::{Switch, SwitchEvent, SwitchState},
+        tablet_tool::{ProximityState, TabletToolEvent, TabletToolEventTrait as _, TipState},
         touch::{TouchEventPosition as _, TouchEventSlot as _, TouchEventTrait as _},
     },
 };
 use dwerg_anim::Time;
-use dwerg_layout::Point;
+use dwerg_layout::{OutputId, Point};
 use dwerg_settings::{
     Settings,
     keys::{Acceleration, Button, Enabled, ScrollMethod, SecondaryClick},
 };
 use smithay::{
-    backend::input::AxisSource,
-    input::keyboard::LedState,
+    backend::{
+        input::{AxisSource, TabletToolDescriptor},
+        libinput::LibinputInputBackend,
+    },
+    input::{
+        keyboard::LedState,
+        tablet::{TabletDescriptor, tool::AxisFrame},
+    },
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
 };
 
-use super::{HandEvent, scroll::Scroll};
+use super::{HandEvent, ToolDid, ToolEvent, scroll::Scroll};
 use crate::State;
 
 /// Why there are no devices.
@@ -197,8 +204,21 @@ fn time(event: &Event) -> Option<u64> {
         Event::Pointer(event) => event.time_usec(),
         Event::Touch(event) => event.time_usec(),
         Event::Gesture(event) => event.time_usec(),
+        Event::Tablet(event) => event.time_usec(),
         _ => return None,
     })
+}
+
+/// A drawing tablet, for the apps.
+fn tablet(device: &Device) -> TabletDescriptor {
+    // SAFETY: the udev context is that of libinput, which the device keeps.
+    let udev = unsafe { device.udev_device() };
+    TabletDescriptor {
+        name: device.name().into_owned(),
+        // Smithay sends the pair as it is, and the protocol has the vendor first.
+        usb_id: Some((device.id_vendor(), device.id_product())),
+        syspath: udev.map(|udev| udev.syspath().to_owned()),
+    }
 }
 
 impl State {
@@ -360,10 +380,16 @@ impl State {
                 if let Some(keyboard) = self.seats.keyboard_handle() {
                     device.led_update(leds(keyboard.led_state()));
                 }
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    self.add_tablet(&tablet(&device));
+                }
                 self.input.devices.iter_mut().for_each(|devices| devices.all.push(device.clone()));
             }
             Event::Device(DeviceEvent::Removed(event)) => {
                 let device = event.device();
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    self.remove_tablet(&tablet(&device));
+                }
                 self.input.devices.iter_mut().for_each(|devices| devices.all.retain(|other| *other != device));
             }
             Event::Keyboard(KeyboardEvent::Key(event)) => {
@@ -378,6 +404,7 @@ impl State {
             Event::Pointer(event) => self.pointer_said(event, lost),
             Event::Gesture(event) => self.gesture_said(event),
             Event::Touch(event) => self.screen_said(&event),
+            Event::Tablet(event) => self.tablet_said(&event, lost),
             _ => {}
         }
     }
@@ -390,11 +417,7 @@ impl State {
             }
             PointerEvent::MotionAbsolute(event) => {
                 let of = |length: u32| (event.absolute_x_transformed(length), event.absolute_y_transformed(length));
-                let (x, y) = of(1);
-                let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
-                let end = rects.map(|rect| (rect.x + rect.width, rect.y + rect.height));
-                let (right, bottom) = end.fold((0., 0.), |(x, y): (f64, f64), end| (x.max(end.0), y.max(end.1)));
-                self.hands_did(HandEvent::PointerTo(Point::new(x * right, y * bottom)));
+                self.hands_did(HandEvent::PointerTo(self.across_desktop(of(1))));
             }
             PointerEvent::Button(event) => match (event.button_state(), event.seat_button_count()) {
                 (ButtonState::Pressed, 1) => {
@@ -498,17 +521,76 @@ impl State {
         }
     }
 
+    /// What came from a pen, which `lost` says is taken away with its tablet.
+    fn tablet_said(&mut self, event: &TabletToolEvent, lost: bool) {
+        let place = |w, h| (event.x_transformed(w), event.y_transformed(h));
+        let device = event.device();
+        // libinput has a calibration for a tablet that is a display as well, and for no other.
+        let on_one = device.config_calibration_has_matrix() || self.output_named(&device).is_some();
+        let at = if on_one { self.on_screen(&device, place) } else { Some(self.across_desktop(place(1, 1))) };
+        let ((tool, axes), did) = match event {
+            TabletToolEvent::Axis(event) => (held(event), ToolDid::Moved),
+            TabletToolEvent::Proximity(event) => (
+                held(event),
+                match event.proximity_state() {
+                    ProximityState::In => ToolDid::Near(tablet(&device)),
+                    ProximityState::Out => ToolDid::Gone,
+                },
+            ),
+            TabletToolEvent::Tip(event) => (held(event), ToolDid::Tip(event.tip_state() == TipState::Down)),
+            TabletToolEvent::Button(event) => {
+                let pressed = event.button_state() == ButtonState::Pressed;
+                (held(event), ToolDid::Button { button: event.button(), pressed })
+            }
+            _ => return,
+        };
+        let did = if lost { ToolDid::Gone } else { did };
+        // Without a display there is no place, and what is down comes up all the same.
+        let ends = matches!(did, ToolDid::Gone | ToolDid::Tip(false) | ToolDid::Button { pressed: false, .. });
+        if let Some(at) = at.or_else(|| ends.then(|| self.pointer())) {
+            self.hands_did(HandEvent::Tool(ToolEvent { tool, at, axes, did }));
+        }
+    }
+
+    /// A place on the desktop by its share of all of that.
+    fn across_desktop(&self, (x, y): (f64, f64)) -> Point {
+        let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
+        let end = rects.map(|rect| (rect.x + rect.width, rect.y + rect.height));
+        let (right, bottom) = end.fold((0., 0.), |(x, y): (f64, f64), end| (x.max(end.0), y.max(end.1)));
+        Point::new(x * right, y * bottom)
+    }
+
+    /// The output that udev names for a device.
+    fn output_named(&self, device: &Device) -> Option<OutputId> {
+        let named = device.output_name()?;
+        self.outputs.ids().into_iter().find(|id| self.outputs.info(*id).is_some_and(|info| *info.name == *named))
+    }
+
     /// A place on the output that a touch screen is part of: the one that udev names, else the one that is built in.
     fn on_screen(&self, device: &Device, at: impl Fn(u32, u32) -> (f64, f64)) -> Option<Point> {
         let outputs = self.outputs.ids();
-        let named = device.output_name();
-        let info = |id| self.outputs.info(id);
-        let of_name = outputs.iter().find(|id| info(**id).is_some_and(|info| Some(&*info.name) == named.as_deref()));
-        let builtin = outputs.iter().find(|id| info(**id).is_some_and(|info| info.builtin));
-        let rect = self.outputs.rect(*of_name.or(builtin).or(outputs.first())?)?;
+        let builtin = || outputs.iter().copied().find(|id| self.outputs.info(*id).is_some_and(|info| info.builtin));
+        let output = self.output_named(device).or_else(builtin).or(outputs.first().copied())?;
+        let rect = self.outputs.rect(output)?;
         let (x, y) = at(1, 1);
         Some(Point::new(rect.x + x * rect.width, rect.y + y * rect.height))
     }
+}
+
+/// Which tool it is, and what is new about how it is held.
+fn held(
+    event: &impl smithay::backend::input::TabletToolEvent<LibinputInputBackend>,
+) -> (TabletToolDescriptor, AxisFrame) {
+    let tilt = event.tilt_x_has_changed() || event.tilt_y_has_changed();
+    let axes = AxisFrame {
+        pressure: event.pressure_has_changed().then(|| event.pressure()),
+        distance: event.distance_has_changed().then(|| event.distance()),
+        tilt: tilt.then(|| (event.tilt_x(), event.tilt_y())),
+        rotation: event.rotation_has_changed().then(|| event.rotation()),
+        slider: event.slider_has_changed().then(|| event.slider_position()),
+        wheel: event.wheel_has_changed().then(|| (event.wheel_delta(), event.wheel_delta_discrete())),
+    };
+    (event.tool(), axes)
 }
 
 /// libinput's own limit for the factor of a flat profile.

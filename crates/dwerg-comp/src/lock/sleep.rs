@@ -109,6 +109,7 @@ impl State {
             self.cancel(night.next);
             self.lock.woke = Some(self.now());
             self.touched();
+            self.look_at_idle();
             self.redraw_all();
             self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
@@ -220,6 +221,13 @@ impl State {
                 state.share_lid();
             }
         });
+    }
+
+    /// Somebody is there again. The monitor has all of the wait to come back in, and not what is left of it.
+    pub(crate) fn lid_waits_anew(&mut self) {
+        if self.lid.waits.is_some() {
+            self.lid_waits(BEGINS);
+        }
     }
 
     /// Whether logind has the lid.

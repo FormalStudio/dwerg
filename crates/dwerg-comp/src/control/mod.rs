@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use smithay::{
     backend::{
         allocator::{Format, Fourcc, format::FormatSet},
-        input::AxisSource,
+        input::{AxisSource, TabletToolCapabilities, TabletToolDescriptor, TabletToolType},
     },
+    input::tablet::{TabletDescriptor, tool::AxisFrame},
     reexports::{
         calloop::{Interest, Mode, PostAction, generic::Generic},
         wayland_server::protocol::wl_surface::WlSurface,
@@ -34,7 +35,7 @@ use crate::{
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
-    input::{HandEvent, Scroll},
+    input::{HandEvent, Scroll, ToolDid, ToolEvent},
     scanout::Scanout,
     xdg::Wish,
 };
@@ -154,6 +155,8 @@ pub enum Command {
     CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
+    /// Do something with a pen on a drawing tablet.
+    Pen(Pen),
     /// Do something with three or more fingers on the touchpad.
     Swipe(Swipe),
     /// Pinch with fingers on the touchpad.
@@ -307,6 +310,23 @@ pub enum Touch {
     Up { finger: u32 },
     /// What all fingers did so far was not meant for a surface.
     Cancel,
+}
+
+/// What a pen on a drawing tablet does. Places are on the desktop, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[allow(missing_docs, reason = "the fields are what the line above says")]
+pub enum Pen {
+    /// It comes near the tablet.
+    Near { x: f64, y: f64 },
+    /// It moves to another place, pressed this hard, up to 1.
+    Move { x: f64, y: f64, pressure: f64 },
+    /// Its tip goes down or up.
+    Tip { down: bool },
+    /// One of its buttons does, by the number from `linux/input-event-codes.h`.
+    Button { code: u32, pressed: bool },
+    /// It is taken away.
+    Gone,
 }
 
 /// What three or more fingers do together on the touchpad.
@@ -621,6 +641,28 @@ impl State {
                 Touch::Up { finger } => HandEvent::TouchUp { finger },
                 Touch::Cancel => HandEvent::TouchCancelled,
             }),
+            Command::Pen(pen) => {
+                let tool = TabletToolDescriptor {
+                    tool_type: TabletToolType::Pen,
+                    hardware_serial: 7,
+                    hardware_id_wacom: 0,
+                    capabilities: TabletToolCapabilities::PRESSURE,
+                };
+                let tablet = || TabletDescriptor { name: "Tablet".into(), usb_id: Some((1, 2)), syspath: None };
+                let (at, axes) = match pen {
+                    Pen::Near { x, y } => (Point::new(x, y), AxisFrame::new().pressure(0.)),
+                    Pen::Move { x, y, pressure } => (Point::new(x, y), AxisFrame::new().pressure(pressure)),
+                    _ => (self.pointer(), AxisFrame::new()),
+                };
+                let did = match pen {
+                    Pen::Near { .. } => ToolDid::Near(tablet()),
+                    Pen::Move { .. } => ToolDid::Moved,
+                    Pen::Tip { down } => ToolDid::Tip(down),
+                    Pen::Button { code, pressed } => ToolDid::Button { button: code, pressed },
+                    Pen::Gone => ToolDid::Gone,
+                };
+                self.hands_did(HandEvent::Tool(ToolEvent { tool, at, axes, did }));
+            }
             Command::Swipe(swipe) => self.hands_did(match swipe {
                 Swipe::Begin { fingers } => HandEvent::SwipeBegun(fingers),
                 Swipe::Move { x, y } => HandEvent::SwipeMoved(Point::new(x, y)),

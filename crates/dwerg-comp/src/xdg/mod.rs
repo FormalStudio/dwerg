@@ -129,6 +129,11 @@ impl Xdg {
         self.windows.iter().find(|(_, entry)| entry.toplevel.wl_surface() == surface).map(|(id, _)| *id)
     }
 
+    /// The object that its app answers with.
+    pub(crate) fn client(&self, window: WindowId) -> Option<ShellClient> {
+        self.windows.get(&window).map(|entry| entry.toplevel.client())
+    }
+
     /// What a window says of itself.
     pub fn info(&self, window: WindowId) -> WindowInfo {
         let Some(surface) = self.surface(window) else { return WindowInfo::default() };
@@ -464,6 +469,7 @@ impl State {
         }
         self.let_go_of(id);
         self.dismiss_popups_of(root);
+        self.leave_window(id);
         self.window_closes(id, root);
         self.drop_tree(root);
         self.apply(Command::RemoveWindow(id));
@@ -582,6 +588,7 @@ impl XdgShellHandler for State {
 
     fn client_pong(&mut self, client: ShellClient) {
         self.client_answers(&client);
+        self.app_answers(&client);
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {

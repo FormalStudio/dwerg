@@ -67,10 +67,11 @@ fn install() {
 
 impl Lock {
     fn start() -> Self {
-        Self::of(&program("dwerg-shell"))
+        Self::of(&program("dwerg-shell"), None)
     }
 
-    fn of(shell: &Path) -> Self {
+    /// `wait` is what an earlier process has left of a wait, in milliseconds, in place of what the compositor says.
+    fn of(shell: &Path, wait: Option<u32>) -> Self {
         install();
         let home = tempfile::tempdir().unwrap();
         let outputs = vec!["1920x1080".into(), "1280x720".into()];
@@ -82,6 +83,7 @@ impl Lock {
         let set = ["XDG_CONFIG_HOME", "XDG_DATA_HOME"].map(|name| format!("{name}={}", home.path().display()));
         let mut command = vec!["env".into(), "LANG=en_US.UTF-8".into()];
         command.extend(set);
+        command.extend(wait.map(|wait| format!("DWERG_LOCK_WAIT={wait}")));
         command.extend([shell.display().to_string(), "--lock".into()]);
         desk.control(&Command::LockProgram(command));
         desk.control(&Command::AskLock);
@@ -234,7 +236,7 @@ fn the_end_of_the_lock_is_no_way_around_the_wait() {
 
 /// The finger and three passwords are four wrong ones.
 #[test]
-fn the_fourth_wrong_one_has_the_user_wait_and_the_prompt_counts_down() {
+fn the_fourth_wrong_one_has_the_user_wait() {
     let lock = Lock::start();
     lock.waits_for_finger();
     lock.finger("wrong");
@@ -247,17 +249,27 @@ fn the_fourth_wrong_one_has_the_user_wait_and_the_prompt_counts_down() {
     lock.answered();
     lock.write("right");
     tap(&lock.desk, ENTER);
-    let mut seen: Vec<Image> = Vec::new();
-    while !lock.is_open() {
-        assert!(begin.elapsed() < Duration::from_secs(60));
-        let now = lock.desk.capture(1);
-        if !lock.is_open() && !seen.contains(&now) {
-            seen.push(now);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    lock.opens();
     assert!(begin.elapsed() > Duration::from_secs(5), "{:?}", begin.elapsed());
-    assert!(seen.len() >= 3, "{} pictures", seen.len());
+}
+
+/// The wait is an hour, so however late a picture is looked at, there is another number to come.
+#[test]
+fn the_prompt_counts_a_wait_down() {
+    let lock = Lock::of(&program("dwerg-shell"), Some(3_600_000));
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    let mut seen: Vec<Image> = Vec::new();
+    // What the reader says comes below the number, which is one more picture.
+    lock.desk.until("the number has changed", |_| {
+        let now = lock.desk.capture(1);
+        let says = now.part((775, 545, 370, 60));
+        if now.at(1130, 519) != BLACK && !seen.contains(&says) {
+            seen.push(says);
+        }
+        seen.len() >= 5
+    });
+    assert!(!lock.is_open());
 }
 
 #[test]
@@ -300,7 +312,7 @@ fn a_program_that_was_replaced_while_it_is_locked_lets_the_user_in() {
     let folder = tempfile::tempdir_in(shell.parent().unwrap()).unwrap();
     let ours = folder.path().join("dwerg-shell");
     fs::hard_link(shell, &ours).unwrap();
-    let lock = Lock::of(&ours);
+    let lock = Lock::of(&ours, None);
     fs::remove_file(&ours).unwrap();
     lock.write("right");
     tap(&lock.desk, ENTER);

@@ -57,6 +57,9 @@ pub trait Bus {
 
     /// The machine is to be turned off.
     fn power_off(&mut self);
+
+    /// The input method does not answer, and typing goes on without it. For the user.
+    fn input_method_hangs(&mut self);
 }
 
 /// The buses, once there are any.

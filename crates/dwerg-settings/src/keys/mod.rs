@@ -185,7 +185,7 @@ impl Action {
     /// Whether it is done again and again while its key is held.
     pub fn repeats(self) -> bool {
         let steps = ["volume-up", "volume-down", "brightness-up", "brightness-down", "keyboard-light-up"];
-        matches!(self, Self::ZoomIn | Self::ZoomOut)
+        matches!(self, Self::ZoomIn | Self::ZoomOut | Self::Switch { .. })
             || matches!(self, Self::Tell(name) if name == "keyboard-light-down" || steps.iter().any(|step| name.starts_with(step)))
     }
 

@@ -257,9 +257,17 @@ impl Machine {
             key(compositor, 30, false);
             std::fs::read_to_string(&keys).is_ok_and(|keys| !keys.is_empty())
         });
-        key(&mut self.compositor, ENTER, true);
-        key(&mut self.compositor, ENTER, false);
-        self.until("it is unlocked", |compositor| !compositor.state().is_locked());
+        // As long as the bus has not said that the machine is awake nobody gets in, and the user tries again.
+        let mut tried: Option<Instant> = None;
+        self.until("it is unlocked", |compositor| {
+            if compositor.state().is_locked() && tried.is_none_or(|tried| tried.elapsed() > Duration::from_millis(200))
+            {
+                key(compositor, ENTER, true);
+                key(compositor, ENTER, false);
+                tried = Some(Instant::now());
+            }
+            !compositor.state().is_locked()
+        });
         std::fs::remove_file(keys).unwrap();
     }
 
@@ -402,6 +410,8 @@ impl Bus for Slow {
     fn suspend(&mut self) {}
 
     fn power_off(&mut self) {}
+
+    fn input_method_hangs(&mut self) {}
 }
 
 impl Machine {

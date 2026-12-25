@@ -8,7 +8,7 @@ mod windows;
 
 use std::{
     collections::BTreeSet,
-    os::unix::net::UnixStream,
+    os::{fd::OwnedFd, unix::net::UnixStream},
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
 };
@@ -132,6 +132,16 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         }
         (Kind::Sandboxed { .. }, _) => global == Restricted::Hotkeys,
     }
+}
+
+/// The process at the other end of a connection.
+pub(crate) fn process(stream: &UnixStream) -> Option<OwnedFd> {
+    peer::pidfd(stream)
+}
+
+/// Whether a process is this one.
+pub(crate) fn is_own(process: &OwnedFd) -> bool {
+    peer::number(process) == Some(std::process::id() as i32)
 }
 
 /// What the filters of all globals ask.

@@ -49,7 +49,7 @@ pub(super) struct Held {
 }
 
 impl State {
-    pub(super) fn held(&self) -> Held {
+    pub(super) fn idle_held(&self) -> Held {
         let mut held = Held::default();
         let holds = &self.idle.holds;
         let mut seen = self.seen_windows();

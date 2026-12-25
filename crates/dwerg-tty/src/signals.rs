@@ -3,7 +3,7 @@
 use std::{
     io,
     os::fd::{AsRawFd, OwnedFd},
-    sync::atomic::{AtomicI32, Ordering},
+    sync::atomic::{AtomicBool, AtomicI32, Ordering},
 };
 
 use dwerg_comp::State;
@@ -15,17 +15,48 @@ use smithay::reexports::calloop::{Interest, LoopHandle, Mode, PostAction, generi
 static END: AtomicI32 = AtomicI32::new(-1);
 static TELL: AtomicI32 = AtomicI32::new(-1);
 
+/// Whether the report was asked for, which it can be before there is an event loop.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
 extern "C" fn wake(signal: libc::c_int) {
-    let one = 1u64.to_ne_bytes();
-    let to = if signal == libc::SIGUSR1 { &TELL } else { &END };
-    // SAFETY: `write` may be called in a signal handler, and the descriptor stays open for as long as the process lives.
-    unsafe { libc::write(to.load(Ordering::Relaxed), one.as_ptr().cast(), one.len()) };
+    if signal == REPORT {
+        ASKED.store(true, Ordering::SeqCst);
+        write(&TELL);
+    } else {
+        write(&END);
+    }
 }
 
-/// Ends the event loop on SIGTERM and SIGINT, and calls this on SIGUSR1.
+fn write(to: &AtomicI32) {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: `write` may be called in a signal handler, and the descriptor stays open for as long as the process lives.
+    // Before there is one this does nothing.
+    unsafe { libc::write(to.load(Ordering::SeqCst), one.as_ptr().cast(), one.len()) };
+}
+
+/// Has the compositor write its report.
+const REPORT: libc::c_int = libc::SIGUSR1;
+
+/// Keeps the signal for the report until [`listen`], as it would end the process before that. For the first line of a
+/// program.
+pub fn hold() -> io::Result<()> {
+    handle_with_wake(REPORT)
+}
+
+/// Ends the event loop on SIGTERM and SIGINT, and calls this on SIGUSR1, also on one that came since [`hold`].
 pub fn listen(handle: &LoopHandle<'static, State>, tell: fn(&mut State)) -> io::Result<()> {
     on(handle, &[libc::SIGTERM, libc::SIGINT], &END, |state| state.stop())?;
-    on(handle, &[libc::SIGUSR1], &TELL, tell)
+    on(handle, &[REPORT], &TELL, tell)?;
+    if ASKED.load(Ordering::SeqCst) {
+        write(&TELL);
+    }
+    Ok(())
+}
+
+fn handle_with_wake(signal: libc::c_int) -> io::Result<()> {
+    // SAFETY: the handler calls nothing but `write`. `exec` puts the default back, so no child has it.
+    let old = unsafe { libc::signal(signal, wake as *const () as libc::sighandler_t) };
+    if old == libc::SIG_ERR { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 fn on(
@@ -36,7 +67,7 @@ fn on(
 ) -> io::Result<()> {
     let ours = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
     let theirs: OwnedFd = ours.try_clone()?;
-    to.store(theirs.as_raw_fd(), Ordering::Relaxed);
+    to.store(theirs.as_raw_fd(), Ordering::SeqCst);
     std::mem::forget(theirs);
     handle
         .insert_source(Generic::new(ours, Interest::READ, Mode::Level), move |_, ours, state| {
@@ -45,12 +76,5 @@ fn on(
             Ok(PostAction::Continue)
         })
         .map_err(|error| io::Error::other(error.to_string()))?;
-    for &signal in signals {
-        // SAFETY: the handler calls nothing but `write`. `exec` puts the default back, so no child has it.
-        let old = unsafe { libc::signal(signal, wake as *const () as libc::sighandler_t) };
-        if old == libc::SIG_ERR {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
+    signals.iter().try_for_each(|signal| handle_with_wake(*signal))
 }

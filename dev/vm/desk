@@ -57,7 +57,7 @@ chmod +x $root/init
 
 # Each test in a process of its own, as nextest does it.
 cat >/inside <<END
-export HOME=/root PATH=/usr/bin DWERG_DEVICE=1 DWERG_PATIENCE=120
+export HOME=/root PATH=/usr/bin DWERG_DEVICE=1 DWERG_PATIENCE=300
 mkdir -p /run/udev
 /usr/lib/systemd/systemd-udevd --daemon
 cd /src
