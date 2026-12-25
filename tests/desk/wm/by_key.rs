@@ -5,7 +5,11 @@ use dwerg_comp::control::{Command, Pinch, Swipe};
 use dwerg_test::Desk;
 
 use super::{ESCAPE, acts::*, button, pair, place, pointer, seen};
-use crate::windows::{BLUE, LEFT as BUTTON, app, ms, window_at};
+use crate::windows::{
+    BLUE, LEFT as BUTTON, app, click,
+    client::{App, Window},
+    ms, window_at,
+};
 
 const SUPER: u32 = 125;
 const VOLUME_UP: u32 = 115;
@@ -16,6 +20,20 @@ fn times(desk: &Desk, count: usize, code: u32) {
 
 fn moves_by(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::PointerBy { x, y });
+}
+
+/// Answers each size that a window is asked for, until there is no other one.
+fn settles(desk: &Desk, app: &mut App, window: &Window) {
+    for _ in 0..5 {
+        desk.frame();
+        app.sync();
+        if app.last(&window.toplevel, "Configure ").is_none() {
+            return;
+        }
+        answer(desk, app, window, BLUE);
+        app.forget();
+    }
+    panic!("it is asked for sizes without an end");
 }
 
 fn is_plain(desk: &Desk) -> bool {
@@ -33,21 +51,22 @@ fn an_edge_at_or_past_that_of_the_display_goes_on_from_where_it_is() {
         let desk = Desk::start(&["1280x800"]);
         let mut app = app(&desk);
         let window = window_at(&desk, &mut app, "app", at, (400, 200), BLUE);
+        app.forget();
         keys(&desk, &[ALT, F8]);
         keys(&desk, &[side]);
         desk.frame();
         assert_eq!(place(&desk, 1), [at.0, at.1, 400., 200.], "the first one says which edge");
         keys(&desk, &[side]);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         assert_eq!(place(&desk, 1), larger);
         // The pointer of the user goes on from there as well.
         let (x, y) = if side == RIGHT { (-30., 0.) } else { (0., -30.) };
         moves_by(&desk, x, y);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         let [left, top, width, height] = larger;
         assert_eq!(place(&desk, 1), [left, top, width + x, height + y]);
         keys(&desk, &[ESCAPE]);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         assert_eq!(place(&desk, 1), [at.0, at.1, 400., 200.]);
     }
 }
@@ -58,20 +77,16 @@ fn the_steps_before_a_second_direction_count_however_slow_the_app_is() {
         let desk = Desk::start(&["1280x800"]);
         let mut app = app(&desk);
         let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 200), BLUE);
+        app.forget();
         keys(&desk, &[ALT, F8]);
         keys(&desk, &[RIGHT]);
         for _ in 0..5 {
             keys(&desk, &[RIGHT]);
-            if !slow {
-                answer(&desk, &mut app, &window, BLUE);
-            } else {
-                desk.frame();
-            }
+            if slow { desk.frame() } else { settles(&desk, &mut app, &window) }
         }
         times(&desk, 3, DOWN);
         keys(&desk, &[ENTER]);
-        answer(&desk, &mut app, &window, BLUE);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         assert_eq!(place(&desk, 1), [100., 100., 450., 220.], "slow: {slow}");
     }
 }
@@ -81,12 +96,12 @@ fn escape_takes_back_both_directions_of_a_slow_app() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 200), BLUE);
+    app.forget();
     keys(&desk, &[ALT, F8]);
     times(&desk, 4, LEFT);
     times(&desk, 4, UP);
     keys(&desk, &[ESCAPE]);
-    answer(&desk, &mut app, &window, BLUE);
-    answer(&desk, &mut app, &window, BLUE);
+    settles(&desk, &mut app, &window);
     assert_eq!(place(&desk, 1), [100., 100., 400., 200.]);
 }
 
@@ -95,6 +110,7 @@ fn a_step_past_a_limit_is_not_counted() {
     let desk = Desk::start(&["1280x800"]);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 25.), (400, 200), BLUE);
+    app.forget();
     window.toplevel.set_min_size(375, 100);
     window.surface.commit();
     app.sync();
@@ -102,10 +118,10 @@ fn a_step_past_a_limit_is_not_counted() {
     keys(&desk, &[RIGHT]);
     times(&desk, 6, LEFT);
     keys(&desk, &[RIGHT]);
-    answer(&desk, &mut app, &window, BLUE);
+    settles(&desk, &mut app, &window);
     assert_eq!(place(&desk, 1), [100., 25., 385., 200.], "back from the least width with the first step");
     keys(&desk, &[ESCAPE]);
-    answer(&desk, &mut app, &window, BLUE);
+    settles(&desk, &mut app, &window);
 
     keys(&desk, &[ALT, F7]);
     times(&desk, 6, UP);
@@ -119,17 +135,21 @@ fn a_step_past_a_limit_is_not_counted() {
 fn the_border_between_two_windows_stops_where_the_other_has_its_least_size() {
     let desk = Desk::start(&["1280x800"]);
     let [(mut one, left), (mut two, right)] = pair(&desk);
+    click(&desk, 100., 400.);
     right.toplevel.set_min_size(615, 0);
     right.surface.commit();
     two.sync();
+    one.sync();
+    one.forget();
+    two.forget();
     keys(&desk, &[ALT, F8]);
     keys(&desk, &[RIGHT]);
     times(&desk, 5, RIGHT);
     keys(&desk, &[LEFT]);
     keys(&desk, &[ENTER]);
     for _ in 0..3 {
-        answer(&desk, &mut one, &left, BLUE);
-        answer(&desk, &mut two, &right, BLUE);
+        settles(&desk, &mut one, &left);
+        settles(&desk, &mut two, &right);
     }
     assert_eq!((place(&desk, 1)[2], place(&desk, 2)[0]), (655., 655.));
 }
@@ -176,12 +196,12 @@ fn steps_are_the_same_on_a_display_with_a_scale() {
     let desk = Desk::start(&["1280x800*1.25"]);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (624., 100.), (400, 200), BLUE);
+    app.forget();
     keys(&desk, &[ALT, F8]);
     times(&desk, 2, RIGHT);
     times(&desk, 2, DOWN);
     keys(&desk, &[ENTER]);
-    answer(&desk, &mut app, &window, BLUE);
-    answer(&desk, &mut app, &window, BLUE);
+    settles(&desk, &mut app, &window);
     assert_eq!(place(&desk, 1), [624., 100., 410., 210.]);
     keys(&desk, &[ALT, F7]);
     times(&desk, 3, LEFT);
@@ -199,6 +219,7 @@ fn a_display_that_goes_leaves_the_window_with_the_keys() {
         let mut app = app(&desk);
         // Its right edge is that of the display.
         let window = window_at(&desk, &mut app, "app", (2160., 300.), (400, 200), BLUE);
+        app.forget();
         keys(&desk, &[ALT, if resizes { F8 } else { F7 }]);
         keys(&desk, &[RIGHT]);
         keys(&desk, &[LEFT]);
@@ -206,12 +227,12 @@ fn a_display_that_goes_leaves_the_window_with_the_keys() {
         desk.control(&Command::Disconnect { output: 2 });
         let home = place(&desk, 1);
         keys(&desk, &[LEFT]);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         let [left, top, width, height] = place(&desk, 1);
         let went = [left - home[0], top - home[1], width - home[2], height - home[3]];
         assert_eq!(went, if resizes { [0., 0., -10., 0.] } else { [-10., 0., 0., 0.] });
         keys(&desk, &[if escape { ESCAPE } else { ENTER }]);
-        answer(&desk, &mut app, &window, BLUE);
+        settles(&desk, &mut app, &window);
         let [left, _, width, height] = place(&desk, 1);
         assert!(left < 1280. && height == 200., "{resizes} {escape}: {left}");
         assert_eq!(width, if resizes && !escape { 380. } else { 400. }, "{resizes} {escape}");

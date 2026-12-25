@@ -159,6 +159,7 @@ fn the_shell_is_told_what_can_be_done_and_does_it() {
     assert!(at.is_some_and(|[x, y, ..]| (x, y) == (100., 300.)), "nowhere but on the window: {at:?}");
     popup.role.destroy();
     popup.surface.destroy();
+    shell.sync();
     crate::windows::click(&desk, 150., 150.);
     let told = menu(&mut shell, &mut app, &window).unwrap();
     assert!(told.contains("Maximize | Move | Resize | WorkspaceNext | OutputRight)"), "{told}");
@@ -197,8 +198,9 @@ struct Two {
 
 fn two(outputs: &[&str]) -> Two {
     let desk = Desk::start(outputs);
-    let (mut app, shell) = (app(&desk), shell(&desk));
+    let (mut app, mut shell) = (app(&desk), shell(&desk));
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
     let windows = [(100., BLUE), (600., GREEN)]
         .map(|(left, color)| window_at(&desk, &mut app, "app", (left, 100.), (400, 200), color));
     Two { desk, app, windows, shell, model }
@@ -274,6 +276,7 @@ fn no_menu_that_an_app_asks_for_closes_a_popup_of_the_user() {
     let pressed = two.press_on(0);
     let calendar = two.makes("calendar");
     calendar.role.open();
+    calendar.surface.commit();
     two.shell.sync();
     assert_eq!(two.asks(0, pressed), 0, "it is about to open");
     two.paints(&calendar);
@@ -313,6 +316,7 @@ fn a_menu_opens_on_the_display_of_its_point() {
     let desk = Desk::start(&["1280x800", "1280x800"]);
     let (mut app, mut shell) = (app(&desk), shell(&desk));
     let _model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
+    shell.sync();
     let window = window_at(&desk, &mut app, "app", (1600., 100.), (400, 200), BLUE);
     pointer(&desk, 50., 700.);
     desk.control(&Command::Touch(Touch::Down { finger: 1, x: 1650., y: 150. }));
