@@ -117,6 +117,13 @@ Shots: `calendar-*`. 754 x 497, centred under the clock (measured).
 * Messages group by app. A group shows at most 3 stacked cards, each 6 narrower per side and 10 lower, with the
   offset divided by 1.4 per level (`messageList.js:MAX_VISIBLE_STACKED_MESSAGES`, `WIDTH_OFFSET_STACKED`,
   `HEIGHT_OFFSET_STACKED`). Click expands the group in 200 ms, ease-out-quad.
+* Measured with notifications that came over the bus (`calendar-groups`, `calendar-expanded`): cards 413 wide and
+  102 high with one line of text, 108 with a picture, 12 apart. The second and the third card of a stack show 10
+  and 7 of themselves, in `#45454a` and `#3f3f44` on dark, `#f4f4f5` and `#eaeaeb` on light, where the front one is
+  `#54545a` and `#fbfbfc`. The front card of a stack has only the close button.
+* An open group has its app's name over it, 20 px bold in a row of 32 with 6 below, and a round button of 32 that
+  folds it. All other cards are 40% on their way to the colour of the popup. The popup grows with its list.
+* The notification icon of 16 px is drawn without its colours.
 * Media players are cards on top, with art, title, artist, previous, play and next.
 * A message is added and removed in 100 ms with scale and opacity (`MESSAGE_ANIMATION_TIME`). Clear removes them
   one after the other. Delete or Backspace removes the focused one.
@@ -126,6 +133,17 @@ Shots: `calendar-*`. 754 x 497, centred under the clock (measured).
 
 Shots: `topbar-notification-*`. The shot uses critical urgency: that is the expanded form with the buttons
 visible. A normal banner starts collapsed with one line of body text.
+
+Measured in `banner`, `banner-expanded` and `banner-picture`, with notifications that came over the bus:
+
+| What | Height | From the card's corner |
+| --- | --- | --- |
+| One line of text | 102 | icon at 13, 16; name at 35, 14; title at 13, 47; text at 13, 70 with lines of 19 |
+| With a picture of 48 | 108 | picture at 13, 47; title and text begin at 73 |
+| With buttons under one line | 141 | buttons 31 high, 11 from the edges and from the bottom, 8 apart |
+| Expanded, three lines and buttons | 179 | |
+
+The close button is 28 wide, at 475, 10. There is no button that expands a banner: the pointer on it does.
 
 * Centred at the top of the primary monitor, 4 below the bar, 513 wide, at least 64 high, radius 16 (measured;
   `css:.notification-banner`).
@@ -151,6 +169,9 @@ visible. A normal banner starts collapsed with one line of body text.
   clock; critical ones still queue. An app keeps its last 10 (`MAX_NOTIFICATIONS_IN_QUEUE`,
   `MAX_NOTIFICATIONS_PER_SOURCE`).
 * A notification that replaces a visible one updates in place and restarts the timer.
+* **When the sender leaves the bus** (`dev/gnome-shots dark-1-senders`): everything of a program with a known
+  `desktop-entry` is taken back at once, with or without buttons, resident or not. What comes from a program without
+  one stays, also with buttons that nobody hears any more. A transient one goes with its banner either way.
 * Super+N expands the current banner and gives it the keyboard (`focus-active-notification`).
 
 ## OSD
