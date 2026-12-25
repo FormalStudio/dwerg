@@ -11,7 +11,7 @@ use dwerg_anim::Time;
 use dwerg_layout::{Command, NewWindow, OutputId, Window, WindowId};
 use smithay::{
     input::keyboard::{Keysym, ModifiersState},
-    reexports::wayland_server::{Client, Resource, backend::ClientId},
+    reexports::wayland_server::{Client, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     wayland::xdg_activation::XdgActivationTokenData,
 };
 
@@ -27,11 +27,11 @@ pub(crate) const STARTS: Duration = Duration::from_secs(60);
 /// What the user did in apps.
 #[derive(Default)]
 pub(super) struct Asked {
-    /// Of all apps.
+    /// How many keys, buttons and fingers went down in apps.
     presses: u64,
-    last: Option<Press>,
-    /// The last one in another app than that.
-    other: Option<Press>,
+    all: Presses,
+    /// Those that were no text and no Shift or the like alone.
+    acts: Presses,
     /// The keys of text since something else was done, and only the last ones that matter.
     text: VecDeque<Time>,
     /// The last key of text, whatever was done after it.
@@ -55,6 +55,13 @@ pub(crate) enum Opens {
     /// Behind for as long as somebody is typing, as [`State::waits_for_front`] sees to.
     Later,
     Behind,
+}
+
+/// The last press of all, and the last one in another app than that.
+#[derive(Default)]
+struct Presses {
+    last: Option<Press>,
+    other: Option<Press>,
 }
 
 /// A key, a button or a finger that went down in an app.
@@ -88,18 +95,30 @@ enum When {
 #[derive(Clone, Copy)]
 pub(crate) struct Moment(u64);
 
-impl Asked {
-    /// The last press in another app than this one.
+impl Presses {
+    /// The last one in another app than this.
     fn beside(&self, client: &ClientId) -> Option<&Press> {
         self.last.as_ref().filter(|press| press.client != *client).or(self.other.as_ref())
     }
 
-    fn used(&mut self, client: ClientId) {
-        self.presses += 1;
-        let press = Press { client: client.clone(), number: self.presses, at: process::since_boot() };
+    fn add(&mut self, client: ClientId, number: u64) {
+        let press = Press { client: client.clone(), number, at: process::since_boot() };
         if let Some(last) = self.last.replace(press).filter(|last| last.client != client) {
             self.other = Some(last);
         }
+    }
+}
+
+/// An app that has a surface. The bar and the search are none.
+fn app_of(on: Option<&WlSurface>) -> Option<Client> {
+    let client = on?.client()?;
+    client.get_data::<ClientState>().is_none_or(|data| data.kind != Kind::Shell).then_some(client)
+}
+
+impl Asked {
+    fn used(&mut self, client: ClientId) {
+        self.presses += 1;
+        self.all.add(client.clone(), self.presses);
         self.rights.retain(|other, _| *other == client);
         let right = self.rights.entry(client).or_insert(Right::Uses);
         if *right == Right::Began {
@@ -113,16 +132,21 @@ impl Asked {
 }
 
 impl State {
-    /// A key, a button or a finger went down in a client.
-    pub(crate) fn client_used(&mut self, client: &Client) {
-        // The bar and the search are no app.
-        if client.get_data::<ClientState>().is_some_and(|data| data.kind == Kind::Shell) {
-            return;
-        }
+    /// A key, a button or a finger went down on something.
+    pub(crate) fn app_used(&mut self, on: Option<&WlSurface>) {
+        let Some(client) = app_of(on) else { return };
         let used = Some(client.id());
         self.wm.asked.used(client.id());
         let late: Vec<_> = self.wm.asked.waiting.extract_if(.., |waiting| !waiting.of.contains(&used)).collect();
         late.into_iter().for_each(|waiting| self.ask_for_attention(waiting.window));
+    }
+
+    /// What went down was a button, a finger, or a key that is no text.
+    pub(crate) fn app_acted_on(&mut self, on: Option<&WlSurface>) {
+        if let Some(client) = app_of(on) {
+            let number = self.wm.asked.presses;
+            self.wm.asked.acts.add(client.id(), number);
+        }
     }
 
     /// The user did something else than typing.
@@ -133,9 +157,14 @@ impl State {
     /// A key went down in an app.
     pub(crate) fn key_typed(&mut self, key: Keysym, modifiers: ModifiersState) {
         let is_chord = modifiers.ctrl || modifiers.alt || modifiers.logo;
+        let is_text = !is_chord && key.key_char().is_some_and(|letter| !letter.is_control());
+        if !is_text && !key.is_modifier_key() {
+            let on = self.keyboard_focus();
+            self.app_acted_on(on.as_ref());
+        }
         if is_chord && !key.is_modifier_key() || matches!(key, Keysym::Return | Keysym::KP_Enter) {
             self.typing_ends();
-        } else if !is_chord && key.key_char().is_some_and(|letter| !letter.is_control()) {
+        } else if is_text {
             let now = self.now();
             self.wm.asked.letter = Some(now);
             let text = &mut self.wm.asked.text;
@@ -153,7 +182,7 @@ impl State {
 
     /// Whether the user has used no other app than this one since.
     pub(crate) fn is_unused_since(&self, client: &ClientId, Moment(then): Moment) -> bool {
-        self.wm.asked.beside(client).is_none_or(|press| press.number <= then)
+        self.wm.asked.all.beside(client).is_none_or(|press| press.number <= then)
     }
 
     /// The user started an app, or something in one that runs.
@@ -272,7 +301,8 @@ impl State {
         if let Some(then) = token.and_then(|token| self.token_is_of(&token)) {
             return if self.is_unused_since(&id, then) { When::Now(Right::Started) } else { When::Before };
         }
-        match self.wm.asked.beside(&id) {
+        // Text only has it wait. What a key called in an editor would else be held back for good by the next letter.
+        match self.wm.asked.acts.beside(&id) {
             Some(press) if !process::started_since(process, press.at) => When::Before,
             _ => When::Now(Right::Began),
         }

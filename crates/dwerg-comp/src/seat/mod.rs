@@ -377,15 +377,20 @@ impl State {
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
-            self.typing_ends();
-            self.note_press(pointer.current_focus().as_ref(), event.serial);
+            self.note_touch(pointer.current_focus().as_ref(), event.serial);
         }
     }
 
+    /// A button or a finger went down.
+    fn note_touch(&mut self, on: Option<&WlSurface>, serial: Serial) {
+        self.typing_ends();
+        self.note_press(on, serial);
+        self.app_acted_on(on);
+    }
+
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
-        let client = on.and_then(Resource::client);
-        client.iter().for_each(|client| self.client_used(client));
-        let client = client.map(|client| client.id());
+        self.app_used(on);
+        let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
         self.seats.pressed = Some(Pressed { client, first });

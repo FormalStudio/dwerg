@@ -37,8 +37,7 @@ impl State {
         self.seats.fingers.insert(finger, (serial, at, focus.as_ref().map(|(surface, _)| surface.clone())));
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
-        self.typing_ends();
-        self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
+        self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
     }
