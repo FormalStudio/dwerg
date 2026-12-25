@@ -12,6 +12,7 @@ use dwerg_settings::{
 };
 use smithay::input::keyboard::{Keysym, xkb};
 
+use super::FROM_THE_USER;
 use crate::seat::XKB_KEYS;
 
 /// `KEY_GRAVE` of `linux/input-event-codes.h`, which is above Tab on every keyboard.
@@ -182,7 +183,7 @@ fn symbols(keymap: &xkb::Keymap, layout: u32) -> Symbols {
 }
 
 fn american() -> Option<xkb::Keymap> {
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let context = xkb::Context::new(FROM_THE_USER);
     xkb::Keymap::new_from_names(&context, "", "", "us", "", None, xkb::KEYMAP_COMPILE_NO_FLAGS)
 }
 

@@ -4,6 +4,7 @@ use dwerg_protocol::server::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_settings::keys::{KeyboardLayout, KeyboardOption};
 use smithay::input::keyboard::{KeyboardHandle, Layout, ModifiersState, XkbConfig, xkb};
 
+use super::FROM_THE_USER;
 use crate::State;
 
 /// Where `localectl` writes the layout of the whole system.
@@ -53,7 +54,7 @@ impl Names {
     }
 
     fn compiles(&self) -> bool {
-        let (context, (layouts, variants)) = (xkb::Context::new(xkb::CONTEXT_NO_FLAGS), self.lists());
+        let (context, (layouts, variants)) = (xkb::Context::new(FROM_THE_USER), self.lists());
         let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
         xkb::Keymap::new_from_names(&context, "", "", &layouts, &variants, self.options.clone(), flags).is_some()
     }

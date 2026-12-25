@@ -13,7 +13,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-use crate::{State, TimerId};
+use crate::{State, TimerId, input::FROM_THE_USER};
 
 /// The input method of a popup.
 pub(super) struct Typing {
@@ -80,7 +80,7 @@ impl Keys {
 }
 
 fn table(locale: &OsStr) -> Option<compose::Table> {
-    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let context = xkb::Context::new(FROM_THE_USER);
     let table = compose::Table::new_from_locale(&context, locale, compose::COMPILE_NO_FLAGS);
     if table.is_err() {
         tracing::info!(?locale, "no compose sequences for this locale");
