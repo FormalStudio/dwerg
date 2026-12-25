@@ -10,6 +10,7 @@ import argparse
 import importlib.machinery
 import importlib.util
 import io
+import shlex
 import subprocess
 import sys
 import time
@@ -20,7 +21,8 @@ from PIL import Image, ImageChops
 REPO = Path(__file__).resolve().parent.parent.parent
 OUT = REPO / "artifacts/session"
 STILL = {"quiet": 1000, "timeout": 20000}
-CAP_SYS_NICE = 23
+# More than a connection to the bus keeps for a reader that does not come.
+JOBS = 100
 BUS = "XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
 # Each asks a part of the desktop that the next session has to find as it was, and says a word when that answers.
 PARTS = {
@@ -57,8 +59,6 @@ class Machine:
         # The stand-in of the lab's image has the same name, in a folder that goes first.
         subprocess.run([*self.guest.ssh, "tar -xm --keep-directory-symlink -C / && rm -f /usr/local/share/wayland-sessions/dwerg.desktop"],
                        input=bundle, check=True)
-        scriptlet = (REPO / "packaging/arch/dwerg.install").read_text()
-        self.guest.root(f"cd /\n{scriptlet}\npost_install")
         self.guest.root("loginctl enable-linger lab; until systemctl --user -M lab@ is-active -q default.target; do sleep .1; done")
 
     def user(self, script):
@@ -171,6 +171,7 @@ def every_end_leaves_nothing(m):
     """However the session ends, the login screen is back and the user's systemd as it was."""
     for end in (the_end_of_the_compositor, the_end_of_the_login, a_logout):
         m.log_in("dwerg")
+        m.user(f"for i in $(seq {JOBS}); do systemd-run --user --quiet --collect true; done")
         begin = time.time()
         end(m)
         m.wait_for_login_screen()
@@ -217,12 +218,10 @@ def it_goes_before_other_programs(m):
     assert m.guest.root(f"pgrep -P {pid} -x dwerg-shell"), "the shell is no child of the compositor"
     # The sound's threads are before others too, by a right of their own.
     policies = f"ps -L --pid {pid} --ppid {pid} -o cls=,rtprio=,pid=,lwp= | awk '$1 == \"RR\" || $1 == \"FF\"'"
+    m.until("rtkit has answered", f"[ $(ps -p {pid} -o cls=) = RR ]")
     first = [line.split()[:4] for line in m.guest.root(policies).splitlines()]
     assert first == [["RR", "1", pid, pid]], first
-    rights = m.guest.root("for p in $(pgrep -u lab); do echo $p $(sed -n 's/^CapPrm://p' /proc/$p/status); done").splitlines()
-    first = [one[0] for one in map(str.split, rights) if len(one) == 2 and int(one[1], 16) & 1 << CAP_SYS_NICE]
-    assert first == [pid], first
-    assert m.user(f"stat -c %U /proc/{pid}/fd") == "lab"
+    assert not m.guest.root("getcap /usr/bin/dwerg*"), "a program of ours has a right of its own"
     # What the kernel does when the thread did not rest for 200 ms.
     m.user(f"kill -XCPU {pid}")
     m.until("it is ordinary again", f"[ $(ps -p {pid} -o cls=) = TS ]")
@@ -251,6 +250,51 @@ def programs_start_with_it(m):
         m.user("; ".join(f"rm -f ~/.config/autostart/{name}.desktop /tmp/started-{name}" for name in kinds))
 
 
+def what_cannot_be_read_keeps_nobody_in(m):
+    """A pipe between the autostart files, a name that is too long for a unit, and what the session wrote down for its end."""
+    good = "[Desktop Entry]\nType=Application\nName=good\nExec=sh -c \"touch /tmp/started-good; exec sleep 1000\"\n"
+    long = "ж" * 30
+    m.user(f"mkdir -p ~/.config/autostart; cd ~/.config/autostart; mkfifo pipe.desktop; printf '{good}' >good.desktop; "
+           f"printf '{good}X-GNOME-Autostart-Delay=1\n' >{long}.desktop")
+    try:
+        m.log_in("dwerg")
+        m.until("the good one has started", "[ -e /tmp/started-good ]")
+        m.user("echo { >/run/user/1000/dwerg/environment.json")
+        the_end_of_the_compositor(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        names = {line.split("=")[0] for line in m.environment()}
+        assert not {"WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP"} & names, names
+        m.log_in("dwerg")
+        a_logout(m)
+        m.wait_for_login_screen()
+    finally:
+        m.user(f"rm -f ~/.config/autostart/pipe.desktop ~/.config/autostart/good.desktop ~/.config/autostart/{long}.desktop /tmp/started-good")
+        # What the login's own variables were before is what the test took away.
+        left = {line.split("=")[0] for line in m.environment()} - {line.split("=")[0] for line in m.before}
+        m.user(f"systemctl --user unset-environment {' '.join(left)}; systemctl --user set-environment {' '.join(map(shlex.quote, m.before))}")
+
+
+def what_the_user_started_stays(m):
+    """A service from before the login that was started again in it, and one that the user began."""
+    m.user("mkdir -p ~/.config/systemd/user; printf '[Service]\nExecStart=sleep infinity\n' >~/.config/systemd/user/mine.service; "
+           "systemctl --user daemon-reload; systemctl --user start mine.service")
+    try:
+        m.log_in("dwerg")
+        m.user("systemctl --user restart mine.service; systemd-run --user --unit=backup sleep 1000")
+        m.check_parts()
+        a_logout(m)
+        m.wait_for_login_screen()
+        m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        assert m.user("systemctl --user is-active mine.service backup.service").split() == ["active"] * 2
+        # The second one began in the session, and is the user's.
+        backup = m.user("systemctl --user show -P MainPID backup.service")
+        ours = [one for one in m.ours() if one.split()[0] != backup]
+        assert not ours, ours
+    finally:
+        m.user("systemctl --user stop mine.service backup.service; rm ~/.config/systemd/user/mine.service; systemctl --user daemon-reload")
+
+
 def the_second_gpu_stays_closed(m):
     """In a machine with two, and no display on the second."""
     m.guest.root("for one in /sys/class/drm/card1-*/status; do echo off >$one; done; udevadm trigger --subsystem-match=drm")
@@ -265,7 +309,7 @@ def the_second_gpu_stays_closed(m):
 
 
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, every_end_leaves_nothing,
-         gnome_starts_afterwards]
+         gnome_starts_afterwards, what_the_user_started_stays, what_cannot_be_read_keeps_nobody_in]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 
 
