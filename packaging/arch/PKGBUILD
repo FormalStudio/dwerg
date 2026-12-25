@@ -7,9 +7,10 @@ pkgdesc='A Wayland desktop with a compositor of its own'
 arch=(x86_64 aarch64)
 url='https://github.com/FormalStudio/dwerg'
 license=(MIT)
-# What is only opened at run time is here as well: libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority.
+# What is only opened at run time is here as well: libglvnd, vulkan-icd-loader and wayland. rtkit gives the compositor its priority, and
+# dconf writes GNOME's settings.
 depends=(
-    dbus fontconfig freetype2 gcc-libs glibc libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
+    dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
     mesa rtkit seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
     xdg-desktop-portal-gtk
 )
@@ -29,7 +30,7 @@ build() {
     [ -z "${DWERG_PROGRAMS-}" ] || return 0
     cd "$_root"
     CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
-        cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session
+        cargo build --release --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings
 }
 
 package() {

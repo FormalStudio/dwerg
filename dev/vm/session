@@ -24,6 +24,8 @@ OUT = REPO / "artifacts/session"
 STILL = {"quiet": 1000, "timeout": 20000}
 # More than a connection to the bus keeps for a reader that does not come.
 JOBS = 100
+# What GNOME had, for as long as Dwerg has other values in its place.
+IS_LENT = "[ -e ~/.local/state/dwerg/gnome-before.toml ]"
 # Arch Linux ARM has only a kernel with pages of 4 KiB. Apple's machines need 16, which Debian builds too.
 LARGE = "7.3.11+deb14-arm64-16k"
 LARGE_FROM = "https://snapshot.debian.org/archive/debian/20261225T000000Z/pool/main/"
@@ -157,6 +159,12 @@ class Machine:
         """GNOME's, as the user has them."""
         return self.user("dconf dump /org/gnome/desktop/")
 
+    def lend(self):
+        """Dwerg writes into GNOME's settings what the user has set in its own."""
+        self.user("mkdir -p ~/.config/dwerg; printf '[appearance]\nstyle = \"dark\"\n[fonts]\ninterface = \"Adwaita Sans 14\"\n' >~/.config/dwerg/settings.toml")
+        read = "dconf read /org/gnome/desktop/interface"
+        self.until("GNOME's settings are lent", f"""{IS_LENT} && [ "$({read}/font-name)" = "'Adwaita Sans 14'" ] && [ "$({read}/color-scheme)" = "'prefer-dark'" ]""")
+
     def check_nothing_is_left(self, before):
         after = self.environment()
         assert after == before, f"left behind: {after - before}, gone: {before - after}"
@@ -200,13 +208,14 @@ def a_logout(m):
 
 
 def every_end_leaves_nothing(m):
-    """However the session ends, the login screen is back and the user's systemd as it was."""
+    """However the session ends, the login screen is back, and the user's systemd and GNOME's settings are as they were."""
     # One that the user has set and one that is as GNOME has it.
     m.user("dconf write /org/gnome/desktop/interface/font-name \"'Adwaita Sans 12'\"; dconf reset /org/gnome/desktop/interface/gtk-theme")
     settings = m.settings()
     assert "Adwaita Sans 12" in settings, settings
     for end in (the_end_of_the_compositor, the_end_of_the_login, a_logout):
         m.log_in("dwerg")
+        m.lend()
         m.user(f"for i in $(seq {JOBS}); do systemd-run --user --quiet --collect true; done")
         begin = time.time()
         end(m)
@@ -215,6 +224,25 @@ def every_end_leaves_nothing(m):
         m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
         m.check_nothing_is_left(m.before)
         assert m.settings() == settings, m.settings()
+        m.user("rm ~/.config/dwerg/settings.toml")
+
+
+def gnome_gets_its_settings_back_after_a_power_cut(m):
+    """No step of the session's end ran, and what the machine had in memory is gone."""
+    settings = m.settings()
+    m.log_in("dwerg")
+    m.lend()
+    m.guest.root("systemctl kill --signal KILL user@1000.service; pkill -KILL -u lab; sleep 1; "
+                 "systemctl stop user@1000.service user-runtime-dir@1000.service; [ ! -e /run/user/1000 ] && systemctl start user@1000.service")
+    m.wait_for_login_screen()
+    m.keep_systemd()
+    assert "Adwaita Sans 14" in m.settings(), "nothing was left to give back"
+    m.before = m.environment()
+    m.log_in("gnome")
+    m.until("GNOME's settings are its own", f"! {IS_LENT}")
+    assert m.settings() == settings, m.settings()
+    m.user("rm ~/.config/dwerg/settings.toml; gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
 
 
 def gnome_starts_afterwards(m):
@@ -371,12 +399,13 @@ def the_second_gpu_stays_closed(m):
 
 
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
-         every_end_leaves_nothing, gnome_starts_afterwards, what_the_user_started_stays, what_cannot_be_read_keeps_nobody_in]
+         every_end_leaves_nothing, gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
+         what_cannot_be_read_keeps_nobody_in]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 
 
 def build():
-    run.cross("cargo build --locked --package dwerg --package dwerg-shell --package dwerg-session")
+    run.cross("cargo build --locked --package dwerg --package dwerg-shell --package dwerg-session --package dwerg-settings")
     return run.WORK / f"build/{run.TARGET}/debug"
 
 
