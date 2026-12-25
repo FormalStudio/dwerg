@@ -18,6 +18,7 @@ pub mod model;
 pub mod panel;
 mod parts;
 mod previews;
+mod question;
 mod search;
 mod shell;
 pub mod surface;
