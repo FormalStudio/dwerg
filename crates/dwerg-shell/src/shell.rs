@@ -10,6 +10,7 @@ use crate::{
     layouts::{self, Layouts},
     look::Look,
     model::{Action, Desktop, MenuOf, Wanted},
+    osd::{self, Key, On, Osd},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
@@ -33,6 +34,7 @@ pub struct Shell {
     window_menu: Entity<WindowMenu>,
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
+    osds: HashMap<DisplayId, Entity<Osd>>,
     _hanging: Entity<Hanging>,
 }
 
@@ -56,6 +58,7 @@ impl Shell {
             window_menu: cx.new(|_| WindowMenu::default()),
             question: None,
             switcher: None,
+            osds: HashMap::new(),
             _hanging: hanging,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
@@ -100,6 +103,7 @@ impl Shell {
         }
         if is_other {
             self.previews.values().for_each(|previews| previews.update(cx, Previews::measure));
+            self.osds.values().for_each(|osd| osd.update(cx, Osd::measure));
             if let Some(search) = &self.search {
                 search.update(cx, |search, cx| search.measure(cx));
             }
@@ -114,8 +118,19 @@ impl Shell {
         match action {
             "focus-bar" => self.focus_bar(cx),
             "focus-dash" => self.focus_dash(cx),
-            _ => {}
+            _ => {
+                if let Some(key) = Key::of(action) {
+                    self.press(key, cx);
+                }
+            }
         }
+    }
+
+    /// Does what a key for the sound or the brightness is for, and shows it.
+    fn press(&self, key: Key, cx: &mut App) {
+        let Some((picture, on)) = key.press(&self.shown, &self.settings.sound, cx) else { return };
+        let on = self.osds.iter().filter(|(display, _)| on == On::All || on == On::Display(**display));
+        on.for_each(|(_, osd)| osd.update(cx, |osd, cx| osd.show(picture.clone(), cx)));
     }
 
     /// Makes what the compositor is to open and does not find.
@@ -176,11 +191,12 @@ impl Shell {
         }
     }
 
-    /// Gives every display its bar.
+    /// Gives every display its bar and what else each has.
     fn cover(&mut self, cx: &mut App) {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.id()).collect();
         self.bars.retain(|display, _| displays.contains(display));
         self.previews.retain(|display, _| displays.contains(display));
+        self.osds.retain(|display, _| displays.contains(display));
         for display in displays {
             if self.bars.contains_key(&display) {
                 continue;
@@ -195,6 +211,10 @@ impl Shell {
             match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
                 Err(error) => tracing::error!("no labels for windows: {error:#}"),
+            }
+            match osd::open(display, cx) {
+                Ok(osd) => drop(self.osds.insert(display, osd)),
+                Err(error) => tracing::error!("no display of the volume: {error:#}"),
             }
         }
         if self.question.is_none() {

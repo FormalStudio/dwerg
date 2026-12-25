@@ -53,7 +53,8 @@ item of the panel closes the popup and opens that item's. All others let the res
 | Role | What the shell has to commit first | Without it |
 | --- | --- | --- |
 | `popup`, `banner`, `dialog` | nothing | it opens on the next frame with the last picture |
-| `osd` after a key | the commit that answers `update` with `ready` | after 100 ms it opens with the last picture, and the answer replaces it |
+| `osd` that the shell opens for a key it was told of | the picture, the parts and the track, in the commit that `open` counts from | it stays closed |
+| `osd` that a key names itself | the commit that answers `update` with `ready` | after 100 ms it opens with the last picture, and the answer replaces it |
 | `switcher` | the same, from 150 ms after the key | it opens on the first frame after the answer; never when the key was let go before that |
 
 Alt+Tab changes the window in the compositor with or without a switcher on the screen.
@@ -84,7 +85,7 @@ between them. **A declared motion costs one commit at its start and none on the 
 | Workspace dots in the panel | `workspace` | one for each workspace: the pill long at its own, short at the others |
 | The panel's background, and its text where that has another colour in the overview | `overview` | 0 and 1. The second text lies under the first in the picture, and a `frame` part says how high the panel is |
 | A submenu that opens in place | `track` | rows below it at 0 and at 1, and the `frame` part for the height |
-| The bar of an OSD | `track` | empty at 0, full at 1; `set_track` to the volume |
+| The bar of an OSD | `track` | empty at 0, full at 1, and what is louder in a part of its own from 1 on; `set_track` to the volume, with a time of 0 when it opens |
 | The title under a window's preview | `hover` | 0 and 1 |
 | The title of Now Playing under the notch | `track` | 0 behind the bar, 1 out |
 | A long title that scrolls | `track` | `source_x` at 0 and at its end, `fade_left` and `fade_right` for the soft edges |
