@@ -385,6 +385,11 @@ pub struct Report {
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
     pub updates: u32,
+    /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
+    pub rectangles: usize,
+    /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
+    /// loop, and all.
+    pub sent: [usize; 2],
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -716,6 +721,8 @@ impl State {
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
+            rectangles: log.map_or(0, |log| log.rectangles.get()),
+            sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             actions: self.input.done.clone(),
         }
     }

@@ -231,6 +231,22 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_binds_no_program_and_changes_no_key() {
+        let calm = Origin::Plugin("calm".into());
+        for text in [
+            "[[keys.command]]\nshortcut = \"Super+x\"\ncommand = \"foot\"",
+            "keys.super = \"none\"",
+            "keys.super-right = \"none\"",
+            "keys.close = []",
+        ] {
+            let layers = [(calm.clone(), text.to_owned())];
+            let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+            assert_eq!(settings.keys, Settings::default().keys, "{text}");
+            assert!(matches!(&mistakes[..], [one] if one.error == "a plugin may not set it"), "{text}: {mistakes:?}");
+        }
+    }
+
+    #[test]
     fn a_tenth_is_a_tenth() {
         let settings = read([(Origin::User, "[fonts]\nscale = 1.1\n[appearance]\nblur = 0.7")]);
         assert_eq!(settings.value("fonts.scale").unwrap().to_string(), "1.1");
