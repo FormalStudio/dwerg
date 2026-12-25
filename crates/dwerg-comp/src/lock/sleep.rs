@@ -7,7 +7,7 @@ use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_lock_v1::DwergLockV1;
 use dwerg_settings::{Action, Lid, PowerButton};
 
-use crate::{State, TimerId, backend::OutputInfo};
+use crate::{State, TimerId, backend::OutputInfo, idle::battery};
 
 /// How long nothing is heard of a hand before the machine sleeps, and how often logind is asked after that whether it still
 /// will. On most machines this clock stands still while it does.
@@ -108,6 +108,8 @@ impl State {
         if let Some(night) = self.sleep.take() {
             self.cancel(night.next);
             self.lock.woke = Some(self.now());
+            self.touched();
+            self.look_at_idle();
             self.redraw_all();
             self.lock.objects.iter().for_each(DwergLockV1::woke);
         }
@@ -126,9 +128,7 @@ impl State {
         let is_news = std::mem::replace(&mut self.lid.closed, closed) != closed;
         if is_news {
             tracing::info!(closed, "the lid");
-            if let Some((timer, _)) = self.lid.waits.take() {
-                self.cancel(timer);
-            }
+            self.lid_waits_no_more();
             self.set_outputs(self.backend.outputs());
         }
         is_news
@@ -147,9 +147,14 @@ impl State {
     /// The lid was closed or opened. Also when it is only said again.
     pub fn lid_moved(&mut self, closed: bool) {
         self.lid.is_known = true;
-        if self.lid_is(closed) && closed {
+        if !self.lid_is(closed) {
+            return;
+        }
+        if closed {
             let power = &self.settings.power;
             self.lid_does(if self.has_monitor() { power.lid_docked } else { power.lid });
+        } else {
+            self.touched();
         }
     }
 
@@ -190,11 +195,38 @@ impl State {
             state.lid.waits = None;
             if !state.has_monitor() {
                 state.lid_does(state.settings.power.lid);
+                if state.are_all_dark() {
+                    state.lid_waits_on_a_desk();
+                }
             }
             state.share_lid();
         });
-        if let Some((before, _)) = self.lid.waits.replace((timer, until)) {
-            self.cancel(before);
+        self.lid_waits_no_more();
+        self.lid.waits = Some((timer, until));
+    }
+
+    fn lid_waits_no_more(&mut self) {
+        if let Some((timer, _)) = self.lid.waits.take() {
+            self.cancel(timer);
+        }
+    }
+
+    /// A monitor that is switched off can lose its link for as long as it is, on a desk where the machine is to go on. One
+    /// that was taken along runs on battery.
+    fn lid_waits_on_a_desk(&mut self) {
+        self.lid_waits(BEGINS);
+        self.work(battery::is_used, |state, battery| {
+            if battery && !state.has_monitor() {
+                state.lid_waits_no_more();
+                state.share_lid();
+            }
+        });
+    }
+
+    /// Somebody is there again. The monitor has all of the wait to come back in, and not what is left of it.
+    pub(crate) fn lid_waits_anew(&mut self) {
+        if self.lid.waits.is_some() {
+            self.lid_waits(BEGINS);
         }
     }
 
@@ -235,7 +267,7 @@ impl State {
         let covered = self.lid.closed && all.iter().any(|info| !info.builtin);
         let panels = || all.iter().filter(|info| info.builtin);
         let is_back = panels().any(|info| self.outputs.info(info.id).is_none());
-        if covered || is_back {
+        if covered || (is_back && !self.are_all_dark()) {
             panels().for_each(|panel| self.backend.power(panel.id, !covered));
         }
         all.into_iter().filter(|info| !(covered && info.builtin)).collect()

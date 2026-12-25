@@ -105,6 +105,7 @@ impl State {
                     (Layer::Popup, Scanout::Asked),
                     (Layer::Drag, Scanout::Asked),
                     (Layer::Dialog, Scanout::Asked),
+                    (Layer::Saver, Scanout::Asked),
                     (Layer::Fullscreen, Scanout::Several),
                 ];
                 rows.into_iter().find(|(layer, _)| is_in(*layer)).map_or(Scanout::Unlisted, |(_, row)| row)

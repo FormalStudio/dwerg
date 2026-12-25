@@ -31,17 +31,17 @@ trait Notifications {
 }
 
 /// Says so whenever the input method does not answer. Never ends.
-pub async fn serve(address: Option<&str>, facts: &Facts) {
+pub async fn serve<'a>(place: impl Fn() -> zbus::Result<Builder<'a>>, facts: &Facts) {
     while woken(&facts.method_hangs).await.is_ok() {
-        if let Err(error) = say(address, METHOD_HANGS).await {
+        if let Err(error) = say(place(), METHOD_HANGS).await {
             tracing::warn!("the user could not be told that the input method does not answer: {error}");
         }
     }
     future::pending().await
 }
 
-async fn say(address: Option<&str>, [title, text]: [&str; 2]) -> zbus::Result<()> {
-    let bus = connect(address.map_or_else(Builder::session, Builder::address)).await?;
+async fn say(place: zbus::Result<Builder<'_>>, [title, text]: [&str; 2]) -> zbus::Result<()> {
+    let bus = connect(place).await?;
     beside(&bus, notify(&bus, title, text)).await
 }
 

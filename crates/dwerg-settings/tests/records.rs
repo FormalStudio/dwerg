@@ -101,7 +101,7 @@ fn a_setting_waits_for_a_package_only_until_that_is_done() {
         }
     }
     let reference = dwerg_settings::reference();
-    assert!(reference.contains("| not yet: 2K | "), "{reference}");
+    assert!(reference.contains("| not yet: 3E | "), "{reference}");
     assert!(reference.contains("| at once, not yet for the desktop itself: 2P | "));
 }
 

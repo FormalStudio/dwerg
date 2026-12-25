@@ -46,6 +46,7 @@ impl State {
             to.overview_settled(state)
         }
         self.send_layouts(to);
+        to.awake(self.awake_for());
         to.done();
         self.send_question(to);
     }
@@ -159,6 +160,10 @@ impl State {
                 to.active_layout(self.layout_in_use());
             }
         }
+    }
+
+    pub(crate) fn tell_awake(&self) {
+        self.shell.desktops.iter().for_each(|to| to.awake(self.awake_for()));
     }
 
     pub(super) fn tell_overview(&self) {
@@ -275,6 +280,11 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 WEnum::Value(OverviewState::Apps) => state.show(View::Apps),
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
+            Request::KeepAwake { seconds } => state.keep_awake(match seconds {
+                0 => None,
+                u32::MAX => Some(None),
+                seconds => Some(Some(seconds)),
+            }),
             Request::SetLayout { index } => state.set_layout(index),
             Request::SetWorkspaceLayout { workspace, layout } => {
                 if let Some(workspace) = WorkspaceId::new(workspace) {

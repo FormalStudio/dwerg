@@ -24,6 +24,8 @@ table! {
         pub connector: Option<String> = None => Displays / File: "Connector",
         /// How windows share its workspaces. Without it, as everywhere.
         pub layout: Option<TilingLayout> = None => Windows / Shown: "Layout" { words: "tiling", plugin: Plugin::Read },
+        /// Whether it is an OLED, which wears out where a picture stands still. Without an answer it is none.
+        pub oled: Option<bool> = None => Displays / Shown: "OLED" { words: "burn-in screensaver" },
     }
 
     /// The layout of one workspace: `[[workspaces.layout]]`. It does nothing without either.

@@ -85,8 +85,10 @@ fn a_display_that_takes_no_frame_of_the_lock_is_off_until_it_does() {
         seat.act(&Command::Lock(true));
         sleep(Duration::from_millis(500));
         assert_eq!((seat.report().locked, pipes(&card)), ((true, false), vec![true]));
-        until("it is off", || (pipes(&card) == [false]).then_some(()));
-        assert_eq!(seat.report().locked, (true, true));
+        // The kernel has it off a moment before the compositor hears of that.
+        until("it is off, and counts as hidden", || {
+            (pipes(&card) == [false] && seat.report().locked == (true, true)).then_some(())
+        });
         until("it is on again, with the lock", || (pipes(&card) == [true] && seat.report().locked.1).then_some(()));
         assert!(!seat.file("bad-frames").exists());
         seat.act(&Command::Lock(false));
