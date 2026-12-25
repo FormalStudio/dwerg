@@ -273,7 +273,10 @@ def removing_the_package_gives_gnome_its_settings_back(m):
     remove = "pacman -R --noconfirm dwerg 2>&1"
     m.log_in("dwerg")
     m.lend()
-    said = m.guest.root(remove)
+    # What the user's shell runs may neither hold up the removal nor write to root's terminal.
+    m.user("cp ~/.bash_profile /tmp/profile; printf 'sleep 1000 &\\nprintf \"dwerg-give-back: \\\\033]0;x\\\\007\\\\n\"\\n' >>~/.bash_profile")
+    said = m.guest.root(f"{remove}; cp /tmp/profile /home/lab/.bash_profile; pkill -u lab -x sleep", timeout=60)
+    assert "\033" not in said, said
     assert "/home/lab/.local/state/dwerg/gnome-before.toml" in said and "run: dwerg-give-back" in said, said
     m.guest.root("sync")
     m.cut_the_power()
