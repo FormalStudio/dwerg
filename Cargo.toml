@@ -120,7 +120,7 @@ dwerg-services = [
 ]
 dwerg-settings = ["rustix", "serde", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
-dwerg-session = ["zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
+dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]
 dwerg-plugin-api = ["serde"]
 dwerg-plugin-host = ["dwerg-plugin-api"]

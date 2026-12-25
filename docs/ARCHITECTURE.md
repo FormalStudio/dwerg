@@ -242,7 +242,7 @@ crates/
   dwerg-settings   records, layers, the files, watched by both processes  serde, toml, tempfile, rustix
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
-  dwerg-session    the systemd session, its end, restore, report          zbus
+  dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
   dwerg-portal     the portal backend                                     protocol, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
