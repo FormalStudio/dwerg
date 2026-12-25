@@ -879,6 +879,21 @@ the shell with bar, dash, previews and search on the panel, before and after the
   once or twice in the ten seconds after, and the compositor with it.
 * **CI holds the swapchains only,** `kept-popups-buffers-at-rest` in `budgets/memory.toml`: drawn in software they are 61 MB in use and 2 at rest. What the driver takes it cannot see.
 
+**The same changes with the software renderer,** Dwerg at `f144d7cc` and `effe4ba3`, by `dev/lab/shell-memory --times 3` on GitHub's machines. No GPU driver was
+measured: the figures from the laptop above are from an earlier build of the patches. Medians in MB of the unoptimized programs, before and after, on x86-64 and aarch64:
+
+| At rest | The shell alone, x86-64 | aarch64 | With seven kept popups, x86-64 | aarch64 |
+| --- | --- | --- | --- | --- |
+| Buffers and textures GPUI asks `wgpu` for, swapchains not counted | 15.0, 1.4 | 15.0, 1.4 | 29.0, 1.9 | 29.0, 1.9 |
+| Swapchains, which software shares with the compositor | 14.1, 1.7 | 12.2, 1.7 | 78.7, 1.8 | 78.6, 1.8 |
+| PSS | 140, 135 | 133, 128 | 170, 130 | 163, 126 |
+| Private | 53.4, 53.1 | 56.0, 57.0 | 53.5, 53.6 | 56.9, 57.0 |
+
+* **In use** the first row is the same as at rest, and the other three are within 2 MB of what they were.
+* **Private memory does not fall,** since most of a buffer of 2 MB was never written and had no pages. A GPU's driver gives it all of them.
+* **No scene has a picture in colour,** so the smaller texture for those is not in the first row.
+* **On a GPU** `dev/lab/shell-memory --gpu <ssh>` measures the same scenes and lights no display. That way has not run yet.
+
 **Now Playing.** Set by what the extension shows, see [above](#now-playing). "Holds still" is each case where the extension does.
 
 | | Holds still | Playing | Playing, panel open |
