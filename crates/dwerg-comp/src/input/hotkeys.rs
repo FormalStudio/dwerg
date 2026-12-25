@@ -1,7 +1,7 @@
 //! `xx-hotkey-v1`: keys and buttons that an app hears of while another one has the focus, as push to talk needs it. An app
 //! gets combinations, keys that neither write nor go through a text, and the side buttons of a mouse. What writes is shared
-//! with the focused app when Ctrl or Shift is held, and never given without. Nothing fires in the lock and while the keys
-//! go to the shell.
+//! with the focused app when Ctrl or Shift is held, unless the shell has the keys, and never given without. Nothing fires in
+//! the lock and at a question for a password.
 
 use std::{
     sync::{
@@ -140,7 +140,7 @@ pub(super) fn held(state: &ModifiersState) -> Modifiers {
 impl State {
     /// Something went down. Tells the apps that have it as a hotkey. True when nobody else gets it.
     pub(crate) fn sets_off_hotkey(&mut self, down: Down, serial: Serial) -> bool {
-        if self.input.hotkeys.all.is_empty() || self.works_over() == Works::Always || self.shell_has_keys() {
+        if self.input.hotkeys.all.is_empty() || self.works_over() == Works::Always {
             return false;
         }
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
@@ -150,14 +150,17 @@ impl State {
             (What::Button(button), Down::Button(pressed)) => button == pressed,
             _ => false,
         };
+        let shell_has_keys = self.shell_has_keys();
         let mut heard = Vec::new();
         let mut taken_by = None;
         for hotkey in &self.input.hotkeys.all {
             let Some(trigger) = hotkey.bound.filter(|(what, held)| *held == with && is(*what)) else { continue };
-            heard.push(hotkey.object.clone());
             if goes(trigger) == Some(Goes::ToThem) {
                 taken_by = Some(hotkey.object.client().map(|client| client.id()));
+            } else if shell_has_keys {
+                continue;
             }
+            heard.push(hotkey.object.clone());
         }
         if heard.is_empty() {
             return false;

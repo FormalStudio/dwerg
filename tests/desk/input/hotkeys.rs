@@ -216,7 +216,7 @@ fn a_program_shares_four_combinations_however_it_asks() {
 }
 
 #[test]
-fn nothing_fires_while_the_user_types_into_the_shell() {
+fn what_the_user_types_into_the_shell_is_shared_with_nobody() {
     let desk = Desk::start(&["640x480"]);
     let (mut shell, mut discord) = (shell(&desk), app(&desk));
     let search = shell.part(Role::Search, "", Some(0), (300, 40));
@@ -224,13 +224,14 @@ fn nothing_fires_while_the_user_types_into_the_shell() {
     let manager = discord.bind::<Manager>();
     let (shared, _) = wants(&mut discord, &manager, SYM_X, Modifiers::Shift);
     let (taken, _) = wants(&mut discord, &manager, SYM_F9, NONE);
-    for (view, fires) in [(1, 0), (0, 2)] {
+    for (view, fires) in [(1, [0, 2]), (0, [2, 2])] {
         desk.control(&Command::Overview { view });
         shell.sync();
         press(&desk, &[SHIFT, X]);
         press(&desk, &[F9]);
         discord.sync();
-        assert_eq!([&shared, &taken].map(|hotkey| discord.told(hotkey).len()), [fires; 2]);
+        assert_eq!([&shared, &taken].map(|hotkey| discord.told(hotkey).len()), fires);
+        discord.forget();
     }
 }
 
