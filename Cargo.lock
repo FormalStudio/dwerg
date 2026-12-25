@@ -1681,10 +1681,12 @@ dependencies = [
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "image",
  "libc",
  "nd-adwaita",
  "nd-gpui",
  "nd-icons",
+ "nd-theme",
  "pam-sys2",
  "rustix 1.1.7",
  "tempfile",
@@ -1701,11 +1703,13 @@ dependencies = [
 name = "dwerg-test"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "drm",
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
+ "fs-kopuz",
  "image",
  "libc",
  "png 0.18.1",
@@ -1719,6 +1723,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "zbus 5.19.0",
 ]
 
 [[package]]
