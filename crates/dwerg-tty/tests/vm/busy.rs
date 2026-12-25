@@ -49,19 +49,20 @@ fn a_busy_machine_makes_no_frame_late() {
     budget!("display", "missed-on-a-busy-machine", missed);
 }
 
-/// Four times it does not come to rest, and three times it gets its priority back.
+/// It gets its priority back each time, and later than the time before.
 fn does_not_rest(how: &str) {
     let card = Card::new(1, &[]);
     let seat = Seat::start_with(&card, "", &[&format!("DWERG_TTY_TEST={how}")]);
     seat.lit(1);
     let pid = Seat::pid();
-    for time in 1..=4 {
-        until(&format!("it is before others for the {time}. time"), || policy().contains("SCHED_RR").then_some(()));
+    until("it is before others", || policy().contains("SCHED_RR").then_some(()));
+    for pause in [10, 20] {
         until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
+        std::thread::sleep(Duration::from_secs(pause - 2));
+        assert!(policy().contains("SCHED_OTHER"), "{}", policy());
+        until("it is before others again", || policy().contains("SCHED_RR").then_some(()));
     }
-    // Longer than it was ordinary before.
-    std::thread::sleep(Duration::from_secs(13));
-    assert!(policy().contains("SCHED_OTHER"), "{}", policy());
+    until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
     assert_eq!(Seat::pid(), pid, "the kernel has ended it");
     assert_eq!(seat.displays()["realtime"], false);
 }

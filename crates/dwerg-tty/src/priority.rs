@@ -16,7 +16,7 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dwerg_comp::State;
@@ -32,10 +32,11 @@ use zbus::{Connection, proxy};
 const PRIORITY: u32 = 1;
 /// The thread that takes it away goes before it.
 const WATCHER: u32 = 2;
-/// How often the main thread gets it back.
-const AGAIN: usize = 3;
-/// How long it is ordinary each time, at least.
+/// How long the main thread is ordinary after it did not come to rest. Each time doubles it.
 const PAUSE: Duration = Duration::from_secs(10);
+const LONGEST_PAUSE: Duration = Duration::from_secs(600);
+/// After so long without such a time it is the first one again.
+const FORGOTTEN: Duration = Duration::from_secs(3600);
 
 /// How much processor time the main thread may use without sleeping. The slowest frame there is takes a fifth of it.
 const MOST: Duration = Duration::from_millis(100);
@@ -207,7 +208,8 @@ impl Watcher {
         // SAFETY: it only asks the kernel.
         let own = unsafe { libc::gettid() };
         async_io::block_on(ask(own.try_into()?, WATCHER))?;
-        for left in (0..=AGAIN).rev() {
+        let mut last = None;
+        loop {
             // What it does at the start takes longer than it may, and so may what it did the last time.
             let before = self.said.sleeps.load(SeqCst);
             while self.said.sleeps.load(SeqCst) == before || !self.said.waits.load(SeqCst) {
@@ -218,6 +220,7 @@ impl Watcher {
             }
             let used = nanoseconds(self.clock);
             async_io::block_on(ask(std::process::id().into(), PRIORITY))?;
+            let since = Instant::now();
             tracing::info!("the main thread is before all ordinary ones");
             let mut too_long = self.is_too_long(used, MOST_AT_FIRST);
             while !too_long {
@@ -225,12 +228,11 @@ impl Watcher {
                 too_long = self.is_too_long(self.said.woke.load(SeqCst), MOST);
             }
             make_ordinary();
-            if left > 0 {
-                tracing::warn!(left, "the main thread did not come to rest, and is an ordinary one for a while");
-                thread::sleep(PAUSE);
-            }
+            let pause = pause(last, since.elapsed());
+            tracing::warn!(?pause, "the main thread did not come to rest, and is an ordinary one for a while");
+            thread::sleep(pause);
+            last = Some(pause);
         }
-        Err("it did not come to rest once more".into())
     }
 
     /// Waits until the main thread sleeps, or has used so much since then without it. Whether it has.
@@ -257,6 +259,11 @@ impl Watcher {
         thread::sleep(STEP);
         nanoseconds(self.clock) == used
     }
+}
+
+/// How long the main thread is ordinary now, by how long it was so the last time, and how long it had its priority since.
+fn pause(last: Option<Duration>, since: Duration) -> Duration {
+    last.filter(|_| since < FORGOTTEN).map_or(PAUSE, |last| (last * 2).min(LONGEST_PAUSE))
 }
 
 /// Takes the priority from the first thread of the process, whatever that does at the moment. The flag stays, since taking
@@ -296,8 +303,6 @@ pub fn is_raised() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
-
     use dwerg_test::budget;
     use rustix::event::{PollFd, PollFlags, poll};
 
@@ -362,6 +367,17 @@ mod tests {
         thread::sleep(STEP);
         turns.wakes().unwrap();
         assert!(woke(&turns) > before);
+    }
+
+    #[test]
+    fn a_pause_doubles_up_to_ten_minutes_and_is_forgotten_after_an_hour() {
+        let mut last = None;
+        let mut next = |since| {
+            last = Some(pause(last, Duration::from_secs(since)));
+            last.unwrap().as_secs()
+        };
+        assert_eq!([(); 8].map(|()| next(1)), [10, 20, 40, 80, 160, 320, 600, 600]);
+        assert_eq!([3599, 3600, 1].map(next), [600, 10, 20]);
     }
 
     #[test]
