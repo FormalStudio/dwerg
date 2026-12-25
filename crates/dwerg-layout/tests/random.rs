@@ -15,12 +15,12 @@ use common::{
     o, output, w, window,
 };
 use dwerg_layout::{
-    Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Edges, Follow, Free, Given, Insets, Layout,
-    Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Side, Size, Spot, Tile,
-    Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    Arrangement, Ask, Axis, Change, Command, Count, Desktop, Displays, Dwindle, Edges, Follow, Free, Given, Insets,
+    Layout, Level, NewWindow, Node, Output, OutputId, Over, Picker, Pin, Place, Point, Rect, Rules, Scrolling, Side,
+    Size, Spot, Tile, Tiling, View, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 
-const LAYOUTS: [&dyn Layout; 7] = [&Free, &Free, &Halves, &Halves, &Row, &Row, &Wild];
+const LAYOUTS: [&dyn Layout; 9] = [&Free, &Free, &Halves, &Row, &Dwindle, &Dwindle, &Scrolling, &Scrolling, &Wild];
 
 const TILES: [Tile; 8] = [
     Tile::Left,
@@ -359,7 +359,13 @@ fn with_room(desktop: &Desktop, rules: &Rules, workspace: WorkspaceId) -> BTreeS
                 has.remove(&id);
             }
         }
-        all.extend(has);
+        // Who has none in a column has one of its own.
+        let strip = matches!(arrangement, Arrangement::Strip(_));
+        let alone =
+            |id: &WindowId| strip && desktop.window(*id).unwrap().min_size.height.max(120.).ceil() <= area.height;
+        let mut windows = node.windows();
+        windows.retain(|id| has.contains(id) || is_shown(desktop, *id) && !desktop.floats(*id) && alone(id));
+        all.extend(windows);
     }
     all
 }
@@ -829,7 +835,7 @@ fn is_far(desktop: &Desktop, window: &Window) -> bool {
 /// Whether an arrangement can be from the layout that has it. One that was taken over or came later can be of another
 /// kind, or leave out windows, and a layout that hears of something then makes one of its own.
 fn is_own(desktop: &Desktop, on: WorkspaceId) -> bool {
-    let row = desktop.layout(on).unwrap() == &Row as &dyn Layout;
+    let row = [&Row as &dyn Layout, &Scrolling].contains(&desktop.layout(on).unwrap());
     let strip = matches!(desktop.arrangement(on).unwrap(), Arrangement::Strip(_));
     is_free(desktop, on)
         || row == strip
@@ -899,8 +905,10 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
 
     let layout = |layout| Command::SetLayout { workspace, layout: Some(layout) };
     let own = desktop.layout(workspace).unwrap();
-    let others: Vec<_> =
-        [&Free as &'static dyn Layout, &Halves, &Row].into_iter().filter(|other| *other != own).collect();
+    let others: Vec<_> = [&Free as &'static dyn Layout, &Halves, &Row, &Dwindle, &Scrolling]
+        .into_iter()
+        .filter(|other| *other != own)
+        .collect();
     let mut row: Vec<_> = others.into_iter().map(layout).collect();
     row.push(layout(own));
     let back = after(row);

@@ -79,6 +79,19 @@ pub enum Ask {
     Turn,
 }
 
+/// Where a window goes when it is asked to move ([`Desktop::step`](crate::Desktop::step)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// To the place of that window or past it.
+    To(WindowId),
+    /// Out of the column that it shares, or wherever else its layout has a place where no window is.
+    Out,
+    /// Nowhere: no window lies there. The next display may, and for a window without a tile always.
+    End,
+    /// Nowhere, although a window lies there: the move would cost one its place.
+    Refused,
+}
+
 /// The settings `tiling.*`, and which layout a workspace has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tiling {
@@ -152,7 +165,7 @@ pub struct Field<'a> {
 pub struct Occupant {
     /// The smallest size it takes.
     pub min_size: Size,
-    /// How many windows were opened before it.
+    /// How many windows were opened, or were put among others by the user, before it. Without room for all the last floats.
     pub opened: u32,
     /// Whether it is minimized or floats, and only its leaf is there. One in the user's hand is not away.
     pub away: bool,
@@ -161,6 +174,8 @@ pub struct Occupant {
     /// How many windows were raised before it, when it can be seen on its workspace: it is not minimized, and no maximized
     /// or fullscreen window lies over it.
     pub(crate) front: Option<usize>,
+    /// How many windows were used last before it was.
+    pub(crate) used: Option<usize>,
     /// The place it is to have among free windows, with the size as shares of the work area.
     pub(crate) tile: Option<(Tile, Size)>,
 }

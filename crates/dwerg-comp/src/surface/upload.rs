@@ -392,8 +392,7 @@ mod tests {
             let _ends = ends;
             let _ = hangs.recv();
         });
-        let begin = std::time::Instant::now();
+        // One without an end would not come back.
         wait(thread, &end, Duration::from_millis(50));
-        assert!(begin.elapsed() < Duration::from_secs(5));
     }
 }

@@ -9,7 +9,7 @@ use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden};
 
 use super::{SUPER, TWO, key, rest, view};
-use crate::windows::ms;
+use crate::{costs::has_read, windows::ms};
 
 const PLAIN: [u8; 4] = [36, 36, 41, 255];
 
@@ -129,38 +129,30 @@ fn a_file_that_is_no_picture_is_a_line_in_the_log() {
     assert!(desk.is_alive());
 }
 
-/// The compositor answers all the while, and never works on it for longer than a frame at 60 Hz allows.
+/// It is read and scaled by another thread than the one that answers everybody, and goes to the GPU in parts.
 #[test]
 fn a_large_wallpaper_holds_nothing_up() {
+    const SIZE: usize = 2560 * 1440 * 4;
+    // A virtual clock would do all that is due at one moment in one turn.
     let desk = Desk::with(DeskOptions { outputs: vec!["2560x1440".into()], clock: ClockKind::Real, shell: vec![] });
-    let noise = |x: u32, y: u32| [((x * 7) ^ (y * 13)) as u8, ((x * 3) ^ y) as u8, (x ^ (y * 5)) as u8, 255];
-    let (width, height) = (5000, 3000);
-    let pixels = (0..height).flat_map(|y| (0..width).flat_map(move |x| noise(x, y))).collect();
-    let image = Image { width, height, pixels };
-    let path = desk.dir().join("large.png");
-    golden::write(&path, &image).unwrap();
-    // What it had of a processor, since the time on a clock is also that of all else on the computer.
-    let thread = format!("/proc/{0}/task/{0}/schedstat", desk.pid());
-    let worked = || {
-        let ran = std::fs::read_to_string(&thread).unwrap();
-        Duration::from_nanos(ran.split_whitespace().next().unwrap().parse().unwrap())
+    // Its file is millions of bytes, beside which all else that the first thread reads is nothing.
+    let noise = |x: u32, y: u32| {
+        let mixed = (y * 3000 + x).wrapping_mul(0x9e37_79b1);
+        let [r, g, b, _] = (mixed ^ (mixed >> 15)).wrapping_mul(0x85eb_ca77).to_be_bytes();
+        [r, g, b, 255]
     };
-    let before = desk.report().frames.len();
-    desk.control(&Command::Wallpaper { path: Some(path) });
-    let mut waits = Vec::new();
-    let begin = Instant::now();
-    // The first frame after this is the one with the picture in it.
-    while desk.report().frames.len() == before {
-        assert!(begin.elapsed() < Duration::from_secs(30));
-        let asked = worked();
-        desk.control(&Command::Pointer { x: 10., y: 10. });
-        waits.push(worked() - asked);
-        std::thread::sleep(ms(1));
-    }
-    waits.sort_unstable();
-    let late = waits[waits.len() * 99 / 100];
-    println!("{} answers, 99 of 100 for {late:?}, the longest {:?}", waits.len(), waits.last());
-    assert!(waits.len() > 50 && late < ms(8), "{} answers, {late:?}", waits.len());
+    let compositor = desk.pid();
+    // The first thread of a process has its number.
+    let read = || [None, Some(compositor)].map(|thread| has_read(compositor, thread));
+    let before = read();
+    let path = hang(&desk, "large.png", (3000, 2000), noise);
+    let sent = desk.until("the wallpaper is at the GPU", |report| report.sent[1] >= SIZE).sent;
+    let after = read();
+    let file = path.metadata().unwrap().len();
+    let [all, main] = [0, 1].map(|i| after[i] - before[i]);
+    println!("{all} bytes of {file} were read, {main} of them by the first thread, and {sent:?} were sent");
+    assert!(all >= file && main < file / 10);
+    assert!(sent[0] <= 1 << 20 && sent[1] == SIZE);
 }
 
 /// What text on a colour is held against, as WCAG has it.

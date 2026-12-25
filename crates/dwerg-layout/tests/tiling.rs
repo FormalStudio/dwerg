@@ -752,3 +752,42 @@ fn a_dialog_that_was_put_somewhere_lies_there_and_not_as_it_lay_to_its_window() 
     desktop.apply(Command::Put { window: w(9), on, spot: Spot::Own });
     assert_eq!(desktop.window(w(9)).unwrap().rect, rect);
 }
+
+#[test]
+fn a_new_window_opens_beside_the_parent_of_the_dialog_in_use() {
+    let mut desktop = laid(&Row, 2);
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(1)), ..window(9) }));
+    assert_eq!(desktop.focus(), Some(w(9)));
+    open(&mut desktop, 3);
+    assert_eq!([1, 3, 2].map(|raw| x(&desktop, raw).0 < x(&desktop, 3).0), [true, false, false]);
+    let tiles: Vec<_> = order(&desktop).into_iter().filter(|raw| *raw != 9).collect();
+    assert_eq!(tiles, [1, 3, 2]);
+}
+
+/// Forgets about its tiles when it is asked for something.
+#[derive(Debug)]
+struct Forgets;
+
+impl Layout for Forgets {
+    fn name(&self) -> &str {
+        "forgets"
+    }
+
+    fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement {
+        if matches!(event, Event::Opened(_)) { Halves.next(last, event, field) } else { Arrangement::default() }
+    }
+}
+
+#[test]
+fn a_layout_that_answers_with_free_windows_loses_no_tile() {
+    let mut desktop = laid(&Forgets, 3);
+    let on = first(&desktop);
+    let was = desktop.arrangement(on).cloned();
+    assert_eq!(placed(&desktop, 3), [1, 2, 3]);
+    desktop.apply(Command::Ask { window: w(3), ask: Ask::NextSize });
+    desktop.apply(Command::SetLimits { window: w(3), min_size: Size::new(300., 0.), max_size: None });
+    put(&mut desktop, 3, Spot::At(Place::Swap(w(1))));
+    assert_eq!((desktop.arrangement(on).cloned(), order(&desktop)), (was, vec![1, 2, 3]));
+    desktop.apply(Command::RemoveWindow(w(3)));
+    assert_eq!((placed(&desktop, 2), y(&desktop, 2)), (vec![1, 2], (32., 1080.)));
+}
