@@ -112,3 +112,36 @@ fn a_column_with_the_next_size_moves_the_strip_and_its_neighbours_with_its_edges
     let [x, _, width, _] = place(&tiles.desk, 3);
     assert_eq!(ways.last(), Some(&(x, x + width)));
 }
+
+/// It leaves the arrangement with that, which gives it no other size than the one it goes away with.
+#[test]
+fn a_tile_that_is_minimized_goes_to_the_corner_and_comes_back_from_there() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    tiles.answer();
+    let number = tiles.desk.report().windows.last().unwrap().0;
+    let window = &tiles.windows[number as usize - 1];
+    let color = rgba(COLORS[number as usize - 1]);
+    let [left, ..] = place(&tiles.desk, number);
+    assert_eq!(left, 640.);
+    let wide = |tiles: &Tiles| tiles.desk.capture(1).bounds(color).map_or(0., |[_, _, width, _]| width);
+    let mut ways = vec![wide(&tiles)];
+    window.toplevel.set_minimized();
+    tiles.app.sync();
+    for _ in 0..28 {
+        tiles.desk.advance(ms(16));
+        ways.push(wide(&tiles));
+    }
+    assert!(ways.windows(2).all(|two| two[1] <= two[0]), "it grows again: {ways:?}");
+    assert!(ways.iter().filter(|wide| (1. ..600.).contains(*wide)).count() > 4, "it jumped: {ways:?}");
+    assert_eq!(ways.last(), Some(&0.));
+
+    tiles.use_window(number);
+    let mut ways = Vec::new();
+    for _ in 0..40 {
+        tiles.desk.advance(ms(16));
+        ways.push(wide(&tiles));
+    }
+    assert!(ways.windows(2).all(|two| two[1] >= two[0]), "it shrinks again: {ways:?}");
+    assert!(ways.iter().filter(|wide| (1. ..600.).contains(*wide)).count() > 4, "it jumped: {ways:?}");
+    assert_eq!(ways.last(), Some(&640.));
+}

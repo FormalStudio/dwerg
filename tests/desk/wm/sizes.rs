@@ -155,3 +155,25 @@ fn with_reduced_motion_only_the_pictures_fade() {
     desk.advance(ms(60));
     assert_eq!(desk.capture(1).bounds(rgba(GREEN)), Some(ALL));
 }
+
+#[test]
+fn a_window_that_gets_another_size_while_it_is_minimized_goes_on_to_the_corner() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = open(&mut app, (400, 200), BLUE, None);
+    desk.advance(ms(200));
+    window.toplevel.set_minimized();
+    app.sync();
+    desk.advance(ms(60));
+    let there = seen(&desk.capture(1));
+    assert!(there[2] < 380., "{there:?}");
+    window.toplevel.set_maximized();
+    app.sync();
+    for _ in 0..25 {
+        desk.advance(ms(16));
+        let image = desk.capture(1);
+        assert!(image.bounds(rgba(BLUE)).is_none_or(|[.., width, _]| width <= there[2]), "{:?}", seen(&image));
+    }
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).bounds(rgba(BLUE)), None);
+}
