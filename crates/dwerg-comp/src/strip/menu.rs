@@ -1,6 +1,5 @@
 //! The menu of the desktop, which has the layouts of the workspace under the pointer.
 
-use dwerg_layout::View;
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 
 use crate::State;
@@ -8,10 +7,11 @@ use crate::State;
 const RIGHT: u32 = 0x111;
 
 impl State {
-    /// A button that went down where nothing takes it opens the menu when it is the right one. False when it does not.
+    /// A button that went down where nothing takes it opens the menu when it is the right one. In the overview none
+    /// gets here. False when it does not.
     pub(crate) fn desktop_pressed(&mut self, button: u32) -> bool {
         let at = self.pointer();
-        if button != RIGHT || self.desktop.view() != View::Desktop || self.is_modal() || self.under(at).is_some() {
+        if button != RIGHT || self.is_modal() || self.under(at).is_some() {
             return false;
         }
         let output = self.output_at(at);

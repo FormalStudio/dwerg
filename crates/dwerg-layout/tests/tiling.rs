@@ -286,6 +286,9 @@ fn a_workspace_has_the_users_layout_or_that_of_its_number_its_display_or_all() {
         (names(&desktop, 1), names(&desktop, 2)),
         (vec!["row".into(), "halves".into(), "free".into()], vec!["row".into()])
     );
+    // The one that a display beside the primary one always has is not one of the three.
+    let numbers = |raw| row(&desktop, raw).into_iter().map(|id| desktop.number(id)).collect::<Vec<_>>();
+    assert_eq!((numbers(1), numbers(2)), (vec![Some(1), Some(2), Some(3)], vec![None]));
     // Without a fixed count no workspace has a number that stays.
     desktop.apply(Command::SetRules(Rules { count: Count::Dynamic, ..fixed }));
     assert_eq!(names(&desktop, 1), ["halves"; 2]);

@@ -473,3 +473,31 @@ fn a_choice_for_a_numbered_workspace_is_to_be_written_and_no_other() {
     let number = saves(&mut tiles).last().unwrap().clone();
     assert_eq!(number, (3, Some("scrolling".into())));
 }
+
+#[test]
+fn the_menu_of_the_desktop_waits_for_a_dialog_and_the_lock() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 0);
+    let menus = |tiles: &mut Tiles| {
+        tiles.desk.control(&Command::Pointer { x: 900., y: 700. });
+        for pressed in [true, false] {
+            tiles.desk.control(&Command::Button { code: RIGHT_BUTTON, pressed });
+        }
+        tiles.shell.sync();
+        tiles.shell.told(&tiles.model).iter().filter(|told| told.starts_with("DesktopMenu")).count()
+    };
+    assert_eq!(menus(&mut tiles), 1);
+    let dialog = tiles.shell.part(Role::Dialog, "question", None, (100, 100));
+    tiles.shell.fill(&dialog, (100, 100), GREEN);
+    dialog.role.open();
+    dialog.surface.commit();
+    tiles.shell.sync();
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 1, "a dialog is open");
+    dialog.role.close();
+    tiles.shell.sync();
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 2);
+    tiles.desk.control(&Command::Lock(true));
+    tiles.rest();
+    assert_eq!(menus(&mut tiles), 2, "the session is locked");
+}
