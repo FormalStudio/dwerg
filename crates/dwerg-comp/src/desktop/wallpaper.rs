@@ -306,6 +306,7 @@ impl State {
     }
 
     /// How many pictures are kept for the displays.
+    #[cfg(feature = "test-control")]
     pub(crate) fn wallpapers(&self) -> usize {
         let wallpaper = &self.desktop.wallpaper;
         wallpaper.papers.len() + wallpaper.old.len()
