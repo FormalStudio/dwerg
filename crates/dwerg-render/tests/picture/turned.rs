@@ -52,6 +52,7 @@ fn picture(
     let size = transform.invert().transform_size(smithay::utils::Size::from(buffer));
     Picture {
         texture,
+        context: renderer.context(),
         size,
         transform,
         opaque: vec![Rectangle::from_size(size.to_f64())],

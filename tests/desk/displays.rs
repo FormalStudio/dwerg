@@ -1,6 +1,7 @@
 //! Displays that come and go while somebody works.
 
 mod comes;
+mod gpus;
 mod hands;
 mod lid;
 mod mirror;
@@ -35,9 +36,9 @@ fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
 }
 
-/// Two displays, and an app with a window on the second one, which has the focus. The pointer is on the first.
+/// Two displays on two GPUs, and an app with a window on the second one, which has the focus. The pointer is on the first.
 fn two() -> (Desk, App, Window) {
-    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let desk = Desk::start(&["1280x800", "1280x800+gpu=1"]);
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (100., 300.), (300, 200), BLUE);
     // By hand, so that it belongs to that display.

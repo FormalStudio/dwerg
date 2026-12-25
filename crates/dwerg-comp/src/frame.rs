@@ -320,6 +320,7 @@ impl State {
             if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
         let window = window.flatten();
+        self.bring_pictures(&frame);
         let since_input = self.input.waiting.since(drawn_at);
         let owes_lock = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };

@@ -519,6 +519,8 @@ pub struct Report {
     pub sent: [usize; 2],
     /// How many pictures of wallpapers are kept for the displays.
     pub wallpapers: usize,
+    /// How many pictures each GPU has that is open, by its number.
+    pub pictures: Vec<(u32, usize)>,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -921,6 +923,9 @@ impl State {
 
     fn report(&mut self) -> Report {
         let first = self.backend::<Headless>().map(|headless| headless.answers.clone()).unwrap_or_default();
+        let devices = self.backend.devices().into_iter();
+        let pictures =
+            devices.filter_map(|device| Some((device.0, self.backend.renderer(device)?.pictures()))).collect();
         let log = self.frames.log.as_ref();
         let surface = |s: crate::shell::SurfaceInfo| Surface {
             role: s.role,
@@ -995,6 +1000,7 @@ impl State {
             rectangles: log.map_or(0, |log| log.rectangles.get()),
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             wallpapers: self.wallpapers(),
+            pictures,
             actions: self.input.done.clone(),
         }
     }

@@ -13,10 +13,10 @@ use smithay::{
         allocator::{Fourcc, dmabuf::Dmabuf},
         egl::{EGLContext, EGLDevice, EGLDisplay},
         renderer::{
-            Bind as _, Color32F, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
+            Bind as _, Color32F, ContextId, ExportMem as _, Frame as _, Offscreen as _, Renderer as _,
             damage::OutputDamageTracker,
             element::Id,
-            gles::{GlesError, GlesRenderer},
+            gles::{GlesError, GlesRenderer, GlesTexture},
             sync::SyncPoint,
             utils::{CommitCounter, DamageBag},
         },
@@ -176,6 +176,11 @@ impl Renderer {
         &mut self.gles
     }
 
+    /// What the textures made here belong to.
+    pub fn context(&self) -> ContextId<GlesTexture> {
+        self.gles.context_id()
+    }
+
     /// Everything counted since the renderer was made. A backend that draws the elements itself takes the difference
     /// over a frame, and adds its own pass and damage.
     pub fn counters(&self) -> Counters {
@@ -194,6 +199,10 @@ impl Renderer {
     }
 
     fn change_picture(&mut self, id: ContentId, picture: Picture, damage: Option<&[Rectangle<i32, Pixels>]>) {
+        if picture.context != self.context() {
+            tracing::error!(?id, "a picture of another GPU cannot be drawn");
+            return self.remove_picture(id);
+        }
         match self.pictures.get_mut(&id) {
             Some(kept) => kept.update(picture, damage),
             None => {
@@ -211,6 +220,11 @@ impl Renderer {
     /// The pixels of a content.
     pub fn picture(&self, id: ContentId) -> Option<&Picture> {
         self.pictures.get(&id).map(|kept| &kept.picture)
+    }
+
+    /// How many contents have pixels here.
+    pub fn pictures(&self) -> usize {
+        self.pictures.len()
     }
 
     /// Which version of its pixels a content has, to tell when they are different.
