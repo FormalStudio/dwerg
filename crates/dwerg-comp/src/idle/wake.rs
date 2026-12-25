@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use dwerg_layout::OutputId;
 use dwerg_scene::Value;
 
 use crate::{
@@ -23,17 +24,29 @@ pub(super) struct WokenBy {
 }
 
 impl State {
-    /// Whether a display is off, or all black, with the session behind it that is not locked.
-    pub(crate) fn hides_session(&self) -> bool {
+    /// Whether a press lands where nobody sees it: on a display that is off, or all black, with the session behind it that is
+    /// not locked. A key lands where the keyboard is.
+    pub(crate) fn lands_unseen(&self, event: &HandEvent) -> bool {
+        use HandEvent as E;
+        let output = match event {
+            E::Key { .. } => self.output_with_keys(),
+            E::Button { .. } => self.output_at(self.pointer()),
+            E::TouchDown { at, .. } => self.output_at(*at),
+            E::Tool(tool) => self.output_at(tool.at),
+            _ => return false,
+        };
+        !self.is_locked()
+            && (self.are_all_dark() || output.is_some_and(|output| self.is_dark(output) || self.is_black(output)))
+    }
+
+    /// Whether the screensaver is all there is on an output.
+    fn is_black(&self, output: OutputId) -> bool {
         let now = self.now();
-        let is_black = |node| match self.scene.node(node).map(|node| &node.opacity) {
+        let settled = |node| match self.scene.node(node).map(|node| &node.opacity) {
             Some(Value::Own(opacity)) => opacity.is_settled(now),
             _ => false,
         };
-        let idle = &self.idle;
-        let mut savers = idle.savers.iter().filter(|(.., black)| *black >= 1.);
-        !self.is_locked()
-            && (!idle.dark.is_empty() || idle.all_dark.is_some() || savers.any(|(_, node, _)| is_black(*node)))
+        self.idle.savers.iter().any(|(on, node, black)| *on == output && *black >= 1. && settled(*node))
     }
 
     /// Takes what woke a display, or belongs to it, out of what the hands did. A key is only noted, and a pen still moves.
