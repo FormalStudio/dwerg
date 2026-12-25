@@ -38,6 +38,7 @@ use crate::{
     settings,
     shell::Shell,
     shell_process::ShellProcess,
+    strip::Strips,
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
@@ -140,6 +141,7 @@ pub struct State {
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
     pub(crate) wm: Wm,
+    pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
     pub(crate) ready: Ready,
 }
@@ -182,6 +184,11 @@ impl State {
         self.blur_changed();
         self.look_at_idle();
         self.show_backdrops();
+        self.rules_changed();
+        if before.motion.reduced != self.settings.motion.reduced {
+            // What is on its way or under a hand is at its place then.
+            self.arrange();
+        }
         self.redraw_all();
     }
 
@@ -266,6 +273,7 @@ impl Compositor {
             input: Input::new(&dh, &access),
             desktop,
             wm: Wm::default(),
+            strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             ready: Ready::of_this_unit(),
@@ -274,6 +282,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.rules_changed();
         state.grant();
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);

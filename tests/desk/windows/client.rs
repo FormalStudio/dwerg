@@ -122,6 +122,10 @@ use wayland_protocols::{
         decoration::zv1::client::{
             zxdg_decoration_manager_v1::ZxdgDecorationManagerV1, zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1,
         },
+        foreign::zv2::client::{
+            zxdg_exported_v2::ZxdgExportedV2, zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2,
+            zxdg_importer_v2::ZxdgImporterV2,
+        },
         shell::client::{
             xdg_popup::XdgPopup,
             xdg_positioner::{Anchor, Gravity, XdgPositioner},
@@ -763,6 +767,10 @@ keep! {
     ZwpTextInputV3,
     ZxdgDecorationManagerV1,
     ZxdgToplevelDecorationV1,
+    ZxdgExportedV2,
+    ZxdgExporterV2,
+    ZxdgImportedV2,
+    ZxdgImporterV2,
     ExtDataControlManagerV1,
     ExtDataControlOfferV1,
     ExtForeignToplevelHandleV1,

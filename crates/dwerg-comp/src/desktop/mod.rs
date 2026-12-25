@@ -22,7 +22,7 @@ use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
-pub(crate) use hands::Swiped;
+pub(crate) use hands::{FLING, Swiped};
 pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
@@ -109,6 +109,8 @@ pub struct DesktopState {
     play: bool,
     /// With reduced motion things are at their next place at once, and a cover hides that.
     still: bool,
+    /// What the layout changes now is there at once, because it follows a hand or a display.
+    jumps: bool,
     /// That cover is there now.
     covered: bool,
     /// The shell heard that the overview goes somewhere, and not yet that it is there.
@@ -120,6 +122,9 @@ pub struct DesktopState {
     across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
+    /// The size of the picture of each window that has not answered since its border was let go. It is stretched for as
+    /// long.
+    stretched: BTreeMap<WindowId, Size>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -139,6 +144,7 @@ impl DesktopState {
             overview: scene.add_progress(Motion::at(0.)),
             play: false,
             still: false,
+            jumps: false,
             covered: false,
             goes: false,
             cover: overview::Cover::default(),
@@ -146,6 +152,7 @@ impl DesktopState {
             windows: BTreeMap::new(),
             across: BTreeMap::new(),
             seen: BTreeMap::new(),
+            stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
@@ -201,7 +208,10 @@ impl State {
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
         // Windows that open and close by themselves have other commands.
-        let goes = matches!(command, Command::ActivateWindow(_) | Command::ActivateWorkspace(_));
+        let goes = matches!(
+            command,
+            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+        );
         let from = self.desktop.layout.focus();
         self.apply_for_an_app(command);
         if goes {
@@ -212,10 +222,11 @@ impl State {
     /// The same for what an app has asked for, which the user need not have wanted.
     pub(crate) fn apply_for_an_app(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
+        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
         if let Command::SetState { window, state } = command
             && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
         {
@@ -230,6 +241,10 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        if changes.iter().any(|change| matches!(change, Change::Window(_))) {
+            self.follow_minimized();
+        }
+        self.stack_leaving();
         self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
@@ -262,6 +277,11 @@ impl State {
     }
 
     /// The node a window's surfaces are laid into, at its upper left corner.
+    pub(crate) fn window_inside(&self, window: WindowId) -> Option<NodeId> {
+        self.desktop.windows.get(&window).map(|shown| shown.inside)
+    }
+
+    /// The node a window has among the others.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
     }
@@ -302,7 +322,15 @@ impl State {
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
-            self.apply(Command::ActivateWindow(window));
+            self.apply(Command::Press(window));
+        }
+    }
+
+    /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
+    /// pointer.
+    pub(crate) fn press_ends(&mut self) {
+        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+            self.apply(Command::EndPress);
         }
     }
 }

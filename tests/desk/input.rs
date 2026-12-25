@@ -8,7 +8,7 @@ mod gestures;
 mod hold;
 pub mod hotkeys;
 mod inhibit;
-mod keys;
+pub mod keys;
 mod layouts;
 mod overlays;
 mod scroll;
@@ -40,7 +40,7 @@ fn key(desk: &Desk, code: u32, pressed: bool) {
 }
 
 /// The keys go down one after another and up again the other way round.
-fn press(desk: &Desk, codes: &[u32]) {
+pub fn press(desk: &Desk, codes: &[u32]) {
     codes.iter().for_each(|code| key(desk, *code, true));
     codes.iter().rev().for_each(|code| key(desk, *code, false));
 }

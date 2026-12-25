@@ -26,6 +26,10 @@ impl Desktop {
             let over = parent.map_or(area, |parent| parent.rect);
             let most = if fills { FILLS.sqrt() } else { f64::INFINITY };
             let size = Size::new(new.size.width.min(area.width * most), new.size.height.min(area.height * most));
+            // The app is told this one, so it is in whole pixels, and as many are left on both sides.
+            let whole = |size: f64, area: f64| area - 2. * ((area - size) / 2.).ceil();
+            let even = || Size::new(whole(size.width, area.width), whole(size.height, area.height));
+            let size = if fills { even() } else { size };
             let rect = over.centered(size);
             let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect };
             match parent {
@@ -57,7 +61,10 @@ impl Desktop {
         let focus = new.focus && new.listed && self.is_visible(new.id);
         self.insert_raised(new.id, focus || !new.listed);
         if new.listed {
-            self.history.insert(0, new.id);
+            // The next one to switch to, after the one in use, also where only that one's workspace is looked at.
+            let last =
+                self.history.iter().rposition(|id| self.windows[id].workspace == workspace && self.is_shown(*id));
+            self.history.insert(last.unwrap_or(self.history.len().saturating_sub(1)), new.id);
         }
         if focus {
             self.activate(new.id);
