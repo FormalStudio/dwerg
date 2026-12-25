@@ -141,7 +141,9 @@ impl State {
     /// The surface with the keyboard, when that is in a field for a password.
     fn secret_field(&self) -> Option<WlSurface> {
         match self.seats.seat().text_input().text_field() {
-            Some(field) => asks_secret(&field.surface, field.content_hint, field.content_purpose).then_some(field.surface),
+            Some(field) => {
+                asks_secret(&field.surface, field.content_hint, field.content_purpose).then_some(field.surface)
+            }
             None => self.seats.typed.secret.clone().filter(|secret| Some(secret) == self.keyboard_focus().as_ref()),
         }
     }
@@ -153,7 +155,12 @@ impl State {
     }
 
     /// Whether an input method may write into a field that an app tells of, and hear what is in it.
-    pub(super) fn field_is_for_methods(&mut self, surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
+    pub(super) fn field_is_for_methods(
+        &mut self,
+        surface: &WlSurface,
+        hint: ContentHint,
+        purpose: ContentPurpose,
+    ) -> bool {
         self.seats.typed.secret = None;
         !self.is_modal() && !self.method_hangs() && !asks_secret(surface, hint, purpose)
     }

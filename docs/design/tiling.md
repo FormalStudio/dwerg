@@ -334,7 +334,7 @@ Names a person can read: **Free**, **Split**, **Scrolling**. In the file they ar
 | --- | --- |
 | **Settings, "Windows and tiling"**, at the top | Three large pictures side by side, chosen like the light and dark style. Each shows its windows moving when it is pointed at or focused, and one line below: "Windows stay where you put them", "Windows share the screen", "Windows stand in a row you swipe through". With two displays a row for each. Below: gap, widths |
 | **Right click on the desktop** and on a workspace in the overview | "Window Layout" with the three, and "As the Display". It is for this workspace |
-| **Super+T** | A small popup in the middle, like the one for input languages: the three pictures with their names. Each further press goes on, letting Super go chooses. The first few times a line under the strip's picture says "Swipe with three fingers" |
+| **Super+T** | A small popup in the middle, like the one for input languages: the three pictures with their names. The first press selects the one after the layout in use and each further press goes on, as do the arrows. Letting Super go chooses, Escape leaves everything as it was. It comes up after 150 ms, so a short press just takes the next one. |
 | **Quick settings** | A tile "Window Layout" with the current name and the same three below. It is there once a layout other than Free is in use somewhere, as the Wi-Fi tile is there once there is Wi-Fi. Somebody who never tiles never sees it |
 | **Window menu**, laid out | "Float", and "Always Float" for the app, which writes a rule |
 

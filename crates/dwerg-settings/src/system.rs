@@ -2,7 +2,10 @@
 
 use toml::Value;
 
-use crate::record::{Either, Kind, Plugin, Setting, Waits, choices, table};
+use crate::{
+    layouts::WorkspaceLayout,
+    record::{Either, Kind, Plugin, Setting, Waits, choices, table},
+};
 
 /// A day, the longest that anything here waits.
 const DAY: Option<(f64, f64)> = Some((0., 86_400.));
@@ -126,6 +129,10 @@ table! {
         /// Their names, from the first one on.
         pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2C")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
+        },
+        /// How windows share single workspaces, by their numbers. It counts while there is a fixed number of workspaces.
+        pub layout: Vec<WorkspaceLayout> = Vec::new() => Workspaces / Shown: "Layouts" {
+            waits: Some(Waits::For("2C")), words: "tiling", plugin: Plugin::Read,
         },
     }
 }

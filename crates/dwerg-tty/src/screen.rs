@@ -60,6 +60,13 @@ impl Flight {
         let done = if self.drawing { seen } else { self.done.min(seen) };
         ((self.began + self.thread).min(done), done)
     }
+
+    /// The GPU is done with it, by what its fence says.
+    fn finished(&mut self, at: Time) {
+        // A driver that was done at once gives a fence that the kernel has ready, with a time from when the machine started.
+        self.done = if at < self.began { self.began + self.thread } else { at };
+        self.drawing = false;
+    }
 }
 
 /// What came of drawing a frame.
@@ -456,8 +463,8 @@ impl Screen {
     /// The GPU is done with a frame, which it could begin at `from` at the earliest, for another one before it.
     pub fn finished(&mut self, number: u64, from: Time, at: Time) {
         let Some(flight) = self.flight.as_mut().filter(|_| number == self.number) else { return };
-        (flight.drawing, flight.done) = (false, at);
-        let gpu = at - from.max(flight.began + flight.thread);
+        flight.finished(at);
+        let gpu = flight.done - from.max(flight.began + flight.thread);
         tracing::trace!(output = self.info.name, number, ?gpu, "a frame was drawn");
         self.costs.note(flight.kind, flight.thread, Some(gpu));
     }
@@ -521,5 +528,33 @@ impl Screen {
             self.did.variable_refused = self.vrr.refused();
         }
         Some((flight, at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fence_from_before_the_frame_was_reached_when_it_was_handed_over() {
+        let at = |milliseconds| Time::from_start(Duration::from_millis(milliseconds));
+        let flight = Flight {
+            shown_at: at(1016),
+            began: at(1000),
+            kind: Kind::default(),
+            thread: Duration::from_millis(2),
+            drawing: true,
+            done: at(1002),
+            tears: false,
+            asked_for: true,
+            overlaid: false,
+            locks: false,
+        };
+        let made = |fence| {
+            let mut flight = Flight { ..flight };
+            flight.finished(at(fence));
+            flight.made(at(1016))
+        };
+        assert_eq!([made(1007), made(12)], [(at(1002), at(1007)), (at(1002), at(1002))]);
     }
 }
