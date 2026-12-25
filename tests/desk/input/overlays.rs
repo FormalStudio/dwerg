@@ -4,13 +4,17 @@ use dwerg_protocol::{
     client::dwerg_desktop_v1::Answer, hotkey::client::xx_hotkey_manager_v1::XxHotkeyManagerV1 as Manager,
 };
 use dwerg_test::Client;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{
     hotkeys::{NONE, SYM_F9, wants},
     inhibit::{ask, follower, open},
     *,
 };
-use crate::windows::{app, client::App};
+use crate::{
+    guests::layers::overlay,
+    windows::{RED, app, client::App, rgba},
+};
 
 const APP: &str = "org.example.Sandboxed";
 
@@ -44,6 +48,9 @@ fn an_app_that_the_user_allows_hears_of_the_globals_while_it_runs() {
     shell.answer(1, Answer::Allow);
     assert_eq!([offered(&mut talk), offered(&mut other), offered(&mut boxed(&desk))], [[1, 1]; 3]);
     assert_eq!(offered(&mut plain), [1, 1]);
+    overlay(&mut talk, Layer::Overlay, (100, 100), RED);
+    desk.frame();
+    assert_eq!(desk.capture(1).at(320, 240), rgba(RED), "it is there");
     talks(&mut boxed(&desk));
     assert_eq!(shell.asked(), []);
     settings(&desk, &format!("apps.{APP:?}.overlays = false"));

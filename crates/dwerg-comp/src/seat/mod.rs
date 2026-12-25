@@ -43,8 +43,8 @@ pub(crate) const XKB_KEYS: u32 = 8;
 
 /// Presses, keys and fingers that all went to one client.
 pub(crate) struct Pressed {
-    /// None when it was the empty desktop.
-    pub client: Option<ClientId>,
+    /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
+    pub clients: Vec<ClientId>,
     pub first: Serial,
     pub last: Serial,
 }
@@ -376,14 +376,14 @@ impl State {
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
-        self.note_use(on.and_then(Resource::client).map(|client| client.id()), last);
+        self.note_use(on.and_then(Resource::client).map(|client| client.id()).into_iter().collect(), last);
     }
 
-    /// The client heard of the press with this serial.
-    pub(crate) fn note_use(&mut self, client: Option<ClientId>, last: Serial) {
-        let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
+    /// The clients heard of the press with this serial.
+    pub(crate) fn note_use(&mut self, clients: Vec<ClientId>, last: Serial) {
+        let before = self.seats.pressed.as_ref().filter(|before| before.clients == clients);
         let first = before.map_or(last, |before| before.first);
-        self.seats.pressed = Some(Pressed { client, first, last });
+        self.seats.pressed = Some(Pressed { clients, first, last });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.

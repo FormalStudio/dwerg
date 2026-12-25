@@ -4,7 +4,7 @@
 //! other layouts, and at last in the American one, so that Super+Q works while Greek is typed. That is found out once for
 //! each keymap and not with each press.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dwerg_settings::{
     Action, Keys,
@@ -50,7 +50,13 @@ struct Layout {
 
 /// The same for each layout of a keymap.
 #[derive(Debug, Default)]
-pub(super) struct Bindings(Vec<Layout>);
+pub(super) struct Bindings {
+    layouts: Vec<Layout>,
+    /// What each key has without Shift, in all layouts.
+    symbols: HashMap<u32, BTreeSet<Keysym>>,
+    /// The keys that write in one of the layouts, whatever it takes.
+    letters: HashSet<u32>,
+}
 
 /// The keys that have a symbol, and whether it takes Shift to get it.
 type Symbols = HashMap<Keysym, (bool, Vec<u32>)>;
@@ -90,28 +96,45 @@ impl Bindings {
             }
             layout
         };
-        Self((0..count).map(of).collect())
+        let layouts: Vec<_> = (0..count).map(of).collect();
+        let mut symbols: HashMap<_, BTreeSet<_>> = HashMap::new();
+        for layout in &layouts {
+            for sym in layout.symbols.keys() {
+                for key in layout.unshifted(*sym) {
+                    symbols.entry(*key).or_default().insert(*sym);
+                }
+            }
+        }
+        Self { layouts, symbols, letters: letters(keymap) }
     }
 
     /// What a key does in a layout on a workspace of this scope, with these held.
     pub fn find(&self, layout: u32, key: u32, held: Modifiers, scope: Scope) -> Option<&Does> {
-        let all = self.0.get(layout as usize)?.keys.get(&(key, held))?;
+        let all = self.layouts.get(layout as usize)?.keys.get(&(key, held))?;
         all.iter().find(|does| does.scope().meets(scope))
     }
 
     /// Whether a symbol with these held does something, on whichever layout and workspace.
     pub fn has(&self, sym: Keysym, held: Modifiers) -> bool {
-        self.0.iter().any(|layout| layout.unshifted(sym).iter().any(|key| layout.keys.contains_key(&(*key, held))))
+        self.layouts
+            .iter()
+            .any(|layout| layout.unshifted(sym).iter().any(|key| layout.keys.contains_key(&(*key, held))))
     }
 
-    /// Whether a symbol is on a key without Shift, in any of the layouts.
-    pub fn is_on(&self, sym: Keysym, key: u32) -> bool {
-        self.0.iter().any(|layout| layout.unshifted(sym).contains(&key))
+    /// What a key has without Shift, in any of the layouts.
+    pub fn symbols_of(&self, key: u32) -> impl Iterator<Item = Keysym> {
+        self.symbols.get(&key).into_iter().flatten().copied()
+    }
+
+    /// Whether a symbol writes, or is on a key that does in one of the layouts.
+    pub fn is_on_a_letter(&self, sym: Keysym) -> bool {
+        let on = self.layouts.iter().flat_map(|layout| layout.unshifted(sym));
+        writes(sym) || on.into_iter().any(|key| self.letters.contains(key))
     }
 
     /// Which Super key this is, if it is one.
     pub fn is_super(&self, layout: u32, key: u32) -> Option<Super> {
-        self.0.get(layout as usize)?.supers.get(&key).copied()
+        self.layouts.get(layout as usize)?.supers.get(&key).copied()
     }
 }
 
@@ -196,6 +219,29 @@ fn symbols(keymap: &xkb::Keymap, layout: u32) -> Symbols {
         }
     }
     found
+}
+
+/// Whether a symbol has a part in writing. Enter and Tab do, and so does an accent that waits for its letter.
+fn writes(sym: Keysym) -> bool {
+    let is_in = |first: Keysym, last: Keysym| (first.raw()..=last.raw()).contains(&sym.raw());
+    is_in(Keysym::dead_grave, Keysym::dead_longsolidusoverlay)
+        || is_in(Keysym::ch, Keysym::C_H)
+        || is_in(Keysym::braille_dot_1, Keysym::braille_dot_10)
+        || matches!(sym, Keysym::Multi_key | Keysym::ISO_Left_Tab)
+        || xkb::keysym_to_utf32(sym) != 0
+}
+
+fn letters(keymap: &xkb::Keymap) -> HashSet<u32> {
+    let codes = keymap.min_keycode().raw()..=keymap.max_keycode().raw();
+    let is_letter = |code: &u32| {
+        (0..keymap.num_layouts_for_key((*code).into())).any(|layout| {
+            let levels = 0..keymap.num_levels_for_key((*code).into(), layout);
+            levels
+                .into_iter()
+                .any(|level| keymap.key_get_syms_by_level((*code).into(), layout, level).iter().any(|sym| writes(*sym)))
+        })
+    };
+    codes.filter(is_letter).filter_map(|code| code.checked_sub(XKB_KEYS)).collect()
 }
 
 fn american() -> Option<xkb::Keymap> {

@@ -56,7 +56,7 @@ impl State {
 
     /// Whether the user did something in a client last, and the serial it gives is of that.
     fn was_used(&self, client: &ClientId, serial: Option<Serial>) -> bool {
-        let used = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
+        let used = self.pressed().filter(|pressed| pressed.clients.contains(client));
         // The shell can give any window the focus, so its word is enough.
         self.is_shell(client)
             || used.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
@@ -82,7 +82,7 @@ impl State {
         let pressed = self.pressed();
         let still = |after: Option<Serial>| {
             pressed.map(|pressed| pressed.last) == after
-                || pressed.is_some_and(|pressed| pressed.client.as_ref() == of)
+                || pressed.zip(of).is_some_and(|(pressed, of)| pressed.clients.contains(of))
         };
         focus.as_ref().is_some_and(|focus| Some(focus) == of) || wish.after.is_some_and(still)
     }

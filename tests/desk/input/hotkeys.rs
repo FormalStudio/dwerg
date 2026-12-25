@@ -6,11 +6,17 @@ use dwerg_protocol::hotkey::client::{
 };
 use dwerg_test::{Client, Role};
 
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+
 use super::{
     inhibit::{open, typed, wants_all},
     *,
 };
-use crate::windows::{GREEN, app, client::App, shell, window_at};
+use crate::windows::{
+    BLUE, GREEN, app,
+    client::{App, Window},
+    shell, window_at,
+};
 
 /// From `xkbcommon-keysyms.h` and `linux/input-event-codes.h`.
 const SYM_A: u32 = 0x61;
@@ -27,6 +33,17 @@ const SYM_ACUTE: u32 = 0xfe51;
 const SYM_CTRL: u32 = 0xffe3;
 const SYM_SPACE: u32 = 0x20;
 const SYM_PLAY: u32 = 0x1008_ff14;
+const SYM_CALCULATOR: u32 = 0x1008_ff1d;
+const SYM_INSERT: u32 = 0xff63;
+const SYM_MENU: u32 = 0xff67;
+const SYM_UNDO: u32 = 0xff65;
+const SYM_PAUSE: u32 = 0xff13;
+const SYM_SCROLL_LOCK: u32 = 0xff14;
+const SYM_VOID: u32 = 0xff_ffff;
+const SYM_ZENKAKU: u32 = 0xff2a;
+const SYM_CH: u32 = 0xfea0;
+const SYM_BRAILLE: u32 = 0xfff1;
+const INSERT: u32 = 110;
 const C: u32 = 46;
 const GRAVE: u32 = 41;
 const F9: u32 = 67;
@@ -116,14 +133,82 @@ fn what_is_held_is_ended_whatever_happens_to_the_rest() {
     // The app takes another key while this one is down.
     talk.set_key_trigger(SYM_F9, NONE);
     talk.commit();
-    discord.sync();
+    assert_eq!(news(&mut discord, &talk), ["Released", "Bound"], "the end of the old one is not in the new one");
     key(&desk, X, false);
-    assert_eq!(news(&mut discord, &talk), ["Bound", "Released"]);
-    // One that is gone meanwhile hears nothing, and nobody else does.
+    assert_eq!(news(&mut discord, &talk), [""; 0]);
+    // The user takes one that is down.
     key(&desk, F9, true);
-    talk.destroy();
+    settings(&desk, "[keys]\noverview = [\"F9\"]");
+    assert_eq!(news(&mut discord, &talk), ["Triggered", "Released", "Revoked"]);
     key(&desk, F9, false);
+    assert_eq!(news(&mut discord, &talk), [""; 0]);
+    // Nobody else hears of one that is gone meanwhile, nor does the app that has the keyboard.
+    settings(&desk, "");
+    let (talk, _) = wants(&mut discord, &manager, SYM_F9, NONE);
+    let mut game = app(&desk);
+    open(&desk, &mut game, "game");
+    key(&desk, F9, true);
+    let (late, _) = wants(&mut discord, &manager, SYM_F9, NONE);
+    talk.destroy();
     discord.sync();
+    heard(&mut game);
+    key(&desk, F9, false);
+    assert_eq!(news(&mut discord, &late), [""; 0]);
+    assert_eq!(heard(&mut game), 0);
+}
+
+#[test]
+fn a_program_has_64_with_those_it_has_not_described() {
+    let desk = Desk::start(&["640x480"]);
+    let mut discord = app(&desk);
+    let manager = discord.bind::<Manager>();
+    let mut empty: Vec<_> = (0..64).map(|_| manager.create_hotkey(&discord.handle, ())).collect();
+    let (more, said) = wants(&mut discord, &manager, SYM_F9, NONE);
+    assert_eq!(said, "NotPermitted");
+    let mut again = app(&desk);
+    let second = again.bind::<Manager>();
+    assert_eq!(wants(&mut again, &second, SYM_F9, NONE).1, "NotPermitted", "it is the same program");
+    let mut other = App::new(desk.connect_as(Client::Sandboxed).connection.clone());
+    let third = other.bind::<Manager>();
+    assert_eq!(wants(&mut other, &third, SYM_F9, NONE).1, "Bound");
+    empty.pop().unwrap().destroy();
+    more.commit();
+    assert_eq!(news(&mut discord, &more), ["Bound"]);
+}
+
+/// Each of two apps with the same key comes to the front with it. Neither was in use.
+#[test]
+fn who_hears_of_a_key_that_is_taken_can_raise_its_window_with_that() {
+    let desk = Desk::start(&["640x480"]);
+    let [mut first, mut second, mut game] = [app(&desk), app(&desk), app(&desk)];
+    let one = window_at(&desk, &mut first, "first", (0., 0.), (100, 100), GREEN);
+    let two = window_at(&desk, &mut second, "second", (200., 0.), (100, 100), GREEN);
+    let (own, too) = (first.bind::<Manager>(), second.bind::<Manager>());
+    let (a, _) = wants(&mut first, &own, SYM_F9, NONE);
+    let (b, _) = wants(&mut second, &too, SYM_F9, NONE);
+    window_at(&desk, &mut game, "game", (0., 200.), (100, 100), BLUE);
+    press(&desk, &[F9]);
+    let raises = |app: &mut App, window: &Window, serial: u32| {
+        app.forget();
+        let activation = app.bind::<XdgActivationV1>();
+        let token = activation.get_activation_token(&app.handle, ());
+        token.set_serial(serial, &app.seat);
+        token.commit();
+        app.sync();
+        let token = app.last(&token, "Done").unwrap().split('"').nth(1).unwrap().to_owned();
+        activation.activate(token, &window.surface);
+        app.sync();
+        app.last(&app.keyboard, "Enter").is_some()
+    };
+    let serial = |app: &mut App, hotkey: &Hotkey| {
+        app.sync();
+        let told = app.last(hotkey, "Triggered").unwrap();
+        told.split("serial: ").nth(1).unwrap().split([',', ' ']).next().unwrap().parse::<u32>().unwrap()
+    };
+    let (of_first, of_second) = (serial(&mut first, &a), serial(&mut second, &b));
+    assert!(!raises(&mut first, &one, of_first - 1), "not with something older");
+    assert!(raises(&mut first, &one, of_first));
+    assert!(raises(&mut second, &two, of_second));
 }
 
 #[test]
@@ -131,6 +216,8 @@ fn what_writes_is_refused_alone_and_what_the_desktop_has_always() {
     let desk = Desk::start(&["640x480"]);
     let mut discord = app(&desk);
     let manager = discord.bind::<Manager>();
+    // Above Tab there is a letter on one of the two and a key for the input method on the other.
+    settings(&desk, "[keyboard]\nlayouts = [\"us\", \"jp\"]");
     let ctrl_shift = Modifiers::Ctrl | Modifiers::Shift;
     for (sym, held, said) in [
         (SYM_X, NONE, "NotPermitted"),
@@ -149,6 +236,17 @@ fn what_writes_is_refused_alone_and_what_the_desktop_has_always() {
         (SYM_LEFT, Modifiers::Shift, "Bound"),
         (SYM_KP_1, Modifiers::Ctrl, "Bound"),
         (SYM_F9, Modifiers::Shift, "Bound"),
+        (SYM_ZENKAKU, NONE, "NotPermitted"),
+        (SYM_CH, NONE, "NotPermitted"),
+        (SYM_BRAILLE, NONE, "NotPermitted"),
+        (SYM_VOID, NONE, "NotPermitted"),
+        (SYM_VOID, Modifiers::Ctrl, "NotPermitted"),
+        (SYM_INSERT, NONE, "NotPermitted"),
+        (SYM_MENU, NONE, "NotPermitted"),
+        (SYM_UNDO, NONE, "NotPermitted"),
+        (SYM_PAUSE, NONE, "Bound"),
+        (SYM_SCROLL_LOCK, NONE, "Bound"),
+        (SYM_CALCULATOR, NONE, "Bound"),
     ] {
         assert_eq!(wants(&mut discord, &manager, sym, held).1, said, "{sym:x} {held:?}");
     }
@@ -168,7 +266,11 @@ fn what_writes_with_ctrl_or_shift_goes_to_the_focused_app_as_well() {
         (App::new(desk.connect_as(Client::Sandboxed).connection.clone()), app(&desk), app(&desk));
     let (first, second) = (discord.bind::<Manager>(), other.bind::<Manager>());
     let window = open(&desk, &mut editor, "org.example.Editor");
-    for (sym, held, keys) in [(SYM_C, Modifiers::Ctrl, [CTRL, C]), (SYM_GRAVE, Modifiers::Shift, [SHIFT, GRAVE])] {
+    for (sym, held, keys) in [
+        (SYM_C, Modifiers::Ctrl, [CTRL, C]),
+        (SYM_GRAVE, Modifiers::Shift, [SHIFT, GRAVE]),
+        (SYM_INSERT, Modifiers::Shift, [SHIFT, INSERT]),
+    ] {
         let (one, said) = wants(&mut discord, &first, sym, held);
         let (two, _) = wants(&mut other, &second, sym, held);
         assert_eq!(said, "Bound");
@@ -235,6 +337,29 @@ fn what_the_user_types_into_the_shell_is_shared_with_nobody() {
     }
 }
 
+/// The app goes on having the focus.
+#[test]
+fn what_a_popup_borrows_from_the_app_is_shared_with_nobody() {
+    let desk = Desk::start(&["640x480"]);
+    let (mut shell, mut discord, mut editor) = (shell(&desk), app(&desk), app(&desk));
+    open(&desk, &mut editor, "org.example.Editor");
+    let manager = discord.bind::<Manager>();
+    let (shared, _) = wants(&mut discord, &manager, SYM_X, Modifiers::Shift);
+    let (taken, _) = wants(&mut discord, &manager, SYM_F9, NONE);
+    let picker = shell.part(Role::Popup, "emoji-picker", None, (100, 100));
+    let _method = picker.role.get_input_method(&shell.handle, ());
+    shell.fill(&picker, (100, 100), GREEN);
+    for fires in [[2, 2], [0, 2]] {
+        press(&desk, &[SHIFT, X]);
+        press(&desk, &[F9]);
+        discord.sync();
+        assert_eq!([&shared, &taken].map(|hotkey| discord.told(hotkey).len()), fires);
+        discord.forget();
+        desk.control(&Command::Toggle { name: "emoji-picker".into() });
+        shell.sync();
+    }
+}
+
 #[test]
 fn a_refusal_leaves_the_hotkey_there_was_and_the_users_own_shortcut_takes_it() {
     let desk = Desk::start(&["640x480"]);
@@ -278,6 +403,10 @@ fn nothing_fires_in_the_lock_and_under_a_dialog_and_what_was_held_ends_there() {
     let (manager, second) = (discord.bind::<Manager>(), other.bind::<Manager>());
     let (talk, _) = wants(&mut discord, &manager, SYM_F9, NONE);
     let (too, _) = wants(&mut other, &second, SYM_F9, NONE);
+    let side = manager.create_hotkey(&discord.handle, ());
+    side.set_button_trigger(SIDE, NONE);
+    side.commit();
+    discord.sync();
     for role in [Role::Lock, Role::Dialog] {
         let mut desktop =
             if role == Role::Lock { App::new(desk.connect_as(Client::Lock).connection.clone()) } else { shell(&desk) };
@@ -297,7 +426,8 @@ fn nothing_fires_in_the_lock_and_under_a_dialog_and_what_was_held_ends_there() {
         press(&desk, &[F9]);
         desk.control(&Command::Button { code: SIDE, pressed: true });
         desk.control(&Command::Button { code: SIDE, pressed: false });
-        assert_eq!(news(&mut discord, &talk), [""; 0], "{role:?}");
+        discord.sync();
+        assert_eq!([&talk, &side].map(|hotkey| discord.told(hotkey).len()), [0, 0], "{role:?}");
         part.role.destroy();
         part.surface.destroy();
         desktop.sync();
