@@ -188,9 +188,10 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 
 | Process | Threads | Lives |
 | --- | --- | --- |
-| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise | the session |
+| `dwerg-comp` | **main**: Wayland, input, layout, scene, GL, DRM (`SCHED_RR` 1). **upload**: shm buffers from 1 MB on and reading back for another GPU, with a GL context for each GPU in use that shares its textures. **work**: decoding the wallpaper, encoding screenshots, writing files. **display**: only while a display changes, probing its connector and setting its mode. **flip**: only while a mode is set, one for that GPU, the commits of its displays that stay. **pipewire**: only while something is cast. **watcher**: asks rtkit for the priority and takes it away when main does not come to rest (`SCHED_RR` 2), asleep otherwise. **bus**: D-Bus, with the DRM backend only. It hands over facts through a queue of 16 and is never waited for | the session |
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
+| `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
 | `dwerg-portal` | one | started by D-Bus, leaves when idle |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
@@ -248,7 +249,8 @@ crates/
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
   dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, jxl-oxide, tempfile, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
-  dwerg            the binary, which picks a backend                      comp, settings, tty
+  dwerg-bus        logind for the compositor, on a thread of its own      comp, async-io, rustix, zbus
+  dwerg            the binary, which picks a backend and starts the bus   comp, settings, tty, bus
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
@@ -274,7 +276,8 @@ and its tests in its own directory. A new module costs one line in `state.rs`, w
 
 **GNOME's tokens and controls are in NativeDesktop's `nd-adwaita`,** which apps use as well, so a button is the same in both. `dwerg-ui` depends on it and adds what no app has.
 
-One async stack: async-io, with a calloop executor in the compositor and GPUI's in the shell. No tokio.
+One async stack: async-io, with GPUI's executor in the shell and zbus' own on the compositor's `bus` thread. No tokio. The compositor itself knows no D-Bus: `dwerg-comp` has the trait and the end of the queue, and `dwerg-bus` the rest.
+It locks, unlocks and draws without a bus, with one that goes away, and with one that never answers.
 
 **Settings** come in three layers: the default in code, then what plugins have set (`~/.local/state/dwerg/plugin-settings.toml`, written by
 the shell), then the user's own file (`~/.config/dwerg/settings.toml`). Both processes read both files on a worker and swap the merged
@@ -1113,8 +1116,11 @@ What makes that rare matters more:
 * Windows' places are written when they change, so session restore works after a crash too.
 
 **The lock.** Locked is a state of the compositor, not of a surface. The compositor starts `dwerg-shell --lock` with an
-inherited socket, and only that connection can unlock. If the process dies the outputs show a plain screen and it starts
-again. Nothing the user's other programs send can end the lock. The lock is offered no clipboard and can set none, since what is pasted at a locked
+inherited socket, and only that connection can unlock, not one of an earlier lock and not logind's `Unlock` signal. If the process dies the outputs show a plain screen and it starts
+again, at once and from the third time in a minute on once a second. One that leaves a display that is on without a picture for 10 s, or does not answer within 5 s of a key, is ended and replaced, and each time that happens the next one has twice as long.
+Nothing the user's other programs send can end the lock. They run as the same user, so they can end the compositor, and with it the session. They cannot read a password from the lock's memory: it and its PAM processes are not dumpable, which also keeps `ptrace` out.
+**PAM runs outside of it:** each conversation has a process of its own, so a module that hangs or crashes never takes the lock with it, and Escape leads out of one that hangs. One that still looks at an answer has 10 s, or as long as PAM says that a wrong one has to wait (`PAM_FAIL_DELAY`), and no other try begins before. The compositor knows until when that is, so the end of the lock's process is no way around it either.
+**It counts the wrong tries too,** of passwords and fingers together and over all processes of a lock, because `pam_faillock` cannot always write its count for a program that runs as the user. Three are free, then the next one waits for 5 s, 10, 20, 40 and at most 60, and the prompt counts that down. Only an unlock sets it back. A try that had an answer and did not open the lock is a wrong one, also when PAM's process or the lock's ended in the middle of it. For a finger, PAM's whole conversation is one try, and one that ends with the lock's process is not counted. Services are `dwerg` and `dwerg-fingerprint` (`packaging/pam`); without the first it is `gdm-password`, `password-auth` or `login`. An account that has expired since the login is still let in, or its work would be lost. The lock is offered no clipboard and can set none, since what is pasted at a locked
 screen can be read there. Data control goes on: its programs are allowed ones, and a password manager has to clear what it copied.
 No frame drawn before the lock is handed to the kernel after it, no commit that sets a mode has a window in it, and the machine sleeps only when every pipe that is on shows the lock ([displays.md](design/displays.md#the-lock)).
 

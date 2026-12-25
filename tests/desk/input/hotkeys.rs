@@ -407,27 +407,29 @@ fn nothing_fires_in_the_lock_and_under_a_dialog_and_what_was_held_ends_there() {
     side.set_button_trigger(SIDE, NONE);
     side.commit();
     discord.sync();
-    for role in [Role::Lock, Role::Dialog] {
-        let mut desktop =
-            if role == Role::Lock { App::new(desk.connect_as(Client::Lock).connection.clone()) } else { shell(&desk) };
-        let part = desktop.part(role, "it", (role == Role::Lock).then_some(0), (640, 480));
+    let mut desktop = shell(&desk);
+    for locks in [true, false] {
+        let part = desktop.part(Role::Dialog, "it", None, (640, 480));
         key(&desk, F9, true);
         assert_eq!(news(&mut discord, &talk), ["Triggered"]);
         assert_eq!(news(&mut other, &too), ["Triggered"]);
-        desktop.fill(&part, (640, 480), GREEN);
-        if role == Role::Dialog {
+        if locks {
+            desk.control(&Command::Lock(true));
+        } else {
+            desktop.fill(&part, (640, 480), GREEN);
             part.role.open();
             part.surface.commit();
+            desktop.sync();
         }
-        desktop.sync();
         key(&desk, F9, false);
-        assert_eq!(news(&mut discord, &talk), ["Released"], "{role:?}");
+        assert_eq!(news(&mut discord, &talk), ["Released"], "locks: {locks}");
         news(&mut other, &too);
         press(&desk, &[F9]);
         desk.control(&Command::Button { code: SIDE, pressed: true });
         desk.control(&Command::Button { code: SIDE, pressed: false });
         discord.sync();
-        assert_eq!([&talk, &side].map(|hotkey| discord.told(hotkey).len()), [0, 0], "{role:?}");
+        assert_eq!([&talk, &side].map(|hotkey| discord.told(hotkey).len()), [0, 0], "locks: {locks}");
+        desk.control(&Command::Lock(false));
         part.role.destroy();
         part.surface.destroy();
         desktop.sync();

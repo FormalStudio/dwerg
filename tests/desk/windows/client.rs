@@ -12,6 +12,7 @@ use dwerg_protocol::client::{
     dwerg_desktop_v1::DwergDesktopV1,
     dwerg_drag_v1::DwergDragV1,
     dwerg_input_method_v1::DwergInputMethodV1,
+    dwerg_lock_v1::DwergLockV1,
     dwerg_shell_v1::{DwergShellV1, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
@@ -757,6 +758,7 @@ keep! {
     ExtForeignToplevelHandleV1,
     DwergShellV1,
     DwergDragV1,
+    DwergLockV1,
     DwergInputMethodV1,
     DwergDesktopV1,
 }

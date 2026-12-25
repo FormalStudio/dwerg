@@ -551,3 +551,26 @@ fn the_app_gives_its_keys_up_while_a_dialog_is_open() {
     shell.app.sync();
     assert!(has_all(&mut app, &inhibitor));
 }
+
+#[test]
+fn at_the_lock_nothing_is_asked_and_nothing_is_the_apps() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    let inhibitor = wants_all(&mut app, &window);
+    assert_eq!(shell.asked(), ask(1, "org.example.Machine"));
+    desk.control(&Command::Lock(true));
+    let mut late = follower(&desk);
+    assert_eq!(late.asked(), []);
+    desk.control(&Command::Lock(false));
+    assert_eq!([shell.asked(), late.asked()], [ask(1, "org.example.Machine"), ask(1, "org.example.Machine")]);
+    shell.answer(1, 1);
+    assert!(has_all(&mut app, &inhibitor));
+
+    desk.control(&Command::Lock(true));
+    assert!(!has_all(&mut app, &inhibitor));
+    assert_eq!(typed(&desk, &mut app, &[SUPER, SPACE]), [0; 0]);
+    desk.control(&Command::Lock(false));
+    assert!(has_all(&mut app, &inhibitor), "it has them again");
+}

@@ -19,6 +19,19 @@ pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
 
+pub const LOCK: &str = "Lock Screen";
+pub const LOCK_HINT: &str = "Click or press a key";
+pub const PASSWORD: &str = "Password";
+pub const CAPS_LOCK: &str = "Caps lock is on";
+pub const LOCK_WRONG: &str = "Sorry, that didn’t work. Please try again.";
+pub const FINGER_WRONG: &str = "Your fingerprint wasn’t recognized. Use your password.";
+pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try again.";
+
+/// Until the next password is looked at.
+pub fn lock_waits(seconds: u64) -> SharedString {
+    format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()
+}
+
 /// The dialog that asks whether an app may have all keys.
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";
 pub const ALLOW: &str = "Allow";

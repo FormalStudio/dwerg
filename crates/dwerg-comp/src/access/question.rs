@@ -170,6 +170,9 @@ impl State {
 
     /// The open question, for a shell that hears of it now. None in the lock, which asks again when it ends.
     pub(crate) fn send_question(&self, to: &DwergDesktopV1) {
+        if self.is_locked() {
+            return;
+        }
         let open = self.access.questions.all.front().filter(|first| first.serial != 0);
         if let Some(Question { serial, about, who, .. }) = open {
             let about = match about {

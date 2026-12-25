@@ -51,6 +51,8 @@ pub struct Input {
     layouts: Vec<(String, String)>,
     /// The layout in use, by its place in the list.
     layout: u32,
+    /// The one that was in use when the session was locked.
+    before_lock: Option<u32>,
     /// That of each window that was in use, when each has its own.
     of_windows: BTreeMap<WindowId, u32>,
     /// The window in use last.
@@ -86,6 +88,7 @@ impl Input {
             pinch: None,
             layouts: Vec::new(),
             layout: 0,
+            before_lock: None,
             of_windows: BTreeMap::new(),
             window: None,
             names: None,
@@ -143,7 +146,7 @@ impl State {
 
     /// Over what an action would have to work now.
     fn works_over(&self) -> Works {
-        if self.shell_modal().is_some() {
+        if self.is_modal() {
             Works::Always
         } else if self.shell_popup().is_some() {
             Works::OverPopups

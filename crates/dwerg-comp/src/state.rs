@@ -22,11 +22,13 @@ use smithay::{
 use crate::{
     access::{Access, Kind},
     backend::{Backend, BackendError},
+    bus::{Bus, Buses, Teller},
     desktop::DesktopState,
     fifo::Fifo,
     frame::{Frames, Log},
     input::Input,
     layers::Layers,
+    lock::Lock,
     output::Outputs,
     process,
     protocols::Protocols,
@@ -68,6 +70,8 @@ pub struct Options {
     pub clock: ClockKind,
     /// The shell's program and its arguments, or empty for none.
     pub shell: Vec<OsString>,
+    /// The program that shows the lock and can end it, with its arguments. Without one the session is never locked.
+    pub lock: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
     /// The picture behind the windows while the settings name none, or none for a plain colour.
@@ -126,6 +130,8 @@ pub struct State {
     pub(crate) xdg: Xdg,
     pub(crate) shell: Shell,
     pub(crate) shell_process: ShellProcess,
+    pub(crate) lock: Lock,
+    pub(crate) buses: Buses,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
@@ -151,6 +157,7 @@ impl State {
         let kept = CompositorClientState::default();
         let data = Arc::new(ClientState { compositor: kept, kind, had_window: AtomicBool::new(false) });
         match self.display.insert_client(stream, data.clone()) {
+            Ok(client) if data.kind == Kind::Lock => self.lock_connected(client.id()),
             Ok(client) => self.remember_client(client.id(), &data.kind),
             Err(error) => tracing::warn!(%error, "a client could not be added"),
         }
@@ -245,6 +252,8 @@ impl Compositor {
             xdg: Xdg::new(&dh),
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
+            lock: Lock::default(),
+            buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
             input: Input::new(&dh, &access),
             desktop,
@@ -269,9 +278,16 @@ impl Compositor {
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
+        state.set_lock_program(options.lock);
+        state.set_lock_display(&name);
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
         Ok(Self { event_loop, state, socket: name, _settings: watch })
+    }
+
+    /// Has the compositor listen to a bus and tell it things. `bus` gets the end that brings it what the bus says.
+    pub fn connect_bus(&mut self, bus: impl FnOnce(Teller) -> std::io::Result<Box<dyn Bus>>) -> Result<(), Error> {
+        self.state.connect_bus(bus)
     }
 
     /// The name of the Wayland socket.

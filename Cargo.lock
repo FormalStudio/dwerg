@@ -1424,6 +1424,7 @@ name = "dwerg"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dwerg-bus",
  "dwerg-comp",
  "dwerg-settings",
  "dwerg-tty",
@@ -1433,6 +1434,19 @@ dependencies = [
 [[package]]
 name = "dwerg-anim"
 version = "0.1.0"
+
+[[package]]
+name = "dwerg-bus"
+version = "0.1.0"
+dependencies = [
+ "async-io",
+ "dwerg-comp",
+ "dwerg-test",
+ "rustix 1.1.7",
+ "tempfile",
+ "tracing",
+ "zbus 5.19.0",
+]
 
 [[package]]
 name = "dwerg-comp"
@@ -1559,14 +1573,18 @@ name = "dwerg-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-io",
  "clap",
  "dwerg-protocol",
  "dwerg-services",
  "dwerg-settings",
  "dwerg-ui",
+ "libc",
  "nd-adwaita",
  "nd-gpui",
  "nd-icons",
+ "pam-sys2",
+ "rustix 1.1.7",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -1574,6 +1592,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "zeroize",
 ]
 
 [[package]]
@@ -1612,6 +1631,7 @@ version = "0.1.0"
 dependencies = [
  "async-io",
  "drm-ffi",
+ "dwerg-bus",
  "dwerg-comp",
  "dwerg-protocol",
  "dwerg-render",
@@ -4681,6 +4701,15 @@ checksum = "7e27344bab6bd370563c941d3bc338c1af8c6b93245abbe4a9a75f7c03a8c41f"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "pam-sys2"
+version = "1.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63e07ea89c210813e1a48fc32cb358ba693aae8ca70163461e22d11f1884bf1d"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
