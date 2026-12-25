@@ -5,7 +5,7 @@
 set -eu
 from=$1 root=$2
 here=$(dirname "$0")
-for program in dwerg dwerg-shell dwerg-session dwerg-give-back; do
+for program in dwerg dwerg-shell dwerg-session dwerg-give-back dwerg-import; do
     install -Dm755 "$from/$program" "$root/usr/bin/$program"
 done
 install -Dm644 -t "$root/usr/lib/systemd/user" "$here"/systemd/*

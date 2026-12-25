@@ -287,9 +287,10 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
 | `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
+| `appearance.background-colour` | colour | `"#242429"` | a | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |
-| `appearance.gtk3-theme` | name | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
+| `appearance.gtk3-theme` | name; `"Adwaita"` is dark only with `gnome-themes-extra`, as in GNOME | `"adw-gtk3"`, if installed | a, not while `recolour` has `"gtk"` and the theme is not GNOME's | T | |
 | `fonts.interface`, `.document`, `.monospace` | font and size | GNOME's | s | T O | |
 | `fonts.scale` | 0.5 to 3 | 1 | s | S T | |
 | `fonts.hinting`, `.antialiasing` | as in Tweaks | `"slight"`, `"greyscale"` | a | T | |
@@ -303,6 +304,14 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
   removed at once. `"matugen"` runs the user's own templates, if there are any. How each gets it, and which apps have to be started
   again, is in [ARCHITECTURE.md](../ARCHITECTURE.md#colours); the page shows that list too.
 * **Contrast has no key.** Text is 4.5:1 in every palette, and high contrast in Accessibility raises it for all three kinds.
+
+* **`appearance.wallpaper-fit`** places a picture as GNOME does, to the pixel. `"fill"`, `"fit"` and `"centre"` go by the display's own pixels, so a
+  centred picture is half as large on a display at 2x. `"tile"` and `"span"` go by the whole desktop in logical pixels: tiles start from its middle, and `"span"`
+  stretches the picture over all displays without keeping its shape. GNOME 51.2 makes each tile as large as the display. That is a fault, and tiles here have the
+  picture's own size.
+* **`appearance.background-colour`** is what is seen around a picture that does not cover the display, through a see-through one, and where there is no picture.
+  Its default is the dark grey that Dwerg has always drawn there, in both styles. GNOME calls it `primary-color`. The import takes that over when GNOME shows
+  some of it: with `none`, `centered` or `scaled`, or without a picture. A gradient to `secondary-color` has no equal here, so the import lists it as left behind.
 
 `motion.speed` divides times and stiffens springs alike. It does not touch a gesture under the finger. Reduced motion wins over both.
 
@@ -469,7 +478,8 @@ From [Arch's GNOME page](https://wiki.archlinux.org/title/GNOME), [its tips](htt
 | `desktop.interface clock-show-date`, `desktop.calendar show-weekdate` | `clock.date`, `clock.week-numbers` |
 | `desktop.interface gtk-enable-primary-paste` | `mouse.middle-click-paste` |
 | `desktop.interface cursor-blink` | **no control**: passed to GTK if it is set. Nobody but the guide asked |
-| `desktop.background picture-uri`, `picture-options`, `primary-color` | `appearance.wallpaper`; a colour is allowed in place of a file |
+| `desktop.background picture-uri`, `primary-color` | `appearance.wallpaper`, `appearance.background-colour`; a colour is allowed in place of a file |
+| `desktop.background picture-options` | `appearance.wallpaper-fit`; `none` is a colour as wallpaper, and `stretched` has no equal here |
 | `desktop.peripherals.touchpad click-method` | `touchpad.secondary-click` |
 | `desktop.sound allow-volume-above-100-percent` | `sound.maximum` |
 | `settings-daemon.plugins.media-keys volume-step` | `sound.volume-step` |
@@ -523,9 +533,10 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | `ARCHITECTURE.md`, "The role protocol" | The auth dialog's role closes every popup and takes the whole picture, bar and plugin parts included. A plugin's part is drawn by the shell in the part's own role: the compositor needs no new role |
 | 0 core, `protocol/` | A layout's answer: workspace, serial, an arrangement ([tiling.md](tiling.md#a-plugin-as-window-manager)). A gesture action with two declared states |
 | 1A | A rest before the release counts as no speed, unlike GNOME (`docs/research/gnome/gestures.md`). A swipe catches a switch made by a key. Activate the workspace on release. `motion.speed`. Workspaces `together`, `primary`, `separate` |
-| 1B | `appearance.blur` and `appearance.radius` as inputs of a material |
+| 1B | `appearance.blur` as an input of a material |
 | 1D | Bar items as three lists; `dock.click`; tokens that can be replaced from a theme file |
 | 2B | `apps."<id>".hold-pointer`; `gestures.*` as a table of actions, `gestures.distance`, `[[input.device]]`, scroll speed for wheels and touchpads apart, three-finger drag, gesture and scroll deltas without the pointer speed under the flat profile |
+| 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
 | 2T | `[[display]]`: matching by monitor, `connector`, `primary`, `use`, `place` closing up when one is missing |
@@ -543,7 +554,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 3K | `live.lock-screen`, `apps."<id>".live`, the item `live` in `bar.left`, the action `live` in `keys` without a shortcut |
 | 3M | `apps."<id>".vrr`, `.frame-limit`, `.power-profile`, `.overlay-plane`; the action `game-panel` in `keys`, on Super+G |
 | 3N | `private.*`, `apps."<id>".private`, `capture.hide-private`, `private` in a window rule |
-| 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, curves, layouts, `sensors`, `apps`, and their hostile tests |
+| 4A | The plugins' layer and `plugins.may-change`; what [plugins.md](../research/plugins.md) adds: settings, parts, gesture actions, `motion.curves` (another set than GNOME's comes only from a plugin), layouts, `sensors`, `apps`, and their hostile tests |
 | 4B | After weather: sensors, an app menu, a face for GSConnect |
 | `COVERAGE.md` | Tweaks, Extensions and Extension Manager: 3G. Rows for bar at the bottom, separate workspaces and scroll speed |
 | `crates/dwerg-settings` | The layers have one test each: a plugin turned off leaves no trace, your value wins, a handover returns your value, a bad value in a plugin's layer hurts only that plugin |
