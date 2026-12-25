@@ -1,6 +1,6 @@
 //! A window in the hand, or its border.
 
-use dwerg_layout::{Command, Edges, Point, Rect, Spot, View, WindowId, WindowState, WorkspaceId};
+use dwerg_layout::{Command, Edges, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::Serial,
@@ -8,7 +8,7 @@ use smithay::{
 };
 
 use super::snap::Snap;
-use crate::{State, shell::Holder, surface::root_of};
+use crate::{State, input::kept_in, shell::Holder, surface::root_of};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
 const LOOSE: f64 = 48.;
@@ -30,9 +30,10 @@ pub(super) struct Hold {
 enum Does {
     /// It has not come loose yet.
     Tugs,
-    /// The window's corner is this far from the hand.
-    Carries(Point),
-    Pulls,
+    /// The window's corner is this far from the hand, which has it at this share of its width.
+    Carries(Point, f64),
+    /// Its border at these sides.
+    Pulls(Edges),
 }
 
 /// What the pointer looks like while it pulls.
@@ -95,7 +96,7 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
-        let does = if sides.is_some() { Does::Pulls } else { Does::Tugs };
+        let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });
         self.take_hand(holder);
         if let Some(sides) = sides {
@@ -124,10 +125,63 @@ impl State {
         hold.at = to;
         let (window, from, does) = (hold.window, hold.from, hold.does);
         match does {
-            Does::Pulls => self.pull_to(to),
+            Does::Pulls(_) => self.pull_to(to),
             Does::Tugs => self.tug(window, from, to),
-            Does::Carries(by) => self.carry(window, to, by),
+            Does::Carries(by, _) => self.carry(window, to, by),
         }
+    }
+
+    /// A window in the hand has chosen its size, which it had none of when it came loose. False when it is not in the hand.
+    pub(crate) fn window_fits_hand(&mut self, window: WindowId, size: Size) -> bool {
+        let Some(hold) = self.wm.hold.as_mut().filter(|hold| hold.window == window) else { return false };
+        let Does::Carries(by, share) = &mut hold.does else { return false };
+        *by = Point::new(-(*share * size.width).round(), by.y.max(1. - size.height).round());
+        let (by, at) = (*by, hold.at);
+        self.apply(Command::SetSize { window, size });
+        self.carry(window, at, by);
+        true
+    }
+
+    /// Before a window becomes something else: what the hand does with it is done, as far as it got.
+    pub(crate) fn window_leaves_hand(&mut self, window: WindowId) {
+        if self.wm.hold.as_ref().is_some_and(|hold| hold.window == window) {
+            self.end_mark();
+            self.drop_window();
+        }
+        if self.pulled_size(window).is_some() {
+            self.finish_pull();
+        }
+    }
+
+    /// The displays are about to change. Says where the window in the hand is, for [`State::outputs_changed`].
+    pub(crate) fn outputs_change(&mut self) -> Option<Point> {
+        // The layout takes the windows along from where the hand has them.
+        self.finish_pull();
+        self.held_at()
+    }
+
+    fn held_at(&self) -> Option<Point> {
+        let window = self.desktop.layout().window(self.wm.hold.as_ref()?.window)?;
+        Some(Point::new(window.rect.x, window.rect.y))
+    }
+
+    /// The displays have changed. The pointer is on one of them, and the hand goes on with its window where that has come to.
+    pub(crate) fn outputs_changed(&mut self, before: Option<Point>) {
+        let rects: Vec<_> = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).collect();
+        let (x, y) = before.zip(self.held_at()).map_or((0., 0.), |(was, is)| (is.x - was.x, is.y - was.y));
+        let moved = |at: Point| Point::new(at.x + x, at.y + y);
+        let by_pointer = self.wm.hold.is_none() || self.pointer_has_window();
+        if by_pointer {
+            let at = moved(self.pointer());
+            self.set_pointer(kept_in(&rects, at, at));
+        }
+        let Some(hold) = &mut self.wm.hold else { return };
+        (hold.from, hold.at) = (moved(hold.from), moved(hold.at));
+        let (window, at, does) = (hold.window, hold.at, hold.does);
+        if matches!(does, Does::Pulls(sides) if !self.begin_pull(window, sides, at)) {
+            return self.drop_window();
+        }
+        self.window_dragged(kept_in(&rects, at, at));
     }
 
     /// A window that the desktop gave its place comes loose after a way, in the size it had before and with the hand at the
@@ -145,11 +199,12 @@ impl State {
             return;
         }
         self.apply(Command::Hold(Some(window)));
+        self.keep_corner(window, false, false);
         let Some(size) = self.desktop.layout().window(window).map(|window| window.rect.size()) else { return };
         let share = (from.x - rect.x) / rect.width.max(1.);
         let by = Point::new(-(share * size.width).round(), -(from.y - rect.y).min(size.height - 1.).round());
         if let Some(hold) = &mut self.wm.hold {
-            hold.does = Does::Carries(by);
+            hold.does = Does::Carries(by, share);
         }
         self.carry(window, to, by);
     }
@@ -170,8 +225,8 @@ impl State {
         let Some(hold) = self.end_hold() else { return };
         match hold.does {
             Does::Tugs => {}
-            Does::Pulls => self.end_pull(),
-            Does::Carries(_) => {
+            Does::Pulls(_) => self.end_pull(),
+            Does::Carries(..) => {
                 let output = self.output_at(hold.at);
                 match output.and_then(|output| self.desktop.layout().active_workspace(output)) {
                     Some(on) => self.drop_at(hold.window, on, to),
@@ -203,11 +258,11 @@ impl State {
         let Some(hold) = self.end_hold() else { return false };
         match hold.does {
             Does::Tugs => {}
-            Does::Pulls => {
+            Does::Pulls(_) => {
                 self.pull_to(hold.from);
                 self.end_pull();
             }
-            Does::Carries(_) => self.apply(Command::Hold(None)),
+            Does::Carries(..) => self.apply(Command::Hold(None)),
         }
         true
     }
@@ -215,7 +270,7 @@ impl State {
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
         self.end_mark();
-        if matches!(hold.does, Does::Pulls) {
+        if matches!(hold.does, Does::Pulls(_)) {
             self.set_cursor(CursorImageStatus::default_named());
         }
         self.refresh_pointer();

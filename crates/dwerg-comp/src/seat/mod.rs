@@ -11,10 +11,7 @@ mod fingers;
 mod text_input;
 mod theme;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_layout::{OutputId, Point, View, WindowId};
 use smithay::{
@@ -34,7 +31,6 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
-    process,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -49,9 +45,6 @@ pub(crate) struct Pressed {
     /// None when it was the empty desktop.
     pub client: Option<ClientId>,
     pub first: Serial,
-    pub last: Serial,
-    /// When the last one was, by [`process::since_boot`].
-    pub at: Duration,
 }
 
 /// The one seat.
@@ -378,15 +371,18 @@ impl State {
         pointer.button(self, &event);
         pointer.frame(self);
         if pressed {
+            self.typing_ends();
             self.note_press(pointer.current_focus().as_ref(), event.serial);
         }
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
-        let client = on.and_then(Resource::client).map(|client| client.id());
+        let client = on.and_then(Resource::client);
+        client.iter().for_each(|client| self.client_used(client));
+        let client = client.map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
-        self.seats.pressed = Some(Pressed { client, first, last, at: process::since_boot() });
+        self.seats.pressed = Some(Pressed { client, first });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
@@ -396,8 +392,8 @@ impl State {
 
     /// A button came up that no finger let go of. What the desktop would do for a click or a drop is not done.
     pub(crate) fn button_lost(&mut self, button: u32) {
-        if self.holds(Holder::Button(button)) {
-            self.cancel_drag();
+        if self.holds(Holder::Button(button)) || self.holds_window(Holder::Button(button)) {
+            self.empty_hands();
         }
         self.overview_press_cancelled(|hand| hand == Hand::Button(button));
         self.pointer_button(button, false);
@@ -440,12 +436,20 @@ impl State {
                 self.forget_commits();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
-            keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
+            let mut typed = None;
+            keyboard.input::<(), _>(self, code, state, serial, time, |_, modifiers, key| {
+                typed = Some((key.modified_sym(), *modifiers));
+                FilterResult::Forward
+            });
+            if let Some((key, modifiers)) = typed.filter(|_| pressed) {
+                self.key_typed(key, modifiers);
+            }
             self.look_at_layout();
             self.look_at_num_lock();
             return;
         }
         if pressed {
+            self.typing_ends();
             self.seats.taken_keys.insert(key);
         }
         let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {

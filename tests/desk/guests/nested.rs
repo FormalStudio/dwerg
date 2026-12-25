@@ -24,11 +24,16 @@ pub(crate) struct Nested(Child);
 
 impl Nested {
     pub fn start(desk: &Desk) -> Self {
+        Self::start_with(desk, &[])
+    }
+
+    pub fn start_with(desk: &Desk, variables: &[(&str, &str)]) -> Self {
         let child = Command::new(program("dwerg"))
             .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
             .env("XDG_RUNTIME_DIR", desk.dir())
             .env("WAYLAND_DISPLAY", desk.socket())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
+            .envs(variables.iter().copied())
             .stdin(Stdio::null())
             .spawn()
             .unwrap();

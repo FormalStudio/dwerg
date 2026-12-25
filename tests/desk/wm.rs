@@ -1,5 +1,7 @@
 //! What the user does with windows.
 
+mod hands;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};
@@ -43,6 +45,12 @@ fn pull(desk: &Desk, app: &mut App, window: &Window, (x, y): (f64, f64), edge: R
     app.sync();
     window.toplevel.resize(&app.seat, app.serial(&app.pointer), edge);
     app.sync();
+}
+
+/// The hand goes on with a border, which follows with the frame.
+fn drag(desk: &Desk, x: f64, y: f64) {
+    pointer(desk, x, y);
+    desk.frame();
 }
 
 /// Carries a window somewhere and lets go.
@@ -295,12 +303,12 @@ fn a_border_goes_with_the_hand_and_the_other_side_stays_whatever_size_the_app_ta
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
     pull(&desk, &mut app, &window, (402., 302.), ResizeEdge::TopLeft);
-    pointer(&desk, 302., 252.);
+    drag(&desk, 302., 252.);
     app.sync();
     assert_eq!(asked(&app, &window), (400, 250));
     assert!(app.last(&window.toplevel, "Configure {").unwrap().contains("states"), "it hears that it is pulled");
     // One size and no other until it has answered.
-    pointer(&desk, 202., 202.);
+    drag(&desk, 202., 202.);
     app.sync();
     assert_eq!(asked(&app, &window), (400, 250));
     // It takes whole steps of 60, as a terminal does.
@@ -339,7 +347,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
         (left + width, right)
     }
     pull(&desk, &mut one, &left, (638., 400.), ResizeEdge::Right);
-    pointer(&desk, 738., 400.);
+    drag(&desk, 738., 400.);
     one.sync();
     two.sync();
     assert_eq!((asked(&one, &left).0, asked(&two, &right).0), (740, 540));
@@ -350,7 +358,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
     assert_eq!(border(&desk), (740, 740));
 
     // The second takes its time, and after 100 ms nobody waits for it: it is stretched.
-    pointer(&desk, 838., 400.);
+    drag(&desk, 838., 400.);
     one.sync();
     two.sync();
     answer(&mut one, &left, BLUE);
@@ -358,7 +366,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
     assert_eq!(border(&desk), (740, 740));
     desk.advance(ms(50));
     assert_eq!(border(&desk), (840, 840));
-    pointer(&desk, 938., 400.);
+    drag(&desk, 938., 400.);
     one.sync();
     answer(&mut one, &left, BLUE);
     assert_eq!(border(&desk), (940, 940));
@@ -382,19 +390,19 @@ fn an_app_that_is_gone_or_never_answers_holds_nobody_up() {
     let desk = Desk::start(&["1280x800"]);
     let [(mut one, left), (two, right)] = pair(&desk);
     pull(&desk, &mut one, &left, (638., 400.), ResizeEdge::Right);
-    pointer(&desk, 738., 400.);
+    drag(&desk, 738., 400.);
     one.sync();
     answer(&mut one, &left, BLUE);
     drop((two, right));
     // It is alone now, with room beside it.
     desk.advance(Duration::from_millis(20));
-    pointer(&desk, 838., 400.);
+    drag(&desk, 838., 400.);
     one.sync();
     assert_eq!(asked(&one, &left).0, 840);
     // And when it goes itself, the hand is empty.
     drop((one, left));
     desk.advance(Duration::from_millis(20));
-    pointer(&desk, 900., 400.);
+    drag(&desk, 900., 400.);
     button(&desk, false);
     assert!(desk.report().places.is_empty());
 }

@@ -296,6 +296,9 @@ impl State {
     /// window would, which is around the same middle.
     fn took_size(&mut self, id: WindowId, size: Size) {
         let opens = self.xdg.windows.get_mut(&id).is_some_and(|entry| std::mem::take(&mut entry.sizeless));
+        if opens && self.window_fits_hand(id, size) {
+            return;
+        }
         let layout = self.desktop.layout();
         let area = self.window_output(id).and_then(|output| layout.work_area(output)).filter(|_| opens);
         let Some((area, window)) = area.zip(layout.window(id)) else { return self.answered_late(id, size) };
@@ -307,8 +310,10 @@ impl State {
     fn map_window(&mut self, id: WindowId, size: Size) {
         let Some(mut new) = self.new_window(id, size) else { return };
         let allowed = new.focus && new.listed;
-        new.focus &= self.may_open_in_front(id);
-        let asks = allowed && !new.focus;
+        let token = self.token_of_opening(id);
+        new.focus &= self.may_open_in_front(&new, token.as_ref());
+        // A dialog is seen on its window.
+        let asks = allowed && !new.focus && new.parent.is_none();
         let sizeless = self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
@@ -474,7 +479,11 @@ impl State {
         let before = entry.configures;
         if entry.mapped {
             let Some(mut state) = self.desktop.layout().window(id).map(|window| window.state) else { return };
+            let before = state;
             to(&mut state);
+            if state != before {
+                self.window_leaves_hand(id);
+            }
             let layout = self.desktop.layout();
             let workspace =
                 output.filter(|_| output != self.window_output(id)).and_then(|o| layout.active_workspace(o));

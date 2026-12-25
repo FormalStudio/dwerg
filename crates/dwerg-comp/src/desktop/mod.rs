@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene};
+use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
@@ -202,6 +202,11 @@ impl State {
         if picked {
             self.layers.window_used();
         }
+        if let Command::SetState { window, state } = command
+            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+        {
+            self.window_leaves_hand(window);
+        }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             return if picked {
@@ -257,6 +262,15 @@ impl State {
         }
     }
 
+    /// The corner of a window that stays on its pixel when it gets another size: the upper left one, or the right or the
+    /// lower edge in its place.
+    pub(crate) fn keep_corner(&mut self, window: WindowId, right: bool, bottom: bool) {
+        let node = self.window_node(window).and_then(|node| self.scene.node_mut(node));
+        if let Some(node) = node.filter(|node| node.snap != Snap::Edges) {
+            node.snap = if right || bottom { Snap::SizeFrom { right, bottom } } else { Snap::Size };
+        }
+    }
+
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
         self.apply(Command::SetSize { window: id, size });
@@ -283,7 +297,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node, Snap};
+    use dwerg_scene::{Content, Node};
 
     use super::*;
 

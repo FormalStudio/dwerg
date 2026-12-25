@@ -228,6 +228,7 @@ impl State {
         // What is let go of now belongs to this frame, and plans no other one.
         progress.stage = Stage::Drawn;
         self.release_due(output, shown_at);
+        self.pull_with_frame();
         self.lay_committed();
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.stage = Stage::None;

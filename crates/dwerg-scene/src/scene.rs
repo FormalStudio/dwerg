@@ -420,8 +420,12 @@ impl Sampler<'_> {
         if snap == 0. {
             return At { now, end };
         }
-        let whole = end.0.round();
-        let rest = (whole, if kind == Snap::Size { end.1.round() } else { (end.0 + end.1).round() - whole });
+        let (first, last, length) = (end.0.round(), (end.0 + end.1).round(), end.1.round());
+        let rest = match kind {
+            Snap::Off | Snap::Edges => (first, last - first),
+            Snap::SizeFrom { .. } if axis.from_end => (last - length, length),
+            Snap::Size | Snap::SizeFrom { .. } => (first, length),
+        };
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
         let now = if now == end && snap == 1. {
             rest
@@ -451,13 +455,15 @@ impl Sampler<'_> {
         let snap = if node.snap == Snap::Off { 0. } else { near.into_iter().fold(parent.snap, f64::min) };
         let own = (self.at(&transform.stretch.0), self.at(&transform.stretch.1));
         let stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
-        let mut axis = |start, length, origin, move_by, before: At<f64>, own: At<f64>| {
-            let axis = Axis { start, length, origin, move_by };
+        let (right, bottom) =
+            if let Snap::SizeFrom { right, bottom } = node.snap { (right, bottom) } else { (false, false) };
+        let mut axis = |start, length, origin, move_by, from_end, before: At<f64>, own: At<f64>| {
+            let axis = Axis { start, length, origin, move_by, from_end };
             self.axis(&axis, parent.scale * before, zoom * own, (node.snap, snap))
         };
         let (left, top) = (corner.unwrap_or(&node.rect.x), corner.unwrap_or(&node.rect.y));
-        let x = axis(left, &node.rect.width, transform.origin.x, &transform.x, parent.stretch.0, own.0);
-        let y = axis(top, &node.rect.height, transform.origin.y, &transform.y, parent.stretch.1, own.1);
+        let x = axis(left, &node.rect.width, transform.origin.x, &transform.x, right, parent.stretch.0, own.0);
+        let y = axis(top, &node.rect.height, transform.origin.y, &transform.y, bottom, parent.stretch.1, own.1);
         let origin = At {
             now: Point::new(parent.origin.now.x + x.now.0, parent.origin.now.y + y.now.0),
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
@@ -563,6 +569,8 @@ struct Axis<'a> {
     /// Of the transform, from 0 to 1.
     origin: f64,
     move_by: &'a Value,
+    /// Whether the edge at its end is the one that [`Snap::SizeFrom`] keeps.
+    from_end: bool,
 }
 
 /// The value of the stop a progress is at or has passed, or of the first one. Between two of them also that of the next
@@ -877,6 +885,28 @@ mod tests {
             (node.rect.x, node.rect.y) = ((10. + f64::from(by) / 10.).into(), (20. + f64::from(by) / 7.).into());
             assert_eq!(rect_of(&scene, output, window, Time::ZERO).size(), size, "{by}");
             assert_eq!(rect_of(&scene, output, child, Time::ZERO), rect_of(&scene, output, window, Time::ZERO));
+        }
+    }
+
+    #[test]
+    fn a_window_whose_left_border_is_pulled_keeps_its_right_edge_and_the_size_of_its_picture() {
+        for scale in [1., 1.25, 1.5] {
+            let mut scene = Scene::new();
+            let output = OutputId::new(1).unwrap();
+            let root = scene.set_output(output, (1500, 1000), scale, Color::default());
+            let snap = Snap::SizeFrom { right: true, bottom: false };
+            let content = Content::Color(Color::from_argb(0xff00_ff00).into());
+            let window = Node { snap, ..Node::new(Rect::default(), content) };
+            let window = scene.insert(root, window).unwrap();
+            for left in 0..40 {
+                let left = 100. + f64::from(left);
+                scene.node_mut(window).unwrap().rect = Rect::new(left, 0., 701. - left, 50.).into();
+                let rect = rect_of(&scene, output, window, Time::ZERO);
+                assert_eq!(
+                    (rect.x + rect.width, rect.width),
+                    ((701. * scale).round(), ((701. - left) * scale).round())
+                );
+            }
         }
     }
 

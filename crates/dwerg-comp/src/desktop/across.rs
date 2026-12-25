@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Output, OutputId, Rect, WindowId};
-use dwerg_scene::{Content, Node, NodeId, Scene, Snap, Value};
+use dwerg_scene::{Content, Node, NodeId, Scene, Value};
 
 use super::DesktopState;
 use crate::State;
@@ -57,10 +57,12 @@ impl DesktopState {
         let content = Content::Same(own.node);
         let node = match known {
             Some(node) => node,
-            None => scene.insert(parent, Node { snap: Snap::Size, ..Node::new(Rect::default(), Content::None) })?,
+            None => scene.insert(parent, Node::new(Rect::default(), Content::None))?,
         };
         scene.reparent(node, parent);
+        let snap = scene.node(own.node)?.snap;
         let entry = scene.node_mut(node)?;
+        entry.snap = snap;
         entry.rect = Rect { x: rect.x - x, y: rect.y - y, ..rect }.into();
         entry.content = content;
         let stops = vec![(0., Motion::at(1.)), (GONE, Motion::at(0.))];

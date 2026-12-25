@@ -313,6 +313,27 @@ next frame will be seen.
 * **Sizes are sent, never waited for,** with one exception: the windows at a border under the hand show the last size that all of them have answered, for 100 ms at most.
 * **A plugin's layout is asked with a serial and never waited for.** After 100 ms the question is withdrawn. When the plugin stops, or the shell with it, the core's layout goes on from the arrangement that is there, and no window moves.
 
+## Which window gets the focus
+
+A window that opens is asked when the user asked for it, and it is in front unless something else was used since. The rule
+is in `crates/dwerg-comp/src/wm/asked.rs`.
+
+1. The time is that of its activation token. An app that knows nothing of tokens has the one that it was started with in its
+   environment all the same: the dash, the search and the keys give one to all they start. Without a token, the first window
+   of a new process was asked for when that process began.
+2. With a known time it opens in front, unless a key or a button went down in another app since. Then it opens behind and
+   says that it is ready. Motion and scrolling do not count.
+3. When the time is not known (a portal's dialog, a service that has run for long) it opens in front, unless the user is in
+   the middle of typing: the last thing they did was text, three keys of it within the last two seconds. Enter, a shortcut or
+   a click ends that, and the count begins anew. So `code .` in a terminal brings the editor that runs to the front.
+4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, and the
+   second point still holds.
+5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
+   after it are one start. The app used last has it too, so Ctrl+N works while somebody types.
+6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more.
+
+A token is good for a minute, and a process is new for as long.
+
 ## Window frames
 
 Every window is a rounded shape with a shadow and a hairline, whoever drew it. Package 2N owns this.

@@ -194,9 +194,6 @@ fn check(app: &App) {
     let desk = Desk::with(DeskOptions { outputs: vec!["1280x800".into()], clock: ClockKind::Real, shell: Vec::new() });
     let home = tempfile::tempdir().unwrap();
     let (apps, log) = (root().join("tests/apps"), home.path().join("log"));
-    // They take the clipboard without a window, which would open behind the app that is in use and wait there for the keyboard.
-    let toml = "privacy.allowed-programs = [\"/usr/bin/wl-copy\", \"/usr/bin/wl-paste\"]".into();
-    desk.control(&control::Command::Settings { toml });
     let word =
         |word: &&str| word.replace("HOME", home.path().to_str().unwrap()).replace("APPS", apps.to_str().unwrap());
     let words: Vec<_> = app.command.iter().map(word).collect();
