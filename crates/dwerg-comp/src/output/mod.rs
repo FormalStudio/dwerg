@@ -187,6 +187,7 @@ impl State {
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
         self.share_lid();
+        self.look_at_idle();
     }
 
     /// Makes what clients and the scene know of a display, and gives what the layout is to know.

@@ -192,6 +192,8 @@ fn a_lid_that_was_opened_at_another_terminal_is_open() {
     let seat = Seat::start(&card, "");
     seat.lit(1);
     seat.act(&Do::LockProgram(vec!["sleep".into(), "1000".into()]));
+    // At the other terminal the session's own does not count, and logind would have the machine sleep.
+    let _holds = Holds::start("handle-lid-switch", "block");
     let mut lid = Device::lid("lid");
     run("udevadm", &["settle"]);
     seat.act(&Do::Settings { toml: "[power]\nlid-docked = \"lock\"".into() });

@@ -8,6 +8,7 @@ mod busy;
 mod driver;
 mod hands;
 mod hotplug;
+mod idle;
 mod lock;
 mod power;
 mod scanout;
