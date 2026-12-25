@@ -1,6 +1,9 @@
 //! The settings file, and what follows from it while the desktop runs.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+#[path = "../../crates/dwerg-settings/tests/gnome/program.rs"]
+mod program;
+
+use std::{fs, path::Path};
 
 use dwerg_test::{Desk, Image, golden};
 
@@ -179,8 +182,8 @@ fn the_clock_follows_the_file() {
 fn the_shell_of_a_session_tells_gtk_and_the_end_gives_back() {
     let folder = tempfile::tempdir().unwrap();
     let path = |name: &str| folder.path().join(name).display().to_string();
-    fs::write(path("dconf"), include_str!("../../crates/dwerg-settings/tests/gnome/dconf.sh")).unwrap();
-    fs::set_permissions(path("dconf"), fs::Permissions::from_mode(0o755)).unwrap();
+    let dconf = include_str!("../../crates/dwerg-settings/tests/gnome/dconf.sh");
+    program::program(&folder.path().join("dconf"), dconf);
     let key = |name: &str| fs::read_to_string(folder.path().join("store/org/gnome/desktop/interface").join(name)).ok();
     let system = format!("{}:/usr/bin:/bin", folder.path().display());
     let environment = [

@@ -11,11 +11,14 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import io
+import json
+import os
 import re
 import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 from PIL import Image, ImageChops
@@ -53,6 +56,25 @@ PARTS = {
     "portal": "busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings "
               "ReadOne ss org.freedesktop.appearance color-scheme",
 }
+
+# What a user of GNOME may have there. DWERG_GNOME_VALUES names a file with other ones, as `dconf dump /org/gnome/` writes it.
+VALUES = """[desktop/interface]
+accent-color='green'
+color-scheme='prefer-dark'
+cursor-size=32
+document-font-name='Adwaita Sans 12'
+gtk-theme='Adwaita-dark'
+monospace-font-name='Adwaita Mono 12'
+
+[desktop/wm/preferences]
+button-layout='close:appmenu'
+
+[desktop/peripherals/mouse]
+double-click=350
+
+[desktop/sound]
+event-sounds=false
+"""
 
 
 def load(name, path):
@@ -104,6 +126,10 @@ class Machine:
         """A shell of the user's that belongs to no login. Its answer, also when it fails."""
         done = subprocess.run([*self.guest.ssh, f"runuser -u lab -- env {BUS} sh"], input=script, capture_output=True, text=True)
         return done.stdout.strip()
+
+    def put(self, text, path):
+        """A file of the user's."""
+        subprocess.run([*self.guest.ssh, f"runuser -u lab -- tee {path} >/dev/null"], input=text, text=True, check=True)
 
     def type_password(self, session):
         """As a person does it, up to the last key."""
@@ -612,6 +638,106 @@ def a_first_login(m):
     log_in("GNOME", chooses=False)
 
 
+def toml(value):
+    """A value of a settings file."""
+    if isinstance(value, dict):
+        return "{ " + ", ".join(f"{json.dumps(key)} = {toml(one)}" for key, one in value.items()) + " }"
+    return "[" + ", ".join(map(toml, value)) + "]" if isinstance(value, list) else json.dumps(value, ensure_ascii=False)
+
+
+def gnome_has_its_settings_back(m):
+    """GNOME's values go over into Dwerg's settings, GTK's apps follow those, and GNOME has its own again however Dwerg ends."""
+    file = "~/.config/dwerg/settings.toml"
+    values = os.environ.get("DWERG_GNOME_VALUES")
+    m.put(Path(values).read_text() if values else VALUES, "/tmp/values")
+    m.put((REPO / "dev/vm/gtk-says").read_text(), "/tmp/gtk-says")
+    m.user("dconf load /org/gnome/ </tmp/values")
+    m.log_in("gnome")
+    lab.Session(m.guest, {}, m.log).shot("gnome-before")
+    said = m.user("dwerg-import --write 2>&1; echo; echo status $?")
+    (OUT / "import").write_text(said + "\n\n" + m.user(f"cat {file}"))
+    m.user("gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
+    before = m.user("dconf dump /")
+    (OUT / "dconf-before").write_text(before)
+    imported = tomllib.loads(m.user(f"cat {file}"))
+
+    def change(**appearance):
+        scale = appearance.pop("scale", None)
+        new = {name: dict(section) if isinstance(section, dict) else section for name, section in imported.items()}
+        new["appearance"] = new.get("appearance", {}) | appearance
+        if scale:
+            new["fonts"] = new.get("fonts", {}) | {"scale": scale}
+        m.put("\n".join(f"{json.dumps(name)} = {toml(section)}" for name, section in new.items()) + "\n", "/tmp/settings.toml")
+        m.user(f"cp /tmp/settings.toml {file}.new && mv {file}.new {file}")
+
+    def says(kind):
+        text = m.user(f"cat /tmp/gtk{kind}.json")
+        return json.loads(text) if text else {}
+
+    def until(what, holds):
+        deadline = time.time() + 20
+        while not holds(says(3), says(4)):
+            assert time.time() < deadline, f"{what}: {says(3)} {says(4)}\n{m.user('dconf dump /org/gnome/desktop/interface/')}"
+            time.sleep(0.2)
+
+    def accent():
+        # The apps have it when the portal has `accent-color` of `org.freedesktop.appearance`, which GTK's has not.
+        return m.user("busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings "
+                      "ReadOne ss org.gnome.desktop.interface accent-color").split('"')[1]
+
+    def picture(name):
+        view = lab.Session(m.guest, {}, m.log)
+        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+        view.shot(name)
+
+    def a_power_cut(m):
+        # Not even the end of the session's units comes to that.
+        m.guest.root("systemctl kill --signal KILL user@1000.service; pkill -KILL -u lab; true")
+
+    for end in (a_logout, the_end_of_the_compositor, the_end_of_the_login, a_power_cut):
+        name = end.__name__.replace("_", "-")
+        m.log_in("dwerg")
+        for kind in (3, 4):
+            m.user(f"rm -f /tmp/gtk{kind}.json; systemd-run --user --quiet --collect --unit=gtk{kind} python3 /tmp/gtk-says {kind} /tmp/gtk{kind}.json")
+        dpi = 96 * 1024
+        until("the apps start", lambda three, four: three and four)
+        if end is a_logout:
+            lab.say("as imported:", says(3), says(4))
+            picture("dwerg-imported")
+        change(style="light", accent="orange", scale=1.0)
+        until("light", lambda three, four: "dark" not in three["gtk-theme-name"].lower() and not four["dark"])
+        assert accent() == "orange"
+        if end is a_logout:
+            picture("dwerg-light")
+        change(style="dark", accent="purple", scale=1.5)
+        until("dark", lambda three, four: "dark" in three["gtk-theme-name"].lower() and four["dark"]
+              and three["gtk-xft-dpi"] == four["gtk-xft-dpi"] == dpi * 1.5)
+        assert accent() == "purple"
+        if end is a_logout:
+            picture("dwerg-dark")
+        during = m.user("dconf dump /")
+        (OUT / f"dconf-during-{name}").write_text(during)
+        assert during != before
+        end(m)
+        m.wait_for_login_screen()
+        if end is a_power_cut:
+            m.guest.root("systemctl restart user@1000.service; until systemctl --user -M lab@ is-active -q default.target; do sleep .1; done")
+            assert m.user("dconf dump /") == during, "someone was quicker than the test"
+            m.log_in("gnome")
+            m.until("they are back", "[ ! -e ~/.local/state/dwerg/gnome-before.toml ]")
+        else:
+            m.until("its units are gone", "! systemctl --user is-active -q dwerg-leader.service graphical-session.target")
+        after = m.user("dconf dump /")
+        (OUT / f"dconf-after-{name}").write_text(after)
+        ours = [set(text.splitlines()) for text in (before, after)]
+        lab.say(f"{name}: lost {sorted(ours[0] - ours[1])}, new {sorted(ours[1] - ours[0])}")
+        assert end is a_power_cut or after == before
+    lab.Session(m.guest, {}, m.log).shot("gnome-after")
+    m.user("gnome-session-quit --logout --no-prompt")
+    m.wait_for_login_screen()
+
+
 def the_lock_asks_the_pam_of_the_system(m):
     """The lock that is shipped, with the services that are, and the account of the image. Each round begins with a new lock."""
     m.log_in("dwerg")
@@ -699,7 +825,7 @@ def the_lock_asks_the_pam_of_the_system(m):
 
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
-         gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
+         gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
          what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system]
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
