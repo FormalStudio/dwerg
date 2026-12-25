@@ -1,7 +1,7 @@
-use crate::OutputId;
+use crate::{OutputId, Tiling};
 
-/// The settings `workspaces.*` and which output is the first one.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The settings `workspaces.*` and `tiling.*`, and which output is the first one.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     /// `workspaces.count`.
     pub count: Count,
@@ -14,6 +14,8 @@ pub struct Rules {
     /// number that stays. A pin is soft: while its output is not connected, the workspace is on the primary one, and it
     /// goes back when the output does.
     pub pins: Vec<Pin>,
+    /// How windows are laid out.
+    pub tiling: Tiling,
 }
 
 /// How many workspaces there are.
