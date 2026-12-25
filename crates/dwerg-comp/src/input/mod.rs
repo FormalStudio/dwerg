@@ -206,6 +206,7 @@ impl State {
                 true
             }
             Some(Does::Command(command)) if over <= Works::InOverview => {
+                self.end_choice(false);
                 self.run_command(&command);
                 true
             }
