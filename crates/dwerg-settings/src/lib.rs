@@ -28,6 +28,7 @@ mod pins;
 mod read;
 mod record;
 mod sections;
+mod startups;
 mod watch;
 mod write;
 
@@ -42,7 +43,8 @@ pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
     reference,
 };
-pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme};
+pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Overview, Privacy, Scheme};
+pub use startups::{Startup, Startups};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 
@@ -90,6 +92,8 @@ record::table! {
         pub clock: Clock,
         /// The dash and the dock.
         pub dock: Dock,
+        /// All windows at once, with the dash and the search.
+        pub overview: Overview,
     }
 }
 

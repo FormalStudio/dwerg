@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use crate::record::{Colour, Plugin, choices, table};
+use crate::record::{Applies, Colour, Plugin, choices, table};
 
 fn list(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -101,6 +101,14 @@ table! {
         pub running: bool = true => Bar / Advanced: "Running Apps" { words: "dash open" },
         /// The largest size of an icon in pixels, or GNOME's.
         pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), unit: "px", words: "dash" },
+    }
+
+    /// All windows at once, with the dash and the search.
+    pub struct Overview {
+        /// Whether a login begins in it, and not on the desktop.
+        pub at_login: bool = false => Workspaces / Shown: "Show the Overview at Login" {
+            words: "activities startup log in", applies: Applies::NextLogin,
+        },
     }
 
     /// Who may do what others may not.
