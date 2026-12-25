@@ -126,6 +126,16 @@
       </description>
     </request>
 
+    <request name="trying">
+      <description summary="somebody tries to get in">
+        No other try may begin for so long, since a wrong one has to wait. If this process ends before then, the next
+        one finds what is left of it in DWERG_LOCK_WAIT, in milliseconds. 0 says that the try is over. More than a
+        minute counts as a minute, unless PAM named the time.
+      </description>
+      <arg name="milliseconds" type="uint"/>
+      <arg name="named" type="uint" summary="1 when PAM named the time"/>
+    </request>
+
     <event name="covered">
       <description summary="every output shows the lock">
         Or a plain screen where it has no surface yet. Sent again after an output was added. Sleep waits for it.

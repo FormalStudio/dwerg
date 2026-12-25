@@ -56,6 +56,8 @@ pub(super) struct LockProcess {
     slow: u32,
     /// When it ended, within the last minute.
     ends: Vec<Time>,
+    /// Until when no try may begin, also in the next one. The end of a process is no way around a wait.
+    tries: Option<Time>,
 }
 
 impl LockProcess {
@@ -106,6 +108,8 @@ impl State {
         let lock = &self.lock.process;
         let Some((program, arguments)) = lock.command.split_first() else { return Ok(()) };
         let mut command = Command::new(program);
+        let wait = lock.tries.map_or(Duration::ZERO, |until| until.max(self.now()) - self.now());
+        command.env("DWERG_LOCK_WAIT", wait.as_millis().to_string());
         let (mut child, ours) = process::start_client(command.args(arguments), &lock.display)?;
         let pid = child.id();
         let process = match watched(&child) {
@@ -134,6 +138,13 @@ impl State {
         self.insert_client(ours, Kind::Lock);
         self.wait_for_lock(self.longer(COMES), "it shows nothing");
         Ok(())
+    }
+
+    /// Somebody tries to get in, and no other try begins for so long.
+    pub(super) fn lock_tries(&mut self, time: Duration, named: bool) {
+        // A wrong number must not keep the user out. PAM counts in microseconds and can name no more than an hour or so.
+        let most = if named { Duration::from_micros(u32::MAX.into()) } else { MINUTE };
+        self.lock.process.tries = Some(self.now() + time.min(most));
     }
 
     fn longer(&self, time: Duration) -> Duration {
@@ -188,6 +199,7 @@ impl State {
     /// The user is in again, and the process has nothing more to do.
     pub(super) fn lock_ends(&mut self) {
         self.lock.process.ends.clear();
+        self.lock.process.tries = None;
         self.lock.process.slow = 0;
         self.lock.process.asked = false;
         if let Some(next) = self.lock.process.next.take() {

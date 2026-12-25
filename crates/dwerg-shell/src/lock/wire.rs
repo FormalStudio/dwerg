@@ -1,6 +1,9 @@
 //! What the lock and the process of a PAM conversation say to each other, over a socket pair: a letter, a length and a text.
 
-use std::io::{self, Read, Write};
+use std::{
+    io::{self, Read, Write},
+    time::Duration,
+};
 
 use zeroize::Zeroizing;
 
@@ -26,6 +29,8 @@ pub enum Said {
     Tells(String),
     /// Something that went wrong.
     Warns(String),
+    /// It is not the user, and that is said only after so long.
+    Waits(Duration),
     /// It is the user.
     Right,
     /// It is not, or it was not found out.
@@ -76,7 +81,12 @@ impl Order {
 
 impl Said {
     pub fn write(&self, mut to: impl Write) -> io::Result<()> {
+        let number;
         let (letter, text) = match self {
+            Self::Waits(time) => {
+                number = time.as_millis().to_string();
+                (b'd', number.as_str())
+            }
             Self::Asks { text, echo: false } => (b'p', text.as_str()),
             Self::Asks { text, echo: true } => (b'e', text.as_str()),
             Self::Tells(text) => (b't', text.as_str()),
@@ -96,6 +106,7 @@ impl Said {
             b'e' => Self::Asks { text, echo: true },
             b't' => Self::Tells(text),
             b'w' => Self::Warns(text),
+            b'd' => Self::Waits(Duration::from_millis(text.parse().map_err(|_| io::ErrorKind::InvalidData)?)),
             b'r' => Self::Right,
             b'n' => Self::Wrong,
             b'u' => Self::Unavailable(text),
@@ -116,6 +127,7 @@ mod tests {
             asks(false),
             Said::Tells("a".into()),
             Said::Warns(String::new()),
+            Said::Waits(Duration::from_millis(u32::MAX.into())),
             Said::Right,
             Said::Wrong,
             Said::Unavailable("b".into()),
@@ -139,6 +151,6 @@ mod tests {
         for bytes in [&b"x\0\0"[..], b"a\x02\0\xff\xff", b"a\x02\0a", b"a\xff\xff", b"b", b""] {
             assert!(Order::read(bytes).is_err(), "{bytes:?}");
         }
-        assert!(Said::of(b'a', b"").is_err());
+        assert!(Said::of(b'a', b"").is_err() && Said::of(b'd', b"-1").is_err());
     }
 }

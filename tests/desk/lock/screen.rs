@@ -1,7 +1,12 @@
 //! The lock that is shipped, `dwerg-shell --lock`, with PAM services of the tests' own. They are written into the container's
 //! `/etc/pam.d`, so nothing here asks a real account.
 
-use std::{collections::BTreeSet, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Image, golden, program, root};
@@ -27,12 +32,18 @@ struct Lock {
 fn install() {
     assert_eq!(std::env::var("DWERG_DEV").as_deref(), Ok("1"), "these run in the build container only, for /etc/pam.d");
     let script = root().join("tests/desk/lock/proof.sh");
-    let service = |options: &str, proof: &str| {
+    let proves = script.display();
+    // One word has PAM wait for longer than anything may hang: 24 s, and up to a half less or more.
+    let waits = format!(
+        "auth [success=1 default=ignore] pam_exec.so quiet expose_authtok {proves} late\nauth optional pam_faildelay.so delay=24000000\n"
+    );
+    let service = |options: &str, proof: &str, waits: &str| {
         let asks = format!("auth [success=done default=ignore] pam_exec.so quiet stdout {options}");
         // The account is one that may not log in any more, and its user is still let in again.
-        format!("{asks} {} {proof}\nauth required pam_deny.so\naccount required pam_deny.so\n", script.display())
+        format!("{asks} {proves} {proof}\n{waits}auth required pam_deny.so\naccount required pam_deny.so\n")
     };
-    for (name, text) in [("dwerg", service("expose_authtok", "password")), ("dwerg-fingerprint", service("", "finger"))]
+    for (name, text) in
+        [("dwerg", service("expose_authtok", "password", &waits)), ("dwerg-fingerprint", service("", "finger", ""))]
     {
         let file = Path::new("/etc/pam.d").join(name);
         // Other tests read it at the same time.
@@ -160,6 +171,41 @@ fn a_wrong_password_a_pam_that_hangs_and_one_that_crashes_leave_the_way_in_open(
     tap(&lock.desk, ENTER);
     lock.opens();
     assert_eq!(lock.readers().len(), 1, "one conversation for all of the lock");
+}
+
+/// Whatever is done to a try, the next one waits until that is over.
+fn waits(word: &str, seconds: u64, meanwhile: impl Fn(&mut Lock)) {
+    let mut lock = Lock::start();
+    lock.write(word);
+    let written = lock.rest();
+    let begin = Instant::now();
+    tap(&lock.desk, ENTER);
+    lock.desk.until("PAM looks at it", |_| lock.desk.capture(1) != written);
+    meanwhile(&mut lock);
+    lock.write("right");
+    tap(&lock.desk, ENTER);
+    lock.opens();
+    assert!(begin.elapsed() > Duration::from_secs(seconds), "the next try did not wait: {:?}", begin.elapsed());
+}
+
+#[test]
+fn escape_is_no_way_around_the_wait_after_a_wrong_password() {
+    waits("hold", 4, |lock| tap(&lock.desk, ESCAPE));
+}
+
+#[test]
+fn a_wait_of_pams_own_is_as_long_as_it_says() {
+    waits("late", 12, |lock| tap(&lock.desk, ESCAPE));
+}
+
+#[test]
+fn the_end_of_the_lock_is_no_way_around_the_wait() {
+    waits("hold", 9, |lock| {
+        let old = lock.pid;
+        kill_process(Pid::from_raw(old as i32).unwrap(), Signal::KILL).unwrap();
+        lock.desk.until("another one is there", |report| report.lock.is_some_and(|pid| pid != old));
+        lock.pid = lock.shows();
+    });
 }
 
 #[test]

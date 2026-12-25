@@ -11,7 +11,10 @@ mod talk;
 mod view;
 mod wire;
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use dwerg_services::clock::{ClockFormat, Ticks, locale};
 use dwerg_settings::{Hours, Settings};
@@ -34,6 +37,13 @@ use crate::{
 
 /// The time comes back after so long without a key, and what was written is gone.
 const LEFT_ALONE: Duration = Duration::from_secs(120);
+/// How long PAM can look at an answer before Escape ends it. Sooner, that would be the way around the wait after a wrong one,
+/// and around what counts the tries.
+const HANGS: Duration = Duration::from_secs(10);
+/// How much longer than PAM's own wait it is waited for.
+const LATE: Duration = Duration::from_secs(1);
+/// For how many milliseconds no try may begin, from the compositor: one can have been under way when the last process ended.
+const WAIT: &str = "DWERG_LOCK_WAIT";
 /// The reader of a lock that was ended just now can still be taken, so it is asked once more after this.
 const READER: Duration = Duration::from_secs(2);
 
@@ -78,6 +88,12 @@ struct Lock {
     warned: bool,
     notes: Notes,
     password: Option<Talk>,
+    /// Until when PAM may look at the answer it has.
+    looks_until: Instant,
+    /// The one that looked at an answer when the user left it.
+    left: Option<Talk>,
+    /// While this is there no try begins. It ends the one that was left when that hangs.
+    patience: Option<Task<()>>,
     finger: Option<Talk>,
     /// Runs out when nobody is there any more.
     alone: Option<Task<()>>,
@@ -101,6 +117,9 @@ pub fn start(settings: &Settings, cx: &mut App) {
         warned: false,
         notes: Notes::default(),
         password: None,
+        looks_until: Instant::now(),
+        left: None,
+        patience: None,
         finger: None,
         alone: None,
     });
@@ -116,7 +135,12 @@ pub fn start(settings: &Settings, cx: &mut App) {
     })
     .detach();
     cover(&lock, cx);
+    let wait =
+        std::env::var(WAIT).ok().and_then(|wait| wait.parse().ok()).map_or(Duration::ZERO, Duration::from_millis);
     lock.update(cx, |lock, cx| {
+        if !wait.is_zero() {
+            lock.be_patient(wait, cx);
+        }
         lock.tick(cx);
         lock.read_finger(true, cx);
     });
@@ -202,20 +226,60 @@ impl Lock {
         cx.notify();
     }
 
-    /// Back to the time. A conversation that hangs ends by it, so that the next one can begin.
+    /// Back to the time. A conversation that hangs ends some time after it, so that the next one can begin.
     fn leave(&mut self, cx: &mut Context<Self>) {
         self.secret.clear();
-        if matches!(self.stage, Stage::Begins | Stage::Looks) {
-            self.password = None;
-            self.stage = Stage::Rest;
+        match self.stage {
+            Stage::Begins => {
+                self.password = None;
+                self.stage = Stage::Rest;
+            }
+            Stage::Looks => {
+                self.left = self.password.take();
+                self.stage = Stage::Rest;
+                self.be_patient(self.looks_until.saturating_duration_since(Instant::now()), cx);
+            }
+            Stage::Rest | Stage::Asks { .. } => {}
         }
         (self.prompt, self.entered, self.alone) = (false, false, None);
         self.notes.password = None;
         cx.notify();
     }
 
+    /// Lets no try begin for so long, or until the one that was given up is done.
+    fn be_patient(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        self.patience = Some(cx.spawn(async move |lock, cx| {
+            cx.background_executor().timer(wait).await;
+            lock.update(cx, |lock, cx| lock.left_ended(cx)).ok();
+        }));
+    }
+
+    /// PAM has so long for the answer, and so has the next process if this one ends.
+    fn looks_for(&mut self, time: Duration, named: bool, cx: &mut Context<Self>) {
+        self.looks_until = Instant::now() + time;
+        if self.left.is_some() {
+            self.be_patient(time, cx);
+        }
+        if let Err(error) = surface::trying(time, named, cx) {
+            tracing::error!("the compositor does not hear of a try: {error:#}");
+        }
+    }
+
+    /// The one that was given up is done, or never will be. What was written since then is for the next.
+    fn left_ended(&mut self, cx: &mut Context<Self>) {
+        (self.left, self.patience) = (None, None);
+        if self.stage == Stage::Begins {
+            self.begin(cx);
+        }
+        cx.notify();
+    }
+
     /// Begins a try, in the process there is.
     fn begin(&mut self, cx: &mut Context<Self>) {
+        if self.patience.is_some() {
+            self.stage = Stage::Begins;
+            return;
+        }
         if self.password.is_none() {
             let talk = match Talk::start(Proof::Password) {
                 Ok(talk) => talk,
@@ -229,9 +293,24 @@ impl Lock {
                 loop {
                     let said = listener.next().await;
                     let ends = said.is_err();
-                    // One that was given up says nothing more to anybody: its socket is this listener's alone.
                     let heard = lock.update(cx, |lock, cx| {
-                        let current = lock.password.as_ref().is_some_and(|talk| talk.is_heard_by(&listener));
+                        let is = |talk: &Option<Talk>| talk.as_ref().is_some_and(|talk| talk.is_heard_by(&listener));
+                        if is(&lock.left) {
+                            // Of one that was given up only the end counts, also when it was right.
+                            match said {
+                                Ok(Said::Asks { .. } | Said::Tells(_) | Said::Warns(_)) => return true,
+                                Ok(Said::Waits(time)) => {
+                                    lock.looks_for(time + LATE, true, cx);
+                                    return true;
+                                }
+                                _ => {
+                                    lock.looks_for(Duration::ZERO, false, cx);
+                                    lock.left_ended(cx);
+                                    return false;
+                                }
+                            }
+                        }
+                        let current = is(&lock.password);
                         match said {
                             _ if !current => return false,
                             Ok(said) => lock.password_said(said, cx),
@@ -271,6 +350,9 @@ impl Lock {
     /// A try is over and did not let anybody in.
     fn ended(&mut self, why: SharedString, cx: &mut Context<Self>) {
         self.secret.clear();
+        if self.stage == Stage::Looks {
+            self.looks_for(Duration::ZERO, false, cx);
+        }
         (self.stage, self.entered) = (Stage::Rest, false);
         if !self.warned {
             self.notes.password = Some(why);
@@ -287,6 +369,7 @@ impl Lock {
         match self.stage {
             Stage::Asks { .. } => {
                 self.stage = Stage::Looks;
+                self.looks_for(HANGS, false, cx);
                 let answer = Order::Answer(self.secret.take());
                 self.send(&answer, cx);
             }
@@ -314,6 +397,7 @@ impl Lock {
                 self.notes.password = Some(text.into());
                 self.warned = true;
             }
+            Said::Waits(time) => self.looks_for(time + LATE, true, cx),
             Said::Right => return self.unlock(cx),
             Said::Wrong => self.ended(words::LOCK_WRONG.into(), cx),
             Said::Unavailable(why) => self.ended(why.into(), cx),
@@ -372,6 +456,7 @@ impl Lock {
                 self.unlock(cx);
                 false
             }
+            Said::Waits(_) => true,
             // A reader has no questions.
             Said::Asks { .. } | Said::Wrong | Said::Unavailable(_) => {
                 self.finger_ended(Some(words::FINGER_WRONG.into()), cx);

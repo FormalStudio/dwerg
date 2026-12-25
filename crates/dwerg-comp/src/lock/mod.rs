@@ -4,7 +4,7 @@
 
 mod process;
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_layout::OutputId;
 use dwerg_protocol::server::dwerg_lock_v1::{self, DwergLockV1};
@@ -212,6 +212,11 @@ impl Dispatch2<DwergLockV1, State> for LockObject {
         _: &mut DataInit<'_, State>,
     ) {
         // One of an earlier lock can still be on its way out.
+        if let dwerg_lock_v1::Request::Trying { milliseconds, named } = request
+            && state.lock.client == Some(client.id())
+        {
+            state.lock_tries(Duration::from_millis(milliseconds.into()), named != 0);
+        }
         if matches!(request, dwerg_lock_v1::Request::Unlock) && state.lock.client == Some(client.id()) {
             state.end_lock();
             state.lock_ends();

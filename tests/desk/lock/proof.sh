@@ -1,10 +1,15 @@
 #!/bin/sh
 # What pam_exec asks in the tests of the lock, as `proof.sh password` with the password at standard input or as `proof.sh
 # finger`. The reader does what a file named after the lock's process says.
+if [ "$1" = late ]; then
+    [ "$(cat)" != late ]
+    exit
+fi
 if [ "$1" = password ]; then
     case $(cat) in
     right) exit 0 ;;
     hang) exec sleep 1000 ;;
+    hold) sleep 4 ;;
     crash) kill -KILL "$PPID" ;;
     noon) echo "This account is closed until noon." ;;
     esac

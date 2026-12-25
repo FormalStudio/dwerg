@@ -4,11 +4,12 @@
 //! The conversation with libpam is from FormalShell's `fs-auth`, copyright (c) 2026 Kyan de Sutter, under the MIT licence.
 
 use std::{
-    ffi::{CStr, CString, c_char, c_int, c_void},
+    ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
     io,
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
     ptr,
+    time::Duration,
 };
 
 use clap::ValueEnum;
@@ -108,6 +109,11 @@ fn attempt(proof: Proof, user: &CStr, wire: &UnixStream) -> Said {
     }
     // SAFETY: the handle is from `pam_start`, and is ended once, after its last use.
     unsafe {
+        let waits: unsafe extern "C" fn(c_int, c_uint, *mut c_void) = wait;
+        // Without it PAM waits by itself, and the lock takes that for a module that hangs when it is long.
+        if sys::pam_set_item(handle, sys::PAM_FAIL_DELAY, waits as *const c_void) != sys::PAM_SUCCESS {
+            tracing::warn!("PAM does not say how long it waits after a wrong answer");
+        }
         let mut last = sys::pam_authenticate(handle, 0);
         let said = said(last, meaning(handle, last));
         tracing::info!("{service}: {}", meaning(handle, last));
@@ -190,6 +196,20 @@ unsafe fn drop_replies(replies: *mut sys::pam_response, count: usize) {
         }
         libc::free(replies.cast());
     }
+}
+
+/// PAM has found out what it can, and its modules have counted the try. A wrong one has to wait for `micros` now.
+unsafe extern "C" fn wait(status: c_int, micros: c_uint, data: *mut c_void) {
+    if status == sys::PAM_SUCCESS || micros == 0 || data.is_null() {
+        return;
+    }
+    let time = Duration::from_micros(micros.into());
+    // SAFETY: `data` is what `attempt` gave PAM.
+    let wire: &UnixStream = unsafe { *data.cast::<&UnixStream>() };
+    if let Err(error) = Said::Waits(time).write(wire) {
+        tracing::warn!("the lock does not hear of a wait: {error}");
+    }
+    std::thread::sleep(time);
 }
 
 unsafe extern "C" fn converse(

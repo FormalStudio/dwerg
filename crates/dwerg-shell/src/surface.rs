@@ -6,7 +6,7 @@
 //!
 //! The model of the desktop comes from [`desktop`].
 
-use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll};
+use std::{cell::RefCell, collections::HashMap, fmt, future::poll_fn, rc::Rc, task::Poll, time::Duration};
 
 use anyhow::{Context as _, anyhow};
 use dwerg_protocol::client::{
@@ -256,6 +256,19 @@ pub fn unlock(cx: &mut App) -> anyhow::Result<()> {
     let lock = wayland.shell.get_lock(&wayland.queue, ());
     lock.unlock();
     wayland_flush(&lock);
+    Ok(())
+}
+
+/// Has the compositor let the next process of the lock begin no try for so long, should this one end before it says that the
+/// try is over: with a time of nothing. `named` when PAM says how long.
+pub fn trying(time: Duration, named: bool, cx: &mut App) -> anyhow::Result<()> {
+    let link = cx.default_global::<Link>().clone();
+    let link = link.0.borrow();
+    let wayland = link.wayland.as_ref().context("the first surface has to be opened before this")?;
+    let lock = wayland.shell.get_lock(&wayland.queue, ());
+    lock.trying(u32::try_from(time.as_millis()).unwrap_or(u32::MAX), named.into());
+    wayland_flush(&lock);
+    lock.destroy();
     Ok(())
 }
 
