@@ -28,6 +28,25 @@ table! {
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
     }
+
+    /// The switcher of apps and windows.
+    pub struct Switcher {
+        /// What Alt+Tab goes through.
+        pub alt_tab: Through = Through::Apps => Windows / Shown: "Alt+Tab" { words: "switcher applications windows group" },
+        /// What Super+Tab goes through.
+        pub super_tab: Through = Through::Apps => Windows / Shown: "Super+Tab" {
+            words: "switcher applications windows group",
+        },
+        /// The workspaces whose windows are in it, or all of them for apps and the ones in view for windows.
+        pub workspace: Option<Reach> = None => Windows / Shown: "Workspaces in the Switcher" {
+            words: "alt tab super current all", gnome: &["org.gnome.shell.app-switcher current-workspace-only"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "current" } else { "all" }.into())),
+        },
+        /// The display it opens on.
+        pub display: Appears = Appears::Primary => Windows / Advanced: "Display of the Switcher" {
+            words: "alt tab super monitor screen",
+        },
+    }
 }
 
 choices! {
@@ -35,6 +54,30 @@ choices! {
     pub enum Gnome {
         /// As GNOME has it.
         Gnome = "gnome": "Like GNOME",
+    }
+
+    /// What the switcher goes through.
+    pub enum Through {
+        /// Apps, each with its windows.
+        Apps = "apps": "Apps",
+        /// Every window by itself.
+        Windows = "windows": "Windows",
+    }
+
+    /// Of which workspaces the switcher has the windows.
+    pub enum Reach {
+        /// Every one.
+        All = "all": "All Workspaces",
+        /// The one that each display shows.
+        Current = "current": "Current Workspace",
+    }
+
+    /// Where the switcher opens.
+    pub enum Appears {
+        /// On the primary display.
+        Primary = "primary": "Primary Display",
+        /// Where the pointer is.
+        Pointer = "pointer": "Display with the Pointer",
     }
 
     /// Which buttons a title bar has.

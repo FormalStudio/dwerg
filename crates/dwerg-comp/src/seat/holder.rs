@@ -1,6 +1,8 @@
-//! The button, the finger or the keys that hold something on the screen.
+//! The button, the finger or the keys that hold something on the screen. A pen does it as the pointer's button that it is
+//! to an app that knows no tablets.
 
 use dwerg_layout::Point;
+use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use smithay::{
     backend::input::TouchSlot,
     reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
@@ -19,8 +21,8 @@ pub(crate) enum Holder {
 }
 
 impl State {
-    /// The button or the finger that went down with a serial, where that was, and where it is now. None when it did not go
-    /// down on a surface of the client that `asks`.
+    /// The button, the finger or the part of a pen that went down with a serial, where that was, and where it is now. None
+    /// when it did not go down on a surface of the client that `asks`.
     pub(crate) fn holder_of(&self, serial: Serial, asks: &WlSurface) -> Option<(Holder, Point, Point)> {
         let own = |on: Option<&WlSurface>| on.is_some_and(|on| on.id().same_client_as(&asks.id()));
         let pointer = self.seats.pointer_handle().filter(|pointer| pointer.has_grab(serial));
@@ -34,6 +36,9 @@ impl State {
                 self.pointer(),
             ));
         }
+        if let Some((button, at, on)) = self.tool_of(serial) {
+            return own(on).then(|| (Holder::Button(button), at, self.pointer()));
+        }
         self.finger_of(serial).filter(|(_, _, on)| own(*on)).map(|(finger, at, _)| (Holder::Finger(finger), at, at))
     }
 
@@ -46,6 +51,9 @@ impl State {
             (Holder::Button(_) | Holder::Keys, None) => {}
             (Holder::Finger(_), _) => self.lose_fingers(),
         }
+        if !matches!(holder, Holder::Finger(_)) {
+            self.take_tool();
+        }
         self.refresh_pointer();
         self.look_below_pointer();
         if !matches!(holder, Holder::Finger(_)) {
@@ -53,8 +61,8 @@ impl State {
         }
     }
 
-    /// Whatever is held goes back, a window as well. False when nothing is.
+    /// Whatever is held goes back, a window as well, and a switch ends where it began. False when there is nothing.
     pub(crate) fn empty_hands(&mut self) -> bool {
-        self.cancel_drag() | self.return_window()
+        self.cancel_drag() | self.return_window() | self.end_held(Reason::Desktop)
     }
 }

@@ -283,7 +283,7 @@ fn the_menu_shows_a_window_and_closes_all_of_an_app() {
     let windows = ["Files", "Notes: Shopping", "Notes: Books to read"];
     let scene =
         Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, windows: &windows, ..Scene::default() };
-    let mut stage = scene.open();
+    let stage = scene.open();
     let open = |stage: &Stage| {
         stage.overview(1);
         stage.point(610., 590.);
@@ -293,12 +293,12 @@ fn the_menu_shows_a_window_and_closes_all_of_an_app() {
     stage.key(DOWN);
     stage.key(DOWN);
     stage.key(ENTER);
-    stage.app.sync();
-    let mut entered = stage.app.heard.keyboard.iter().filter_map(|event| match event {
-        wl_keyboard::Event::Enter { surface, .. } => Some(surface),
+    stage.app.borrow_mut().sync();
+    let entered = stage.app.borrow().heard.keyboard.iter().rev().find_map(|event| match event {
+        wl_keyboard::Event::Enter { surface, .. } => Some(surface.clone()),
         _ => None,
     });
-    assert_eq!(entered.next_back(), Some(&stage.windows[1].surface), "the one that is not in front comes there");
+    assert_eq!(entered.as_ref(), Some(&stage.windows[1].surface), "the one that is not in front comes there");
 
     open(&stage);
     let menu = stage.desk.capture(1);
@@ -306,16 +306,16 @@ fn the_menu_shows_a_window_and_closes_all_of_an_app() {
     stage.click(LEFT);
     let [_, top, _, height] = changed(&menu, &stage.desk.capture(1));
     assert!(top < 310 && height > 230, "a press outside closes it");
-    stage.app.sync();
-    assert!(stage.app.heard.closing.is_empty());
+    stage.app.borrow_mut().sync();
+    assert!(stage.app.borrow().heard.closing.is_empty());
 
     open(&stage);
     stage.key(UP);
     stage.key(ENTER);
-    stage.app.sync();
-    let mut closing: Vec<_> = stage.app.heard.closing.iter().collect();
+    stage.app.borrow_mut().sync();
+    let mut closing = stage.app.borrow().heard.closing.clone();
     closing.sort_by_key(|window| window.id().protocol_id());
-    assert_eq!(closing, [&stage.windows[1].toplevel, &stage.windows[2].toplevel]);
+    assert_eq!(closing, [1, 2].map(|window| stage.windows[window].toplevel.clone()));
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn the_keyboard_goes_on_from_an_app_that_goes() {
     let window = stage.windows.pop().unwrap();
     window.toplevel.destroy();
     window.surface.destroy();
-    stage.app.sync();
+    stage.app.borrow_mut().sync();
     stage.rest(|_| true);
     // From the button, which is last.
     stage.key(LEFT_KEY);
@@ -692,8 +692,8 @@ fn an_app_that_scrolled_out_of_sight_flies_to_the_end_it_is_behind() {
 fn an_app_flies_back_to_where_its_place_is_by_then() {
     let mut stage = row("");
     stage.carry((ROW[1], ACROSS), (700., 480.));
-    let window = stage.app.window("org.example.Editor", (400, 300), 0xff80_8080);
-    stage.app.sync();
+    let window = stage.app.borrow_mut().window("org.example.Editor", (400, 300), 0xff80_8080);
+    stage.app.borrow_mut().sync();
     stage.windows.push(window);
     stage.settle();
     let mut pictures = vec![stage.desk.capture(1).part(FILM)];

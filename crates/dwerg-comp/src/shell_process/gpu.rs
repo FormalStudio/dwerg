@@ -11,13 +11,12 @@ const MESA: &str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
 const SOFTWARE: &str = "lvp_*";
 
 /// The kernel's drivers, and the files of the Vulkan drivers that go with them.
-const DRIVERS: [(&str, &str); 7] = [
+const DRIVERS: [(&str, &str); 6] = [
     ("amdgpu", "radeon_*,amd_*"),
     ("asahi", "asahi_*"),
     ("i915", "intel_*"),
     ("nouveau", "nouveau_*"),
     ("nvidia", "nvidia_*"),
-    ("virtio_gpu", "virtio_*"),
     ("xe", "intel_*"),
 ];
 
@@ -161,8 +160,11 @@ mod tests {
         assert_eq!(files(&[]), None);
         assert_eq!(files(&[("platform/soc/406400000.gpu", "asahi", "")]), None);
         assert_eq!(files(&[("pci0000:00/0000:00:01.0/0000:01:00.0", "nvidia", "1")]), None);
-        let virtio = [("pci0000:00/0000:00:01.0", "virtio_gpu", "1"), ("pci0000:00/0000:00:02.0", "virtio_gpu", "0")];
-        assert_eq!(files(&virtio), None);
+        let two = [
+            ("pci0000:00/0000:00:08.1/0000:05:00.0", "amdgpu", "1"),
+            ("pci0000:00/0000:00:01.0/0000:01:00.0", "amdgpu", "0"),
+        ];
+        assert_eq!(files(&two), None);
         // Its own driver is one that nobody here knows.
         assert_eq!(
             files(&[("platform/gpu", "new", ""), ("pci0000:00/0000:00:01.0/0000:01:00.0", "nvidia", "1")]),

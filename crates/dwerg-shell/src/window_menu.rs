@@ -59,7 +59,8 @@ impl WindowMenu {
         self.remove(cx);
         let Some(offers) = Offers::of(id, desktop.read(cx)) else { return Ok(()) };
         let sheet = near.window().update(cx, |_, window, cx| sheet(id, offers, desktop, window, cx))?;
-        let options = SurfaceOptions { role: Role::Popup, name: "window-menu", display: None, size: sheet.size() };
+        let options =
+            SurfaceOptions { role: Role::Popup, name: "window-menu".into(), display: None, size: sheet.size() };
         let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
         let listener = move |event, cx: &mut App| {
             // Until then it can be seen.

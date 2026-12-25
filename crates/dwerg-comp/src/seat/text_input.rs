@@ -6,7 +6,7 @@ use smithay::{
     input::Seat,
     reexports::{
         wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose},
-        wayland_server::DisplayHandle,
+        wayland_server::{DisplayHandle, protocol::wl_surface::WlSurface},
     },
     wayland::text_input::{TextInputActivation, TextInputManagerState, TextInputSeat},
 };
@@ -89,5 +89,9 @@ impl TextInputActivation for State {
 
     fn deactivated(&mut self) {
         self.field_changed();
+    }
+
+    fn input_method_may_use(&mut self, surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
+        self.field_is_for_methods(surface, hint, purpose)
     }
 }
