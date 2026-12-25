@@ -31,6 +31,7 @@
 #[cfg(all(feature = "test-control", not(debug_assertions)))]
 compile_error!("test-control lets any client inject input, so no release build may have it");
 
+mod accent;
 pub mod access;
 pub mod backend;
 pub mod bus;
