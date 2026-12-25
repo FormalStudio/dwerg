@@ -138,7 +138,7 @@ impl State {
     pub(crate) fn end_lock(&mut self) {
         let Some(covers) = self.lock.covers.take() else { return };
         covers.late.into_values().for_each(|timer| self.cancel(timer));
-        covers.put_out.into_iter().for_each(|output| self.power(output, true));
+        covers.put_out.into_iter().for_each(|output| self.light_again(output));
         self.tell_bus(|bus| bus.locked(false));
         self.finish_lock_surfaces();
         self.lock_captures();
@@ -176,9 +176,17 @@ impl State {
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
                 if state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output)) {
-                    state.power(output, true);
+                    state.light_again(output);
                 }
             });
+        }
+    }
+
+    /// Lights a display that the lock had put out. A panel whose lid was closed since then is none now, and is lit when that
+    /// opens.
+    fn light_again(&mut self, output: OutputId) {
+        if self.outputs.info(output).is_some() {
+            self.power(output, true);
         }
     }
 
