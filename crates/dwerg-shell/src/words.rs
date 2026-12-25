@@ -33,6 +33,11 @@ pub const DISPLAY_UP: &str = "Move to Monitor Up";
 pub const DISPLAY_DOWN: &str = "Move to Monitor Down";
 pub const CLOSE: &str = "Close";
 
+/// What the bar of the display for the volume keys measures, for a screen reader.
+pub const VOLUME: &str = "Volume";
+pub const MICROPHONE: &str = "Microphone";
+pub const BRIGHTNESS: &str = "Brightness";
+
 pub const TOP_BAR: &str = "Top Bar";
 pub const SYSTEM: &str = "System";
 pub const DASH: &str = "Dash";
@@ -56,6 +61,13 @@ pub const LOCK_STOPPED: &str = "Your password couldn’t be checked. Please try 
 pub fn lock_waits(seconds: u64) -> SharedString {
     format!("Try again in {seconds} {}", if seconds == 1 { "second" } else { "seconds" }).into()
 }
+
+/// The dialog of polkit.
+pub const AUTHENTICATION: &str = "Authentication Required";
+pub const AUTHENTICATE: &str = "Authenticate";
+pub const CANCEL: &str = "Cancel";
+/// The user that may do everything.
+pub const ADMINISTRATOR: &str = "Administrator";
 
 /// The dialog that asks whether an app may have all keys.
 pub const ALL_KEYS: &str = "Allow Use of All Keys?";

@@ -39,6 +39,7 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a32
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "61a3275b61e530900d0da2195d40aad2261ef8e2" }
 
 # The one FormalShell pin, for its service crates.
+fs-audio = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e", features = ["pipewire"] }
 fs-kopuz = { git = "https://github.com/FormalStudio/FormalShell", rev = "c5b61c21216126bcc2cdd6f9b165d6240f69f57e" }
 
 anyhow = "1"
@@ -123,8 +124,8 @@ dwerg-comp = [
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
-  "dwerg-comp", "dwerg-render", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json",
-  "thiserror", "tracing", "zbus",
+  "dwerg-comp", "dwerg-render", "dwerg-settings", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix",
+  "serde", "serde_json", "thiserror", "tracing", "zbus",
 ]
 dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]

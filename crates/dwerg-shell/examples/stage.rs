@@ -1,19 +1,82 @@
 //! The real shell at a time that stands still, for pictures: `stage <settings file> <the clock's text> <status
-//! icon>...`. Without a text the clock goes. With `focus-bar` among the icons the bar has the keyboard, and with
+//! icon>...`. Without a text the clock goes. `speakers=40`, `headphones=40` and `microphone=40` are devices of that
+//! volume, with a minus muted, `light=<folder>` is where the light of the built-in display is, and with `osd=60` what a
+//! key has done is shown for so many seconds. With `focus-bar` among the icons the bar has the keyboard, and with
 //! `focus-dash` the dash once the overview is open. It has been up for a day, as a shell of a test is not and that of a
-//! user is.
+//! user is. With `STAGE_POLKIT_HELPER` and `STAGE_SYSTEM_BUS` polkit asks through it.
 
-use std::{path::PathBuf, time::Duration};
+use std::{cell::RefCell, path::PathBuf, time::Duration};
 
-use dwerg_shell::{
-    Shell,
-    model::{Desktop, Overview},
-    panel::{Clock, Shown, Status},
+use dwerg_services::{
+    agents::polkit::Places,
+    audio::{AudioState, Command, Defaults, Event, Node, Visual},
 };
-use dwerg_ui::gpui::{App, AppContext, SharedString};
+use dwerg_shell::{
+    Shell, dialogs,
+    light::Light,
+    model::{Desktop, Overview},
+    osd,
+    panel::{Clock, Shown, Status},
+    sound::Sound,
+};
+use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
 use nd_adwaita::Glyph;
 use nd_gpui::gpui_platform;
 use nd_icons::Icon;
+
+/// A device by its name and volume, with the number of its place.
+fn device(id: usize, name: &str, volume: &str) -> Node {
+    let class = if name == "microphone" { "Audio/Source" } else { "Audio/Sink" };
+    let title = name[..1].to_uppercase() + &name[1..];
+    let props = [("node.name", name), ("media.class", class), ("node.description", &title)];
+    let mut node = Node::from_props(id as u32, props.map(|(key, value)| (key.into(), value.into())).into());
+    let share = volume.trim_start_matches('-').parse::<f64>().unwrap_or_default() / 100.;
+    let volumes = vec![Visual::from_f64(share); 2];
+    node.audio = Some(AudioState { channels: vec![0, 1], volumes, muted: volume.starts_with('-') });
+    node
+}
+
+/// Devices that do what they are told at once. The first one of each kind is in use.
+fn sound(devices: Vec<Node>, cx: &mut App) -> Entity<Sound> {
+    let first = |sink| devices.iter().find(|node| node.node_type.sink == sink).map(|node| node.name.clone());
+    let defaults = Defaults {
+        sink: first(true).unwrap_or_default(),
+        source: first(false).unwrap_or_default(),
+        ..Defaults::default()
+    };
+    let there = RefCell::new(devices.clone());
+    let sound = cx.new(|_| {
+        Sound::new(move |command, cx| {
+            let mut there = there.borrow_mut();
+            let (Command::SetVolumes { node: of, .. } | Command::SetMuted { node: of, .. }) = command else { return };
+            let Some(node) = there.iter_mut().find(|node| node.id == of) else { return };
+            match (&mut node.audio, command) {
+                (Some(audio), Command::SetVolumes { volumes, .. }) => audio.volumes = volumes,
+                (Some(audio), Command::SetMuted { muted, .. }) => audio.muted = muted,
+                _ => {}
+            }
+            let event = Event::Node(node.clone());
+            cx.spawn(async move |sound, cx| sound.update(cx, |sound, cx| sound.hear(event, cx))).detach();
+        })
+    });
+    sound.update(cx, |sound, cx| {
+        devices.into_iter().for_each(|node| sound.hear(Event::Node(node), cx));
+        sound.hear(Event::Defaults(defaults), cx);
+    });
+    sound
+}
+
+/// A light that takes a moment to change, as the real one does.
+fn light(folder: PathBuf) -> Light {
+    let to_file = folder.clone();
+    Light::new(folder, move |light, to| {
+        let file = to_file.join(light.name()).join("brightness");
+        Box::pin(async move {
+            async_io::Timer::after(Duration::from_millis(20)).await;
+            Ok(std::fs::write(file, to.to_string())?)
+        })
+    })
+}
 
 #[allow(clippy::expect_used, reason = "the test shows the message")]
 fn main() {
@@ -23,8 +86,17 @@ fn main() {
     let file = PathBuf::from(arguments.next().expect("a settings file"));
     let text: SharedString = arguments.next().expect("the clock's text").into();
     // A glyph keeps the name for as long as the program runs.
-    let (asks, icons): (Vec<&str>, _) =
-        arguments.map(|name| &*name.leak()).partition(|name| name.starts_with("focus-"));
+    let (machine, names): (Vec<&str>, Vec<&str>) =
+        arguments.map(|name| &*name.leak()).partition(|name| name.contains('='));
+    let (asks, icons): (Vec<&str>, _) = names.into_iter().partition(|name| name.starts_with("focus-"));
+    let (mut devices, mut folder) = (Vec::new(), PathBuf::new());
+    for (name, value) in machine.into_iter().filter_map(|given| given.split_once('=')) {
+        match name {
+            "light" => folder = value.into(),
+            "osd" => osd::stay_for(Duration::from_secs(value.parse().expect("seconds"))),
+            _ => devices.push(device(devices.len() + 40, name, value)),
+        }
+    }
     gpui_platform::application().run(move |cx: &mut App| {
         let (settings, changes) = dwerg_shell::settings::read(&file, None);
         let shown = Shown {
@@ -39,10 +111,16 @@ fn main() {
                     Status { icons: icons.into_iter().map(|name| Glyph::symbolic(Icon::Settings, name)).collect() }
                 }
             }),
+            sound: sound(devices, cx),
+            light: cx.new(|_| light(folder)),
         };
         let desktop = shown.desktop.clone();
         let shell = Shell::start(settings, Some(file), shown, cx);
         changes.reach(&shell, cx);
+        if let Some(helper) = std::env::var_os("STAGE_POLKIT_HELPER") {
+            let places = Places { bus: std::env::var("STAGE_SYSTEM_BUS").ok(), helper: helper.into() };
+            dialogs::auth::start(desktop.clone(), places, cx).expect("a dialog");
+        }
         if asks.contains(&"focus-bar") {
             shell.update(cx, |shell, cx| shell.focus_bar(cx));
         }

@@ -22,6 +22,8 @@ pub struct Output {
     pub size: (i32, i32),
     /// Whether it is the main one.
     pub primary: bool,
+    /// Whether it is one with the machine, as a laptop's.
+    pub built_in: bool,
 }
 
 impl Output {
@@ -143,6 +145,8 @@ pub struct Desktop {
     pub moving: bool,
     /// The question that waits for an answer.
     pub question: Option<Question>,
+    /// Whether the user is asked for a password, and nothing else may ask then.
+    proves: bool,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -258,8 +262,9 @@ impl Desktop {
         let moves = matches!(event, DesktopEvent::Overview { .. });
         match event {
             DesktopEvent::Output { output, name, width, height, flags, .. } => {
-                let primary = OutputFlags::from_bits_truncate(flags.into()).contains(OutputFlags::Primary);
-                self.outputs.insert(output, Output { name, size: (width, height), primary });
+                let flags = OutputFlags::from_bits_truncate(flags.into());
+                let [primary, built_in] = [OutputFlags::Primary, OutputFlags::Builtin].map(|one| flags.contains(one));
+                self.outputs.insert(output, Output { name, size: (width, height), primary, built_in });
             }
             DesktopEvent::OutputRemoved { output } => drop(self.outputs.remove(&output)),
             DesktopEvent::Workspace { workspace, output, index, active } => {
@@ -371,9 +376,24 @@ impl Desktop {
 
     /// GPUI's display of the primary output.
     pub fn primary(&self, cx: &App) -> Option<DisplayId> {
-        let uuid = self.outputs.values().find(|output| output.primary)?.uuid();
-        let is_primary = |display: &DisplayId| cx.find_display(*display).and_then(|d| d.uuid().ok()) == Some(uuid);
-        cx.displays().iter().map(|display| display.id()).find(is_primary)
+        self.display(self.outputs.values().find(|output| output.primary)?, cx)
+    }
+
+    fn display(&self, output: &Output, cx: &App) -> Option<DisplayId> {
+        let uuid = output.uuid();
+        cx.displays().iter().find(|display| display.uuid().ok() == Some(uuid)).map(|display| display.id())
+    }
+
+    /// The display that is one with the machine.
+    pub fn built_in(&self, cx: &App) -> Option<DisplayId> {
+        self.display(self.outputs.values().find(|output| output.built_in)?, cx)
+    }
+
+    /// The display of the focused window, or else the primary one.
+    pub fn in_use(&self, cx: &App) -> Option<DisplayId> {
+        let window = self.focus.and_then(|focus| self.windows.get(&focus));
+        let output = window.and_then(|window| self.outputs.get(&self.workspaces.get(&window.workspace)?.output));
+        output.and_then(|output| self.display(output, cx)).or_else(|| self.primary(cx))
     }
 
     /// How many workspaces an output has, and which one it shows.
@@ -443,6 +463,17 @@ impl Desktop {
     /// Does one thing of the window menu.
     pub fn act_on(&self, window: u32, action: WindowAction) {
         self.command(|desktop| desktop.act_on_window(window, action));
+    }
+
+    /// The question to show now.
+    pub fn asks(&self) -> Option<&Question> {
+        self.question.as_ref().filter(|_| !self.proves)
+    }
+
+    /// Whether the user is asked for a password from now on.
+    pub fn set_proves(&mut self, proves: bool, cx: &mut Context<Self>) {
+        self.proves = proves;
+        cx.notify();
     }
 
     /// Answers the question of this serial, if it is still open.

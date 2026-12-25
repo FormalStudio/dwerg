@@ -121,12 +121,12 @@ table! {
     /// Sound.
     pub struct Sound {
         /// How much a press of a volume key changes, in percent.
-        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" { waits: Some(Waits::For("2F")),
+        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" {
             range: Some((1., 20.)), unit: "%", words: "keys louder",
             gnome: &["org.gnome.settings-daemon.plugins.media-keys volume-step"],
         },
         /// The loudest there is, in percent.
-        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" { waits: Some(Waits::For("2F")),
+        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" {
             range: Some((100., 150.)), unit: "%", words: "over-amplification above 100 louder",
             gnome: &["org.gnome.desktop.sound allow-volume-above-100-percent"],
             import: Some(|said| Some(if said[0]?.as_bool()? { 150 } else { 100 }.into())),
