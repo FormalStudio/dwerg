@@ -64,6 +64,10 @@ Alt+Tab changes the window in the compositor with or without a switcher on the s
 once when they are let go. A shell that makes it only when it is wanted has it open with its first picture, and never after the keys were let go.
 A click on a layout in it is `set_workspace_layout`.
 
+**A choice for a workspace with a fixed number is written by the shell:** `save_workspace_layout` follows the choice, whichever way it was
+made. Until the settings say it, the compositor goes by the choice and not by what the file said before. Where the file cannot be written the
+choice lives as long as the workspace. What the user writes there later counts again.
+
 ## What is kept ready
 
 * **Kept mapped while closed:** quick settings, calendar, emoji picker, switcher, the panel of Now Playing, and an OSD for each output.

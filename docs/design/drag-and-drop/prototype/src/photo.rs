@@ -46,7 +46,7 @@ fn sea(u: f32, v: f32, sky: [u32; 2], water: [u32; 2], sun: Option<(f32, f32, f3
     c
 }
 
-fn hills(u: f32, v: f32, sky: [u32; 2], land: &[u32], seed: f32) -> C {
+pub fn hills(u: f32, v: f32, sky: [u32; 2], land: &[u32], seed: f32) -> C {
     let mut c = mix(hex(sky[0]), hex(sky[1]), v * 1.5);
     for (i, colour) in land.iter().enumerate() {
         let i = i as f32;
@@ -76,7 +76,7 @@ fn sail(c: C, u: f32, v: f32, x: f32, base: f32, h: f32, colour: u32) -> C {
     c
 }
 
-fn paint(name: &str, u: f32, v: f32) -> C {
+pub fn paint(name: &str, u: f32, v: f32) -> C {
     match name {
         "Quay 1" => {
             let c = sea(u, v, [0x6c4a86, 0xff9e6d], [0xd9785f, 0x4a3564], Some((0.62, 0.36, 0.07, 0xffe3b0)), 0.46);
@@ -104,7 +104,13 @@ fn paint(name: &str, u: f32, v: f32) -> C {
         "Lamp" => {
             let d = (u - 0.5).hypot((v - 0.36) * 1.33);
             let c = mix(hex(0xf2a65a), hex(0x2a1a2e), d * 1.7);
-            if d < 0.17 { hex(0xffefc9) } else if (u - 0.5).abs() < 0.018 && v < 0.24 { hex(0x140d18) } else { c }
+            if d < 0.17 {
+                hex(0xffefc9)
+            } else if (u - 0.5).abs() < 0.018 && v < 0.24 {
+                hex(0x140d18)
+            } else {
+                c
+            }
         }
         "Rooftops" => {
             let mut c = mix(hex(0x24305e), hex(0xf08a7b), v * 1.35);
@@ -133,11 +139,19 @@ fn paint(name: &str, u: f32, v: f32) -> C {
         }
         "Ferry" => {
             let c = sea(u, v, [0xbfd7ea, 0xf3f8fc], [0x5b8db8, 0x2c5a86], None, 0.56);
-            if (0.5..0.64).contains(&v) && (u - 0.5).abs() < 0.33 - (v - 0.5) * 0.5 { return hex(0xe63946); }
-            if (0.38..0.5).contains(&v) && (u - 0.47).abs() < 0.22 {
-                return if (0.42..0.455).contains(&v) && (u * 22.).fract() < 0.6 { hex(0x457b9d) } else { hex(0xfdfdfd) };
+            if (0.5..0.64).contains(&v) && (u - 0.5).abs() < 0.33 - (v - 0.5) * 0.5 {
+                return hex(0xe63946);
             }
-            if (0.28..0.38).contains(&v) && (u - 0.55).abs() < 0.04 { return hex(0x1d3557); }
+            if (0.38..0.5).contains(&v) && (u - 0.47).abs() < 0.22 {
+                return if (0.42..0.455).contains(&v) && (u * 22.).fract() < 0.6 {
+                    hex(0x457b9d)
+                } else {
+                    hex(0xfdfdfd)
+                };
+            }
+            if (0.28..0.38).contains(&v) && (u - 0.55).abs() < 0.04 {
+                return hex(0x1d3557);
+            }
             c
         }
         "Gulls" => {
@@ -145,7 +159,9 @@ fn paint(name: &str, u: f32, v: f32) -> C {
             for (x, y, s) in [(0.3, 0.35, 0.13), (0.62, 0.52, 0.17), (0.75, 0.24, 0.08)] {
                 let (dx, dy) = ((u - x) / s, (v - y) / s);
                 let wing = -(dx.abs() * (1.5 - dx.abs())) * 0.75;
-                if dx.abs() < 1. && (dy - wing).abs() < 0.13 * (1.1 - dx.abs()) { c = hex(0xffffff); }
+                if dx.abs() < 1. && (dy - wing).abs() < 0.13 * (1.1 - dx.abs()) {
+                    c = hex(0xffffff);
+                }
             }
             c
         }
@@ -154,10 +170,18 @@ fn paint(name: &str, u: f32, v: f32) -> C {
             let half = 0.085 + (v - 0.26) * 0.09;
             if v > 0.26 && v < 0.82 && (u - 0.5).abs() < half {
                 let shade = (u - 0.5) / half * 0.16 + 0.1;
-                return mix(if ((v - 0.26) * 6.4).fract() < 0.5 { hex(0xd62839) } else { hex(0xfaf3ee) }, [0.; 3], shade);
+                return mix(
+                    if ((v - 0.26) * 6.4).fract() < 0.5 { hex(0xd62839) } else { hex(0xfaf3ee) },
+                    [0.; 3],
+                    shade,
+                );
             }
-            if (0.17..0.26).contains(&v) && (u - 0.5).abs() < 0.07 { return hex(0xffe9a8); }
-            if (0.13..0.17).contains(&v) && (u - 0.5).abs() < 0.09 { return hex(0x2b2d42); }
+            if (0.17..0.26).contains(&v) && (u - 0.5).abs() < 0.07 {
+                return hex(0xffe9a8);
+            }
+            if (0.13..0.17).contains(&v) && (u - 0.5).abs() < 0.09 {
+                return hex(0x2b2d42);
+            }
             if v > 0.8 + wave(u, 1.) * 0.03 { hex(0x2f3348) } else { c }
         }
         "Mooring" => {
@@ -176,7 +200,11 @@ fn paint(name: &str, u: f32, v: f32) -> C {
         }
         "Sails" => {
             let edge = 0.28 + v * 0.3 + (v * 3.).sin() * 0.05;
-            let c = if u < edge { mix(hex(0xffffff), hex(0xdfe7f1), u / edge) } else { mix(hex(0x1e6091), hex(0x76c1e6), v) };
+            let c = if u < edge {
+                mix(hex(0xffffff), hex(0xdfe7f1), u / edge)
+            } else {
+                mix(hex(0x1e6091), hex(0x76c1e6), v)
+            };
             let second = 0.98 - v * 0.42;
             if u > second { mix(hex(0xf25f5c), hex(0xb83a4b), (u - second) * 2.) } else { c }
         }

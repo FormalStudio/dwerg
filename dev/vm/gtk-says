@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+"""A window of GTK 3 or of libadwaita that writes down what GTK has from the desktop, each time that changes.
+
+  gtk-says 3|4 <file>"""
+import json
+import os
+import sys
+
+import gi
+
+kind, path = sys.argv[1:]
+gi.require_version("Gtk", f"{kind}.0")
+if kind == "4":
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw
+from gi.repository import Gtk
+
+NAMES = ("gtk-theme-name", "gtk-icon-theme-name", "gtk-font-name", "gtk-xft-dpi", "gtk-cursor-theme-name", "gtk-decoration-layout")
+
+
+def say(*_):
+    now = {name: settings.get_property(name) for name in NAMES}
+    if kind == "4":
+        style = Adw.StyleManager.get_default()
+        now |= {"dark": style.get_dark(), "accent": style.get_accent_color().value_nick}
+    with open(path + ".new", "w") as file:
+        json.dump(now, file)
+    os.replace(path + ".new", path)
+
+
+def fill(app):
+    # Dwerg opens both in the middle, and the first has its controls beside the second.
+    window = Gtk.ApplicationWindow(application=app, title=f"GTK {kind}", default_width=1400 if kind == "3" else 520, default_height=360)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_top=24, margin_start=24, margin_end=24)
+    if kind == "3":
+        box.set_property("halign", Gtk.Align.START)
+        box.set_property("width-request", 380)
+    button, switch = Gtk.Button(label="Suggested"), Gtk.Switch(active=True, halign=Gtk.Align.START)
+    button.get_style_context().add_class("suggested-action")
+    for one in (Gtk.Label(label=f"This is GTK {kind}", xalign=0), Gtk.Entry(text="Text"), button, switch, Gtk.CheckButton(label="Checked", active=True)):
+        box.pack_start(one, False, False, 0) if kind == "3" else box.append(one)
+    if kind == "3":
+        window.add(box)
+        window.show_all()
+    else:
+        window.set_child(box)
+        window.present()
+
+
+def begin(app):
+    global settings
+    settings = Gtk.Settings.get_default()
+    for name in NAMES:
+        settings.connect(f"notify::{name}", say)
+    if kind == "4":
+        for name in ("dark", "accent-color"):
+            Adw.StyleManager.get_default().connect(f"notify::{name}", say)
+    say()
+
+
+app = (Adw if kind == "4" else Gtk).Application(application_id=f"dev.dwerg.Gtk{kind}")
+app.connect("startup", begin)
+app.connect("activate", fill)
+app.run()

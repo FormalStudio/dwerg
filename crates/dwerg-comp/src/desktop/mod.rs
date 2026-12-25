@@ -11,20 +11,18 @@ mod upload;
 mod wallpaper;
 mod worker;
 
-/// Behind the windows without a wallpaper, and until it is read.
-const PLAIN: Color = Color { r: 0.14, g: 0.14, b: 0.16, a: 1. };
-
 use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId, WindowState};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
+use dwerg_scene::{NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
 pub(crate) use hands::{FLING, Swiped};
 pub(crate) use nodes::Seen;
 
+use self::wallpaper::Ground;
 use crate::{State, TimerId};
 
 /// What is drawn over what on every output, the lowest first. A module puts its nodes into a layer and nowhere else.
@@ -58,12 +56,14 @@ pub enum Layer {
     Drag,
     /// Modal questions with the dimming behind them.
     Dialog,
-    /// The lock, over everything.
+    /// The lock, over the whole session.
     Lock,
+    /// The screensaver, over everything.
+    Saver,
 }
 
 impl Layer {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -79,6 +79,7 @@ impl Layer {
         Self::Drag,
         Self::Dialog,
         Self::Lock,
+        Self::Saver,
     ];
 
     /// Where a window belongs. In the overview all of them are previews, under the dash and the search.
@@ -279,13 +280,15 @@ impl State {
         }
         self.fit_videos();
         self.refresh_focus();
+        self.holds_changed();
         self.redraw_all();
     }
 
     pub(crate) fn add_output_nodes(&mut self, output: OutputId, size: (i32, i32), scale: f64) {
-        let root = self.scene.set_output(output, size, scale, PLAIN);
+        let plain = Ground::of(&self.settings).color();
+        let root = self.scene.set_output(output, size, scale, plain);
         let logical = |pixels: i32| (f64::from(pixels) / scale).round();
-        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), PLAIN);
+        self.desktop.add_layers(&mut self.scene, output, root, Size::new(logical(size.0), logical(size.1)), plain);
         self.add_cursor(output, root);
         self.show_backdrops();
         self.want_wallpaper();
@@ -355,7 +358,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node};
+    use dwerg_scene::{Color, Content, Node};
 
     use super::*;
 
@@ -372,6 +375,7 @@ mod tests {
             Layer::Banner,
             Layer::Dialog,
             Layer::Lock,
+            Layer::Saver,
         ];
         assert!(order.is_sorted_by(|below, above| below < above), "{order:?}");
         assert!(Layer::ALL.iter().enumerate().all(|(i, layer)| *layer as usize == i));

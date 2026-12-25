@@ -50,7 +50,7 @@ impl Waiting {
                 ToolDid::Gone => return self.held.retain(|held| !matches!(held, Held::Tool(_))),
                 ToolDid::Near(_) | ToolDid::Moved => return self.last = Some(now),
             },
-            E::SwipeBegun(_) => (Held::Swipe, true),
+            E::SwipeBegun { .. } => (Held::Swipe, true),
             E::SwipeEnded { .. } => (Held::Swipe, false),
             E::PinchBegun(_) => (Held::Pinch, true),
             E::PinchEnded { .. } => (Held::Pinch, false),
@@ -115,7 +115,7 @@ mod tests {
                 tool(ToolDid::Button { button: 0x14b, pressed: true }),
                 tool(ToolDid::Button { button: 0x14b, pressed: false }),
             ),
-            (HandEvent::SwipeBegun(3), HandEvent::SwipeEnded { cancelled: false }),
+            (HandEvent::SwipeBegun { fingers: 3, for_app: false }, HandEvent::SwipeEnded { cancelled: false }),
             (HandEvent::PinchBegun(2), HandEvent::PinchEnded { cancelled: false }),
             (HandEvent::HoldBegun(1), HandEvent::HoldEnded { fingers: 1, cancelled: true }),
         ];

@@ -134,7 +134,7 @@ dwerg-services = [
   "fs-audio", "fs-bluez", "fs-dbus", "fs-kopuz", "fs-media", "fs-menu", "fs-mpris", "fs-network", "fs-notifd",
   "fs-system", "fs-tray", "fs-upower",
 ]
-dwerg-settings = ["rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
+dwerg-settings = ["libc", "rustix", "serde", "shlex", "tempfile", "thiserror", "toml", "tracing"]
 dwerg-theme = ["nd-theme", "material-colors", "serde", "serde_json", "thiserror", "toml"]
 dwerg-session = ["dwerg-settings", "zbus", "async-io", "clap", "serde", "serde_json", "tracing", "tracing-subscriber"]
 dwerg-portal = ["dwerg-protocol", "dwerg-settings", "zbus", "async-io", "tracing", "tracing-subscriber"]

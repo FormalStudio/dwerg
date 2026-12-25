@@ -230,7 +230,8 @@ fn material(role: Role) -> Option<Material> {
 }
 
 impl State {
-    /// All surfaces of the shell.
+    /// All surfaces of the shell. Those of a client that was ended stay in the list until the display is dispatched again, and
+    /// would be taken for the next one's.
     pub fn shell_surfaces(&self) -> Vec<SurfaceInfo> {
         let info = |s: &RoleSurface| {
             let output = self.outputs.rect(s.on).unwrap_or_default();
@@ -245,7 +246,7 @@ impl State {
                 commits: s.commits,
             }
         };
-        self.shell.surfaces.iter().map(info).collect()
+        self.shell.surfaces.iter().filter(|s| s.surface.is_alive()).map(info).collect()
     }
 
     /// The switcher that is open, also while it goes away.

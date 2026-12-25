@@ -183,6 +183,12 @@ GNOME replaces anyway.
 can be started by someone who types Chinese or Japanese, and so the emoji picker can commit text.
 `QT_IM_MODULE=ibus` must not be set when ibus is not running.
 
+**What ibus needs outside GNOME,** read in 1.5.35 (2026-12-25). It speaks `input-method-v2` and `virtual-keyboard-v1`, so nothing of our own
+has to be built for it. `ibus start` looks for `zwp_input_method_manager_v2` itself, and then runs `/usr/lib/ibus/ibus-ui-gtk3 --enable-wayland-im`,
+which holds the protocol and starts the daemon. Both programs have to see the global, so `privacy.allowed-programs` needs `/usr/bin/ibus` and
+`/usr/lib/ibus/ibus-ui-gtk3`; without the first it says that there is no Wayland protocol. fcitx5 is one program, `/usr/bin/fcitx5`. Only fcitx5 is
+tested with real apps (`just apps compose`): ibus would bring another 150 MB into the image.
+
 ## Calendar, contacts, accounts
 
 | Process | MiB |

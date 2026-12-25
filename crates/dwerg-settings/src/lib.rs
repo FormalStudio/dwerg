@@ -57,8 +57,8 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Follow, Fonts, Hinting, Hours, Motion, Overview,
-    PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
+    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fit, Follow, Fonts, Hinting, Hours, Motion,
+    Overview, PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lid, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};

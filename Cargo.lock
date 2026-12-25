@@ -1617,6 +1617,7 @@ dependencies = [
 name = "dwerg-settings"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix 1.1.7",
  "serde",
  "shlex 2.0.1",
@@ -1662,6 +1663,7 @@ dependencies = [
  "dwerg-protocol",
  "dwerg-render",
  "dwerg-settings",
+ "image",
  "libc",
  "png 0.18.1",
  "rustix 1.1.7",

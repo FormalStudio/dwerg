@@ -1,7 +1,7 @@
 //! Reads the user's file, and keeps what was in effect for a time when that can not be read.
 
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
@@ -35,10 +35,14 @@ impl From<Unread> for Mistake {
     }
 }
 
+/// Opens a file to read. Without the flag a pipe is not even open before somebody writes to it.
+pub(crate) fn open(file: &Path) -> io::Result<File> {
+    OpenOptions::new().read(true).custom_flags(OFlags::NONBLOCK.bits().cast_signed()).open(file)
+}
+
 /// The text of a file. What is no file, or can not be a settings file, is not waited for.
 pub(crate) fn read(file: &Path) -> Result<String, Unread> {
-    // Without the flag a pipe is not even open before somebody writes to it.
-    let file = OpenOptions::new().read(true).custom_flags(OFlags::NONBLOCK.bits().cast_signed()).open(file)?;
+    let file = open(file)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("it is no file").into());
     }

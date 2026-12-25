@@ -904,6 +904,22 @@
       <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for what those say"/>
     </request>
 
+    <request name="keep_awake">
+      <description summary="keep the displays on and the machine awake">
+        For the user who asked for it in quick settings, in place of what was asked for before. It is the compositor's
+        from then on: it goes on when the shell ends, and awake tells the next one. A locked session's displays go off
+        all the same.
+      </description>
+      <arg name="seconds" type="uint" summary="0 ends it, and 4294967295 is until then"/>
+    </request>
+
+    <event name="awake">
+      <description summary="for how long the displays stay on by the user's wish">
+        Sent with the model, and when it begins, changes or ends.
+      </description>
+      <arg name="seconds" type="uint" summary="that are left, 0 for not at all, 4294967295 for no end"/>
+    </event>
+
     <request name="answer">
       <description summary="what the user said to a question">
         Ignored for a serial that is not open, since the answer can cross question_gone. The compositor keeps it.
@@ -1113,6 +1129,23 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" summary="as in the settings"/>
+    </event>
+
+    <event name="desktop_menu">
+      <description summary="the menu of the desktop is about to open for this workspace">
+        Somebody pressed the right button where there is no window. The shell makes the popup named desktop-menu anew each
+        time, with placement pointer, as for window_menu.
+      </description>
+      <arg name="workspace" type="uint" summary="the one that is seen there"/>
+    </event>
+
+    <event name="save_workspace_layout">
+      <description summary="the user chose a layout for a workspace with a number">
+        Sent after each choice for a workspace whose number stays, for the shell to write it into the settings. The
+        compositor has laid the workspace out already, and goes by the settings again once they say the same.
+      </description>
+      <arg name="number" type="uint" summary="of the workspace in the settings, from 1"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
     </event>
   </interface>
 </protocol>
