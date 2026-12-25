@@ -353,7 +353,8 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
    runs in tmux does not descend from the terminal. The second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
-   after it are one start. The app used last has it too, so Ctrl+N works while somebody types.
+   after it are one start. The app used last has it too, so Ctrl+N works while somebody types. So has an app whose hotkey was
+   pressed, also over a fullscreen window. That press is no use of an app, so it holds back nothing that was started before.
 6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
    the user started it. When no part of that window can be seen it says that it is ready.
 

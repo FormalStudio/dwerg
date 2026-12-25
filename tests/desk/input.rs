@@ -6,7 +6,7 @@ mod corner;
 mod devices;
 mod gestures;
 mod hold;
-mod hotkeys;
+pub mod hotkeys;
 mod inhibit;
 mod keys;
 mod layouts;

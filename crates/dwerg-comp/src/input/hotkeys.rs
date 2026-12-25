@@ -211,7 +211,9 @@ impl State {
         heard.iter().for_each(|hotkey| hotkey.triggered(serial.into(), time));
         // Who writes to one app has not used another one with that.
         if is_taken {
-            self.note_use(heard.iter().filter_map(|hotkey| Some(hotkey.client()?.id())).collect(), serial);
+            let apps: Vec<_> = heard.iter().filter_map(|hotkey| Some(hotkey.client()?.id())).collect();
+            self.asked_with_hotkey(&apps);
+            self.note_use(apps, serial);
         }
         self.input.hotkeys.down.push((down, heard));
         is_taken

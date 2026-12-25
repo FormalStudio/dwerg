@@ -46,7 +46,7 @@ const SYM_BRAILLE: u32 = 0xfff1;
 const INSERT: u32 = 110;
 const C: u32 = 46;
 const GRAVE: u32 = 41;
-const F9: u32 = 67;
+pub const F9: u32 = 67;
 const KP_1: u32 = 79;
 const SIDE: u32 = 0x113;
 
