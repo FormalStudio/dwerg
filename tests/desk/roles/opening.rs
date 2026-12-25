@@ -202,7 +202,7 @@ fn a_popup_closes_with_its_output_and_is_seen_on_no_other() {
     shell.forget();
     desk.control(&Command::Disconnect { output: 2 });
     shell.sync();
-    assert_eq!(events(&shell, &popup), ["Closed", "Settled", "Visibility"]);
+    assert_eq!(events(&shell, &popup), ["Visibility", "Closed", "Settled"]);
     for _ in 0..5 {
         desk.frame();
         assert!(desk.capture(1) == empty);

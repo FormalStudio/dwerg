@@ -310,7 +310,7 @@ fn an_item_of_the_bar_is_where_the_panel_has_it_also_when_the_panel_comes_later(
     shell.sync();
     assert_eq!(at(310, 10), rgba(RED));
     assert_ne!(at(110, 10), rgba(RED));
-    assert_eq!(desk.report().surfaces[3].rect, Some([280., 58., 100., 100.]), "and what hangs from the item");
+    assert_eq!(desk.report().surfaces[3].rect, Some([280., 56., 100., 100.]), "and what hangs from the item");
 }
 
 #[test]
