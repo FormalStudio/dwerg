@@ -41,9 +41,15 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     let shell = report.shell.unwrap();
     budget!("memory", "kept-popups", probe::memory(shell));
     // What is drawn in software is shared with the compositor. A GPU has it in its own memory.
-    let status = std::fs::read_to_string(format!("/proc/{shell}/status")).unwrap();
-    let shared = status.lines().find_map(|line| line.strip_prefix("RssShmem:")?.trim().strip_suffix(" kB")).unwrap();
-    budget!("memory", "kept-popups-buffers", shared.parse::<f64>().unwrap() / 1024.);
+    let buffers = || {
+        let status = std::fs::read_to_string(format!("/proc/{shell}/status")).unwrap();
+        let shared = status.lines().find_map(|line| line.strip_prefix("RssShmem:")?.trim().strip_suffix(" kB"));
+        shared.unwrap().parse::<f64>().unwrap() / 1024.
+    };
+    budget!("memory", "kept-popups-buffers", buffers());
+    // They draw something new eleven seconds after they closed, and keep what they drew it into for ten.
+    std::thread::sleep(Duration::from_secs(22));
+    budget!("memory", "kept-popups-buffers-at-rest", buffers());
 }
 
 /// Each was closed for longer than a hidden window has its buffers, and has something new to show.

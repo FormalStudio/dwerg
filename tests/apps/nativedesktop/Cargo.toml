@@ -6,18 +6,18 @@ edition = "2024"
 publish = false
 
 [dependencies]
-nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
 
 [build-dependencies]
-nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e", default-features = false, features = ["build"] }
+nd = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95", default-features = false, features = ["build"] }
 
 # GPUI with NativeDesktop's patches, which only its own workspace has without this.
 [patch.crates-io]
-gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
-gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
+gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
+gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
+gpui-pre-linux = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
+gpui-pre-wgpu = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
+gpui-pre-windows = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "2859b628f88e4b449b635cbd1552fe9231468a95" }
 
 [profile.dev]
 debug = false
