@@ -82,6 +82,23 @@ fn a_display_that_is_back_before_the_hand_lets_go_was_never_gone() {
 }
 
 #[test]
+fn a_display_that_goes_again_under_the_same_hand_is_a_new_loss() {
+    let (desk, _app, _window) = two();
+    let mut other = app(&desk);
+    let _held = take(&desk, &mut other);
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(5000));
+    desk.control(&Command::Return { output: 2 });
+    desk.advance(ms(5000));
+    desk.control(&Command::Lose { output: 2 });
+    desk.advance(ms(100));
+    let_go(&desk);
+    assert_eq!(on(&desk), 2, "the wait has only begun");
+    desk.advance(ms(1500));
+    assert_eq!(on(&desk), 1);
+}
+
+#[test]
 fn a_window_in_the_hand_goes_along_with_the_display_it_is_on() {
     let (desk, _app, _window) = two();
     desk.control(&Command::Pointer { x: 1700., y: 400. });

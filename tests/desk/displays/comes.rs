@@ -10,6 +10,9 @@ use dwerg_protocol::client::dwerg_shell_v1::Role;
 use dwerg_test::{Desk, DeskOptions};
 
 use super::{A, BLUE, key, lose_and, ms, on, place, two};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1::Layer, zwlr_layer_surface_v1::Anchor};
+
+use crate::guests::layers;
 use crate::windows::{
     app,
     client::{App, Part, Window},
@@ -408,6 +411,8 @@ fn what_is_used_before_its_display_is_lit_again_comes_over_and_goes_back() {
     assert_eq!(pictures(&desk), [(2, true)]);
     key(&desk, A);
     assert_eq!((on(&desk), outputs(&desk)), (1, vec![1]));
+    desk.advance(ms(1000));
+    assert_eq!(pictures(&desk), [(2, true)], "the one it has is as good as before");
     desk.control(&Command::Lit { output: 2 });
     assert_eq!((on(&desk), outputs(&desk)), (2, vec![1, 2]));
 }
@@ -511,6 +516,64 @@ fn a_first_picture_is_drawn_behind_the_next_frame_of_a_display_that_stays() {
         desk.advance(Duration::from_micros(100));
     }
     assert_eq!(pictures(&desk), [(2, true)]);
+}
+
+#[test]
+fn a_first_picture_does_not_wait_for_a_frame_that_never_comes() {
+    let (desk, mut shell) = stage();
+    let mut app = app(&desk);
+    let window = app.window((200, 200), BLUE);
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    desk.advance(ms(100));
+    app.paint(&window.surface, (200, 200), GREEN);
+    window.surface.commit();
+    app.sync();
+    shell.fill(&panel, (800, 32), GREEN);
+    assert_eq!(pictures_now(&desk), NONE);
+    desk.control(&Command::Lose { output: 1 });
+    desk.advance(ms(51));
+    assert_eq!(pictures_now(&desk), [(2, true)]);
+}
+
+#[test]
+fn a_held_display_that_stays_away_again_keeps_no_buffer_of_its_first_picture() {
+    let (desk, mut shell) = stage();
+    let kept = || desk.report().outputs[0].pictures;
+    desk.control(&Command::Lose { output: 1 });
+    desk.advance(ms(100));
+    shell.sync();
+    assert_eq!(kept(), 0);
+    desk.control(&Command::ComeBack { output: 1 });
+    assert_eq!((pictures(&desk), kept()), (vec![(1, true)], 1), "that of its panel");
+    desk.control(&Command::StayAway { output: 1 });
+    assert_eq!((outputs(&desk), kept()), (vec![1], 0));
+}
+
+#[test]
+fn a_bar_of_an_app_is_as_wide_as_the_display_in_its_other_mode() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let bar = layers::bare(&app, None, Layer::Top);
+    bar.layer.set_anchor(Anchor::Top | Anchor::Left | Anchor::Right);
+    bar.layer.set_size(0, 40);
+    bar.surface.commit();
+    app.sync();
+    bar.layer.ack_configure(app.serial(&bar.layer));
+    app.paint(&bar.surface, (1280, 40), GREEN);
+    bar.surface.commit();
+    let width = |app: &mut App, width: u32| {
+        app.sync();
+        app.last(&bar.layer, "Configure").is_some_and(|told| told.contains(&format!("width: {width},")))
+    };
+    assert!(width(&mut app, 1280));
+    desk.control(&Command::Lose { output: 1 });
+    desk.control(&Command::ComeBack { output: 1 });
+    desk.control(&Command::Refuse { output: 1, size: (640, 480) });
+    pictures(&desk);
+    assert!(width(&mut app, 1280));
+    desk.control(&Command::Lit { output: 1 });
+    assert!(width(&mut app, 640));
 }
 
 /// Paints a window blue but for a spot, and says that only the spot is new.

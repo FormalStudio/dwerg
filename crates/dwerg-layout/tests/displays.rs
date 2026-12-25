@@ -102,6 +102,26 @@ fn every_window_is_where_it_was_when_the_displays_are_the_first_ones_again() {
     }
 }
 
+/// Only the primary display keeps its workspaces when the others go, so those of two end at once.
+#[test]
+fn each_workspace_that_ended_comes_back_as_it_was_laid_out() {
+    let tiling = Tiling { layout: &Dwindle, ..Tiling::default() };
+    let mut desktop = common::desktop(3, Rules { displays: Displays::Primary, tiling, ..Rules::default() });
+    for raw in 1..=4_u32 {
+        desktop.apply(Command::AddWindow(NewWindow { output: Some(o(1 + raw.div_ceil(2))), ..window(raw) }));
+    }
+    let sides = Edges { right: true, ..NONE };
+    pull(&mut desktop, 1, sides, 1920. + 500., 500.);
+    pull(&mut desktop, 3, sides, 2. * 1920. + 700., 500.);
+    // The workspaces are others then.
+    let places = |desktop: &Desktop| all(desktop).into_iter().map(|(id, _, rect, order)| (id, rect, order)).collect();
+    let was: Vec<_> = places(&desktop);
+    common::connect(&mut desktop, &[1]);
+    assert!(places(&desktop) != was);
+    common::connect(&mut desktop, &[1, 2, 3]);
+    assert_eq!(places(&desktop), was);
+}
+
 #[test]
 fn a_layout_changed_with_ten_windows_and_back_leaves_every_one_where_it_was() {
     for (one, other) in [(&Free as &'static dyn Layout, &Dwindle as &'static dyn Layout), (&Dwindle, &Scrolling)] {
