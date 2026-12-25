@@ -139,7 +139,10 @@ fn a_window_and_its_dialog_are_one_preview_that_grows_and_is_clicked_as_a_whole(
     near(dialog[2], window[2] * 500. / 300.);
     near(middle(dialog).0, middle(window).0);
     near(middle(dialog).1, middle(window).1);
-    assert!(dialog[0] + dialog[2] <= other[0] || other[0] + other[2] <= dialog[0], "{dialog:?} {other:?}");
+    // The room of a preview is that of the window and its dialog together.
+    let apart =
+        |a: [f64; 4], b: [f64; 4]| [0, 1].iter().any(|i| a[*i] + a[i + 2] <= b[*i] || b[*i] + b[i + 2] <= a[*i]);
+    assert!(apart(dialog, other) && apart(window, other), "{window:?} {dialog:?} {other:?}");
 
     // The end of the dialog beside its window.
     pointer(&desk, dialog[0] + 5., middle(dialog).1);
