@@ -7,7 +7,6 @@
 //! watches the time, for which the main one sets a timer whenever it wakes up. At rest there is none, and nothing wakes.
 
 use std::{
-    convert::Infallible,
     error::Error,
     io,
     os::fd::OwnedFd,
@@ -179,12 +178,7 @@ pub fn raise(handle: &LoopHandle<'static, State>) {
         }
         let watcher = Watcher { said: turns.said.clone(), timer: turns.timer.clone(), clock };
         handle.insert_source(turns, |(), (), _| ()).map_err(|error| io::Error::other(error.to_string()))?;
-        thread::Builder::new().name("watcher".into()).spawn(move || {
-            let Err(error) = watcher.watch();
-            // The answer may have been lost, and not the priority.
-            make_ordinary();
-            ordinary(&*error);
-        })
+        thread::Builder::new().name("watcher".into()).spawn(move || watcher.watch())
     })();
     if let Err(error) = started {
         ordinary(&error);
@@ -204,35 +198,58 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn watch(&self) -> Result<Infallible, Box<dyn Error>> {
-        // SAFETY: it only asks the kernel.
-        let own = unsafe { libc::gettid() };
-        async_io::block_on(ask(own.try_into()?, WATCHER))?;
+    fn watch(&self) {
         let mut last = None;
         loop {
-            // What it does at the start takes longer than it may, and so may what it did the last time.
-            let before = self.said.sleeps.load(SeqCst);
-            while self.said.sleeps.load(SeqCst) == before || !self.said.waits.load(SeqCst) {
-                if self.said.waits.load(SeqCst) && self.is_asleep() {
-                    break;
-                }
-                thread::sleep(STEP);
+            last = Some(self.watch_once(last, |thread, priority| async_io::block_on(ask(thread, priority))));
+            thread::sleep(last.unwrap_or(PAUSE));
+        }
+    }
+
+    /// Has both threads get their priority, and takes the main one's when it does not come to rest. How long it is to be
+    /// ordinary now.
+    fn watch_once(
+        &self,
+        last: Option<Duration>,
+        ask: impl Fn(libc::pid_t, u32) -> Result<(), Box<dyn Error>>,
+    ) -> Duration {
+        // What it does at the start takes longer than it may, and so may what it did the last time.
+        let before = self.said.sleeps.load(SeqCst);
+        while self.said.sleeps.load(SeqCst) == before || !self.said.waits.load(SeqCst) {
+            if self.said.waits.load(SeqCst) && self.is_asleep() {
+                break;
             }
-            let used = nanoseconds(self.clock);
-            async_io::block_on(ask(std::process::id().into(), PRIORITY))?;
-            let since = Instant::now();
+            thread::sleep(STEP);
+        }
+        let used = nanoseconds(self.clock);
+        let mut since = None;
+        let ended = (|| {
+            // SAFETY: both only ask the kernel.
+            let (own, main) = unsafe { (libc::gettid(), libc::getpid()) };
+            // Nobody else could take it away again.
+            ask(own, WATCHER)?;
+            ask(main, PRIORITY)?;
+            since = Some(Instant::now());
             tracing::info!("the main thread is before all ordinary ones");
             let mut too_long = self.is_too_long(used, MOST_AT_FIRST);
             while !too_long {
                 rustix::io::read(&*self.timer, &mut [0; 8])?;
                 too_long = self.is_too_long(self.said.woke.load(SeqCst), MOST);
             }
-            make_ordinary();
-            let pause = pause(last, since.elapsed());
-            tracing::warn!(?pause, "the main thread did not come to rest, and is an ordinary one for a while");
-            thread::sleep(pause);
-            last = Some(pause);
+            Ok::<_, Box<dyn Error>>(())
+        })();
+        // An answer may have been lost, and not the priority.
+        make_ordinary();
+        let pause = pause(last, since.map_or(Duration::ZERO, |since| since.elapsed()));
+        match ended {
+            Ok(()) => {
+                tracing::warn!(?pause, "the main thread did not come to rest, and is an ordinary one for a while")
+            }
+            Err(error) => {
+                tracing::warn!(%error, ?pause, "the main thread is an ordinary one for a while, so a busy machine can make frames late");
+            }
         }
+        pause
     }
 
     /// Waits until the main thread sleeps, or has used so much since then without it. Whether it has.
@@ -275,11 +292,11 @@ fn make_ordinary() {
 }
 
 /// Has rtkit give a thread of this process a priority.
-async fn ask(thread: u64, priority: u32) -> Result<(), Box<dyn Error>> {
+async fn ask(thread: libc::pid_t, priority: u32) -> Result<(), Box<dyn Error>> {
     let bus = Connection::system().await?;
     let rtkit = RealtimeKitProxy::new(&bus).await?;
     limit(rtkit.longest().await?.try_into()?)?;
-    Ok(rtkit.make_thread_realtime(thread, priority).await?)
+    Ok(rtkit.make_thread_realtime(thread.try_into()?, priority).await?)
 }
 
 /// How long such a thread may go without sleeping. The kernel lets no ordinary user take this back.
@@ -378,6 +395,38 @@ mod tests {
         };
         assert_eq!([(); 8].map(|()| next(1)), [10, 20, 40, 80, 160, 320, 600, 600]);
         assert_eq!([3599, 3600, 1].map(next), [600, 10, 20]);
+    }
+
+    #[test]
+    fn whatever_rtkit_says_it_is_asked_again_and_for_the_watcher_first() {
+        let turns = Turns::new().unwrap();
+        let watcher = Watcher { said: turns.said.clone(), timer: turns.timer.clone(), clock: libc::CLOCK_MONOTONIC };
+        // The clock of the machine goes on, as that of a thread does which never rests.
+        let asked = std::sync::Mutex::new(Vec::new());
+        let round = |last, refused: Option<u32>| {
+            turns.said.waits.store(false, SeqCst);
+            asked.lock().unwrap().clear();
+            let said = turns.said.clone();
+            let pause = thread::scope(|scope| {
+                scope.spawn(|| {
+                    // It comes to rest until somebody is asked, and never again.
+                    said.waits.store(true, SeqCst);
+                    while asked.lock().unwrap().is_empty() {
+                        said.sleeps.fetch_add(1, SeqCst);
+                        thread::sleep(STEP);
+                    }
+                });
+                watcher.watch_once(last, |_, priority| {
+                    asked.lock().unwrap().push(priority);
+                    if refused == Some(priority) { Err("no".into()) } else { Ok(()) }
+                })
+            });
+            (pause.as_secs(), asked.lock().unwrap().clone())
+        };
+        let second = |pause| Some(Duration::from_secs(pause));
+        assert_eq!(round(None, Some(WATCHER)), (10, vec![WATCHER]));
+        assert_eq!(round(second(10), Some(PRIORITY)), (20, vec![WATCHER, PRIORITY]));
+        assert_eq!(round(second(20), None), (40, vec![WATCHER, PRIORITY]));
     }
 
     #[test]

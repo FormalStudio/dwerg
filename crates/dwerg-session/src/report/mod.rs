@@ -17,22 +17,30 @@ const COMPOSITOR: &str = "dwerg.service";
 const SHELL: &str = "dwerg-shell";
 /// From here on a processor core that wakes up can make a frame late (`docs/GAMES.md`).
 const DEEP: u32 = 100;
-/// How long the compositor has to write its part.
+/// The same for a package of this state, which its build says.
+const VERSION: &str = match option_env!("DWERG_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+/// How long the compositor has to be there, and to write its part.
 const ANSWERS: Duration = Duration::from_secs(3);
 
 /// What the compositor wrote, with its number.
 struct Running {
     pid: u32,
-    said: Option<compositor::Said>,
+    /// Or why there is nothing.
+    said: Result<compositor::Said, &'static str>,
 }
 
 pub fn report() -> Result<String, Failure> {
-    let mut text = format!("Dwerg {}\n", env!("CARGO_PKG_VERSION"));
+    let mut text = format!("Dwerg {VERSION}\n");
     machine(&mut text, Path::new("/"))?;
     let running = match async_io::block_on(ask()) {
         Ok(running) => running,
         Err(error) => {
-            writeln!(text, "The session cannot be asked: {error}")?;
+            // It can have names of files in it.
+            tracing::warn!("the session cannot be asked: {error}");
+            writeln!(text, "The session cannot be asked.")?;
             None
         }
     };
@@ -50,8 +58,8 @@ pub fn report() -> Result<String, Failure> {
         }
     }
     match running.said {
-        Some(said) => said.write(&mut text)?,
-        None => writeln!(text, "\nThe compositor did not say anything of its displays.")?,
+        Ok(said) => said.write(&mut text)?,
+        Err(why) => writeln!(text, "\n{why}")?,
     }
     Ok(text)
 }
@@ -65,25 +73,44 @@ async fn ask() -> Result<Option<Running>, Failure> {
     if pid == 0 {
         return Ok(None);
     }
+    // Before that the signal can still end what systemd starts it with.
+    let is_there =
+        async || manager.list_units_by_patterns(&["active"], &[COMPOSITOR]).await.is_ok_and(|all| !all.is_empty());
+    if !within(is_there).await {
+        return Ok(Some(Running { pid, said: Err("The compositor is still starting.") }));
+    }
     let file = compositor::file()?;
     let written = || fs::metadata(&file).and_then(|file| file.modified()).ok();
     let before = written();
     manager.kill_unit(COMPOSITOR, "main", compositor::TELL).await?;
-    let mut waited = Duration::ZERO;
-    while written() == before {
-        if waited >= ANSWERS {
-            return Ok(Some(Running { pid, said: None }));
-        }
-        let step = Duration::from_millis(20);
-        async_io::Timer::after(step).await;
-        waited += step;
+    if !within(async || written() != before).await {
+        return Ok(Some(Running { pid, said: Err("The compositor did not say anything of its displays.") }));
     }
-    Ok(Some(Running { pid, said: Some(serde_json::from_slice(&fs::read(&file)?)?) }))
+    Ok(Some(Running { pid, said: Ok(serde_json::from_slice(&fs::read(&file)?)?) }))
+}
+
+/// Whether it is so before the time is up.
+async fn within(mut is_so: impl AsyncFnMut() -> bool) -> bool {
+    const STEP: Duration = Duration::from_millis(20);
+    let mut waited = Duration::ZERO;
+    while !is_so().await {
+        if waited >= ANSWERS {
+            return false;
+        }
+        async_io::Timer::after(STEP).await;
+        waited += STEP;
+    }
+    true
+}
+
+/// The kernel's number. What a builder has put after it can be a name.
+fn number(release: &str) -> &str {
+    release.split(|c: char| !c.is_ascii_digit() && c != '.').next().unwrap_or_default().trim_end_matches('.')
 }
 
 fn machine(text: &mut String, root: &Path) -> Result<(), Failure> {
     let read = |file: &str| fs::read_to_string(root.join(file)).unwrap_or_default().trim().to_owned();
-    writeln!(text, "Linux {} on {}", read("proc/sys/kernel/osrelease"), std::env::consts::ARCH)?;
+    writeln!(text, "Linux {} on {}", number(&read("proc/sys/kernel/osrelease")), std::env::consts::ARCH)?;
     if let Some(line) = governor(&root.join("sys/devices/system/cpu")) {
         writeln!(text, "{line}")?;
     }
@@ -110,12 +137,12 @@ fn gpus(text: &mut String, compositor: Option<u32>, shell: Option<u32>) -> Resul
         let state = if card.state.is_empty() { "unknown" } else { &card.state };
         writeln!(text, "  {}: {}, {state}", card.name, card.driver)?;
         for (name, pid) in [("compositor", compositor), ("shell", shell)] {
-            let files = pid.map(|pid| gpus::files(Path::new(&format!("/proc/{pid}"))));
-            let address = card.address.clone().unwrap_or_default();
-            let of_card = |(driver, on, _): &(String, String, String)| *driver == card.driver && *on == address;
-            for ((_, _, kind), bytes) in gpus::memory(files.unwrap_or_default()).iter().filter(|(key, _)| of_card(key))
-            {
-                writeln!(text, "    {name}: {:.1} MiB {kind}", mebibytes(*bytes))?;
+            let files = pid.map(|pid| gpus::files(Path::new(&format!("/proc/{pid}")))).unwrap_or_default();
+            for (kind, bytes) in card.memory(&gpus::memory(&files)) {
+                writeln!(text, "    {name}: {:.1} MiB {kind}", mebibytes(bytes))?;
+            }
+            if card.is_silent(&files) {
+                writeln!(text, "    {name}: this driver does not tell its memory")?;
             }
         }
     }
@@ -148,6 +175,14 @@ fn resident(pid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn of_the_kernel_only_the_number_is_told() {
+        assert_eq!(
+            ["7.4.0-3-aarch64-ARCH", "7.3.11+deb14", "7.5.0", "6.12.SECRET", ""].map(number),
+            ["7.4.0", "7.3.11", "7.5.0", "6.12", ""]
+        );
+    }
 
     #[test]
     fn a_governor_is_named_where_a_core_can_sleep_deeply() {

@@ -45,7 +45,7 @@ use toml::Value;
 
 pub use check::Mistake;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back};
+pub use gtk::{Bridge, give_back, lent_file};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
@@ -55,8 +55,8 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, Overview, PICTURES,
-    Picture, Privacy, Scheme,
+    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Follow, Fonts, Hinting, Hours, Motion, Overview,
+    PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
 };
 pub use startups::{Startup, Startups};
 pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
@@ -107,6 +107,8 @@ record::table! {
         pub apps: BTreeMap<String, App>,
         /// How things move.
         pub motion: Motion,
+        /// How windows share a workspace.
+        pub tiling: Tiling,
         /// Text.
         pub fonts: Fonts,
         /// The top bar.

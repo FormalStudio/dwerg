@@ -1,0 +1,20 @@
+#version 450
+// Four computed values read at an index of the pixel's own: as an array (what DXC makes of v[i]) or, with VECTOR, as a vector.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) writeonly buffer Out { float o[]; };
+layout(push_constant) uniform P { uint width; uint taps; };
+#ifdef VECTOR
+#define T vec4 t
+#else
+#define T float t[4]
+#endif
+void main() {
+  uint n = gl_GlobalInvocationID.y * width + gl_GlobalInvocationID.x, h = n * 2654435761u;
+  float a = float(n & 1023u);
+  for (uint i = 0; i < taps; i++) {
+    T;
+    t[0] = a * 0.5; t[1] = a + 1.0; t[2] = a * a; t[3] = a - 3.0;
+    a = t[(h >> i) & 3u] * 0.001;
+  }
+  o[n] = a;
+}

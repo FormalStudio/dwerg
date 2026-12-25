@@ -26,7 +26,7 @@ pub(crate) struct Laid {
     /// What other layouts left behind here.
     kept: Vec<(&'static dyn Layout, Shelf)>,
     /// Where the windows with a leaf are on the desktop, in a strip with the view at its start.
-    places: BTreeMap<WindowId, (Rect, Edges)>,
+    pub(crate) places: BTreeMap<WindowId, (Rect, Edges)>,
     /// Goes up with each question, and with all that happens without one ([`Laid::knows`]). An answer to an older one
     /// comes too late.
     question: u32,
@@ -74,7 +74,7 @@ struct Rest {
 
 /// A place of a strip, by one of its columns.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Anchor {
+pub(crate) struct Anchor {
     window: WindowId,
     at: At,
 }
@@ -218,7 +218,7 @@ impl Laid {
     }
 
     /// Where a window is, with the strip where it is.
-    fn place(&self, id: WindowId) -> Option<(Rect, Edges)> {
+    pub(crate) fn place(&self, id: WindowId) -> Option<(Rect, Edges)> {
         let view = self.now.strip.as_ref().map_or(0., |strip| strip.view);
         self.places.get(&id).map(|(rect, edges)| (Rect { x: rect.x - view, ..*rect }, *edges))
     }
@@ -346,7 +346,8 @@ impl Desktop {
         windows
     }
 
-    pub(crate) fn is_held(&self, id: WindowId) -> bool {
+    /// Whether a window is in the user's hand. It is seen on whatever workspace they go to.
+    pub fn is_held(&self, id: WindowId) -> bool {
         self.held.as_ref().is_some_and(|held| held.window == id)
     }
 
@@ -363,8 +364,8 @@ impl Desktop {
         self.spot(id).is_some()
     }
 
-    /// Whether a layout gave a window its place.
-    pub(crate) fn is_laid_out(&self, id: WindowId) -> bool {
+    /// Whether a layout gave a window its place, and not the user or a state of the window among free ones.
+    pub fn is_laid_out(&self, id: WindowId) -> bool {
         let layout = self.windows.get(&id).and_then(|window| self.layout(window.workspace));
         layout.is_some_and(|layout| !is_free(layout)) && self.is_tiled(id)
     }
@@ -460,9 +461,11 @@ impl Desktop {
 
     /// The window used last of those to be seen that have a place or belong to one that has as a dialog, and the one with
     /// the place.
-    fn used_in(&self, laid: &Laid) -> Option<(WindowId, WindowId)> {
+    fn used_in(&self, on: WorkspaceId, laid: &Laid) -> Option<(WindowId, WindowId)> {
         let placed = |id: &WindowId| self.lineage(*id).map(|window| window.id).find(|id| laid.places.contains_key(id));
-        self.history.iter().rev().filter(|id| self.is_shown(**id)).find_map(|id| Some((*id, placed(id)?)))
+        // A dialog that is on every workspace can be on another one than its window.
+        let here = |id: &&WindowId| self.windows.get(id).is_some_and(|w| w.workspace == on) && self.is_shown(**id);
+        self.history.iter().rev().filter(here).find_map(|id| Some((*id, placed(id)?)))
     }
 
     /// Asks the layout, and takes from its answer what can be used.
@@ -530,7 +533,7 @@ impl Desktop {
                 touched.insert(on);
                 continue;
             };
-            let used = || self.used_in(laid).map(|(_, placed)| placed);
+            let used = || self.used_in(on, laid).map(|(_, placed)| placed);
             let same = Arc::ptr_eq(laid, was)
                 && self.rules == before.rules
                 && self.output_under(on) == before.output_under(on)
@@ -556,6 +559,8 @@ impl Desktop {
         // A strip goes back to where it can rest.
         let pulled = |desktop: &Self| desktop.pulling.as_ref().map(|pulling| pulling.on);
         touched.extend(pulled(before).filter(|_| pulled(self) != pulled(before)));
+        let pressed = before.pressing.filter(|_| self.pressing != before.pressing);
+        touched.extend(pressed.and_then(|at| before.windows.get(&at.window)).map(|window| window.workspace));
         touched.retain(|on| self.workspaces.iter().any(|w| w.id == *on));
         touched
     }
@@ -659,7 +664,7 @@ impl Desktop {
         let (area, resolved) = (field.area, field.resolve(&laid.now.arrangement));
         laid.places = resolved.places;
         laid.now.strip = resolved.strip;
-        let used = self.used_in(laid).map(|(_, placed)| placed);
+        let used = self.used_in(on, laid).map(|(_, placed)| placed);
         let (moved, arrangement) = (laid.moved.take(), &laid.now.arrangement);
         let Some(strip) = &mut laid.now.strip else {
             laid.now.followed = used;
@@ -670,6 +675,12 @@ impl Desktop {
         let pulled = |desktop: &Self| pulled(desktop).filter(|at| strip.column(at.window).is_some());
         let stays = pulled(self);
         let moved = stays.or(moved).or_else(|| pulled(before));
+        // Nothing runs away from a hand that is down on it. The strip goes there afterwards, as if it were used only then.
+        let pressed = self.pressing.filter(|at| moved.is_none() && used == Some(at.window));
+        if let Some(view) = pressed.and_then(|at| at.view(strip, area.width)) {
+            strip.view = view;
+            return;
+        }
         // The use of a column that is away only for a while is no place that the user gave the strip.
         let waits = |id: WindowId| arrangement.contains(id) && strip.column(id).is_none();
         let goes = used != laid.now.followed && !laid.now.followed.is_some_and(waits);
@@ -680,7 +691,7 @@ impl Desktop {
         let centre = used.filter(|id| centre && there != Some(*id)).map(|window| Anchor { window, at: At::Middle });
 
         let view = moved.or(centre).and_then(|by| by.view(strip, area.width));
-        let mut view = view.or_else(|| self.view(rest.as_ref()?, strip, area.width)).unwrap_or(0.);
+        let mut view = view.or_else(|| self.view(rest.as_ref()?, used, strip, area.width)).unwrap_or(0.);
         if stays.is_none() {
             if let Some(column) = used.and_then(|id| strip.column(id)) {
                 view = view.max(column.whole.0).min(column.whole.1);
@@ -702,11 +713,13 @@ impl Desktop {
         laid.now.followed = used;
     }
 
-    /// Where a strip is to be. While the column it goes by is away it goes by another one, which was used last.
-    fn view(&self, rest: &Rest, strip: &Scroll, width: f64) -> Option<f64> {
+    /// Where a strip is to be. While the column it goes by is away it goes by the one in use, or the one used last that was
+    /// there with it.
+    fn view(&self, rest: &Rest, used: Option<WindowId>, strip: &Scroll, width: f64) -> Option<f64> {
         let left = |id: &WindowId| rest.lefts.iter().find(|(other, _)| other == id).map(|(_, left)| *left);
         rest.by.view(strip, width).or_else(|| {
-            let id = self.used_among(|id| left(id).is_some() && strip.column(*id).is_some())?;
+            let there = |id: &WindowId| left(id).is_some() && strip.column(*id).is_some();
+            let id = used.filter(there).or_else(|| self.used_among(there))?;
             Some(strip.column(id)?.x - left(&id)?)
         })
     }
@@ -826,6 +839,18 @@ impl Desktop {
         let on = self.windows.get(&id).filter(|_| self.is_laid_out(id)).map(|window| window.workspace);
         if let Some(on) = on {
             self.arrange(on, Event::Asked(id, ask), Luggage { window: id, width: None, tile: None });
+            self.go_on_from_view(on, id);
+        }
+    }
+
+    /// Has a strip go by where a column is seen now. It can have been shown elsewhere than at the place that is kept for it,
+    /// and would go back there with the next one that is used.
+    fn go_on_from_view(&mut self, on: WorkspaceId, id: WindowId) {
+        let Some(laid) = self.laid.get_mut(&on) else { return };
+        let follows = laid.now.rest.as_ref().is_some_and(|rest| rest.by.at == At::Middle);
+        let left = laid.now.strip.as_ref().and_then(|strip| Some(strip.column(id)?.x - strip.view));
+        if let Some(left) = left.filter(|_| !follows) {
+            Arc::make_mut(laid).moved = Some(Anchor { window: id, at: At::Left(left) });
         }
     }
 
@@ -900,12 +925,24 @@ impl Desktop {
         self.pulling = Some(Pulling { window: id, sides, on, began, made, at });
     }
 
+    /// Uses a window that a button or a finger is down on, with its strip where it is.
+    pub(crate) fn press(&mut self, id: WindowId) {
+        self.activate(id);
+        let pressing = self.lineage(id).find_map(|window| {
+            let strip = self.strip(window.workspace)?;
+            let left = strip.column(window.id)?.x - strip.view;
+            Some(Anchor { window: window.id, at: At::Left(left) })
+        });
+        self.pressing = pressing;
+    }
+
     pub(crate) fn scroll(&mut self, on: WorkspaceId, to: f64) {
+        self.pressing = None;
         let Some(strip) = self.strip(on) else { return };
         let off = |stop: &f64| (stop - to).abs();
         let Some(view) = strip.stops.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b))) else { return };
         let whole = |column: &Extent| column.whole.0 <= view && view <= column.whole.1;
-        let Some((focus, column)) = self.laid.get(&on).and_then(|laid| self.used_in(laid)) else { return };
+        let Some((focus, column)) = self.laid.get(&on).and_then(|laid| self.used_in(on, laid)) else { return };
         let at = strip.columns.iter().position(|other| other.windows.contains(&column)).unwrap_or(0);
         // Only a column with a window in lists can be the one in use.
         let there = strip.columns.iter().enumerate().filter(|(_, column)| whole(column));

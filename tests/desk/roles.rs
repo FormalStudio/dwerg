@@ -232,7 +232,7 @@ fn windows_are_under_the_panel_and_the_model_has_them() {
     shell.fill(&panel, 0xff00_0000);
     let mut app = desk.connect();
     let window = app.window("org.example.App", (400, 300), 0xff35_84e4);
-    desk.frame();
+    desk.advance(ms(200));
     app.sync();
     assert_eq!(desk.capture(1).at(320, 256), BLUE);
     assert_eq!(desk.report().windows, [(1, "org.example.App".to_owned(), "org.example.App".to_owned())]);

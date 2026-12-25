@@ -192,11 +192,35 @@ fn the_focus_goes_back_the_way_it_came() {
     let next = row(&desktop, 1)[1];
     desktop.apply(Command::ActivateWorkspace(next));
     desktop.apply(Command::AddWindow(NewWindow { focus: false, ..window(4) }));
-    assert_eq!((desktop.focus(), order(&desktop)), (None, vec![4, 3, 2]));
+    assert_eq!((desktop.focus(), order(&desktop)), (None, vec![3, 4, 2]));
     // Activating a window goes where it is and shows it.
     desktop.apply(Command::ActivateWindow(w(3)));
     assert!(!desktop.window(w(3)).unwrap().state.minimized);
     assert_eq!((desktop.focus(), shape(&desktop, 1)), (Some(w(3)), "[2 3]|4|".into()));
+}
+
+#[test]
+fn a_window_in_the_hand_is_on_the_workspace_that_the_user_goes_to() {
+    let mut desktop = desktop(1, Rules::default());
+    (1..=2).for_each(|raw| open(&mut desktop, raw));
+    desktop.apply(Command::AddWindow(NewWindow { parent: Some(w(2)), ..window(3) }));
+    go(&mut desktop, 1, 1);
+    open(&mut desktop, 4);
+    go(&mut desktop, 1, 0);
+    desktop.apply(Command::ActivateWindow(w(2)));
+    desktop.apply(Command::Hold(Some(w(2))));
+    go(&mut desktop, 1, 1);
+    let seen = |desktop: &Desktop| (1..=4).filter(|raw| desktop.is_visible(w(*raw))).collect::<Vec<_>>();
+    assert_eq!((seen(&desktop), desktop.focus()), (vec![2, 3, 4], Some(w(2))));
+    let there = |desktop: &Desktop| desktop.placement(o(1), View::Desktop).windows;
+    assert!(there(&desktop).contains(&(w(2), rect(&desktop, 2))));
+    // Given back it is where it was, and out of sight.
+    let mut back = desktop.clone();
+    back.apply(Command::Hold(None));
+    assert_eq!((seen(&back), back.focus(), shape(&back, 1)), (vec![4], Some(w(4)), "1 2 3|[4]|".into()));
+    let on = row(&desktop, 1)[1];
+    desktop.apply(Command::Put { window: w(2), on, spot: Spot::Own });
+    assert_eq!((seen(&desktop), desktop.focus()), (vec![2, 3, 4], Some(w(2))));
 }
 
 #[test]
@@ -670,7 +694,8 @@ fn a_window_almost_as_large_as_the_work_area_opens_maximized() {
     let large = opened(0.82, &|new| new);
     assert!(large.state.maximized && large.rect == area);
     let own = large.restore.unwrap();
-    assert!((own.width / area.width - 0.8_f64.sqrt()).abs() < 1e-9 && own.height <= area.height * 0.82, "{own:?}");
+    assert!(own.center() == area.center() && (0. ..2.).contains(&(area.width * 0.8_f64.sqrt() - own.width)), "{own:?}");
+    assert!(own.height == own.height.floor() && own.height <= area.height * 0.82, "{own:?}");
     let max_size = Some(Size::new(area.width, area.height - 1.));
     assert!(!opened(1., &|new| NewWindow { max_size, ..new }).state.maximized, "it cannot be that large");
     assert!(!opened(1., &|new| NewWindow { parent: Some(w(9)), ..new }).state.maximized, "a dialog is none");

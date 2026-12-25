@@ -51,7 +51,8 @@ fn pull(answers: &[Option<u64>], long: u64) -> Pull {
             assert!(has.x >= border.shown().x, "{i} at {now} has {has:?}, not {:?}", border.shown());
         }
         assert!(border.due().is_none_or(|due| due > ms(now)));
-        pull.settled = pull.settled.or((now >= long && border.is_settled(ms(now))).then(|| (now - long) as usize));
+        let settled = now >= long && border.due().is_none() && border.shown() == at(long as u32);
+        pull.settled = pull.settled.or(settled.then(|| (now - long) as usize));
         pull.shown.push(border.shown().x);
     }
     assert!(pull.shown.is_sorted(), "the border went back");
@@ -112,7 +113,7 @@ fn an_app_that_is_in_time_again_is_waited_for_again() {
     assert_eq!((border.next(ms(162)), border.shown()), (vec![], at(20)));
     // One that is gone holds nobody up.
     border.remove(w(2));
-    assert_eq!((border.next(ms(163)), border.shown(), border.is_settled(ms(163))), (vec![], at(30), true));
+    assert_eq!((border.next(ms(163)), border.shown(), border.due()), (vec![], at(30), None));
 }
 
 #[test]
