@@ -87,6 +87,11 @@ impl State {
         self.wm.lift.is_some()
     }
 
+    /// Where the hand is that has a preview.
+    pub(crate) fn preview_held_at(&self) -> Option<Point> {
+        self.wm.lift.as_ref().map(|lift| lift.hand)
+    }
+
     /// The hand went somewhere else.
     pub(crate) fn lifted_to(&mut self, hand: Point) {
         let Some(on) = self.output_at(hand).or(self.wm.lift.as_ref().map(|lift| lift.on)) else { return };

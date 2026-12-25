@@ -123,13 +123,14 @@ fn view(at: f64) -> View {
 }
 
 impl State {
-    /// The display on which a hand moves the desktop.
+    /// The display on which a hand moves the desktop, or a preview.
     pub(crate) fn swiped(&self) -> Option<OutputId> {
         match self.desktop.hands.grip.what()? {
             Moves::Nothing => None,
             Moves::Switch(switch) => Some(switch.output),
             Moves::Strip(swipe) => Some(swipe.output),
             Moves::Press(press) => self.output_at(press.from),
+            Moves::Lifts => self.preview_held_at().and_then(|at| self.output_at(at)),
             Moves::Begins(..) | Moves::Overview { .. } | Moves::Run { .. } => self.output_in_use(),
         }
     }

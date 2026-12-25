@@ -416,7 +416,6 @@ impl State {
 
     /// The displays are about to change. What it says is for [`State::outputs_changed`].
     pub(crate) fn outputs_change(&mut self) -> Option<Before> {
-        self.set_preview_down(false);
         // The layout takes the windows along from where the hand has them.
         self.pull_to_the_end();
         let at = self.wm.hold.as_ref()?.at;
