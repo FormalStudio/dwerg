@@ -107,6 +107,9 @@ impl State {
     }
 
     pub(super) fn output_of_switcher(&self) -> Option<OutputId> {
+        if let Some(room) = self.offered_room() {
+            return self.output_at(room.center());
+        }
         match self.settings.switcher.display {
             Appears::Primary => self.desktop.layout().primary_output(),
             Appears::Pointer => self.output_in_use(),
@@ -381,8 +384,17 @@ impl State {
     pub(crate) fn show_switcher(&mut self) {
         let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) else { return };
         self.shell_was_used();
+        let s = &self.shell.surfaces[i];
+        let size = self.outputs.rect(self.output_of_switcher().unwrap_or(s.on)).unwrap_or_default().size();
+        if s.sent.as_ref().is_some_and(|sent| sent.bounds != self.room_for(Role::Switcher, size)) {
+            self.configure(i);
+        }
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
+    }
+
+    pub(crate) fn has_switcher(&self) -> bool {
+        self.shell.surfaces.iter().any(|s| s.role == Role::Switcher)
     }
 
     /// Closes the switcher, also before it has opened.
@@ -447,6 +459,7 @@ impl State {
         let local = |rect: Rect| Rect::new(rect.x - output.x, rect.y - output.y, rect.width, rect.height);
         let all = Rect::new(0., 0., output.width, output.height);
         match s.placement {
+            _ if s.role == Role::Switcher => self.offered_room().map(|room| Spot::Middle(local(room))),
             _ if !matches!(s.role, Role::Popup | Role::BarItem) => None,
             Placement::Pointer => {
                 let at = s.at.unwrap_or_else(|| self.pointer());

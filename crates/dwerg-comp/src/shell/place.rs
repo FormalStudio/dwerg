@@ -92,6 +92,7 @@ pub fn rect(role: Role, size: Size, output: Size, reserved: f64, spot: Option<Sp
         Role::Search => (across, reserved + 12.),
         Role::GridPage => (across, reserved + 100.),
         Role::Osd => (across, output.height * 0.75),
+        Role::Switcher if spot.is_some() => popup(size, output, reserved, spot),
         Role::Switcher | Role::Dialog | Role::WindowDialog => (across, (output.height - size.height) / 2.),
         _ => popup(size, output, reserved, spot),
     };

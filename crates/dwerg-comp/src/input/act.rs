@@ -129,6 +129,9 @@ impl State {
         let Some(window) = self.window_in_use() else { return };
         let is_there = self.desktop.layout().tile(window) == Some(to);
         self.put(window, if is_there { Spot::Own } else { Spot::Edge(to) });
+        if !is_there {
+            self.offer_room(window);
+        }
     }
 
     fn restore(&mut self) {

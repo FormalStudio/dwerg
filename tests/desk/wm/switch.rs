@@ -27,12 +27,12 @@ const SUPER: u32 = 125;
 /// GNOME's blue.
 const ACCENT: [u8; 4] = [0x35, 0x84, 0xe4, 255];
 
-fn key(desk: &Desk, code: u32, pressed: bool) {
+pub(super) fn key(desk: &Desk, code: u32, pressed: bool) {
     desk.control(&Command::Key { code, pressed });
 }
 
 /// Presses a key and lets go of it.
-fn tap(desk: &Desk, code: u32) {
+pub(super) fn tap(desk: &Desk, code: u32) {
     key(desk, code, true);
     key(desk, code, false);
 }
@@ -51,7 +51,7 @@ fn with_alt(desk: &Desk, codes: &[u32]) {
 }
 
 /// The number of the window that was used last.
-fn used(desk: &Desk) -> u32 {
+pub(super) fn used(desk: &Desk) -> u32 {
     desk.report().windows.last().unwrap().0
 }
 
@@ -60,14 +60,14 @@ fn settings(desk: &Desk, toml: &str) {
 }
 
 /// Windows of these apps beside each other, numbered from 1 and each used after the one before it.
-fn windows(desk: &Desk, app: &mut App, names: &[&str]) -> Vec<Window> {
+pub(super) fn windows(desk: &Desk, app: &mut App, names: &[&str]) -> Vec<Window> {
     let at = |i: usize| (20. + 150. * i as f64, 100.);
     let open = |(i, name): (usize, &&str)| window_at(desk, app, name, at(i), (100, 100), BLUE);
     names.iter().enumerate().map(open).collect()
 }
 
 /// The shell's switcher with a first picture, and the model that says what is in it.
-fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
+pub(super) fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
     let mut shell = shell(desk);
     let part = shell.part(Role::Switcher, "switcher", None, (200, 40));
     shell.fill(&part, (200, 40), GREEN);
@@ -78,19 +78,19 @@ fn switcher(desk: &Desk) -> (App, Part, DwergDesktopV1) {
 }
 
 /// What the shell was told last: the window, all of them and the mode.
-fn told(shell: &mut App, model: &DwergDesktopV1) -> String {
+pub(super) fn told(shell: &mut App, model: &DwergDesktopV1) -> String {
     shell.sync();
     let last = shell.last(model, "Switcher ").unwrap_or_default().to_owned();
     shell.forget();
     last
 }
 
-fn says(window: u32, windows: &[u32], mode: &str) -> String {
+pub(super) fn says(window: u32, windows: &[u32], mode: &str) -> String {
     let bytes: Vec<_> = windows.iter().flat_map(|id| id.to_ne_bytes()).collect();
     format!("Switcher {{ window: {window}, windows: {bytes:?}, mode: Value({mode}) }}")
 }
 
-fn draw(shell: &mut App, part: &Part) {
+pub(super) fn draw(shell: &mut App, part: &Part) {
     part.role.ready(shell.serial(&part.role));
     shell.fill(part, (200, 40), GREEN);
 }

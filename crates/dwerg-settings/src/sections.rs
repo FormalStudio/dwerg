@@ -109,6 +109,10 @@ table! {
         pub together: bool = true => Windows / Shown: "Resize Neighbours Together" {
             words: "tiling group snap border pair",
         },
+        /// Whether the other windows are offered for the space beside one that was just tiled.
+        pub offer: bool = true => Windows / Shown: "Offer Windows for the Space Left" {
+            words: "tiling popup assistant suggest half",
+        },
         /// Between two windows side by side.
         pub gap: f64 = 0. => Windows / Shown: "Gap" {
             range: Some((0., 64.)), unit: "px", words: "tiling space between windows",

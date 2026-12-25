@@ -8,6 +8,7 @@ mod effects;
 mod games;
 mod hands;
 mod lift;
+mod offer;
 mod press;
 mod rules;
 mod sizes;

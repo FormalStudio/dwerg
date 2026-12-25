@@ -135,3 +135,18 @@ fn the_pointer_selects_and_a_click_goes_there() {
     assert_eq!((used(&stage), size(&stage.desk.report())), ("Radio".to_owned(), None));
     stage.desk.control(&Command::Key { code: ALT, pressed: false });
 }
+
+#[test]
+fn beside_a_tiled_window_the_others_are_offered_in_the_room_that_is_left() {
+    let stage = scene().open();
+    stage.desk.control(&Command::Key { code: 125, pressed: true });
+    stage.press(LEFT_KEY);
+    stage.desk.control(&Command::Key { code: 125, pressed: false });
+    stage.rest(|report| size(report).is_some());
+    stage.settle();
+    golden!("shell", "switcher-offer", stage.desk.capture(1));
+    stage.key(ENTER);
+    assert_eq!(used(&stage), "Radio");
+    stage.settle();
+    assert_eq!(size(&stage.desk.report()), None);
+}

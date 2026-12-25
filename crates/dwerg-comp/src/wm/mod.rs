@@ -10,6 +10,7 @@ mod hand;
 mod hover;
 mod lift;
 mod mark;
+mod offer;
 mod pull;
 mod rules;
 mod sizes;

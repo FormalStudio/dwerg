@@ -516,6 +516,9 @@ impl State {
             }
         }
         self.window_put(hold.window);
+        if matches!(to, Some(Snap::Tile(_))) {
+            self.offer_room(hold.window);
+        }
     }
 
     fn drop_at(&mut self, window: WindowId, on: WorkspaceId, to: Option<Snap>) {
