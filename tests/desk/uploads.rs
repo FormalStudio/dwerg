@@ -179,6 +179,10 @@ fn memory(desk: &Desk) -> u64 {
 
 #[test]
 fn a_client_that_was_ahead_and_rests_leaves_no_pictures_behind() {
+    // Each picture in a mapping of its own. In a heap of the C library's, a small thing at its end can keep 64 MiB of freed
+    // ones in the process.
+    // SAFETY: nextest runs each test in a process of its own, and no other thread is running yet.
+    unsafe { std::env::set_var("MALLOC_MMAP_THRESHOLD_", "1048576") };
     let desk = Desk::start(&["1280x800@60"]);
     desk.control(&Command::Apart);
     let mut client = desk.connect();
