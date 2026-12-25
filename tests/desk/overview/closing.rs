@@ -55,7 +55,7 @@ fn the_overview_turns_round_a_switch_follows_and_the_shell_comes_back() {
         outputs: &["960x600@60", "1280x960@120*2"],
         apps: &APPS,
         windows: &[],
-        settings: "appearance.dark = true\ndock.pinned = [\"org.example.Notes\"]",
+        settings: "appearance.style = \"dark\"\ndock.pinned = [\"org.example.Notes\"]",
         ..Scene::default()
     }
     .open();
