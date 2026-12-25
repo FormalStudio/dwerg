@@ -14,7 +14,7 @@ use smithay::{
 };
 
 use crate::{
-    access::{Access, Grants, Kind},
+    access::{Access, Kind},
     backend::{Backend, BackendError},
     desktop::DesktopState,
     fifo::Fifo,
@@ -131,19 +131,20 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data = ClientState { compositor: CompositorClientState::default(), kind };
-        if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
-            tracing::warn!(%error, "a client could not be added");
+        let data = Arc::new(ClientState { compositor: CompositorClientState::default(), kind });
+        match self.display.insert_client(stream, data.clone()) {
+            Ok(client) => self.remember_client(client.id(), &data.kind),
+            Err(error) => tracing::warn!(%error, "a client could not be added"),
         }
     }
 
     /// Puts other settings in place of the ones in use. A module that keeps something it made from them hears of it
     /// here.
     pub fn set_settings(&mut self, settings: Settings) {
-        self.access.set_grants(grants(&settings));
         let themes = |settings: &Settings| (settings.appearance.cursor.clone(), settings.appearance.cursor_size);
         let same_theme = themes(&settings) == themes(&self.settings);
         let before = std::mem::replace(&mut self.settings, Arc::new(settings));
+        self.grant();
         self.input_changed(Some(&before));
         if !same_theme {
             self.cursor_theme_changed();
@@ -157,10 +158,6 @@ impl State {
     pub fn stop(&self) {
         self.signal.stop();
     }
-}
-
-fn grants(settings: &Settings) -> Grants {
-    Grants { programs: settings.privacy.allowed_programs.clone(), overlays: settings.privacy.allowed_overlays.clone() }
 }
 
 smithay::delegate_dispatch2!(State);
@@ -208,7 +205,6 @@ impl Compositor {
 
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
-        access.set_grants(grants(&options.settings));
         let settings = Arc::new(options.settings);
         let mut scene = Scene::new();
         let desktop = DesktopState::new(&mut scene);
@@ -226,7 +222,7 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh, options.pointer),
-            input: Input::new(&dh),
+            input: Input::new(&dh, &access),
             desktop,
             protocols: Protocols::new(&dh, &access, &settings),
             access,
@@ -235,6 +231,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.grant();
         state.input_changed(None);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
@@ -275,6 +272,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
+        self.look_at_questions();
         self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();

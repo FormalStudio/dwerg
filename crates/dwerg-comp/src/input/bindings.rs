@@ -45,6 +45,7 @@ pub(super) enum Super {
 struct Layout {
     keys: HashMap<(u32, Modifiers), Vec<Does>>,
     supers: BTreeMap<u32, Super>,
+    symbols: Symbols,
 }
 
 /// The same for each layout of a keymap.
@@ -68,7 +69,7 @@ impl Bindings {
             layouts.extend(american().map(|american| symbols(&american, 0)));
         }
         let of = |own: usize| {
-            let mut layout = Layout::default();
+            let mut layout = Layout { symbols: layouts[own].clone(), ..Layout::default() };
             for (name, side) in [(Keysym::Super_L, Super::Left), (Keysym::Super_R, Super::Right)] {
                 let keys = layouts[own].get(&name).into_iter().flat_map(|(_, keys)| keys);
                 layout.supers.extend(keys.map(|key| (*key, side)));
@@ -98,6 +99,16 @@ impl Bindings {
         all.iter().find(|does| does.scope().meets(scope))
     }
 
+    /// Whether a symbol with these held does something, on whichever layout and workspace.
+    pub fn has(&self, sym: Keysym, held: Modifiers) -> bool {
+        self.0.iter().any(|layout| layout.unshifted(sym).iter().any(|key| layout.keys.contains_key(&(*key, held))))
+    }
+
+    /// Whether a symbol is on a key without Shift, in any of the layouts.
+    pub fn is_on(&self, sym: Keysym, key: u32) -> bool {
+        self.0.iter().any(|layout| layout.unshifted(sym).contains(&key))
+    }
+
     /// Which Super key this is, if it is one.
     pub fn is_super(&self, layout: u32, key: u32) -> Option<Super> {
         self.0.get(layout as usize)?.supers.get(&key).copied()
@@ -105,6 +116,12 @@ impl Bindings {
 }
 
 impl Layout {
+    /// The keys that have a symbol without Shift. On the keypad with it as well, where it is Num Lock.
+    fn unshifted(&self, sym: Keysym) -> &[u32] {
+        let there = self.symbols.get(&sym).filter(|(shifted, _)| !shifted || sym.is_keypad_key());
+        there.map_or(&[], |(_, keys)| keys)
+    }
+
     fn bind(&mut self, places: &BTreeSet<(u32, Modifiers)>, bound: &Bound<'_>) {
         let does = match bound {
             Bound::To(action) => Does::Action(*action),

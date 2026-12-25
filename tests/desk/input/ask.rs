@@ -2,13 +2,17 @@
 
 use std::time::Instant;
 
-use dwerg_test::{Report, golden};
+use dwerg_protocol::hotkey::client::xx_hotkey_manager_v1::XxHotkeyManagerV1 as Hotkeys;
+use dwerg_test::{Client, Report, golden};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
     zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
 };
 
-use super::*;
+use super::{
+    hotkeys::{NONE, SYM_F9, wants},
+    *,
+};
 use crate::{
     stage::{ENTER, Scene, Stage},
     windows::{GREEN, app, client::App, window_at},
@@ -66,6 +70,18 @@ fn the_dialog_in_dark_and_light() {
     let asked = asked("org.example.a-program-with-quite-a-long-name-that-has-to-go-over-lines", large);
     asked.stage.key(TAB);
     golden!("input", "question-large", asked.stage.desk.capture(1));
+}
+
+#[test]
+fn the_dialog_about_an_overlay() {
+    let scene = Scene { outputs: &["800x600"], apps: &[("Sandboxed", "")], windows: &[], ..Scene::default() };
+    let stage = scene.open();
+    let mut talk = App::new(stage.desk.connect_as(Client::Sandboxed).connection.clone());
+    let manager = talk.bind::<Hotkeys>();
+    assert_eq!(wants(&mut talk, &manager, SYM_F9, NONE).1, "Bound");
+    stage.rest(|report| report.surfaces.iter().any(|s| s.name == "question" && s.picture.is_some() && s.open));
+    stage.settle();
+    golden!("input", "question-overlay", stage.desk.capture(1));
 }
 
 #[test]

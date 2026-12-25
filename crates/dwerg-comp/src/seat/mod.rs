@@ -31,6 +31,7 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    input::hotkeys::Down,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -325,6 +326,10 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
+        let (down, serial) = (Down::Button(button), SERIAL_COUNTER.next_serial());
+        if if pressed { self.sets_off_hotkey(down, serial) } else { self.ends_hotkey(down, serial) } {
+            return;
+        }
         self.look_below_pointer();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
@@ -371,7 +376,11 @@ impl State {
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
-        let client = on.and_then(Resource::client).map(|client| client.id());
+        self.note_use(on.and_then(Resource::client).map(|client| client.id()), last);
+    }
+
+    /// The client heard of the press with this serial.
+    pub(crate) fn note_use(&mut self, client: Option<ClientId>, last: Serial) {
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
         self.seats.pressed = Some(Pressed { client, first, last });
@@ -415,10 +424,12 @@ impl State {
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
             self.key_was_let_go(key);
+            self.ends_hotkey(Down::Key(key), serial);
         }
         let ended = pressed
             && (key == ESCAPE && self.cancel_drag()
                 || self.key_is_bound(key)
+                || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };

@@ -40,7 +40,6 @@ impl State {
     /// Gives all keys to the app that has the keyboard, if it wants them and the user allows it. Once for each turn of the
     /// event loop.
     pub(crate) fn look_at_inhibitors(&mut self) {
-        self.withdraw_for_the_dead();
         let focus = self.keyboard_focus();
         if self.input.inhibit.taken_back.is_some() {
             let used = focus.as_ref().and_then(|surface| self.who_has(surface));

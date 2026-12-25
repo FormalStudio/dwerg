@@ -23,13 +23,7 @@ use smithay::{
 };
 
 use self::place::{Item, Wish, arrange};
-use crate::{
-    State,
-    access::{Access, Restricted},
-    desktop,
-    output::Reserver,
-    surface::surface_size,
-};
+use crate::{State, access::Access, desktop, output::Reserver, surface::surface_size};
 
 struct Entry {
     layer: LayerSurface,
@@ -55,7 +49,7 @@ pub struct Layers {
 
 impl Layers {
     pub(crate) fn new(display: &DisplayHandle, access: &Access) -> Self {
-        let state = WlrLayerShellState::new_with_filter::<State, _>(display, access.filter(Restricted::LayerShell));
+        let state = WlrLayerShellState::new_with_filter::<State, _>(display, access.filter_unsandboxed());
         Self { state, all: Vec::new(), pressed: None }
     }
 

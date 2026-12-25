@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use dwerg_protocol::client::dwerg_desktop_v1::{Answer, Question as About};
 use dwerg_ui::{
     gpui::{
         App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -107,10 +108,10 @@ impl Ask {
         });
     }
 
-    fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         if let Some((question, _)) = &self.shown {
             let serial = question.serial;
-            self.desktop.update(cx, |desktop, cx| desktop.answer(serial, yes, cx));
+            self.desktop.update(cx, |desktop, cx| desktop.answer(serial, answer, cx));
         }
     }
 
@@ -120,8 +121,11 @@ impl Ask {
     }
 
     fn texts(&self) -> [SharedString; 2] {
-        let Some((_, app)) = &self.shown else { return Default::default() };
-        [words::ALL_KEYS.into(), words::all_keys(app)]
+        match &self.shown {
+            Some((Question { about: About::Overlays, .. }, app)) => [words::overlays(app), words::OVERLAYS.into()],
+            Some((_, app)) => [words::ALL_KEYS.into(), words::all_keys(app)],
+            None => Default::default(),
+        }
     }
 
     /// As high as its texts need.
@@ -135,7 +139,7 @@ impl Ask {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" {
-            self.answer(false, cx);
+            self.answer(Answer::Closed, cx);
         } else if !focus::step(event, Look::of(cx).desktop.is_rtl(), window, cx) {
             return;
         }
@@ -160,7 +164,7 @@ impl Ask {
             .on_click(cx.listener(move |ask, event: &ClickEvent, _, cx| {
                 let early = !ask.is_read() || !event.is_keyboard() && ask.early;
                 if !yes || !early {
-                    ask.answer(yes, cx);
+                    ask.answer(if yes { Answer::Allow } else { Answer::Deny }, cx);
                 }
             }))
             .child(label)

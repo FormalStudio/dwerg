@@ -1,6 +1,6 @@
 //! Apps that want all keys for themselves: the question, the answer, and the way back.
 
-use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
+use dwerg_protocol::client::dwerg_desktop_v1::{Answer, DwergDesktopV1};
 use dwerg_test::{Client, Role};
 use wayland_client::Proxy as _;
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -15,13 +15,13 @@ use crate::windows::{
     shell, window_at,
 };
 
-struct Follower {
+pub struct Follower {
     app: App,
     desktop: DwergDesktopV1,
 }
 
 /// A shell that has the model.
-fn follower(desk: &Desk) -> Follower {
+pub fn follower(desk: &Desk) -> Follower {
     let mut app = shell(desk);
     let desktop = app.shell.as_ref().unwrap().get_desktop(&app.handle, ());
     app.sync();
@@ -30,7 +30,7 @@ fn follower(desk: &Desk) -> Follower {
 
 impl Follower {
     /// What it was told of questions since the last time: the serial and the app of one, or the serial of one that is gone.
-    fn asked(&mut self) -> Vec<(u32, Option<String>)> {
+    pub fn asked(&mut self) -> Vec<(u32, Option<String>)> {
         self.app.sync();
         let of = |event: &str| {
             let after = |name: &str| event.split(&format!("{name}: ")).nth(1)?.split([',', ' ', '}']).next();
@@ -46,8 +46,8 @@ impl Follower {
         asked
     }
 
-    fn answer(&mut self, serial: u32, allowed: u32) {
-        self.desktop.answer(serial, allowed);
+    pub fn answer(&mut self, serial: u32, answer: Answer) {
+        self.desktop.answer(serial, answer);
         self.app.sync();
     }
 }
@@ -58,7 +58,7 @@ fn wants_all(app: &mut App, window: &Window) -> Inhibitor {
     inhibitor
 }
 
-fn open(desk: &Desk, app: &mut App, name: &str) -> Window {
+pub fn open(desk: &Desk, app: &mut App, name: &str) -> Window {
     window_at(desk, app, name, (100., 100.), (100, 100), GREEN)
 }
 
@@ -75,7 +75,7 @@ fn has_all(app: &mut App, inhibitor: &Inhibitor) -> bool {
     app.told(inhibitor).last() == Some(&"Active")
 }
 
-fn ask(serial: u32, app: &str) -> Vec<(u32, Option<String>)> {
+pub fn ask(serial: u32, app: &str) -> Vec<(u32, Option<String>)> {
     vec![(serial, Some(app.into()))]
 }
 
@@ -103,7 +103,7 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     press(&desk, &[SUPER, SPACE]);
     assert_eq!(done(&desk), ["input-next"], "nobody has said yes");
 
-    shell.answer(1, 1);
+    shell.answer(1, Answer::Allow);
     assert!(has_all(&mut app, &inhibitor));
     assert_eq!(typed(&desk, &mut app, &[SUPER, SPACE]), [SUPER, SPACE]);
     assert_eq!(typed(&desk, &mut app, &[SUPER]), [SUPER]);
@@ -149,12 +149,12 @@ fn an_app_is_asked_about_once_whatever_it_does_and_whatever_was_said() {
     let second = open(&desk, &mut app, "org.example.Machine");
     let mut two = wants_all(&mut app, &second);
     assert_eq!(shell.asked(), ask(1, "org.example.Machine"));
-    // Neither a word that is not yes nor another question's answer lets it.
-    shell.answer(7, 1);
-    shell.answer(0, 1);
+    // Neither a no nor another question's answer lets it.
+    shell.answer(7, Answer::Allow);
+    shell.answer(0, Answer::Allow);
     assert!(!has_all(&mut app, &two));
-    shell.answer(1, 2);
-    shell.answer(1, 1);
+    shell.answer(1, Answer::Deny);
+    shell.answer(1, Answer::Allow);
     for _ in 0..5 {
         two.destroy();
         app.sync();
@@ -178,7 +178,7 @@ fn a_question_is_gone_with_the_wish_and_with_the_app_and_the_next_one_comes() {
     first.sync();
     assert_eq!(shell.asked(), [(1, None), (2, Some("org.example.Second".into()))]);
     // An answer that crossed it is for nobody.
-    shell.answer(1, 1);
+    shell.answer(1, Answer::Allow);
     assert!(!has_all(&mut second, &inhibitor));
     let window = open(&desk, &mut third, "org.example.Third");
     wants_all(&mut third, &window);
@@ -237,7 +237,7 @@ fn a_shell_that_comes_later_gets_the_open_question_after_the_desktop() {
         assert_eq!(told[told.len() - 2..], ["Done", "Question"]);
         assert_eq!(shell.asked(), ask(1, "org.example.Machine"));
     }
-    follower(&desk).answer(1, 1);
+    follower(&desk).answer(1, Answer::Allow);
     assert!(has_all(&mut app, &inhibitor));
     assert_eq!(follower(&desk).asked(), []);
 }
@@ -250,13 +250,13 @@ fn a_sandbox_says_which_app_it_is_and_one_without_a_name_is_allowed_while_it_is_
     let window = open(&desk, &mut boxed, "org.example.Trusted");
     let _ = wants_all(&mut boxed, &window);
     assert_eq!(shell.asked(), ask(1, "org.example.Sandboxed"));
-    shell.answer(1, 0);
+    shell.answer(1, Answer::Deny);
 
     let mut nameless = app(&desk);
     let window = open(&desk, &mut nameless, "");
     let inhibitor = wants_all(&mut nameless, &window);
     assert_eq!(shell.asked(), ask(2, ""));
-    shell.answer(2, 1);
+    shell.answer(2, Answer::Allow);
     assert!(has_all(&mut nameless, &inhibitor));
     let mut other = app(&desk);
     let window = open(&desk, &mut other, "");
@@ -289,7 +289,7 @@ fn the_app_gives_its_keys_up_while_a_dialog_is_open() {
     let mut app = app(&desk);
     let window = open(&desk, &mut app, "org.example.Machine");
     let inhibitor = wants_all(&mut app, &window);
-    shell.answer(1, 1);
+    shell.answer(1, Answer::Allow);
     assert!(has_all(&mut app, &inhibitor));
     let dialog = shell.app.part(Role::Dialog, "question", None, (100, 100));
     shell.app.fill(&dialog, (100, 100), GREEN);

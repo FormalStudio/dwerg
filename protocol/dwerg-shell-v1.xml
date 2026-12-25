@@ -725,6 +725,17 @@
     <enum name="question">
       <description summary="what an app wants that the user has to allow"/>
       <entry name="shortcuts" value="0" summary="all keys, the desktop's too, while it has the keyboard"/>
+      <entry name="overlays" value="1" summary="to draw over other windows and see which game runs"/>
+    </enum>
+
+    <enum name="answer">
+      <description summary="what the user said to a question">
+        A question that was closed is asked once more when the app has been started again, and counts as denied when that
+        one is closed too.
+      </description>
+      <entry name="deny" value="0"/>
+      <entry name="allow" value="1"/>
+      <entry name="closed" value="2" summary="with Escape, without a choice"/>
     </enum>
 
     <enum name="error">
@@ -805,7 +816,7 @@
         Ignored for a serial that is not open, since the answer can cross question_gone. The compositor keeps it.
       </description>
       <arg name="serial" type="uint"/>
-      <arg name="allowed" type="uint" summary="1 for yes. Everything else is no"/>
+      <arg name="answer" type="uint" enum="answer" summary="what is not one of the entries counts as deny"/>
     </request>
 
     <event name="output">
@@ -955,7 +966,7 @@
         session is locked.
 
         An app asks while the user is typing into it, so the dialog does not begin with the focus on the button that
-        allows. Escape is a no.
+        allows.
       </description>
       <arg name="serial" type="uint" summary="never 0, and not used twice for another question"/>
       <arg name="about" type="uint" enum="question"/>
