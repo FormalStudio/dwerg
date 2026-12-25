@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 steps=${*:-build test measure}
 if [ ! -f /.dockerenv ]; then
-  exec docker run --rm -v "$(git rev-parse --show-toplevel)":/src -v dwerg-cache:/cache \
+  exec docker run --rm -v "$(git rev-parse --show-toplevel)":/src -v "${DWERG_CACHE:-dwerg-box}:/cache" \
     -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" -w /src/spikes/plugins dwerg-dev nice ./run.sh $steps
 fi
 for step in $steps; do
