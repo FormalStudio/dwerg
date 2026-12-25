@@ -219,6 +219,8 @@ impl State {
             self.at(now, State::start_shell_again);
             return;
         }
+        self.no_shell_draws();
+        let shell = &mut self.shell_process;
         shell.ends.retain(|end| now - *end < MINUTE);
         shell.ends.push(now);
         let often = shell.ends.len() >= LIMIT;

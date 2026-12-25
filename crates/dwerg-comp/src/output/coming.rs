@@ -38,6 +38,8 @@ pub(super) struct Coming {
     behind: bool,
     /// It is looked at in this turn of the event loop.
     asked: bool,
+    /// The shell ended meanwhile, and the next one is not waited for.
+    alone: bool,
     /// What it is when it is lit. The layout and the clients have one that is held as it was until then, for it may still stay
     /// away. None for one that they do not have.
     pub(super) info: Option<OutputInfo>,
@@ -52,7 +54,7 @@ impl State {
     /// [`output_stays_away`](Self::output_stays_away).
     pub fn output_comes(&mut self, info: OutputInfo) {
         let (now, id) = (self.now(), info.id);
-        let first = self.outputs.held.is_new();
+        let first = self.outputs.held.is_new() && self.outputs.entries.is_empty();
         let before = self.outputs.entries.get_mut(&id).and_then(|entry| entry.coming.take());
         let until = match &before {
             Some(coming) => coming.until.max(now + self.outputs.held.wait(AGAIN)),
@@ -137,12 +139,24 @@ impl State {
         coming.collect::<Vec<_>>().into_iter().for_each(|id| self.look_soon(id));
     }
 
+    /// The shell's process ended. No display waits in the dark for what the next one draws.
+    pub(crate) fn no_shell_draws(&mut self) {
+        self.outputs
+            .entries
+            .values_mut()
+            .filter_map(|entry| entry.coming.as_mut())
+            .for_each(|coming| coming.alone = true);
+        self.look_at_all_soon();
+    }
+
     /// Whether the first picture of a display would have all that belongs in it.
     fn is_prepared(&self, output: OutputId) -> bool {
         if self.is_locked() {
             return self.shell_has(Role::Lock, output);
         }
-        self.has_wallpaper(output) && (!self.has_shell() || self.shell_has(Role::Panel, output))
+        let alone =
+            self.outputs.entries.get(&output).and_then(|entry| entry.coming.as_ref()).is_some_and(|it| it.alone);
+        self.has_wallpaper(output) && (alone || !self.has_shell() || self.shell_has(Role::Panel, output))
     }
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more

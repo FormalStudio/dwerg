@@ -2,9 +2,12 @@
 
 use std::time::Duration;
 
-use dwerg_comp::control::{Client, Command};
+use dwerg_comp::{
+    ClockKind,
+    control::{Client, Command},
+};
 use dwerg_protocol::client::dwerg_shell_v1::Role;
-use dwerg_test::Desk;
+use dwerg_test::{Desk, DeskOptions};
 
 use super::{A, BLUE, key, lose_and, ms, on, place, two};
 use crate::windows::{
@@ -428,6 +431,33 @@ fn the_first_display_of_a_session_waits_longer_for_its_panel() {
     come(&desk, "800x600");
     desk.advance(ms(5001));
     assert_eq!(pictures(&desk), [(1, true)], "one without a panel is better than none");
+}
+
+#[test]
+fn only_the_first_display_of_a_session_waits_longer() {
+    let desk = Desk::start(&[]);
+    let mut shell = shell(&desk);
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    come(&desk, "640x480");
+    shell.fill(&panel, (800, 32), GREEN);
+    assert_eq!(pictures(&desk), [(1, true)]);
+    desk.control(&Command::Lit { output: 1 });
+    desk.advance(ms(500));
+    assert_eq!(pictures(&desk), [(1, true), (2, true)]);
+}
+
+#[test]
+fn no_display_waits_for_a_shell_that_has_ended() {
+    let shell = ["sleep", "300"].map(Into::into).to_vec();
+    let desk = Desk::with(DeskOptions { outputs: Vec::new(), clock: ClockKind::Virtual, shell });
+    come(&desk, "800x600");
+    desk.advance(ms(1000));
+    assert_eq!(pictures(&desk), NONE);
+    let pid = desk.report().shell.unwrap();
+    std::process::Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    desk.until("the shell is gone", |report| report.shell != Some(pid));
+    assert_eq!(pictures(&desk), [(1, true)]);
 }
 
 #[test]
