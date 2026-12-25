@@ -1,5 +1,6 @@
 //! The layout as scene nodes, the overview, the switch between workspaces, and the wallpaper.
 
+mod across;
 mod grip;
 mod hands;
 mod message;
@@ -17,7 +18,7 @@ use std::collections::BTreeMap;
 
 use dwerg_anim::Motion;
 use dwerg_layout::{Change, Command, Desktop, Level, OutputId, Size, View, WindowId};
-use dwerg_scene::{Color, NodeId, ProgressId, Scene};
+use dwerg_scene::{Color, NodeId, ProgressId, Scene, Snap};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
@@ -114,6 +115,8 @@ pub struct DesktopState {
     cover: overview::Cover,
     screens: BTreeMap<OutputId, nodes::Screen>,
     windows: BTreeMap<WindowId, nodes::Shown>,
+    /// The nodes of windows on outputs beside their own.
+    across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
     /// Those whose node is a new one, without their surfaces.
@@ -141,6 +144,7 @@ impl DesktopState {
             cover: overview::Cover::default(),
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
+            across: BTreeMap::new(),
             seen: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
@@ -196,12 +200,31 @@ impl State {
     /// Does something to the layout, and brings the scene, the focus and the shell's model up to it. The one way to change
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
+        // Windows that open and close by themselves have other commands.
+        let goes = matches!(
+            command,
+            Command::ActivateWindow(_) | Command::Press(_) | Command::Scroll { .. } | Command::ActivateWorkspace(_)
+        );
+        let from = self.desktop.layout.focus();
+        self.apply_for_an_app(command);
+        if goes {
+            self.user_went(from, self.desktop.layout.focus());
+        }
+    }
+
+    /// The same for what an app has asked for, which the user need not have wanted.
+    pub(crate) fn apply_for_an_app(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
         let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
         self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        if let Command::SetState { window, state } = command
+            && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
+        {
+            self.window_leaves_hand(window);
+        }
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             return if picked {
@@ -257,6 +280,15 @@ impl State {
         }
     }
 
+    /// The corner of a window that stays on its pixel when it gets another size: the upper left one, or the right or the
+    /// lower edge in its place.
+    pub(crate) fn keep_corner(&mut self, window: WindowId, right: bool, bottom: bool) {
+        let node = self.window_node(window).and_then(|node| self.scene.node_mut(node));
+        if let Some(node) = node.filter(|node| node.snap != Snap::Edges) {
+            node.snap = if right || bottom { Snap::SizeFrom { right, bottom } } else { Snap::Size };
+        }
+    }
+
     /// A window's picture has this size now.
     pub(crate) fn resized(&mut self, id: WindowId, size: Size) {
         self.apply(Command::SetSize { window: id, size });
@@ -291,7 +323,7 @@ impl State {
 mod tests {
     use dwerg_anim::Time;
     use dwerg_layout::{Insets, NewWindow, Output, Point, Rect, Spot, Tile, WindowState};
-    use dwerg_scene::{Content, Node, Snap};
+    use dwerg_scene::{Content, Node};
 
     use super::*;
 

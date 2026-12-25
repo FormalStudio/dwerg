@@ -30,7 +30,7 @@ use smithay::{
 
 use crate::{
     Error, FrameRecord, State,
-    access::Kind,
+    access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
@@ -81,15 +81,15 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
-    /// Move it by this much so many times, each of them sent by itself.
-    PointerBySteps {
-        /// Logical pixels.
-        x: f64,
-        /// Logical pixels.
-        y: f64,
+    /// The same command so many times, each of them sent by itself.
+    Repeat {
         /// How many.
         times: u32,
+        /// One that answers nothing.
+        command: Box<Command>,
     },
+    /// Several in one go, before anything looks at what they have changed.
+    Together(Vec<Command>),
     /// Have a key come up that nobody lets go of, as when its keyboard is pulled out.
     KeyLost {
         /// Its number from `linux/input-event-codes.h`.
@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
     Devices,
+    /// Have the devices closed, as when another session gets the seat.
+    CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
@@ -442,6 +444,8 @@ pub struct Frame {
     pub drawn_at: u64,
     /// The time it shows, in nanoseconds.
     pub shown_at: u64,
+    /// When it was seen, in nanoseconds. Later than that when it was late.
+    pub seen_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// Times a framebuffer was drawn into.
@@ -469,6 +473,7 @@ impl From<&FrameRecord> for Frame {
             output: record.output.raw(),
             drawn_at: record.drawn_at.since_start().as_nanos() as u64,
             shown_at: record.shown_at.since_start().as_nanos() as u64,
+            seen_at: record.seen_at.since_start().as_nanos() as u64,
             changed: record.changed,
             passes: record.counters.passes,
             draws: record.counters.draws,
@@ -538,7 +543,11 @@ impl State {
                 let kind = match client {
                     Client::Shell => Kind::Shell,
                     Client::Lock => Kind::Lock,
-                    Client::Sandboxed => Kind::Sandboxed { engine: None, app_id: Some("org.example.Sandboxed".into()) },
+                    Client::Sandboxed => Kind::Sandboxed {
+                        engine: None,
+                        app_id: Some("org.example.Sandboxed".into()),
+                        maker: Program { unit: Some("sandbox.scope".into()), ..Program::default() },
+                    },
                 };
                 self.listen(&path, move |state, stream| {
                     state.insert_client(stream, kind.clone());
@@ -549,11 +558,15 @@ impl State {
             Command::PointerBy { x, y } => {
                 self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
             }
-            Command::PointerBySteps { x, y, times } => {
-                let (by, raw) = (Point::new(x, y), Point::new(x * 2., y * 2.));
+            Command::Repeat { times, command } => {
                 for _ in 0..times {
-                    self.hands_did(HandEvent::PointerBy { by, raw });
+                    self.command(Command::clone(&command))?;
                     self.display.flush_clients().map_err(|error| error.to_string())?;
+                }
+            }
+            Command::Together(commands) => {
+                for command in commands {
+                    self.command(command)?;
                 }
             }
             Command::KeyLost { code } => self.hands_did(HandEvent::KeyLost { key: code }),
@@ -575,6 +588,7 @@ impl State {
             Command::Devices => {
                 self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
+            Command::CloseDevices => self.close_devices(),
             Command::Touch(touch) => self.hands_did(match touch {
                 Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
                 Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },

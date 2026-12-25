@@ -76,7 +76,8 @@ impl State {
             Action::IntoColumn(side) => self.ask_layout(Ask::Column(toward(side))),
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
-            // Each is of the package that the test of the table names beside it.
+            Action::RestoreShortcuts => self.restore_shortcuts(),
+            // The record of each says which package it waits for.
             Action::Switch { .. }
             | Action::Move
             | Action::Resize
@@ -87,7 +88,6 @@ impl State {
             | Action::Displays
             | Action::RotationLock
             | Action::Lock
-            | Action::RestoreShortcuts
             | Action::StopInputCapture
             | Action::Zoom
             | Action::ZoomIn

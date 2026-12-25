@@ -1,5 +1,7 @@
 //! What the user does with windows.
 
+mod hands;
+
 use std::{collections::BTreeSet, time::Duration};
 
 use dwerg_comp::control::{Command, Touch};
@@ -43,6 +45,12 @@ fn pull(desk: &Desk, app: &mut App, window: &Window, (x, y): (f64, f64), edge: R
     app.sync();
     window.toplevel.resize(&app.seat, app.serial(&app.pointer), edge);
     app.sync();
+}
+
+/// The hand goes on with a border, which follows with the frame.
+fn drag(desk: &Desk, x: f64, y: f64) {
+    pointer(desk, x, y);
+    desk.frame();
 }
 
 /// Carries a window somewhere and lets go.
@@ -295,12 +303,12 @@ fn a_border_goes_with_the_hand_and_the_other_side_stays_whatever_size_the_app_ta
     let mut app = app(&desk);
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
     pull(&desk, &mut app, &window, (402., 302.), ResizeEdge::TopLeft);
-    pointer(&desk, 302., 252.);
+    drag(&desk, 302., 252.);
     app.sync();
     assert_eq!(asked(&app, &window), (400, 250));
     assert!(app.last(&window.toplevel, "Configure {").unwrap().contains("states"), "it hears that it is pulled");
     // One size and no other until it has answered.
-    pointer(&desk, 202., 202.);
+    drag(&desk, 202., 202.);
     app.sync();
     assert_eq!(asked(&app, &window), (400, 250));
     // It takes whole steps of 60, as a terminal does.
@@ -339,7 +347,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
         (left + width, right)
     }
     pull(&desk, &mut one, &left, (638., 400.), ResizeEdge::Right);
-    pointer(&desk, 738., 400.);
+    drag(&desk, 738., 400.);
     one.sync();
     two.sync();
     assert_eq!((asked(&one, &left).0, asked(&two, &right).0), (740, 540));
@@ -350,7 +358,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
     assert_eq!(border(&desk), (740, 740));
 
     // The second takes its time, and after 100 ms nobody waits for it: it is stretched.
-    pointer(&desk, 838., 400.);
+    drag(&desk, 838., 400.);
     one.sync();
     two.sync();
     answer(&mut one, &left, BLUE);
@@ -358,7 +366,7 @@ fn two_apps_at_a_border_are_always_seen_with_it_at_one_place() {
     assert_eq!(border(&desk), (740, 740));
     desk.advance(ms(50));
     assert_eq!(border(&desk), (840, 840));
-    pointer(&desk, 938., 400.);
+    drag(&desk, 938., 400.);
     one.sync();
     answer(&mut one, &left, BLUE);
     assert_eq!(border(&desk), (940, 940));
@@ -382,19 +390,95 @@ fn an_app_that_is_gone_or_never_answers_holds_nobody_up() {
     let desk = Desk::start(&["1280x800"]);
     let [(mut one, left), (two, right)] = pair(&desk);
     pull(&desk, &mut one, &left, (638., 400.), ResizeEdge::Right);
-    pointer(&desk, 738., 400.);
+    drag(&desk, 738., 400.);
     one.sync();
     answer(&mut one, &left, BLUE);
     drop((two, right));
     // It is alone now, with room beside it.
     desk.advance(Duration::from_millis(20));
-    pointer(&desk, 838., 400.);
+    drag(&desk, 838., 400.);
     one.sync();
     assert_eq!(asked(&one, &left).0, 840);
     // And when it goes itself, the hand is empty.
     drop((one, left));
     desk.advance(Duration::from_millis(20));
-    pointer(&desk, 900., 400.);
+    drag(&desk, 900., 400.);
     button(&desk, false);
     assert!(desk.report().places.is_empty());
+}
+
+/// How often an app hears that it may draw, and that its picture was seen, while a window draws all the time.
+fn paced(desk: &Desk, app: &mut App, window: &Window) -> u32 {
+    let mut frames = 0;
+    let mut callback = window.surface.frame(&app.handle, ());
+    window.surface.commit();
+    for _ in 0..100 {
+        desk.advance(ms(10));
+        app.sync();
+        if !app.told(&callback).is_empty() {
+            frames += 1;
+            callback = window.surface.frame(&app.handle, ());
+            app.paint(&window.surface, (300, 200), BLUE);
+            window.surface.commit();
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_window_across_two_displays_is_seen_and_used_on_both() {
+    let desk = Desk::start(&["1280x800@60", "1280x800@144"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+    let alone = paced(&desk, &mut app, &window);
+    let on = |app: &App, what: &str| app.told(&window.surface).iter().filter(|told| told.starts_with(what)).count();
+    let part = |desk: &Desk, output: u32| {
+        desk.frame();
+        desk.capture(output).bounds([0x35, 0x84, 0xe4, 0xff])
+    };
+    grab(&desk, &mut app, &window, 450., 320.);
+    pointer(&desk, 1230., 420.);
+    app.sync();
+    assert_eq!((part(&desk, 1), part(&desk, 2)), (Some([1180., 400., 100., 200.]), Some([0., 400., 200., 200.])));
+    assert_eq!(on(&app, "Enter"), 1, "not while the hand has it");
+    button(&desk, false);
+    app.sync();
+    assert_eq!((on(&app, "Enter"), on(&app, "Leave")), (2, 0));
+    // The pointer finds it there, and one display gives it its pace.
+    app.forget();
+    pointer(&desk, 1300., 450.);
+    app.sync();
+    assert!(app.last(&app.pointer, "Motion").unwrap().contains("surface_x: 120"), "{:?}", app.told(&app.pointer));
+    let frames = paced(&desk, &mut app, &window);
+    assert!(frames > 30 && frames.abs_diff(alone) <= 2, "{frames}, and {alone} on one");
+    // Under a window of the other display that is used after it, and over it again.
+    let above = window_at(&desk, &mut app, "above", (1300., 380.), (100, 300), GREEN);
+    desk.frame();
+    assert_eq!(desk.capture(2).at(50, 450)[..3], [0x2e, 0xc2, 0x7e]);
+    app.forget();
+    pointer(&desk, 1200., 450.);
+    button(&desk, true);
+    button(&desk, false);
+    desk.frame();
+    assert_eq!(desk.capture(2).at(50, 450)[..3], [0x35, 0x84, 0xe4]);
+    drop(above);
+    // Fullscreen it is on its own.
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    assert_eq!((part(&desk, 2), on(&app, "Leave")), (None, 1));
+}
+
+#[test]
+fn a_window_that_grows_over_the_edge_by_itself_hears_of_its_own_display_only() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (900., 300.), (300, 200), BLUE);
+    app.paint(&window.surface, (600, 200), BLUE);
+    window.surface.commit();
+    app.sync();
+    desk.frame();
+    assert_eq!(desk.capture(2).bounds([0x35, 0x84, 0xe4, 0xff]), Some([0., 300., 220., 200.]));
+    app.sync();
+    assert_eq!(app.told(&window.surface).iter().filter(|told| told.starts_with("Enter")).count(), 1);
 }

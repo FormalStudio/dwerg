@@ -22,14 +22,21 @@
 
 mod check;
 mod edit;
+mod font;
+mod gnome;
+mod gtk;
 pub mod keys;
 mod list;
 mod parse;
 mod pins;
 mod read;
 mod record;
+mod search;
 mod sections;
+mod startups;
+mod system;
 mod watch;
+mod windows;
 mod write;
 
 use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
@@ -37,18 +44,24 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use gnome::FromGnome;
+pub use gtk::{Bridge, give_back};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
-    About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
-    reference,
+    About, Applies, Choice, Colour, Either, Field, Form, Import, Kind, Level, More, Page, Plugin, Record, Setting,
+    Waits, records, reference,
 };
+pub use search::search;
 pub use sections::{
-    App, Appearance, Bar, Click, Clock, Dock, Follow, Fonts, Hours, Motion, Overview, Privacy, Scheme, Tiling,
-    TilingLayout,
+    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Follow, Fonts, Hinting, Hours, Motion, Overview,
+    PICTURES, Picture, Privacy, Scheme, Tiling, TilingLayout,
 };
+pub use startups::{Startup, Startups};
+pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
+pub use windows::{Button, ButtonSet, Gnome, Side, TitleBar, Windows};
 pub use write::{NotWritten, write};
 
 /// The user's file, whether it is there or not. `variable` is the environment.
@@ -97,6 +110,18 @@ record::table! {
         pub clock: Clock,
         /// The dash and the dock.
         pub dock: Dock,
+        /// Windows and their title bars.
+        pub windows: Windows,
+        /// Workspaces.
+        pub workspaces: Workspaces,
+        /// The colder and warmer light of the displays.
+        pub night_light: NightLight,
+        /// Power.
+        pub power: Power,
+        /// The lock screen.
+        pub lock: Lock,
+        /// Sound.
+        pub sound: Sound,
         /// The overview.
         pub overview: Overview,
         /// The key bindings.
@@ -196,10 +221,17 @@ fn merge(into: &mut toml::Table, from: &toml::Table) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn read(layers: impl IntoIterator<Item = (Origin, &'static str)>) -> Settings {
+    /// What a user's file without mistakes says.
+    pub(crate) fn read(text: &str) -> Settings {
+        let (settings, mistakes) = Settings::from_layers([(Origin::User, text.to_owned())], &Settings::default());
+        assert_eq!(mistakes, []);
+        settings
+    }
+
+    fn layers(layers: impl IntoIterator<Item = (Origin, &'static str)>) -> Settings {
         let layers = layers.into_iter().map(|(origin, text)| (origin, text.to_owned()));
         let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
         assert_eq!(mistakes, []);
@@ -209,7 +241,7 @@ mod tests {
     #[test]
     fn the_user_wins_over_a_plugin_and_each_value_knows_its_origin() {
         let calm = Origin::Plugin("calm".into());
-        let settings = read([
+        let settings = layers([
             (calm.clone(), "[appearance]\nstyle = \"light\"\nblur = 0.1\n[clock]\ndate = false"),
             (Origin::User, "[appearance]\nstyle = \"dark\""),
         ]);
@@ -253,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_tenth_is_a_tenth() {
-        let settings = read([(Origin::User, "[fonts]\nscale = 1.1\n[appearance]\nblur = 0.7")]);
+        let settings = layers([(Origin::User, "[fonts]\nscale = 1.1\n[appearance]\nblur = 0.7")]);
         assert_eq!(settings.value("fonts.scale").unwrap().to_string(), "1.1");
         assert_eq!(settings.value("appearance.blur").unwrap().to_string(), "0.7");
     }
@@ -261,7 +293,7 @@ mod tests {
     #[test]
     fn a_list_of_the_user_takes_the_place_of_the_default_and_leaves_the_others() {
         let settings =
-            read([(Origin::User, "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"")]);
+            layers([(Origin::User, "[bar]\nleft = []\n[clock]\nformat = \"12h\"\n[dock]\nclick = \"new-window\"")]);
         assert!(settings.bar.left.is_empty());
         assert_eq!(settings.bar.center, ["clock"]);
         assert_eq!((settings.clock.format, settings.clock.date), (Some(Hours::HalfDay), true));
@@ -270,7 +302,7 @@ mod tests {
 
     #[test]
     fn a_mistake_costs_its_own_key_only_and_names_its_line() {
-        let last = read([(Origin::User, "[appearance]\nstyle = \"dark\"\n[fonts]\nscale = 1.5")]);
+        let last = layers([(Origin::User, "[appearance]\nstyle = \"dark\"\n[fonts]\nscale = 1.5")]);
         let text = "[appearance]\nstyle = 3\nicons = \"Mine\"\ncolours = { a = \"#ffffff\", b = 1 }\n\n\
                     [dock]\npinned = [\"mine.A\"]\nrunning = 1\n[dock2]\nx = 1\ny = 2";
         let (settings, mistakes) = Settings::from_layers([(Origin::User, text.into())], &last);

@@ -1,6 +1,6 @@
 //! A window in the hand, or its border.
 
-use dwerg_layout::{Command, Edges, Point, Rect, Spot, View, WindowId, WindowState, WorkspaceId};
+use dwerg_layout::{Command, Edges, OutputId, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::Serial,
@@ -8,7 +8,7 @@ use smithay::{
 };
 
 use super::snap::Snap;
-use crate::{State, shell::Holder, surface::root_of};
+use crate::{State, input::kept_in, shell::Holder, surface::root_of};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
 const LOOSE: f64 = 48.;
@@ -30,9 +30,33 @@ pub(super) struct Hold {
 enum Does {
     /// It has not come loose yet.
     Tugs,
-    /// The window's corner is this far from the hand.
-    Carries(Point),
-    Pulls,
+    Carries(Grip),
+    /// Its border at these sides.
+    Pulls(Edges),
+}
+
+/// How the hand has a window.
+#[derive(Clone, Copy)]
+pub(super) struct Grip {
+    /// From the hand to the corner of the window.
+    by: Point,
+    /// The share of its width that is left of the hand.
+    share: f64,
+}
+
+impl Grip {
+    /// The same in another size.
+    fn on(self, size: Size) -> Self {
+        let by = Point::new(-(self.share * size.width).round(), self.by.y.max(1. - size.height).round());
+        Self { by, ..self }
+    }
+}
+
+/// Where the hand and its window were before the displays changed.
+pub(crate) struct Before {
+    window: Point,
+    /// The display under the hand and its corner.
+    display: Option<(OutputId, Point)>,
 }
 
 /// What the pointer looks like while it pulls.
@@ -47,6 +71,10 @@ fn shape(sides: Edges) -> CursorIcon {
         (_, _, true, _) => CursorIcon::NResize,
         _ => CursorIcon::SResize,
     }
+}
+
+fn corner(rect: Rect) -> Point {
+    Point::new(rect.x, rect.y)
 }
 
 /// The sides that a point of a window is next to: a third of it from each edge, and in the middle the nearest corner.
@@ -95,7 +123,8 @@ impl State {
         if sides.is_some_and(|sides| !self.begin_pull(window, sides, from)) {
             return;
         }
-        let does = if sides.is_some() { Does::Pulls } else { Does::Tugs };
+        self.wm.dropped.remove(&window);
+        let does = sides.map_or(Does::Tugs, Does::Pulls);
         self.wm.hold = Some(Hold { holder, window, from, at: from, does });
         self.take_hand(holder);
         if let Some(sides) = sides {
@@ -124,10 +153,81 @@ impl State {
         hold.at = to;
         let (window, from, does) = (hold.window, hold.from, hold.does);
         match does {
-            Does::Pulls => self.pull_to(to),
+            Does::Pulls(_) => self.pull_to(to),
             Does::Tugs => self.tug(window, from, to),
-            Does::Carries(by) => self.carry(window, to, by),
+            Does::Carries(grip) => self.carry(window, to, grip),
         }
+    }
+
+    /// A window in the hand, or let go from it, has chosen its size, which it had none of when it came loose. False when
+    /// no hand had it.
+    pub(crate) fn window_fits_hand(&mut self, window: WindowId, size: Size) -> bool {
+        let hold = self.wm.hold.as_mut().filter(|hold| hold.window == window);
+        if let Some((at, Does::Carries(grip))) = hold.map(|hold| (hold.at, &mut hold.does)) {
+            *grip = grip.on(size);
+            let grip = *grip;
+            self.apply(Command::SetSize { window, size });
+            self.carry(window, at, grip);
+        } else if let Some((at, grip)) = self.wm.dropped.remove(&window) {
+            self.apply(Command::SetSize { window, size });
+            self.lay(window, at, grip.on(size));
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Before a window becomes something else: what the hand does with it is done, as far as it got.
+    pub(crate) fn window_leaves_hand(&mut self, window: WindowId) {
+        if self.wm.hold.as_ref().is_some_and(|hold| hold.window == window) {
+            self.end_mark();
+            self.drop_window();
+        }
+        self.wm.dropped.remove(&window);
+        if self.pulled_size(window).is_some() {
+            self.finish_pull();
+        }
+    }
+
+    /// The displays are about to change. What it says is for [`State::outputs_changed`].
+    pub(crate) fn outputs_change(&mut self) -> Option<Before> {
+        // The layout takes the windows along from where the hand has them.
+        self.finish_pull();
+        let at = self.wm.hold.as_ref()?.at;
+        let display = self.output_at(at).and_then(|id| Some((id, corner(self.outputs.rect(id)?))));
+        Some(Before { window: self.held_at()?, display })
+    }
+
+    fn held_at(&self) -> Option<Point> {
+        let window = self.desktop.layout().window(self.wm.hold.as_ref()?.window)?;
+        Some(corner(window.rect))
+    }
+
+    /// The displays have changed. The pointer is on one of them, and the hand goes on with its window where that has come to.
+    /// One that carries it over a display that is still there stays on that.
+    pub(crate) fn outputs_changed(&mut self, before: Option<Before>) {
+        let rects: Vec<_> = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id)).collect();
+        let carries = self.wm.hold.as_ref().is_some_and(|hold| matches!(hold.does, Does::Carries(_)));
+        let went = |before: Before| {
+            let display = before.display.filter(|_| carries);
+            let display = display.and_then(|(id, was)| Some((was, corner(self.outputs.rect(id)?))));
+            let (was, is) = display.or_else(|| Some((before.window, self.held_at()?)))?;
+            Some((is.x - was.x, is.y - was.y))
+        };
+        let (x, y) = before.and_then(went).unwrap_or_default();
+        let moved = |at: Point| Point::new(at.x + x, at.y + y);
+        let by_pointer = self.wm.hold.is_none() || self.pointer_has_window();
+        if by_pointer {
+            let at = moved(self.pointer());
+            self.set_pointer(kept_in(&rects, at, at));
+        }
+        let Some(hold) = &mut self.wm.hold else { return };
+        (hold.from, hold.at) = (moved(hold.from), moved(hold.at));
+        let (window, at, does) = (hold.window, hold.at, hold.does);
+        if matches!(does, Does::Pulls(sides) if !self.begin_pull(window, sides, at)) {
+            return self.drop_window();
+        }
+        self.window_dragged(kept_in(&rects, at, at));
     }
 
     /// A window that the desktop gave its place comes loose after a way, in the size it had before and with the hand at the
@@ -145,23 +245,29 @@ impl State {
             return;
         }
         self.apply(Command::Hold(Some(window)));
+        self.keep_corner(window, false, false);
         let Some(size) = self.desktop.layout().window(window).map(|window| window.rect.size()) else { return };
         let share = (from.x - rect.x) / rect.width.max(1.);
-        let by = Point::new(-(share * size.width).round(), -(from.y - rect.y).min(size.height - 1.).round());
+        let grip = Grip { by: Point::new(0., rect.y - from.y), share }.on(size);
         if let Some(hold) = &mut self.wm.hold {
-            hold.does = Does::Carries(by);
+            hold.does = Does::Carries(grip);
         }
-        self.carry(window, to, by);
+        self.carry(window, to, grip);
     }
 
-    /// Its upper edge does not go under the panel, or nobody could take it there again.
-    fn carry(&mut self, window: WindowId, to: Point, by: Point) {
+    fn carry(&mut self, window: WindowId, to: Point, grip: Grip) {
+        self.lay(window, to, grip);
+        self.aim(window, to);
+    }
+
+    /// Has a window lie where the hand has it. Its upper edge does not go under the panel, or nobody could take it there
+    /// again.
+    fn lay(&mut self, window: WindowId, to: Point, Grip { by, .. }: Grip) {
         let layout = self.desktop.layout();
         let Some(rect) = layout.window(window).map(|window| window.rect) else { return };
         let top = self.output_at(to).and_then(|output| layout.work_area(output)).map_or(f64::MIN, |area| area.y);
         let rect = Rect { x: (to.x + by.x).round(), y: (to.y + by.y).round().max(top), ..rect };
         self.apply(Command::SetRect { window, rect });
-        self.aim(window, to);
     }
 
     /// The hand let go.
@@ -170,8 +276,11 @@ impl State {
         let Some(hold) = self.end_hold() else { return };
         match hold.does {
             Does::Tugs => {}
-            Does::Pulls => self.end_pull(),
-            Does::Carries(_) => {
+            Does::Pulls(_) => self.end_pull(),
+            Does::Carries(grip) => {
+                if to.is_none() && self.xdg.is_sizeless(hold.window) {
+                    self.wm.dropped.insert(hold.window, (hold.at, grip));
+                }
                 let output = self.output_at(hold.at);
                 match output.and_then(|output| self.desktop.layout().active_workspace(output)) {
                     Some(on) => self.drop_at(hold.window, on, to),
@@ -179,6 +288,7 @@ impl State {
                 }
             }
         }
+        self.window_put(hold.window);
     }
 
     fn drop_at(&mut self, window: WindowId, on: WorkspaceId, to: Option<Snap>) {
@@ -202,11 +312,11 @@ impl State {
         let Some(hold) = self.end_hold() else { return false };
         match hold.does {
             Does::Tugs => {}
-            Does::Pulls => {
+            Does::Pulls(_) => {
                 self.pull_to(hold.from);
                 self.end_pull();
             }
-            Does::Carries(_) => self.apply(Command::Hold(None)),
+            Does::Carries(..) => self.apply(Command::Hold(None)),
         }
         true
     }
@@ -214,7 +324,7 @@ impl State {
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
         self.end_mark();
-        if matches!(hold.does, Does::Pulls) {
+        if matches!(hold.does, Does::Pulls(_)) {
             self.set_cursor(CursorImageStatus::default_named());
         }
         self.refresh_pointer();
@@ -227,6 +337,8 @@ impl State {
             self.end_hold();
         }
         self.wm.late.remove(&window);
+        self.wm.dropped.remove(&window);
+        self.waits_no_more(window);
         self.leave_pull(window);
     }
 }

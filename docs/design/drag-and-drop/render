@@ -15,7 +15,7 @@ if [ ! -f "$work/nd/rust-toolchain.toml" ]; then
 fi
 
 run() {
-    docker run --rm --init --name "$1" --cpus 4 --cpu-shares 256 -v "$root:/src" -v dwerg-cache:/cache \
+    docker run --rm --init --name "$1" --cpus 4 --cpu-shares 256 -v "$root:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" \
         -e CARGO_BUILD_JOBS=4 -e CARGO_TARGET_DIR=/src/target/dnd/build \
         -e RUSTUP_TOOLCHAIN=1.98.1-x86_64-unknown-linux-gnu \
         -w /src/docs/design/drag-and-drop dwerg-dev nice -n 19 bash -euc "$2" render "${3:-}"

@@ -305,6 +305,10 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
         let away = held || !leaf || !free && desktop.floats(window.id) && is_shown(desktop, window.id);
         assert!(cover.is_some() || !away || window.restore.is_none(), "{window:?}");
         let there = cover.is_none() && window.restore.is_some();
+        // One without a height or a width is nowhere.
+        let nowhere = window.rect.width * window.rect.height == 0.;
+        let seen = || nowhere || desktop.outputs().any(|output| meets(output.rect, window.rect));
+        assert!(window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen());
         let named = desktop.tile(window.id).is_some();
         assert!(named == (free && leaf && there) || !is_shown(desktop, window.id), "{window:?}");
     }
@@ -680,9 +684,20 @@ fn meets(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
+/// Where a window with its own size is that would lie at a place.
+fn on_an_output(desktop: &Desktop, window: &Window, place: Rect, held: Option<WindowId>) -> Rect {
+    let there = desktop.outputs().any(|output| meets(place, output.rect));
+    let leaf = desktop.arrangement(window.workspace).is_some_and(|arrangement| arrangement.contains(window.id));
+    let leaf = leaf && held != Some(window.id) && !is_shown(desktop, window.id);
+    let waits = window.restore.is_some() || window.over.is_some() || leaf;
+    let Some(own) = output_of(desktop, window).filter(|_| !there && !waits) else { return place };
+    place.moved_into(own.work_area())
+}
+
 /// A window keeps its size and its place in its output. On another one, or when its own has another size, it is inside,
 /// and nothing says that it was anywhere else on the way.
 fn stay(before: &Desktop, after: &Desktop, command: &Command, held: Option<WindowId>) {
+    let holds = if let Command::Hold(window) = command { *window } else { held };
     for is in after.all_windows() {
         let Some(was) = before.window(is.id) else { continue };
         match command {
@@ -696,7 +711,8 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command, held: Option<Windo
             let waits = held.is_some_and(|held| held == is.id || is.over.is_some_and(|over| over.window == held));
             let is_seen = after.outputs().count() > 0 && is_shown(after, is.id) && !waits;
             assert_eq!(is.workspace, was.workspace);
-            assert!(new == beside(after, is, there) || !is_seen && new.size() == there.size(), "{is:?} at {there:?}");
+            let expected = on_an_output(after, is, beside(after, is, there), holds);
+            assert!(new == expected || !is_seen && new.size() == there.size(), "{is:?} at {there:?}");
             continue;
         }
         assert_eq!(old.size(), new.size(), "{:?}", is.id);
@@ -745,6 +761,7 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command, held: Option<Windo
             let there = Rect { x: old.x + (to.rect.x - from.rect.x), y: old.y + (to.rect.y - from.rect.y), ..old };
             let same = from.rect == to.rect || (from.id == to.id || !seen) && from.rect.size() == to.rect.size();
             if same {
+                let there = on_an_output(after, is, there, holds);
                 assert_eq!((new, is.given), (there, was.given), "{:?}", is.id);
             } else {
                 // Never cut down for good, however many displays it was on.
@@ -752,7 +769,8 @@ fn stay(before: &Desktop, after: &Desktop, command: &Command, held: Option<Windo
                 let given = was.given.unwrap_or(Given { place, output: from.id, size: from.rect.size() });
                 let full = Rect { x: given.place.x + to.rect.x, y: given.place.y + to.rect.y, ..given.place };
                 let is_back = (given.output, given.size) == (to.id, to.rect.size());
-                assert_eq!(new, if is_back { full } else { full.moved_into(to.work_area()) }, "{:?}", is.id);
+                let there = if is_back { full } else { full.moved_into(to.work_area()) };
+                assert_eq!(new, on_an_output(after, is, there, holds), "{:?}", is.id);
                 assert_eq!(is.given, (!is_back).then_some(given), "{:?}", is.id);
             }
         } else if !seen {
@@ -936,7 +954,9 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     let tiles = |back: &Desktop| {
         let lies = |id: WindowId| {
             let (was, small) = (desktop.window(id).unwrap(), small.window(id).unwrap());
-            was.over == small.over && was.given.is_none()
+            // Nor does one come back that was seen on the edge of the display beside its own only.
+            let is_home = output_of(desktop, was).is_some_and(|output| meets(output.rect, was.rect));
+            was.over == small.over && was.given.is_none() && is_home
         };
         let mut picture = picture(back);
         picture.retain(|(id, _)| lies(*id));

@@ -269,6 +269,7 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        self.shell_was_used();
         let Some(output) = self.output_for(reason) else { return };
         // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
         let there = |s: &RoleSurface| s.fixed.is_none_or(|fixed| fixed == output);
@@ -311,6 +312,7 @@ impl State {
     /// Has the switcher open for a key, or show what that key selected.
     pub(crate) fn show_switcher(&mut self) {
         let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) else { return };
+        self.shell_was_used();
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
     }

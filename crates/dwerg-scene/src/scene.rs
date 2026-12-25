@@ -57,6 +57,8 @@ struct Inherited {
     bounds: Clip,
     group: Option<usize>,
     snap: f64,
+    /// It is in a [`Content::Same`].
+    again: bool,
 }
 
 /// Something now, and where its motions end.
@@ -262,8 +264,9 @@ impl Scene {
             bounds: Clip { rect: Rect::new(0., 0., root.size.0.into(), root.size.1.into()), radius: 0.0.into() },
             group: None,
             snap: 1.,
+            again: false,
         };
-        sampler.visit(root.node, &from);
+        sampler.visit(root.node, &from, None);
         let Sampler { moving, mut quads, groups, .. } = sampler;
         quads.retain(|quad| quad.is_on(root.size));
         quads.reverse();
@@ -420,8 +423,12 @@ impl Sampler<'_> {
         if snap == 0. {
             return At { now, end };
         }
-        let whole = end.0.round();
-        let rest = (whole, if kind == Snap::Size { end.1.round() } else { (end.0 + end.1).round() - whole });
+        let (first, last, length) = (end.0.round(), (end.0 + end.1).round(), end.1.round());
+        let rest = match kind {
+            Snap::Off | Snap::Edges | Snap::Whole => (first, last - first),
+            Snap::SizeFrom { .. } if axis.from_end => (last - length, length),
+            Snap::Size | Snap::SizeFrom { .. } => (first, length),
+        };
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
         let now = if now == end && snap == 1. {
             rest
@@ -436,7 +443,8 @@ impl Sampler<'_> {
         At { now, end: rest }
     }
 
-    fn visit(&mut self, id: NodeId, parent: &Inherited) {
+    /// `corner` is where it is in its parent, unless that is where it says.
+    fn visit(&mut self, id: NodeId, parent: &Inherited, corner: Option<&Value>) {
         let scene = self.scene;
         let Some(entry) = scene.nodes.get(&id).filter(|entry| entry.node.visible) else { return };
         let node = &entry.node;
@@ -455,12 +463,15 @@ impl Sampler<'_> {
         let snap = if node.snap == Snap::Off { 0. } else { near.into_iter().fold(parent.snap, f64::min) };
         let own = (self.at(&transform.stretch.0), self.at(&transform.stretch.1));
         let stretch = (parent.stretch.0 * own.0, parent.stretch.1 * own.1);
-        let mut axis = |start, length, origin, move_by, before: At<f64>, own: At<f64>| {
-            let axis = Axis { start, length, origin, move_by };
+        let (right, bottom) =
+            if let Snap::SizeFrom { right, bottom } = node.snap { (right, bottom) } else { (false, false) };
+        let mut axis = |start, length, origin, move_by, from_end, before: At<f64>, own: At<f64>| {
+            let axis = Axis { start, length, origin, move_by, from_end };
             self.axis(&axis, parent.scale * before, zoom * own, (node.snap, snap))
         };
-        let x = axis(&node.rect.x, &node.rect.width, transform.origin.x, &transform.x, parent.stretch.0, own.0);
-        let y = axis(&node.rect.y, &node.rect.height, transform.origin.y, &transform.y, parent.stretch.1, own.1);
+        let (left, top) = (corner.unwrap_or(&node.rect.x), corner.unwrap_or(&node.rect.y));
+        let x = axis(left, &node.rect.width, transform.origin.x, &transform.x, right, parent.stretch.0, own.0);
+        let y = axis(top, &node.rect.height, transform.origin.y, &transform.y, bottom, parent.stretch.1, own.1);
         let origin = At {
             now: Point::new(parent.origin.now.x + x.now.0, parent.origin.now.y + y.now.0),
             end: Point::new(parent.origin.end.x + x.end.0, parent.origin.end.y + y.end.0),
@@ -522,7 +533,7 @@ impl Sampler<'_> {
                 }
             }
             let paint = match &node.content {
-                Content::None => None,
+                Content::None | Content::Same(_) => None,
                 Content::Color(color) => Some(Paint::Color(self.color(color))),
                 Content::Picture { id, source } => Some(Paint::Picture { id: *id, source: self.rect(source) }),
                 Content::Wallpaper { id, source, blur, blurred } => Some(Paint::Wallpaper {
@@ -539,9 +550,15 @@ impl Sampler<'_> {
         if node.clip {
             clips.push(bounds);
         }
-        let inherited = Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap };
+        let mut inherited =
+            Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap, again: parent.again };
         for child in &entry.children {
-            self.visit(*child, &inherited);
+            self.visit(*child, &inherited, None);
+        }
+        if let Content::Same(other) = node.content
+            && !std::mem::replace(&mut inherited.again, true)
+        {
+            self.visit(other, &inherited, Some(&0.0.into()));
         }
         if let Some((color, width)) = node.hairline.filter(|_| shown) {
             self.quads.push(quad(HAIRLINE, Paint::Hairline(color, line(width * scale.now))));
@@ -562,6 +579,8 @@ struct Axis<'a> {
     /// Of the transform, from 0 to 1.
     origin: f64,
     move_by: &'a Value,
+    /// Whether the edge at its end is the one that [`Snap::SizeFrom`] keeps.
+    from_end: bool,
 }
 
 /// The value of the stop a progress is at or has passed, or of the first one. Between two of them also that of the next
@@ -686,6 +705,26 @@ mod tests {
         let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into() };
         assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
         assert_eq!(clips(&scene, child), None, "all of it is outside");
+    }
+
+    #[test]
+    fn a_window_across_two_outputs_is_the_same_on_both_and_takes_input_there() {
+        let (mut scene, output, root) = scene();
+        let other = OutputId::new(2).unwrap();
+        let beside = scene.set_output(other, (100, 100), 1., Color::default());
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let window = scene.insert(root, Node::new(Rect::new(80., 10., 40., 20.), Content::None)).unwrap();
+        let part = Node { input: true, ..Node::new(Rect::new(5., 5., 30., 10.), red()) };
+        let part = scene.insert(window, part).unwrap();
+        let here = Node::new(Rect::new(-20., 10., 40., 20.), Content::Same(window));
+        let here = scene.insert(beside, here).unwrap();
+        assert_eq!(rect_of(&scene, output, part, Time::ZERO), Rect::new(170., 30., 60., 20.));
+        assert_eq!(rect_of(&scene, other, part, Time::ZERO), Rect::new(-15., 15., 30., 10.));
+        let hit = scene.hit(other, Time::ZERO, Point::new(10., 20.), |_, _| true);
+        assert_eq!(hit, Some((part, Point::new(25., 5.))));
+        // One in itself ends.
+        scene.node_mut(part).unwrap().content = Content::Same(here);
+        assert!(scene.sample(other, Time::ZERO).unwrap().quads.is_empty());
     }
 
     #[test]
@@ -905,6 +944,28 @@ mod tests {
             (node.rect.x, node.rect.y) = ((10. + f64::from(by) / 10.).into(), (20. + f64::from(by) / 7.).into());
             assert_eq!(rect_of(&scene, output, window, Time::ZERO).size(), size, "{by}");
             assert_eq!(rect_of(&scene, output, child, Time::ZERO), rect_of(&scene, output, window, Time::ZERO));
+        }
+    }
+
+    #[test]
+    fn a_window_whose_left_border_is_pulled_keeps_its_right_edge_and_the_size_of_its_picture() {
+        for scale in [1., 1.25, 1.5] {
+            let mut scene = Scene::new();
+            let output = OutputId::new(1).unwrap();
+            let root = scene.set_output(output, (1500, 1000), scale, Color::default());
+            let snap = Snap::SizeFrom { right: true, bottom: false };
+            let content = Content::Color(Color::from_argb(0xff00_ff00).into());
+            let window = Node { snap, ..Node::new(Rect::default(), content) };
+            let window = scene.insert(root, window).unwrap();
+            for left in 0..40 {
+                let left = 100. + f64::from(left);
+                scene.node_mut(window).unwrap().rect = Rect::new(left, 0., 701. - left, 50.).into();
+                let rect = rect_of(&scene, output, window, Time::ZERO);
+                assert_eq!(
+                    (rect.x + rect.width, rect.width),
+                    ((701. * scale).round(), ((701. - left) * scale).round())
+                );
+            }
         }
     }
 

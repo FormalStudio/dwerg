@@ -180,9 +180,9 @@ fn a_surface_that_takes_keys_on_demand_has_them_from_a_press_on_it_to_one_beside
     press(&desk, 400., 200.);
     assert!(tap(&desk, &mut writing));
     press(&desk, 50., 50.);
-    assert!(tap(&desk, &mut notes));
+    assert!((0..3).all(|_| tap(&desk, &mut notes)));
     window_at(&desk, &mut writing, (300., 100.), (200, 200), RED);
-    assert!(tap(&desk, &mut notes), "a window that nobody asked for");
+    assert!(tap(&desk, &mut notes), "a window that nobody asked for, while somebody is typing");
     window_at(&desk, &mut notes, (300., 100.), (200, 200), RED);
     assert!(notes.last(&notes.keyboard, "Leave").is_some() && !tap(&desk, &mut writing), "one of the app in use");
 }

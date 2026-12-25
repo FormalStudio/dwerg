@@ -22,6 +22,7 @@ dwerg-scene.workspace = true
 dwerg-settings.workspace = true
 image.workspace = true
 input.workspace = true
+jxl-oxide.workspace = true
 libc.workspace = true
 rustix.workspace = true
 serde = { workspace = true, optional = true }
@@ -33,6 +34,9 @@ tracing.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging"] }
 xcursor.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

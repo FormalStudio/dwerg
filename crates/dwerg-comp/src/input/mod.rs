@@ -9,9 +9,11 @@ pub mod devices;
 mod event;
 mod gestures;
 mod hold;
+mod inhibit;
 mod layouts;
 mod num_lock;
 mod scroll;
+mod waiting;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -29,6 +31,7 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use crate::{State, TimerId};
 use bindings::{Bindings, Does, Super};
 pub use event::HandEvent;
+pub(crate) use hold::kept_in;
 pub(crate) use scroll::CLICK;
 pub use scroll::Scroll;
 
@@ -37,10 +40,12 @@ pub struct Input {
     bindings: Bindings,
     /// The Super key that is down, and whether nothing else was pressed since.
     held: Option<(u32, Super, bool)>,
+    pub(crate) waiting: waiting::Waiting,
     /// The key whose action is done again and again.
     repeats: Option<(u32, TimerId)>,
     corner: corner::Pushed,
     hold: Option<hold::Held>,
+    inhibit: inhibit::Inhibit,
     _globals: hold::Globals,
     pinch: Option<gestures::Pinch>,
     /// A short and a long name for each layout there is.
@@ -73,9 +78,11 @@ impl Input {
             _globals: hold::Globals::new(display),
             bindings: Bindings::default(),
             held: None,
+            waiting: waiting::Waiting::default(),
             repeats: None,
             corner: corner::Pushed::default(),
             hold: None,
+            inhibit: inhibit::Inhibit::new(display),
             pinch: None,
             layouts: Vec::new(),
             layout: 0,
@@ -164,7 +171,7 @@ impl State {
     fn key_goes_down(&mut self, key: u32) {
         self.stop_key();
         if let Some(side) = self.input.bindings.is_super(self.input.layout, key) {
-            let alone = !self.holds_beside(key);
+            let alone = !self.holds_beside(key) && !self.app_has_all_keys();
             self.input.held = Some((key, side, alone));
         } else {
             self.super_used();
@@ -174,8 +181,9 @@ impl State {
     /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
     pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
         let over = self.works_over();
+        let is_apps = self.app_has_all_keys();
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
-            return over != Works::Always;
+            return over != Works::Always && !is_apps;
         }
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let held = keyboard.modifier_state();
@@ -184,7 +192,9 @@ impl State {
             return true;
         }
         let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
-        match self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned() {
+        let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
+        match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
+        {
             Some(Does::Action(action)) if self.act_for_hands(action) => {
                 let (rate, delay) = keyboard.repeat_info();
                 if action.repeats() && rate > 0 {
@@ -237,5 +247,14 @@ fn terminal(key: u32) -> Option<i32> {
         59..=68 => Some(key as i32 - 58),
         87 | 88 => Some(key as i32 - 76),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn each_function_key_has_its_terminal() {
+        assert!((59..=68).chain([87, 88]).filter_map(super::terminal).eq(1..=12));
+        assert_eq!([58, 69, 86, 89].map(super::terminal), [None; 4]);
     }
 }

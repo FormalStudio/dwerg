@@ -20,6 +20,15 @@ use crate::{
     shell::Holder,
 };
 
+/// A finger that is on a screen.
+pub(super) struct Down {
+    serial: Serial,
+    /// Where on the desktop it was put.
+    at: Point,
+    /// The surface that was there.
+    on: Option<WlSurface>,
+}
+
 impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
     /// menu it closes that, as a press of the pointer does.
@@ -34,10 +43,11 @@ impl State {
         // Smithay subtracts the second value from the finger's place, which has to give the point in the surface.
         let focus = self.focus_at(at).map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let serial = SERIAL_COUNTER.next_serial();
-        self.seats.fingers.insert(finger, (serial, at, focus.as_ref().map(|(surface, _)| surface.clone())));
+        let on = focus.as_ref().map(|(surface, _)| surface.clone());
+        self.seats.fingers.insert(finger, Down { serial, at, on });
         let location = (at.x, at.y).into();
         let event = DownEvent { slot: slot(finger), location, serial, time: self.input_time() };
-        self.note_press(focus.as_ref().map(|(surface, _)| surface), serial);
+        self.note_touch(focus.as_ref().map(|(surface, _)| surface), serial);
         touch.down(self, focus, &event);
         touch.frame(self);
     }
@@ -53,15 +63,15 @@ impl State {
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
         }
-        let Some(touch) = self.touch() else { return };
         let event = MotionEvent { slot: slot(finger), location: (to.x, to.y).into(), time: self.input_time() };
-        touch.motion(self, None, &event);
-        touch.frame(self);
+        let on = self.seats.fingers.get(&finger).and_then(|down| down.on.clone());
+        self.send_finger(on.as_ref(), event);
     }
 
     /// A finger was lifted from a screen.
     pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
+        self.hand_rests();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
@@ -80,6 +90,7 @@ impl State {
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub(crate) fn touch_cancelled(&mut self) {
+        self.hand_rests();
         self.empty_hands();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));
@@ -89,6 +100,7 @@ impl State {
     /// No surface hears of the fingers that are down any more.
     pub(crate) fn lose_fingers(&mut self) {
         self.seats.fingers.clear();
+        self.seats.behind.fingers.clear();
         if let Some(touch) = self.touch() {
             touch.cancel(self);
         }
@@ -97,7 +109,7 @@ impl State {
     /// The finger that was put down with a serial, where, and on what.
     pub(crate) fn finger_of(&self, serial: Serial) -> Option<(TouchSlot, Point, Option<&WlSurface>)> {
         let mut fingers = self.seats.fingers.iter();
-        fingers.find(|(_, (of, ..))| *of == serial).map(|(finger, (_, at, on))| (slot(*finger), *at, on.as_ref()))
+        fingers.find(|(_, down)| down.serial == serial).map(|(finger, down)| (slot(*finger), down.at, down.on.as_ref()))
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.

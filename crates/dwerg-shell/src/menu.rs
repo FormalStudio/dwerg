@@ -15,7 +15,7 @@ use dwerg_ui::{
 };
 use nd_adwaita::{Pointer, scroll::PAGE_FADE, selection::track_at, shell::MENU_RADIUS};
 
-use crate::surface;
+use crate::{look::Look, surface};
 
 /// One thing that a menu offers.
 #[derive(Clone)]
@@ -32,8 +32,8 @@ pub struct Place {
     pub parent: AnyWindowHandle,
     /// What it is for, in that window. The menu is over it.
     pub over: Bounds<Pixels>,
-    /// The most height it can have. A longer one scrolls.
-    pub room: Pixels,
+    /// The most height it can have in a style. A longer one scrolls.
+    pub room: Box<dyn Fn(&Style) -> Pixels>,
 }
 
 /// Between a menu and what it is for.
@@ -52,6 +52,8 @@ pub struct Menu {
     /// The rows, with nothing for each line between two sections.
     lines: Vec<Option<Row>>,
     name: SharedString,
+    room: Box<dyn Fn(&Style) -> Pixels>,
+    of: fn(&Look) -> &Style,
     style: Style,
     size: Size<Pixels>,
     focus: Vec<FocusHandle>,
@@ -67,28 +69,23 @@ pub struct Menu {
     scroll: ScrollHandle,
 }
 
-/// Opens a menu. After a key its first row is the one in use, after a press none.
+/// Opens a menu in one of the shell's styles. After a key its first row is the one in use, after a press none.
 pub fn open(
     place: Place,
     name: SharedString,
     sections: Vec<Vec<Row>>,
-    style: &Style,
+    of: fn(&Look) -> &Style,
     by_key: bool,
     window: &Window,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Menu>> {
-    let style = style.on(window);
+    let style = of(Look::of(cx)).on(window);
     let mut lines = Vec::new();
     for section in sections.into_iter().filter(|section| !section.is_empty()) {
         lines.extend((!lines.is_empty()).then_some(None));
         lines.extend(section.into_iter().map(Some));
     }
-    let widest =
-        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
-    let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2.;
-    let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
-    let height = height(&heights(&lines, &style), place.room - around(&style)) + around(&style);
-    let menu_size = size(width.ceil(), height.ceil());
+    let menu_size = measure(&lines, (place.room)(&style), &style, window);
     let kind = WindowKind::AnchoredPopup(PopupOptions {
         parent: place.parent,
         anchor_rect: place.over,
@@ -98,15 +95,18 @@ pub fn open(
         offset: point(px(0.), SHADOW - GAP),
         grab: true,
     });
-    let options = WindowOptions { focus: true, ..surface::window(kind, menu_size + size(SHADOW * 2., SHADOW * 2.)) };
+    let options = WindowOptions { focus: true, ..surface::window(kind, with_shadow(menu_size)) };
     cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             let focus = lines.iter().map(|_| cx.focus_handle()).collect();
             let all = cx.focus_handle();
             let scroll = ScrollHandle::new();
+            cx.observe_global_in::<Look>(window, Menu::follow).detach();
             let mut menu = Menu {
                 lines,
                 name,
+                room: place.room,
+                of,
                 style,
                 size: menu_size,
                 focus,
@@ -121,6 +121,20 @@ pub fn open(
             menu
         })
     })
+}
+
+/// The size of a menu with these lines.
+fn measure(lines: &[Option<Row>], room: Pixels, style: &Style, window: &Window) -> Size<Pixels> {
+    let widest =
+        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
+    let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2.;
+    let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
+    let height = height(&heights(lines, style), room - around(style)) + around(style);
+    size(width.ceil(), height.ceil())
+}
+
+fn with_shadow(menu: Size<Pixels>) -> Size<Pixels> {
+    menu + size(SHADOW * 2., SHADOW * 2.)
 }
 
 /// Where each line ends, from the top of the first.
@@ -146,6 +160,16 @@ fn around(style: &Style) -> Pixels {
 }
 
 impl Menu {
+    /// Becomes one of the shell's new look.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.style = (self.of)(Look::of(cx)).on(window);
+        self.size = measure(&self.lines, (self.room)(&self.style), &self.style, window);
+        self.jumps = true;
+        window.resize(with_shadow(self.size));
+        self.reveal();
+        cx.notify();
+    }
+
     fn go(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.at = at;
         window.focus(at.map_or(&self.all, |at| &self.focus[at]), cx);

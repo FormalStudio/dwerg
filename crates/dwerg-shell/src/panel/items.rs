@@ -68,7 +68,8 @@ mod tests {
     #[test]
     fn an_item_is_where_it_is_named_first_and_unknown_ones_are_left_out() {
         let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        let bar = Bar { left: list(&["clock", "weather"]), center: list(&["clock"]), right: list(&["status", "tray"]) };
+        let (left, center, right) = (list(&["clock", "weather"]), list(&["clock"]), list(&["status", "tray"]));
+        let bar = Bar { left, center, right, ..Bar::default() };
         let items = Items::new(&bar);
         assert_eq!(items, Items { start: vec![Item::Clock], middle: vec![], end: vec![Item::Status] });
         assert_eq!(items.all().collect::<Vec<_>>(), [Item::Clock, Item::Status]);

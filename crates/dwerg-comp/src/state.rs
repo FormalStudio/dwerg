@@ -1,7 +1,13 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::OsString,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use dwerg_scene::Scene;
-use dwerg_settings::Settings;
+use dwerg_settings::{Settings, Watch};
 use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
@@ -24,7 +30,9 @@ use crate::{
     output::Outputs,
     process,
     protocols::Protocols,
+    ready::Ready,
     seat::Seats,
+    settings,
     shell::Shell,
     shell_process::ShellProcess,
     strip::Strips,
@@ -63,10 +71,12 @@ pub struct Options {
     pub shell: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
-    /// The picture behind the windows, or none for a plain colour.
+    /// The picture behind the windows while the settings name none, or none for a plain colour.
     pub wallpaper: Option<PathBuf>,
-    /// The settings to begin with.
-    pub settings: Settings,
+    /// The user's settings file, which is followed, or none for the defaults.
+    pub settings: Option<PathBuf>,
+    /// Where what is in effect is kept, for a start at which that file has a mistake.
+    pub kept: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -80,6 +90,8 @@ pub(crate) const MOST_UNREAD: usize = 1 << 20;
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
     pub kind: Kind,
+    /// It has had a window.
+    pub had_window: AtomicBool,
 }
 
 impl ClientData for ClientState {
@@ -119,6 +131,7 @@ pub struct State {
     pub(crate) wm: Wm,
     pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
+    pub(crate) ready: Ready,
 }
 
 impl State {
@@ -135,7 +148,8 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data = ClientState { compositor: CompositorClientState::default(), kind };
+        let data =
+            ClientState { compositor: CompositorClientState::default(), kind, had_window: AtomicBool::new(false) };
         if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
             tracing::warn!(%error, "a client could not be added");
         }
@@ -152,6 +166,7 @@ impl State {
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.show_wallpaper();
         self.blur_changed();
         self.show_backdrops();
         self.rules_changed();
@@ -179,6 +194,7 @@ pub struct Compositor {
     event_loop: EventLoop<'static, State>,
     state: State,
     socket: String,
+    _settings: Option<Watch>,
 }
 
 impl Compositor {
@@ -217,8 +233,12 @@ impl Compositor {
 
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
-        access.set_grants(grants(&options.settings));
-        let settings = Arc::new(options.settings);
+        let (settings, watch) = match &options.settings {
+            Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
+            None => Default::default(),
+        };
+        access.set_grants(grants(&settings));
+        let settings = Arc::new(settings);
         let mut scene = Scene::new();
         let desktop = DesktopState::new(&mut scene);
         let mut state = State {
@@ -241,6 +261,7 @@ impl Compositor {
             strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
+            ready: Ready::of_this_unit(),
             backend,
             signal: event_loop.get_signal(),
             handle,
@@ -250,12 +271,16 @@ impl Compositor {
         state.input_changed(None);
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
+        if state.settings.overview.at_login {
+            state.begin_in_overview();
+        }
         #[cfg(feature = "test-control")]
         if let Some(path) = &options.control {
             state.open_control(path)?;
         }
         state.start_shell(&options.shell, &name)?;
-        Ok(Self { event_loop, state, socket: name })
+        state.be_ready_soon();
+        Ok(Self { event_loop, state, socket: name, _settings: watch })
     }
 
     /// The name of the Wayland socket.
@@ -287,6 +312,7 @@ impl State {
     fn flush(&mut self) {
         self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
+        self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {
