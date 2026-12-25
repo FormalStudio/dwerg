@@ -11,6 +11,7 @@ publish.workspace = true
 test-control = ["dwerg-comp/test-control"]
 
 [dependencies]
+async-io.workspace = true
 dwerg-comp.workspace = true
 dwerg-render.workspace = true
 drm-ffi.workspace = true
@@ -21,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 smithay.workspace = true
 tracing.workspace = true
+zbus.workspace = true
 
 # Without it nothing keeps a display dark that a test may not light.
 [[example]]
