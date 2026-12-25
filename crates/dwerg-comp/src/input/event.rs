@@ -1,5 +1,5 @@
 //! The one way in for everything that hands do, from whatever device or backend. What counts for all of it alike is asked
-//! here: whether Super is still pressed for itself, and whether a held key goes on.
+//! here: whether Super is still pressed for itself, whether a held key goes on, and whether a hand waits for the next frame.
 
 use dwerg_layout::Point;
 
@@ -103,9 +103,23 @@ impl State {
             | E::HoldBegun(_)
             | E::HoldEnded { .. } => self.super_used(),
         }
+        let now = self.now();
+        let waited = self.input.waiting.waits(now);
+        // Before the event does anything, so that no frame it asks for is begun early. Whether a key is the desktop's is only
+        // known afterwards.
+        if !matches!(event, E::Key { pressed: true, .. }) {
+            self.input.waiting.note(&event, false, now);
+        }
         match event {
-            E::Key { key, pressed } => self.key(key, pressed),
-            E::KeyLost { key } => self.key(key, false),
+            E::Key { key, pressed } => {
+                let ours = self.key(key, pressed);
+                if pressed {
+                    self.input.waiting.note(&event, ours, now);
+                }
+            }
+            E::KeyLost { key } => {
+                self.key(key, false);
+            }
             E::PointerTo(to) => self.pointer_goes_to(to),
             E::PointerBy { by, raw } => self.pointer_moved_by(by, raw),
             E::Button { button, pressed } => self.pointer_button(button, pressed),
@@ -123,6 +137,10 @@ impl State {
             E::PinchEnded { cancelled } => self.pinch_ended(cancelled),
             E::HoldBegun(fingers) => self.hold_begun(fingers),
             E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
+        }
+        if !waited && self.input.waiting.waits(now) {
+            // One that is planned may be early.
+            self.replan();
         }
     }
 }
