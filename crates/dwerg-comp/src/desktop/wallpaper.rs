@@ -60,7 +60,8 @@ fn paper_of(node: &Node) -> Option<ContentId> {
 /// Reads a picture the right way up, unless that takes more memory than this.
 fn read(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
     if is_jpeg_xl(path)? {
-        return read_jpeg_xl(path, memory);
+        // Its decoder works in floats: GNOME's own wallpapers, 4096 pixels wide and high, take more than half a gigabyte.
+        return read_jpeg_xl(path, memory * 2);
     }
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::no_limits();
@@ -355,7 +356,7 @@ mod tests {
         for start in [&[][..], boxed] {
             std::fs::write(&file, [start, &JPEG_XL].concat()).unwrap();
             assert_eq!(read(&file, MEMORY).unwrap().to_rgba8(), picture(4, 2));
-            assert!(matches!(read(&file, 23), Err(ImageError::Limits(_) | ImageError::Decoding(_))));
+            assert!(matches!(read(&file, 11), Err(ImageError::Limits(_) | ImageError::Decoding(_))));
         }
         std::fs::remove_file(&file).unwrap();
     }

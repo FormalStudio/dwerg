@@ -6,7 +6,7 @@ use dwerg_test::{Desk, Image, golden};
 
 use crate::{
     overview::wallpaper::becomes,
-    stage::{RIGHT_BUTTON, Scene, Stage, around, crop},
+    stage::{ESCAPE, RIGHT_BUTTON, Scene, Stage, around, crop},
 };
 
 const AT: (u32, u32) = (160, 100);
@@ -87,6 +87,8 @@ fn a_shell_that_runs_becomes_one_that_was_started_with_the_new_settings() {
 #[test]
 fn a_shell_that_was_up_for_a_day_draws_for_a_new_look_once_and_for_no_other_setting() {
     let stage = Scene::default().open();
+    // What is behind an item fades in under the pointer, and remembers when.
+    stage.point(30., 15.);
     let before = stage.drawn();
     let same = "appearance.style = \"dark\"\nappearance.blur = 0.5\nfonts.document = \"Geist 12\"\nmotion.speed = 2\n";
     // The mistake is told when the file was read.
@@ -94,7 +96,8 @@ fn a_shell_that_was_up_for_a_day_draws_for_a_new_look_once_and_for_no_other_sett
     stage.desk.until("the shell has the settings", |_| stage.desk.log().contains("clock.none"));
     stage.rest(|_| true);
     assert_eq!(stage.drawn(), before, "none of them is one of the shell's look");
-    stage.follow("appearance.style = \"light\"");
+    // The colours are the same ones, so nothing begins anew.
+    stage.follow(&format!("{same}fonts.scale = 1.25\n"));
     let drawn = stage.drawn();
     stage.settle();
     assert_eq!(stage.drawn(), drawn, "it rests");
@@ -119,7 +122,7 @@ fn an_open_menu_changes_with_the_rest() {
     let small = open();
     stage.follow("dock.pinned = [\"org.example.Notes\"]\n[fonts]\ninterface = \"Adwaita Mono 16.5\"\n");
     let changed = stage.desk.capture(1);
-    stage.key(crate::stage::ESCAPE);
+    stage.key(ESCAPE);
     assert!(stage.desk.capture(1) != changed, "it was still open");
     let fresh = open();
     for (name, picture) in [("small", &small), ("changed", &changed), ("fresh", &fresh)] {
