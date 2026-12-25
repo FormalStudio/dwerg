@@ -127,6 +127,8 @@ fn app_of(on: Option<&WlSurface>) -> Option<Client> {
 impl Asked {
     fn used(&mut self, client: ClientId) {
         self.presses += 1;
+        // Of two starts the newer one counts until then. After it neither does, but for windows of this app.
+        self.newest = None;
         self.all.add(client.clone(), self.presses, false);
         self.rights.retain(|other, _| *other == client);
         let right = self.rights.entry(client).or_insert(Right::Uses);

@@ -618,6 +618,28 @@ fn of_two_apps_from_the_dash_the_older_one_does_not_cover_the_newer() {
 }
 
 #[test]
+fn a_press_in_an_app_settles_all_starts_before_it() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    let older = token(&mut two.shell, None);
+    two.desk.advance(ms(500));
+    let newer = token(&mut two.shell, None);
+    activate(&mut two.first, &older, &two.windows[0]);
+    activate(&mut two.second, &newer, &two.windows[1]);
+    assert_eq!(two.state(), (2, vec![]));
+    click(&two.desk, 50., 150.);
+    assert!(opens_in_front(&mut two, 0));
+    assert!(!opens_in_front(&mut two, 1));
+    // The same with a token that it made itself.
+    let press = Two::press_serial(&two.first);
+    let own = token(&mut two.first, Some(press));
+    let mut first = app(&two.desk);
+    std::mem::swap(&mut first, &mut two.first);
+    opens(&mut two, &mut first, Some(&own));
+    assert_eq!(two.state().0, 5);
+}
+
+#[test]
 fn over_a_film_opens_only_what_the_user_started() {
     let mut two = film();
     two.first.sync();
