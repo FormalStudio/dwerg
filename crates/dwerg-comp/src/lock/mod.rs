@@ -124,6 +124,7 @@ impl State {
         self.finish_lock_surfaces();
         self.lock_captures();
         self.layout_of_lock(false);
+        self.shell_desktops().for_each(|to| self.send_question(to));
         self.refresh_focus();
         self.redraw_all();
     }

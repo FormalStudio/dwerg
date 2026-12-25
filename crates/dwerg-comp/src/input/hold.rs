@@ -262,7 +262,7 @@ impl State {
         with_part(surface, |own| *own = part.unwrap_or_default());
     }
 
-    pub(super) fn base_of(&self, surface: &WlSurface) -> WlSurface {
+    pub(crate) fn base_of(&self, surface: &WlSurface) -> WlSurface {
         self.xdg.base(&root_of(surface))
     }
 

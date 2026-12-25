@@ -1,10 +1,12 @@
 //! What keys, fingers on the touchpad and the hot corner have the desktop do.
 
+mod ask;
 mod behind;
 mod corner;
 mod devices;
 mod gestures;
 mod hold;
+mod inhibit;
 mod keys;
 mod layouts;
 mod scroll;
@@ -38,6 +40,11 @@ fn key(desk: &Desk, code: u32, pressed: bool) {
 fn press(desk: &Desk, codes: &[u32]) {
     codes.iter().for_each(|code| key(desk, *code, true));
     codes.iter().rev().for_each(|code| key(desk, *code, false));
+}
+
+/// The same so many times in one go.
+fn often(desk: &Desk, times: u32, command: Command) {
+    desk.control(&Command::Repeat { times, command: Box::new(command) });
 }
 
 /// What was done since this was asked last.

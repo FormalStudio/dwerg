@@ -5,8 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use dwerg_protocol::client::dwerg_desktop_v1::{DwergDesktopV1, OutputFlags, OverviewState, WindowState};
-use dwerg_ui::gpui::{App, DisplayId, Entity, EventEmitter, SharedString};
+use dwerg_protocol::client::dwerg_desktop_v1::{
+    DwergDesktopV1, OutputFlags, OverviewState, Question as About, WindowState,
+};
+use dwerg_ui::gpui::{App, Context, DisplayId, Entity, EventEmitter, SharedString};
 use uuid::Uuid;
 use wayland_client::WEnum;
 
@@ -87,6 +89,19 @@ pub struct Seen {
     pub layout: Option<Layout>,
 }
 
+/// Something that only the user can allow an app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// What the answer names it by.
+    pub serial: u32,
+    /// The app, which can be nothing.
+    pub app_id: String,
+    /// Whether a sandbox vouches for that. Otherwise the app says it itself.
+    pub vouched: bool,
+    /// The shortcut that takes back what is allowed, which can be nothing.
+    pub way_back: String,
+}
+
 /// All of it, by the compositor's numbers.
 #[derive(Default)]
 pub struct Desktop {
@@ -109,6 +124,8 @@ pub struct Desktop {
     pub overview: Overview,
     /// Whether it is on its way there.
     pub moving: bool,
+    /// The question that waits for an answer.
+    pub question: Option<Question>,
     /// Whether all of it has come once.
     whole: bool,
     commands: Option<DwergDesktopV1>,
@@ -208,6 +225,14 @@ impl Desktop {
                 (self.overview, self.moving) = (going, moves);
                 return before != (going, moves);
             }
+            // One of a kind that is not known gets no answer.
+            DesktopEvent::Question { serial, about: WEnum::Value(About::Shortcuts), app_id, vouched, way_back } => {
+                self.question = Some(Question { serial, app_id, vouched: vouched == 1, way_back });
+                return true;
+            }
+            DesktopEvent::QuestionGone { serial } => {
+                return self.question.take_if(|open| open.serial == serial).is_some();
+            }
             DesktopEvent::Done => {
                 self.whole = true;
                 return true;
@@ -274,6 +299,14 @@ impl Desktop {
     /// Asks a window to close.
     pub fn close(&self, window: u32) {
         self.command(|desktop| desktop.close_window(window));
+    }
+
+    /// Answers the question of this serial, if it is still open.
+    pub fn answer(&mut self, serial: u32, yes: bool, cx: &mut Context<Self>) {
+        if self.question.take_if(|open| open.serial == serial).is_some() {
+            self.command(|desktop| desktop.answer(serial, yes.into()));
+            cx.notify();
+        }
     }
 
     /// Goes to the workspace that is this many further on an output, if there is one.

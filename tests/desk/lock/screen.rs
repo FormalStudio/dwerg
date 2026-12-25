@@ -199,6 +199,10 @@ fn waits(word: &str, seconds: u64, meanwhile: impl Fn(&mut Lock)) {
     meanwhile(&mut lock);
     lock.write("right");
     tap(&lock.desk, ENTER);
+    // PAM makes up to 36 s of 24.
+    while !lock.is_open() && begin.elapsed() < Duration::from_secs(40) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     lock.opens();
     assert!(begin.elapsed() > Duration::from_secs(seconds), "the next try did not wait: {:?}", begin.elapsed());
 }

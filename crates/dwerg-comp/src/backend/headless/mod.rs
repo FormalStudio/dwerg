@@ -8,15 +8,17 @@ use dwerg_render::{Counters, DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Way};
+use super::{Backend, BackendError, Begins, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted, Way};
 use crate::{
     ClockKind,
-    latch::{self, Busy, Job, Pace},
+    latch::{self, Busy, Job, Pace, Steps},
     output::Identity,
 };
 
 /// An output that is not there: `1920x1080@120`, with `*2` for a scale and `+notch=200x32` for a notch in the middle
-/// of its upper edge, in device pixels. `+vrr` gives it a variable rate, up to the one it names. `+takes=0.5x2` says that a
+/// of its upper edge, in device pixels. `+vrr` gives it a variable rate, up to the one it names, and `+vrr+steps` one
+/// that takes a frame only at steps of half its shortest frame time. `+late=60` has its 60th frame seen a step later than
+/// planned, or a refresh without steps, as when the kernel lets a thread wait. `+takes=0.5x2` says that a
 /// frame costs the thread half a millisecond and the GPU two; nothing costs that here, but frames are planned as if it did.
 /// `+fails=2x3` has drawing fail three times from its second frame on, as when memory runs out. `+passes=2` draws each frame
 /// twice, the second time into a picture nobody sees, as a mistake in the renderer would. `+holds=2x3` goes on showing the frame before
@@ -33,6 +35,10 @@ pub struct HeadlessOutput {
     pub notch: Option<(i32, i32)>,
     /// Whether its rate is variable.
     pub vrr: bool,
+    /// Whether it then takes frames only at steps.
+    pub steps: bool,
+    /// The frame that is seen too late, counted from 1.
+    pub late: Option<i32>,
     /// What a frame is taken to cost the thread and the GPU.
     pub takes: (Duration, Duration),
     /// The first frame that cannot be drawn, counted from 1, and how many cannot.
@@ -67,7 +73,7 @@ impl FromStr for HeadlessOutput {
         let mut parts = text.split('+');
         let rest = parts.next().unwrap_or_default();
         let (mut notch, mut vrr, mut takes, mut fails) = (None, false, (Duration::ZERO, Duration::ZERO), None);
-        let (mut passes, mut holds) = (1, None);
+        let (mut passes, mut holds, mut steps, mut late) = (1, None, false, None);
         for part in parts {
             match part.split_once('=') {
                 Some(("notch", size)) => notch = Some(pair(size).ok_or_else(wrong)?),
@@ -75,7 +81,9 @@ impl FromStr for HeadlessOutput {
                 Some(("holds", frames)) => holds = Some(pair(frames).ok_or_else(wrong)?),
                 Some(("passes", times)) => passes = times.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?,
                 Some(("takes", costs)) => takes = cost(costs).ok_or_else(wrong)?,
+                Some(("late", frame)) => late = Some(frame.parse().ok().filter(|n| *n > 0).ok_or_else(wrong)?),
                 None if part == "vrr" => vrr = true,
+                None if part == "steps" && vrr => steps = true,
                 _ => return Err(wrong()),
             }
         }
@@ -87,6 +95,8 @@ impl FromStr for HeadlessOutput {
             scale: scale.parse().ok().filter(|s| (0.5..=8.).contains(s)).ok_or_else(wrong)?,
             notch,
             vrr,
+            steps,
+            late,
             takes,
             fails,
             holds,
@@ -99,6 +109,8 @@ struct Screen {
     info: OutputInfo,
     target: Offscreen,
     vrr: bool,
+    steps: bool,
+    late: Option<i32>,
     takes: (Duration, Duration),
     /// The first frame that cannot be drawn, and how many cannot.
     fails: Option<(i32, i32)>,
@@ -114,6 +126,8 @@ struct Screen {
     draw_at: Time,
     /// When its last frame is seen.
     shown_at: Time,
+    /// The same of the last one that was different.
+    flipped_at: Time,
     on: bool,
 }
 
@@ -123,6 +137,11 @@ impl Screen {
         Duration::from_nanos(1_000_000_000_000 / self.info.refresh.max(1) as u64)
     }
 
+    /// Between two moments at which it can take a frame, or half its shortest frame time when it can at any.
+    fn step(&self) -> Duration {
+        if self.vrr { self.period() / 2 } else { self.period() }
+    }
+
     /// The first refresh that is not before a moment.
     fn refresh_from(&self, at: Time) -> Time {
         let period = self.period().as_nanos();
@@ -130,16 +149,19 @@ impl Screen {
     }
 
     /// Its next frame, or none for a variable rate that has not shown the last one yet.
-    fn job(&self, now: Time) -> Option<Job> {
+    fn job(&self, now: Time, begins: Begins) -> Option<Job> {
         let (thread, gpu) = self.takes;
         let pace = if self.vrr {
-            Pace::Variable { from: self.shown_at + self.period(), step: None }
+            let steps = self.steps.then_some(Steps { length: self.step(), refused: 0 });
+            Pace::Variable { from: self.flipped_at + self.period(), steps }
         } else {
             let next = self.refresh_from(now.max(self.shown_at) + latch::MARGIN + thread + gpu);
             Pace::Fixed { next, period: self.period() }
         };
-        let (output, device, free, margin) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
-        let job = Job { output, device, pace, pending: None, free, thread, gpu, margin };
+        let (output, device, free, needs) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
+        let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
+        let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
+        let job = Job { output, device, pace, pending: None, free, thread, gpu, usual, needs, margin, at_once };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -205,12 +227,14 @@ impl Headless {
             notch: output.notch_rect(),
         };
         let target = self.renderer.offscreen(output.size)?;
-        let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
-        let HeadlessOutput { vrr, takes, fails, holds, passes, .. } = *output;
+        let [draw_at, shown_at, flipped_at] = [Time::ZERO; 3];
+        let HeadlessOutput { vrr, steps, late, takes, fails, holds, passes, .. } = *output;
         let screen = Screen {
             info,
             target,
             vrr,
+            steps,
+            late,
             takes,
             fails,
             holds,
@@ -219,6 +243,7 @@ impl Headless {
             given: 0,
             draw_at,
             shown_at,
+            flipped_at,
             on: true,
         };
         self.screens.insert(id, screen);
@@ -277,15 +302,17 @@ impl Backend for Headless {
         Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(node))))
     }
 
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
-        let screens = || wanted.iter().filter_map(|output| self.screens.get(output)).filter(|screen| screen.on);
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
+        let screen = |wanted: &Wanted| Some((self.screens.get(&wanted.output)?, wanted.begins));
+        let screens = || wanted.iter().filter_map(screen).filter(|(screen, _)| screen.on);
         let mut plans = match self.clock {
             ClockKind::Virtual => {
-                latch::plan(now, &self.busy, &screens().filter_map(|screen| screen.job(now)).collect::<Vec<_>>())
+                let jobs: Vec<_> = screens().filter_map(|(screen, begins)| screen.job(now, begins)).collect();
+                latch::plan(now, &self.busy, &jobs)
             }
             // The time drawing takes here is not known, so a frame is begun as soon as it can be.
             ClockKind::Real => screens()
-                .map(|screen| {
+                .map(|(screen, _)| {
                     let next = now.max(screen.shown_at + screen.period());
                     let shown_at = if screen.vrr { next } else { screen.refresh_from(next) };
                     Schedule { output: screen.info.id, draw_at: now, shown_at }
@@ -321,13 +348,17 @@ impl Backend for Headless {
             }
         }
         let counters = renderer.counters() - before;
-        screen.shown_at = frame.time;
-        let first = std::mem::take(&mut screen.locks);
+        let changed = !drawn.damage.is_empty() || std::mem::take(&mut screen.locks);
+        let late = changed && screen.late == Some(screen.given);
+        screen.shown_at = if late { frame.time + screen.step() } else { frame.time };
+        if changed {
+            screen.flipped_at = screen.shown_at;
+        }
+        let submission = if changed { Submission::Timed(screen.shown_at) } else { Submission::Unchanged };
         let thread = screen.draw_at + screen.takes.0;
         let (device, gpu) = (screen.info.device, thread + screen.takes.1);
         self.busy.thread = thread;
         self.busy.devices.insert(device, gpu);
-        let submission = if drawn.damage.is_empty() && !first { Submission::Unchanged } else { Submission::Timed };
         Ok(Submitted { submission, counters, way: Way::without_planes(frame) })
     }
 
@@ -378,17 +409,29 @@ mod tests {
         let output: HeadlessOutput = "3024x1964@120*2+notch=400x64".parse().unwrap();
         let takes = (Duration::ZERO, Duration::ZERO);
         let notch = Some((400, 64));
-        let (size, vrr, fails, holds, passes) = ((3024, 1964), false, None, None, 1);
-        let expected = HeadlessOutput { size, refresh: 120, scale: 2., notch, vrr, takes, fails, holds, passes };
+        let (size, vrr, steps, late) = ((3024, 1964), false, false, None);
+        let (fails, holds, passes) = (None, None, 1);
+        let expected =
+            HeadlessOutput { size, refresh: 120, scale: 2., notch, vrr, steps, late, takes, fails, holds, passes };
         assert_eq!(output, expected);
         let output: HeadlessOutput = "640x480@120+vrr+takes=0.5x2".parse().unwrap();
         assert_eq!((output.vrr, output.takes), (true, (Duration::from_micros(500), Duration::from_millis(2))));
         assert_eq!("800x600".parse::<HeadlessOutput>().unwrap().refresh, 60);
         assert_eq!("640x480+fails=2x3".parse::<HeadlessOutput>().unwrap().fails, Some((2, 3)));
         assert_eq!("640x480+passes=2".parse::<HeadlessOutput>().unwrap().passes, 2);
-        for wrong in
-            ["", "800", "0x600", "800x600@0", "800x600*0", "800x600+notch=1", "800x600+vr", "800x600+takes=-1x2"]
-        {
+        let output = "640x480@120+vrr+steps+late=9".parse::<HeadlessOutput>().unwrap();
+        assert_eq!((output.steps, output.late), (true, Some(9)));
+        for wrong in [
+            "640x480+steps",
+            "",
+            "800",
+            "0x600",
+            "800x600@0",
+            "800x600*0",
+            "800x600+notch=1",
+            "800x600+vr",
+            "800x600+takes=-1x2",
+        ] {
             assert!(wrong.parse::<HeadlessOutput>().is_err(), "{wrong}");
         }
     }
