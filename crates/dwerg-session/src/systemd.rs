@@ -18,6 +18,7 @@ pub trait Manager {
     fn list_units_by_patterns(&self, states: &[&str], patterns: &[&str]) -> Result<Vec<Listed>>;
     fn reload(&self) -> Result<()>;
     fn reset_failed_unit(&self, name: &str) -> Result<()>;
+    fn restart_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
     fn set_environment(&self, assignments: &[String]) -> Result<()>;
     fn start_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
     fn stop_unit(&self, name: &str, mode: &str) -> Result<OwnedObjectPath>;
@@ -37,6 +38,8 @@ pub trait Manager {
 pub trait Unit {
     #[zbus(property)]
     fn active_state(&self) -> Result<String>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn triggered_by(&self) -> Result<Vec<String>>;
 }
 
 #[proxy(
@@ -47,6 +50,8 @@ pub trait Unit {
 pub trait Service {
     #[zbus(property(emits_changed_signal = "false"), name = "MainPID")]
     fn main_pid(&self) -> Result<u32>;
+    #[zbus(property(emits_changed_signal = "false"))]
+    fn bus_name(&self) -> Result<String>;
 }
 
 /// Of GDM 51. Each call is taken for the login that the calling process belongs to.

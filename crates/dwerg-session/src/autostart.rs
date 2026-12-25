@@ -5,6 +5,8 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    thread,
+    time::Duration,
 };
 
 use dwerg_settings::{Startup, Startups};
@@ -13,20 +15,44 @@ use crate::{Failure, systemd::ManagerProxy};
 
 const TARGET: &str = "dwerg-autostart.target";
 const ADDED: &str = "dwerg.conf";
+/// How long reading the folders may take.
+const READS: Duration = Duration::from_secs(10);
+const STEP: Duration = Duration::from_millis(5);
 
 /// Starts them. Files that are new since the user's systemd was started count too.
 pub async fn start(manager: &ManagerProxy<'_>) -> Result<(), Failure> {
     let units = units()?;
     take_back(&units)?;
-    let all = Startups::new(|name| std::env::var_os(name)).ok_or("there is no home folder")?.all()?;
-    for (unit, text) in all.iter().filter_map(|one| Some((unit(&one.id), added(one)?))) {
-        let folder = units.join(format!("{unit}.d"));
-        fs::create_dir_all(&folder)?;
-        fs::write(folder.join(ADDED), text)?;
-    }
+    add(&units, &all().await?);
     manager.reload().await?;
     manager.start_unit(TARGET, "replace").await?;
     Ok(())
+}
+
+/// A folder or a link of the user's can lead to a server that does not answer, so the files are read beside the rest.
+async fn all() -> Result<Vec<Startup>, Failure> {
+    let startups = Startups::new(|name| std::env::var_os(name)).ok_or("there is no home folder")?;
+    let reads = thread::spawn(move || startups.all());
+    let mut waited = Duration::ZERO;
+    while !reads.is_finished() {
+        if waited >= READS {
+            return Err(format!("the autostart folders were not read in {READS:?}").into());
+        }
+        async_io::Timer::after(STEP).await;
+        waited += STEP;
+    }
+    Ok(reads.join().map_err(|_| "the autostart folders were not read")?)
+}
+
+/// Adds to their units what they need.
+fn add(units: &Path, all: &[Startup]) {
+    for (unit, text) in all.iter().filter_map(|one| Some((unit(&one.id), added(one)?))) {
+        let folder = units.join(format!("{unit}.d"));
+        // systemd has no unit either for a name that is too long.
+        if let Err(error) = fs::create_dir_all(&folder).and_then(|()| fs::write(folder.join(ADDED), text)) {
+            tracing::warn!("{unit} starts as if it were on and without its delay: {error}");
+        }
+    }
 }
 
 /// Another desktop has its own way with them.
@@ -95,6 +121,25 @@ mod tests {
     fn a_unit_has_the_name_that_systemd_gives_it() {
         assert_eq!(unit("org.example.Mail"), "app-org.example.Mail@autostart.service");
         assert_eq!(unit("at-spi dbus"), r"app-at\x2dspi\x20dbus@autostart.service");
+    }
+
+    #[test]
+    fn one_that_is_off_or_late_is_so_beside_one_that_cannot_be() {
+        let one = |id: &str, delay, on| Startup { id: id.into(), name: id.into(), command: id.into(), delay, on };
+        let dir = tempfile::tempdir().unwrap();
+        add(
+            dir.path(),
+            &[one(&"ж".repeat(30), 3, true), one("off", 0, false), one("late", 3, true), one("a", 0, true)],
+        );
+        let added = |id: &str| fs::read_to_string(dir.path().join(format!("app-{id}@autostart.service.d")).join(ADDED));
+        assert!(added("off").unwrap().contains("ConditionPathExists=!/\n"));
+        let late = added("late").unwrap();
+        assert!(
+            late.contains("ExecStartPre=/usr/bin/sleep 3\n") && late.contains("TimeoutStartSec=infinity\n"),
+            "{late}"
+        );
+        assert!(added("a").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

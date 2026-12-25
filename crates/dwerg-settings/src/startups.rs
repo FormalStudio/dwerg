@@ -5,13 +5,15 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    io::{self, ErrorKind, Write as _},
+    io::{self, ErrorKind, Read as _, Write as _},
     path::{Path, PathBuf},
 };
 
 const GROUP: &str = "[Desktop Entry]";
 const DELAY: &str = "X-GNOME-Autostart-Delay";
 const ON: &str = "X-GNOME-Autostart-enabled";
+/// In bytes. Those with a name in every language have some 20,000.
+const LONGEST: u64 = 1 << 20;
 
 /// A program that starts with the desktop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,12 +55,16 @@ impl Startups {
     }
 
     /// All there are, those of the system too. A file of the user's stands for the system's of the same name.
-    pub fn all(&self) -> io::Result<Vec<Startup>> {
+    /// A folder that cannot be read keeps no other from its turn.
+    pub fn all(&self) -> Vec<Startup> {
         let mut all = BTreeMap::new();
         for folder in self.system.iter().rev().chain([&self.own]) {
-            all.extend(read(folder)?);
+            match read(folder) {
+                Ok(found) => all.extend(found),
+                Err(error) => tracing::warn!("{} cannot be read: {error}", folder.display()),
+            }
         }
-        Ok(all.into_values().flatten().collect())
+        all.into_values().flatten().collect()
     }
 
     /// Has an installed app start with the desktop, by its desktop file. Returns the id.
@@ -124,12 +130,23 @@ fn read(folder: &Path) -> io::Result<BTreeMap<String, Option<Startup>>> {
     for file in files {
         let file = file?.path();
         let Some(id) = id(&file) else { continue };
-        match fs::read_to_string(&file) {
+        match text(&file) {
             Ok(text) => drop(found.insert(id.clone(), startup(id, &text))),
             Err(error) => tracing::warn!("{} cannot be read: {error}", file.display()),
         }
     }
     Ok(found)
+}
+
+/// What a file says that is one. A pipe in its place would never end, and a device might not either.
+fn text(file: &Path) -> io::Result<String> {
+    let about = fs::metadata(file)?;
+    if !about.is_file() || about.len() > LONGEST {
+        return Err(io::Error::new(ErrorKind::InvalidData, "it is no desktop file"));
+    }
+    let mut text = String::new();
+    fs::File::open(file)?.take(LONGEST).read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn startup(id: String, text: &str) -> Option<Startup> {
@@ -240,10 +257,40 @@ mod tests {
         fs::write(system.join("README"), "").unwrap();
         startups.remove("a").unwrap();
         put(&startups.file("b"), &format!("[Desktop Entry]\nExec=other\n{ON}=false\n")).unwrap();
-        let all = startups.all().unwrap();
+        let all = startups.all();
         let said: Vec<_> = all.iter().map(|one| (&*one.id, &*one.command, one.on)).collect();
         assert_eq!(said, [("b", "other", false), ("c", "c", true)]);
         assert_eq!(ids(startups.own().unwrap()), ["b"]);
+    }
+
+    #[test]
+    fn the_first_of_the_systems_folders_goes_before_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        for (folder, command) in [("one", "a"), ("two", "b")] {
+            put(&dir.path().join(folder).join("autostart/x.desktop"), &format!("[Desktop Entry]\nExec={command}\n"))
+                .unwrap();
+        }
+        let of = |name: &str| dir.path().join(name);
+        let both = std::env::join_paths([of("one"), of("two")]).unwrap();
+        let startups =
+            Startups::new(|name| Some(if name == "XDG_CONFIG_DIRS" { both.clone() } else { of("own").into() }));
+        assert_eq!(startups.unwrap().all()[0].command, "a");
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_passed_over() {
+        let (dir, startups) = folders();
+        put(&startups.file("good"), "[Desktop Entry]\nExec=good\n").unwrap();
+        put(&startups.file("hidden"), "[Desktop Entry]\nExec=hidden\nHidden=true\n").unwrap();
+        put(&startups.file("long"), &format!("[Desktop Entry]\nExec=long\n#{}", " ".repeat(LONGEST as usize))).unwrap();
+        for (name, to) in [("zero", "/dev/zero"), ("gone", "/nowhere")] {
+            std::os::unix::fs::symlink(to, startups.file(name)).unwrap();
+        }
+        let pipe = std::process::Command::new("mkfifo").arg(startups.file("pipe")).status().unwrap();
+        assert!(pipe.success());
+        // A file where the system's folder is to be.
+        put(&dir.path().join("system/autostart"), "").unwrap();
+        assert_eq!(ids(startups.all()), ["good"]);
     }
 
     #[test]
