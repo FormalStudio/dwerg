@@ -46,7 +46,7 @@ fn sea(u: f32, v: f32, sky: [u32; 2], water: [u32; 2], sun: Option<(f32, f32, f3
     c
 }
 
-fn hills(u: f32, v: f32, sky: [u32; 2], land: &[u32], seed: f32) -> C {
+pub fn hills(u: f32, v: f32, sky: [u32; 2], land: &[u32], seed: f32) -> C {
     let mut c = mix(hex(sky[0]), hex(sky[1]), v * 1.5);
     for (i, colour) in land.iter().enumerate() {
         let i = i as f32;
@@ -76,7 +76,7 @@ fn sail(c: C, u: f32, v: f32, x: f32, base: f32, h: f32, colour: u32) -> C {
     c
 }
 
-fn paint(name: &str, u: f32, v: f32) -> C {
+pub fn paint(name: &str, u: f32, v: f32) -> C {
     match name {
         "Quay 1" => {
             let c = sea(u, v, [0x6c4a86, 0xff9e6d], [0xd9785f, 0x4a3564], Some((0.62, 0.36, 0.07, 0xffe3b0)), 0.46);
