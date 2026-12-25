@@ -117,6 +117,7 @@ fn what_a_key_asked_for_is_copied_when_the_keyboard_has_gone_on() {
     let key = first.serial(&first.keyboard);
 
     let (mut second, _, other) = with_clipboard(&desk, "second", 300.);
+    click(&desk, 350., 150.);
     let marked = second.bind::<ZwpPrimarySelectionDeviceManagerV1>().get_device(&second.seat, &second.handle, ());
     second.sync();
     assert_eq!((offered(&second, &other), second.made(&marked).len()), (None, 0));

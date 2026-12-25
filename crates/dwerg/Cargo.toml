@@ -10,6 +10,7 @@ publish.workspace = true
 clap.workspace = true
 dwerg-bus.workspace = true
 dwerg-comp.workspace = true
+dwerg-settings.workspace = true
 dwerg-tty.workspace = true
 tracing-subscriber.workspace = true
 

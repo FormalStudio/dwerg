@@ -206,6 +206,31 @@ fn what_is_held_when_the_lock_comes_is_let_go_of() {
 }
 
 #[test]
+fn a_window_in_the_hand_is_back_where_it_was_after_the_lock() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "held", (100., 100.), (100, 100), RED);
+    let red = [0xe0, 0x1b, 0x24, 255];
+    point(&desk, 150., 150.);
+    key(&desk, SUPER, true);
+    button(&desk, true);
+    point(&desk, 300., 300.);
+    point(&desk, 450., 350.);
+    desk.advance(ms(500));
+    assert_eq!(desk.capture(1).at(450, 350), red, "it is carried");
+    lock(&desk);
+    point(&desk, 300., 100.);
+    button(&desk, false);
+    key(&desk, SUPER, false);
+    desk.frame();
+    assert!(is_black(&desk.capture(1)));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(1000));
+    let after = desk.capture(1);
+    assert_eq!((after.at(150, 150), after.at(450, 350) == red), (red, false));
+}
+
+#[test]
 fn what_an_app_has_the_pointer_carry_is_dropped_nowhere() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);

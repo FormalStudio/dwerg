@@ -18,11 +18,13 @@ use dwerg_test::{Client, Desk, DeskOptions, Image, Touch, golden, root};
 
 const LEFT: u32 = 272;
 const RIGHT: u32 = 273;
+const MIDDLE: u32 = 274;
 const ESCAPE: u32 = 1;
 const CONTROL: u32 = 29;
 const SHIFT: u32 = 42;
 const C: u32 = 46;
 const V: u32 = 47;
+const SUPER: u32 = 125;
 
 const TYPED: &str = "dwerg types 123";
 const FOREIGN: &str = "from elsewhere";
@@ -132,6 +134,15 @@ fn still(desk: &Desk) -> Image {
     last
 }
 
+/// The picture once this is on it, and more of it is different from the one before than a caret.
+fn changed(desk: &Desk, before: &Image, what: &str) -> Image {
+    until(what, || {
+        let now = still(desk);
+        let different = before.pixels.chunks(4).zip(now.pixels.chunks(4)).filter(|(a, b)| a != b).count();
+        (different > 500).then_some(now)
+    })
+}
+
 fn keep(image: &Image, name: &str) {
     golden::write(&root().join(format!("artifacts/apps/{name}.png")), image).unwrap();
 }
@@ -161,6 +172,31 @@ fn busiest(log: &Path, weight: impl Fn(&str) -> usize) -> usize {
     let all: Vec<_> = log.lines().filter_map(of_line).collect();
     let from = |begin: f64| all.iter().filter(|(time, _)| (begin..begin + 1000.).contains(time)).map(|(_, w)| w).sum();
     all.iter().map(|(time, _)| from(*time)).max().unwrap_or(0)
+}
+
+/// How long the app took for each new size while the border of its half of the screen was pulled to and fro for five seconds.
+/// In order of length.
+fn answers(desk: &Desk, window: u32, at: (f64, f64)) -> Vec<Duration> {
+    let hold = |pressed| desk.control(&control::Command::Key { code: SUPER, pressed });
+    hold(true);
+    drag(desk, at, (5., 400.));
+    let half = || desk.report().places.iter().find(|(id, _)| *id == window).unwrap().1 == [0., 0., 640., 800.];
+    until("it has the left half", || half().then_some(()));
+    let bare = desk.capture(1).at(1200, 700);
+    until("it has drawn that", || (desk.capture(1).at(600, 400) != bare).then_some(()));
+    still(desk);
+    point(desk, (600., 400.));
+    button(desk, MIDDLE, true);
+    for step in 0..500 {
+        let part = (f64::from(step) * std::f64::consts::TAU / 125.).sin();
+        point(desk, (850. + 300. * part, 400.));
+    }
+    button(desk, MIDDLE, false);
+    hold(false);
+    still(desk);
+    let mut all: Vec<_> = desk.report().answers.iter().map(|(_, took)| Duration::from_nanos(*took)).collect();
+    all.sort();
+    all
 }
 
 fn check(app: &App) {
@@ -200,10 +236,15 @@ fn check(app: &App) {
     keep(&still(&desk), app.name);
     key(&desk, &with(C));
     let mut last = String::new();
+    // The clipboard's programs open a window for a moment, which has the keyboard then.
+    let alone = || {
+        until("the keyboard is the app's again", || (desk.report().windows.last()?.0 == window).then_some(()));
+    };
     let mut comes = |what: &str, expected: &str| {
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_secs(10) {
             last = pasted(&desk);
+            alone();
             if last.trim_end() == expected {
                 return;
             }
@@ -215,11 +256,10 @@ fn check(app: &App) {
 
     // What another program copied takes the place of what is chosen.
     assert!(of(&desk, "wl-copy").arg(FOREIGN).status().unwrap().success());
-    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard. It says that it is done
-    // before its window goes, and what the app has heard of all that can be late.
-    until("the app has the keyboard again", || (desk.report().windows.len() == 1).then_some(()));
+    alone();
+    let before = still(&desk);
     key(&desk, &with(V));
-    pause(300);
+    changed(&desk, &before, "it pastes");
     write(&desk, " 4");
     pause(600);
     drag(&desk, text, end);
@@ -232,11 +272,7 @@ fn check(app: &App) {
     point(&desk, (text.0, text.1 + 60.));
     button(&desk, RIGHT, true);
     button(&desk, RIGHT, false);
-    pause(300);
-    let menu = still(&desk);
-    keep(&menu, &format!("{}-menu", app.name));
-    let changed = before.pixels.chunks(4).zip(menu.pixels.chunks(4)).filter(|(a, b)| a != b).count();
-    assert!(changed > 1000, "no menu: {changed} pixels are different");
+    keep(&changed(&desk, &before, "it has a menu"), &format!("{}-menu", app.name));
     key(&desk, &[ESCAPE]);
     pause(300);
 
@@ -249,8 +285,10 @@ fn check(app: &App) {
             said.lines().any(|line| line.contains("xdg_toplevel") && line.contains(".move(")).then_some(())
         });
         if app.finger {
-            let at = |x: f64| (bar.0 + x, bar.1);
-            desk.touch(Touch::Down { finger: 0, x: bar.0, y: bar.1 });
+            // It went with the pointer.
+            let [left, top, ..] = place();
+            let at = |by: f64| (left + x + by, top + y);
+            desk.touch(Touch::Down { finger: 0, x: at(0.).0, y: at(0.).1 });
             for (x, y) in (1..=30).map(|step| at(f64::from(step) * 3.)) {
                 desk.touch(Touch::Move { finger: 0, x, y });
                 pause(10);
@@ -266,6 +304,10 @@ fn check(app: &App) {
             pause(100);
         }
     }
+
+    let [left, top, ..] = place();
+    let sizes = answers(&desk, window, (left + app.text.0, top + app.text.1));
+    assert!(sizes.len() > 10, "it answers sizes: {sizes:?}");
 
     let mut shell = desk.connect_as(Client::Shell);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
@@ -283,6 +325,9 @@ fn check(app: &App) {
     };
     let names = busiest(&log, named);
     eprintln!("{}: {app_id}, in a second at most {names} bytes of names copied", app.name);
+    let of = |hundredth: usize| sizes[(sizes.len() - 1) * hundredth / 100].as_secs_f64() * 1000.;
+    let [half, most, longest] = [50, 95, 100].map(of);
+    eprintln!("{}: {} sizes, half in {half:.0} ms, 95% in {most:.0} ms, all in {longest:.0} ms", app.name, sizes.len());
 }
 
 #[test]

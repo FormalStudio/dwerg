@@ -26,7 +26,7 @@ struct Arguments {
     /// The name of the Wayland socket. The next free one without it.
     #[arg(long)]
     socket: Option<String>,
-    /// A picture behind the windows, before `--shell`.
+    /// A picture behind the windows while the settings name none, before `--shell`.
     #[arg(long)]
     wallpaper: Option<PathBuf>,
     /// The shell's program with its arguments, or nothing for no shell.
@@ -54,8 +54,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     let Arguments { backend, output, socket, wallpaper, shell, lock } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
+    let settings = dwerg_settings::user_file(|name| std::env::var_os(name));
+    let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
     let lock = vec![lock, "--lock".into()];
-    let options = Options { socket, pointer, wallpaper, shell, lock, ..Default::default() };
+    let options = Options { socket, pointer, wallpaper, settings, kept, shell, lock, ..Default::default() };
     let mut compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),

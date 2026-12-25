@@ -93,7 +93,7 @@ impl State {
         self.close_for_lock();
         self.dismiss_menus(true);
         self.dismiss_menus(false);
-        self.cancel_drag();
+        self.empty_hands();
         self.end_drag();
         self.swipe_ended(true);
         self.pinch_ended(true);

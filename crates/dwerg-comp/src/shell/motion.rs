@@ -137,6 +137,9 @@ impl State {
         }
         let rests = self.start_motion(i, open);
         if self.shell.surfaces[i].role == Role::Dialog {
+            if open {
+                self.empty_hands();
+            }
             self.dim();
         }
         if rests <= self.now() {

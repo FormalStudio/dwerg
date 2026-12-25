@@ -2,7 +2,7 @@
 
 use dwerg_services::clock::{ClockFormat, Ticks, locale};
 use dwerg_settings::{Clock as Wanted, Hours};
-use dwerg_ui::gpui::{App, AppContext, Entity, SharedString};
+use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Task};
 
 /// What the clock shows. It changes when a minute begins, or a second if those are shown.
 pub struct Clock {
@@ -10,11 +10,33 @@ pub struct Clock {
     pub text: SharedString,
     /// For a screen reader.
     pub spoken: SharedString,
+    /// Keeps it going. One that stands still has none.
+    goes: Option<Task<()>>,
 }
 
 impl Clock {
     /// A clock that goes.
     pub fn start(wanted: &Wanted, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            let mut clock = Self::still(SharedString::default());
+            clock.go(wanted, cx);
+            clock
+        })
+    }
+
+    /// A clock that shows this text for ever.
+    pub fn still(text: SharedString) -> Self {
+        Self { spoken: text.clone(), text, goes: None }
+    }
+
+    /// Shows the time in another way, unless it stands still.
+    pub fn set(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
+        if self.goes.is_some() {
+            self.go(wanted, cx);
+        }
+    }
+
+    fn go(&mut self, wanted: &Wanted, cx: &mut Context<Self>) {
         let region = ClockFormat::of_region(locale(|name| std::env::var(name).ok()));
         let format = ClockFormat {
             hours_24: wanted.format.map_or(region.hours_24, |hours| hours == Hours::Day),
@@ -24,13 +46,8 @@ impl Clock {
             ..region
         };
         let seconds = wanted.seconds;
-        let read = move || {
-            let now = dwerg_services::clock::now();
-            Self { text: format.text(&now).into(), spoken: format.spoken(&now).into() }
-        };
-        let clock = cx.new(|_| read());
-        let going = clock.downgrade();
-        cx.spawn(async move |cx| {
+        self.read(&format, cx);
+        self.goes = Some(cx.spawn(async move |clock, cx| {
             let ticks = match Ticks::new() {
                 Ok(ticks) => ticks,
                 Err(error) => return tracing::error!("the clock stands still: {error}"),
@@ -39,19 +56,19 @@ impl Clock {
                 if let Err(error) = ticks.next(seconds).await {
                     return tracing::error!("the clock stands still: {error}");
                 }
-                let shown = going.update(cx, |clock, cx| {
-                    let now = read();
-                    if now.text != clock.text {
-                        *clock = now;
-                        cx.notify();
-                    }
-                });
-                if shown.is_err() {
+                if clock.update(cx, |clock, cx| clock.read(&format, cx)).is_err() {
                     return;
                 }
             }
-        })
-        .detach();
-        clock
+        }));
+    }
+
+    fn read(&mut self, format: &ClockFormat, cx: &mut Context<Self>) {
+        let now = dwerg_services::clock::now();
+        let text = format.text(&now);
+        if *text != *self.text {
+            (self.text, self.spoken) = (text.into(), format.spoken(&now).into());
+            cx.notify();
+        }
     }
 }

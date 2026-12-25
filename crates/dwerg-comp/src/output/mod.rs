@@ -129,6 +129,7 @@ impl State {
     /// These are the displays there are from now on, the primary one first while the settings name none. For the backend.
     /// All changes are one step, so a window goes to its new place at once, and a display that stays is not touched.
     pub fn set_outputs(&mut self, all: Vec<OutputInfo>) {
+        let held = self.outputs_change();
         let gone = self.outputs.ids().into_iter().filter(|id| !all.iter().any(|info| info.id == *id));
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
         let ids: Vec<_> = gone.iter().map(|(id, _)| *id).collect();
@@ -170,6 +171,7 @@ impl State {
         }
         // An open dialog darkens the new ones as well.
         self.dim();
+        self.outputs_changed(held);
         self.place_cursor();
         left.into_iter().for_each(|(output, global)| self.retire(output, global));
         if !self.outputs.entries.is_empty() {

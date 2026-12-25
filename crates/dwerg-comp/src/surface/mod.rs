@@ -47,6 +47,8 @@ struct Tree {
     node: NodeId,
     /// The output the surfaces have entered.
     on: Option<Output>,
+    /// The others they have entered beside it.
+    beyond: Vec<Output>,
     /// The ones that have a picture, the root among them, the lowest first.
     surfaces: Vec<Shown>,
     /// It has to be laid again.
@@ -318,6 +320,7 @@ impl State {
             root: root.clone(),
             node,
             on: None,
+            beyond: Vec::new(),
             surfaces: Vec::new(),
             committed: false,
             pieces: None,
@@ -457,7 +460,7 @@ impl State {
         let on = self.output_of(root).and_then(|id| self.outputs.output(id)).cloned();
         let tree = self.surfaces.trees.iter_mut().find(|tree| tree.root == *root);
         let before = on.zip(tree).and_then(|(on, tree)| {
-            tree.each_alive(|surface| on.enter(surface));
+            tree.each_alive(|surface| [&on].into_iter().chain(&tree.beyond).for_each(|on| on.enter(surface)));
             tree.on.replace(on.clone()).filter(|before| *before != on)
         });
         self.scale_for(root);
@@ -471,6 +474,29 @@ impl State {
         if let Some((output, tree)) = output.zip(self.surfaces.tree(root)) {
             tree.each_alive(|surface| output.leave(surface));
         }
+    }
+
+    /// Has the surfaces of a tree be on these outputs beside their own, and on no others.
+    pub(crate) fn tree_spreads(&mut self, root: &WlSurface, beyond: Vec<OutputId>) {
+        let beyond: Vec<_> = beyond.into_iter().filter_map(|id| self.outputs.output(id)).cloned().collect();
+        let Some(tree) = self.surfaces.tree(root) else { return };
+        let before = std::mem::replace(&mut tree.beyond, beyond);
+        for on in tree.beyond.iter().filter(|on| !before.contains(on)) {
+            tree.each_alive(|surface| on.enter(surface));
+        }
+        for left in before.iter().filter(|left| !tree.beyond.contains(left) && tree.on.as_ref() != Some(left)) {
+            tree.each_alive(|surface| left.leave(surface));
+        }
+    }
+
+    /// The outputs of those that still hold.
+    pub(crate) fn tree_shrinks(&mut self, root: &WlSurface, beyond: Vec<OutputId>) {
+        let is_on = |id: &OutputId| {
+            let tree = self.surfaces.trees.iter().find(|tree| tree.root == *root);
+            tree.zip(self.outputs.output(*id)).is_some_and(|(tree, on)| tree.beyond.contains(on))
+        };
+        let stays = beyond.into_iter().filter(is_on).collect();
+        self.tree_spreads(root, stays);
     }
 
     /// The corner of a surface on the desktop, where it is at rest.

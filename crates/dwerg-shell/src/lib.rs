@@ -21,6 +21,7 @@ mod parts;
 mod previews;
 mod question;
 mod search;
+pub mod settings;
 mod shell;
 pub mod surface;
 mod words;

@@ -115,6 +115,11 @@ impl Previews {
             return;
         }
         (self.windows, self.room) = (windows, room);
+        self.measure(cx);
+    }
+
+    /// Makes the picture as large as its labels are.
+    pub fn measure(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         let Some(surface) = self.surface.clone() else { return };
         let previews = cx.weak_entity();
