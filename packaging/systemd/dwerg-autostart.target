@@ -1,0 +1,7 @@
+[Unit]
+Description=Programs that start with Dwerg
+PartOf=dwerg-session.target
+After=dwerg-session.target
+# Its services come from the autostart folders, through a generator of systemd's.
+Wants=xdg-desktop-autostart.target
+CollectMode=inactive-or-failed

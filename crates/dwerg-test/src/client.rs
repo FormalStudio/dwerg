@@ -127,16 +127,26 @@ pub struct Window {
 impl ScriptedClient {
     /// Connects to a socket and binds what every client needs.
     pub fn connect(socket: &Path) -> Self {
-        Self::new(Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap())
+        Self::connect_without(socket, "")
+    }
+
+    /// One that has not come to this interface yet.
+    pub fn connect_without(socket: &Path, interface: &str) -> Self {
+        Self::without(Connection::from_socket(UnixStream::connect(socket).unwrap()).unwrap(), interface)
     }
 
     /// The same on a connection there is already.
     pub fn new(connection: Connection) -> Self {
+        Self::without(connection, "")
+    }
+
+    fn without(connection: Connection, interface: &str) -> Self {
         let mut queue = connection.new_event_queue();
         let handle = queue.handle();
         let registry = connection.display().get_registry(&handle, ());
         let mut heard = Heard::default();
         queue.roundtrip(&mut heard).unwrap();
+        heard.globals.retain(|global| global.1 != interface);
         let named = |name: &str| heard.globals.iter().filter(|g| g.1 == name).map(|g| (g.0, g.2)).collect::<Vec<_>>();
         let one = |name: &str| *named(name).first().unwrap_or_else(|| panic!("no {name}"));
         let seat: WlSeat = registry.bind(one("wl_seat").0, 8, &handle, ());

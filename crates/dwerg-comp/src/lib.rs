@@ -23,6 +23,7 @@
 //! | [`bus`] | What the thread that talks to D-Bus brings and hears | 2K |
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
+//! | `ready` | Telling systemd that the desktop is there | 2E |
 //! | `control` | The test control socket, with the `test-control` feature | 1E |
 
 #[cfg(all(feature = "test-control", not(debug_assertions)))]
@@ -43,6 +44,7 @@ pub mod lock;
 pub mod output;
 pub mod process;
 pub mod protocols;
+mod ready;
 pub mod scanout;
 pub mod seat;
 pub mod shell;

@@ -1,17 +1,23 @@
 //! The compositor on real displays with its test control socket, as `tests/vm` starts it in the virtual machine:
 //! `dwerg-tty-desk <control socket> <wayland socket>`, and the shell's program with its arguments after that.
 //! `dwerg-tty-desk would-light` only says which displays that would light, and needs no seat. With
-//! `DWERG_TTY_TEST=loop` its main thread runs without a rest for a second, two seconds after the start.
+//! `DWERG_TTY_TEST=kernel` its main thread is in one call of the kernel for over 200 ms whenever it was before others for
+//! a second, and with `loop` it is in its own code for that long.
 
 use std::{
     io::Write,
+    ptr::null_mut,
     time::{Duration, Instant},
 };
 
 use dwerg_bus::Places;
 use dwerg_comp::{Compositor, Options, backend::BackendError};
+use rustix::mm::{Advice, MapFlags, ProtFlags, madvise, mmap_anonymous, munmap};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use tracing_subscriber::{EnvFilter, filter::LevelFilter};
+
+/// Longer than the kernel lets a realtime thread go on.
+const STALL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
@@ -29,16 +35,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let socket = next()?.to_string_lossy().into_owned();
     let shell = arguments.collect();
     let options = Options { socket: Some(socket), control: Some(control), pointer: true, shell, ..Default::default() };
-    let loops = std::env::var("DWERG_TTY_TEST").is_ok_and(|test| test == "loop");
+    let stalls: Option<fn()> = match std::env::var("DWERG_TTY_TEST").as_deref() {
+        Ok("kernel") => Some(fill),
+        Ok("loop") => Some(spin),
+        _ => None,
+    };
     let mut compositor = Compositor::new(options, |handle| {
-        if loops {
-            let forever = |_, _: &mut (), _: &mut _| {
-                let begin = Instant::now();
-                while begin.elapsed() < Duration::from_secs(1) {}
-                TimeoutAction::Drop
+        if let Some(stall) = stalls {
+            let mut before = false;
+            let look = move |_, _: &mut (), _: &mut _| {
+                let now = dwerg_tty::is_raised();
+                if before && now {
+                    stall();
+                }
+                before = now;
+                TimeoutAction::ToDuration(Duration::from_secs(1))
             };
-            let timer = Timer::from_duration(Duration::from_secs(2));
-            handle.insert_source(timer, forever).map_err(|error| BackendError::Unavailable(error.to_string()))?;
+            let timer = Timer::from_duration(Duration::from_secs(1));
+            handle.insert_source(timer, look).map_err(|error| BackendError::Unavailable(error.to_string()))?;
         }
         dwerg_tty::open(handle)
     })?;
@@ -46,4 +60,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
     compositor.run()?;
     Ok(())
+}
+
+/// The kernel looks at its limits, and tells of them, only on the way out of the call.
+fn fill() {
+    // Each page of it is the one empty page there is, so this takes 64 MB, for the tables.
+    const SIZE: usize = 32 << 30;
+    let begin = Instant::now();
+    // SAFETY: the memory is new, and nothing else knows of it.
+    let done = unsafe {
+        mmap_anonymous(null_mut(), SIZE, ProtFlags::READ, MapFlags::PRIVATE | MapFlags::NORESERVE).and_then(|memory| {
+            // Fails in a kernel that has no huge pages.
+            let _ = madvise(memory, SIZE, Advice::LinuxNoHugepage);
+            madvise(memory, SIZE, Advice::LinuxPopulateRead)?;
+            let took = begin.elapsed();
+            munmap(memory, SIZE)?;
+            Ok(took)
+        })
+    };
+    assert!(done.is_ok_and(|took| took > STALL), "it was not in the kernel for so long: {done:?}");
+    tracing::info!("the kernel took {done:?}");
+}
+
+fn spin() {
+    let begin = Instant::now();
+    while begin.elapsed() < STALL * 2 {}
 }

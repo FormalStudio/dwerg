@@ -29,6 +29,7 @@ mod pins;
 mod read;
 mod record;
 mod sections;
+mod startups;
 mod watch;
 mod write;
 
@@ -45,6 +46,7 @@ pub use record::{
     reference,
 };
 pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Overview, Privacy, Scheme};
+pub use startups::{Startup, Startups};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 

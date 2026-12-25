@@ -6,7 +6,7 @@ use std::{fs, ops::Range, path::Path};
 
 use dwerg_settings::{Form, Kind, Origin, Record, Settings, records, write};
 use toml::{
-    Table, Value,
+    Spanned, Table, Value,
     de::{DeTable, DeValue},
 };
 
@@ -254,13 +254,23 @@ fn is_more(old: &str, new: &str) -> bool {
     old.len() <= new.len() && new.as_bytes().ends_with(&old.as_bytes()[first..])
 }
 
+/// The end of a value. The place of a table with a header is only that header.
+fn end(value: &Spanned<DeValue<'_>>) -> usize {
+    let below = match value.get_ref() {
+        DeValue::Array(all) => all.iter().map(end).max(),
+        DeValue::Table(table) => table.values().map(end).max(),
+        _ => None,
+    };
+    below.unwrap_or(0).max(value.span().end)
+}
+
 /// The lines of a key and its value, or of what is there in the place of the table that it is in.
 fn place(text: &str, names: &[String]) -> Range<usize> {
     let file = DeTable::parse(text).unwrap();
     let (mut table, mut place) = (file.get_ref(), 0..0);
     for name in names {
         let Some((key, value)) = table.get_key_value(&**name) else { break };
-        place = key.span().start..value.span().end;
+        place = key.span().start..end(value);
         match value.get_ref() {
             DeValue::Table(below) => table = below,
             _ => break,

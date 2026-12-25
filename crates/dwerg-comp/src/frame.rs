@@ -558,6 +558,9 @@ impl State {
         if locked {
             self.lock_shown(output);
         }
+        if presented.seen {
+            self.is_ready();
+        }
         // Another output may have waited for this one, when the GPU had no room for both.
         self.replan();
     }
