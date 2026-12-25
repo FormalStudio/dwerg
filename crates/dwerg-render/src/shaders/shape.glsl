@@ -1,5 +1,8 @@
 precision highp float;
 
+// Mesa makes a shader of its own for each value that a uniform has in the condition of a branch. One that moves would have it
+// compile in every frame, so branches are only on what has a few values: `clips`, `which` and `soft`.
+
 uniform vec4 turn;
 uniform vec2 shift;
 uniform vec4 box;
@@ -52,7 +55,7 @@ float coverage(vec2 p) {
     if (clips > 1.5) c = min(c, covered(p, clip_1, clip_1_radius));
     if (clips > 2.5) c = min(c, covered(p, clip_2, clip_2_radius));
     c = max(c, 0.0);
-    if (fade.x > 0.0) c *= clamp((p.x - box.x) * fade.x, 0.0, 1.0);
-    if (fade.y > 0.0) c *= clamp((box.z - p.x) * fade.y, 0.0, 1.0);
+    c *= max(clamp((p.x - box.x) * fade.x, 0.0, 1.0), 1.0 - sign(fade.x));
+    c *= max(clamp((box.z - p.x) * fade.y, 0.0, 1.0), 1.0 - sign(fade.y));
     return c;
 }

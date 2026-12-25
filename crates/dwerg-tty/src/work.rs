@@ -49,7 +49,7 @@ use crate::{
 pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, u64, DrmDeviceFd>;
 
 /// The formats a display's own buffers can have, the best one first.
-const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
+pub const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
 
 /// The parts of displays that go to another thread, by their pipes.
 pub type Compositors = Vec<(crtc::Handle, Box<Compositor>)>;

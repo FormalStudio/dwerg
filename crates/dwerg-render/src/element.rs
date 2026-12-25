@@ -306,6 +306,7 @@ impl RenderElement<GlesRenderer> for Element {
                     Uniform::new("caster", four(caster.sides)),
                     Uniform::new("caster_radius", four(caster.radius)),
                     Uniform::new("sigma", *sigma as f32),
+                    Uniform::new("soft", if *sigma > 0. { 1_f32 } else { 0. }),
                 ];
                 self.shade(frame, &self.tools.shadow, dst, &damage, more)
             }
@@ -526,7 +527,7 @@ impl Element {
 }
 
 impl Second {
-    fn uniforms(&self, map: &Map, to: &Round) -> [Uniform<'static>; 6] {
+    fn uniforms(&self, map: &Map, to: &Round) -> [Uniform<'static>; 7] {
         let (matrix, shift, limits, light, share) = match self {
             // The same point of the texture, at another size.
             Self::Small { share, .. } => (map.matrix, map.shift, map.limits(), 1., *share),
@@ -541,7 +542,7 @@ impl Second {
     }
 }
 
-fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share: f32) -> [Uniform<'static>; 6] {
+fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share: f32) -> [Uniform<'static>; 7] {
     [
         // Never the unit of the picture itself: GL refuses two kinds of sampler on one unit, used or not.
         Uniform::new("second", 1),
@@ -550,10 +551,20 @@ fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share
         Uniform::new("second_limits", four(limits)),
         Uniform::new("second_light", light),
         Uniform::new("second_share", share),
+        Uniform::new(
+            "which",
+            if share <= 0. {
+                0_f32
+            } else if share < 1. {
+                1.
+            } else {
+                2.
+            },
+        ),
     ]
 }
 
-fn no_second() -> [Uniform<'static>; 6] {
+fn no_second() -> [Uniform<'static>; 7] {
     second([0.; 4], [0.; 2], [0.; 4], 0., 0.)
 }
 

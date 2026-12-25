@@ -32,11 +32,16 @@ use dwerg_comp::{
     backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted},
     latch::{self, Busy},
 };
-use dwerg_render::{DeviceId, Frame, Image, OutputId, Renderer, Time};
+use dwerg_render::{DeviceId, Frame, Image, OutputId, REHEARSAL, Renderer, Time};
 use rustix::fs::{Dev, OFlags};
 use smithay::{
     backend::{
-        allocator::{Format, format::FormatSet, gbm::GbmDevice},
+        allocator::{
+            Allocator as _, Format,
+            dmabuf::AsDmabuf as _,
+            format::FormatSet,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
         renderer::{ImportDma as _, gles::GlesRenderer},
@@ -66,7 +71,7 @@ use crate::{
     planes::Planes,
     report::{Report, What},
     screen::{Drawn, Screen},
-    work::{Done, Lock, Preparation, Refusal, Work, now},
+    work::{Done, FORMATS, Lock, Preparation, Refusal, Work, now},
 };
 
 #[cfg(feature = "test-control")]
@@ -77,6 +82,20 @@ const GPU: DeviceId = DeviceId(0);
 
 /// How long the session goes on without its card. The apps draw with it as well, so nothing can be saved by more.
 const WITHOUT_CARD: Duration = Duration::from_secs(10);
+
+/// Draws one of everything into a buffer like those of a display.
+fn rehearse(
+    renderer: &mut Renderer,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    formats: &[Format],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let modifiers = |code| formats.iter().filter(|f| f.code == code).map(|f| f.modifier).collect::<Vec<_>>();
+    let modifiers = FORMATS.into_iter().map(|code| (code, modifiers(code))).find(|(_, all)| !all.is_empty());
+    let (code, modifiers) = modifiers.ok_or("it draws in no format of a display")?;
+    let mut buffers = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
+    let buffer = buffers.create_buffer(REHEARSAL as u32, REHEARSAL as u32, code, &modifiers)?;
+    Ok(renderer.rehearse(&mut buffer.export()?)?)
+}
 
 /// Takes the seat, its GPU and its displays. There is no output yet when it is back: each one comes with
 /// [`State::set_outputs`] once it is lit.
@@ -99,13 +118,16 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     // SAFETY: no other display is made from this device, and Smithay keeps it as long as the context.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| failed("EGL", &e))?;
     let context = EGLContext::new_with_priority(&display, ContextPriority::High).map_err(|e| failed("EGL", &e))?;
-    let formats = context.dmabuf_render_formats().iter().copied().collect();
+    let formats: Vec<_> = context.dmabuf_render_formats().iter().copied().collect();
     // SAFETY: the context is new, so it is current on no other thread, and `Renderer` is not `Send`.
     let gles = unsafe { GlesRenderer::new(context) }.map_err(|e| failed("GLES", &e))?;
     let readable = gles.dmabuf_formats();
     let render_node =
         EGLDevice::device_for_display(&display).ok().and_then(|it| it.try_get_render_node().ok().flatten());
-    let renderer = Renderer::new(gles)?;
+    let mut renderer = Renderer::new(gles)?;
+    if let Err(error) = rehearse(&mut renderer, &gbm, &formats) {
+        tracing::warn!(%error, "the first of each kind of picture will take longer to draw");
+    }
     let watch = UdevBackend::new(&seat).map_err(|e| failed("udev", &e))?;
     tracing::info!(path = %path.display(), "the GPU is open");
 
