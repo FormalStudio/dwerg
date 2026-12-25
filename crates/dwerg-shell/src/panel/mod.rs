@@ -35,6 +35,7 @@ use crate::{
     light::Light,
     look::Look,
     model::{Desktop, Overview, Seen},
+    now_playing::{self, NowPlaying, Seat},
     parts::{self, Part},
     sound::Sound,
     surface::{Role, Surface, SurfaceOptions, open_surface},
@@ -72,6 +73,8 @@ pub struct Shown {
     pub sound: Entity<Sound>,
     /// The light of the built-in display.
     pub light: Entity<Light>,
+    /// What plays.
+    pub playing: Entity<NowPlaying>,
 }
 
 /// The bar of one display.
@@ -81,6 +84,7 @@ pub struct Panel {
     seen: Seen,
     /// Whether the overview is on its way.
     moving: bool,
+    playing: Option<Playing>,
     items: Items,
     /// Of each item in each ink.
     fades: Fades<(Item, Ink)>,
@@ -103,6 +107,24 @@ struct Places {
     lit: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The row of dots in it.
     dots: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// What plays.
+    playing: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// What of the players the bar shows itself.
+#[derive(Clone, Default, PartialEq)]
+struct Playing {
+    title: SharedString,
+    artist: SharedString,
+    is_open: bool,
+}
+
+impl Playing {
+    fn new(playing: &NowPlaying, display: DisplayId) -> Option<Self> {
+        let player = playing.current()?;
+        let [title, artist] = [player.title(), player.artist()].map(|text| text.to_owned().into());
+        Some(Self { title, artist, is_open: playing.open_on() == Some(display) })
+    }
 }
 
 /// Tells where an element's room is.
@@ -162,14 +184,25 @@ impl Panel {
         .detach();
         cx.observe(&shown.clock, |_, _, cx| cx.notify()).detach();
         cx.observe(&shown.status, |_, _, cx| cx.notify()).detach();
+        cx.observe(&shown.playing, |panel, playing, cx| {
+            let playing = Playing::new(playing.read(cx), panel.display);
+            if panel.playing != playing {
+                panel.playing = playing;
+                panel.keep_focus(cx);
+                cx.notify();
+            }
+        })
+        .detach();
         let focus = items.all().map(|item| (item, cx.focus_handle().tab_stop(true))).collect();
         let desktop = shown.desktop.read(cx);
         let (seen, moving) = (desktop.seen(display, cx), desktop.moving);
+        let playing = Playing::new(shown.playing.read(cx), display);
         let mut panel = Self {
             shown,
             display,
             seen: Seen::default(),
             moving: false,
+            playing,
             items,
             fades: Fades::default(),
             focus,
@@ -239,7 +272,11 @@ impl Panel {
 
     /// Whether an item has something to show, once the compositor has told of the desktop.
     fn shows(&self, item: Item) -> bool {
-        item != Item::Input || self.seen.layout.is_some()
+        match item {
+            Item::Input => self.seen.layout.is_some(),
+            Item::NowPlaying => self.playing.is_some(),
+            _ => true,
+        }
     }
 
     /// Has the keyboard go on to a neighbour of an item that has nothing to show any more.
@@ -274,7 +311,10 @@ impl Panel {
     }
 
     /// Does what a click on the item does.
-    fn press(&self, item: Item, cx: &App) {
+    fn press(&self, item: Item, by_key: bool, cx: &mut App) {
+        if item == Item::NowPlaying {
+            self.shown.playing.update(cx, |playing, _| playing.pressed(self.display, by_key));
+        }
         let desktop = self.shown.desktop.read(cx);
         match item {
             Item::Workspaces => desktop.show(match desktop.overview {
@@ -282,6 +322,7 @@ impl Panel {
                 _ => Overview::Closed,
             }),
             Item::Clock => desktop.toggle("calendar"),
+            Item::NowPlaying => desktop.toggle(now_playing::NAME),
             Item::Input => desktop.next_layout(),
             Item::Status => desktop.toggle("quick-settings"),
         }
@@ -299,8 +340,11 @@ impl Panel {
     }
 
     fn key(&mut self, event: &KeyDownEvent, rtl: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let playing = self.focus.get(&Item::NowPlaying).is_some_and(|handle| handle.is_focused(window));
         if event.keystroke.key == "escape" {
             self.set_keyboard(false, cx);
+        } else if event.keystroke.key == "down" && playing {
+            self.press(Item::NowPlaying, true, cx);
         } else if !focus::step(event, rtl, window, cx) {
             return;
         }
@@ -331,6 +375,13 @@ impl Panel {
                 let clock = self.shown.clock.read(cx);
                 (clock.spoken.clone(), style.bar_clock(clock.text.clone()).into_any_element())
             }
+            Item::NowPlaying => {
+                let Playing { title, artist, .. } = self.playing.as_ref()?;
+                // It has a surface of its own over this.
+                let room = div().relative().mx(style.em(9.)).w(now_playing::width(title, style, window)).h_full();
+                let room = if drawn == Ink::Desktop { room.child(place(&self.places.playing)) } else { room };
+                (words::playing(title, artist), room.into_any_element())
+            }
             Item::Input => {
                 let layout = self.seen.layout.as_ref()?;
                 (words::keyboard(&layout.name), style.bar_text(layout.short.clone()).into_any_element())
@@ -340,11 +391,12 @@ impl Panel {
                 (words::SYSTEM.into(), style.bar_icons(icons.iter().copied(), ink).into_any_element())
             }
         };
-        let open = item == Item::Workspaces && self.seen.overview != Overview::Closed;
+        let lit = item == Item::Workspaces && self.seen.overview != Overview::Closed;
+        let open = lit || item == Item::NowPlaying && self.playing.as_ref().is_some_and(|playing| playing.is_open);
         let [a, b] = [Ink::Desktop, Ink::Overview].map(|ink| held(&self.fades, (item, ink), window));
         let held = Held { hovered: a.hovered || b.hovered, pressed: a.pressed || b.pressed };
         let time = style.time();
-        let to = style.bar_fill_over(ink, open, held);
+        let to = if lit { style.bar_fill_over(ink, true, held) } else { style.bar_fill(ink, open, held) };
         let (fill, moving) =
             self.fades.sample((item, drawn), to, time.unwrap_or(0.), time.map_or(0., |_| FADE), OUT_QUAD);
         if moving {
@@ -359,10 +411,11 @@ impl Panel {
                 button.when(item != Item::Input, |button| button.aria_expanded(open))
             })
             .on_click(cx.listener(move |panel, event: &ClickEvent, _, cx| {
-                if panel.keyboard && !matches!(event, ClickEvent::Keyboard(_)) {
+                let by_key = matches!(event, ClickEvent::Keyboard(_));
+                if panel.keyboard && !by_key {
                     panel.set_keyboard(false, cx);
                 }
-                panel.press(item, cx);
+                panel.press(item, by_key, cx);
             }))
             .when(item == Item::Workspaces, |button| {
                 button.on_scroll(cx.listener(|panel, event: &ScrollEvent, _, cx| panel.scroll(event, cx)))
@@ -407,6 +460,13 @@ impl Panel {
         }
     }
 
+    /// Tells what stands over the bar where its place is.
+    fn seat(&self, cx: &mut App) {
+        let Some(bar) = &self.surface else { return };
+        let seat = self.places.playing.get().map(|rect| Seat { bar: bar.clone(), rect });
+        self.shown.playing.update(cx, |playing, cx| playing.sit(self.display, seat, cx));
+    }
+
     /// Has the compositor draw it in these pieces, from the commit on that this frame ends with.
     fn cut(&mut self, parts: Vec<Part>) {
         if let Some(surface) = self.surface.as_ref().filter(|_| self.parts != parts) {
@@ -439,7 +499,10 @@ impl Render for Panel {
                     move |bounds, (), _, cx| {
                         let size = size(bounds.size.width, style.bar_height());
                         let parts = panel.read(cx).pieces(&style, cx).parts(size);
-                        panel.update(cx, |panel, _| panel.cut(parts));
+                        panel.update(cx, |panel, cx| {
+                            panel.cut(parts);
+                            panel.seat(cx);
+                        });
                     },
                 )
                 .absolute()

@@ -21,6 +21,7 @@ pub mod lock;
 pub mod look;
 mod menu;
 pub mod model;
+pub mod now_playing;
 pub mod osd;
 pub mod panel;
 mod parts;

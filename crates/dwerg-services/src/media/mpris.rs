@@ -131,10 +131,7 @@ impl<T: Fn(&str, News)> Watched<'_, T> {
             let read = properties.get_all(InterfaceName::from_static_str_unchecked(interface));
             async move { read.await.unwrap_or_default() }
         };
-        let place = || async {
-            let read = properties.get(InterfaceName::from_static_str_unchecked(PLAYER), "Position").await;
-            read.ok().as_deref().and_then(microseconds)
-        };
+        let place = || position(self.bus, &self.name);
         let is_linked = Cell::new(false);
         let mut identity: Option<Later<'_, _>> = Some(Box::pin(all(ROOT)));
         let mut report: Option<Later<'_, _>> = Some(Box::pin(all(PLAYER)));
@@ -260,6 +257,13 @@ where
     B: serde::Serialize + DynamicType,
 {
     bus.call_method(Some(player), PATH, Some(interface), method, body).await.map(drop)
+}
+
+/// Where a player is in its track, which none announces.
+pub(super) async fn position(bus: &Connection, player: &str) -> Option<Duration> {
+    let interface = Some("org.freedesktop.DBus.Properties");
+    let answer = bus.call_method(Some(player), PATH, interface, "Get", &(PLAYER, "Position")).await.ok()?;
+    microseconds(&answer.body().deserialize::<Value<'_>>().ok()?)
 }
 
 pub(super) async fn set(bus: &Connection, player: &str, property: &str, value: Value<'_>) -> zbus::Result<()> {

@@ -166,7 +166,7 @@ are shown on both rows, and the second stays unbound. An action can be for free 
 
 | Key | Type | Default | Level | From | Plugin |
 | --- | --- | --- | --- | --- | --- |
-| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
+| `bar.left`, `bar.center`, `bar.right` | lists of items | `["workspaces", "live"]`, `["clock"]`, `["now-playing", "plugins", "tray", "indicators", "input", "status"]` | s, by dragging | X I | read |
 | `bar.displays` | `"primary"`, `"all"` | `"primary"` | s | I | |
 | `bar.hide` | `"never"`, `"windows"`, `"always"` | `"never"` | s | X | |
 | `bar.edge` | `"top"`, `"bottom"` | `"top"` | s | X | |

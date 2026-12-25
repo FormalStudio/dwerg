@@ -8,6 +8,7 @@ use dwerg_shell::{
     light::Light,
     lock,
     model::Desktop,
+    now_playing::NowPlaying,
     panel::{Clock, Shown, Status},
     settings,
     sound::Sound,
@@ -71,6 +72,7 @@ fn main() -> ExitCode {
             status: cx.new(|_| Status::default()),
             sound: Sound::start(cx),
             light: cx.new(|_| Light::default()),
+            playing: NowPlaying::start(cx),
         };
         let shell = Shell::start(settings, file, shown, cx);
         changes.reach(&shell, cx);

@@ -86,6 +86,46 @@ pub fn all_keys(way_back: &str) -> SharedString {
 pub const OVERLAYS: &str = "Allow Overlay Over Games?";
 pub const OVERLAYS_TEXT: &str = "This app can then draw over other windows and see which game is running.";
 
+/// The panel of what plays.
+pub const NOW_PLAYING: &str = "Now Playing";
+pub const OPEN_PLAYER: &str = "Open player";
+pub const LIKED: &str = "Liked, remove like";
+pub const NOT_LIKED: &str = "Not liked, like track";
+pub const POSITION: &str = "Playback position";
+pub const SHUFFLE_ON: &str = "Shuffle on";
+pub const SHUFFLE_OFF: &str = "Shuffle off";
+pub const PREVIOUS: &str = "Previous track";
+pub const PLAY: &str = "Play";
+pub const PAUSE: &str = "Pause";
+pub const NEXT: &str = "Next track";
+pub const REPEAT_OFF: &str = "Repeat off";
+pub const REPEAT_PLAYLIST: &str = "Repeat playlist";
+pub const REPEAT_TRACK: &str = "Repeat track";
+/// The choice of a player, one that has no name, and the choice that is made by itself.
+pub const SOURCE: &str = "Source";
+pub const PLAYER: &str = "Player";
+pub const AUTOMATIC: &str = "Automatic";
+
+/// Goes to the window of a player.
+pub fn open(player: &str) -> SharedString {
+    format!("Open {player}").into()
+}
+
+pub fn source(player: &str) -> SharedString {
+    format!("{SOURCE}, {player}").into()
+}
+
+/// A player in the list, and what it plays.
+pub fn choice(player: &str, track: &str, is_playing: bool, is_selected: bool) -> SharedString {
+    let states = [(is_playing, "playing"), (is_selected, "selected")];
+    let states = states.into_iter().filter(|(is, _)| *is).map(|(_, state)| state);
+    [player, track].into_iter().filter(|part| !part.is_empty()).chain(states).collect::<Vec<_>>().join(", ").into()
+}
+
+pub fn playing(title: &str, artist: &str) -> SharedString {
+    if artist.is_empty() { title.to_owned() } else { format!("{title}, {artist}") }.into()
+}
+
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()
 }
