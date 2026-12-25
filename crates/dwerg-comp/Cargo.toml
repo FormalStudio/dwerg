@@ -21,6 +21,7 @@ dwerg-render.workspace = true
 dwerg-scene.workspace = true
 dwerg-settings.workspace = true
 image.workspace = true
+jxl-oxide.workspace = true
 libc.workspace = true
 rustix.workspace = true
 serde = { workspace = true, optional = true }
