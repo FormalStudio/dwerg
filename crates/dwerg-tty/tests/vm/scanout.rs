@@ -204,11 +204,14 @@ fn a_buffer_that_no_plane_takes_is_drawn() {
 
 #[test]
 #[ignore = "runs in the virtual machine, by dev/vm/run"]
-fn a_window_that_closes_leaves_the_screen_within_a_frame() {
+fn a_window_that_closes_leaves_its_plane_and_fades_out_over_the_desktop() {
     let mut play = Play::start(&[], Buffers::Whole);
     play.settles(Scanout::Shown);
     let game = play.game.take().unwrap();
     let rows = play.rows(|| game.end());
     let left = rows.iter().position(|row| *row != Scanout::Shown).unwrap();
-    assert!(rows[left..].iter().all(|row| *row == Scanout::Desktop), "{rows:?}");
+    // Its last picture fades out over the desktop.
+    let fades = rows[left..].iter().take_while(|row| **row == Scanout::Asked).count();
+    let after = &rows[left + fades..];
+    assert!(!after.is_empty() && after.iter().all(|row| *row == Scanout::Desktop), "{rows:?}");
 }

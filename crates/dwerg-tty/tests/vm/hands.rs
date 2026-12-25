@@ -64,7 +64,11 @@ fn start(card: &Card) -> (Seat, ScriptedClient, Window) {
     app.commit(&window.surface, (1024, 768), 0xff00_8000);
     // Only a window that fills the display is there.
     seat.act(&Command::Pointer { x: 1000., y: 750. });
-    let is_there = |event: &wl_pointer::Event| matches!(event, wl_pointer::Event::Enter { surface_x: 1000., .. });
+    // The pointer may come to it while it still grows.
+    let is_there = |event: &wl_pointer::Event| {
+        use wl_pointer::Event as E;
+        matches!(event, E::Enter { surface_x: 1000., .. } | E::Motion { surface_x: 1000., .. })
+    };
     hears(&mut app, "the window fills the display", |app| app.heard.pointer.iter().any(is_there).then_some(()));
     (seat, app, window)
 }
