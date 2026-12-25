@@ -148,9 +148,14 @@ class Machine:
         g("record")
         g("key", keys="Return")
         own = g("wait-session", timeout=30000)["t"]
-        self.until("the session is complete", "systemctl --user is-active -q graphical-session.target")
+        self.wait_until_complete()
         lab.Session(g, {}, self.log).settle(g("clock")["t"], STILL | {"expect": False})
         return own
+
+    def wait_until_complete(self):
+        """GNOME's target is active before its shell has the display, and until then it hears no order to log out."""
+        self.until("the session is complete", "systemctl --user is-active -q graphical-session.target")
+        self.until("GDM has been told and its login screen is gone", "! loginctl list-sessions | grep -q ' greeter '", 60)
 
     def film(self, after):
         """The pictures that each display has shown since then."""
@@ -225,7 +230,6 @@ def dwerg_starts(m):
     assert (now["XDG_CURRENT_DESKTOP"], now["WAYLAND_DISPLAY"]) == ("Dwerg", "wayland-dwerg"), now
     assert not {"XDG_SESSION_ID", "XDG_SEAT", "XDG_VTNR", "NOTIFY_SOCKET"} & set(now), now
     m.check_parts()
-    assert not m.guest.root("loginctl list-sessions | grep ' greeter ' || true"), "GDM's login screen has not been told and is still there"
     a_logout(m)
 
 
@@ -522,7 +526,7 @@ def a_first_login(m):
         still(m.guest("type", text=lab.PASSWORD)["t"])
         m.guest("key", keys="Return")
         m.guest("wait-session", timeout=30000)
-        m.until("the session is complete", "systemctl --user is-active -q graphical-session.target")
+        m.wait_until_complete()
         still(m.guest("clock")["t"], expect=False)
         now = dict(line.split("=", 1) for line in m.environment())
         assert now["XDG_CURRENT_DESKTOP"] == session, now
