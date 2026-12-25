@@ -135,7 +135,7 @@ fn a_lock_outlives_what_is_drawn_over_its_window_and_ends_with_the_keyboard() {
     assert_eq!(names(&mut game, &lock), ["Unlocked"]);
     above.surface.attach(None, 0, 0);
     above.surface.commit();
-    game.sync();
+    other.sync();
     assert_eq!(names(&mut game, &lock), ["Locked"]);
     desk.control(&Command::Overview { view: 1 });
     assert_eq!(names(&mut game, &lock), ["Unlocked"]);
