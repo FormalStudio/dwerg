@@ -20,7 +20,7 @@ use dwerg_ui::{
 use nd_adwaita::{Glyph, button::STROKE, glyph};
 use nd_icons::Icon;
 
-use self::shape::{Content, Shape};
+use self::shape::{Content, Row, Shape};
 use crate::{
     apps::{Apps, one_line},
     icon::AppIcon,
@@ -113,7 +113,8 @@ impl Shown {
         if at.mode == SwitcherMode::Windows {
             pieces.push(Part::new(Kind::Frame, Driver::Track, shape.card.size, vec![(0, Stop::picture(shape.card))]));
             pieces.push(whole(shape.card, Stop::picture(shape.card)));
-            let seen = shape.tiles.iter().zip(&shape.badges).enumerate().filter(|(_, (tile, _))| shape.shows(**tile));
+            let all = shape.tiles.places.iter().zip(&shape.badges).enumerate();
+            let seen = all.filter(|(_, (tile, _))| shape.tiles.shows(**tile));
             for (window, (tile, badge)) in seen {
                 let face = shape.face(*tile);
                 pieces.push(live(window, face, vec![(0, Stop::picture(face))]));
@@ -125,7 +126,8 @@ impl Shown {
             let frame = vec![(0, Stop::picture(shape.list)), (1, Stop::picture(shape.card))];
             pieces.push(Part::new(Kind::Frame, Driver::Track, shape.card.size, frame));
             pieces.push(whole(shape.card, Stop::picture(shape.card)));
-            for (i, cell) in shape.thumbnails.iter().enumerate() {
+            let all = shape.thumbnails.places.iter().enumerate();
+            for (i, cell) in all.filter(|(_, cell)| shape.thumbnails.shows(**cell)) {
                 let place = shape.picture(*cell);
                 pieces.push(live(self.thumbnails().start + i, place, comes(Stop::picture(place))));
             }
@@ -260,11 +262,13 @@ impl Switcher {
     }
 
     fn shape(&self, of: &Shown, style: &Style) -> Option<Shape> {
+        let (selected, window) = of.selected()?;
         let content = Content {
             tiles: of.tiles.len(),
-            selected: of.selected()?.0,
+            selected,
             windows: of.at.mode == SwitcherMode::Windows,
             thumbnails: of.thumbnails().len(),
+            window,
         };
         Some(Shape::new(content, self.room, style.shell.look.line_height))
     }
@@ -392,8 +396,7 @@ impl Switcher {
         window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let (tile, place, mode) = (&of.tiles[i], shape.tiles[i], of.at.mode);
-        let place = Bounds { origin: place.origin - shape.view.origin, ..place };
+        let (tile, place, mode) = (&of.tiles[i], shape.tiles.in_view(i), of.at.mode);
         let ink = style.shell.on_osd;
         let is_selected = of.selected().is_some_and(|(selected, _)| selected == i);
         let share = match is_selected {
@@ -429,7 +432,7 @@ impl Switcher {
         let name = style.text(div(), Type::Body).w_full().text_center().truncate().child(title.clone());
         let fill = div().size_full().px(px(6.)).pb(px(6.)).flex().flex_col().justify_end().child(name);
         let fill = fill.rounded(SELECTED).bg(ink.opacity(if is_selected { 0.2 } else { 0. })).text_color(ink);
-        let element = self.stand_in(("window", i), window, title, shape.thumbnails[i], cx);
+        let element = self.stand_in(("window", i), window, title, shape.thumbnails.in_view(i), cx);
         element.aria_selected(is_selected).child(fill)
     }
 }
@@ -456,20 +459,23 @@ impl Render for Switcher {
             let shade = div().absolute().top_0().bottom_0().w(FADE).bg(linear_gradient(angle, end, start));
             (hidden > px(0.)).then_some(shade)
         };
-        let [before, after] = shape.hidden();
-        let list = div()
-            .absolute()
-            .left(shape.view.left())
-            .top(shape.view.top())
-            .w(shape.view.size.width)
-            // With what is under the tiles.
-            .h(shape.view.size.height + MARK)
-            .overflow_hidden()
-            .children(tiles)
-            .children(shade(before, 90.).map(Styled::left_0))
-            .children(shade(after, 270.).map(Styled::right_0));
-        let thumbnails: Vec<_> =
-            (0..shape.thumbnails.len()).map(|i| self.thumbnail(i, of, &shape, &style, cx)).collect();
+        let row = |row: &Row, under: Pixels, children: Vec<Stateful<Div>>| {
+            let [before, after] = row.hidden();
+            div()
+                .absolute()
+                .left(row.view.left())
+                .top(row.view.top())
+                .w(row.view.size.width)
+                .h(row.view.size.height + under)
+                .overflow_hidden()
+                .children(children)
+                .children(shade(before, 90.).map(Styled::left_0))
+                .children(shade(after, 270.).map(Styled::right_0))
+        };
+        let thumbnails =
+            (0..shape.thumbnails.places.len()).map(|i| self.thumbnail(i, of, &shape, &style, cx)).collect();
+        // The marks are under the tiles.
+        let rows = [row(&shape.tiles, MARK, tiles), row(&shape.thumbnails, px(0.), thumbnails)];
         let badges: Vec<_> = of
             .tiles
             .iter()
@@ -484,8 +490,7 @@ impl Render for Switcher {
         let card = div().absolute().left_0().top_0().w(shape.card.size.width).h(shape.card.size.height).bg(osd);
         root.on_scroll(cx.listener(|switcher, event: &ScrollEvent, _, cx| switcher.scroll(event, cx)))
             .child(card)
-            .child(list)
-            .children(thumbnails)
+            .children(rows)
             .children(badges)
             .child(canvas(|_, _, _| {}, cut).absolute().size_0())
     }
