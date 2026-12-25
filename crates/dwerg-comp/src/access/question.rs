@@ -87,6 +87,11 @@ impl State {
         })
     }
 
+    /// Whether the user has let the app of a surface do this. Nobody is asked.
+    pub(crate) fn has_yes(&self, about: About, surface: &WlSurface) -> bool {
+        self.who(surface).is_some_and(|who| self.said(about, &who) == Some(true))
+    }
+
     /// Asks whether a sandboxed app may have the globals for overlays, unless the user has said so already. Any other
     /// app has them.
     pub(crate) fn ask_about_overlays(&mut self, client: &Client) {

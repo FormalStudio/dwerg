@@ -153,6 +153,34 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     assert_eq!(shell.asked(), []);
 }
 
+/// One that makes and destroys its inhibitor all the time can be without one when the keys are pressed.
+#[test]
+fn the_keys_are_taken_back_from_an_app_that_is_without_an_inhibitor_just_then() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let [mut app, mut other] = [app(&desk), app(&desk)];
+    window_at(&desk, &mut other, "org.example.Other", (300., 100.), (100, 100), GREEN);
+    let window = open(&desk, &mut app, "org.example.Machine");
+    // Nobody has said yes yet, so there is nothing to take back.
+    press(&desk, &[SUPER, ESCAPE]);
+    let inhibitor = wants_all(&mut app, &window);
+    shell.answer(1, Answer::Allow);
+    assert!(has_all(&mut app, &inhibitor));
+
+    inhibitor.destroy();
+    app.sync();
+    press(&desk, &[SUPER, ESCAPE]);
+    let inhibitor = wants_all(&mut app, &window);
+    assert!(!has_all(&mut app, &inhibitor));
+    done(&desk);
+    press(&desk, &[SUPER, SPACE]);
+    assert_eq!(done(&desk), ["input-next"]);
+
+    click(&desk, 350., 150.);
+    click(&desk, 150., 150.);
+    assert!(has_all(&mut app, &inhibitor));
+}
+
 /// One that wants the keys back could hand the focus to and fro otherwise.
 #[test]
 fn an_app_that_gives_the_focus_away_does_not_get_its_keys_back_with_that() {
