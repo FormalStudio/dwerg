@@ -143,6 +143,8 @@ struct Known {
     asked: BTreeMap<WorkspaceId, (u32, Desktop, Rules)>,
     /// Whether the user has a border in the hand.
     pulls: bool,
+    /// Whether a hand is down on a window.
+    presses: bool,
 }
 
 impl Known {
@@ -159,6 +161,8 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
+            Command::Press(_) => self.presses = true,
+            Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
             }
@@ -175,7 +179,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(52) {
+    match random.below(54) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -227,6 +231,8 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             Command::Pull { window: id, sides, to: Point::new(to.x, to.y) }
         }
         46 => Command::EndPull,
+        47 => Command::Press(id),
+        48 => Command::EndPress,
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),
         22 => {
@@ -243,9 +249,9 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
             let (arrangement, focus) = (Arrangement::Fill(layouts::wild(random, 4)), random.one_in(3).then_some(id));
             Command::Arrange { workspace, question, arrangement, focus }
         }
-        47 | 48 => Command::Focus((!random.one_in(4)).then_some(id)),
-        49 => Command::Raise(id),
-        50 => Command::SetModal { window: id, modal: random.one_in(2) },
+        49 | 50 => Command::Focus((!random.one_in(4)).then_some(id)),
+        51 => Command::Raise(id),
+        52 => Command::SetModal { window: id, modal: random.one_in(2) },
         23 | 24 => Command::SetSize { window: id, size: random.rect().size() },
         _ => Command::SetParent { window: id, parent },
     }
@@ -306,17 +312,11 @@ fn hold_windows(desktop: &Desktop, known: &BTreeSet<WindowId>, held: Option<Wind
         let away = held || !leaf || !free && desktop.floats(window.id) && is_shown(desktop, window.id);
         assert!(cover.is_some() || !away || window.restore.is_none(), "{window:?}");
         let there = cover.is_none() && window.restore.is_some();
-        // One without a size can not be seen anywhere.
-        let seen = || {
-            desktop.outputs().any(|output| meets(output.rect, window.rect))
-                || window.rect.width == 0.
-                || window.rect.height == 0.
-                || desktop.attached_to(window.id).is_some()
-        };
-        assert!(
-            window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen(),
-            "{window:?}"
-        );
+        // One without a height or a width is nowhere.
+        let nowhere = window.rect.width * window.rect.height == 0.;
+        let attached = desktop.attached_to(window.id).is_some();
+        let seen = || nowhere || attached || desktop.outputs().any(|output| meets(output.rect, window.rect));
+        assert!(window.restore.is_some() || window.over.is_some() || !is_shown(desktop, window.id) || seen());
         let named = desktop.tile(window.id).is_some();
         assert!(named == (free && leaf && there) || !is_shown(desktop, window.id), "{window:?}");
     }
@@ -436,7 +436,10 @@ fn hold_places(desktop: &Desktop, rules: &Rules, held: Option<WindowId>) {
             continue;
         }
         let laid_out = |over: &&Window| over.workspace == window.workspace && places.contains(&over.id);
-        let parent = lineage(desktop, window.id).skip(1).find(laid_out);
+        let parent = lineage(desktop, window.id).skip(1).find(laid_out).filter(|parent| {
+            let mut between = lineage(desktop, window.id).take_while(|over| over.id != parent.id);
+            between.all(|over| !over.state.sticky && over.state.level == Level::Normal)
+        });
         assert_eq!(window.over.map(|over| over.window), parent.map(|parent| parent.id), "{window:?}");
         if let Some(place) = by_distance(desktop, window) {
             assert_eq!(own(window), beside(desktop, window, place), "{window:?} of {parent:?}");
@@ -518,8 +521,9 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
             apart(&tiles);
             let Some(strip) = desktop.strip(workspace.id) else { return assert!(tiles.is_empty()) };
             assert!(strip.stops.is_sorted_by(|a, b| a < b), "{:?}", strip.stops);
+            let stays = known.pulls || known.presses;
             let rests = strip.view >= strip.stops[0] && strip.view <= *strip.stops.last().unwrap();
-            assert!(rests || known.pulls, "{strip:?}");
+            assert!(rests || stays, "{strip:?}");
             assert!(strip.columns.windows(2).all(|two| two[1].x == two[0].x + two[0].width + gap), "{strip:?}");
             // A dialog is in the picture when its window is.
             let column = |window: &Window| {
@@ -527,7 +531,7 @@ fn hold_tiles(desktop: &Desktop, known: &Known, workspace: &Workspace) {
                     .find_map(|window| strip.column(window.id))
                     .filter(|_| is_shown(desktop, window.id))
             };
-            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !known.pulls) {
+            if let Some(column) = desktop.windows().filter_map(column).last().filter(|_| !stays) {
                 let (from, to) = (column.x - strip.view, column.x - strip.view + column.width - area.width);
                 let covers = column.windows.iter().any(|id| covers(desktop.window(*id).unwrap()));
                 assert!(
@@ -893,6 +897,7 @@ fn is_own(desktop: &Desktop, on: WorkspaceId) -> bool {
 fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
     let mut desktop = desktop.clone();
     desktop.apply(Command::EndPull);
+    desktop.apply(Command::EndPress);
     let desktop = &desktop;
     let mut random = Random(seed ^ desktop.all_windows().count() as u64);
     let tiles: Vec<_> = desktop.all_windows().filter(|w| w.restore.is_some() && is_shown(desktop, w.id)).collect();

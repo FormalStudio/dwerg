@@ -53,6 +53,6 @@ impl State {
     /// A button was pressed on a window.
     pub(crate) fn window_pressed(&mut self, window: WindowId) {
         let raises = self.settings.windows.raise != Either::This(Raise::Never);
-        self.apply(if raises { Command::ActivateWindow(window) } else { Command::Focus(Some(window)) });
+        self.apply(if raises { Command::Press(window) } else { Command::Focus(Some(window)) });
     }
 }

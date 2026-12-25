@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 
 use crate::{
-    Arrangement, Ask, Displays, Edges, Given, Layout, NewWindow, Output, OutputId, Over, Place, Point, Rect, Rules,
-    Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
-    laid::{Held, Laid, Pulling},
+    Arrangement, Ask, Displays, Edges, Given, Layout, Level, NewWindow, Output, OutputId, Over, Place, Point, Rect,
+    Rules, Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    laid::{Anchor, Held, Laid, Pulling},
 };
 
 /// Everything that can happen to the desktop.
@@ -147,6 +147,11 @@ pub enum Command {
     },
     /// The user let go of the border. A strip that stands where it cannot rest goes back.
     EndPull,
+    /// Use a window because a button or a finger was put down on it. Until [`Command::EndPress`] its strip stays where it
+    /// is, also when the window is not whole in the picture.
+    Press(WindowId),
+    /// All buttons and fingers are up.
+    EndPress,
     /// Move a strip to the resting place nearest to a [`Scroll::view`](crate::Scroll::view). The focus stays with its
     /// window if that is still whole in the picture, and else goes to the nearest column that is.
     Scroll {
@@ -252,6 +257,8 @@ pub struct Desktop {
     pub(crate) laid: BTreeMap<WorkspaceId, Arc<Laid>>,
     pub(crate) held: Option<Held>,
     pub(crate) pulling: Option<Pulling>,
+    /// The column that a hand is down on.
+    pub(crate) pressing: Option<Anchor>,
     /// The output that [`OutputId::UNSEEN`] stands for.
     pub(crate) unseen: OutputId,
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
@@ -289,6 +296,7 @@ impl Desktop {
             laid: BTreeMap::new(),
             held: None,
             pulling: None,
+            pressing: None,
             unseen,
             imagined: false,
             opened: 0,
@@ -371,6 +379,8 @@ impl Desktop {
             Command::Ask { window, ask } => self.ask(window, ask),
             Command::Pull { window, sides, to } => self.pull(window, sides, to),
             Command::EndPull => self.pulling = None,
+            Command::Press(id) => self.press(id),
+            Command::EndPress => self.pressing = None,
             Command::Scroll { workspace, to } => self.scroll(workspace, to),
             Command::SetLimits { window, min_size, max_size } => {
                 if let Some(w) = self.windows.get_mut(&window) {
@@ -472,10 +482,12 @@ impl Desktop {
         }
     }
 
-    /// The window that a dialog goes along with.
+    /// The window that a dialog goes along with. One that the user keeps in sight goes with none, and neither do its own.
     fn laid_out_parent(&self, id: WindowId) -> Option<&Window> {
         let on = self.windows.get(&id)?.workspace;
-        self.lineage(id).skip(1).find(|over| over.workspace == on && self.is_tiled(over.id))
+        let is_laid = |over: &Window| over.id != id && over.workspace == on && self.is_tiled(over.id);
+        let kept = |window: &Window| window.state.sticky || window.state.level != Level::Normal;
+        self.lineage(id).find(|window| is_laid(window) || kept(window)).filter(|window| is_laid(window))
     }
 
     /// The window that a modal dialog lies in the middle of, wherever that one is.
@@ -759,6 +771,16 @@ impl Desktop {
     /// An output.
     pub fn output(&self, id: OutputId) -> Option<&Output> {
         self.outputs().find(|output| output.id == id)
+    }
+
+    /// What was set last with [`Command::SetRules`].
+    pub fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
+    /// Whether a strip waits for [`Command::EndPress`].
+    pub fn is_pressed(&self) -> bool {
+        self.pressing.is_some()
     }
 
     /// All outputs, in the order of [`Command::SetOutputs`].

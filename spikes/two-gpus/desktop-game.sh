@@ -4,7 +4,7 @@
 #   desktop-game.sh <bare|sway|formalwm|gnome|anvil> <run folder>; sway shows nothing but the game
 # Environment: EXPLICIT=no turns NVIDIA's explicit sync off (it costs 4 ms a frame, see proton-share),
 # The game gets the variables of the owner's own session; environment.txt is what it really had.
-# VRR=no, SHELL_ON=no leaves FormalShell out, GAME_ENV adds words to the game's environment,
+# VRR=no, SHELL_ON=no leaves FormalShell out, GAME_ENV adds words to the game's environment, GAME_ARGS to BeamNG's command line,
 # PROTON names another Proton folder, with COMPAT for the prefix that goes with it.
 # BESIDE names a script to run beside the game (beside.sh). RT=no keeps the compositor an ordinary process.
 # GAME picks another game than Cyberpunk: noclaims (native), noclaims-proton, sync (proton-share/sync.sh), x11 (x11.sh), beamng, beamng-proton or stk
@@ -28,7 +28,7 @@ case ${GAME:=cyberpunk} in
   noclaims-proton) match=NoClaims play="cd '$here/noclaims/windows' && $wine NoClaims.exe $quiet -- $drive" ;;
   # West Coast USA with traffic and the car on its own (../beamng/dwerg.lua). GFX is the API; the user folder is a copy.
   beamng) match=BeamNG play="exec '$BNG/game/BinLinux/BeamNG.drive.x64' -nosteam -userpath '$here/beamng' -gfx ${GFX:-vk} -lua \"extensions.load('dwerg')\"" ;;
-  beamng-proton) match=BeamNG play="cd '$BNG/game/Bin64' && $wine BeamNG.drive.x64.exe -nosteam -userpath 'Z:$here/beamng' -gfx ${GFX:-dx11} -lua \"extensions.load('dwerg')\"" ;;
+  beamng-proton) match=BeamNG play="cd '$BNG/game/Bin64' && $wine BeamNG.drive.x64.exe -nosteam -userpath 'Z:$here/beamng' -gfx ${GFX:-dx11} $GAME_ARGS -lua \"extensions.load('dwerg')\"" ;;
   sync) match='godot/linux' play="exec bash '$here/godot/proj/sync.sh' '$run' ${ROUNDS:-1}" ;;
   x11) match=/x11.sh play="ONLY='$ONLY' bash '$here/x11.sh' '$run'; touch '$run/played'" ;;
   stk) match='bin/supertuxkart' play="cd '$here/stk' && export __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia XDG_CONFIG_HOME='$here/stk-home' && MANGOHUD= exec ./run_game.sh --benchmark --no-sound --fullscreen --screensize=2560x1440" ;;
