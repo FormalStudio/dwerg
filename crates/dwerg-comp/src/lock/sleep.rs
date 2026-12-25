@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use dwerg_settings::{Action, Lid, PowerButton};
 
-use crate::{State, TimerId, backend::OutputInfo};
+use crate::{State, TimerId, backend::OutputInfo, idle::battery};
 
 /// How long the lock cannot be ended, and nothing is heard of a hand, before the machine sleeps. On most machines this clock
 /// stands still while it does, so what takes longer is no sleep. On the others the end of it comes with the wake.
@@ -116,6 +116,26 @@ impl State {
         }
     }
 
+    fn lid_is_alone(&self) -> bool {
+        self.lid_closed && !self.has_monitor()
+    }
+
+    /// Does what the lid does, as if it had closed now.
+    fn last_monitor_went(&mut self) {
+        let lid = self.settings.power.lid;
+        if lid != Lid::Suspend || !self.are_all_dark() {
+            return self.lid_does(lid);
+        }
+        // A monitor that is switched off can lose its link for as long as it is, on a desk where the machine is to go on.
+        // It is locked in any case, and one that was taken along runs on battery.
+        self.lock();
+        self.work(battery::is_used, |state, battery| {
+            if battery && state.lid_is_alone() {
+                state.fall_asleep();
+            }
+        });
+    }
+
     /// Whether there is a display that no lid covers.
     fn has_monitor(&self) -> bool {
         self.backend.outputs().iter().any(|info| !info.builtin)
@@ -129,9 +149,8 @@ impl State {
         let is_back = panels().any(|info| self.outputs.info(info.id).is_none());
         if self.lid_closed && !covered && is_back {
             self.after(LOST, |state| {
-                // One that is switched off can lose its link for as long as it is.
-                if state.lid_closed && !state.has_monitor() && !state.are_all_dark() {
-                    state.lid_does(state.settings.power.lid);
+                if state.lid_is_alone() {
+                    state.last_monitor_went();
                 }
             });
         }

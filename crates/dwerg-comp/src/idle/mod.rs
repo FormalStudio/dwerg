@@ -2,7 +2,7 @@
 //! is locked and the machine sleeps, each after its own time. Input ends it, and what somebody holds puts it off
 //! ([`holds`]). Every wait is counted from what is known here, so nothing has to be set anew with each touch.
 
-mod battery;
+pub(crate) mod battery;
 mod holds;
 mod inhibit;
 mod notify;
@@ -241,21 +241,23 @@ impl State {
                 self.darken(output, DIM);
             }
         }
-        if !outputs.is_empty() && self.idle.dark.len() + goes_dark.len() == outputs.len() {
+        let are_dark = if outputs.is_empty() {
+            // Somebody took the last one away, or it sleeps and looks like that. The session is locked all the same.
+            self.are_all_dark() || due.is(self.idle.since(None, 0), power.screen_off)
+        } else {
+            self.idle.dark.len() + goes_dark.len() == outputs.len()
+        };
+        if are_dark {
             let since = *self.idle.all_dark.get_or_insert(due.now);
             // With no delay it comes before the displays go off, so that nothing else is on them when they are on again.
             if lock.on_screen_off && !self.is_locked() && (lock.delay == 0 || due.is(Some(since), lock.delay)) {
                 self.lock();
             }
+            self.power_new(false);
         }
-        if !goes_dark.is_empty() {
-            if self.are_all_dark() {
-                self.power_new(false);
-            }
-            for output in goes_dark {
-                self.idle.dark.insert(output);
-                self.power(output, false);
-            }
+        for output in goes_dark {
+            self.idle.dark.insert(output);
+            self.power(output, false);
         }
         self.suspend_when_due(&mut due);
         self.idle.pads_count = listens;

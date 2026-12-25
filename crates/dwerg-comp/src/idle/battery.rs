@@ -2,7 +2,7 @@
 
 use std::{fs, path::Path};
 
-pub(super) fn is_used() -> bool {
+pub(crate) fn is_used() -> bool {
     is_used_in(Path::new("/sys/class/power_supply"))
 }
 

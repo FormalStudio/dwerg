@@ -67,6 +67,20 @@ fn a_monitor_that_goes_behind_a_closed_lid_leaves_the_panel_and_does_what_the_li
 }
 
 #[test]
+fn a_monitor_that_goes_while_all_is_dark_locks_the_session() {
+    let desk = Desk::start(&["640x480+notch=60x20", "800x600"]);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Settings { toml: "[power]\nscreen-off = 10\n[lock]\non-screen-off = false".into() });
+    desk.control(&Command::Lid(true));
+    desk.advance(ms(11_000));
+    desk.control(&Command::Disconnect { output: 2 });
+    desk.advance(ms(1000));
+    assert!(!desk.report().locked.0);
+    desk.advance(ms(3000));
+    assert!(desk.report().locked.0);
+}
+
+#[test]
 fn the_power_button_does_what_the_settings_say() {
     let desk = Desk::start(&["640x480"]);
     desk.control(&Command::LockProgram(vec!["true".into()]));

@@ -162,6 +162,23 @@ fn a_display_that_comes_while_all_are_off_stays_off_until_somebody_is_there() {
 }
 
 #[test]
+fn a_session_without_a_display_is_locked_as_well() {
+    for wait_before in [1, 11] {
+        let desk = start(&["640x480"], "[power]\nscreen-off = 10\n[lock]\ndelay = 5");
+        touch(&desk);
+        wait(&desk, wait_before);
+        desk.control(&Command::Disconnect { output: 1 });
+        wait(&desk, 13 - wait_before);
+        assert!(!desk.report().locked.0);
+        wait(&desk, 4);
+        assert!(desk.report().locked.0);
+        desk.control(&Command::Connect { output: "800x600".into() });
+        wait(&desk, 1);
+        assert_eq!((on(&desk), desk.report().locked.0), (vec![false], true));
+    }
+}
+
+#[test]
 fn a_surface_holds_the_displays_while_it_is_seen_and_its_client_is_there() {
     let desk = start(&["640x480"], OLED);
     let mut app = app(&desk);

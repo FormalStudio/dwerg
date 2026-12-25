@@ -38,7 +38,7 @@ fn an_oled_that_nobody_looks_at_has_no_pipe_until_a_key_is_pressed() {
         std::thread::sleep(Duration::from_millis(3500));
         assert_eq!((pipes(&card), seat.report().locked.0), (vec![true], false), "only the screensaver is there");
         until("it is off", || (pipes(&card) == [false]).then_some(()));
-        assert_eq!(seat.report().locked, (true, true));
+        until("nothing of the session is seen", || (seat.report().locked == (true, true)).then_some(()));
         std::thread::sleep(Duration::from_secs(3));
         assert_eq!(pipes(&card), [false], "the lock switches it on again");
         tap(&mut keyboard, 30);
