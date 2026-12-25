@@ -9,7 +9,10 @@ use smithay::{
     utils::{Buffer as Pixels, Logical, Physical, Rectangle, Size, Transform},
 };
 
-use crate::{shape::Round, small::Small};
+use crate::{
+    shape::Round,
+    small::{self, Small},
+};
 
 /// What a [`ContentId`](crate::ContentId) looks like at the moment.
 #[derive(Clone, Debug)]
@@ -74,6 +77,11 @@ impl Kept {
             Some(damage) if same => self.damage.add(damage.iter().copied()),
             _ => self.damage.reset(),
         }
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.damage.reset();
+        self.small = None;
     }
 
     pub(crate) fn commit(&self) -> CommitCounter {
@@ -144,18 +152,39 @@ impl Map {
         ]
     }
 
-    /// Texels in a pixel of the screen, along the axis with more of them.
-    pub(crate) fn texels(&self) -> f64 {
+    /// Texels in a pixel of the screen, along its two axes.
+    fn along(&self) -> (f64, f64) {
         let [a, b, c, d] = self.matrix;
         let (w, h) = self.size;
-        (a * w).hypot(c * h).max((b * w).hypot(d * h))
+        ((a * w).hypot(c * h), (b * w).hypot(d * h))
+    }
+
+    /// The same along the axis with more of them, by which the driver chooses the mipmap for both.
+    pub(crate) fn texels(&self) -> f64 {
+        let (x, y) = self.along();
+        x.max(y)
     }
 
     /// Whether each pixel of the screen is one of the texture.
     pub(crate) fn is_exact(&self) -> bool {
         let (w, h) = self.size;
+        let (x, y) = self.along();
         let whole = |v: f64| (v - v.round()).abs() < 1e-3;
-        (self.texels() - 1.).abs() < 1e-6 && whole(self.shift[0] * w) && whole(self.shift[1] * h)
+        let one = |texels: f64| (texels - 1.).abs() < 1e-6;
+        one(x) && one(y) && whole(self.shift[0] * w) && whole(self.shift[1] * h)
+    }
+
+    /// How many pixels of the screen beside a texel the filter takes it to, across and down.
+    pub(crate) fn reach(&self) -> (f64, f64) {
+        if self.is_exact() {
+            return (0., 0.);
+        }
+        let texels = self.texels();
+        // Half a texel, and what is lost where the driver rounds the place between two of them.
+        let (u, v) = if small::is_for(texels) { small::reach(self.size, texels) } else { (0.52, 0.52) };
+        let ((u, v), [a, b, c, d]) = ((u / self.size.0, v / self.size.1), self.matrix.map(f64::abs));
+        let determinant = (self.matrix[0] * self.matrix[3] - self.matrix[1] * self.matrix[2]).abs();
+        ((d * u + b * v) / determinant, (a * v + c * u) / determinant)
     }
 
     /// Where a filter may take its samples, so that nothing beside the piece is mixed in: half a texel inside.
@@ -180,10 +209,9 @@ impl Map {
             ((d * u - b * v) / determinant, (a * v - c * u) / determinant)
         };
         let (from, to) = (at(r.loc.x, r.loc.y), at(r.loc.x + r.size.w, r.loc.y + r.size.h));
-        // A filter takes a texel to pixels beside it.
-        let more = if self.is_exact() { 0. } else { (2. / self.texels()).max(2.).ceil() + 1. };
-        let start = ((from.0.min(to.0) - more + 1e-3).floor() as i32, (from.1.min(to.1) - more + 1e-3).floor() as i32);
-        let end = ((from.0.max(to.0) + more - 1e-3).ceil() as i32, (from.1.max(to.1) + more - 1e-3).ceil() as i32);
+        let (x, y) = self.reach();
+        let start = ((from.0.min(to.0) - x + 1e-3).floor() as i32, (from.1.min(to.1) - y + 1e-3).floor() as i32);
+        let end = ((from.0.max(to.0) + x - 1e-3).ceil() as i32, (from.1.max(to.1) + y - 1e-3).ceil() as i32);
         Rectangle::new(start.into(), ((end.0 - start.0).max(0), (end.1 - start.1).max(0)).into())
     }
 }
@@ -208,12 +236,13 @@ fn to_buffer(transform: Transform, rect: Rectangle<f64, Pixels>, upright: Size<f
     transform.invert().transform_rect_in(rect, &upright)
 }
 
-/// The pixels of an element that hide what is behind them, out of those in `inside` that are covered altogether.
+/// The pixels of an element that hide what is behind them, out of those in `inside` that are covered altogether. `reach` is
+/// that of its [`Map`].
 pub(crate) fn opaque(
     picture: &Picture,
     source: Rect,
     to: &Round,
-    exact: bool,
+    reach: (f64, f64),
     inside: Vec<Rectangle<i32, Physical>>,
 ) -> Vec<Rectangle<i32, Physical>> {
     let has_alpha = picture.texture.format().is_none_or(smithay::backend::allocator::format::has_alpha);
@@ -223,11 +252,12 @@ pub(crate) fn opaque(
     let [left, top, right, bottom] = to.sides;
     let (x, y) = ((right - left) / source.width, (bottom - top) / source.height);
     // Between two pixels a filter mixes in what is beside an opaque region.
-    let less = if exact { 0. } else { 1. };
+    let less = |reach: f64| if reach > 0. { reach.max(1.) } else { 0. };
+    let less = (less(reach.0), less(reach.1));
     let regions: Vec<Rectangle<i32, Physical>> = (picture.opaque.iter())
         .map(|r| {
-            let from = (left + (r.loc.x - source.x) * x + less, top + (r.loc.y - source.y) * y + less);
-            let to = (from.0 + r.size.w * x - 2. * less, from.1 + r.size.h * y - 2. * less);
+            let from = (left + (r.loc.x - source.x) * x + less.0, top + (r.loc.y - source.y) * y + less.1);
+            let to = (from.0 + r.size.w * x - 2. * less.0, from.1 + r.size.h * y - 2. * less.1);
             let start = ((from.0 - 1e-3).ceil() as i32, (from.1 - 1e-3).ceil() as i32);
             let end = ((to.0 + 1e-3).floor() as i32, (to.1 + 1e-3).floor() as i32);
             Rectangle::new(start.into(), ((end.0 - start.0).max(0), (end.1 - start.1).max(0)).into())
