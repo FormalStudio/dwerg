@@ -20,8 +20,7 @@ use wayland_protocols::wp::{
 };
 
 use crate::{
-    away::switch,
-    seat::{OTHER, OURS, Seat, run, terminal, until},
+    seat::{OTHER, OURS, Seat, run, switch, terminal, until},
     uinput::{Device, KEY, REL, STEP},
     vkms::Card,
 };
