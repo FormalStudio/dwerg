@@ -120,6 +120,7 @@ impl State {
                 }
                 let ours = self.key(key, pressed);
                 if pressed {
+                    self.key_was_aimed();
                     self.input.waiting.note(&event, ours, now);
                 }
             }

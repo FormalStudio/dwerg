@@ -6,7 +6,7 @@ mod random;
 
 use std::time::Duration;
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Swipe};
 use dwerg_test::Desk;
 use wayland_client::Proxy as _;
 
@@ -183,6 +183,23 @@ fn a_shortcut_for_a_window_that_cannot_be_seen_only_shows_it() {
     assert!(!closes(&mut app));
     close(&desk);
     assert!(closes(&mut app), "the next press is for it");
+}
+
+#[test]
+fn a_gesture_after_a_letter_is_for_a_window_that_can_be_seen() {
+    let (desk, mut app, window) = two();
+    desk.control(&Command::Settings { toml: "gestures.three-vertical = \"close\"".into() });
+    desk.control(&Command::Lose { output: 2 });
+    key(&desk, A);
+    assert_eq!(on(&desk), 1);
+    desk.swipe(Swipe::Begin { fingers: 3 });
+    for _ in 0..10 {
+        desk.swipe(Swipe::Move { x: 0., y: -40. });
+        desk.advance(ms(10));
+    }
+    desk.swipe(Swipe::End { cancelled: false });
+    app.sync();
+    assert!(app.last(&window.toplevel, "Close").is_some());
 }
 
 #[test]

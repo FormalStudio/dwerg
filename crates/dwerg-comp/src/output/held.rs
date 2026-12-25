@@ -286,8 +286,13 @@ impl State {
 
     /// Whether an action is only to bring into view what it is for, since whoever asked for it could not see that.
     pub(crate) fn is_blind(&mut self, action: Action) -> bool {
-        let blind = std::mem::take(&mut self.outputs.held.blind) || self.is_looked_for(self.output_of_focus());
+        let blind = self.outputs.held.blind || self.is_looked_for(self.output_of_focus());
         blind && action.is_for_a_window()
+    }
+
+    /// What the key is bound to is done.
+    pub(crate) fn key_was_aimed(&mut self) {
+        self.outputs.held.blind = false;
     }
 
     /// All displays are looked at, as in the overview.
