@@ -29,8 +29,8 @@ const LARGER: f64 = 96. / (44. / 3.);
 const CLOCK_LINE: f64 = 118.;
 const LINE: f64 = 19.;
 const CLOCK_AT: f64 = 0.14;
-/// Where on the way it takes the bar's ink: as it comes to the bar, whose ground is light when the ink is dark.
-const INK: [f64; 2] = [0.6, 0.85];
+/// While it takes the bar's ink, by the number the windows fade with: when that ink is dark they are light, and it passes over them.
+const INK: [f64; 2] = [0.25, 0.55];
 /// How far it has come when the bar's own picture takes the place of the lock's.
 const LANDS: f64 = 0.98;
 
@@ -316,7 +316,7 @@ impl State {
         let large = screen.large.clone();
         let from = large.as_ref().map(|large| large.rect).or(expected);
         let (Some(from), Some(small), Some(layer)) = (from, small, layer) else { return };
-        let progress = screen.clock;
+        let (progress, stack) = (screen.clock, screen.stack);
         let before = screen.flight.take();
         let to = small.rect;
         let (across, down) = (to.center().x - from.center().x, to.center().y - from.center().y);
@@ -338,7 +338,8 @@ impl State {
             };
             let stops = vec![(until, Motion::at(above)), (until + 1e-9, Motion::at(below))];
             let opacity = Value::Shared { progress, stops };
-            let shade = Value::Shared { progress, stops: vec![(INK[0], Motion::at(0.)), (INK[1], Motion::at(shade))] };
+            let shade =
+                Value::Shared { progress: stack, stops: vec![(INK[0], Motion::at(0.)), (INK[1], Motion::at(shade))] };
             self.scene.insert(flight, Node { transform, opacity, shade, ..Node::new(clock.rect, clock.content) });
         };
         if let Some(large) = large {
