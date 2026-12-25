@@ -119,6 +119,7 @@ impl State {
                 } else {
                     self.switch_let_go();
                 }
+                self.aim_again();
             }
             E::KeyLost { key } => {
                 self.cancel_switch(Reason::Desktop);

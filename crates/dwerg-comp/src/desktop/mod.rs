@@ -224,7 +224,10 @@ impl State {
         if picked {
             self.layers.window_used();
         }
-        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
+        self.desktop.jumps = matches!(
+            command,
+            Command::Pull { .. } | Command::Drift { .. } | Command::SetOutputs(_) | Command::SetOutput(_)
+        );
         if let Command::SetState { window, state } = command
             && self.desktop.layout.window(window).is_some_and(|window| window.state != state)
         {

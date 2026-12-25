@@ -6,6 +6,7 @@ use dwerg_test::{Cost, Desk, Image, budget, golden};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 mod direction;
+mod drops;
 mod hands;
 mod said;
 mod sizes;

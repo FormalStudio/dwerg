@@ -56,6 +56,13 @@ enum Does {
     Chooses,
 }
 
+impl Hold {
+    /// The window that is carried, and where the hand is.
+    pub(super) fn carried(&self) -> Option<(WindowId, Point)> {
+        matches!(self.does, Does::Carries(_)).then_some((self.window, self.at))
+    }
+}
+
 /// How the hand has a window.
 #[derive(Clone, Copy)]
 pub(super) struct Grip {
@@ -300,6 +307,7 @@ impl State {
         if let Some(hold) = &mut self.wm.hold {
             hold.at = at;
         }
+        self.aim(window, at);
         self.put_pointer_near(at);
     }
 
@@ -475,9 +483,7 @@ impl State {
 
     fn carry(&mut self, window: WindowId, to: Point, grip: Grip) {
         self.lay(window, to, grip);
-        if !self.holds_window(Holder::Keys) {
-            self.aim(window, to);
-        }
+        self.aim(window, to);
     }
 
     /// Has a window lie where the hand has it. Its upper edge does not go under the panel, or nobody could take it there
@@ -514,6 +520,10 @@ impl State {
     fn drop_at(&mut self, window: WindowId, on: WorkspaceId, to: Option<Snap>) {
         match to {
             Some(Snap::Tile(tile)) => self.apply(Command::Put { window, on, spot: Spot::Edge(tile) }),
+            Some(Snap::Place(place)) => {
+                let lands = self.desktop.layout().lands(window, on, place).is_some();
+                self.apply(Command::Put { window, on, spot: if lands { Spot::At(place) } else { Spot::Own } });
+            }
             Some(Snap::Maximized) => {
                 // When it is not maximized any more it is where it was before the hand took it.
                 self.apply(Command::Hold(None));
@@ -536,7 +546,10 @@ impl State {
                 self.pull_to(hold.from);
                 self.end_pull();
             }
-            Does::Carries(..) => self.apply(Command::Hold(None)),
+            Does::Carries(..) => {
+                self.apply(Command::Hold(None));
+                self.apply(Command::EndPress);
+            }
         }
         self.window_put(hold.window);
         true
@@ -545,6 +558,7 @@ impl State {
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
         self.end_mark();
+        self.wm.drift = None;
         if matches!(hold.does, Does::Pulls(_)) || hold.holder == Holder::Keys {
             self.set_cursor(CursorImageStatus::default_named());
         }

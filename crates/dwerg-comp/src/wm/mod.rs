@@ -4,6 +4,7 @@ mod acts;
 mod answers;
 pub(crate) mod asked;
 mod behind;
+mod drift;
 mod effects;
 mod hand;
 mod hover;
@@ -25,6 +26,7 @@ use crate::TimerId;
 pub struct Wm {
     hold: Option<hand::Hold>,
     mark: Option<mark::Mark>,
+    drift: Option<drift::Drift>,
     leaving: Vec<effects::Leaving>,
     sizes: sizes::Sizes,
     pull: Option<pull::Pull>,

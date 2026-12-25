@@ -161,7 +161,7 @@ impl Known {
             Command::RemoveWindow(id) => drop(self.windows.remove(id)),
             Command::Pull { .. } => self.pulls = true,
             Command::EndPull => self.pulls = false,
-            Command::Press(_) => self.presses = true,
+            Command::Press(_) | Command::Drift { .. } => self.presses = true,
             Command::EndPress => self.presses = false,
             Command::Arrange { workspace, .. } | Command::TakeOver { workspace, .. } => {
                 self.left_out.insert(*workspace);
@@ -179,7 +179,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
     let gone = WorkspaceId::new(1).unwrap();
     let workspace = all.get(random.below(all.len() as u32 + 1) as usize).copied().unwrap_or(gone);
     let parent = (!random.one_in(3)).then(|| w(1 + random.below(14)));
-    match random.below(54) {
+    match random.below(56) {
         0 => Command::SetRules(Rules {
             count: if random.one_in(2) { Count::Dynamic } else { Count::Fixed(random.below(8)) },
             displays: [Displays::Primary, Displays::Together, Displays::Separate][random.below(3) as usize],
@@ -233,6 +233,7 @@ fn command(random: &mut Random, desktop: &Desktop, asked: &BTreeMap<WorkspaceId,
         46 => Command::EndPull,
         47 => Command::Press(id),
         48 => Command::EndPress,
+        54 | 55 => Command::Drift { workspace, to: random.rect().x },
         36 | 37 => Command::Scroll { workspace, to: random.rect().x },
         38..=40 => Command::Hold(random.one_in(3).then_some(id)),
         22 => {

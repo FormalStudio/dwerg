@@ -1,17 +1,19 @@
 //! Where a window goes that is let go at an edge.
 
-use dwerg_layout::{Output, Point, Tile};
+use dwerg_layout::{Output, Place, Point, Tile};
 
 /// How near to the left or right edge of the work area the pointer has to be, and how near to its upper or lower one for a
 /// quarter.
 const EDGE: f64 = 48.;
 const CORNER: f64 = 96.;
 
-/// What an edge makes of a window.
+/// What the place of the hand makes of a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Snap {
     Maximized,
     Tile(Tile),
+    /// It goes among windows that are laid out.
+    Place(Place),
 }
 
 /// The pointer decides, and not the window.

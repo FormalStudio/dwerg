@@ -1,0 +1,181 @@
+//! Windows that a hand takes out of their places and puts somewhere else among the others.
+
+use super::{direction::key, *};
+use crate::wm::{ESCAPE, button, grab, pointer};
+
+const CTRL: u32 = 29;
+
+/// A hand takes a window by its upper edge at this point and has it at another one.
+fn carry(tiles: &mut Tiles, number: u32, from: (f64, f64), to: (f64, f64)) {
+    grab(&tiles.desk, &mut tiles.app, &tiles.windows[number as usize - 1], from.0, from.1);
+    pointer(&tiles.desk, to.0, to.1);
+    tiles.answer();
+}
+
+fn lets_go(tiles: &mut Tiles) {
+    button(&tiles.desk, false);
+    tiles.answer();
+    tiles.rest();
+}
+
+fn hold(tiles: &Tiles, code: u32, pressed: bool) {
+    tiles.desk.control(&Command::Key { code, pressed });
+}
+
+fn places(tiles: &Tiles) -> Vec<[f64; 4]> {
+    (1..=tiles.windows.len() as u32).map(|number| place(&tiles.desk, number)).collect()
+}
+
+/// The colour at a place.
+fn pixel(tiles: &Tiles, x: u32, y: u32) -> [u8; 3] {
+    tiles.desk.frame();
+    tiles.desk.capture(1).at(x, y)[..3].try_into().unwrap()
+}
+
+/// A left half, and two that share the right one.
+const THREE: [[f64; 4]; 3] = [[0., 0., 640., 800.], [640., 0., 640., 400.], [640., 400., 640., 400.]];
+
+#[test]
+fn a_tile_comes_loose_and_its_room_stays_open_until_it_lands_beside_another() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    assert_eq!(places(&tiles), THREE);
+    carry(&mut tiles, 3, (900., 410.), (853., 400.));
+    assert_eq!(places(&tiles), THREE, "it only tugs");
+    pointer(&tiles.desk, 100., 400.);
+    tiles.answer();
+    assert_eq!(place(&tiles.desk, 3)[2..], [300., 200.], "it has its own size in the hand");
+    assert_eq!(places(&tiles)[..2], THREE[..2]);
+
+    let bare = pixel(&tiles, 300, 780);
+    tiles.desk.advance(ms(100));
+    assert_eq!(pixel(&tiles, 300, 780), bare, "there is no mark yet");
+    tiles.desk.advance(ms(500));
+    let marked = pixel(&tiles, 300, 780);
+    assert_ne!(marked, bare);
+    assert_eq!(pixel(&tiles, 340, 780), bare, "only where it goes");
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), [[320., 0., 320., 800.], [640., 0., 640., 800.], [0., 0., 320., 800.]]);
+}
+
+#[test]
+fn in_the_middle_of_a_tile_the_two_change_places() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    carry(&mut tiles, 3, (900., 410.), (320., 400.));
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), [THREE[2], THREE[1], THREE[0]]);
+}
+
+#[test]
+fn over_its_own_room_and_with_escape_everything_is_as_it_was() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    carry(&mut tiles, 3, (900., 410.), (1000., 600.));
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), THREE);
+    carry(&mut tiles, 3, (900., 410.), (100., 400.));
+    tiles.desk.advance(ms(500));
+    [true, false].map(|pressed| hold(&tiles, ESCAPE, pressed));
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), THREE);
+}
+
+#[test]
+fn ctrl_has_a_tile_float_and_a_floating_window_become_a_tile() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    carry(&mut tiles, 3, (900., 410.), (100., 400.));
+    let bare = pixel(&tiles, 300, 780);
+    tiles.desk.advance(ms(500));
+    assert_ne!(pixel(&tiles, 300, 780), bare);
+    hold(&tiles, CTRL, true);
+    tiles.desk.advance(ms(500));
+    assert_eq!(pixel(&tiles, 300, 780), bare, "the mark goes with the key, without the hand");
+    let there = place(&tiles.desk, 3);
+    lets_go(&mut tiles);
+    hold(&tiles, CTRL, false);
+    assert_eq!(places(&tiles), [THREE[0], [640., 0., 640., 800.], there]);
+
+    // Now it floats, and without the key it goes on with that.
+    let from = (there[0] + 150., there[1] + 5.);
+    carry(&mut tiles, 3, from, (from.0 + 500., from.1));
+    lets_go(&mut tiles);
+    let there = place(&tiles.desk, 3);
+    assert_eq!(there[2..], [300., 200.]);
+    hold(&tiles, CTRL, true);
+    carry(&mut tiles, 3, (there[0] + 150., there[1] + 5.), (320., 400.));
+    lets_go(&mut tiles);
+    hold(&tiles, CTRL, false);
+    let [own, ..] = place(&tiles.desk, 3)[..] else { unreachable!() };
+    assert_eq!((own, place(&tiles.desk, 3)[2]), (0., 640.));
+}
+
+#[test]
+fn a_window_goes_among_the_tiles_of_another_display() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "dwindle", 2);
+    carry(&mut tiles, 2, (900., 10.), (2500., 400.));
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), [[0., 0., 1280., 800.], [1280., 0., 1280., 800.]]);
+    // With somebody there it goes beside them.
+    carry(&mut tiles, 1, (600., 10.), (2500., 400.));
+    lets_go(&mut tiles);
+    assert_eq!(places(&tiles), [[1920., 0., 640., 800.], [1280., 0., 640., 800.]]);
+}
+
+#[test]
+fn the_keys_put_a_window_among_the_others_too() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
+    key(&mut tiles, "Alt+F7");
+    // From the middle of its room to the lower half of the one above.
+    (0..25).for_each(|_| [true, false].iter().for_each(|pressed| hold(&tiles, 103, *pressed)));
+    [true, false].map(|pressed| hold(&tiles, 28, pressed));
+    tiles.answer();
+    tiles.rest();
+    assert_eq!(places(&tiles), [THREE[0], THREE[2], THREE[1]]);
+}
+
+#[test]
+fn a_strip_goes_on_under_a_window_at_its_edge() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    let left = |tiles: &Tiles, number| place(&tiles.desk, number)[0];
+    assert_eq!((left(&tiles, 5), left(&tiles, 6)), (0., 640.));
+    let was = places(&tiles);
+    // Near the edge it goes slowly, and at the edge by the width of the display in a second.
+    for (x, speed) in [(24., 640.), (0., 1280.)] {
+        carry(&mut tiles, 6, (900., 10.), (x, 400.));
+        let from = left(&tiles, 1);
+        let ways: Vec<_> = (0..30)
+            .map(|_| {
+                tiles.desk.advance(ms(16));
+                left(&tiles, 1)
+            })
+            .collect();
+        let steps: Vec<_> = ways.windows(2).map(|two| two[1] - two[0]).collect();
+        let step = speed * 0.016;
+        assert!(steps.iter().all(|way| (way - step).abs() < step / 5.), "{x}: {steps:?}");
+        assert!((ways[29] - from - speed * 0.48).abs() < 2. * step, "{x}: {} from {from}", ways[29]);
+        assert_eq!(tiles.desk.report().windows.last().unwrap().0, 6, "it is still in use");
+        [true, false].map(|pressed| hold(&tiles, ESCAPE, pressed));
+        lets_go(&mut tiles);
+        assert_eq!(places(&tiles), was);
+    }
+
+    carry(&mut tiles, 6, (900., 10.), (0., 400.));
+    tiles.desk.advance(ms(16));
+    (0..200).for_each(|_| tiles.desk.advance(ms(16)));
+    assert_eq!((left(&tiles, 1), left(&tiles, 2)), (0., 640.), "to the first one and no farther");
+    let (cost, _) = tiles.frames(1, 480);
+    assert_eq!(cost.frames.iter().filter(|frame| frame.output == 1).count(), 0, "and there it rests");
+    lets_go(&mut tiles);
+    assert_eq!((left(&tiles, 6), left(&tiles, 1), left(&tiles, 2)), (0., 640., 1280.));
+}
+
+#[test]
+fn what_is_seen_stays_where_it_is_when_a_column_lands_between() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 3);
+    tiles.use_window(1);
+    tiles.rest();
+    let lefts = |tiles: &Tiles| [1, 2, 3].map(|number| place(&tiles.desk, number)[0]);
+    assert_eq!(lefts(&tiles), [0., 640., 1280.]);
+    // To the right of the second one.
+    carry(&mut tiles, 1, (300., 10.), (1200., 400.));
+    lets_go(&mut tiles);
+    assert_eq!(lefts(&tiles), [640., 0., 1280.]);
+}

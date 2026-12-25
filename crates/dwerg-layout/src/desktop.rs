@@ -152,6 +152,14 @@ pub enum Command {
     Press(WindowId),
     /// All buttons and fingers are up.
     EndPress,
+    /// Have a strip stand here while a hand is down that has a window over it, also where it cannot rest. The focus stays,
+    /// and [`Command::EndPress`] takes the strip back.
+    Drift {
+        /// The workspace.
+        workspace: WorkspaceId,
+        /// What [`Scroll::view`](crate::Scroll::view) is to be. It goes no farther than the ends of the strip.
+        to: f64,
+    },
     /// Move a strip to the resting place nearest to a [`Scroll::view`](crate::Scroll::view). The focus stays with its
     /// window if that is still whole in the picture, and else goes to the nearest column that is.
     Scroll {
@@ -381,6 +389,7 @@ impl Desktop {
             Command::EndPull => self.pulling = None,
             Command::Press(id) => self.press(id),
             Command::EndPress => self.pressing = None,
+            Command::Drift { workspace, to } => self.drift(workspace, to),
             Command::Scroll { workspace, to } => self.scroll(workspace, to),
             Command::SetLimits { window, min_size, max_size } => {
                 if let Some(w) = self.windows.get_mut(&window) {

@@ -559,8 +559,9 @@ impl Desktop {
         // A strip goes back to where it can rest.
         let pulled = |desktop: &Self| desktop.pulling.as_ref().map(|pulling| pulling.on);
         touched.extend(pulled(before).filter(|_| pulled(self) != pulled(before)));
-        let pressed = before.pressing.filter(|_| self.pressing != before.pressing);
-        touched.extend(pressed.and_then(|at| before.windows.get(&at.window)).map(|window| window.workspace));
+        let pressed = [before.pressing, self.pressing].into_iter().flatten();
+        let pressed = pressed.filter(|_| self.pressing != before.pressing);
+        touched.extend(pressed.filter_map(|at| before.windows.get(&at.window)).map(|window| window.workspace));
         touched.retain(|on| self.workspaces.iter().any(|w| w.id == *on));
         touched
     }
@@ -812,10 +813,29 @@ impl Desktop {
                     self.set_floats(id, false);
                 }
                 if free || !self.floats(id) {
+                    let seen = self.seen_beside(id, on);
                     self.arrange(on, Event::Put(id, place), luggage);
+                    self.pressing = self.pressing.filter(|_| seen.is_none());
+                    if let Some(laid) = self.laid.get_mut(&on).filter(|_| seen.is_some()) {
+                        Arc::make_mut(laid).moved = seen;
+                    }
                 }
             }
         }
+    }
+
+    /// The first other column whose beginning is in the picture. It stays there when a window gets another place, so that
+    /// this lands where the user points. None where a strip goes by its middle.
+    fn seen_beside(&self, id: WindowId, on: WorkspaceId) -> Option<Anchor> {
+        let laid = self.laid.get(&on)?;
+        if laid.now.rest.as_ref().is_some_and(|rest| rest.by.at == At::Middle) {
+            return None;
+        }
+        let strip = laid.now.strip.as_ref()?;
+        strip.columns.iter().filter(|column| column.x >= strip.view).find_map(|column| {
+            let window = *column.windows.iter().find(|other| **other != id)?;
+            Some(Anchor { window, at: At::Left(column.x - strip.view) })
+        })
     }
 
     fn set_floats(&mut self, id: WindowId, floats: bool) {
@@ -934,6 +954,14 @@ impl Desktop {
             Some(Anchor { window: window.id, at: At::Left(left) })
         });
         self.pressing = pressing;
+    }
+
+    pub(crate) fn drift(&mut self, on: WorkspaceId, to: f64) {
+        let Some((strip, laid)) = self.strip(on).zip(self.laid.get(&on)) else { return };
+        let to = to.max(strip.stops[0]).min(strip.stops[strip.stops.len() - 1]);
+        let used = self.used_in(on, laid).map(|(_, placed)| placed);
+        let column = used.and_then(|window| Some((window, strip.column(window)?.x)));
+        self.pressing = column.map(|(window, x)| Anchor { window, at: At::Left(x - to) });
     }
 
     pub(crate) fn scroll(&mut self, on: WorkspaceId, to: f64) {
