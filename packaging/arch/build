@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+"""Builds the Arch package in containers and leaves it in target/packages.
+
+  packaging/arch/build x86_64      for this kind of machine, in the image of dev/Dockerfile, which is Arch
+  packaging/arch/build aarch64     for Arch Linux ARM, against the libraries in target/vm/sysroot that `dev/vm/session` fetched"""
+import argparse
+import importlib.machinery
+import importlib.util
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent.parent
+# Apple's machines have pages of 16 KiB, and a program whose parts are not that far apart does not start there.
+PAGE = 0x4000
+PROGRAMS = ["dwerg", "dwerg-shell", "dwerg-session"]
+BUILD = "cargo build --release --locked " + " ".join(f"--package {program}" for program in PROGRAMS)
+# makepkg refuses to run as root.
+MAKE = """set -e
+rm -rf /tmp/make && install -d -o nobody /tmp/make/build /tmp/make/out
+sed "s/^#\\?CARCH=.*/CARCH={arch}/; s/^CHOST=.*/CHOST={arch}-unknown-linux-gnu/" /etc/makepkg.conf >/tmp/make/conf
+cd /src/packaging/arch
+setpriv --reuid nobody --clear-groups env HOME=/tmp/make BUILDDIR=/tmp/make/build PKGDEST=/tmp/make/out PACKAGER='Dwerg' \\
+    DWERG_PROGRAMS=/src/{programs} makepkg --config /tmp/make/conf --nodeps --force
+mkdir -p /src/target/packages && cp /tmp/make/out/*.pkg.tar.* /src/target/packages/"""
+
+
+def cross():
+    loader = importlib.machinery.SourceFileLoader("run", str(REPO / "dev/vm/run"))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader("run", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(module)
+    if not (module.WORK / "sysroot/usr/lib/crt1.o").exists():
+        raise SystemExit("there are no libraries to build against: run dev/vm/session once")
+    module.cross(f"CARGO_PROFILE_RELEASE_STRIP=debuginfo {BUILD}")
+    return f"target/vm/build/{module.TARGET}/release"
+
+
+def check_pages(program):
+    said = subprocess.run([REPO / "dev/box", "readelf", "-lW", program], capture_output=True, text=True, check=True).stdout
+    apart = [int(line.split()[-1], 16) for line in said.splitlines() if line.split()[:1] == ["LOAD"]]
+    if not apart or min(apart) < PAGE:
+        raise SystemExit(f"{program} does not start on a machine with pages of 16 KiB")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("arch", choices=["x86_64", "aarch64"])
+    arch = parser.parse_args().arch
+    if arch == "aarch64":
+        programs = cross()
+        for program in PROGRAMS:
+            check_pages(f"{programs}/{program}")
+    else:
+        programs = "target/release"
+        subprocess.run([REPO / "dev/box", "sh", "-c", f"CARGO_PROFILE_RELEASE_STRIP=debuginfo {BUILD}"], check=True)
+    subprocess.run([REPO / "dev/box", "sh", "-c", MAKE.format(arch=arch, programs=programs)], check=True)
+    for package in sorted((REPO / "target/packages").glob(f"dwerg-*-{arch}.pkg.tar.*")):
+        print(package.relative_to(REPO))
+
+
+if __name__ == "__main__":
+    main()
