@@ -1,21 +1,13 @@
-//! Fingers, the pointer and keys on the overview and the workspaces. WP 2B has the keys and gestures of the settings and
-//! takes the place of the first half of this.
+//! Fingers and the pointer on the overview and the workspaces.
 
 use dwerg_anim::{Tracker, TrackerConfig};
 use dwerg_layout::{Command, OutputId, Point, View, WindowId, WorkspaceId};
+use dwerg_settings::{Action, keys::Gesture};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::grip::{Grip, Hand};
 use crate::{State, surface::root_of};
 
-/// From `linux/input-event-codes.h`.
-const SUPER: [u32; 2] = [125, 126];
-const ESCAPE: u32 = 1;
-const ONE: u32 = 2;
-const NINE: u32 = 10;
-
-/// How many fingers the desktop takes for itself.
-const FINGERS: u32 = 3;
 /// How far they go before it is known which way, and how far the pointer goes before a press is a drag.
 const DECIDES: f64 = 16.;
 const DRAGS: f64 = 8.;
@@ -29,37 +21,47 @@ const TURNS: f64 = 0.02;
 /// How near to a view it counts as there.
 const ALMOST: f64 = 0.25;
 
-/// What fingers, pointer and keys are in the middle of.
+/// What fingers and the pointer are in the middle of.
 #[derive(Debug, Default)]
 pub(super) struct Hands {
     grip: Grip<Moves>,
-    /// Super is down, and whether nothing else was pressed since.
-    held: Option<bool>,
 }
 
 #[derive(Debug)]
 enum Moves {
-    /// It is not known yet what they do.
-    Begins(Point),
+    /// It is not known yet which way they go. How many they are, how far they went, and what they do upwards and sideways.
+    Begins(u32, Point, [Gesture; 2]),
     /// A button or a finger went down on the overview.
     Press(Press),
     Overview {
         tracker: Tracker,
+        upright: bool,
         /// The first and the last view that this swipe can reach.
         reach: (f64, f64),
         /// Which way they go, and the farthest that they were that way.
         way: Option<(View, bool, f64)>,
     },
-    Switch {
-        output: OutputId,
+    Switch(Switch),
+    /// Something is done at the end when they went far enough either way.
+    Run {
+        action: Action,
         tracker: Tracker,
-        distance: f64,
-        /// The workspaces that it counts.
-        order: Vec<WorkspaceId>,
-        /// Where the hand was last on the desktop, when it is one that points.
-        last: Point,
+        upright: bool,
     },
     Nothing,
+}
+
+/// The switch between the workspaces of an output.
+#[derive(Debug)]
+struct Switch {
+    output: OutputId,
+    tracker: Tracker,
+    upright: bool,
+    distance: f64,
+    /// The workspaces that it counts.
+    order: Vec<WorkspaceId>,
+    /// Where the hand was last on the desktop, when it is one that points.
+    last: Point,
 }
 
 #[derive(Debug)]
@@ -73,6 +75,15 @@ enum Pressed {
     Window(WindowId),
     /// The background, or the wallpaper of a workspace.
     Behind(Option<(OutputId, WorkspaceId)>),
+}
+
+/// Whose the fingers that swipe are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Swiped {
+    Desktop,
+    App,
+    /// The app's from now on, which has not heard yet of so many fingers that went so far.
+    AppNow(u32, Point),
 }
 
 impl Hands {
@@ -91,6 +102,11 @@ impl Hands {
     }
 }
 
+/// How far fingers go up, or to the left.
+fn along(by: Point, upright: bool) -> f64 {
+    if upright { -by.y } else { -by.x }
+}
+
 fn view(at: f64) -> View {
     match at.round() as i32 {
         ..=0 => View::Desktop,
@@ -104,36 +120,51 @@ impl State {
     pub(crate) fn desktop_swipe_begun(&mut self, fingers: u32) -> bool {
         // The end of the last one may never have come.
         self.desktop_swipe_ended(true);
-        let takes = fingers == FINGERS && self.shell_modal().is_none();
+        let gestures = &self.settings.gestures;
+        let does = match fingers {
+            3 => [gestures.three_vertical, gestures.three_horizontal],
+            4 => [gestures.four_vertical, gestures.four_horizontal],
+            _ => [Gesture::None; 2],
+        };
+        let takes = does != [Gesture::None; 2] && self.shell_modal().is_none();
         if takes {
-            self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(Point::default()));
+            self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(fingers, Point::default(), does));
         }
         takes
     }
 
-    pub(crate) fn desktop_swipe_moved(&mut self, by: Point) -> bool {
+    pub(crate) fn desktop_swipe_moved(&mut self, by: Point) -> Swiped {
         let Some(motion) = self.desktop.hands.grip.take(Hand::Touchpad) else {
-            return self.desktop.hands.grip.is_down(Hand::Touchpad);
+            return if self.desktop.hands.grip.is_down(Hand::Touchpad) { Swiped::Desktop } else { Swiped::App };
         };
         let motion = match motion {
-            Moves::Begins(sum) => {
+            Moves::Begins(fingers, sum, does) => {
                 let sum = Point::new(sum.x + by.x, sum.y + by.y);
-                if sum.x.hypot(sum.y) < DECIDES {
-                    Moves::Begins(sum)
-                } else if sum.x.abs() > sum.y.abs() {
-                    self.switch_taken(None, WORKSPACE, Point::default()).unwrap_or(Moves::Nothing)
-                } else {
-                    self.overview_taken()
+                let upright = sum.y.abs() >= sum.x.abs();
+                match if upright { does[0] } else { does[1] } {
+                    _ if sum.x.hypot(sum.y) < DECIDES => Moves::Begins(fingers, sum, does),
+                    Gesture::None => {
+                        self.desktop.hands.grip.end(Hand::Touchpad);
+                        return Swiped::AppNow(fingers, sum);
+                    }
+                    gesture => self.swipe_taken(gesture, upright),
                 }
             }
-            Moves::Overview { tracker, reach, way } => self.overview_moved(tracker, reach, way, -by.y),
-            Moves::Switch { output, tracker, distance, order, last } => {
-                self.switch_moved(output, tracker, distance, order, last, -by.x)
+            Moves::Overview { tracker, upright, reach, way } => {
+                self.overview_moved(tracker, upright, reach, way, along(by, upright))
+            }
+            Moves::Switch(switch) => {
+                let by = along(by, switch.upright);
+                self.switch_moved(switch, by)
+            }
+            Moves::Run { action, mut tracker, upright } => {
+                tracker.update(self.hand_time(), along(by, upright));
+                Moves::Run { action, tracker, upright }
             }
             other => other,
         };
         self.desktop.hands.grip.put(motion);
-        true
+        Swiped::Desktop
     }
 
     pub(crate) fn desktop_swipe_ended(&mut self, cancelled: bool) -> bool {
@@ -144,8 +175,44 @@ impl State {
         was_down
     }
 
-    fn overview_taken(&mut self) -> Moves {
-        let (now, shown) = (self.now(), self.moment());
+    fn swipe_taken(&mut self, gesture: Gesture, upright: bool) -> Moves {
+        let factor = self.settings.gestures.distance;
+        match gesture {
+            Gesture::Overview if self.may_act(Action::Overview) => self.overview_taken(upright),
+            Gesture::Workspaces | Gesture::Sideways if self.may_act(Action::WorkspaceNext) => {
+                let taken = self.switch_taken(None, upright, WORKSPACE * factor, Point::default());
+                taken.unwrap_or(Moves::Nothing)
+            }
+            Gesture::Run(action) => {
+                let distance = if upright { OVERVIEW } else { WORKSPACE } * factor;
+                let config = TrackerConfig { stops: vec![-1., 0., 1.], distance, fling: FLING, long: false };
+                Moves::Run { action, tracker: Tracker::new(config, self.hand_time(), 0.), upright }
+            }
+            _ => Moves::Nothing,
+        }
+    }
+
+    /// Fingers that pinch have the overview. False when another hand has something already.
+    pub(crate) fn overview_pinched(&mut self) -> bool {
+        let grip = &mut self.desktop.hands.grip;
+        grip.begin(Hand::Touchpad, Moves::Nothing);
+        let has = grip.take(Hand::Touchpad).is_some();
+        if has {
+            let taken = self.overview_taken(true);
+            self.desktop.hands.grip.put(taken);
+        } else {
+            self.desktop.hands.grip.end(Hand::Touchpad);
+        }
+        has
+    }
+
+    /// They move it by so many steps.
+    pub(crate) fn overview_pinched_by(&mut self, steps: f64) {
+        self.desktop_swipe_moved(Point::new(0., -steps * OVERVIEW * self.settings.gestures.distance));
+    }
+
+    fn overview_taken(&mut self, upright: bool) -> Moves {
+        let (now, shown) = (self.hand_time(), self.moment());
         self.begin_overview();
         let mut value = 0.;
         if let Some(progress) = self.scene.progress(self.desktop.overview) {
@@ -164,21 +231,23 @@ impl State {
         // One view further each way, and two when the first is all but there.
         let reach = (((value - ALMOST).ceil() - 1.).max(0.), ((value + ALMOST).floor() + 1.).min(2.));
         let stops = [0., 1., 2.].into_iter().filter(|stop| *stop >= reach.0 && *stop <= reach.1).collect();
-        let config = TrackerConfig { stops, distance: OVERVIEW, fling: FLING, long: false };
-        Moves::Overview { tracker: Tracker::new(config, now, value), reach, way: None }
+        let config =
+            TrackerConfig { stops, distance: OVERVIEW * self.settings.gestures.distance, fling: FLING, long: false };
+        Moves::Overview { tracker: Tracker::new(config, now, value), upright, reach, way: None }
     }
 
     fn overview_moved(
         &mut self,
         mut tracker: Tracker,
+        upright: bool,
         reach: (f64, f64),
         way: Option<(View, bool, f64)>,
         by: f64,
     ) -> Moves {
         let before = tracker.value();
-        let value = tracker.update(self.now(), by);
+        let value = tracker.update(self.hand_time(), by);
         if value == before {
-            return Moves::Overview { tracker, reach, way };
+            return Moves::Overview { tracker, upright, reach, way };
         }
         let up = match way {
             None => value > before,
@@ -212,12 +281,12 @@ impl State {
             }
             self.redraw_all();
         }
-        Moves::Overview { tracker, reach, way: Some((to, up, farthest)) }
+        Moves::Overview { tracker, upright, reach, way: Some((to, up, farthest)) }
     }
 
     /// The switch between workspaces is under a finger or the pointer from now on: that of an output, or of the one in use,
     /// or the primary one when that has a single workspace.
-    fn switch_taken(&mut self, output: Option<OutputId>, distance: f64, last: Point) -> Option<Moves> {
+    fn switch_taken(&mut self, output: Option<OutputId>, upright: bool, distance: f64, last: Point) -> Option<Moves> {
         let several = |output: &OutputId| self.desktop.layout.workspaces(*output).count() > 1;
         let primary = || self.desktop.layout.primary_output().filter(several);
         let output = output.or_else(|| self.output_in_use()).filter(several).or_else(primary)?;
@@ -233,7 +302,7 @@ impl State {
         }
         self.arrange();
         let order = self.desktop.screens.get(&output)?.order();
-        Some(Moves::Switch { output, tracker, distance, order, last })
+        Some(Moves::Switch(Switch { output, tracker, upright, distance, order, last }))
     }
 
     fn switch_tracker(&self, output: OutputId, distance: f64, shown: dwerg_anim::Time) -> Option<Tracker> {
@@ -241,7 +310,7 @@ impl State {
         let value = self.scene.progress(screen.slide)?.sample(shown).value;
         let stops = (0..screen.spaces.len()).map(|i| i as f64).collect();
         let long = self.desktop.view != View::Desktop;
-        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.now(), value))
+        Some(Tracker::new(TrackerConfig { stops, distance, fling: FLING, long }, self.hand_time(), value))
     }
 
     fn slide_to(&mut self, output: OutputId, to: f64) {
@@ -253,40 +322,34 @@ impl State {
         }
     }
 
-    fn switch_moved(
-        &mut self,
-        output: OutputId,
-        mut tracker: Tracker,
-        distance: f64,
-        mut order: Vec<WorkspaceId>,
-        last: Point,
-        by: f64,
-    ) -> Moves {
+    fn switch_moved(&mut self, mut switch: Switch, by: f64) -> Moves {
+        let output = switch.output;
         let Some(screen) = self.desktop.screens.get(&output) else { return Moves::Nothing };
         // One came or went under the finger.
         let now = screen.order();
-        if now != order {
-            order = now;
-            let Some(again) = self.switch_tracker(output, distance, self.now()) else { return Moves::Nothing };
-            tracker = again;
+        if now != switch.order {
+            switch.order = now;
+            let again = self.switch_tracker(output, switch.distance, self.now());
+            let Some(again) = again else { return Moves::Nothing };
+            switch.tracker = again;
         }
-        let value = tracker.update(self.now(), by);
+        let value = switch.tracker.update(self.hand_time(), by);
         if !self.settings.motion.reduced {
             self.slide_to(output, value);
             self.redraw_all();
         }
-        Moves::Switch { output, tracker, distance, order, last }
+        Moves::Switch(switch)
     }
 
     fn let_go(&mut self, motion: Moves, cancelled: bool) {
-        let now = self.now();
+        let now = self.hand_time();
         let release = |tracker: Tracker| if cancelled { tracker.cancel(now) } else { tracker.release(now) };
         match motion {
             Moves::Overview { tracker, .. } => {
                 let release = release(tracker);
                 self.go(view(release.target), |motion, now| motion.release(now, release));
             }
-            Moves::Switch { output, tracker, order, .. } => {
+            Moves::Switch(Switch { output, tracker, order, .. }) => {
                 let release = release(tracker);
                 let Some(screen) = self.desktop.screens.get_mut(&output) else { return };
                 (screen.held, screen.release) = (false, Some(release));
@@ -299,7 +362,12 @@ impl State {
                 }
                 self.redraw_all();
             }
-            Moves::Begins(_) | Moves::Press(_) | Moves::Nothing => {}
+            Moves::Run { action, tracker, .. } => {
+                if release(tracker).target != 0. {
+                    self.act_for_hands(action);
+                }
+            }
+            Moves::Begins(..) | Moves::Press(_) | Moves::Nothing => {}
         }
     }
 
@@ -344,7 +412,7 @@ impl State {
             Moves::Press(Press { on: Pressed::Behind(on), from }) => {
                 let output = on.map(|(output, _)| output).or_else(|| self.output_at(from));
                 let step = output.map(|output| self.desktop.step(output)).unwrap_or(WORKSPACE);
-                match self.switch_taken(output, step, from) {
+                match self.switch_taken(output, false, step, from) {
                     Some(motion) => self.drag_switch(motion, to),
                     None => Moves::Nothing,
                 }
@@ -357,8 +425,9 @@ impl State {
 
     fn drag_switch(&mut self, motion: Moves, to: Point) -> Moves {
         match motion {
-            Moves::Switch { output, tracker, distance, order, last } => {
-                self.switch_moved(output, tracker, distance, order, to, last.x - to.x)
+            Moves::Switch(switch) => {
+                let by = switch.last.x - to.x;
+                self.switch_moved(Switch { last: to, ..switch }, by)
             }
             other => other,
         }
@@ -382,11 +451,10 @@ impl State {
         }
     }
 
-    /// The fingers on a screen turned out to mean something else.
-    pub(crate) fn overview_press_cancelled(&mut self) {
-        let is_finger = |hand| matches!(hand, Hand::Finger(_));
-        self.desktop.hands.grip.forget_others(is_finger);
-        if let Some(hand) = self.desktop.hands.grip.hand().filter(|hand| is_finger(*hand))
+    /// The presses of these hands turned out to mean something else, or nothing.
+    pub(crate) fn overview_press_cancelled(&mut self, is_one: impl Fn(Hand) -> bool) {
+        self.desktop.hands.grip.forget_others(&is_one);
+        if let Some(hand) = self.desktop.hands.grip.hand().filter(|hand| is_one(*hand))
             && let Some(motion) = self.desktop.hands.grip.end(hand)
         {
             self.let_go(motion, true);
@@ -398,46 +466,13 @@ impl State {
         self.desktop.view != View::Desktop && self.xdg.window(&self.xdg.base(&root_of(surface))).is_some()
     }
 
-    /// Super is held for something else than the overview.
-    pub(crate) fn super_used(&mut self) {
-        self.desktop.hands.held = self.desktop.hands.held.map(|_| false);
-    }
-
-    /// A key went down. True when the desktop takes it.
-    pub(crate) fn desktop_key(&mut self, key: u32) -> bool {
-        if self.shell_modal().is_some() {
-            return false;
-        }
-        if SUPER.contains(&key) {
-            self.desktop.hands.held = Some(true);
-            return true;
-        }
-        if let Some(alone) = &mut self.desktop.hands.held {
-            *alone = false;
-            if (ONE..=NINE).contains(&key) {
-                if let Some(workspace) = self.desktop.layout.numbered((key - ONE) as usize + 1) {
-                    self.apply(Command::ActivateWorkspace(workspace));
-                }
-                return true;
-            }
-        }
-        // The search has it first, to clear what is typed.
-        let back = key == ESCAPE && self.desktop.view != View::Desktop && self.shell_focus().is_none();
+    /// Goes back from the apps to the windows and from there to the desktop. The search has the key first, to clear what is
+    /// typed.
+    pub(crate) fn leave_overview(&mut self) -> bool {
+        let back = self.desktop.view != View::Desktop && self.shell_focus().is_none() && self.shell_modal().is_none();
         if back {
             self.show(if self.desktop.view == View::Apps { View::Windows } else { View::Desktop });
         }
         back
-    }
-
-    /// A key was let go. Super alone opens the overview, goes on to the apps while that is on its way, and closes it.
-    pub(crate) fn desktop_key_up(&mut self, key: u32) {
-        if !SUPER.contains(&key) || self.desktop.hands.held.take() != Some(true) {
-            return;
-        }
-        self.show(match self.desktop.view {
-            View::Desktop => View::Windows,
-            View::Windows if self.desktop.rested == View::Desktop => View::Apps,
-            _ => View::Desktop,
-        });
     }
 }

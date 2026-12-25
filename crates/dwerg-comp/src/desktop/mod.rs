@@ -22,6 +22,7 @@ use dwerg_scene::{Color, NodeId, ProgressId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
+pub(crate) use hands::Swiped;
 pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
@@ -159,6 +160,11 @@ impl DesktopState {
     /// What the outputs show, or are on their way to.
     pub fn view(&self) -> View {
         self.view
+    }
+
+    /// Whether the overview is on its way from the desktop to the windows.
+    pub(crate) fn is_opening(&self) -> bool {
+        self.view == View::Windows && self.rested == View::Desktop
     }
 
     /// Whether anything of the overview is in the picture, or can be with the next frame.

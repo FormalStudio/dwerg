@@ -21,6 +21,7 @@
 
 mod arrangement;
 mod desktop;
+mod dwindle;
 mod free;
 mod geometry;
 mod laid;
@@ -30,19 +31,23 @@ mod open;
 mod overview;
 mod resolve;
 mod rules;
+mod scrolling;
 mod stacking;
+mod tiles;
 mod together;
 mod workspaces;
 
 pub use arrangement::{Arrangement, Axis, Column, Node, Side};
 pub use desktop::{Change, Command, Desktop, Spot};
+pub use dwindle::Dwindle;
 pub use free::Free;
 pub use geometry::{Insets, Point, Rect, Size};
-pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Tiling};
+pub use layout::{Ask, Event, Field, Follow, Layout, Occupant, Place, Step, Tiling};
 pub use model::{
     Edges, Given, Level, NewWindow, Output, OutputId, Over, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
 };
 pub use overview::{Picker, Placement, Strip, View};
 pub use resolve::{Extent, Resolved, Scroll};
 pub use rules::{Count, Displays, Pin, Rules};
+pub use scrolling::Scrolling;
 pub use together::Together;

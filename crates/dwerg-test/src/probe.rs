@@ -136,12 +136,12 @@ mod tests {
     use super::*;
 
     fn ran(script: &str) -> u64 {
-        ran_in(script, Duration::from_secs(2))
+        ran_in(script, Duration::from_secs(2), Duration::from_secs(1))
     }
 
-    fn ran_in(script: &str, during: Duration) -> u64 {
+    fn ran_in(script: &str, during: Duration, patience: Duration) -> u64 {
         let mut child = Command::new("bash").args(["-c", script]).spawn().unwrap();
-        let woken = wakeups_after(&[child.id()], during, Duration::from_secs(1));
+        let woken = wakeups_after(&[child.id()], during, patience);
         child.kill().unwrap();
         child.wait().unwrap();
         woken.values().sum()
@@ -201,7 +201,8 @@ mod tests {
 
     #[test]
     fn a_process_that_waits_is_at_rest() {
-        assert_eq!(ran("exec sleep 60"), 0);
+        // It has to have started, which is no rest.
+        assert_eq!(ran_in("exec sleep 60", Duration::from_secs(2), Duration::from_secs(20)), 0);
     }
 
     #[test]
@@ -211,6 +212,6 @@ mod tests {
 
     #[test]
     fn a_timer_of_ten_seconds_is_seen_at_rest() {
-        assert!(ran_in("exec 3<> <(:); while :; do read -t 10 -u 3; done", REST) > 0);
+        assert!(ran_in("exec 3<> <(:); while :; do read -t 10 -u 3; done", REST, Duration::from_secs(1)) > 0);
     }
 }
