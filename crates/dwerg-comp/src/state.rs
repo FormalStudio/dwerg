@@ -28,7 +28,7 @@ use crate::{
     frame::{Frames, Log},
     input::Input,
     layers::Layers,
-    lock::{BEGINS, LidSwitch, Lock, Night},
+    lock::{LidSwitch, Lock, Night},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -285,7 +285,6 @@ impl Compositor {
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
-        state.lid_waits(BEGINS);
         state.set_outputs(state.backend.outputs());
         if state.settings.overview.at_login {
             state.begin_in_overview();

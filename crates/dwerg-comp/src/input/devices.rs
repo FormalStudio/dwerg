@@ -227,10 +227,9 @@ impl State {
             since: None,
             switch: Box::new(switch),
         });
-        // One that is closed already was not closed now, and the displays are only on their way.
-        if let Some(closed) = self.read_devices(false) {
-            self.lid_is(closed);
-        }
+        // One that is open, or not there, says nothing.
+        let closed = self.read_devices(false).unwrap_or(false);
+        self.lid_began(closed);
         self.num_lock_at_start();
         Ok(())
     }

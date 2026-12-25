@@ -110,6 +110,8 @@ pub enum Command {
     Sleeps(bool),
     /// Close or open the lid.
     Lid(bool),
+    /// The session begins with the lid closed or open.
+    LidBegan(bool),
     /// Have this program show the lock from now on.
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
@@ -636,6 +638,7 @@ impl State {
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
             Command::Lid(closed) => self.lid_moved(closed),
+            Command::LidBegan(closed) => self.lid_began(closed),
             Command::Sleeps(true) => self.goes_to_sleep(0),
             Command::Sleeps(false) => self.woke(),
             Command::Lock(true) => _ = self.begin_lock(),

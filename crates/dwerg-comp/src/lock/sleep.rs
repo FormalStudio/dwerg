@@ -20,9 +20,9 @@ const ANSWERS: Duration = Duration::from_secs(5);
 /// A monitor can lose its link for so long and come back. Only then the closed lid is alone.
 const LOST: Duration = Duration::from_secs(3);
 
-/// For how long after the session has begun nothing comes of a lid that is closed already: a dock may have to light its
-/// monitors yet. logind has the same after each sleep (`HoldoffTimeoutSec`).
-pub(crate) const BEGINS: Duration = Duration::from_secs(30);
+/// For how long nothing comes of a lid that was closed before the session began: a dock may have to light its monitors yet.
+/// logind has the same after each sleep (`HoldoffTimeoutSec`).
+const BEGINS: Duration = Duration::from_secs(30);
 
 /// The press of the power button that wakes the machine can be heard once it is awake, and must not have it sleep again.
 const WAKES: Duration = Duration::from_secs(1);
@@ -44,11 +44,13 @@ pub(crate) struct Night {
 /// machine awake in a bag.
 #[derive(Default)]
 pub(crate) struct LidSwitch {
-    pub(crate) closed: bool,
+    closed: bool,
+    /// Whether it is closed has been heard. Until then logind cannot have it, or a machine in a slow dock would sleep.
+    is_known: bool,
     is_loginds: bool,
     /// There was a display that it does not cover.
     had_monitor: bool,
-    /// Until when one may still come, or come back.
+    /// Until when one may still come, or come back, while it is closed.
     waits: Option<(TimerId, Time)>,
 }
 
@@ -120,17 +122,31 @@ impl State {
     }
 
     /// What the lid is. False when that is no news.
-    pub(crate) fn lid_is(&mut self, closed: bool) -> bool {
+    fn lid_is(&mut self, closed: bool) -> bool {
         let is_news = std::mem::replace(&mut self.lid.closed, closed) != closed;
         if is_news {
             tracing::info!(closed, "the lid");
+            if let Some((timer, _)) = self.lid.waits.take() {
+                self.cancel(timer);
+            }
             self.set_outputs(self.backend.outputs());
         }
         is_news
     }
 
+    /// What the lid was when the session began. One that is closed already was not closed now.
+    pub fn lid_began(&mut self, closed: bool) {
+        self.lid_is(closed);
+        if closed {
+            self.lid_waits(BEGINS);
+        }
+        self.lid.is_known = true;
+        self.share_lid();
+    }
+
     /// The lid was closed or opened. Also when it is only said again.
     pub fn lid_moved(&mut self, closed: bool) {
+        self.lid.is_known = true;
         if self.lid_is(closed) && closed {
             let power = &self.settings.power;
             self.lid_does(if self.has_monitor() { power.lid_docked } else { power.lid });
@@ -150,10 +166,10 @@ impl State {
     /// came or went, and for other settings.
     pub(crate) fn share_lid(&mut self) {
         let has_monitor = self.has_monitor();
-        if std::mem::replace(&mut self.lid.had_monitor, has_monitor) && !has_monitor {
+        if std::mem::replace(&mut self.lid.had_monitor, has_monitor) && !has_monitor && self.lid.closed {
             self.lid_waits(LOST);
         }
-        let is_alone = !has_monitor && self.lid.waits.is_none();
+        let is_alone = self.lid.is_known && !has_monitor && self.lid.waits.is_none();
         let is_loginds = is_alone && self.settings.power.lid == Lid::Suspend;
         if std::mem::replace(&mut self.lid.is_loginds, is_loginds) == is_loginds {
             return;
@@ -165,14 +181,14 @@ impl State {
     }
 
     /// Nothing comes of a closed lid that is alone for so long.
-    pub(crate) fn lid_waits(&mut self, time: Duration) {
+    fn lid_waits(&mut self, time: Duration) {
         let until = self.now() + time;
         if self.lid.waits.is_some_and(|(_, other)| other >= until) {
             return;
         }
         let timer = self.after(time, |state| {
             state.lid.waits = None;
-            if state.lid.closed && !state.has_monitor() {
+            if !state.has_monitor() {
                 state.lid_does(state.settings.power.lid);
             }
             state.share_lid();

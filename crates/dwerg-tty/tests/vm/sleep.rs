@@ -282,7 +282,6 @@ fn a_closed_lid_without_a_monitor_has_the_machine_sleep_after_each_wake() {
     let mut lid = Device::lid("lid");
     run("udevadm", &["settle"]);
     card.plug(0, false);
-    std::thread::sleep(Duration::from_secs(20));
     until("logind has the lid", || (!inhibits("Dwerg", "handle-lid-switch")).then_some(()));
     assert!(!seat.report().locked.0);
     let mut before = sleeps();

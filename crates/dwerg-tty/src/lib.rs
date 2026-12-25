@@ -158,6 +158,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
         };
         if let Err(error) = state.open_devices(&seat, LibinputSessionInterface::from(session), switch) {
             tracing::error!(%error, "there are no keyboards and mice");
+            state.lid_began(false);
         }
     });
     handle
