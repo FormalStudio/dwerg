@@ -1,7 +1,7 @@
 //! Whether apps still answer. One is asked when the user does something with a window of its own, and never otherwise, so an
 //! app that nobody uses is not woken.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, io, os::fd::OwnedFd, time::Duration};
 
 use dwerg_layout::{Change, WindowId};
 use rustix::process::{Signal, pidfd_send_signal};
@@ -11,7 +11,7 @@ use smithay::{
         backend::{ClientId, DisconnectReason},
     },
     utils::SERIAL_COUNTER,
-    wayland::shell::xdg::ShellClient,
+    wayland::shell::{PingError, xdg::ShellClient},
 };
 
 use crate::{State, TimerId, state::ClientState};
@@ -21,16 +21,18 @@ const ANSWERS: Duration = Duration::from_secs(5);
 /// How long one that has answered is left alone.
 const RESTS: Duration = Duration::from_secs(1);
 
-/// An app that was asked, and the window it was about.
+/// An app that was asked.
 pub(super) struct Asked {
     client: ClientId,
     app: ShellClient,
-    window: WindowId,
+    /// Those of its windows that the user did something with since. While it is left alone, those since its answer.
+    windows: BTreeSet<WindowId>,
     since: Since,
 }
 
 enum Since {
     Waits(TimerId),
+    /// Until then it is left alone.
     Answered(TimerId),
     Hangs,
 }
@@ -38,52 +40,97 @@ enum Since {
 impl State {
     /// The user did something with a window.
     pub(crate) fn app_was_used(&mut self, window: WindowId) {
+        self.expect_answer(window, false);
+    }
+
+    /// Asks the app of a window, or does so when it was left alone long enough.
+    fn expect_answer(&mut self, window: WindowId, at_once: bool) {
         let client = self.xdg.surface(window).and_then(Resource::client).map(|client| client.id());
         let Some((app, client)) = self.xdg.client(window).zip(client) else { return };
-        if self.wm.asked_for_life.iter().any(|asked| asked.client == client) {
-            return;
+        let Some(at) = self.asked(&client) else { return self.ask_app(client, app, BTreeSet::from([window])) };
+        let asked = &mut self.wm.asked_for_life[at];
+        let is_new = asked.windows.insert(window);
+        match asked.since {
+            Since::Hangs if is_new => self.tell_shell(&[Change::Window(window)]),
+            Since::Answered(_) if at_once => self.ask_again(at),
+            _ => {}
         }
-        if app.send_ping(SERIAL_COUNTER.next_serial()).is_ok() {
+    }
+
+    fn asked(&self, client: &ClientId) -> Option<usize> {
+        self.wm.asked_for_life.iter().position(|asked| asked.client == *client)
+    }
+
+    fn ask_app(&mut self, client: ClientId, app: ShellClient, windows: BTreeSet<WindowId>) {
+        // It can still owe the answer to a question about a window that is gone.
+        let sent = app.send_ping(SERIAL_COUNTER.next_serial());
+        if matches!(sent, Ok(()) | Err(PingError::PingAlreadyPending(_))) {
             let since = Since::Waits(self.give_up_later(client.clone()));
-            self.wm.asked_for_life.push(Asked { client, app, window, since });
+            self.wm.asked_for_life.push(Asked { client, app, windows, since });
+        }
+    }
+
+    /// An app that has answered is asked about what was used since, if anything was.
+    fn ask_again(&mut self, at: usize) {
+        let Asked { client, app, windows, since } = self.wm.asked_for_life.swap_remove(at);
+        if let Since::Answered(timer) = since {
+            self.cancel(timer);
+        }
+        if !windows.is_empty() {
+            self.ask_app(client, app, windows);
         }
     }
 
     fn give_up_later(&mut self, client: ClientId) -> TimerId {
         self.after(ANSWERS, move |state| {
-            if let Some(asked) = state.wm.asked_for_life.iter_mut().find(|asked| asked.client == client) {
+            if let Some(at) = state.asked(&client) {
+                let asked = &mut state.wm.asked_for_life[at];
                 asked.since = Since::Hangs;
-                let window = asked.window;
-                state.tell_shell(&[Change::Window(window)]);
+                let windows = asked.windows.clone();
+                state.tell_hanging(windows);
             }
         })
+    }
+
+    /// They hang, or do not any more.
+    fn tell_hanging(&mut self, windows: BTreeSet<WindowId>) {
+        self.tell_shell(&windows.into_iter().map(Change::Window).collect::<Vec<_>>());
     }
 
     pub(crate) fn app_answers(&mut self, app: &ShellClient) {
         let Some(at) = self.wm.asked_for_life.iter().position(|asked| asked.app == *app) else { return };
         let of = self.wm.asked_for_life[at].client.clone();
-        let rests = self.after(RESTS, move |state| state.wm.asked_for_life.retain(|asked| asked.client != of));
+        let rests = self.after(RESTS, move |state| {
+            if let Some(at) = state.asked(&of) {
+                state.ask_again(at);
+            }
+        });
         let asked = &mut self.wm.asked_for_life[at];
-        let window = asked.window;
+        let windows = std::mem::take(&mut asked.windows);
         match std::mem::replace(&mut asked.since, Since::Answered(rests)) {
             Since::Waits(timer) | Since::Answered(timer) => self.cancel(timer),
-            Since::Hangs => self.tell_shell(&[Change::Window(window)]),
+            Since::Hangs => self.tell_hanging(windows),
         }
     }
 
     /// Whether a window's app has stopped to answer.
     pub(crate) fn hangs(&self, window: WindowId) -> bool {
-        self.wm.asked_for_life.iter().any(|asked| asked.window == window && matches!(asked.since, Since::Hangs))
+        self.wm
+            .asked_for_life
+            .iter()
+            .any(|asked| asked.windows.contains(&window) && matches!(asked.since, Since::Hangs))
     }
 
     /// The user gives the app more time.
     pub(crate) fn wait_for_window(&mut self, window: WindowId) {
-        let hangs = |asked: &Asked| asked.window == window && matches!(asked.since, Since::Hangs);
+        let hangs = |asked: &Asked| asked.windows.contains(&window) && matches!(asked.since, Since::Hangs);
         let Some(at) = self.wm.asked_for_life.iter().position(hangs) else { return };
         // It still has the question before it.
         let timer = self.give_up_later(self.wm.asked_for_life[at].client.clone());
-        self.wm.asked_for_life[at].since = Since::Waits(timer);
-        self.tell_shell(&[Change::Window(window)]);
+        let asked = &mut self.wm.asked_for_life[at];
+        asked.since = Since::Waits(timer);
+        let windows = asked.windows.clone();
+        self.tell_hanging(windows);
     }
 
     /// The user has given up on the app of a window.
@@ -103,16 +150,19 @@ impl State {
     /// Asks a window to close.
     pub(crate) fn close_window(&mut self, window: WindowId) {
         self.xdg.close(window);
-        self.app_was_used(window);
+        self.expect_answer(window, true);
     }
 
     /// A window is gone.
     pub(crate) fn forget_asked(&mut self, window: WindowId) {
-        while let Some(at) = self.wm.asked_for_life.iter().position(|asked| asked.window == window) {
-            match self.wm.asked_for_life.swap_remove(at).since {
-                Since::Waits(timer) | Since::Answered(timer) => self.cancel(timer),
-                Since::Hangs => {}
-            }
+        let Some(at) = self.wm.asked_for_life.iter().position(|asked| asked.windows.contains(&window)) else { return };
+        let asked = &mut self.wm.asked_for_life[at];
+        asked.windows.remove(&window);
+        if asked.windows.is_empty()
+            && let Since::Waits(_) | Since::Hangs = asked.since
+            && let Since::Waits(timer) = self.wm.asked_for_life.swap_remove(at).since
+        {
+            self.cancel(timer);
         }
     }
 }
