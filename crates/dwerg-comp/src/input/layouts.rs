@@ -120,6 +120,7 @@ impl State {
             .into_iter()
             .filter_map(|(window, layout)| Some((window, used.place(&before, layout)?)))
             .collect();
+        self.input.before_lock = self.input.before_lock.map(|layout| used.place(&before, layout).unwrap_or(0));
         let layout = used.place(&before, self.input.layout).unwrap_or(0);
         let locks =
             ModifiersState { caps_lock: locks.caps_lock, num_lock: locks.num_lock, ..keyboard.modifier_state() };
@@ -192,8 +193,21 @@ impl State {
         }
     }
 
+    /// The lock begins with the first layout, whatever was typed with before, and the session goes on with its own.
+    pub(crate) fn layout_of_lock(&mut self, locked: bool) {
+        if locked {
+            self.input.before_lock = Some(self.input.layout);
+            self.set_layout(0);
+        } else if let Some(layout) = self.input.before_lock.take() {
+            self.set_layout(layout);
+        }
+    }
+
     /// Another window may be in use, which has its own layout when the settings say so.
     pub(crate) fn layout_follows_window(&mut self) {
+        if self.is_locked() {
+            return;
+        }
         let window = self.desktop.layout().focus();
         let Some(window) = window.filter(|window| self.input.window != Some(*window)) else { return };
         let before = self.input.window.replace(window);

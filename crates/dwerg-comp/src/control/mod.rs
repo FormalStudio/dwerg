@@ -29,7 +29,7 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State,
+    Error, FrameRecord, State, Timings,
     access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
@@ -102,8 +102,12 @@ pub enum Command {
     },
     /// Draw the pointer from now on, which is otherwise left out so that pictures are easy to compare.
     ShowPointer,
-    /// Give programs no picture of the screen, or give them pictures again.
+    /// Lock the session without starting a process for it, or unlock it as only that can otherwise.
     Lock(bool),
+    /// Lock the session as a key does.
+    AskLock,
+    /// Have this program show the lock from now on.
+    LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
@@ -366,6 +370,10 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
+    /// The lock's process.
+    pub lock: Option<u32>,
+    /// Whether the session is locked, and whether every output has shown that.
+    pub locked: (bool, bool),
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -390,6 +398,8 @@ pub struct Report {
     pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
+    pub timings: Vec<(u32, Timings)>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
@@ -610,7 +620,12 @@ impl State {
             }
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
-            Command::Lock(locked) => self.lock_captures(locked),
+            Command::AskLock => self.lock(),
+            Command::Lock(true) => _ = self.begin_lock(),
+            Command::Lock(false) => self.end_lock(),
+            Command::LockProgram(command) => {
+                self.set_lock_program(command.into_iter().map(Into::into).collect());
+            }
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
@@ -729,6 +744,8 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
+            lock: self.lock_pid(),
+            locked: (self.is_locked(), self.shows_lock()),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
@@ -740,6 +757,7 @@ impl State {
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
+            timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

@@ -30,7 +30,7 @@ pub(crate) enum Pinch {
 
 impl State {
     fn has_gestures(&self, fingers: u32) -> bool {
-        (3..=4).contains(&fingers) && self.shell_modal().is_none()
+        (3..=4).contains(&fingers) && !self.is_modal()
     }
 
     /// This many fingers began to move apart, together or around each other.
@@ -69,7 +69,7 @@ impl State {
     }
 
     /// They were lifted, or it is something else now.
-    pub(super) fn pinch_ended(&mut self, cancelled: bool) {
+    pub(crate) fn pinch_ended(&mut self, cancelled: bool) {
         match self.input.pinch.take() {
             Some(Pinch::Overview(_)) => _ = self.desktop_swipe_ended(cancelled),
             Some(Pinch::Runs(action, scale)) => {

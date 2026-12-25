@@ -1,0 +1,4 @@
+#%PAM-1.0
+# A finger at the lock, beside the password. The reader waits for as long as the session is locked, for three tries.
+auth       required  pam_fprintd.so timeout=-1
+account    required  pam_permit.so

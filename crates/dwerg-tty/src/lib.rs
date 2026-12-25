@@ -299,6 +299,7 @@ fn driver(card: &DrmDeviceFd) -> String {
 /// Writes down what the displays did so far.
 fn tell_report(state: &mut State) {
     let scanouts: Vec<_> = state.scanouts().collect();
+    let mut timings: BTreeMap<_, _> = state.timings().collect();
     let Some(tty) = state.backend::<Tty>() else { return };
     tty.report.realtime = priority::is_raised();
     tty.report.displays.clear();
@@ -306,6 +307,7 @@ fn tell_report(state: &mut State) {
         let mut display = screen.did.clone();
         let own = scanouts.iter().filter(|(output, ..)| *output == screen.info.id);
         display.scanout = own.map(|(_, row, frames)| (format!("{row:?}"), *frames)).collect();
+        display.timings = timings.remove(&screen.info.id).unwrap_or_default();
         tty.report.displays.insert(screen.info.name.clone(), display);
     }
     match tty.report.write() {
@@ -637,7 +639,8 @@ impl Tty {
             self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
             let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
             let kind = if flight.tears { clock - Kind::Vsync } else { clock };
-            news.presented.push((output, Presented { at, sequence, kind, seen: true }));
+            let made = Some(flight.made(at));
+            news.presented.push((output, Presented { at, sequence, kind, seen: true, made }));
         } else {
             tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
             self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
@@ -696,7 +699,7 @@ impl Drop for Tty {
 
 /// Of a frame that nobody sees.
 fn unseen() -> Presented {
-    Presented { at: now(), sequence: 0, kind: Kind::empty(), seen: false }
+    Presented { at: now(), sequence: 0, kind: Kind::empty(), seen: false, made: None }
 }
 
 impl Backend for Tty {
@@ -807,6 +810,7 @@ impl Backend for Tty {
 
     fn lock(&mut self) {
         self.lock.raise();
+        self.card.displays.screens_mut().for_each(|screen| screen.locks = true);
     }
 
     fn power(&mut self, output: OutputId, on: bool) {

@@ -3,14 +3,14 @@
 use std::{collections::VecDeque, time::Duration};
 
 use dwerg_anim::Time;
-use dwerg_protocol::server::dwerg_desktop_v1::{DwergDesktopV1, Question as Wire};
+use dwerg_protocol::server::dwerg_desktop_v1::{Answer, DwergDesktopV1, Question as Wire};
 use dwerg_settings::Action;
-use smithay::reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface};
+use smithay::reexports::wayland_server::{Client, Resource, backend::ClientId, protocol::wl_surface::WlSurface};
 
-use super::{Kind, Program};
+use super::{Grants, Kind, Program, app_of, sandboxed_as};
 use crate::{State, state::ClientState};
 
-/// How often the user is asked for one program in [`A_WHILE`] without an answer. One that says another id each time or
+/// How often the user is asked for one program in [`A_WHILE`] without saying yes. One that says another id each time or
 /// connects anew could fill the screen with questions otherwise.
 const MOST_ASKED: usize = 3;
 const A_WHILE: Duration = Duration::from_secs(600);
@@ -20,6 +20,8 @@ const A_WHILE: Duration = Duration::from_secs(600);
 pub(crate) enum About {
     /// To have all keys, those of the desktop too.
     Shortcuts,
+    /// To draw over others, and to see which game runs.
+    Overlays,
 }
 
 /// Who asks: an app by its id, or the client of one that says none. Any program can call itself what it likes, so an answer
@@ -46,7 +48,17 @@ struct Question {
     about: About,
     who: Who,
     program: Program,
-    surface: WlSurface,
+    client: ClientId,
+    /// What it is asked for, when that is not the whole app.
+    surface: Option<WlSurface>,
+}
+
+/// What the user said.
+enum Said {
+    Yes,
+    No,
+    /// Nothing yet, but not in this run of the app, whose clients these are.
+    Closed(Vec<ClientId>),
 }
 
 /// The questions, and what was answered in this session.
@@ -56,42 +68,75 @@ pub(crate) struct Questions {
     /// The first one is open.
     all: VecDeque<Question>,
     /// The settings come before these.
-    answers: Vec<(About, Who, bool)>,
-    /// The programs that asked in the last while and have no answer, each as often as it did.
+    answers: Vec<(About, Who, Said)>,
+    /// The programs that asked in the last while and have no yes, each as often as it did.
     asked: Vec<(Program, Time)>,
     /// Who was not asked about last, since that was too often.
     refused: Option<Who>,
+    /// The connections of apps in a sandbox.
+    sandboxed: Vec<(String, ClientId)>,
 }
 
 impl State {
     /// Whether the user lets the app of a surface do this. One who has not said gets the question.
     pub(crate) fn is_allowed(&mut self, about: About, surface: &WlSurface) -> bool {
-        let Some(who) = self.who(surface) else { return false };
+        let Some((who, client)) = self.who(surface).zip(surface.client()) else { return false };
+        self.said(about, &who).unwrap_or_else(|| {
+            self.ask_about(about, who, &client, Some(surface));
+            false
+        })
+    }
+
+    /// Whether the user has let the app of a surface do this. Nobody is asked.
+    pub(crate) fn has_yes(&self, about: About, surface: &WlSurface) -> bool {
+        self.who(surface).is_some_and(|who| self.said(about, &who) == Some(true))
+    }
+
+    /// Asks whether a sandboxed app may have the globals for overlays, unless the user has said so already. Any other
+    /// app has them.
+    pub(crate) fn ask_about_overlays(&mut self, client: &Client) {
+        let Some(who) = sandboxed_as(client).filter(|id| !id.is_empty()).map(Who::Vouched) else { return };
+        if self.said(About::Overlays, &who).is_none() {
+            self.ask_about(About::Overlays, who, client, None);
+        }
+    }
+
+    /// What the user has said of this, in the settings or to a question.
+    fn said(&self, about: About, who: &Who) -> Option<bool> {
         let set = who.id().and_then(|id| self.settings.apps.get(id)).and_then(|app| match about {
             About::Shortcuts => app.all_keys,
+            About::Overlays => app.overlays,
         });
+        let mut answers = self.access.questions.answers.iter();
+        let answer = answers.find(|(of, by, _)| (*of, by) == (about, who)).map(|(.., said)| said);
+        set.or_else(|| match answer? {
+            Said::Yes => Some(true),
+            Said::No => Some(false),
+            Said::Closed(run) => run.iter().any(|client| self.is_connected(client)).then_some(false),
+        })
+    }
+
+    fn is_connected(&self, client: &ClientId) -> bool {
+        self.display.backend_handle().get_client_data(client.clone()).is_ok()
+    }
+
+    fn ask_about(&mut self, about: About, who: Who, client: &Client, surface: Option<&WlSurface>) {
         let now = self.now();
-        let Questions { all, answers, asked, refused, .. } = &mut self.access.questions;
-        let said = answers.iter().find(|(of, by, _)| (*of, by) == (about, &who)).map(|(.., yes)| *yes);
-        if let Some(yes) = set.or(said) {
-            return yes;
-        }
+        let Questions { all, asked, refused, .. } = &mut self.access.questions;
+        let Some(program) = client.get_data::<ClientState>().and_then(|data| data.kind.program()) else { return };
         if all.iter().any(|one| (one.about, &one.who) == (about, &who)) {
-            return false;
+            return;
         }
-        let client = surface.client();
-        let data = client.as_ref().and_then(|client| client.get_data::<ClientState>());
-        let Some(program) = data.and_then(|data| data.kind.program()) else { return false };
         asked.retain(|(_, at)| now - *at < A_WHILE);
         if asked.iter().filter(|(of, _)| of == program).count() < MOST_ASKED {
             asked.push((program.clone(), now));
-            all.push_back(Question { serial: 0, about, who, program: program.clone(), surface: surface.clone() });
+            let (program, client) = (program.clone(), client.id());
+            all.push_back(Question { serial: 0, about, who, program, client, surface: surface.cloned() });
             self.ask_next();
         } else if refused.as_ref() != Some(&who) {
             tracing::warn!(?about, ?who, ?program, "the user is not asked, since this program has asked too often");
             *refused = Some(who);
         }
-        false
     }
 
     /// Nothing for what no app is.
@@ -105,21 +150,34 @@ impl State {
         Some(if who.id().is_some_and(String::is_empty) { Who::Client(client.id()) } else { who })
     }
 
-    /// Asks the first one, if there is one and nothing is asked already.
+    /// Asks the first one there can be a question about now, if none is open.
     fn ask_next(&mut self) {
+        let layout = self.desktop.layout();
         let Questions { last, all, .. } = &mut self.access.questions;
-        if let Some(first) = all.front_mut().filter(|first| first.serial == 0) {
+        if all.is_empty() || all.iter().any(|one| one.serial != 0) {
+            return;
+        }
+        // An app may ask for overlays at any moment, also in the middle of a game.
+        let plays = layout.windows().any(|window| window.state.fullscreen && layout.is_over_panel(window.id));
+        let next = all.iter().position(|one| one.about != About::Overlays || !plays);
+        if let Some(mut next) = next.and_then(|at| all.remove(at)) {
             *last += 1;
-            first.serial = *last;
+            next.serial = *last;
+            all.push_front(next);
             self.shell_desktops().for_each(|to| self.send_question(to));
         }
     }
 
     /// The open question, for a shell that hears of it now. None in the lock, which asks again when it ends.
     pub(crate) fn send_question(&self, to: &DwergDesktopV1) {
-        if let Some(Question { serial, about, who, .. }) = self.access.questions.all.front() {
+        if self.is_locked() {
+            return;
+        }
+        let open = self.access.questions.all.front().filter(|first| first.serial != 0);
+        if let Some(Question { serial, about, who, .. }) = open {
             let about = match about {
                 About::Shortcuts => Wire::Shortcuts,
+                About::Overlays => Wire::Overlays,
             };
             let id = who.id().cloned().unwrap_or_default();
             let vouched = matches!(who, Who::Vouched(_));
@@ -128,40 +186,80 @@ impl State {
         }
     }
 
-    fn withdraw(&mut self, about: About, surface: &WlSurface) {
+    fn withdraw_where(&mut self, is: impl Fn(&Question) -> bool) {
         let all = &mut self.access.questions.all;
-        let Some(at) = all.iter().position(|one| one.about == about && one.surface == *surface) else { return };
+        let Some(at) = all.iter().position(is) else { return };
         if let Some(gone) = all.remove(at).filter(|gone| gone.serial != 0) {
             self.shell_desktops().for_each(|to| to.question_gone(gone.serial));
             self.ask_next();
         }
     }
 
-    /// The surface that asked is gone.
-    pub(crate) fn withdraw_for_the_dead(&mut self) {
-        while let Some(gone) = self.access.questions.all.iter().find(|one| !one.surface.is_alive()) {
-            let (about, surface) = (gone.about, gone.surface.clone());
-            self.withdraw(about, &surface);
+    /// Withdraws what was asked for something that is gone, and asks what had to wait. Once for each turn of the event
+    /// loop.
+    pub(crate) fn look_at_questions(&mut self) {
+        let clients = self.display.backend_handle();
+        let is_gone = |one: &Question| match &one.surface {
+            Some(surface) => !surface.is_alive(),
+            None => clients.get_client_data(one.client.clone()).is_err(),
+        };
+        while self.access.questions.all.iter().any(is_gone) {
+            self.withdraw_where(is_gone);
         }
+        self.ask_next();
     }
 
     /// The user has answered.
-    pub(crate) fn answered(&mut self, serial: u32, yes: bool) {
+    pub(crate) fn answered(&mut self, serial: u32, answer: Answer) {
         let all = &mut self.access.questions.all;
-        let Some(Question { about, who, program, .. }) =
+        let Some(Question { about, who, program, client, .. }) =
             all.pop_front_if(|first| first.serial == serial && serial != 0)
         else {
             return;
         };
-        let clients = self.display.backend_handle();
-        let is_there =
-            |who: &Who| if let Who::Client(id) = who { clients.get_client_data(id.clone()).is_ok() } else { true };
-        let Questions { answers, asked, .. } = &mut self.access.questions;
-        if let Some(at) = asked.iter().position(|(of, _)| *of == program) {
+        let asked = &mut self.access.questions.asked;
+        if answer == Answer::Allow
+            && let Some(at) = asked.iter().position(|(of, _)| *of == program)
+        {
             asked.remove(at);
         }
-        answers.retain(|(_, who, _)| is_there(who));
-        answers.push((about, who, yes));
+        let mut answers = std::mem::take(&mut self.access.questions.answers);
+        answers.retain(|(_, who, _)| if let Who::Client(id) = who { self.is_connected(id) } else { true });
+        // There is one before only of a question that was closed.
+        let before = answers.extract_if(.., |(of, by, _)| (*of, &*by) == (about, &who)).count();
+        let said = match answer {
+            Answer::Allow => Said::Yes,
+            Answer::Closed if before == 0 => Said::Closed(self.run_of(client)),
+            _ => Said::No,
+        };
+        answers.push((about, who, said));
+        self.access.questions.answers = answers;
+        self.grant();
         self.ask_next();
+    }
+
+    /// A client has connected.
+    pub(crate) fn remember_client(&mut self, client: ClientId, kind: &Kind) {
+        let mut all = std::mem::take(&mut self.access.questions.sandboxed);
+        all.retain(|(_, client)| self.is_connected(client));
+        all.extend(app_of(kind).filter(|id| !id.is_empty()).map(|id| (id, client)));
+        self.access.questions.sandboxed = all;
+    }
+
+    /// The clients that end with the app of this one. Of those in a sandbox all are known.
+    fn run_of(&self, client: ClientId) -> Vec<ClientId> {
+        let all = &self.access.questions.sandboxed;
+        let Some((app, _)) = all.iter().find(|(_, own)| *own == client) else { return vec![client] };
+        all.iter().filter(|(of, _)| of == app).map(|(_, client)| client.clone()).collect()
+    }
+
+    /// Lets clients have what the settings and the answers say.
+    pub(crate) fn grant(&mut self) {
+        let answers = self.access.questions.answers.iter();
+        let asked = answers.filter_map(|(_, who, _)| if let Who::Vouched(id) = who { Some(id) } else { None });
+        let mut overlays: Vec<_> = self.settings.apps.keys().chain(asked).cloned().collect();
+        overlays.retain(|id| self.said(About::Overlays, &Who::Vouched(id.clone())) == Some(true));
+        let programs = self.settings.privacy.allowed_programs.clone();
+        self.access.set_grants(&self.display, Grants { programs, overlays });
     }
 }

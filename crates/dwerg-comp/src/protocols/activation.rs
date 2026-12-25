@@ -87,7 +87,7 @@ impl State {
     /// Whether the user is using a client: it has the keyboard, or was pressed on last and the serial it gives is of that.
     fn is_in_use(&self, client: &ClientId, serial: Option<Serial>) -> bool {
         let focus = self.keyboard_focus().and_then(|surface| surface.client());
-        let pressed = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
+        let pressed = self.pressed().filter(|pressed| pressed.clients.contains(client));
         // The shell can give any window the focus, so its word is enough.
         self.is_shell(client)
             || focus.is_some_and(|focus| focus.id() == *client)

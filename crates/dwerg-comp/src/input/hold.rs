@@ -183,11 +183,13 @@ impl State {
         self.input.hold.as_ref().is_some_and(|held| held.at.is_some())
     }
 
-    /// Whether an app may keep the pointer in a surface: its window has the keyboard, and no menu of somebody else is open.
+    /// Whether an app may keep the pointer in a surface: its window has the keyboard, no menu of somebody else
+    /// is open, and the session is not locked.
     fn may_hold(&self, surface: &WlSurface) -> bool {
         let of = |surface: &WlSurface| self.surfaces.in_root(surface, Point::default()).map(|(root, _)| root);
         let focus = self.keyboard_focus();
-        self.desktop.view() == View::Desktop
+        !self.is_locked()
+            && self.desktop.view() == View::Desktop
             && !self.drags()
             && self.menus_let(surface)
             && focus.as_ref().and_then(of).is_some_and(|focus| of(surface) == Some(focus))
