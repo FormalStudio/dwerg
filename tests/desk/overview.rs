@@ -4,7 +4,7 @@ mod closing;
 mod growth;
 mod hands;
 mod motion;
-mod restart;
+pub mod restart;
 mod shows;
 pub mod wallpaper;
 

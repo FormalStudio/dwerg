@@ -112,19 +112,6 @@ table! {
         },
     }
 
-    /// Mice, as far as GTK's apps look at them. The compositor has nothing to do with these.
-    pub struct Mouse {
-        /// Whether the middle button pastes what is selected.
-        pub middle_click_paste: bool = false => Pointing / Shown: "Middle Click Paste" {
-            words: "primary selection clipboard button", gnome: &["org.gnome.desktop.interface gtk-enable-primary-paste"],
-        },
-        /// How long after the first click a second one makes a double click.
-        pub double_click: u32 = 400 => Pointing / Advanced: "Double Click Time" {
-            range: Some((100., 1000.)), unit: "ms", words: "delay speed button",
-            gnome: &["org.gnome.desktop.peripherals.mouse double-click"],
-        },
-    }
-
     /// Workspaces.
     pub struct Workspaces {
         /// How many there are, or `dynamic` for one more than are in use.

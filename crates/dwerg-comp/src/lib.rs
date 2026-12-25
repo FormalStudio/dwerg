@@ -10,6 +10,7 @@
 //! | [`surface`] | `wl_surface` trees as pictures and nodes | 1C |
 //! | [`shell`] | The compositor's side of the role protocol | 1C |
 //! | [`xdg`] | Windows and their popups | 1C |
+//! | [`input`] | Key bindings, gestures, the corner, layouts | 2B |
 //! | [`seat`] | Keyboard, pointer, focus, the caret | 1C |
 //! | [`sync`] | Commits that wait for their buffer | 1H |
 //! | [`fifo`] | Commits that wait for their turn | 1H |
@@ -32,6 +33,7 @@ pub mod control;
 pub mod desktop;
 pub mod fifo;
 mod frame;
+pub mod input;
 pub mod latch;
 pub mod layers;
 pub mod output;

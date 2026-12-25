@@ -36,5 +36,9 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 
+[dev-dependencies]
+libc.workspace = true
+dwerg-settings.workspace = true
+
 [lints]
 workspace = true

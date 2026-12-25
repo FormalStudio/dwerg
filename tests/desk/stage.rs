@@ -47,7 +47,7 @@ pub struct Scene<'a> {
     pub windows: &'a [&'a str],
     /// Variables of the shell, like `NAME=value`.
     pub environment: &'a [&'a str],
-    /// What has the keyboard: nothing, `focus-bar`, `focus-layouts` or `focus-dash`.
+    /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
 }
 

@@ -55,7 +55,17 @@ mod tests {
     fn guides_for_gnome_and_plain_words_find_a_setting() {
         for (text, key) in [
             ("button-layout", "windows.buttons"),
-            ("minimize", "windows.buttons"),
+            ("minimize", "keys.minimise"),
+            ("minimize button", "windows.buttons"),
+            ("gsettings set org.gnome.desktop.wm.keybindings close \"['<Super>q']\"", "keys.close"),
+            ("gsettings set org.gnome.mutter overlay-key ''", "keys.super"),
+            ("/org/gnome/settings-daemon/plugins/media-keys/volume-up-static", "keys.volume-up"),
+            (
+                "dconf write /org/gnome/desktop/peripherals/touchpad/click-method \"'areas'\"",
+                "touchpad.secondary-click",
+            ),
+            ("gsettings set org.gnome.desktop.input-sources xkb-options \"['caps:escape']\"", "keyboard.options"),
+            ("tile left", "keys.tile-left"),
             ("title bar buttons", "windows.buttons"),
             ("org.gnome.desktop.interface color-scheme", "appearance.style"),
             ("DARK", "appearance.style"),

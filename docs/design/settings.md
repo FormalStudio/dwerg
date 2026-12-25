@@ -92,7 +92,13 @@ after every session**:
 `just gnome` runs the tests of this with the real `dconf`, on a bus of its own in a container.
 
 **The import** (`dwerg-import`) reads what the user has set in GNOME and what the distribution has set in place of GNOME's defaults, prints it as a settings file, and names
-what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of.
+what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
+a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
+
+* A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
+* Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
+* `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.
+* Of the input sources the first four layouts are taken. Input methods are not, and are named.
 
 ## The settings
 
@@ -143,8 +149,12 @@ what is not taken over. With `--write` it prints each key that changes and then 
 | `keyboard.repeat`, `.repeat-delay`, `.repeat-rate` | switch, ms, per second | true, 500, 33 | s | S | |
 | `keyboard.num-lock` | `"remember"`, `"on"`, `"off"` | `"remember"` | a | G | |
 | `keys.<action>` | list of shortcuts | [GNOME's](../research/gnome/windows.md#keys) | s | S G | read |
-| `[[keys.command]]` | name, shortcut, command | none | s | S | never |
-| `keys.super` | action for a tap of Super | `"overview"` | s | G T | never |
+| `[[keys.command]]` | name, shortcut, command as a text, split into words like a shell does | none | s | S | never |
+| `keys.super` | action for a tap of Super, or `"none"` | `"overview"` | s | G T | never |
+| `keys.super-right` | the same for the right one | as `keys.super` | s | G | never |
+
+**A command is a program and its words, and no shell reads it.** A text is split by a shell's rules for quotes, as GNOME does with its custom shortcuts, so theirs mean the same after the import: `"foot -e 'my editor'"`.
+`~`, `$HOME`, `|` and `>` are plain letters. Who wants them writes `"sh -c '...'"`.
 
 **Every binding is in `keys`**, those that GNOME keeps in four schemas and those of plugins too. An empty list removes one. Two actions on one shortcut
 are shown on both rows, and the second stays unbound. An action can be for free windows or for tiles only, and two such actions may share a shortcut: Super+Left puts a free window at the left and moves the focus among tiles. A plugin's default shortcut has to hold Super, or Ctrl and Alt, else it stays unbound.
@@ -419,7 +429,7 @@ Read from GNOME Tweaks 49.0, `gtweak/tweaks/`.
 | Fonts | Interface, Document, Monospace text | `fonts.*` |
 | | Hinting, Antialiasing, Scaling Factor | `fonts.hinting`, `.antialiasing`, `.scale` |
 | Keyboard | Show Extended Input Sources | **no switch**: the list has all, the common ones first |
-| | Overview Shortcut (left or right Super) | `keys.super`, which takes one side too |
+| | Overview Shortcut (left or right Super) | `keys.super` and `keys.super-right` |
 | | Additional Layout Options | `keyboard.options` |
 | | Emacs Input | **no**, a GTK 3 setting that GTK 4 ignores |
 | Mouse and touchpad | Middle Click Paste | `mouse.middle-click-paste` |

@@ -9,6 +9,7 @@ use toml::Value;
 
 use crate::{
     font, gnome,
+    keys::{HotCorner, SCROLL},
     record::{Colour, Either, Plugin, Waits, choices, table},
 };
 
@@ -191,6 +192,15 @@ table! {
         pub icon_size: Option<u32> = None => Bar / Shown: "Icon Size" { range: Some((24., 96.)), unit: "px", words: "dash" },
     }
 
+    /// The overview.
+    pub struct Overview {
+        /// The corner of a display that opens it when the pointer is pushed into it.
+        pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Shown: "Hot Corner" {
+            words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "top-left" } else { "off" }.into())),
+        },
+    }
+
     /// Who may do what others may not.
     pub struct Privacy {
         /// Programs that may record the screen, type and read the clipboard, by the full path of their file.
@@ -209,6 +219,12 @@ table! {
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
         /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
         pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame" },
+        /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
+        pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
+            words: "game mouse confine fullscreen",
+        },
+        /// How far it scrolls, as a factor on what others do.
+        pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
     }
 }
 

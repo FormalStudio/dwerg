@@ -25,6 +25,7 @@ mod edit;
 mod font;
 mod gnome;
 mod gtk;
+pub mod keys;
 mod list;
 mod parse;
 mod pins;
@@ -44,6 +45,7 @@ use toml::Value;
 pub use check::Mistake;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back};
+pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
@@ -52,10 +54,10 @@ pub use record::{
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, PICTURES, Picture,
-    Privacy, Scheme,
+    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, Overview, PICTURES,
+    Picture, Privacy, Scheme,
 };
-pub use system::{Dynamic, Lock, Mouse, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
+pub use system::{Dynamic, Lock, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
 pub use windows::{Button, ButtonSet, Gnome, Side, TitleBar, Windows};
 pub use write::{NotWritten, write};
@@ -116,8 +118,22 @@ record::table! {
         pub lock: Lock,
         /// Sound.
         pub sound: Sound,
+        /// The overview.
+        pub overview: Overview,
+        /// The key bindings.
+        pub keys: Keys,
+        /// Keyboards.
+        pub keyboard: Keyboard,
+        /// Gestures on a touchpad.
+        pub gestures: Gestures,
+        /// Touchpads.
+        pub touchpad: Touchpad,
         /// Mice.
         pub mouse: Mouse,
+        /// Pointing sticks.
+        pub pointing_stick: PointingStick,
+        /// Single devices.
+        pub input: Input,
     }
 }
 
@@ -245,6 +261,22 @@ pub(crate) mod tests {
         let told: Vec<_> = mistakes.iter().map(|mistake| (&mistake.origin, &*mistake.key, mistake.line)).collect();
         let [z, a] = ["z", "a"].map(|name| Origin::Plugin(name.into()));
         assert_eq!(told, [(&z, "privacy.allowed-programs", Some(4)), (&a, "motion.reduced", Some(4))]);
+    }
+
+    #[test]
+    fn a_plugin_binds_no_program_and_changes_no_key() {
+        let calm = Origin::Plugin("calm".into());
+        for text in [
+            "[[keys.command]]\nshortcut = \"Super+x\"\ncommand = \"foot\"",
+            "keys.super = \"none\"",
+            "keys.super-right = \"none\"",
+            "keys.close = []",
+        ] {
+            let layers = [(calm.clone(), text.to_owned())];
+            let (settings, mistakes) = Settings::from_layers(layers, &Settings::default());
+            assert_eq!(settings.keys, Settings::default().keys, "{text}");
+            assert!(matches!(&mistakes[..], [one] if one.error == "a plugin may not set it"), "{text}: {mistakes:?}");
+        }
     }
 
     #[test]
