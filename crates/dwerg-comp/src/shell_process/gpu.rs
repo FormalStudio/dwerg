@@ -30,7 +30,7 @@ struct Card {
 }
 
 /// What the shell's environment needs so that it only opens the integrated GPU. Nothing on a machine with one.
-pub(super) fn environment() -> Vec<(&'static str, String)> {
+pub(crate) fn environment() -> Vec<(&'static str, String)> {
     let cards = cards(Path::new(CARDS)).unwrap_or_else(|error| {
         tracing::warn!(%error, "the shell may open every GPU");
         Vec::new()

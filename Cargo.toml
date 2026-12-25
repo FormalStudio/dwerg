@@ -17,6 +17,7 @@ dwerg-scene = { path = "crates/dwerg-scene" }
 dwerg-render = { path = "crates/dwerg-render" }
 dwerg-protocol = { path = "crates/dwerg-protocol" }
 dwerg-comp = { path = "crates/dwerg-comp" }
+dwerg-bus = { path = "crates/dwerg-bus" }
 dwerg-tty = { path = "crates/dwerg-tty" }
 dwerg-ui = { path = "crates/dwerg-ui" }
 dwerg-shell = { path = "crates/dwerg-shell" }
@@ -53,8 +54,9 @@ jxl-oxide = { version = "0.12.6", default-features = false }
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
+pam-sys2 = "1"
 png = "0.18"
-rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "mm", "net", "param", "process", "stdio", "thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 shlex = "2"
@@ -75,6 +77,7 @@ wayland-scanner = "0.31"
 wayland-server = { version = "0.31", features = ["libwayland_1_23"] }
 xcursor = "0.3"
 zbus = { version = "5", default-features = false, features = ["async-io"] }
+zeroize = "1"
 
 [workspace.lints.rust]
 unused_must_use = "deny"
@@ -114,12 +117,13 @@ dwerg-tty = [
   "dwerg-comp", "dwerg-render", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json",
   "thiserror", "tracing", "zbus",
 ]
-dwerg = ["dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
+dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
+dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",
-  "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "clap", "tracing", "tracing-subscriber", "uuid", "wayland-client",
-  "wayland-protocols",
+  "nd-gpui", "nd-theme", "nd-adwaita", "nd-icons", "anyhow", "async-io", "clap", "libc", "pam-sys2", "rustix", "tracing",
+  "tracing-subscriber", "uuid", "wayland-client", "wayland-protocols", "zeroize",
 ]
 dwerg-services = [
   "async-io", "chrono", "rustix", "zbus", "tracing", "thiserror", "serde",
@@ -142,9 +146,10 @@ dwerg-test = [
 # drm-ffi 0.9.1 overruns a list that grows while it is read, as that of the framebuffers does when two threads use a card. It
 # goes when a release has the fix: https://github.com/Smithay/drm-rs/issues/256
 drm-ffi = { path = "vendor/drm-ffi" }
-# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only.
-wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
-wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "b3c0422985f438244d8b116b8e5301af12fc39cd" }
+# FormalSnake's wayland-rs catches a panic at the dispatch boundary and ends that client only. It also asks a global's filter
+# before a global made later is announced to the clients there are.
+wayland-backend = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
+wayland-sys = { git = "https://github.com/FormalSnake/wayland-rs", rev = "a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31" }
 # GPUI with NativeDesktop's patches, among them the one that lets the shell give a window its role.
 gpui-pre = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }
 gpui-pre-apple = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1560da335568c3cca76725cf35815d0bafe5924e" }

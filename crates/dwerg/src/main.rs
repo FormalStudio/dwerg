@@ -4,6 +4,7 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
+use dwerg_bus::Places;
 use dwerg_comp::{
     ClockKind, Compositor, Options,
     backend::{
@@ -31,6 +32,9 @@ struct Arguments {
     /// The shell's program with its arguments, or nothing for no shell.
     #[arg(long, num_args = 0.., allow_hyphen_values = true, default_value = "dwerg-shell")]
     shell: Vec<OsString>,
+    /// The program that shows the lock when it is started with `--lock`, before `--shell`.
+    #[arg(long, default_value = "dwerg-shell")]
+    lock: OsString,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -48,18 +52,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
-    let Arguments { backend, output, socket, wallpaper, shell } = Arguments::parse();
+    let Arguments { backend, output, socket, wallpaper, shell, lock } = Arguments::parse();
     let pointer = !matches!(backend, Backend::Nested);
     let settings = dwerg_settings::user_file(|name| std::env::var_os(name));
     let kept = dwerg_settings::kept_file(|name| std::env::var_os(name));
     let wallpapers =
         dwerg_settings::cache_folder(|name| std::env::var_os(name)).map(|folder| folder.join("wallpapers"));
-    let options = Options { socket, pointer, wallpaper, settings, kept, wallpapers, shell, ..Default::default() };
-    let compositor = Compositor::new(options, |handle| match backend {
+    let lock = vec![lock, "--lock".into()];
+    let options = Options { socket, pointer, wallpaper, settings, kept, wallpapers, shell, lock, ..Default::default() };
+    let mut compositor = Compositor::new(options, |handle| match backend {
         Backend::Tty => dwerg_tty::open(handle),
         Backend::Nested => nested::open(handle, &output),
         Backend::Headless => Headless::open(&output, ClockKind::Real),
     })?;
+    // In a window or without a display it is a guest of somebody else's session.
+    if matches!(backend, Backend::Tty) {
+        let session = std::env::var("XDG_SESSION_ID").ok();
+        compositor.connect_bus(|teller| dwerg_bus::start(Places { session, ..Places::default() }, teller))?;
+    }
     compositor.run()?;
     Ok(())
 }
