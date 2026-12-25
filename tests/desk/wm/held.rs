@@ -232,9 +232,15 @@ fn with_a_button_down_on_either_of_them_the_click_decides() {
         held.press_on(at);
         key(&held.desk, SUPER, false);
         button(&held.desk, false);
+        held.app.sync();
+        held.app.forget();
         held.parts[at].role.destroy();
         held.parts[at].surface.destroy();
         held.shell.sync();
+        held.app.sync();
+        // The layouts leave the app its keyboard.
+        let has = at == 1 || held.app.last(&held.app.keyboard, "Enter").is_some();
+        assert!(has, "{name}: no other key has to end it first");
         held.is_as_before(&format!("{name}: the shell takes it away"));
         held.parts[at] = held.shell.part(Role::Switcher, name, None, SIZE);
         held.shell.fill(&held.parts[at], SIZE, GREEN);
