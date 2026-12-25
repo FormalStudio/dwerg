@@ -38,10 +38,10 @@ fn layouts(style: &str) {
     choose(&mut set);
     set.still(&format!("dwindle-{style}"));
     choose(&mut set);
-    set.swipe(3, &[(420., 0., 420)]);
+    set.swipe(3, &[(195., 0., 380)]);
     set.hold(900);
     set.still(&format!("strip-{style}"));
-    set.swipe(3, &[(-420., 0., 420)]);
+    set.swipe(3, &[(-195., 0., 380)]);
     set.hold(900);
     choose(&mut set);
     set.cut();
