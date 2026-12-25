@@ -859,7 +859,9 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
     }
     let stacking: Vec<_> =
         changes.iter().filter_map(|change| if let Change::Stacking(id) = change { Some(*id) } else { None }).collect();
-    assert!(!across || !stacking.is_empty(), "a window of another output is over others or under them now");
+    // Whoever draws them has all of them in order again after anything but a window that only moves.
+    let is_more = |change: &Change| !matches!(change, Change::Place(_));
+    assert!(!across || changes.iter().any(is_more), "a window of another output is over others or under them now");
     let told: BTreeSet<_> = stacking.iter().copied().filter(|id| known.contains(id)).collect();
     // One alone may stand for that.
     assert!(told == restacked || restacked.is_empty() && stacking.len() == 1, "{told:?} {restacked:?}");
