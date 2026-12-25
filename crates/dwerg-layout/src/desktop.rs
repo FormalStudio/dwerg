@@ -676,11 +676,6 @@ impl Desktop {
             || self.windows.get(&id).is_some_and(|w| self.output_of(w.workspace) == self.current)
     }
 
-    /// The settings it goes by.
-    pub fn rules(&self) -> &Rules {
-        &self.rules
-    }
-
     /// Whether a window is in the picture on the desktop: its workspace is the one its output shows, and neither it nor a
     /// window it is a dialog of is minimized.
     pub fn is_visible(&self, id: WindowId) -> bool {
