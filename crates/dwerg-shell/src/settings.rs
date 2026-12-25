@@ -10,7 +10,7 @@ use std::{
     task::{Poll, Waker},
 };
 
-use dwerg_settings::{Mistake, Settings, Watch, tell_gtk};
+use dwerg_settings::{Bridge, Mistake, Settings, Watch};
 use dwerg_ui::gpui::{App, Entity};
 
 use crate::Shell;
@@ -35,9 +35,7 @@ pub fn read(file: &Path, kept: Option<PathBuf>) -> (Settings, Changes) {
     let name = file.display().to_string();
     let tell = move |mistakes: &[Mistake]| mistakes.iter().for_each(|mistake| tracing::error!("{name}: {mistake}"));
     let newest = Arc::<Mutex<Newest>>::default();
-    // The keys are those of the user's GNOME as well, which a test or a window in another desktop leaves alone.
-    let desktops = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let gtk = desktops.split(':').any(|name| name == "Dwerg").then(gtk).flatten();
+    let gtk = gtk();
     let changed = {
         let (tell, newest, gtk) = (tell.clone(), newest.clone(), gtk.clone());
         move |settings: Settings, mistakes: Vec<Mistake>| {
@@ -61,16 +59,21 @@ pub fn read(file: &Path, kept: Option<PathBuf>) -> (Settings, Changes) {
     (settings, Changes { newest, watch })
 }
 
-/// A thread that tells GTK's apps, since each time takes as long as `dconf` does.
+/// A thread that tells GTK's apps, since each time takes as long as `dconf` does. It ends at once outside of a session.
 fn gtk() -> Option<Sender<Settings>> {
     let (to, from): (_, Receiver<Settings>) = channel();
     let run = move || {
-        let mut before = None;
-        for settings in from {
-            match tell_gtk(&settings, before.as_ref()) {
-                Ok(()) => before = Some(settings),
-                Err(error) => tracing::warn!("GTK's apps do not follow the settings: {error}"),
-            }
+        let told = |done: std::io::Result<()>| {
+            done.unwrap_or_else(|error| tracing::warn!("GTK's apps do not follow the settings: {error}"));
+        };
+        let mut bridge = match Bridge::start(|name| std::env::var_os(name)) {
+            Ok(Some(bridge)) => bridge,
+            Ok(None) => return,
+            Err(error) => return told(Err(error)),
+        };
+        while let Ok(settings) = from.recv() {
+            // Only the newest counts.
+            told(bridge.tell(&from.try_iter().last().unwrap_or(settings)));
         }
     };
     let thread = std::thread::Builder::new().name("gtk".into()).spawn(run);

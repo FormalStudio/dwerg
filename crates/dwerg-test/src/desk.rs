@@ -213,6 +213,8 @@ impl Desk {
             // llvmpipe rounds by the width of its vectors, which would be the machine's.
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
             .env_remove("WAYLAND_DISPLAY")
+            // A shell that is in a session of Dwerg's tells GTK's apps of its settings.
+            .env_remove("XDG_CURRENT_DESKTOP")
             .stdin(Stdio::null())
             .stderr(log.try_clone().unwrap())
             .stdout(log)

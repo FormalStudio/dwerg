@@ -1,5 +1,5 @@
 //! Takes over what the user has set in GNOME: prints the settings file it would be, and what goes nowhere. With
-//! `--write` it goes into the user's file, where that says nothing of a key yet.
+//! `--write` it goes into the user's file, where that says nothing of a key yet, and what changes there is printed first.
 
 use std::{
     io::{Write, stderr, stdout},
@@ -28,9 +28,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let from = FromGnome::of_session()?;
     if writes {
         let file = user_file(|name| std::env::var_os(name)).ok_or("neither XDG_CONFIG_HOME nor HOME is set")?;
-        for key in from.write(&file)? {
-            writeln!(stdout(), "{key}")?;
+        for (key, value) in from.news(&file) {
+            writeln!(stdout(), "{key} = {value}")?;
         }
+        from.write(&file)?;
     } else {
         write!(stdout(), "{from}")?;
     }

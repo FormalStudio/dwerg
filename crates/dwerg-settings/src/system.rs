@@ -2,21 +2,26 @@
 
 use toml::Value;
 
-use crate::record::{Either, Kind, Plugin, Setting, choices, table};
+use crate::record::{Either, Kind, Plugin, Setting, Waits, choices, table};
 
 /// A day, the longest that anything here waits.
 const DAY: Option<(f64, f64)> = Some((0., 86_400.));
 
-/// A number of seconds that GNOME has beside what it does then, where doing nothing is 0 here.
-fn unless_nothing(said: &[Option<&Value>]) -> Option<Value> {
-    if said[1].and_then(Value::as_str) == Some("nothing") { Some(0.into()) } else { said[0].cloned() }
+/// A number of seconds that GNOME has beside what it does then, where doing nothing is 0 here. What is neither that nor
+/// to sleep can not be had here.
+fn until_sleep(said: &[Option<&Value>]) -> Option<Value> {
+    match said[1].and_then(Value::as_str) {
+        Some("nothing") => Some(0.into()),
+        Some("suspend") | None => said[0].cloned().or_else(|| Some(900.into())),
+        Some(_) => None,
+    }
 }
 
 table! {
     /// The colder and warmer light of the displays.
     pub struct NightLight {
         /// When the displays are warmer: never, from sunset to sunrise, or from one time to another as `20:00-06:00`.
-        pub when: Either<Night, Times> = Either::This(Night::Off) => Displays / Shown: "Night Light" {
+        pub when: Either<Night, Times> = Either::This(Night::Off) => Displays / Shown: "Night Light" { waits: Some(Waits::For("3E")),
             words: "blue warm colour color temperature schedule",
             gnome: &[
                 "org.gnome.settings-daemon.plugins.color night-light-enabled",
@@ -27,7 +32,7 @@ table! {
             import: Some(night),
         },
         /// How warm, in kelvin. Less is warmer.
-        pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" {
+        pub temperature: u32 = 2700 => Displays / Shown: "Color Temperature" { waits: Some(Waits::For("3E")),
             range: Some((1700., 4700.)), unit: "K", words: "night light warm blue",
             gnome: &["org.gnome.settings-daemon.plugins.color night-light-temperature"],
         },
@@ -36,33 +41,33 @@ table! {
     /// Power.
     pub struct Power {
         /// How many seconds without input until the screen goes off, or 0 for never.
-        pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" {
+        pub screen_off: u32 = 300 => Power / Shown: "Turn Off the Screen" { waits: Some(Waits::For("2K")),
             range: DAY, unit: "s", words: "blank idle delay sleep", gnome: &["org.gnome.desktop.session idle-delay"], plugin: Plugin::Never,
         },
         /// How many seconds without input until the machine sleeps while it is plugged in, or 0 for never.
-        pub suspend_plugged: u32 = 900 => Power / Shown: "Suspend When Plugged In" {
+        pub suspend_plugged: u32 = 900 => Power / Shown: "Suspend When Plugged In" { waits: Some(Waits::For("2K")),
             range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type",
             ],
-            import: Some(unless_nothing),
+            import: Some(until_sleep),
         },
         /// How many seconds without input until it sleeps on battery, or 0 for never.
-        pub suspend_battery: u32 = 900 => Power / Shown: "Suspend on Battery" {
+        pub suspend_battery: u32 = 900 => Power / Shown: "Suspend on Battery" { waits: Some(Waits::For("2K")),
             range: DAY, unit: "s", words: "automatic sleep idle", plugin: Plugin::Never,
             gnome: &[
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-timeout",
                 "org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type",
             ],
-            import: Some(unless_nothing),
+            import: Some(until_sleep),
         },
         /// Whether the screen is darker for a while before it goes off.
-        pub dim: bool = true => Power / Shown: "Dim the Screen" {
+        pub dim: bool = true => Power / Shown: "Dim the Screen" { waits: Some(Waits::For("3E")),
             words: "idle brightness", gnome: &["org.gnome.settings-daemon.plugins.power idle-dim"], plugin: Plugin::Never,
         },
         /// What the power button does.
-        pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" {
+        pub button: PowerButton = PowerButton::Suspend => Power / Shown: "Power Button" { waits: Some(Waits::For("2K")),
             words: "sleep shut down", gnome: &["org.gnome.settings-daemon.plugins.power power-button-action"],
             plugin: Plugin::Never,
             import: Some(|said| Some(match said[0]?.as_str()? {
@@ -73,7 +78,7 @@ table! {
             }.into())),
         },
         /// Whether a battery that is low turns on the power saver.
-        pub saver_on_low_battery: bool = true => Power / Shown: "Automatic Power Saver" {
+        pub saver_on_low_battery: bool = true => Power / Shown: "Automatic Power Saver" { waits: Some(Waits::For("3E")),
             words: "battery low profile", plugin: Plugin::Never,
             gnome: &["org.gnome.settings-daemon.plugins.power power-saver-profile-on-low-battery"],
         },
@@ -82,11 +87,11 @@ table! {
     /// The lock screen.
     pub struct Lock {
         /// Whether the screen is locked after it went off.
-        pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" {
+        pub on_screen_off: bool = true => Privacy / Shown: "Automatic Screen Lock" { waits: Some(Waits::For("2K")),
             words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-enabled"], plugin: Plugin::Never, opens: true,
         },
         /// How many seconds after that.
-        pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" {
+        pub delay: u32 = 0 => Privacy / Shown: "Screen Lock Delay" { waits: Some(Waits::For("2K")),
             range: DAY, unit: "s", words: "password blank", gnome: &["org.gnome.desktop.screensaver lock-delay"],
             plugin: Plugin::Never, opens: true,
         },
@@ -95,12 +100,12 @@ table! {
     /// Sound.
     pub struct Sound {
         /// How much a press of a volume key changes, in percent.
-        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" {
+        pub volume_step: u32 = 6 => Sound / Advanced: "Volume Step" { waits: Some(Waits::For("2F")),
             range: Some((1., 20.)), unit: "%", words: "keys louder",
             gnome: &["org.gnome.settings-daemon.plugins.media-keys volume-step"],
         },
         /// The loudest there is, in percent.
-        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" {
+        pub maximum: u32 = 100 => Sound / Shown: "Loudest Volume" { waits: Some(Waits::For("2F")),
             range: Some((100., 150.)), unit: "%", words: "over-amplification above 100 louder",
             gnome: &["org.gnome.desktop.sound allow-volume-above-100-percent"],
             import: Some(|said| Some(if said[0]?.as_bool()? { 150 } else { 100 }.into())),
@@ -123,7 +128,7 @@ table! {
     /// Workspaces.
     pub struct Workspaces {
         /// How many there are, or `dynamic` for one more than are in use.
-        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" {
+        pub count: Either<Dynamic, u32> = Either::This(Dynamic::Dynamic) => Workspaces / Shown: "Number of Workspaces" { waits: Some(Waits::For("2C")),
             range: Some((1., 36.)), words: "virtual desktops fixed dynamic",
             gnome: &["org.gnome.mutter dynamic-workspaces", "org.gnome.desktop.wm.preferences num-workspaces"],
             import: Some(|said| match said[0].and_then(Value::as_bool) {
@@ -132,7 +137,7 @@ table! {
             }),
         },
         /// Their names, from the first one on.
-        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" {
+        pub names: Vec<String> = Vec::new() => Workspaces / Shown: "Names" { waits: Some(Waits::For("2C")),
             words: "virtual desktops", gnome: &["org.gnome.desktop.wm.preferences workspace-names"],
         },
     }

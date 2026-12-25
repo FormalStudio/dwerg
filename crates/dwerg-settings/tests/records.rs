@@ -2,9 +2,9 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-use std::{fs, ops::Range, path::Path};
+use std::{collections::BTreeMap, fs, ops::Range, path::Path};
 
-use dwerg_settings::{Form, Kind, Origin, Record, Settings, records, write};
+use dwerg_settings::{Form, Kind, Origin, Record, Settings, Waits, records, write};
 use toml::{
     Table, Value,
     de::{DeTable, DeValue},
@@ -74,6 +74,27 @@ fn key(record: &Record, random: &mut Random) -> String {
 fn read(file: &Path) -> Settings {
     let text = fs::read_to_string(file).unwrap();
     Settings::from_layers([(Origin::User, text)], &Settings::default()).0
+}
+
+/// The rows of the roadmap, each with whether its package is done.
+fn packages(roadmap: &str) -> BTreeMap<&str, bool> {
+    let cells = roadmap.lines().filter_map(|line| line.strip_prefix("| ")?.split(" | ").next());
+    cells.filter_map(|cell| Some((cell.split(' ').next()?, cell.contains("**done**")))).collect()
+}
+
+#[test]
+fn a_setting_waits_for_a_package_only_until_that_is_done() {
+    let rows = "| WP | Owns |\n| 2K lock, **done** | `a` **done** |\n| 3E power | when 2K is **done** |\n";
+    assert_eq!(packages(rows), BTreeMap::from([("WP", false), ("2K", true), ("3E", false)]));
+    let packages = packages(include_str!("../../../docs/ROADMAP.md"));
+    for Record { key, about, .. } in records() {
+        if let Some(Waits::For(package) | Waits::Partly(package, _)) = about.more.waits {
+            assert_eq!(packages.get(package), Some(&false), "{key} waits for {package}");
+        }
+    }
+    let reference = dwerg_settings::reference();
+    assert!(reference.contains("| not yet: 2K | "), "{reference}");
+    assert!(reference.contains("| at once, not yet for the desktop itself: 2P | "));
 }
 
 #[test]

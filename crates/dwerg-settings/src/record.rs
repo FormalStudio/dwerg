@@ -157,6 +157,26 @@ pub struct More {
     pub unit: &'static str,
     /// When a change is seen.
     pub applies: Applies,
+    /// What has to be built before a change is seen at all. Nobody may be shown a control that seems to work.
+    pub waits: Option<Waits>,
+}
+
+/// The package of `docs/ROADMAP.md` that makes a setting do something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    /// Until then it does nothing.
+    For(&'static str),
+    /// Until then it does nothing for this.
+    Partly(&'static str, &'static str),
+}
+
+impl std::fmt::Display for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::For(package) => write!(f, "not yet: {package}"),
+            Self::Partly(package, what) => write!(f, "not yet for {what}: {package}"),
+        }
+    }
 }
 
 /// Makes a value from GNOME's, or nothing where it has none that fits.
@@ -173,6 +193,7 @@ impl More {
         opens: false,
         unit: "",
         applies: Applies::AtOnce,
+        waits: None,
     };
 }
 
@@ -394,6 +415,12 @@ impl Colour {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Red, green, blue and how much covers what is behind it.
+    pub fn rgba(&self) -> [u8; 4] {
+        let part = |at: usize| u8::from_str_radix(self.0.get(at..at + 2)?, 16).ok();
+        [1, 3, 5, 7].map(|at| part(at).unwrap_or(255))
+    }
 }
 
 impl TryFrom<String> for Colour {
@@ -503,6 +530,11 @@ pub fn reference() -> String {
             Applies::AtOnce => "at once",
             Applies::NewWindows => "in new windows",
             Applies::NextLogin => "at the next login",
+        };
+        let seen = match about.more.waits {
+            Some(waits @ Waits::For(_)) => waits.to_string(),
+            Some(waits) => format!("{seen}, {waits}"),
+            None => seen.into(),
         };
         text += &format!("| `{key}` | {wanted} | {default} | {seen} | {help} |\n");
     }

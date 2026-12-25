@@ -4,27 +4,27 @@ use toml::Value;
 
 use crate::{
     Scheme, Settings,
-    record::{Either, choices, table},
+    record::{Either, Waits, choices, table},
 };
 
 table! {
     /// Windows.
     pub struct Windows {
         /// The buttons of a title bar, by the name of a set, or a list in the order they are drawn in.
-        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" {
+        pub buttons: Either<ButtonSet, Vec<Button>> = Either::This(ButtonSet::Close) => Windows / Shown: "Title Bar Buttons" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
             words: "minimize maximize close titlebar", gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.0)),
         },
         /// The side of the title bar they are on.
-        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" {
+        pub buttons_side: Side = Side::Right => Windows / Shown: "Button Placement" { waits: Some(Waits::Partly("2N", "the title bars that Dwerg draws")),
             words: "titlebar left right minimize maximize close",
             gnome: &["org.gnome.desktop.wm.preferences button-layout"],
             import: Some(|said| Some(layout(said[0]?.as_str()?)?.1)),
         },
         /// Whether windows that draw square corners get round ones, and a shadow.
-        pub round_corners: bool = true => Windows / Shown: "Round Corners" { words: "shadow frame border" },
+        pub round_corners: bool = true => Windows / Shown: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame border" },
         /// How round those are in logical pixels, or as GNOME's own windows.
-        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" {
+        pub corner_radius: Either<Gnome, f64> = Either::This(Gnome::Gnome) => Windows / Advanced: "Corner Radius" { waits: Some(Waits::For("2N")),
             range: Some((0., 24.)), unit: "px", words: "round shadow frame",
         },
     }
@@ -226,6 +226,7 @@ mod tests {
         let [dark, light] = ["dark", "light"].map(|style| read(&format!("appearance.style = {style:?}")).title_bar());
         assert_eq!((&*dark.fill, &*dark.ink, dark.ink_opacity, dark.height), ("#222226", "#ffffff", 1., 46.));
         assert_eq!((&*light.fill, &*light.ink, light.ink_opacity), ("#fafafb", "#000006", 0.8));
+        assert_eq!([dark.button_opacity, light.button_opacity], [[0.1, 0.15], [0.08, 0.12]]);
         let theme = read("[appearance]\nstyle = \"dark\"\ncolours = { window = \"#100f0f\", text = \"#cecdc3\" }");
         assert_eq!((&*theme.title_bar().fill, &*theme.title_bar().ink), ("#100f0f", "#cecdc3"));
     }

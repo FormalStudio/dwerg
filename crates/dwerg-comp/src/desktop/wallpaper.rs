@@ -2,13 +2,22 @@
 
 use std::{
     collections::BTreeMap,
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 
 use dwerg_anim::{Curve, Motion, Style};
 use dwerg_layout::{OutputId, Rect};
 use dwerg_scene::{Blur, Content, ContentId, Node, NodeId, Value};
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType, metadata::Orientation};
+use dwerg_settings::{Either, Picture};
+use image::{
+    DynamicImage, ImageDecoder, ImageError, ImageReader, Limits,
+    error::{DecodingError, ImageFormatHint, LimitError, LimitErrorKind},
+    imageops::FilterType,
+    metadata::Orientation,
+};
+use jxl_oxide::{AllocTracker, EnumColourEncoding, JxlImage, JxlThreadPool, RenderingIntent};
 
 use super::upload::Pixels;
 use crate::State;
@@ -26,7 +35,7 @@ type Pixel = (i32, i32);
 
 #[derive(Debug, Default)]
 pub(super) struct Wallpaper {
-    path: Option<PathBuf>,
+    picture: Option<Picture>,
     /// The one while the settings name none.
     usual: Option<PathBuf>,
     /// Counts the changes, so that a picture that comes late is known.
@@ -49,7 +58,10 @@ fn paper_of(node: &Node) -> Option<ContentId> {
 }
 
 /// Reads a picture the right way up, unless that takes more memory than this.
-fn read(path: &Path, memory: u64) -> Result<DynamicImage, image::ImageError> {
+fn read(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
+    if is_jpeg_xl(path)? {
+        return read_jpeg_xl(path, memory);
+    }
     let mut reader = ImageReader::open(path)?.with_guessed_format()?;
     let mut limits = Limits::no_limits();
     (limits.max_image_width, limits.max_image_height, limits.max_alloc) = (Some(SIDE), Some(SIDE), Some(memory));
@@ -66,9 +78,52 @@ fn read(path: &Path, memory: u64) -> Result<DynamicImage, image::ImageError> {
     Ok(picture)
 }
 
+/// Whether a file is JPEG XL, which GNOME's own wallpapers are and `image` does not read: the bare picture or a box.
+fn is_jpeg_xl(path: &Path) -> std::io::Result<bool> {
+    let mut start = Vec::new();
+    File::open(path)?.take(12).read_to_end(&mut start)?;
+    Ok(start.starts_with(b"\xff\x0a") || start == *b"\0\0\0\x0cJXL \r\n\x87\n")
+}
+
+fn read_jpeg_xl(path: &Path, memory: u64) -> Result<DynamicImage, ImageError> {
+    let wrong = |error: Box<dyn std::error::Error + Send + Sync>| {
+        ImageError::Decoding(DecodingError::new(ImageFormatHint::Name("JPEG XL".into()), error))
+    };
+    let tracker = AllocTracker::with_limit(usize::try_from(memory).unwrap_or(usize::MAX));
+    let builder = JxlImage::builder().pool(JxlThreadPool::none()).alloc_tracker(tracker);
+    let mut image = builder.open(path).map_err(wrong)?;
+    let (width, height) = (image.width(), image.height());
+    if width > SIDE || height > SIDE {
+        return Err(ImageError::Limits(LimitError::from_kind(LimitErrorKind::DimensionError)));
+    }
+    if image.pixel_format().has_black() {
+        return Err(wrong("it is in the colours of a printer".into()));
+    }
+    let mut limits = Limits::no_limits();
+    limits.max_alloc = Some(memory);
+    limits.reserve(u64::from(width) * u64::from(height) * image.pixel_format().channels() as u64)?;
+    image.request_color_encoding(EnumColourEncoding::srgb(RenderingIntent::Relative));
+    // It is the right way up already.
+    let render = image.render_frame(0).map_err(wrong)?;
+    let mut stream = render.stream();
+    let mut data = vec![0; width as usize * height as usize * stream.channels() as usize];
+    stream.write_to_buffer(&mut data);
+    let picture = match stream.channels() {
+        1 => image::GrayImage::from_raw(width, height, data).map(Into::into),
+        2 => image::GrayAlphaImage::from_raw(width, height, data).map(Into::into),
+        3 => image::RgbImage::from_raw(width, height, data).map(Into::into),
+        4 => image::RgbaImage::from_raw(width, height, data).map(Into::into),
+        _ => None,
+    };
+    picture.ok_or_else(|| wrong("it has other channels than a picture".into()))
+}
+
 /// Fills a display of each size with the picture, and cuts off what is too wide or too high.
-fn load(path: &Path, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, image::ImageError> {
-    let picture = read(path, MEMORY)?;
+fn load(picture: &Picture, sizes: &[Pixel]) -> Result<Vec<(Pixel, Pixels)>, ImageError> {
+    let picture = match picture {
+        Either::This(colour) => image::RgbaImage::from_pixel(1, 1, image::Rgba(colour.rgba())).into(),
+        Either::That(path) => read(path, MEMORY)?,
+    };
     let fill = |size: &Pixel| {
         let (width, height) = (size.0.max(1) as u32, size.1.max(1) as u32);
         let fits = (picture.width(), picture.height()) == (width, height);
@@ -106,18 +161,18 @@ impl State {
     /// Shows the picture that the settings have for the style of now. It is there as soon as it is read, and until then
     /// what was there is.
     pub(crate) fn show_wallpaper(&mut self) {
-        let path = self.settings.appearance.picture().map(Path::to_owned);
+        let picture = self.settings.appearance.picture().cloned();
         let wallpaper = &mut self.desktop.wallpaper;
-        let path = path.or_else(|| wallpaper.usual.clone());
-        if wallpaper.path == path {
+        let picture = picture.or_else(|| wallpaper.usual.clone().map(Either::That));
+        if wallpaper.picture == picture {
             return;
         }
-        wallpaper.path = path;
+        wallpaper.picture = picture;
         wallpaper.change += 1;
         wallpaper.wanted.clear();
         let before = std::mem::take(&mut wallpaper.papers);
         wallpaper.old.extend(before.into_values());
-        if wallpaper.path.is_none() {
+        if wallpaper.picture.is_none() {
             let outputs = self.outputs.ids();
             outputs.into_iter().for_each(|output| self.hang(output, None));
         }
@@ -132,7 +187,7 @@ impl State {
 
     /// Has the pictures made that a display needs and that are not there, once for all displays that came together.
     pub(super) fn want_wallpaper(&mut self) {
-        if self.desktop.wallpaper.path.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
+        if self.desktop.wallpaper.picture.is_some() && !std::mem::replace(&mut self.desktop.wallpaper.asked, true) {
             self.at(self.now(), State::load_wallpaper);
         }
     }
@@ -152,14 +207,14 @@ impl State {
             }
         }
         let wallpaper = &mut self.desktop.wallpaper;
-        let Some(path) = wallpaper.path.clone().filter(|_| !sizes.is_empty()) else { return };
+        let Some(picture) = wallpaper.picture.clone().filter(|_| !sizes.is_empty()) else { return };
         wallpaper.wanted.extend(&sizes);
         let change = wallpaper.change;
         self.work(
-            move || load(&path, &sizes).map_err(|error| (path, error)),
+            move || load(&picture, &sizes).map_err(|error| (picture, error)),
             move |state, loaded| match loaded {
                 Ok(pictures) => pictures.into_iter().for_each(|(size, pixels)| state.send_paper(change, size, pixels)),
-                Err((path, error)) => tracing::warn!(?path, %error, "the wallpaper could not be read"),
+                Err((picture, error)) => tracing::warn!(?picture, %error, "the wallpaper could not be read"),
             },
         );
     }
@@ -287,12 +342,41 @@ mod tests {
         assert!(matches!(less, Err(image::ImageError::Limits(_))), "{less:?}");
     }
 
+    /// Four pixels by two, the left half red and the right one blue, as `cjxl -d 0` makes it.
+    const JPEG_XL: [u8; 31] = [
+        0xff, 0x0a, 0x08, 0x70, 0x10, 0x50, 0x5c, 0x08, 0x08, 0x00, 0x01, 0x00, 0x44, 0x00, 0x4b, 0x18, 0x8b, 0x15,
+        0xc2, 0x41, 0xc2, 0xe1, 0x05, 0x02, 0x00, 0x18, 0x61, 0x20, 0xb5, 0x21, 0x00,
+    ];
+
+    #[test]
+    fn a_jpeg_xl_is_read_bare_and_in_a_box() {
+        let file = std::env::temp_dir().join(format!("dwerg-jpeg-xl-{}", std::process::id()));
+        let boxed = b"\0\0\0\x0cJXL \r\n\x87\n\0\0\0\x14ftypjxl \0\0\0\0jxl \0\0\0\x27jxlc";
+        for start in [&[][..], boxed] {
+            std::fs::write(&file, [start, &JPEG_XL].concat()).unwrap();
+            assert_eq!(read(&file, MEMORY).unwrap().to_rgba8(), picture(4, 2));
+            assert!(matches!(read(&file, 23), Err(ImageError::Limits(_) | ImageError::Decoding(_))));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_colour_fills_a_display() {
+        let colour = Either::This("#36363a".to_owned().try_into().unwrap());
+        let filled = &load(&colour, &[(3, 2)]).unwrap()[0].1;
+        assert_eq!((filled.size, &*filled.data), ((3, 2), &*[0x36, 0x36, 0x3a, 255].repeat(6)));
+    }
+
     #[test]
     fn what_is_no_picture_is_an_error() {
         let file = std::env::temp_dir().join(format!("dwerg-no-picture-{}", std::process::id()));
         std::fs::write(&file, b"\x89PNG\r\n\x1a\nand then nothing of the kind").unwrap();
-        assert!(load(&file, &[(10, 10)]).is_err());
+        let load = || load(&Either::That(file.clone()), &[(10, 10)]);
+        assert!(load().is_err());
+        // A JPEG XL that ends after its first bytes.
+        std::fs::write(&file, &JPEG_XL[..20]).unwrap();
+        assert!(load().is_err());
         std::fs::remove_file(&file).unwrap();
-        assert!(load(&file, &[(10, 10)]).is_err());
+        assert!(load().is_err());
     }
 }

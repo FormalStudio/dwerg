@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+mod font;
 mod gnome;
 mod gtk;
 mod list;
@@ -42,16 +43,17 @@ use toml::Value;
 
 pub use check::Mistake;
 pub use gnome::FromGnome;
-pub use gtk::tell_gtk;
+pub use gtk::{Bridge, give_back};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Import, Kind, Level, More, Page, Plugin, Record, Setting,
-    records, reference,
+    Waits, records, reference,
 };
 pub use search::search;
 pub use sections::{
-    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, Privacy, Scheme,
+    Accent, Antialiasing, App, Appearance, Bar, Click, Clock, Dock, Fonts, Hinting, Hours, Motion, PICTURES, Picture,
+    Privacy, Scheme,
 };
 pub use system::{Dynamic, Lock, Mouse, Night, NightLight, Power, PowerButton, Sound, Times, Workspaces};
 pub use watch::Watch;
