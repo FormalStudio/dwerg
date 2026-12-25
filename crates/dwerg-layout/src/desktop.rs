@@ -440,7 +440,8 @@ impl Desktop {
                 self.windows.entry(*id).and_modify(|dialog| dialog.over = Some(over));
             }
         }
-        let rects = |desktop: &Self| desktop.screens.iter().map(|(id, s)| (*id, s.output.rect)).collect::<Vec<_>>();
+        // In their order, for another primary output has workspaces move as well.
+        let rects = |desktop: &Self| desktop.outputs().map(|output| (output.id, output.rect)).collect::<Vec<_>>();
         let same_outputs = rects(before) == rects(self);
         for id in ids.iter().copied() {
             let place = self.place_of(id);
