@@ -3,8 +3,8 @@
 use std::{os::fd::OwnedFd, time::Duration};
 
 use dwerg_comp::{
-    backend::{BackendError, OutputInfo, Way},
-    latch::{Costs, Job, Pace, Pending},
+    backend::{BackendError, Motion, OutputInfo, Way},
+    latch::{Costs, Job, Kind, MARGIN, Pace, Pending},
 };
 use dwerg_render::{Counters, Frame, Renderer, Time};
 use smithay::{
@@ -25,7 +25,7 @@ use crate::{
     monitor,
     planes::{Piece, Planes},
     report,
-    steps::Steps,
+    steps::{NEEDS, Steps},
     vrr::{Display, Vrr},
     work::{Black, Compositor, now},
 };
@@ -36,8 +36,7 @@ pub struct Flight {
     /// When it was to be seen.
     pub shown_at: Time,
     pub began: Time,
-    /// Whether the display had shown nothing new for a while before it.
-    rested: bool,
+    kind: Kind,
     /// What it cost the thread.
     thread: Duration,
     /// The GPU still draws it.
@@ -117,6 +116,8 @@ pub struct Screen {
     pub call: Duration,
     /// The next frame is drawn whole and tries no plane, since the last one was not shown.
     whole: bool,
+    /// Whether something moved in the last frame.
+    moving: bool,
     /// Clients' buffers on its planes, by the number of the frame. The compositor has them as well, and lets go of them on
     /// whatever thread it is. With these the last one is always let go of here, and only then is the client told.
     buffers: Vec<(u64, Vec<Buffer>)>,
@@ -181,13 +182,20 @@ impl Screen {
             overlaid: false,
             call: Duration::ZERO,
             whole: false,
+            moving: false,
             buffers: Vec::new(),
             did: report::Display { mode: format!("{width}x{height}@{hertz:.3}"), ..Default::default() },
         }
     }
 
-    fn rested(&self, now: Time) -> bool {
-        now > self.shown_at + self.clock.period() * REST
+    fn kind(&self, now: Time, starts: bool) -> Kind {
+        if starts {
+            Kind::Starts
+        } else if now > self.shown_at + self.clock.period() * REST {
+            Kind::Rested
+        } else {
+            Kind::Follows
+        }
     }
 
     /// Whether its rate is variable at the moment.
@@ -196,15 +204,15 @@ impl Screen {
     }
 
     /// Its next frame for the plan.
-    pub fn job(&self, now: Time) -> Option<Job> {
+    pub fn job(&self, now: Time, motion: Motion) -> Option<Job> {
         let pending = self.flight.as_ref().map(|last| if last.drawing { Pending::Drawing } else { Pending::Drawn });
         let pace = |free: Time| {
             let period = self.clock.period();
             if self.tore {
-                return Some(Pace::Variable { from: free, step: None });
+                return Some(Pace::Variable { from: free, steps: None });
             }
             if self.varies() {
-                return Some(Pace::Variable { from: free + period, step: self.steps.step(period) });
+                return Some(Pace::Variable { from: free + period, steps: self.steps.steps(period) });
             }
             Some(Pace::Fixed { next: self.clock.next(now.max(free))?, period })
         };
@@ -214,23 +222,27 @@ impl Screen {
         } else {
             self.shown_at
         };
-        let (thread, gpu) = self.costs.expected(self.rested(now));
+        let (thread, gpu) = self.costs.expected(self.kind(now, motion == Motion::Starts));
+        let pace = pace(free)?;
+        let needs = if matches!(pace, Pace::Variable { steps: Some(_), .. }) { NEEDS } else { MARGIN };
         Some(Job {
             output: self.info.id,
             device: self.info.device,
-            pace: pace(free)?,
+            pace,
             pending,
             free,
             thread,
             gpu,
-            margin: self.costs.margin(),
+            needs,
+            margin: self.costs.margin().max(needs),
+            motion,
         })
     }
 
     /// When the GPU will be done with the frame it draws, as far as is known.
     pub fn busy_until(&self) -> Option<Time> {
         let last = self.flight.as_ref().filter(|last| last.drawing)?;
-        Some(last.began + last.thread + self.costs.expected(last.rested).1)
+        Some(last.began + last.thread + self.costs.expected(last.kind).1)
     }
 
     /// Draws a frame, or finds planes for it, and leaves it with the display's compositor. While another display is given a
@@ -383,28 +395,30 @@ impl Screen {
         self.clock.forget();
         self.steps.interrupted();
         self.whole = true;
-        self.takes_off(now(), now(), false, None);
+        self.takes_off(now(), now(), false, None, false);
     }
 
     /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of. `drew` is
     /// whether it drew anything at all, or nothing for a picture that the compositor does not know.
-    pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, drew: Option<bool>) -> u64 {
+    pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, drew: Option<bool>, moving: bool) -> u64 {
         self.number += 1;
         self.tore = false;
+        let thread = now() - began;
         let flight = Flight {
             shown_at,
             began,
-            rested: self.rested(began),
-            thread: now() - began,
+            kind: self.kind(began, moving && !self.moving),
+            thread,
             drawing,
             tears: false,
             asked_for: drew.is_some(),
             overlaid: false,
         };
         if !drawing {
-            self.costs.note(flight.rested, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
+            self.costs.note(flight.kind, flight.thread, drew.filter(|drew| *drew).map(|_| Duration::ZERO));
         }
         self.flight = Some(flight);
+        self.moving = moving;
         self.shown_at = shown_at;
         self.number
     }
@@ -415,7 +429,7 @@ impl Screen {
         flight.drawing = false;
         let gpu = at - from.max(flight.began + flight.thread);
         tracing::trace!(output = self.info.name, number, ?gpu, "a frame was drawn");
-        self.costs.note(flight.rested, flight.thread, Some(gpu));
+        self.costs.note(flight.kind, flight.thread, Some(gpu));
     }
 
     /// The frame in flight was seen. Says when.
@@ -434,7 +448,9 @@ impl Screen {
             if flight.tears {
                 self.steps.interrupted();
             } else {
-                late = self.steps.step(period).unwrap_or(period) / 2;
+                if let Some(steps) = self.steps.steps(period) {
+                    late = steps.length / 2;
+                }
                 self.steps.seen(at, period);
             }
             self.clock.restarted(at);
@@ -448,6 +464,7 @@ impl Screen {
             output = self.info.name,
             number = self.number,
             began = ms(flight.began),
+            kind = ?flight.kind,
             thread = ?flight.thread,
             planned = ms(flight.shown_at),
             seen = ms(at),

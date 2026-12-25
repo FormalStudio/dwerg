@@ -77,6 +77,39 @@ pub struct Plane {
     pub formats: FormatSet,
 }
 
+/// An output with something new to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// Where.
+    pub output: OutputId,
+    /// What moves in its next frame.
+    pub motion: Motion,
+}
+
+/// Whether a frame belongs to a motion that only the clock drives. Such a frame shows the same however early it is begun.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    /// It does not, or the hand carries something in it too, which is where the hand was when the frame was begun.
+    #[default]
+    None,
+    /// It does not, and nobody touched anything for a while: a video for example. Nobody can feel how old it is.
+    Watched {
+        /// When it would be seen as long after it came as the last one was. None when that one was not watched.
+        due: Option<Time>,
+    },
+    /// It is the first one.
+    Starts,
+    /// It is a later one.
+    Runs,
+}
+
+impl Motion {
+    /// Whether a hand carries nothing in it, so that it may begin as soon as it can.
+    pub fn runs_by_the_clock(self) -> bool {
+        matches!(self, Self::Starts | Self::Runs)
+    }
+}
+
 /// When the next frame of an output has to be made, and when it is seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Schedule {
@@ -167,7 +200,7 @@ pub trait Backend: std::any::Any {
     /// All that have something new to show are named, also one whose last frame was not seen yet: that one gets no answer
     /// now, but room is left for it. An earlier answer for a frame that has not begun is void. One without an answer waits
     /// until the backend calls [`State::replan`](crate::State::replan).
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule>;
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule>;
 
     /// Draws a frame and hands it to the display.
     fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError>;

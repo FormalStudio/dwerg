@@ -8,7 +8,7 @@ use dwerg_render::{DeviceId, Image, Offscreen, Renderer};
 use dwerg_scene::Frame;
 use smithay::{backend::drm::DrmDeviceFd, utils::DeviceFd, wayland::presentation::Refresh};
 
-use super::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Way};
+use super::{Backend, BackendError, Gpu, Motion, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted, Way};
 use crate::{
     ClockKind,
     latch::{self, Busy, Job, Pace},
@@ -120,16 +120,16 @@ impl Screen {
     }
 
     /// Its next frame, or none for a variable rate that has not shown the last one yet.
-    fn job(&self, now: Time) -> Option<Job> {
+    fn job(&self, now: Time, motion: Motion) -> Option<Job> {
         let (thread, gpu) = self.takes;
         let pace = if self.vrr {
-            Pace::Variable { from: self.shown_at + self.period(), step: None }
+            Pace::Variable { from: self.shown_at + self.period(), steps: None }
         } else {
             let next = self.refresh_from(now.max(self.shown_at) + latch::MARGIN + thread + gpu);
             Pace::Fixed { next, period: self.period() }
         };
         let (output, device, free, margin) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
-        let job = Job { output, device, pace, pending: None, free, thread, gpu, margin };
+        let job = Job { output, device, pace, pending: None, free, thread, gpu, needs: margin, margin, motion };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -247,15 +247,16 @@ impl Backend for Headless {
         Some(DrmDeviceFd::new(DeviceFd::from(OwnedFd::from(node))))
     }
 
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
-        let screens = || wanted.iter().filter_map(|output| self.screens.get(output));
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
+        let screens = || wanted.iter().filter_map(|wanted| Some((self.screens.get(&wanted.output)?, wanted.motion)));
         let mut plans = match self.clock {
             ClockKind::Virtual => {
-                latch::plan(now, &self.busy, &screens().filter_map(|screen| screen.job(now)).collect::<Vec<_>>())
+                let jobs: Vec<_> = screens().filter_map(|(screen, motion)| screen.job(now, motion)).collect();
+                latch::plan(now, &self.busy, &jobs)
             }
             // The time drawing takes here is not known, so a frame is begun as soon as it can be.
             ClockKind::Real => screens()
-                .map(|screen| {
+                .map(|(screen, _)| {
                     let next = now.max(screen.shown_at + screen.period());
                     let shown_at = if screen.vrr { next } else { screen.refresh_from(next) };
                     Schedule { output: screen.info.id, draw_at: now, shown_at }

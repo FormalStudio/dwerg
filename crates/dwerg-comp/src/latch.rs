@@ -16,7 +16,7 @@ use dwerg_anim::Time;
 use dwerg_layout::OutputId;
 use dwerg_render::DeviceId;
 
-use crate::backend::Schedule;
+use crate::backend::{Motion, Schedule};
 
 /// Kept free between the end of a frame's drawing and the moment the display takes it, at least.
 pub const MARGIN: Duration = Duration::from_millis(1);
@@ -38,10 +38,46 @@ pub enum Pace {
     Variable {
         /// The moment. Past after a rest.
         from: Time,
-        /// When it takes one only at steps counted from there: the time from one to the next. The panel of an M4 laptop, of
-        /// 120 Hz, has 240 of them in a second.
-        step: Option<Duration>,
+        /// When it takes one only at steps, which are then half its shortest frame time.
+        steps: Option<Steps>,
     },
+}
+
+/// The moments at which a display with a variable rate takes a frame, when it does not take one at any.
+///
+/// The panel of an M4 laptop, of 120 Hz, has 240 steps in a second. It also shows its picture again by itself: after a
+/// frame that stays for longer than the one before it, and then again and again, a step later each time, but always at every
+/// tenth step. Like any frame that one takes two steps, so a new one has to be there with it, or comes two steps after it.
+/// This was measured with a program that does nothing but flip, and no document says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Steps {
+    /// From one to the next.
+    pub length: Duration,
+    /// How many steps after the last frame the panel shows it again.
+    pub hold: u32,
+}
+
+impl Steps {
+    /// The panel shows its picture again after this many in any case. It cannot go below 24 Hz.
+    const MOST: u32 = 10;
+
+    /// Whether the display takes a frame this many steps after the last one. Two are the least.
+    pub fn takes(self, step: i64) -> bool {
+        let most = i64::from(Self::MOST);
+        let (mut hold, mut last) = (i64::from(self.hold), 0);
+        while hold + 2 <= most {
+            if last % most + hold + 2 <= most {
+                last += hold;
+                hold += 1;
+            } else {
+                last = (last / most + 1) * most;
+            }
+            if step <= last + 1 {
+                return step <= last;
+            }
+        }
+        step % most != 1
+    }
 }
 
 /// The last frame of an output that was not seen yet.
@@ -71,9 +107,25 @@ pub struct Job {
     pub thread: Duration,
     /// What it costs the GPU after that.
     pub gpu: Duration,
-    /// What is kept free after that, [`MARGIN`] or more.
+    /// What the display needs after that. A frame that would be there later is not planned for that moment.
+    pub needs: Duration,
+    /// What is kept free after the drawing, if there is room: `needs` and some more.
     pub margin: Duration,
+    /// What moves in it. One that [runs by the clock](Motion::runs_by_the_clock) is begun as soon as a variable display has a
+    /// buffer for it, since it shows the same then. What is left before the display takes it is there for the kernel, which
+    /// can leave a thread waiting for 3 ms behind another program's, its own that drive the display too. A fixed display is
+    /// not known to need that, and there a client that draws after its callback would come a refresh later.
+    pub motion: Motion,
 }
+
+/// How long before a step a frame is done that is only [watched](Motion::Watched). A program that did nothing but flip lost
+/// 33 of 2,392 frames with a busy processor when it handed them over 2.2 ms before, and 1 of 2,400 with this. Much more
+/// is too early: from 5.8 ms on, the panel shows its last picture again first.
+const WATCHED_AHEAD: Duration = Duration::from_millis(5);
+
+/// A watched frame is shown fewer than this many steps later than it could be, to be as far from the last one as before.
+/// With 2, a second late one in a row began the same row of refused steps again.
+const LAG: i64 = 3;
 
 /// The frames [`Costs`] looks back at.
 const REMEMBERED: usize = 32;
@@ -81,14 +133,25 @@ const REMEMBERED: usize = 32;
 /// How much of what [`Costs`] adds to the margin after a frame that came late goes with each one that does not.
 const FORGIVEN: u32 = 64;
 
+/// What a frame is, as far as that says what it costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The first one of a motion. It can have passes that the last one had not, like the blur behind the overview.
+    Starts,
+    /// The first one after a rest. Its GPU has to wake up and can take five times as long.
+    Rested,
+    /// Any other.
+    Follows,
+}
+
 /// What the frames of an output cost, learned from the last ones.
 ///
-/// The first frame after a rest is kept apart. Its GPU has to wake up and can take five times as long, and with one record
-/// for both every frame of a motion would begin that much too early.
+/// Each [`Kind`] has a record of its own. With one for all, every frame of a motion would begin as early as its first one.
 #[derive(Clone, Debug)]
 pub struct Costs {
     moving: VecDeque<(Duration, Duration)>,
     rested: VecDeque<(Duration, Duration)>,
+    starts: VecDeque<(Duration, Duration)>,
     extra: Duration,
     most: Duration,
 }
@@ -97,34 +160,49 @@ impl Costs {
     /// Of an output with this time from one refresh to the next.
     pub fn new(period: Duration) -> Self {
         let empty = || VecDeque::with_capacity(REMEMBERED);
-        Self { moving: empty(), rested: empty(), extra: Duration::ZERO, most: period / 2 }
+        Self { moving: empty(), rested: empty(), starts: empty(), extra: Duration::ZERO, most: period / 2 }
     }
 
     /// What the next frame costs the thread and the GPU, by the slowest of the last ones. Before the first one it is a
     /// guess, and a low one: with a whole refresh for it, a new output would drive the others' frames from theirs.
-    pub fn expected(&self, rested: bool) -> (Duration, Duration) {
+    pub fn expected(&self, kind: Kind) -> (Duration, Duration) {
         let slowest = |frames: &VecDeque<(Duration, Duration)>| {
             let thread = frames.iter().map(|(thread, _)| *thread).max()?;
             Some((thread, frames.iter().map(|(_, gpu)| *gpu).max()?))
         };
-        let (first, second) = if rested { (&self.rested, &self.moving) } else { (&self.moving, &self.rested) };
-        let (thread, gpu) = slowest(first).or_else(|| slowest(second)).unwrap_or((self.most / 4, self.most / 2));
+        let guess = (self.most / 4, self.most / 2);
+        let (thread, gpu) = match kind {
+            Kind::Starts => slowest(&self.starts).unwrap_or_else(|| {
+                let (thread, gpu) = self.expected(Kind::Follows);
+                (thread.max(guess.0), gpu.max(self.most))
+            }),
+            Kind::Rested => slowest(&self.rested).or_else(|| slowest(&self.moving)).unwrap_or(guess),
+            Kind::Follows => slowest(&self.moving).or_else(|| slowest(&self.rested)).unwrap_or(guess),
+        };
         // More than a refresh is late in any case, and room for it would be taken from the others for nothing.
         (thread.min(self.most), gpu.min(self.most))
     }
 
     /// Notes what a frame cost. One for which the GPU drew nothing, since only the pointer has moved or a game's own buffer is
     /// shown, says nothing of the next one that is drawn, and is not noted.
-    pub fn note(&mut self, rested: bool, thread: Duration, gpu: Option<Duration>) {
+    pub fn note(&mut self, kind: Kind, thread: Duration, gpu: Option<Duration>) {
         let Some(gpu) = gpu else { return };
-        let frames = if rested { &mut self.rested } else { &mut self.moving };
+        let frames = match kind {
+            Kind::Starts => {
+                // The second one of a motion is like it.
+                self.note(Kind::Follows, thread, Some(gpu));
+                &mut self.starts
+            }
+            Kind::Rested => &mut self.rested,
+            Kind::Follows => &mut self.moving,
+        };
         if frames.len() == REMEMBERED {
             frames.pop_front();
         }
         frames.push_back((thread, gpu));
     }
 
-    /// What the next frame's [`Job::margin`] is.
+    /// What the next frame's [`Job::margin`] is, or more if the display needs more.
     pub fn margin(&self) -> Duration {
         MARGIN + self.extra
     }
@@ -167,25 +245,49 @@ pub fn plan(now: Time, busy: &Busy, jobs: &[Job]) -> Vec<Schedule> {
         }
     }
 
-    let mut variable: Vec<(i64, Option<i64>, &Job)> = Vec::new();
+    let mut variable: Vec<(i64, Option<Steps>, &Job)> = Vec::new();
     for job in &jobs {
-        if let Pace::Variable { from, step } = job.pace {
-            variable.push((nanoseconds(from), step.map(length).filter(|step| *step > 0), job));
+        if let Pace::Variable { from, steps } = job.pace {
+            variable.push((nanoseconds(from), steps.filter(|steps| !steps.length.is_zero()), job));
         }
     }
     variable.sort_by_key(|(from, ..)| *from);
-    for (from, step, job) in variable {
+    for (from, steps, job) in variable {
         let work = Work::of(job);
         let earliest = now.max(nanoseconds(job.free));
-        let wanted = from - length(job.margin) - work.all();
+        let watched = matches!(job.motion, Motion::Watched { .. }) && steps.is_some();
+        let early = job.motion.runs_by_the_clock();
+        let margin = length(if watched { WATCHED_AHEAD } else { job.margin });
+        let wanted = if early { earliest } else { from - margin - work.all() };
         let mut draw_at =
             taken.before(work, wanted, earliest).unwrap_or_else(|| taken.after(work, wanted.max(earliest)));
-        let ready = |draw_at: i64| draw_at + work.all() + length(job.margin);
+        let ready = |draw_at: i64| draw_at + work.all() + length(job.needs);
         let mut shown_at = from.max(ready(draw_at));
-        if let Some(step) = step {
-            shown_at = from + (shown_at - from + step - 1) / step * step;
-            // It would only wait for the step.
-            draw_at = taken.before(work, draw_at + shown_at - ready(draw_at), draw_at).unwrap_or(draw_at);
+        if let Some(steps) = steps {
+            let step = length(steps.length);
+            let mut after = (shown_at - from + step - 1) / step;
+            // A video comes at the same moment of a step for a long time. When that leaves too little it is shown a step
+            // later, all of it. A client that draws at the full rate would lose that rate.
+            let done = draw_at + work.all() + length(WATCHED_AHEAD);
+            if watched && after > 0 {
+                after = after.max((done - from + step - 1) / step);
+            }
+            // After one that was late the next would be shown a step sooner to make up for it. The panel then refuses the
+            // step that the one after that is planned for, and so on for as long as the video runs.
+            if let Motion::Watched { due: Some(due) } = job.motion {
+                let as_before = (nanoseconds(due) - from + step / 2) / step;
+                if from + as_before * step < done + LAG * step {
+                    after = after.max(as_before);
+                }
+            }
+            // The first one it can take is two after the last frame.
+            shown_at = from + (after + i64::from(!steps.takes(after + 2))) * step;
+            if !early {
+                // The panel expects the next frame as long after this one as this one is handed over after the last. With
+                // some handed over early it shows its picture again at other steps than `takes` says.
+                let wanted = shown_at - margin - work.all();
+                draw_at = taken.before(work, wanted, draw_at).unwrap_or(draw_at);
+            }
         }
         taken.add(work, draw_at);
         plans.insert(job.output, (draw_at, shown_at));
@@ -335,7 +437,18 @@ mod tests {
     /// One millisecond of the thread and two of the GPU.
     fn job(output: u32, device: DeviceId, pace: Pace) -> Job {
         let output = OutputId::new(output).unwrap();
-        Job { output, device, pace, pending: None, free: Time::ZERO, thread: ms(1.), gpu: ms(2.), margin: MARGIN }
+        Job {
+            output,
+            device,
+            pace,
+            pending: None,
+            free: Time::ZERO,
+            thread: ms(1.),
+            gpu: ms(2.),
+            needs: MARGIN,
+            margin: MARGIN,
+            motion: Motion::None,
+        }
     }
 
     fn fixed(next: f64) -> Pace {
@@ -343,7 +456,7 @@ mod tests {
     }
 
     fn variable(from: f64) -> Pace {
-        Pace::Variable { from: at(from), step: None }
+        Pace::Variable { from: at(from), steps: None }
     }
 
     /// Beginnings and moments shown, by output.
@@ -372,14 +485,67 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_display_with_steps_is_drawn_for_the_next_one_it_can_meet() {
-        let steps = |from| job(1, GPU, Pace::Variable { from: at(from), step: Some(ms(4.)) });
+    fn a_variable_display_with_steps_shows_a_frame_at_the_next_one_it_can_meet() {
+        let steps =
+            |from| job(1, GPU, Pace::Variable { from: at(from), steps: Some(Steps { length: ms(4.), hold: 5 }) });
         assert_eq!(planned(8., &Busy::default(), &[steps(16.)]), [(12., 16.)]);
         assert_eq!(planned(17., &Busy::default(), &[steps(16.)]), [(20., 24.)]);
-        assert_eq!(planned(18., &Busy::default(), &[steps(16.)]), [(20., 24.)]);
-        // The GPU belongs to the other one from 21.5 to 23.5, so it is drawn before that.
-        let jobs = [steps(16.), job(2, GPU, fixed(24.5))];
-        assert_eq!(planned(17., &Busy::default(), &jobs), [(18.5, 24.), (20.5, 24.5)]);
+        assert_eq!(planned(20.5, &Busy::default(), &[steps(16.)]), [(24., 28.)]);
+        // Its last flip was at 8, and it shows that picture again at 28, five steps after it.
+        assert_eq!(planned(21.5, &Busy::default(), &[steps(16.)]), [(24., 28.)]);
+        assert_eq!(planned(24.5, &Busy::default(), &[steps(16.)]), [(32., 36.)]);
+    }
+
+    #[test]
+    fn a_motion_leaves_the_time_it_has_behind_its_frames_and_comes_no_later_for_it() {
+        let after_a_stall = |motion, pace| Job { motion, margin: ms(6.), free: at(8.), ..job(1, GPU, pace) };
+        assert_eq!(planned(8., &Busy::default(), &[after_a_stall(Motion::Runs, variable(16.))]), [(8., 16.)]);
+        let calm = Job { margin: ms(2.), ..after_a_stall(Motion::None, variable(16.)) };
+        assert_eq!(planned(8., &Busy::default(), &[calm]), [(11., 16.)]);
+    }
+
+    #[test]
+    fn a_video_that_comes_shortly_before_a_step_is_shown_a_step_later_from_then_on() {
+        let video = |last: f64, now: f64, motion| {
+            let pace = Pace::Variable { from: at(last + 8.), steps: Some(Steps { length: ms(4.), hold: 5 }) };
+            planned(now, &Busy::default(), &[Job { motion, free: at(last), ..job(1, GPU, pace) }])
+        };
+        assert_eq!(video(0., 11., Motion::None), [(12., 16.)]);
+        const WATCHED: Motion = Motion::Watched { due: None };
+        assert_eq!(video(0., 11., WATCHED), [(12., 20.)]);
+        // The next ones have the time they need, and stay 16 ms apart.
+        assert_eq!(video(20., 27., WATCHED), [(28., 36.)]);
+        assert_eq!(video(36., 43., WATCHED), [(44., 52.)]);
+        assert_eq!(video(0., 4., WATCHED), [(4., 8.)], "one at the full rate stays there");
+    }
+
+    #[test]
+    fn a_video_keeps_its_pace_after_a_frame_that_was_late() {
+        let next = |last: f64, came: f64, took: f64| {
+            let pace = Pace::Variable { from: at(last + 8.), steps: Some(Steps { length: ms(4.), hold: 5 }) };
+            let motion = Motion::Watched { due: Some(at(came + took)) };
+            planned(came, &Busy::default(), &[Job { motion, free: at(last), ..job(1, GPU, pace) }])[0].1
+        };
+        // One every 16 ms, seen 11 ms after it came.
+        assert_eq!(next(16., 21., 11.), 32.);
+        // That one was late by a step, and those after it are as far apart as before.
+        assert_eq!(next(36., 37., 15.), 52.);
+        assert_eq!(next(52., 53., 15.), 68.);
+        assert_eq!(next(72., 69., 19.), 88.);
+        // One that would wait for much longer than it has to is shown as soon as it can be.
+        assert_eq!(next(92., 93., 31.), 100.);
+    }
+
+    /// What a program that only flips saw on the panel of an M4 laptop, with the same time between all frames before.
+    #[test]
+    fn a_panel_refuses_the_step_after_the_one_at_which_it_shows_its_picture_again() {
+        let refused =
+            |hold, until| (2..=until).filter(|n| !Steps { length: ms(4.), hold }.takes(*n)).collect::<Vec<_>>();
+        assert_eq!(refused(3, 42), [4, 8, 11, 16, 21, 27, 31, 38, 41]);
+        assert_eq!(refused(4, 12), [5, 11]);
+        assert_eq!(refused(5, 42), [6, 11, 17, 21, 28, 31, 39, 41]);
+        assert_eq!(refused(6, 12), [7, 11]);
+        assert_eq!(refused(7, 12), [8, 11]);
     }
 
     #[test]
@@ -458,22 +624,22 @@ mod tests {
     #[test]
     fn a_frame_after_a_rest_is_expected_to_cost_what_such_frames_did() {
         let mut costs = Costs::new(ms(8.));
-        assert_eq!(costs.expected(false), (ms(1.), ms(2.)));
-        costs.note(true, ms(2.), Some(ms(3.)));
-        (0..40).for_each(|n| costs.note(false, ms(0.5), Some(ms(if n == 0 { 7. } else { 1. }))));
-        assert_eq!(costs.expected(true), (ms(2.), ms(3.)));
-        assert_eq!(costs.expected(false), (ms(0.5), ms(1.)), "the slow one is more than 32 frames ago");
-        costs.note(false, ms(20.), Some(ms(1.)));
-        assert_eq!(costs.expected(false), (ms(4.), ms(1.)), "one that is late in any case");
+        assert_eq!(costs.expected(Kind::Follows), (ms(1.), ms(2.)));
+        costs.note(Kind::Rested, ms(2.), Some(ms(3.)));
+        (0..=REMEMBERED).for_each(|n| costs.note(Kind::Follows, ms(0.5), Some(ms(if n == 0 { 7. } else { 1. }))));
+        assert_eq!(costs.expected(Kind::Rested), (ms(2.), ms(3.)));
+        assert_eq!(costs.expected(Kind::Follows), (ms(0.5), ms(1.)), "the slow one is too long ago");
+        costs.note(Kind::Follows, ms(20.), Some(ms(1.)));
+        assert_eq!(costs.expected(Kind::Follows), (ms(4.), ms(1.)), "one that is late in any case");
     }
 
     /// A menu is drawn after the pointer alone has moved for a while.
     #[test]
     fn frames_that_drew_nothing_do_not_hide_what_one_costs_that_does() {
         let mut costs = Costs::new(ms(16.));
-        costs.note(false, ms(1.), Some(ms(5.)));
-        (0..100).for_each(|_| costs.note(false, ms(0.2), None));
-        let (thread, gpu) = costs.expected(false);
+        costs.note(Kind::Follows, ms(1.), Some(ms(5.)));
+        (0..100).for_each(|_| costs.note(Kind::Follows, ms(0.2), None));
+        let (thread, gpu) = costs.expected(Kind::Follows);
         let menu = Job { pace: Pace::Fixed { next: at(16.), period: ms(16.) }, thread, gpu, ..job(1, GPU, fixed(16.)) };
         assert_eq!(planned(0., &Busy::default(), &[menu]), [(9., 16.)]);
     }
@@ -491,5 +657,34 @@ mod tests {
         assert!(costs.margin() < ms(1.01));
         (0..9).for_each(|_| costs.seen(false));
         assert_eq!(costs.margin(), ms(5.), "half a refresh at most");
+    }
+
+    /// A video that costs nearly nothing, and an overview over it with ten times that, again and again.
+    #[test]
+    fn a_motion_whose_frames_suddenly_cost_ten_times_as_much_loses_none() {
+        let period = ms(1000. / 120.);
+        let mut costs = Costs::new(period);
+        let (mut last, mut late, mut now) = (at(0.), 0, at(0.));
+        for turn in 0..50 {
+            for n in 0..60 {
+                let moves = n >= 30;
+                let kind = if n == 30 { Kind::Starts } else { Kind::Follows };
+                // A picture of the video comes at some moment between two refreshes.
+                now = if moves { last } else { last + ms(9. + f64::from(turn * 7 % 5)) };
+                let (thread, gpu) = costs.expected(kind);
+                let pace = Pace::Variable { from: last + period, steps: Some(Steps { length: period / 2, hold: 3 }) };
+                let motion = if kind == Kind::Starts { Motion::Starts } else { Motion::None };
+                let margin = costs.margin();
+                let job = Job { free: last, thread, gpu, needs: MARGIN, margin, motion, ..job(1, GPU, pace) };
+                let plan = plan(now, &Busy::default(), &[job])[0];
+                let (thread, gpu) = if moves { (ms(0.9), ms(3.5)) } else { (ms(0.2), ms(0.4)) };
+                let drawn = plan.draw_at + thread + gpu;
+                late += u32::from(drawn + MARGIN > plan.shown_at);
+                costs.note(kind, thread, Some(gpu));
+                costs.seen(true);
+                last = plan.shown_at;
+            }
+        }
+        assert!(now > at(0.) && late == 0, "{late} were late");
     }
 }

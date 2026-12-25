@@ -20,6 +20,7 @@ impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
     /// menu it closes that, as a press of the pointer does.
     pub fn touch_down(&mut self, finger: u32, at: Point) {
+        self.hand_moved();
         self.look_below_pointer();
         self.wake_cursor(false);
         let Some(touch) = self.touch() else { return };
@@ -40,6 +41,7 @@ impl State {
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
     pub fn touch_moved(&mut self, finger: u32, to: Point) {
+        self.hand_moved();
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
         }
@@ -54,6 +56,7 @@ impl State {
 
     /// A finger was lifted from a screen.
     pub fn touch_up(&mut self, finger: u32) {
+        self.hand_moved();
         self.look_below_pointer();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
@@ -102,6 +105,7 @@ impl State {
 
     /// They moved on by this much, in logical pixels.
     pub fn swipe_moved(&mut self, by: Point) {
+        self.hand_moved();
         if self.desktop_swipe_moved(by) {
             return;
         }

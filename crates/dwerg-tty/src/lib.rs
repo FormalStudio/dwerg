@@ -30,7 +30,7 @@ use std::{
 
 use dwerg_comp::{
     Presented, State,
-    backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted},
+    backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted, Wanted},
     latch::{self, Busy},
 };
 use dwerg_render::{DeviceId, Frame, Image, OutputId, REHEARSAL, Renderer, Time};
@@ -655,13 +655,13 @@ impl Backend for Tty {
         Some(Plane { node: self.card.id, formats: screen.scanout.clone() })
     }
 
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
         let displays = &self.card.displays;
         if !displays.ours() {
             return Vec::new();
         }
-        let wanted = displays.lit().filter(|screen| wanted.contains(&screen.info.id));
-        let jobs: Vec<_> = wanted.filter_map(|screen| screen.job(now)).collect();
+        let wanted = |screen: &Screen| wanted.iter().find(|wanted| wanted.output == screen.info.id);
+        let jobs: Vec<_> = displays.lit().filter_map(|screen| screen.job(now, wanted(screen)?.motion)).collect();
         let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
         let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
         latch::plan(now, &busy, &jobs)
@@ -705,7 +705,8 @@ impl Backend for Tty {
             }
             return Ok(Submitted { submission: Submission::Unchanged, counters, way });
         }
-        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew));
+        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew), frame.moving);
+        tracing::trace!(output = screen.info.name, number, ?counters, "a frame is handed over");
         if let Some(flight) = &mut screen.flight {
             flight.overlaid = overlaid;
         }

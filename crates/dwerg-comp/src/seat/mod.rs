@@ -12,6 +12,7 @@ mod theme;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dwerg_anim::Time;
 use dwerg_layout::{OutputId, Point, View, WindowId};
 use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
@@ -74,6 +75,8 @@ pub struct Seats {
     pressed: Option<Pressed>,
     /// What would have the keyboard without a menu.
     below_menus: Option<WlSurface>,
+    /// When a hand did something last.
+    pub(crate) hand_at: Time,
     cursor: cursor::Cursor,
     _text_input: text_input::Manager,
     _gestures: PointerGesturesState,
@@ -95,6 +98,7 @@ impl Seats {
             seat,
             pointer: Point::default(),
             sent: None,
+            hand_at: Time::ZERO,
             moved_below: false,
             pressed_buttons: BTreeSet::new(),
             swallowed_buttons: BTreeSet::new(),
@@ -173,8 +177,13 @@ impl State {
         })
     }
 
+    fn hand_moved(&mut self) {
+        self.seats.hand_at = self.now();
+    }
+
     /// The pointer moved to a place on the desktop.
     pub fn pointer_moved(&mut self, to: Point) {
+        self.hand_moved();
         let before = self.output_in_use();
         self.seats.pointer = to;
         if self.output_in_use() != before {
@@ -278,6 +287,7 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
+        self.hand_moved();
         self.look_below_pointer();
         self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
@@ -348,6 +358,7 @@ impl State {
 
     /// A wheel turned, or two fingers moved.
     pub fn pointer_axis(&mut self, frame: AxisFrame) {
+        self.hand_moved();
         self.look_below_pointer();
         self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
@@ -357,6 +368,7 @@ impl State {
 
     /// A key went down or up, with its number from `linux/input-event-codes.h`.
     pub fn key(&mut self, key: u32, pressed: bool) {
+        self.hand_moved();
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
         // XKB counts keys from 8.
         let code = (key + 8).into();
