@@ -24,10 +24,10 @@ enum Link {
     Comes,
 }
 
-/// Where each window is: the number of its display, and its place there.
+/// Where each window is: the number of its display, or 0 without any, and its place there.
 fn places(desk: &Desk) -> Vec<(u32, u32, [f64; 4])> {
     let report = desk.report();
-    let on = |x: f64| report.outputs[(x / 1280.) as usize].number;
+    let on = |x: f64| report.outputs.get((x / 1280.) as usize).map_or(0, |output| output.number);
     let mut places: Vec<_> =
         report.places.iter().map(|(id, [x, y, w, h])| (*id, on(*x), [x % 1280., *y, *w, *h])).collect();
     places.sort_by_key(|(id, ..)| *id);
@@ -123,8 +123,8 @@ fn whatever_comes_and_goes_no_window_is_lost_and_all_go_back() {
                 assert_eq!(before, after, "row {row}: {done:?}");
             }
             for ((id, on, _), (_, was, _)) in after.iter().zip(&before) {
-                let there = links[*on as usize - 1] == Link::Lit;
-                assert!(there || on == was, "row {row}: window {id} went to {on}, which is dark: {done:?}");
+                let there = |on: u32| on == 0 || links[on as usize - 1] == Link::Lit;
+                assert!(there(*on) || on == was, "row {row}: window {id} went to {on}, which is dark: {done:?}");
             }
         }
         desk.swipe(Swipe::End { cancelled: true });

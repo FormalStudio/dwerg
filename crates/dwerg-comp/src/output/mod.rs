@@ -4,7 +4,10 @@ mod coming;
 mod held;
 mod identity;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
 use smithay::reexports::wayland_server::DisplayHandle;
@@ -100,6 +103,8 @@ pub struct Outputs {
     /// some toolkits cannot do without any.
     last: Option<(Output, Globals)>,
     held: Held,
+    /// Those that no app has heard of yet.
+    fresh: BTreeSet<OutputId>,
     /// The screens are to be off.
     pub(crate) dark: bool,
     _manager: OutputManagerState,
@@ -111,6 +116,7 @@ impl Outputs {
             entries: BTreeMap::new(),
             last: None,
             held: Held::default(),
+            fresh: BTreeSet::new(),
             dark: false,
             _manager: OutputManagerState::new_with_xdg_output::<State>(display),
         }
@@ -123,6 +129,11 @@ impl Outputs {
             is_whole || self.held.holds(**id)
         });
         there.map(|(id, _)| *id).collect()
+    }
+
+    /// The clients hear now of all there are.
+    pub(crate) fn are_told(&mut self) {
+        self.fresh.clear();
     }
 
     /// All that show something.
@@ -219,7 +230,8 @@ impl State {
         let mut gone: Vec<_> = gone.filter_map(|id| Some((id, self.outputs.entries.remove(&id)?))).collect();
         let ids: Vec<_> = gone.iter().map(|(id, _)| *id).collect();
         let mut left: Vec<_> = Vec::new();
-        if self.outputs.ids().is_empty()
+        // No app can have bound the others yet.
+        if self.outputs.ids().iter().all(|id| self.outputs.fresh.contains(id))
             && let Some((_, last)) = gone.pop()
         {
             left.extend(self.outputs.last.replace((last.output, last.globals)));
@@ -240,6 +252,7 @@ impl State {
             if entry.globals.others.is_none() {
                 let others = entry.output.create_global_with_filter::<Self, _>(&self.display, |client| !is_own(client));
                 entry.globals.others = Some(others);
+                self.outputs.fresh.insert(id);
             }
             // One that is held is lit only when it is not that any more.
             if !self.outputs.held.holds(id)

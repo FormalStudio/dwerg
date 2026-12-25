@@ -180,7 +180,8 @@ impl State {
         }
         // The pointer goes to where the workspaces do, at the same share of the display.
         let at = self.pointer();
-        let on = self.output_in_use().filter(|id| self.outputs.held.holds(*id)).and_then(|id| self.outputs.rect(id));
+        // One that has a window stays on that.
+        let on = self.output_in_use().filter(|id| self.outputs.held.holds(*id) && !self.pointer_has_window()).and_then(|id| self.outputs.rect(id));
         // One that is on its way back goes on with that, as one that is new.
         let held = self.outputs.entries.iter_mut().filter(|(id, _)| self.outputs.held.holds(**id));
         let coming = held.filter_map(|(_, entry)| Some((entry.info.clone(), entry.coming.take()?)));

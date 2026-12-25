@@ -324,6 +324,7 @@ impl State {
         self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();
+        self.outputs.are_told();
         if let Err(error) = self.display.flush_clients() {
             tracing::warn!(%error, "clients could not be told");
         }
