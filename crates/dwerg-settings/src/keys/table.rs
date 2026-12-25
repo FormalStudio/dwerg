@@ -240,20 +240,19 @@ pub(super) static ROWS: &[Row] = &[
         .waits("2C"),
     // Tiling layouts
     row(ChooseLayout, "choose-layout", "Choose a Layout", InOverview, &["Super+t"]).waits("2S"),
-    row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]).waits("2S"),
-    tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]).waits("2S"),
-    tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]).waits("2S"),
-    tiled(Focus(Side::Up), "focus-up", "Focus Window Above", &["Super+Up"]).waits("2S"),
-    tiled(Focus(Side::Down), "focus-down", "Focus Window Below", &["Super+Down"]).waits("2S"),
-    tiled(IntoColumn(Side::Left), "into-column-left", "Into the Column at the Left", &["Super+Ctrl+Left"]).waits("2S"),
-    tiled(IntoColumn(Side::Right), "into-column-right", "Into the Column at the Right", &["Super+Ctrl+Right"])
-        .waits("2S"),
-    tiled(NextSize, "next-size", "Next Window Size", &["Super+r"]).waits("2S"),
-    tiled(PreviousSize, "previous-size", "Previous Window Size", &["Super+Shift+r"]).waits("2S"),
-    row(MoveTo(Side::Left), "move-left", "Move Window Left", OnWindows, &["Super+Shift+Left"]).waits("2S"),
-    row(MoveTo(Side::Right), "move-right", "Move Window Right", OnWindows, &["Super+Shift+Right"]).waits("2S"),
-    row(MoveTo(Side::Up), "move-up", "Move Window Up", OnWindows, &["Super+Shift+Up"]).waits("2S"),
-    row(MoveTo(Side::Down), "move-down", "Move Window Down", OnWindows, &["Super+Shift+Down"]).waits("2S"),
+    row(Float, "float", "Take Window out of the Tiles", OnWindows, &["Super+Shift+t"]),
+    tiled(Focus(Side::Left), "focus-left", "Focus Window at the Left", &["Super+Left"]),
+    tiled(Focus(Side::Right), "focus-right", "Focus Window at the Right", &["Super+Right"]),
+    tiled(Focus(Side::Up), "focus-up", "Focus Window Above", &["Super+Up"]),
+    tiled(Focus(Side::Down), "focus-down", "Focus Window Below", &["Super+Down"]),
+    tiled(IntoColumn(Side::Left), "into-column-left", "Into the Column at the Left", &["Super+Ctrl+Left"]),
+    tiled(IntoColumn(Side::Right), "into-column-right", "Into the Column at the Right", &["Super+Ctrl+Right"]),
+    tiled(NextSize, "next-size", "Next Window Size", &["Super+r"]),
+    tiled(PreviousSize, "previous-size", "Previous Window Size", &["Super+Shift+r"]),
+    row(MoveTo(Side::Left), "move-left", "Move Window Left", OnWindows, &["Super+Shift+Left"]),
+    row(MoveTo(Side::Right), "move-right", "Move Window Right", OnWindows, &["Super+Shift+Right"]),
+    row(MoveTo(Side::Up), "move-up", "Move Window Up", OnWindows, &["Super+Shift+Up"]),
+    row(MoveTo(Side::Down), "move-down", "Move Window Down", OnWindows, &["Super+Shift+Down"]),
     row(
         ToDisplay(Side::Left),
         "to-display-left",
@@ -261,8 +260,7 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Left"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-left")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-left"))),
     row(
         ToDisplay(Side::Right),
         "to-display-right",
@@ -270,11 +268,9 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Right"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-right")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-right"))),
     row(ToDisplay(Side::Up), "to-display-up", "Move Window to the Display Above", OnWindows, &["Super+Ctrl+Shift+Up"])
-        .gnome(Gnome::whole(wm!("move-to-monitor-up")))
-        .waits("2C"),
+        .gnome(Gnome::whole(wm!("move-to-monitor-up"))),
     row(
         ToDisplay(Side::Down),
         "to-display-down",
@@ -282,8 +278,7 @@ pub(super) static ROWS: &[Row] = &[
         OnWindows,
         &["Super+Ctrl+Shift+Down"],
     )
-    .gnome(Gnome::whole(wm!("move-to-monitor-down")))
-    .waits("2C"),
+    .gnome(Gnome::whole(wm!("move-to-monitor-down"))),
     row(RotationLock, "rotation-lock", "Lock Rotation", OverPopups, &["Super+o", "XF86RotationLockToggle"])
         .gnome(Gnome::fixed(media!("rotate-video-lock", "rotate-video-lock-static")))
         .waits("2C"),

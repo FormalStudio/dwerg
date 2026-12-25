@@ -295,7 +295,7 @@ impl Default for Transform {
 /// Something on an output. Drawn from the back: shadows, material, content, children, hairline.
 ///
 /// At rest its edges are on whole device pixels, a child's counted from its parent, so that a picture is sharp and stays
-/// where it is in a window that moves. On the way there it is anywhere.
+/// where it is in a window that moves. On the way there it is anywhere, unless it is [`Snap::Whole`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     /// In the coordinates of its parent, before the transform.
@@ -312,6 +312,8 @@ pub struct Node {
     pub fade: (Value, Value),
     /// Whether its children end at its rectangle and corners.
     pub clip: bool,
+    /// Whether it ends at its parent's rectangle and corners, while others in the same parent need not.
+    pub confined: bool,
     /// Around it, the one in front first.
     pub shadows: Vec<ShadowValue>,
     /// Behind its content.
@@ -356,6 +358,9 @@ pub enum Snap {
     /// Each edge, so that two that touch still do. A window beside another, and the parts of one.
     #[default]
     Edges,
+    /// The same, and on the way there as well: every edge goes in steps of a pixel, and one that moves without a change of
+    /// its size keeps its pixels. Windows that move beside each other, with nothing seen between them.
+    Whole,
 }
 
 impl Node {
@@ -369,6 +374,7 @@ impl Node {
             radius: 0.0.into(),
             fade: (0.0.into(), 0.0.into()),
             clip: false,
+            confined: false,
             shadows: Vec::new(),
             material: None,
             blurred: 1.0.into(),

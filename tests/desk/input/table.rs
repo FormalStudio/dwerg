@@ -21,6 +21,11 @@ fn waits(action: Action) -> bool {
     record.about.more.waits.is_some() && !matches!(action, Action::Surface(_) | Action::Tell(_))
 }
 
+/// What does nothing for a window that is where the user put it, on the only display.
+fn has_nowhere_to_go(action: Action) -> bool {
+    matches!(action, Action::Float | Action::MoveTo(_) | Action::ToDisplay(_))
+}
+
 /// Nine workspaces with a window on each, and two on the fifth, which is seen. A window of it has the focus.
 struct Scene {
     desk: Desk,
@@ -96,7 +101,8 @@ fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
     // `inhibit.rs` has an app to take the shortcuts back from.
     let here = |action: &Action| action.scope() != Scope::Tiled && *action != Action::RestoreShortcuts;
     for action in Action::all().filter(here) {
-        let (comes, before) = if waits(action) { (String::new(), &[][..]) } else { comes_of(action) };
+        let nothing = waits(action) || has_nowhere_to_go(action);
+        let (comes, before) = if nothing { (String::new(), &[][..]) } else { comes_of(action) };
         for shortcut in action.default_shortcuts() {
             for first in before {
                 press(&now.desk, &keys(&first.parse().unwrap()));
@@ -110,7 +116,7 @@ fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
             let typed = now.app.told(&now.app.keyboard).into_iter().filter(|event| event.starts_with("Key ")).count();
             assert!(typed <= 2 * modifiers(&keys), "{shortcut}: {typed}");
             let heard = heard(&mut now);
-            if waits(action) {
+            if nothing {
                 assert_eq!(heard, [""; 0], "{shortcut}: does something now, so it waits for nobody");
             } else {
                 assert!(heard.iter().any(|event| event.starts_with(&comes)), "{shortcut}: {heard:?}, no {comes}");
