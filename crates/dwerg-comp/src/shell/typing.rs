@@ -130,6 +130,7 @@ impl State {
             // The app was not told of a modifier that went up here.
             return self.tell_modifiers();
         }
+        self.shell_was_used();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let text = if pressed { self.shell.keys.text(sym, &modifiers) } else { String::new() };
         self.send_key(sym, text.clone(), modifiers, state);

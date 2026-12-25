@@ -1,6 +1,8 @@
 //! Starting the shell, and starting it again. Only the compositor can do that, since the shell gets one end of a socket
 //! from it (`docs/ARCHITECTURE.md`, "When something crashes").
 
+pub(crate) mod hang;
+
 use std::{
     ffi::OsString,
     io::{self, Read as _},
@@ -47,6 +49,7 @@ pub struct ShellProcess {
     plain: bool,
     /// systemd did not give it a scope, and is not asked again.
     unscoped: bool,
+    hang: hang::Hang,
 }
 
 impl ShellProcess {
@@ -202,6 +205,7 @@ impl State {
     fn shell_ended(&mut self) {
         let status = self.shell_process.child.take().map(|mut child| child.wait());
         tracing::error!(?status, "the shell ended");
+        self.shell_is_gone();
         self.scope_answers();
         let never_ran = self.shell_process.ran.is_some();
         let too_late = self.shell_process.patience.is_none();

@@ -1,11 +1,15 @@
 //! A GPUI shell that the compositor starts itself: `crates/dwerg-shell/examples/fixture.rs`, with a panel on every output and
 //! a popup.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Client, Desk, DeskOptions, Report, Role, ScriptedClient, budget, golden, probe, program};
 
+/// Longer than a shell has to answer.
+const HANGS: Duration = Duration::from_secs(6);
+/// `BTN_LEFT`.
+const LEFT: u32 = 0x110;
 /// Longer than a popup takes to open.
 const OPENING: Duration = Duration::from_millis(500);
 
@@ -129,4 +133,34 @@ fn a_panel_gives_its_edge_back_unless_its_shell_died() {
     drop(shell);
     desk.until("the shell is gone", |r| r.surfaces.is_empty());
     popup_is_at(&mut desk.connect_as(Client::Shell), 40);
+}
+
+/// Presses on the middle of the first panel.
+fn press_the_panel(desk: &Desk) {
+    desk.control(&Command::Pointer { x: 320., y: 16. });
+    for pressed in [true, false] {
+        desk.control(&Command::Button { code: LEFT, pressed });
+    }
+}
+
+#[test]
+fn a_shell_that_hangs_is_replaced_once_it_is_used() {
+    let desk = start(ClockKind::Real);
+    let shell = desk.until("everything is drawn", drawn).shell.unwrap();
+    std::process::Command::new("kill").args(["-STOP", &shell.to_string()]).status().unwrap();
+    std::thread::sleep(HANGS);
+    assert_eq!(desk.report().shell, Some(shell), "it was asked at rest");
+    press_the_panel(&desk);
+    let used = Instant::now();
+    desk.until("there is another shell", |r| r.shell.is_some_and(|pid| pid != shell) && drawn(r));
+    println!("replaced after {:?}", used.elapsed());
+}
+
+#[test]
+fn a_shell_that_answers_stays() {
+    let desk = start(ClockKind::Real);
+    let shell = desk.until("everything is drawn", drawn).shell;
+    press_the_panel(&desk);
+    std::thread::sleep(HANGS);
+    assert_eq!(desk.report().shell, shell);
 }
