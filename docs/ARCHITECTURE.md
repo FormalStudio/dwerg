@@ -323,9 +323,12 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    of a new process was asked for when that process began.
 2. With a known time it opens in front, unless a key or a button went down in another app since. Then it opens behind and
    says that it is ready. Motion and scrolling do not count.
-3. When the time is not known (a portal's dialog, a service that has run for long) it opens in front, unless the user is in
-   the middle of typing: the last thing they did was text, three keys of it within the last two seconds. Enter, a shortcut or
-   a click ends that, and the count begins anew. So `code .` in a terminal brings the editor that runs to the front.
+3. When the time is not known (a portal's dialog, a service that has run for long), or only that the process began since, it
+   opens in front, unless the user is in the middle of typing: the last thing they did was text, three keys of it within the
+   last two seconds. Enter, a shortcut or a click ends that, and the count begins anew. So `code .` in a terminal brings the
+   editor that runs to the front. A window that is held back for this waits, and says nothing: two seconds after the last
+   key of text it comes in front, so that `wl-paste` in tmux gets the clipboard and lets its editor go on. When the user has
+   gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready.
 4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, and the
    second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window

@@ -283,6 +283,7 @@ impl State {
             self.end_hold();
         }
         self.wm.late.remove(&window);
+        self.waits_no_more(window);
         self.leave_pull(window);
     }
 }
