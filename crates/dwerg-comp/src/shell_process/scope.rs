@@ -29,13 +29,21 @@ impl Runs {
 }
 
 /// Puts a program in a scope of its own. `systemd-run` becomes the program itself, so number, socket and environment stay.
-/// What it becomes first says one byte to the other end, since the code it ends with can be the program's as well.
-pub(crate) fn in_a_scope(program: &OsStr, slice: &str, description: &str) -> io::Result<(Command, Runs)> {
+/// What it becomes first says one byte to the other end, since the code it ends with can be the program's as well. It ends
+/// with the unit `part_of`, also when it hangs and does not see that the compositor has gone.
+pub(crate) fn in_a_scope(
+    program: &OsStr,
+    slice: &str,
+    description: &str,
+    part_of: &str,
+) -> io::Result<(Command, Runs)> {
     let (from, says) = UnixStream::pair()?;
     from.set_nonblocking(true)?;
     let mut command = Command::new("systemd-run");
     command.args(["--user", "--scope", "--quiet", "--collect"]);
     command.args([format!("--slice={slice}"), format!("--description={description}")]);
+    // What cleans up after the session comes after it.
+    command.args([format!("--property=PartOf={part_of}"), "--property=After=dwerg-leader.service".into()]);
     command.args(["--", "sh", "-c", r#"echo >&0; exec "$0" "$@" </dev/null"#]).arg(program);
     command.stdin(OwnedFd::from(says));
     Ok((command, Runs { from, yes: false }))

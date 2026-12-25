@@ -383,6 +383,7 @@ impl State {
     pub(crate) fn note_use(&mut self, clients: Vec<ClientId>, last: Serial) {
         let before = self.seats.pressed.as_ref().filter(|before| before.clients == clients);
         let first = before.map_or(last, |before| before.first);
+        self.clients_were_used(&clients);
         self.seats.pressed = Some(Pressed { clients, first, last });
     }
 

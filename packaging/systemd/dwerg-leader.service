@@ -1,0 +1,16 @@
+[Unit]
+Description=Dwerg's login
+PartOf=dwerg-session.target
+Before=graphical-session-pre.target
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+# The program of the login has the lock for as long as it lives. When it is gone, however it went, so is this.
+ExecStart=/usr/bin/flock --shared --no-fork %t/dwerg/leader /usr/bin/true
+# Ordered before everything of the session, so it is the last to stop.
+ExecStopPost=-/usr/bin/dwerg-session restore
+# What the shell wrote into GNOME's settings for GTK's apps. It comes after the shell's own end, and needs the bus.
+ExecStopPost=-/usr/bin/dwerg-give-back
+Slice=session.slice
+TimeoutStopSec=10

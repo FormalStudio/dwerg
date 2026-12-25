@@ -254,14 +254,14 @@ fn is_more(old: &str, new: &str) -> bool {
     old.len() <= new.len() && new.as_bytes().ends_with(&old.as_bytes()[first..])
 }
 
-/// Where the last thing in a value ends. A list of tables says of itself only where its first header is.
-fn end(value: &Spanned<DeValue>) -> usize {
-    let within = match value.get_ref() {
+/// The end of a value. The place of a table with a header is only that header.
+fn end(value: &Spanned<DeValue<'_>>) -> usize {
+    let below = match value.get_ref() {
         DeValue::Array(all) => all.iter().map(end).max(),
         DeValue::Table(table) => table.values().map(end).max(),
         _ => None,
     };
-    value.span().end.max(within.unwrap_or_default())
+    below.unwrap_or(0).max(value.span().end)
 }
 
 /// The lines of a key and its value, or of what is there in the place of the table that it is in.
