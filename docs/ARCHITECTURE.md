@@ -978,7 +978,17 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 * **The keyring and the ssh agent** are the ones GNOME uses, by their sockets. Chromium and Electron use the keyring only on a desktop they know, so `GNOME_DESKTOP_SESSION_ID` is set, which they and `xdg-open` look at last.
 
 * **What starts with it** is in the standard autostart folders, of which `session.autostart` is a view (`dwerg-settings`, `Startups`), so other desktops start the same programs. systemd makes a unit of each file. It knows no delay and no program that is turned off by GNOME's key, so `dwerg-session` adds both to the units for as long as the session lasts.
-* **The compositor's right to `SCHED_RR`** is a capability of its file, which the package's scriptlet gives, since a limit of the login would give it to every program of the user. No child has it. It has two effects: libraries that ask with `secure_getenv` do not see the environment, and no other program of the user may look into the compositor's memory or its open files, so what the report says of those comes from the compositor.
+* **The compositor's right to `SCHED_RR`** is a capability of its file, which the package's scriptlet gives, since a limit of the login would give it to every program of the user. No child has it. No other program of the user may look into the compositor's memory or its open files, so what the report says of those comes from the compositor. And the kernel marks such a program as "secure", which changes what it sees of its environment:
+
+  | Who | What it does then | What follows |
+  | --- | --- | --- |
+  | libxkbcommon | sees none of its variables, nor `HOME` and `XDG_CONFIG_HOME` | a user's layouts in `~/.config/xkb` are not found, unless the context has `CONTEXT_NO_SECURE_GETENV` |
+  | Mesa | does not see `XDG_CACHE_HOME`, `MESA_SHADER_CACHE_DIR` and what names a file for its developers | the compositor's shader cache is in `~/.cache`, which it finds by `HOME`, also for a user who has it elsewhere. The rest of Mesa asks whether the user changed, which is not so |
+  | glibc | takes `LD_*`, `TMPDIR`, `MALLOC_*` and a few more out of the environment | the shell, which the compositor starts, does not have them either. The apps get theirs from systemd |
+  | libudev | does not see variables for its developers | nothing |
+  | libinput, libseat, libdrm, GBM, GLVND | the same as always | nothing |
+
+  The Vulkan loader hides its variables too, and GLib is careful in its own way, but neither is in the compositor. The shell has both and is an ordinary program.
 * **The shell sees the integrated GPU's drivers only** when there are GPUs with different ones, since a program that lists them opens them all. The compositor tells them apart by the kernel's list, without opening any.
 * **NVIDIA's pool of freed buffers** is off for the compositor and the shell, by a file in NVIDIA's own folder for such profiles.
 
