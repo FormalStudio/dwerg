@@ -5,7 +5,9 @@ use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_protocols::xdg::{
-    activation::v1::client::xdg_activation_v1::XdgActivationV1, shell::client::xdg_toplevel::XdgToplevel,
+    activation::v1::client::xdg_activation_v1::XdgActivationV1,
+    foreign::zv2::client::{zxdg_exporter_v2::ZxdgExporterV2, zxdg_importer_v2::ZxdgImporterV2},
+    shell::client::xdg_toplevel::XdgToplevel,
 };
 
 use crate::guests::nested::Nested;
@@ -179,16 +181,15 @@ fn a_token_is_good_for_a_minute() {
 #[test]
 fn a_client_has_a_few_tokens_and_no_more() {
     let mut two = two();
-    two.desk.control(&Command::Button { code: LEFT, pressed: false });
+    click(&two.desk, 50., 150.);
     let theirs = token(&mut two.shell, None);
-    let mut own: Vec<_> = (0..17).map(|_| token(&mut two.first, None)).collect();
-    let surface = two.windows[0].clone();
-    activate(&mut two.first, &own.remove(0), &surface);
-    assert_eq!(two.state(), (2, vec![]), "it is forgotten");
-    activate(&mut two.first, &own.remove(0), &surface);
-    assert_eq!(two.state(), (2, vec![1]));
-    activate(&mut two.first, &theirs, &surface);
-    assert_eq!(two.state(), (1, vec![]), "and nobody else's");
+    let own: Vec<_> = (0..17).map(|_| token(&mut two.first, None)).collect();
+    activate(&mut two.second, &own[0], &two.windows[1]);
+    assert_eq!(two.state(), (1, vec![2]), "it is forgotten");
+    activate(&mut two.second, &own[1], &two.windows[1]);
+    assert_eq!(two.state(), (2, vec![]));
+    activate(&mut two.first, &theirs, &two.windows[0]);
+    assert_eq!(two.state(), (1, vec![]), "nobody else's goes for them");
 }
 
 fn opens(two: &mut Two, app: &mut App, token: Option<&str>) -> Window {
@@ -540,6 +541,45 @@ fn a_dialog_is_in_front_of_its_window_and_of_another_app_only_when_that_is_in_us
     window.surface.commit();
     two.second.sync();
     assert_eq!(two.state().0, 7);
+}
+
+#[test]
+fn a_dialog_of_another_app_opens_over_the_window_that_it_was_given() {
+    for given in [true, false] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        press(&two, A, 5);
+        let exported = two.first.bind::<ZxdgExporterV2>().export_toplevel(&two.windows[0], &two.first.handle, ());
+        two.first.sync();
+        let handle = two.first.last(&exported, "Handle").unwrap().split('"').nth(1).unwrap().to_owned();
+        let dialog = two.second.bare_window();
+        if given {
+            let imported = two.second.bind::<ZxdgImporterV2>().import_toplevel(handle, &two.second.handle, ());
+            imported.set_parent_of(&dialog.surface);
+        }
+        two.second.paint(&dialog.surface, (50, 50), RED);
+        dialog.surface.commit();
+        two.second.sync();
+        assert_eq!(two.state(), (if given { 3 } else { 1 }, vec![]));
+        // It has its place there as well: the middle of the window is that of the dialog.
+        let [x, y, ..] = two.desk.report().places.iter().find(|(id, _)| *id == 3).unwrap().1;
+        assert_eq!((x, y) == (25., 125.), given);
+    }
+}
+
+#[test]
+fn a_window_with_a_token_that_is_not_good_any_more_asks_for_attention() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    activate(&mut two.second, "nobody gave this", &two.windows[1]);
+    assert_eq!(two.state(), (1, vec![2]));
+    // The one in use has no need to, and one that opens is as good as one without.
+    activate(&mut two.first, "nobody gave this", &two.windows[0]);
+    assert_eq!(two.state(), (1, vec![2]));
+    let mut second = app(&two.desk);
+    std::mem::swap(&mut second, &mut two.second);
+    opens(&mut two, &mut second, Some("nobody gave this"));
+    assert_eq!(two.state(), (3, vec![]));
 }
 
 /// The first app shows a film, and was used last.

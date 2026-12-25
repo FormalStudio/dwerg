@@ -147,4 +147,13 @@ impl XdgActivationHandler for State {
             self.ask_for_attention(window);
         }
     }
+
+    /// One that was used already, or was made too long ago. For a window that opens it says nothing: a terminal can hand
+    /// down the one that it was started with.
+    fn request_activation_unknown_token(&mut self, _: XdgActivationToken, surface: WlSurface) {
+        let open = self.xdg.window(&surface).filter(|window| self.desktop.layout().window(*window).is_some());
+        if let Some(window) = open {
+            self.ask_for_attention(window);
+        }
+    }
 }
