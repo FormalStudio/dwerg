@@ -1,8 +1,7 @@
 //! One tree that fills the work area: each new window halves the place of another one.
 
 use crate::{
-    Arrangement, Ask, Axis, Event, Field, Layout, Node, Place, Rect, Side, WindowId,
-    tiles::{pass, round},
+    Arrangement, Ask, Axis, Event, Field, Layout, Node, Place, Rect, Side, WindowId, resolve::Seen, tiles::round,
 };
 
 /// A new window halves the focused one's place along its longer side, and splits keep their direction.
@@ -19,19 +18,12 @@ impl Layout for Dwindle {
         match *event {
             Event::Opened(id) => open(&mut next, id, field.beside, field),
             Event::Closed(id) => next.remove(id),
-            Event::Put(id, Place::Beside(other, side)) if id != other && next.contains(other) => {
-                next.remove(id);
-                next.split(other, side, id);
-            }
-            Event::Put(id, Place::Swap(other)) if next.contains(other) => {
-                if next.contains(id) {
-                    next.swap(id, other);
-                } else {
-                    open(&mut next, id, Some(other), field);
+            Event::Put(id, place) => {
+                // One that has no leaf yet, and gets none here, is opened after this.
+                if let Some(put) = put(&next, id, place, field).filter(|put| !field.loses(&next, put)) {
+                    next = put;
                 }
             }
-            // One that has no leaf yet is opened after this.
-            Event::Put(..) => {}
             Event::Asked(id, ask) => {
                 if let Some(asked) = asked(&next, id, ask, field).filter(|asked| !field.loses(&next, asked)) {
                     next = asked;
@@ -90,46 +82,50 @@ fn halves(place: Rect, side: Side, windows: [WindowId; 2], field: &Field) -> boo
 /// Halves the place of a window for a new one, or the largest one that has room for both.
 fn open(tree: &mut Arrangement, id: WindowId, beside: Option<WindowId>, field: &Field) {
     let Some(beside) = beside else { return *tree = Arrangement::Fill(Node::Window(id)) };
-    let bare = field.bare(Some(beside));
-    let place = bare.place(tree, beside);
-    let fits = |other: WindowId, place: Rect| {
-        sides(place).into_iter().find(|side| halves(place, *side, [other, id], field)).map(|side| (other, side))
-    };
-    if let Some((other, side)) = place.and_then(|place| fits(beside, place)) {
-        return tree.split(other, side, id);
-    }
-    let mut largest = None;
-    for (other, (place, _)) in bare.resolve(tree).places {
-        let size = place.width * place.height;
-        if largest.is_none_or(|(most, _)| size > most)
-            && let Some(there) = fits(other, place)
-        {
-            largest = Some((size, there));
+    let now = field.tree(Seen::Bare(Some(beside)), tree);
+    let place = now.place(beside);
+    let fits =
+        |other: WindowId, place: Rect| sides(place).into_iter().find(|side| halves(place, *side, [other, id], field));
+    let mut there = place.and_then(|place| Some((beside, fits(beside, place)?)));
+    if there.is_none() {
+        let mut most = 0.;
+        for (other, place) in now.tiles() {
+            let size = place.width * place.height;
+            if size > most
+                && let Some(side) = fits(other, place)
+            {
+                (most, there) = (size, Some((other, side)));
+            }
         }
     }
-    if let Some((_, (other, side))) = largest {
-        return tree.split(other, side, id);
-    }
-    // In no half, but maybe when the others give way.
     let sides = sides(place.unwrap_or(field.area));
-    let split = |side: &Side| {
-        let mut next = tree.clone();
-        next.split(beside, *side, id);
-        next
-    };
-    let there = |next: &Arrangement| bare.place(next, id).is_some() && !field.loses(tree, next);
-    let next = sides.iter().map(split).find(there).unwrap_or_else(|| split(&sides[0]));
-    *tree = next;
+    // In no half, but maybe when the others give way.
+    let there = there.or_else(|| Some((beside, sides.into_iter().find(|side| now.takes(beside, side.axis(), id))?)));
+    let (other, side) = there.unwrap_or((beside, sides[0]));
+    tree.split(other, side, id);
+}
+
+fn put(last: &Arrangement, id: WindowId, place: Place, field: &Field) -> Option<Arrangement> {
+    let mut next = last.clone();
+    match place {
+        Place::Beside(other, side) if id != other && last.contains(other) => {
+            next.remove(id);
+            next.split(other, side, id);
+        }
+        Place::Swap(other) if last.contains(other) && last.contains(id) => next.swap(id, other),
+        Place::Swap(other) if last.contains(other) => open(&mut next, id, Some(other), field),
+        _ => return None,
+    }
+    Some(next)
 }
 
 fn asked(last: &Arrangement, id: WindowId, ask: Ask, field: &Field) -> Option<Arrangement> {
-    let mut next = last.clone();
     match ask {
-        Ask::Move(side) => pass(&mut next, id, field.toward(last, id, side)?, side),
-        Ask::Column(_) => return None,
-        Ask::NextSize => return next_size(last, id, field),
+        Ask::Move(side) => field.moved(last, id, side),
+        Ask::Column(_) => None,
+        Ask::NextSize => next_size(last, id, field),
         Ask::Turn => {
-            let tiles = field.tiles(last);
+            let (mut next, tiles) = (last.clone(), field.tiles(last));
             let turned = next.at_split(id, &mut |axis, parts, _| {
                 let turns = shown(parts, |id| tiles.contains_key(&id)).len() > 1;
                 if turns {
@@ -137,10 +133,9 @@ fn asked(last: &Arrangement, id: WindowId, ask: Ask, field: &Field) -> Option<Ar
                 }
                 turns
             });
-            return turned.then_some(next);
+            turned.then_some(next)
         }
     }
-    Some(next)
 }
 
 /// The numbers of the parts with a window to show.
@@ -163,7 +158,7 @@ fn next_size(last: &Arrangement, id: WindowId, field: &Field) -> Option<Arrangem
         now = shares(parts, at).map(|(_, share)| share);
         now.is_some()
     });
-    let widths = round(&field.tiling.widths, now? + 1e-6, false).into_iter().filter(|width| *width < 1.);
+    let widths = round(&field.tiling.widths, now?, false).into_iter().filter(|width| *width < 1.);
     let with = |width: f64| {
         let mut next = last.clone();
         next.at_split(id, &mut |_, parts, at| {

@@ -108,7 +108,7 @@ pub enum Command {
 
 ### The order
 
-A tree is read left before right and upper before lower. A new window comes after the one whose place it shares, or after the focused one. Only the user's moving of a window changes the order, in whichever layout: it goes next to the window
+A tree is read left before right and upper before lower. A new window comes after the one whose place it shares, or after the focused one, which for a dialog is the window it belongs to. Only the user's moving of a window changes the order, in whichever layout: it goes next to the window
 it was put beside. Minimised and floating windows keep their place in it.
 
 **In the layout that is in use a window that is moved moves its own leaf and no other.** Only an arrangement that was put away and comes back is brought in line with the order, and only when the order of its windows has changed since:
@@ -152,10 +152,13 @@ A dialog lies over the middle of its parent and moves with it when the strip mov
 
 A tile is never smaller than the window's smallest size, and never than 200 by 120 px.
 
-* **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If none can, it gets its leaf beside the focused one all the same and is absent: it floats until there is room.
+* **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If no half is large enough, the others make room: it splits the focused place, and all shares give way down to the smallest sizes.
+  Only if that is not enough either does it get its leaf beside the focused one and is absent: it floats until there is room.
 * **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, and return to their leaves when there is room. Room is given from the oldest window on: each keeps its place if it fits beside those that have one already. So one window that is too large for the screen floats alone, and the younger ones stay.
-* **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that does not fit under the others of its column gets a column of its own. One that
-  is taller than the area floats.
+* **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that has no room under the others of its column has a column of its own right after it, whatever took the room: a limit that changed, a lower display, or its return from being minimised.
+  `resolve` does this and the arrangement does not change, so the column is whole again when there is room. Once the user moves or resizes something in the strip, the columns stay as they are seen then. A window that is taller than the area floats.
+* **Whoever is moved gives way.** A key or a drop that would cost another window its place does nothing, and a dropped window goes back to where it was; the places it cannot have are not offered while it is dragged. In a strip a window that is dropped on a column without room for it gets a column of its own beside it.
+  A window that comes from another workspace, or floated until now, counts as opened last, so it is the one that floats.
 
 A client that still draws larger than its place is cut off at the place, with its upper left corner kept. One that draws smaller, as terminals do for whole letters, stays at the upper left, and corners and shadow follow the picture.
 
@@ -168,7 +171,8 @@ GNOME, with 2C's halves, quarters and groups. It is the default, and nothing her
 * **A new window halves the focused one's place,** along its longer side, and takes the right or lower half.
 * **A split keeps its direction,** so pulling a border never flips two windows. Hyprland does this only with `preserve_split`. When the area turns from wide to tall, every split turns with it, and back again when it turns back.
   `Super+Shift+R` turns the split of the focused window by hand.
-* **A border has a share, and the share stays** when windows open and close elsewhere. Pulling a border changes the windows that touch it; those behind them keep their pixels, and their shares are written anew. `Super+R` takes the focused window through 1/3, 1/2 and 2/3 of its split.
+* **A border has a share, and the share stays** when windows open and close elsewhere. Pulling a border changes the windows that touch it; those behind them keep their pixels, and their shares are written anew. `Super+R` takes the focused window through those of `tiling.widths` that are less than 1, as shares of the smallest split it shares with a window that can be seen, and leaves out what would change nothing.
+* **A key moves a window one step.** It takes the near half of the place of the next window on that side, and from there it goes past it: 2 in `H[1 V[2 3]]` goes left to `1 2 3` and then to `2 1 3`. The same keys lead back along the row.
 * **When a window closes,** its leaf goes and the other half of its split takes the place, with its inner shares as they were. Only that half changes size.
 * **The focus** then goes to the window used last on the workspace, as everywhere.
 
@@ -229,14 +233,14 @@ share a shortcut when their scopes do not meet. GNOME's bindings have such a lis
 | Keys, laid out | Action |
 | --- | --- |
 | Super+arrows | focus the window in that direction, and at the end of the strip or tree the next display |
-| Super+Shift+arrows | move the window that way. At the end of the strip or tree the next press moves it to the next display |
+| Super+Shift+arrows | move the window that way: to a tile, or out of a column it shares. At the end of the strip or tree the next press moves it to the next display. One that has no room there stays where it is and does not go on to the display |
 | Super+Ctrl+Shift+arrows | move the window to the display in that direction at once, on every workspace. This is what Super+Shift+arrows do in GNOME and among free windows. GNOME binds nothing to these keys |
 | Super+R; Super+Shift+R | next size; in dwindle turn the split, in scrolling the size before |
 | Super+Ctrl+Left, Right | into and out of a column, scrolling only |
 | Super+T | choose the layout, on every workspace |
 | Super+Shift+T | let the window float, or take it back |
 
-Everything else is as in free: Alt+F10 and the title bar maximise, Super+H minimises, Super and a number go to a workspace. Direction means the nearest tile whose place lies that way and shares part of the side; among several, the one used last. Floating windows are reached by Alt+Tab and by a click, and an arrow leads from
+Everything else is as in free: Alt+F10 and the title bar maximise, Super+H minimises, Super and a number go to a workspace. Direction means the nearest tile whose place lies that way and shares at least 8 px of the side, or half of the shorter side if that is less; among several, the one used last. The focus and a window that moves go to the same one. Floating windows are reached by Alt+Tab and by a click, and an arrow leads from
 them to a tile. `Super+T` and `Super+Shift+T` belong to the core and no plugin can take them.
 
 ### Dragging

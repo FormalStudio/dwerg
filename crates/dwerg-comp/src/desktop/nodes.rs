@@ -520,7 +520,8 @@ impl DesktopState {
 
             // One that comes from another output is a new one here.
             let was_here = known.filter(|shown| shown.output == output);
-            let plus = |a: Sample, b: Sample, by: f64| Sample { value: a.value + by * b.value, speed: a.speed + by * b.speed };
+            let plus =
+                |a: Sample, b: Sample, by: f64| Sample { value: a.value + by * b.value, speed: a.speed + by * b.speed };
             // What a strip is away from its place is no part of the window's own, and there only on the desktop.
             let away = |of: Part, strip: &Offset, view: usize| {
                 if of == Part::Strip && view == 0 { strip.at(now) } else { Sample::default() }
@@ -547,8 +548,7 @@ impl DesktopState {
             let seen_here = stays.is_some_and(|shown| scene.node(shown.node).is_some_and(|node| node.visible));
             let same_size = stays.is_some_and(|shown| shown.size == size);
             let goes = part != Part::None && !jumps && seen_here && same_size && desktop.is_some();
-            let was: Vec<_> =
-                (0..plans.len()).map(|view| was(view).filter(|_| glides || goes && view == 0)).collect();
+            let was: Vec<_> = (0..plans.len()).map(|view| was(view).filter(|_| glides || goes && view == 0)).collect();
             let number = |aims, part: usize| {
                 Number::glide(aims, |view| was.get(view).copied().flatten().map(|was| was[part]), slide, now)
             };

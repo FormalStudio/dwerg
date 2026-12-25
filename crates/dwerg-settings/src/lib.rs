@@ -42,7 +42,9 @@ pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
     reference,
 };
-pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme, Tiling, TilingLayout};
+pub use sections::{
+    App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme, Tiling, TilingLayout,
+};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 

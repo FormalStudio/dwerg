@@ -26,10 +26,10 @@ use crate::{
     seat::Seats,
     shell::Shell,
     shell_process::ShellProcess,
+    strip::Strips,
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
-    strip::Strips,
     wm::Wm,
     xdg::Xdg,
 };

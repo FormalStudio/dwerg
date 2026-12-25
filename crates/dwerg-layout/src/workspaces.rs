@@ -125,6 +125,10 @@ impl Desktop {
             let family = self.family(id);
             let all: Vec<_> = self.windows.keys().copied().filter(|other| self.family(*other) == family).collect();
             if family.is_some() {
+                let from_elsewhere = |id: &&WindowId| self.windows[*id].workspace != workspace;
+                let mut new: Vec<_> = all.iter().filter(from_elsewhere).copied().collect();
+                new.sort_by_key(|id| self.windows[id].opened);
+                new.into_iter().for_each(|id| self.comes_last(id));
                 self.move_windows(&all, workspace);
             }
         }
