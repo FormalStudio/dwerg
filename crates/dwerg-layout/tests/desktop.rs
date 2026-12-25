@@ -305,6 +305,30 @@ fn a_window_and_its_attached_dialogs_are_one_preview() {
 }
 
 #[test]
+fn a_dialog_is_part_of_a_window_that_is_listed_and_on_its_workspace_while_both_are_shown() {
+    let mut desktop = desktop(1, Rules::default());
+    let small = Size::new(300., 200.);
+    desktop.apply(Command::AddWindow(NewWindow { size: small, ..window(1) }));
+    let dialog = |of, raw| NewWindow { parent: Some(w(of)), modal: true, size: Size::new(500., 100.), ..window(raw) };
+    desktop.apply(Command::AddWindow(dialog(1, 2)));
+    let extent = |desktop: &Desktop| desktop.extent(w(1)).unwrap().size();
+    assert_eq!((desktop.attached_to(w(2)), extent(&desktop)), (Some(w(1)), Size::new(500., 200.)));
+    state(&mut desktop, 2, WindowState { minimized: true, ..WindowState::default() });
+    assert_eq!(extent(&desktop), small);
+
+    // It goes to another workspace, and its window stays.
+    state(&mut desktop, 2, WindowState { sticky: true, ..WindowState::default() });
+    assert_eq!(desktop.attached_to(w(2)), Some(w(1)));
+    go(&mut desktop, 1, 1);
+    assert_eq!(desktop.window(w(2)).unwrap().workspace, row(&desktop, 1)[1]);
+    assert_eq!((desktop.attached_to(w(2)), extent(&desktop)), (None, small));
+
+    desktop.apply(Command::AddWindow(NewWindow { listed: false, ..window(3) }));
+    desktop.apply(Command::AddWindow(dialog(3, 4)));
+    assert_eq!(desktop.attached_to(w(4)), None);
+}
+
+#[test]
 fn a_window_in_the_hand_stays_the_last_used_when_one_opens_where_it_came_from() {
     let mut desktop = desktop(1, Rules::default());
     open(&mut desktop, 1);
