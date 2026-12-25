@@ -55,15 +55,70 @@ fn a_lid_does_what_the_settings_say() {
 
 #[test]
 fn a_monitor_that_goes_behind_a_closed_lid_leaves_the_panel_and_does_what_the_lid_does() {
+    for (value, logind) in [("suspend", true), ("lock", false)] {
+        let desk = Desk::start(&["640x480+notch=60x20", "800x600"]);
+        desk.control(&Command::LockProgram(vec!["true".into()]));
+        desk.control(&Command::Settings { toml: format!("[power]\nlid = \"{value}\"") });
+        desk.advance(ms(30_000));
+        let has = || (desk.report().locked.0, desk.report().lid_is_loginds);
+        desk.control(&Command::Lid(true));
+        desk.control(&Command::Disconnect { output: 2 });
+        assert_eq!(numbers(&desk).len(), 1);
+        desk.advance(ms(2000));
+        assert_eq!(has(), (false, false), "it may only have lost its link for a moment");
+        desk.advance(ms(2000));
+        assert_eq!(has(), (true, logind), "as if the lid had closed now");
+    }
+}
+
+#[test]
+fn a_monitor_that_comes_back_behind_a_closed_lid_was_never_gone() {
     let desk = Desk::start(&["640x480+notch=60x20", "800x600"]);
     desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.advance(ms(30_000));
     desk.control(&Command::Lid(true));
+    for output in 2..5 {
+        desk.control(&Command::Disconnect { output });
+        desk.advance(ms(2000));
+        desk.control(&Command::Connect { output: "800x600".into() });
+        desk.advance(ms(500));
+    }
+    desk.advance(ms(5000));
+    assert_eq!((desk.report().locked.0, desk.report().lid_is_loginds), (false, false));
+}
+
+/// It has the machine sleep, by its own rules, and for as long as the lid is closed.
+#[test]
+fn logind_has_the_lid_while_that_is_alone_and_is_to_suspend() {
+    let desk = Desk::start(&["640x480+notch=60x20"]);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    let set = |value: &str| desk.control(&Command::Settings { toml: format!("[power]\nlid = \"{value}\"") });
+    let has = || (desk.report().locked.0, desk.report().lid_is_loginds);
+    // From the start, in a dock that takes its time.
+    desk.control(&Command::Lid(true));
+    desk.control(&Command::Lock(false));
+    desk.advance(ms(29_000));
+    assert_eq!(has(), (false, false));
+    desk.advance(ms(2000));
+    assert_eq!(has(), (true, true), "and the session is locked before");
+    desk.control(&Command::Lock(false));
+    desk.control(&Command::Connect { output: "800x600".into() });
+    assert_eq!(has(), (false, false));
+    desk.control(&Command::Lid(false));
     desk.control(&Command::Disconnect { output: 2 });
-    assert_eq!(numbers(&desk).len(), 1);
-    desk.advance(ms(1000));
-    assert!(!desk.report().locked.0, "it may only have lost its link for a moment");
-    desk.advance(ms(3000));
-    assert!(desk.report().locked.0, "it is suspended, as if the lid had closed now");
+    desk.advance(ms(4000));
+    assert_eq!(has(), (false, true));
+    for value in ["lock", "nothing"] {
+        set(value);
+        assert_eq!(has(), (false, false), "{value}");
+        set("suspend");
+        assert_eq!(has(), (false, true));
+    }
+    set("nothing");
+    desk.control(&Command::Lid(true));
+    assert_eq!(has(), (false, false));
+    set("suspend");
+    assert_eq!(has(), (true, true));
 }
 
 #[test]

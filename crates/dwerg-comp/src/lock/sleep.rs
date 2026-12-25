@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_lock_v1::DwergLockV1;
 use dwerg_settings::{Action, Lid, PowerButton};
 
@@ -19,6 +20,10 @@ const ANSWERS: Duration = Duration::from_secs(5);
 /// A monitor can lose its link for so long and come back. Only then the closed lid is alone.
 const LOST: Duration = Duration::from_secs(3);
 
+/// For how long after the session has begun nothing comes of a lid that is closed already: a dock may have to light its
+/// monitors yet. logind has the same after each sleep (`HoldoffTimeoutSec`).
+pub(crate) const BEGINS: Duration = Duration::from_secs(30);
+
 /// The press of the power button that wakes the machine can be heard once it is awake, and must not have it sleep again.
 const WAKES: Duration = Duration::from_secs(1);
 
@@ -32,6 +37,19 @@ pub(crate) struct Night {
     closed: bool,
     /// What comes next if nothing is heard of logind.
     next: TimerId,
+}
+
+/// The switch of the lid. While it would have the machine sleep by itself, it is logind's: that looks at it for as long as it
+/// is closed, also after a wake and after a sleep that failed, waits 30 s each time, and lets no program's inhibitor keep the
+/// machine awake in a bag.
+#[derive(Default)]
+pub(crate) struct LidSwitch {
+    pub(crate) closed: bool,
+    is_loginds: bool,
+    /// There was a display that it does not cover.
+    had_monitor: bool,
+    /// Until when one may still come, or come back.
+    waits: Option<(TimerId, Time)>,
 }
 
 impl State {
@@ -103,7 +121,7 @@ impl State {
 
     /// What the lid is. False when that is no news.
     pub(crate) fn lid_is(&mut self, closed: bool) -> bool {
-        let is_news = std::mem::replace(&mut self.lid_closed, closed) != closed;
+        let is_news = std::mem::replace(&mut self.lid.closed, closed) != closed;
         if is_news {
             tracing::info!(closed, "the lid");
             self.set_outputs(self.backend.outputs());
@@ -121,10 +139,53 @@ impl State {
 
     fn lid_does(&mut self, what: Lid) {
         match what {
-            Lid::Suspend => self.fall_asleep(),
-            Lid::Lock => self.lock(),
+            // logind does it when the lid is alone.
+            Lid::Suspend if self.has_monitor() => self.fall_asleep(),
+            Lid::Suspend | Lid::Lock => self.lock(),
             Lid::Nothing => {}
         }
+    }
+
+    /// Lets logind have the lid when that is to have the machine sleep, and takes it back when it is not. For when a display
+    /// came or went, and for other settings.
+    pub(crate) fn share_lid(&mut self) {
+        let has_monitor = self.has_monitor();
+        if std::mem::replace(&mut self.lid.had_monitor, has_monitor) && !has_monitor {
+            self.lid_waits(LOST);
+        }
+        let is_alone = !has_monitor && self.lid.waits.is_none();
+        let is_loginds = is_alone && self.settings.power.lid == Lid::Suspend;
+        if std::mem::replace(&mut self.lid.is_loginds, is_loginds) == is_loginds {
+            return;
+        }
+        if is_loginds && self.lid.closed {
+            self.lock();
+        }
+        self.tell_bus(|bus| bus.lid_is_yours(is_loginds));
+    }
+
+    /// Nothing comes of a closed lid that is alone for so long.
+    pub(crate) fn lid_waits(&mut self, time: Duration) {
+        let until = self.now() + time;
+        if self.lid.waits.is_some_and(|(_, other)| other >= until) {
+            return;
+        }
+        let timer = self.after(time, |state| {
+            state.lid.waits = None;
+            if state.lid.closed && !state.has_monitor() {
+                state.lid_does(state.settings.power.lid);
+            }
+            state.share_lid();
+        });
+        if let Some((before, _)) = self.lid.waits.replace((timer, until)) {
+            self.cancel(before);
+        }
+    }
+
+    /// Whether logind has the lid.
+    #[cfg(feature = "test-control")]
+    pub(crate) fn lid_is_loginds(&self) -> bool {
+        self.lid.is_loginds
     }
 
     /// Has the machine sleep. The lock comes now, and not when logind says that it is time.
@@ -155,16 +216,9 @@ impl State {
     /// The displays without the panel, while that is behind a closed lid and there is another one. Its windows go there, and
     /// its pipe is switched off. Alone it stays as it is: nobody could switch it on again if the lid said nothing more.
     pub(crate) fn beside_lid(&mut self, all: Vec<OutputInfo>) -> Vec<OutputInfo> {
-        let covered = self.lid_closed && all.iter().any(|info| !info.builtin);
+        let covered = self.lid.closed && all.iter().any(|info| !info.builtin);
         let panels = || all.iter().filter(|info| info.builtin);
         let is_back = panels().any(|info| self.outputs.info(info.id).is_none());
-        if self.lid_closed && !covered && is_back {
-            self.after(LOST, |state| {
-                if state.lid_closed && !state.has_monitor() {
-                    state.lid_does(state.settings.power.lid);
-                }
-            });
-        }
         if covered || is_back {
             panels().for_each(|panel| self.backend.power(panel.id, !covered));
         }

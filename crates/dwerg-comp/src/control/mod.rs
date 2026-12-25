@@ -382,6 +382,8 @@ pub struct Report {
     pub locked: (bool, bool),
     /// Whether the machine is about to sleep, or sleeps.
     pub asleep: bool,
+    /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
+    pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -772,6 +774,7 @@ impl State {
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
             asleep: self.sleep.is_some(),
+            lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),

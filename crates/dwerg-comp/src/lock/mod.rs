@@ -25,7 +25,7 @@ use smithay::{
     wayland::Dispatch2,
 };
 
-pub(crate) use self::sleep::Night;
+pub(crate) use self::sleep::{BEGINS, LidSwitch, Night};
 use crate::{State, TimerId, backend::OutputInfo, desktop::Layer};
 
 /// A display that has not shown the lock by then is switched off, since the session is on it still, and is lit again after as

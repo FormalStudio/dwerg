@@ -28,7 +28,7 @@ use crate::{
     frame::{Frames, Log},
     input::Input,
     layers::Layers,
-    lock::{Lock, Night},
+    lock::{BEGINS, LidSwitch, Lock, Night},
     output::Outputs,
     process,
     protocols::Protocols,
@@ -134,7 +134,7 @@ pub struct State {
     pub(crate) lock: Lock,
     /// The sleep that has begun and is not over.
     pub(crate) sleep: Option<Night>,
-    pub(crate) lid_closed: bool,
+    pub(crate) lid: LidSwitch,
     pub(crate) buses: Buses,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
@@ -179,6 +179,7 @@ impl State {
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.share_lid();
         self.show_wallpaper();
         self.blur_changed();
         self.show_backdrops();
@@ -264,7 +265,7 @@ impl Compositor {
             shell_process: ShellProcess::default(),
             lock: Lock::default(),
             sleep: None,
-            lid_closed: false,
+            lid: LidSwitch::default(),
             buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer),
             input: Input::new(&dh, &access),
@@ -284,6 +285,7 @@ impl Compositor {
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
+        state.lid_waits(BEGINS);
         state.set_outputs(state.backend.outputs());
         if state.settings.overview.at_login {
             state.begin_in_overview();

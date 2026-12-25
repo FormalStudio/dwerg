@@ -42,6 +42,10 @@ pub trait Bus {
     /// and to no other: one that comes late must not have the next sleep begin before the lock is seen.
     fn may_sleep(&mut self, night: u64);
 
+    /// Whether the machine is to sleep whenever its lid is closed. Until this is said nothing comes of that but what the
+    /// compositor does.
+    fn lid_is_yours(&mut self, yours: bool);
+
     /// Whether the machine is still about to begin the sleep of this number. [`News::Sleeps`] or [`News::Woke`] is the answer,
     /// if there is one.
     fn is_asleep(&mut self, night: u64);

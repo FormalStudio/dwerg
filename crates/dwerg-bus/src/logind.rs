@@ -71,8 +71,8 @@ pub async fn serve(
     forget(&facts.suspend);
     forget(&facts.power_off);
     let delay = || inhibit(&manager, "sleep", "the lock has to be seen first", "delay");
-    let why = "the desktop's settings say what the lid and the power button do";
-    let _hands = inhibit(&manager, "handle-lid-switch:handle-power-key", why, "block").await;
+    let ours = |what| inhibit(&manager, what, "the desktop's settings say what it does", "block");
+    let _button = ours("handle-power-key").await;
     let holds = Cell::new(delay().await);
     // The sleep that is about to begin, while there is one.
     let night = Cell::new(None);
@@ -103,7 +103,14 @@ pub async fn serve(
     let tells = async {
         // One that ran in this session before, and ended while it was locked, may have left it so.
         let mut told = None;
+        let mut lid = None;
         loop {
+            // logind looks at a closed lid at once when the inhibitor goes.
+            if facts.lid_is_loginds.load(Ordering::Acquire) {
+                lid = None;
+            } else if lid.is_none() {
+                lid = ours("handle-lid-switch").await;
+            }
             if night.get() == Some(facts.may_sleep.load(Ordering::Acquire)) {
                 holds.set(None);
             }

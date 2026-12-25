@@ -215,13 +215,22 @@ impl Machine {
     }
 
     fn with(dir: TempDir, session: Option<&str>, wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>) -> Self {
+        // A laptop.
+        Self::of(dir, &["640x480+notch=60x20"], session, wrap)
+    }
+
+    fn of(
+        dir: TempDir,
+        outputs: &[&str],
+        session: Option<&str>,
+        wrap: impl FnOnce(Box<dyn Bus>) -> Box<dyn Bus>,
+    ) -> Self {
         // SAFETY: this is the only thread there is yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
         std::fs::write(dir.path().join("mode"), "works").unwrap();
         let lock = vec![program("dwerg-lock").into(), dir.path().into()];
         let options = Options { clock: ClockKind::Real, lock, ..Options::default() };
-        // A laptop.
-        let outputs = ["640x480+notch=60x20".parse().unwrap()];
+        let outputs: Vec<_> = outputs.iter().map(|output| output.parse().unwrap()).collect();
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
         let places = Places { system: Some(address(dir.path())), session: session.map(Into::into) };
         compositor.connect_bus(|teller| dwerg_bus::start(places, teller).map(wrap)).unwrap();
@@ -335,7 +344,7 @@ fn the_machine_sleeps_once_every_display_that_is_on_shows_the_lock() {
     let logind = Logind::start(dir.path());
     let mut machine = Machine::start(dir, Some("7"));
     machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
-    assert_eq!(logind.asked.held("handle-lid-switch:handle-power-key", "block"), 1);
+    assert_eq!(logind.asked.held("handle-power-key", "block"), 1);
     for unlocks in [true, false] {
         logind.sleeps(true);
         machine.until("it is locked", |compositor| compositor.state().is_locked());
@@ -376,6 +385,10 @@ impl Bus for Slow {
 
     fn may_sleep(&mut self, night: u64) {
         self.1.borrow_mut().push(night);
+    }
+
+    fn lid_is_yours(&mut self, yours: bool) {
+        self.0.borrow_mut().lid_is_yours(yours);
     }
 
     fn is_asleep(&mut self, night: u64) {
@@ -520,12 +533,37 @@ fn a_wish_that_logind_did_not_hear_at_once_is_not_carried_out_later() {
 }
 
 #[test]
-fn a_lid_that_closes_has_the_machine_sleep() {
+fn logind_has_the_lid_for_as_long_as_the_compositor_says() {
     let dir = tempfile::tempdir().unwrap();
     let _daemon = Daemon::start(dir.path());
     let logind = Logind::start(dir.path());
-    let mut machine = Machine::start(dir, Some("7"));
+    let mut bus = None;
+    let mut machine = Machine::with(dir, Some("7"), |real| {
+        let real = Rc::new(RefCell::new(real));
+        bus = Some(real.clone());
+        Box::new(Slow(real, Rc::default()))
+    });
+    let bus = bus.unwrap();
+    let ours = || logind.asked.held("handle-lid-switch", "block");
+    for _ in 0..2 {
+        machine.until("the compositor has it", |_| ours() == 1);
+        bus.borrow_mut().lid_is_yours(true);
+        machine.until("logind has it", |_| ours() == 0);
+        assert_eq!(logind.asked.held("handle-power-key", "block"), 1);
+        bus.borrow_mut().lid_is_yours(false);
+    }
+}
+
+#[test]
+fn a_lid_that_closes_beside_a_monitor_has_the_machine_sleep_when_the_settings_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let _daemon = Daemon::start(dir.path());
+    let logind = Logind::start(dir.path());
+    let mut machine = Machine::of(dir, &["640x480+notch=60x20", "800x600"], Some("7"), |bus| bus);
     machine.until("it holds up sleep", |_| logind.asked.holds_up_sleep());
+    let layer = (Origin::User, "[power]\nlid-docked = \"suspend\"".to_owned());
+    let (settings, _) = Settings::from_layers([layer], &Settings::default());
+    machine.compositor.state().set_settings(settings);
     machine.compositor.state().lid_moved(true);
     assert!(machine.compositor.state().is_locked(), "before anybody else says so");
     machine.until("logind is asked", |_| *logind.asked.suspends.lock().unwrap() == 1);

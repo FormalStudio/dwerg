@@ -44,6 +44,8 @@ pub struct Places {
 /// What the compositor said last.
 struct Facts {
     locked: AtomicBool,
+    /// logind has the machine sleep when the lid is closed.
+    lid_is_loginds: AtomicBool,
     /// How often the machine was about to sleep, over all connections.
     nights: AtomicU64,
     /// The one of them that nothing of the session is seen in, so that the machine need not wait any longer.
@@ -70,6 +72,11 @@ impl Bus for Told {
 
     fn may_sleep(&mut self, night: u64) {
         self.0.may_sleep.store(night, Ordering::Release);
+        wake(&self.0.changed);
+    }
+
+    fn lid_is_yours(&mut self, yours: bool) {
+        self.0.lid_is_loginds.store(yours, Ordering::Release);
         wake(&self.0.changed);
     }
 
@@ -105,9 +112,9 @@ fn forget(event: &Async<OwnedFd>) {
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     let event = || Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
-    let (locked, nights, may_sleep, asked) = Default::default();
+    let (locked, lid_is_loginds, nights, may_sleep, asked) = Default::default();
     let [changed, asks, suspend, power_off] = [event()?, event()?, event()?, event()?];
-    let facts = Arc::new(Facts { locked, nights, may_sleep, asked, changed, asks, suspend, power_off });
+    let facts = Arc::new(Facts { locked, lid_is_loginds, nights, may_sleep, asked, changed, asks, suspend, power_off });
     let told = Told(facts.clone());
     thread::Builder::new().name("bus".into()).spawn(move || async_io::block_on(serve(&places, &facts, &teller)))?;
     Ok(Box::new(told))
