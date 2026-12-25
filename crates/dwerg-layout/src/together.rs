@@ -45,14 +45,13 @@ impl Together {
         self.wanted = to;
     }
 
-    /// A window has a picture of the size it was asked for last.
-    pub fn answered(&mut self, id: WindowId, now: Duration) {
-        if let Some(member) = self.windows.get_mut(&id)
-            && let Some((what, since)) = member.owes.take()
-        {
-            member.has = what;
-            member.late = now.saturating_sub(since) > Self::LIMIT;
-        }
+    /// A window has a picture of the size it was asked for last. Says how long that took, or nothing when it was not asked.
+    pub fn answered(&mut self, id: WindowId, now: Duration) -> Option<Duration> {
+        let member = self.windows.get_mut(&id)?;
+        let (what, since) = member.owes.take()?;
+        let took = now.saturating_sub(since);
+        (member.has, member.late) = (what, took > Self::LIMIT);
+        Some(took)
     }
 
     /// A window is gone.
@@ -92,6 +91,26 @@ impl Together {
     /// The place of the border that is on the screen. A window with a picture for another one is stretched to it.
     pub fn shown(&self) -> Point {
         self.shown
+    }
+
+    /// The place of the border that the windows got their sizes for last.
+    pub fn asked(&self) -> Point {
+        self.asked
+    }
+
+    /// Whether a window is one of these and has not answered its size.
+    pub fn owes(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|member| member.owes.is_some())
+    }
+
+    /// Whether a window has a picture for the place of the border that is on the screen.
+    pub fn fits(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|member| member.has == self.shown)
+    }
+
+    /// Whether a window has a picture that the others are waited for with.
+    pub fn is_early(&self, id: WindowId) -> bool {
+        self.shown != self.asked && self.windows.get(&id).is_some_and(|member| member.has == self.asked)
     }
 
     /// Whether the newest place is on the screen, and every window has a picture for it or is waited for no longer. Then

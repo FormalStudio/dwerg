@@ -10,7 +10,10 @@ mod fingers;
 mod text_input;
 mod theme;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_layout::{OutputId, Point, View, WindowId};
 use smithay::{
@@ -33,6 +36,7 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    process,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -46,6 +50,8 @@ pub(crate) struct Pressed {
     pub client: Option<ClientId>,
     pub first: Serial,
     pub last: Serial,
+    /// When the last one was, by [`process::since_boot`].
+    pub at: Duration,
 }
 
 /// The one seat.
@@ -64,8 +70,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
-    /// The fingers that are down, with the serial of that and the place on the desktop.
-    fingers: BTreeMap<u32, (Serial, Point)>,
+    /// The fingers that are down, with the serial of that, the place on the desktop and the surface there.
+    fingers: BTreeMap<u32, (Serial, Point, Option<WlSurface>)>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -163,7 +169,7 @@ impl State {
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() {
+        if self.drags() || self.has_window() {
             return None;
         }
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
@@ -182,6 +188,9 @@ impl State {
         }
         if self.pointer_holds() {
             self.drag_moved(to);
+        }
+        if self.pointer_has_window() {
+            self.window_dragged(to);
         }
         self.pointer_drags(to);
         self.seats.sent = None;
@@ -284,13 +293,20 @@ impl State {
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
             return self.drop_drag();
-        } else if pressed && self.drags() {
+        } else if !pressed && self.holds_window(Holder::Button(button)) {
+            self.seats.swallowed_buttons.remove(&button);
+            return self.drop_window();
+        } else if pressed && (self.drags() || self.has_window()) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         // What was pressed on before keeps the pointer until all buttons are up.
         let begins = pressed && !pointer.is_grabbed();
         if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
+            self.seats.swallowed_buttons.insert(button);
+            return;
+        }
+        if begins && self.window_grabbed(button) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
@@ -328,7 +344,7 @@ impl State {
         let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
-        self.seats.pressed = Some(Pressed { client, first, last });
+        self.seats.pressed = Some(Pressed { client, first, last, at: process::since_boot() });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
@@ -365,7 +381,7 @@ impl State {
         if !pressed {
             self.desktop_key_up(key);
         }
-        let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
+        let ended = pressed && (key == ESCAPE && self.empty_hands() || self.desktop_key(key));
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {

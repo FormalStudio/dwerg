@@ -29,6 +29,7 @@ use crate::{
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
+    wm::Wm,
     xdg::Xdg,
 };
 
@@ -112,6 +113,7 @@ pub struct State {
     pub(crate) shell_process: ShellProcess,
     pub(crate) seats: Seats,
     pub(crate) desktop: DesktopState,
+    pub(crate) wm: Wm,
     pub(crate) protocols: Protocols,
 }
 
@@ -224,6 +226,7 @@ impl Compositor {
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh, options.pointer),
             desktop,
+            wm: Wm::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             backend,

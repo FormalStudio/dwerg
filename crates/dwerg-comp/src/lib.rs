@@ -45,6 +45,7 @@ mod state;
 pub mod surface;
 pub mod sync;
 mod time;
+pub mod wm;
 pub mod xdg;
 
 pub use frame::{FrameRecord, Presented};

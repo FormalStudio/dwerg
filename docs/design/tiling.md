@@ -70,21 +70,35 @@ pub enum Node {
 }
 
 pub trait Layout {
+    /// Its name in the settings.
+    fn name(&self) -> &str;
+    /// What tells it from every other layout, also from one with the same name: two plugins may both have a "columns".
+    fn id(&self) -> &str { self.name() }
     /// The next arrangement. `last` may come from any other layout.
     fn next(&self, last: Arrangement, event: &Event, field: &Field) -> Arrangement;
 }
 
-/// The work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
+/// The workspace, the number of this question, the work area, the gap, the order, the focus, and of each window that is laid out its limits, its age and whether it is away.
 pub struct Field<'a> { /* … */ }
 
-/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a layout's own command.
+/// Opened, closed, dropped somewhere, moved in a direction, next size, turned, the area changed, a window's limits changed.
 pub enum Event { /* … */ }
+
+/// Two of the commands of `Desktop`.
+pub enum Command {
+    /// The late answer to the question with that number. Changes nothing when the workspace has moved on since.
+    Arrange { workspace: WorkspaceId, question: u32, arrangement: Arrangement, focus: Option<WindowId> },
+    /// Another layout goes on where that of a workspace stops, with the arrangement on the screen. No window moves.
+    TakeOver { workspace: WorkspaceId, layout: &'static dyn Layout },
+    /* … */
+}
 ```
 
+* **A layout answers at once.** One that has to ask a plugin first answers `next` with what will do until then, and sends the plugin's answer as `Arrange`, with the number it found in the `Field`.
 * **`Arrangement::resolve(&Field)`** is the one place that knows pixels. It gives each window its rectangle, the borders that can be pulled, the resting places of a strip, and the windows
   [there was no room for](#windows-that-float). 2C uses it for groups before a layout exists.
 * **An absent window keeps its leaf.** Absent is one that is minimised, floats for now, is in the user's hand, or [has no room](#when-it-does-not-fit). `resolve` skips it: its neighbours in the split share its room in proportion, a split or a column with nobody present is skipped whole, and in a group its room stays open.
-  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, the window opened last first, so it is right again by itself when there is room.
+  So it comes back to its place and its share, and nobody has to remember them elsewhere. A window that closes, goes to another workspace or lands elsewhere loses its leaf. Who has no room is found by `resolve` itself, from the oldest window on, so it is right again by itself when there is room.
 * **No two windows share a place.** A stack, where one hides the others, is not in the model. If a plugin needs it, 4A adds it together with a rule for how the hidden ones are shown and reached.
 * **The core's layouts have no state.** What they need is in `last`. So they cost a function call for each change, and nothing while something moves.
 * **Per workspace** the model keeps: the choice of a layout or none for the display's, the order, the last arrangement of each layout that was used there, and where the strip rests.
@@ -139,7 +153,7 @@ A dialog lies over the middle of its parent and moves with it when the strip mov
 A tile is never smaller than the window's smallest size, and never than 200 by 120 px.
 
 * **Dwindle, a new window:** split the focused place along its longer side; if one half would be too small, along the other; if that fails too, the largest place that can be split. If none can, it gets its leaf beside the focused one all the same and is absent: it floats until there is room.
-* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, the one opened last first, until the rest fits, and return to their leaves when there is room.
+* **Dwindle, a smaller area** (another display, a dock at an edge): shares give way down to the smallest sizes. If that is not enough, windows are absent and float, and return to their leaves when there is room. Room is given from the oldest window on: each keeps its place if it fits beside those that have one already. So one window that is too large for the screen floats alone, and the younger ones stay.
 * **Scrolling:** a column is as wide as its widest smallest size, also wider than the screen; then it has a resting place at each end. A window that does not fit under the others of its column gets a column of its own. One that
   is taller than the area floats.
 
@@ -281,12 +295,30 @@ A new window is given its size before its first picture, from the arrangement it
 
 1. The set gets one size and no other until all have answered. Then the newest one is sent.
 2. The screen shows the last size that all have answered: windows, border and gap from the same moment. An app that was faster is held back like a picture whose fence is not ready.
-3. **The limit is 100 ms.** After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
+3. **The limit is 100 ms,** which [no app has needed](#how-fast-apps-answer). After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
 4. A border that moves only the windows of one column, or a free pair, is the same thing with a smaller set.
 
 So the border can lag behind the pointer by the answer of the slowest app that is still in time. The alternative is a border under the pointer with a hole or a cut on one side of it, which is what people call flicker.
 
 **Edges are on whole pixels, also while they move,** and both neighbours round the same number. Otherwise a line of wallpaper shimmers between them. The offset of a strip is rounded too: it is a shift without a change of size, and text stays sharp in it.
+
+### How fast apps answer
+
+From the size that is sent to the commit that answers it, with its buffer ready, while the border of half the panel goes to and fro for five seconds. An M4 laptop at 120 Hz and scale 2, 2026-12-25. Two runs, one of them with ten processes
+that keep the cores busy, which made no difference. Each app alone, then with Ghostty at the other side of the border. In ms, the highest of the four:
+
+| App | Half of them | 95% | Longest |
+| --- | --- | --- | --- |
+| GTK 3 | 16 | 21 | 35 |
+| GTK 4 | 23 | 41 | 57 |
+| Qt 6 | 9 | 16 | 27 |
+| Chromium | 12 | 23 | 59 |
+| Electron | 8 | 16 | 36 |
+| Firefox | 18 | 38 | 67 |
+| Ghostty | 13 | 23 | 40 |
+| NativeDesktop | 11 | 20 | 34 |
+
+Of 15,000 answers 6 took more than 50 ms and none 100. `just apps` measures the same in the container, where the drawing is done by the processor.
 
 ## Finding it and switching it
 
@@ -382,9 +414,8 @@ It decides how a plugin answers, not whether it may. In `spikes/plugins`, before
 3. **The change of hands:** the plugin killed in the middle of an answer, during a drag and during a swipe. 0 px of movement.
 4. **64 windows** in one answer: processor time in the plugin, the shell and the compositor, and what a hostile tree of that size costs the check.
 
-Two more questions are not the plugin's, and 2C and 2S answer them first:
+One more question is not the plugin's:
 
-* **How fast real apps answer a new size:** GTK 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, two at a border, in the container. The 100 ms come from [the rule for title bars](../ARCHITECTURE.md#the-title-bar-dwerg-draws) and are a guess here until then. The same run writes down whether each says its limits with its first commit, on which [floating](#windows-that-float) rests.
 * **The hand:** 400 units for a width against niri's 1,200, and the spring `move`. Only the owner's touchpad answers it, so both are constants in one place, tried in the first hardware session, and no settings.
 
 ## Budgets and tests

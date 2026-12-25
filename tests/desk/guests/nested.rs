@@ -16,14 +16,14 @@ use wayland_protocols_wlr::{
 };
 
 use super::{BLUE, GREEN, layers::overlay, short_list};
-use crate::windows::{client::App, rgba};
+use crate::windows::{client::App, rgba, window_at};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
-struct Nested(Child);
+pub(crate) struct Nested(Child);
 
 impl Nested {
-    fn start(desk: &Desk) -> Self {
+    pub fn start(desk: &Desk) -> Self {
         let child = Command::new(program("dwerg"))
             .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
             .env("XDG_RUNTIME_DIR", desk.dir())
@@ -33,7 +33,7 @@ impl Nested {
             .spawn()
             .unwrap();
         let nested = Self(child);
-        desk.until("it has a window", |report| !report.windows.is_empty());
+        desk.until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "dwerg"));
         nested
     }
 
@@ -97,7 +97,10 @@ fn it_shows_its_apps_in_a_window_and_hands_them_the_input() {
 
     // The key is let go beside the window, of which the window hears nothing but that the keyboard left.
     let mut other = crate::windows::app(&desk);
-    other.window((50, 50), 0xffff_ffff);
+    window_at(&desk, &mut other, "other", (0., 0.), (50, 50), 0xffff_ffff);
+    desk.control(&control::Command::Pointer { x: 25., y: 25. });
+    desk.control(&control::Command::Button { code: 0x110, pressed: true });
+    desk.control(&control::Command::Button { code: 0x110, pressed: false });
     hears(&desk, &mut app, |app| app.last(&app.keyboard, "Key ").unwrap().contains("Released"));
 
     let game = short_list::window(&mut app, "steam_app_620", "Portal 2");

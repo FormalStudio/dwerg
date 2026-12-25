@@ -21,6 +21,7 @@ use dwerg_scene::{Color, NodeId, ProgressId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
+pub(crate) use nodes::Seen;
 
 use crate::{State, TimerId};
 
@@ -110,6 +111,8 @@ pub struct DesktopState {
     cover: overview::Cover,
     screens: BTreeMap<OutputId, nodes::Screen>,
     windows: BTreeMap<WindowId, nodes::Shown>,
+    /// Windows that the screen has somewhere else on the desktop than the layout.
+    seen: BTreeMap<WindowId, Seen>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -134,6 +137,7 @@ impl DesktopState {
             cover: overview::Cover::default(),
             screens: BTreeMap::new(),
             windows: BTreeMap::new(),
+            seen: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),
@@ -197,6 +201,7 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
@@ -229,6 +234,17 @@ impl State {
     /// The node a window's surfaces are laid into, at its upper left corner.
     pub(crate) fn window_node(&self, window: WindowId) -> Option<NodeId> {
         self.desktop.windows.get(&window).map(|shown| shown.node)
+    }
+
+    /// Shows windows somewhere else on the desktop than where the layout has them, and all others where they belong.
+    pub(crate) fn show_windows_at(&mut self, seen: BTreeMap<WindowId, Seen>) {
+        if self.desktop.seen != seen {
+            let now = self.now();
+            let before = std::mem::replace(&mut self.desktop.seen, seen);
+            self.desktop.show_again(&mut self.scene, before.into_keys(), now);
+            self.refresh_pointer();
+            self.redraw_all();
+        }
     }
 
     /// A window's picture has this size now.

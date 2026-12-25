@@ -11,6 +11,7 @@
 //! | `costs`, `dash`, `panel`, `previews`, `search`, `stage` | 1D |
 //! | `protocols` | 2D |
 //! | `roles`, `windows` | 1C |
+//! | `wm` | 2C |
 
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a test ends at the first thing that is wrong")]
 
@@ -33,3 +34,4 @@ mod shell;
 mod stage;
 mod uploads;
 mod windows;
+mod wm;

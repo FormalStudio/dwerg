@@ -307,6 +307,8 @@ pub struct Report {
     pub limits: Vec<(u32, [f64; 4])>,
     /// Where each of them is at rest, without its shadow: number, then left, top, width and height on the desktop.
     pub places: Vec<(u32, [f64; 4])>,
+    /// How long each answer to a size took while a border was pulled, in nanoseconds: number of the window, then that.
+    pub answers: Vec<(u32, u64)>,
     /// Commits that wait for their buffer.
     pub waiting: usize,
     /// The windows that are taken for games.
@@ -609,6 +611,7 @@ impl State {
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
             limits: self.desktop.layout().windows().map(limits).collect(),
             places: self.desktop.layout().windows().map(place).collect(),
+            answers: self.wm.answers.iter().map(|(id, took)| (id.raw(), took.as_nanos() as u64)).collect(),
             waiting: self.sync.waiting(),
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
