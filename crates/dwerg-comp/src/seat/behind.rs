@@ -250,6 +250,10 @@ impl State {
         self.seats.behind.tool.is_some()
     }
 
+    pub(super) fn forget_tool_waiting(&mut self) {
+        self.seats.behind.tool = None;
+    }
+
     /// Tells the surface that has the pointer how far the mouse went.
     pub(crate) fn send_relative(&mut self, pointer: &PointerHandle<Self>, event: &RelativeMotionEvent) {
         let Some(on) = pointer.current_focus() else { return };

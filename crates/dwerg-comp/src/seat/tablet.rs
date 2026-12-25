@@ -190,8 +190,10 @@ impl State {
         self.forget_below_pointer();
     }
 
-    fn tool_goes(&mut self) {
+    /// The tool is with nobody any more, until it comes near again.
+    pub(crate) fn tool_goes(&mut self) {
         let Some(near) = self.seats.tablets.near.take() else { return };
+        self.forget_tool_waiting();
         self.hand_rests();
         for (part, went) in near.down {
             let button = as_button(part);

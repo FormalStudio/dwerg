@@ -104,6 +104,7 @@ impl State {
             pointer.unset_grab(self, serial, time);
         }
         self.lose_fingers();
+        self.tool_goes();
         // The grab of an input method stays, for the session that comes back. No key of the lock goes there.
         self.layout_of_lock(true);
         self.refresh_focus();

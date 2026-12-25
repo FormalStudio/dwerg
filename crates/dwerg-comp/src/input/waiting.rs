@@ -144,7 +144,7 @@ mod tests {
         assert!(waiting.waits(at(500)) && !waiting.waits(at(501)));
         waiting.note(&HandEvent::TouchDown { finger: 1, at: Default::default() }, false, at(600));
         waiting.note(&HandEvent::TouchCancelled, false, at(700));
-        waiting.note(&tool(ToolDid::Tip(true)), false, at(700));
+        waiting.note(&tool(ToolDid::Tip(true)), false, at(600));
         waiting.note(&tool(ToolDid::Gone), false, at(700));
         assert!(!waiting.waits(at(1101)));
     }

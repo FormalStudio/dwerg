@@ -212,3 +212,38 @@ fn an_app_that_hangs_below_a_pen_survives_and_hears_where_it_is_at_the_end() {
     pen(&desk, Pen::Tip { down: true });
     assert!(told(&mut paints, &tool).contains(&"Down".to_owned()));
 }
+
+#[test]
+fn a_pen_that_draws_leaves_the_app_when_the_session_is_locked() {
+    let desk = cursor::with_pointer(&["640x480"]);
+    let mut paints = app(&desk);
+    let seat = tablets(&mut paints);
+    window_at(&desk, &mut paints, "paints", (100., 100.), (200, 200), GREEN);
+    pen(&desk, Pen::Near { x: 150., y: 160. });
+    let tool = tool(&mut paints, &seat);
+    let picture = paints.surface();
+    paints.paint(&picture, (10, 10), BLUE);
+    picture.commit();
+    pen(&desk, Pen::Tip { down: true });
+    let serial = paints.serial(&tool);
+    paints.sync();
+    paints.forget();
+    desk.control(&Command::Lock(true));
+    let ends = told(&mut paints, &tool);
+    assert!(ends.contains(&"Up".to_owned()) && ends.contains(&"ProximityOut".to_owned()), "{ends:?}");
+
+    go(&desk, 170., 160., 1.);
+    pen(&desk, Pen::Tip { down: false });
+    pen(&desk, Pen::Gone);
+    pen(&desk, Pen::Near { x: 150., y: 160. });
+    pen(&desk, Pen::Tip { down: true });
+    tool.set_cursor(serial, Some(&picture), 5, 5);
+    assert_eq!(told(&mut paints, &tool), [""; 0]);
+    let image = cursor::once(&desk, 1, |image| image.bounds(rgba(RED)).is_some());
+    assert_eq!(image.bounds(rgba(BLUE)), None, "nor does it say what the pointer looks like");
+
+    desk.control(&Command::Lock(false));
+    pen(&desk, Pen::Tip { down: false });
+    go(&desk, 160., 160., 0.);
+    assert!(told(&mut paints, &tool).contains(&"Motion 60.0 60.0".to_owned()));
+}
