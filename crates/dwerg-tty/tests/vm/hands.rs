@@ -35,6 +35,9 @@ pub const CTRL: u16 = 29;
 pub const ALT: u16 = 56;
 const SUPER: u16 = 125;
 pub const F6: u16 = 64;
+const F7: u16 = 65;
+const RIGHT: u16 = 106;
+const ESC: u16 = 1;
 const LEFT: u16 = 0x110;
 
 /// A device that udev knows of.
@@ -337,6 +340,18 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
     seat.act(&Command::Settings { toml: "apps.\"org.example.Sandboxed\".all-keys = true".into() });
     let mut app = seat.connect_as(Client::Sandboxed);
     let window = app.window("app", (320, 200), 0xff00_8000);
+    let place = || seat.report().places.last().map(|(_, place)| *place);
+    let was = until("the window is there", place);
+    until("an arrow moves the window", || {
+        press(&mut keyboard, ALT, true);
+        tap(&mut keyboard, F7);
+        press(&mut keyboard, ALT, false);
+        tap(&mut keyboard, RIGHT);
+        place().filter(|is| *is != was)
+    });
+    leaves(&mut keyboard, "while the keys move a window");
+    tap(&mut keyboard, ESC);
+
     let mut queue = app.connection.new_event_queue::<AllKeys>();
     let handle = queue.handle();
     let registry = app.connection.display().get_registry(&handle, ());
