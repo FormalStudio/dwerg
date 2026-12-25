@@ -18,6 +18,7 @@ fn rules(settings: &Settings, now: &Rules) -> Rules {
     let said = &settings.tiling;
     let tiling = Tiling {
         layout: layout(said.layout),
+        together: said.together,
         gap: said.gap,
         outer_gap: said.outer_gap,
         widths: said.widths.clone(),

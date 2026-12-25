@@ -4,7 +4,7 @@ use dwerg_comp::control::Command;
 use dwerg_test::Desk;
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 
-use super::{BLUE, GREEN, LEFT, app, asked, button, ms, place, pointer};
+use super::{BLUE, GREEN, LEFT, ResizeEdge, answer, app, asked, button, carry, drag, ms, pair, place, pointer, pull};
 use crate::windows::{
     click,
     client::{App, Window},
@@ -295,4 +295,48 @@ fn a_video_that_gets_large_or_has_a_dialog_is_a_window_like_the_others() {
     assert_eq!(in_front_of_next(&mut app), "blue");
     let _dialog = opens(&mut app, "browser", |toplevel| toplevel.set_parent(Some(&second.toplevel)));
     assert_eq!(in_front_of_next(&mut app), "green");
+}
+
+#[test]
+fn the_edges_make_quarters_halves_or_nothing() {
+    for (edges, corner, side) in [
+        ("quarters", [0., 0., 640., 400.], [0., 0., 640., 800.]),
+        ("halves", [0., 0., 640., 800.], [0., 0., 640., 800.]),
+        ("off", [-50., 0., 300., 200.], [-50., 380., 300., 200.]),
+    ] {
+        let desk = Desk::start(&["1280x800"]);
+        settings(&desk, &format!("tiling.edges = \"{edges}\""));
+        let mut app = app(&desk);
+        for (to, there) in [((0., 10.), corner), ((0., 400.), side)] {
+            let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+            carry(&desk, &mut app, &window, (450., 320.), to);
+            assert_eq!(desk.report().places.last().unwrap().1, there, "{edges} at {to:?}");
+        }
+        let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+        carry(&desk, &mut app, &window, (450., 320.), (640., 0.));
+        let whole = desk.report().places.last().unwrap().1 == [0., 0., 1280., 800.];
+        assert_eq!(whole, edges != "off", "{edges}");
+    }
+}
+
+#[test]
+fn a_border_takes_the_neighbour_along_unless_the_file_says_no() {
+    let desk = Desk::start(&["1280x800"]);
+    let [(mut one, left), (mut two, _right)] = pair(&desk);
+    let width = |number| place(&desk, number)[2];
+    let mut pulls = |from: f64, to: f64| {
+        pull(&desk, &mut one, &left, (from, 400.), ResizeEdge::Right);
+        drag(&desk, to, 400.);
+        one.sync();
+        two.sync();
+        answer(&mut one, &left, BLUE);
+        button(&desk, false);
+        desk.advance(ms(400));
+        (width(1), width(2))
+    };
+    // The windows that are a pair already are none any more.
+    settings(&desk, "tiling.together = false");
+    assert_eq!(pulls(638., 738.), (740., 640.));
+    settings(&desk, "");
+    assert_eq!(pulls(738., 638.), (640., 640.), "they do not become one by themselves");
 }

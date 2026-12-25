@@ -71,7 +71,8 @@ impl State {
     fn edge(&self, output: OutputId, window: WindowId, at: Point) -> Option<Snap> {
         let layout = self.desktop.layout();
         let on = layout.active_workspace(output)?;
-        let edge = snap(layout.output(output)?, at).filter(|_| !self.holds_window(Holder::Keys));
+        let edge =
+            snap(layout.output(output)?, at, self.settings.tiling.edges).filter(|_| !self.holds_window(Holder::Keys));
         if layout.is_free(on) || edge == Some(Snap::Maximized) {
             return edge;
         }

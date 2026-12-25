@@ -631,6 +631,9 @@ impl Desktop {
                 laid.reorder(id);
             }
         }
+        if !self.rules.tiling.together {
+            laid.now.arrangement.part();
+        }
         laid.saved = None;
         self.leave_out(laid);
         let told = laid.now.arrangement.windows().into_iter();

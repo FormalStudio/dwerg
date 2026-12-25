@@ -36,6 +36,26 @@ fn two_halves_resize_together_down_to_their_smallest_sizes() {
 }
 
 #[test]
+fn two_halves_that_do_not_belong_together_keep_their_places() {
+    let mut desktop = laid(&Free, 2);
+    put(&mut desktop, 1, Spot::Edge(Tile::Left));
+    put(&mut desktop, 2, Spot::Edge(Tile::Right));
+    pull(&mut desktop, 1, RIGHT, 1200., 0.);
+    let tiling = Tiling { together: false, ..Tiling::default() };
+    desktop.apply(Command::SetRules(Rules { tiling, ..Rules::default() }));
+    let halves = |desktop: &Desktop| (x(desktop, 1), x(desktop, 2));
+    assert_eq!(halves(&desktop), ((0., 1200.), (1200., 1920.)));
+    assert_eq!(pulled(&desktop, 1, RIGHT), [1]);
+    pull(&mut desktop, 1, RIGHT, 1000., 0.);
+    assert_eq!(halves(&desktop), ((0., 1000.), (1200., 1920.)));
+    // A new one gets what is left beside the one in front, and does not belong to it either.
+    put(&mut desktop, 2, Spot::Own);
+    put(&mut desktop, 2, Spot::Edge(Tile::Right));
+    assert_eq!(halves(&desktop), ((0., 1000.), (1000., 1920.)));
+    assert_eq!(pulled(&desktop, 2, LEFT), [2]);
+}
+
+#[test]
 fn a_window_put_at_a_side_gets_what_the_other_one_left_there() {
     let mut desktop = laid(&Free, 3);
     put(&mut desktop, 1, Spot::Edge(Tile::Left));

@@ -102,6 +102,8 @@ pub struct Tiling {
     /// `[[workspaces.layout]]`, by the workspace's number. They count with a fixed count, since only then a workspace has
     /// a number that stays.
     pub workspaces: Vec<(u32, &'static dyn Layout)>,
+    /// `tiling.together`: free windows that are snapped beside each other are a group.
+    pub together: bool,
     /// `tiling.gap`, between two tiles.
     pub gap: f64,
     /// `tiling.outer-gap`, between tiles and the edges of the work area.
@@ -130,6 +132,7 @@ impl Default for Tiling {
             layout: &Free,
             displays: Vec::new(),
             workspaces: Vec::new(),
+            together: true,
             gap: 0.,
             outer_gap: 0.,
             widths: vec![1. / 3., 0.5, 2. / 3., 1.],

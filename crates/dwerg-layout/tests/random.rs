@@ -108,6 +108,7 @@ impl Things for Random {
             layout: layout(),
             displays: vec![(o(1), layout()), (o(3), layout())],
             workspaces: vec![(2, layout())],
+            together: !self.one_in(4),
             gap: f64::from(self.below(3)) * 7.,
             outer_gap: f64::from(self.below(3)) * 5.,
             follow: if self.one_in(3) { Follow::Centre } else { Follow::Least },
