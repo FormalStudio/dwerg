@@ -285,6 +285,8 @@ pub struct NewWindow {
     pub id: WindowId,
     /// Where it asked to be, or none for the output in use.
     pub output: Option<OutputId>,
+    /// The workspace that a rule has it on, also one that is not shown. Without one it is on that which its output shows.
+    pub workspace: Option<WorkspaceId>,
     /// The point of the desktop its upper left corner asked for, or none for a place the layout chooses. Kept to the
     /// pixel, except for a state that has a place of its own.
     pub place: Option<Point>,
@@ -292,6 +294,8 @@ pub struct NewWindow {
     pub parent: Option<WindowId>,
     /// The size it came with.
     pub size: Size,
+    /// Whether that is one the user wants, so that a large one is no reason to open maximized.
+    pub sized: bool,
     /// The smallest size it takes.
     pub min_size: Size,
     /// The largest size it takes, when it has one.

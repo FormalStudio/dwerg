@@ -2,7 +2,7 @@
 
 use dwerg_layout::{Command, Edges, OutputId, Point, Rect, Size, Spot, View, WindowId, WindowState, WorkspaceId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
-use dwerg_settings::keys::Side;
+use dwerg_settings::{Modifier, keys::Side};
 use smithay::{
     input::pointer::{CursorIcon, CursorImageStatus},
     utils::Serial,
@@ -143,21 +143,29 @@ impl State {
         }
     }
 
-    /// A button goes down on a window while Super is held: the left one takes the window, and the middle one the border that
-    /// is next to the pointer. The right one opens its menu. False when it is a press like any other.
+    /// A button goes down on a window while the key for that is held: the left one takes the window, and the middle one the
+    /// border that is next to the pointer. The right one opens its menu, or the user has these two the other way round.
+    /// False when it is a press like any other.
     pub(crate) fn window_grabbed(&mut self, button: u32) -> bool {
-        let held = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().logo);
+        let state = self.seats.keyboard_handle().map(|keyboard| keyboard.modifier_state()).unwrap_or_default();
+        let windows = &self.settings.windows;
+        let held = match windows.modifier {
+            Modifier::Super => state.logo,
+            Modifier::Alt => state.alt,
+            Modifier::None => false,
+        };
+        let (menu, pulls) = if windows.modifier_resizes { (MIDDLE, RIGHT) } else { (RIGHT, MIDDLE) };
         let at = self.pointer();
         let on = self.under(at).filter(|_| held && [LEFT, MIDDLE, RIGHT].contains(&button));
         let Some(window) = on.and_then(|(surface, _)| self.xdg.window(&self.xdg.base(&root_of(&surface)))) else {
             return false;
         };
-        if button == RIGHT {
+        if button == menu {
             self.open_window_menu(window, Some(at));
             return true;
         }
         let rect = self.desktop.layout().window(window).map(|window| window.rect).unwrap_or_default();
-        self.take_window(window, (button == MIDDLE).then(|| near(rect, at)), Holder::Button(button), at);
+        self.take_window(window, (button == pulls).then(|| near(rect, at)), Holder::Button(button), at);
         true
     }
 

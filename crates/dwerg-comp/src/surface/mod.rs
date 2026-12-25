@@ -247,6 +247,12 @@ pub(crate) fn takes_input(surface: &WlSurface, point: Point) -> bool {
     })
 }
 
+/// The size of all that a surface shows with its subsurfaces.
+pub(crate) fn tree_size(root: &WlSurface) -> Size {
+    let all = bbox_from_surface_tree(root, (0, 0)).size;
+    Size::new(all.w.into(), all.h.into())
+}
+
 /// The part of a window or popup that counts, in the coordinates of its root surface: without its shadow. None while it
 /// has no picture.
 pub(crate) fn geometry(root: &WlSurface) -> Option<Rect> {

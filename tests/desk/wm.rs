@@ -7,6 +7,7 @@ mod effects;
 mod games;
 mod hands;
 mod held;
+mod rules;
 mod switch;
 
 use std::{collections::BTreeSet, time::Duration};
