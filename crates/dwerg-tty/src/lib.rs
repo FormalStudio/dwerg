@@ -39,7 +39,7 @@ use smithay::{
     backend::{
         allocator::{
             Allocator as _, Format,
-            dmabuf::AsDmabuf as _,
+            dmabuf::{AsDmabuf as _, Dmabuf},
             format::FormatSet,
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
@@ -68,7 +68,7 @@ use smithay::{
 };
 
 use crate::{
-    displays::{Change, Displays, Step},
+    displays::{Change, Displays, News as Coming, Step},
     monitor::{Monitor, Wish},
     planes::Planes,
     report::{Report, What},
@@ -177,7 +177,11 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     handle
         .insert_source(watch, move |event, _, state| match event {
             UdevEvent::Changed { device_id } if device_id == id => with(state, |tty, news| tty.stirred(news)),
-            UdevEvent::Removed { device_id } if device_id == id => with(state, Tty::lost),
+            UdevEvent::Removed { device_id } if device_id == id => {
+                with(state, Tty::lost);
+                // Nothing comes back by itself.
+                state.give_up_lost();
+            }
             _ => {}
         })
         .map_err(|e| refused(&e))?;
@@ -321,8 +325,15 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     let Some(tty) = state.backend::<Tty>() else { return };
     act(tty, &mut news);
     let outputs = tty.card.displays.has_changed().then(|| tty.outputs());
+    let coming = tty.coming();
     if let Some(outputs) = outputs {
         state.set_outputs(outputs);
+    }
+    for (id, info) in coming {
+        match info {
+            Some(info) => state.output_comes(info),
+            None => state.output_stays_away(id),
+        }
     }
     state.note_power();
     for (output, presented) in news.presented {
@@ -397,6 +408,17 @@ impl Card {
 }
 
 impl Tty {
+    /// The displays that come, each with what it is in its mode, or without for one that does not after all.
+    fn coming(&mut self) -> Vec<(OutputId, Option<OutputInfo>)> {
+        let news = self.card.displays.take_news();
+        let info = |id| self.card.displays.screens().map(|screen| &screen.info).find(|info| info.id == id).cloned();
+        let one = |news| match news {
+            Coming::Comes(id) => (id, info(id)),
+            Coming::StaysAway(id) => (id, None),
+        };
+        news.into_iter().map(one).collect()
+    }
+
     /// Has the `display` thread do what comes next, if it is free.
     fn begin(&mut self, news: &mut News) {
         news.replan = true;
@@ -432,7 +454,8 @@ impl Tty {
                 };
                 screen.lights();
                 self.report.sets(&screen.info.name, now());
-                Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+                let (crtc, first, lock) = (screen.crtc, screen.first.take(), self.lock.clone());
+                Work::Light { connector, crtc, compositor, card: self.card.fd.clone(), first, lock }
             }
             Step::Darken { connector, unseen: id } => {
                 news.presented.extend(id.map(|id| (id, unseen())));
@@ -447,8 +470,8 @@ impl Tty {
             }
             Step::PutOut(mut screen) => {
                 self.report.sets(&screen.info.name, now());
-                let (crtc, compositor, black) = (screen.crtc, screen.compositor.take(), screen.black.take());
-                let work = Work::PutOut { crtc, compositor, black, card: self.card.fd.clone() };
+                let (crtc, compositor, picture) = (screen.crtc, screen.compositor.take(), screen.picture.take());
+                let work = Work::PutOut { crtc, compositor, picture, card: self.card.fd.clone() };
                 self.going = Some(screen);
                 work
             }
@@ -510,7 +533,7 @@ impl Tty {
                         let error = Some(format!("{}: {error}", screen.did.mode));
                         self.report.step(now(), &screen.info.name, What::Refusal, took, error);
                     }
-                    let result = result.map(|black| screen.black = Some(black));
+                    let result = result.map(|picture| screen.picture = Some(picture));
                     self.card.displays.set(connector, &result);
                     if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
                         self.flipped(crtc, at, sequence, news);
@@ -808,8 +831,23 @@ impl Backend for Tty {
         Ok(Submitted { submission: Submission::Queued, counters, way })
     }
 
+    fn light(&mut self, output: OutputId, frame: Option<&Frame>) {
+        let Card { fd, gbm, renderer, displays, .. } = &mut self.card;
+        let Some(screen) = displays.ready(output) else { return };
+        screen.first = None;
+        if let (Some(frame), Some(compositor)) = (frame, &screen.compositor) {
+            let draw = |target: &mut Dmabuf| renderer.draw_whole(frame, target);
+            match work::Drawn::new(compositor, fd, gbm, &self.lock, frame.size, draw) {
+                Ok(drawn) => (screen.first, screen.last) = (Some(drawn), Some(frame.clone())),
+                Err(error) => tracing::warn!(%error, output = screen.info.name, "its first picture is black"),
+            }
+        }
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
     fn lock(&mut self) {
         self.lock.raise();
+        self.card.displays.lock();
     }
 
     fn power(&mut self, output: OutputId, on: bool) {

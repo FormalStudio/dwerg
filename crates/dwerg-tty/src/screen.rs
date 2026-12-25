@@ -27,7 +27,7 @@ use crate::{
     report,
     steps::Steps,
     vrr::{Display, Vrr},
-    work::{Black, Compositor, now},
+    work::{self, Compositor, Picture, now},
 };
 
 /// A frame that the kernel has, or that is on its way there.
@@ -108,7 +108,9 @@ pub struct Screen {
     /// What the next frame is, by the last plan.
     kind: Kind,
     /// The picture its mode was set with, until another one is seen.
-    pub black: Option<Black>,
+    pub picture: Option<Picture>,
+    /// What its mode is to be set with, if it comes.
+    pub first: Option<work::Drawn>,
     /// The number of the last frame.
     pub number: u64,
     /// The last picture that was drawn into the display's own buffers.
@@ -157,12 +159,16 @@ impl Pipe for Screen {
     }
 
     fn goes_dark(&mut self) {
-        (self.early, self.black, self.window, self.held) = (None, None, None, None);
+        (self.early, self.picture, self.window, self.held) = (None, None, None, None);
         (self.tore, self.overlaid) = (false, false);
         self.buffers.clear();
         if let Some(compositor) = &mut self.compositor {
             compositor.reset_buffers();
         }
+    }
+
+    fn forget_first(&mut self) {
+        self.first = None;
     }
 }
 
@@ -194,7 +200,8 @@ impl Screen {
             shown_at: Time::ZERO,
             flipped_at: Time::ZERO,
             kind: Kind::Follows,
-            black: None,
+            picture: None,
+            first: None,
             number: 0,
             drawn: None,
             planes,
@@ -496,7 +503,7 @@ impl Screen {
             "a frame was seen"
         );
         if flight.asked_for {
-            self.black = None;
+            self.picture = None;
             self.whole = false;
             self.buffers.retain(|(number, _)| *number >= self.number);
             self.overlaid = flight.overlaid;
