@@ -233,13 +233,13 @@ crates/
   dwerg-scene      nodes, materials, sampling at a time, damage           anim, layout
   dwerg-render     a sampled scene as Smithay render elements, counters   scene, smithay's renderer
   dwerg-protocol   the XML and both generated sides                       wayland-scanner
-  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, xcursor
+  dwerg-comp       state, protocols, input, frames, headless and nested   all above, settings, smithay, wayland-client, cosmic-text, libc, image, input, xcursor
   dwerg-tty        the DRM backend: planes, VRR, flip clock               comp, render, smithay, drm-ffi, libc, libdisplay-info, zbus (rtkit)
   dwerg            the binary, which picks a backend                      comp, tty
   dwerg-ui         controls only a shell has: panel items, dots, tiles    nd-gpui, nd-adwaita, nd-gesture, unicode-bidi, unicode-segmentation
   dwerg-shell      panel, dash, popups, lock, greeter                     ui, protocol, services, settings, nd-icons
   dwerg-services   audio, network, power, tray, notifications             FormalShell's fs-* crates, chrono
-  dwerg-settings   records, layers, the files, watched by both processes  serde, toml, tempfile, rustix
+  dwerg-settings   records, layers, the files, watched by both processes  serde, shlex, toml, tempfile, rustix
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
@@ -652,6 +652,11 @@ input event -> main thread, stamped with its kernel time
 * **Fixed workspaces keep their count and numbers** whichever display goes.
 * **Locking throws away every frame that waits,** and each frame carries a number that is compared with the lock's right before its commit ([The lock](design/displays.md#the-lock)).
 * **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
+* **A display that is switched off** (`State::power`) has no pipe, not a black picture. It stays an output, so no window moves, and its clients draw no more often than hidden ones. The last wish counts.
+  `State::powered` hears of it when it has really happened, and `Backend::shows` says until then that an old picture may be seen. When it is lit again its mode is set with black, and the next frame is drawn whole.
+  A pipe that belongs to no output any more, since its monitor is gone or gets another mode, can show the last picture for a moment too, or for as long as the driver refuses to switch it off. `Backend::shows_gone` says so, and whoever has to know that nothing is seen asks both. While another session has the displays both say nothing: the last picture stays until that one shows its own, and nobody can tell when.
+  Capturing an output that is off fails. A window that is captured goes on, at up to 60 pictures a second, so that a call does not freeze when the screens go off.
+  While the screens are off, `State::power_new(false)` keeps a display dark that comes, which a monitor on DisplayPort does whenever it sleeps. It is an output without having been lit. If its mode is refused later, it goes and comes back with another one.
 * **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
 
 ## Two GPUs

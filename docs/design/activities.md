@@ -328,8 +328,9 @@ impl ActivityProgress {
 pub enum ActivityPhase { #[default] Running, Paused, NeedsUser }
 
 /// What is shown now. Every update sends all of it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Activity {
+    pub id: ActivityId,
     pub kind: ActivityKind,
     pub title: String,
     pub detail: Option<String>,
@@ -346,17 +347,16 @@ pub struct Activity {
 pub enum ActivityEnd { Done(Notification), Failed(Notification), Cancelled }
 
 /// How much of it this system shows, for an app that wants to offer something else.
-/// `Off`: the user turned it off, or the system has no place for it.
+/// `Off`: the user turned it off, or the system has no place for it. On Linux that is a session
+/// without a bus, or without a notification server that runs or can be started.
 pub enum ActivityReach { Live, Progress, Notification, Off }
 
 impl System { pub fn activities(&self) -> Activities<'_>; }
 
 impl Activities<'_> {
     /// Starts the activity, or replaces what it shows. Unchanged values send nothing.
-    pub fn set(&self, id: ActivityId, activity: Activity) -> Pending<()>;
+    pub fn set(&self, activity: Activity) -> Pending<()>;
     pub fn end(&self, id: ActivityId, end: ActivityEnd) -> Pending<()>;
-    /// Those of an earlier run that the system still shows. Empty where they end with the app.
-    pub fn left_over(&self) -> Pending<Vec<ActivityId>>;
     /// Asks the session, so it is awaited. Plasma is `Progress`, GNOME and others `Notification`.
     pub fn reach(&self) -> Pending<ActivityReach>;
 }
@@ -365,17 +365,19 @@ impl Activities<'_> {
 Activity { id: ActivityId, action: Option<String> },   // None: the activity itself was pressed
 ```
 
-* `Activity` has a builder for each field: `Activity::new(kind, title).detail(..).progress(..).action(id, title).private()`.
+* `Activity` has a builder for each field: `Activity::new(id, kind, title).detail(..).progress(..).action(id, title).private()`.
 * `Feature::LiveActivities` is true where `reach()` can be `Live`: Linux today.
-* `set` never fails because a system shows less. Where there is no place at all, `set` and `end` fail with `Unsupported`.
+* `set` never fails because a system shows less. Where `reach()` is `Off`, `set` and `end` fail with `Unsupported`.
 * **Turned off by the user:** on Dwerg the program does not hear of it. The hints have no answer for it, so the server takes the call and shows an ordinary notification at the end. `Denied` is for systems that say so (ActivityKit, Android).
 * **A press on the notification that stays** is `SystemEvent::NotificationClicked` with the activity's id, not `Activity`.
 * **`private` holds on `Live` systems only.** Elsewhere the app leaves out what a locked screen must not show, and the docs of `nd` say so.
 * **A signal counts only from the owner of the name** the notification or the job went to, also when it was sent to the app alone. So another program on the bus cannot press Cancel.
-* **When the server comes back** `nd` sends every running activity again. If Dwerg's shell takes KDE's name before the notifications' one, `nd` waits for the second, so nothing shows twice.
+* **When the server comes back** `nd` sends every running activity again. If Dwerg's shell takes KDE's name before the notifications' one, `nd` waits for the second, so nothing shows twice. After a restart of the bus itself they are back with the app's next call.
+* **A server that is slow to answer** gets the newest state of each activity, not all of them, and an end takes the place of what waits.
+* **The detail is text.** `nd` escapes it for Plasma's jobs, which draw it as rich text, and for a notification server that lists `body-markup`, so a file's name cannot bring a link or a picture.
 * `nd` sends at most four updates a second and always the last one, so an app can call it for each block it has copied.
 * An app that shows `app.dock().progress(..)` (not built yet) for the same work leaves that out: `set` does it where there is nothing better.
-* At a start on iOS and macOS `nd` ends what `left_over` finds unless the app claims it within 5 s, or a dead copy would stay for hours.
+* On iOS and macOS an activity can outlive its app. At a start `nd` has to end those of an earlier run unless the app claims them within 5 s, or a dead copy would stay for hours. The call for it comes with the first system that needs it.
 * `System::fake()` records the calls and keeps the running activities, as it does for the tray.
 
 ## Budgets and tests

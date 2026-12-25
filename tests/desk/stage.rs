@@ -41,7 +41,7 @@ pub struct Scene<'a> {
     pub apps: &'a [(&'a str, &'a str)],
     /// For each window the name of its app, and its title after `: ` where that matters. With one there are two workspaces.
     pub windows: &'a [&'a str],
-    /// What has the keyboard: nothing, `focus-bar`, `focus-layouts` or `focus-dash`.
+    /// What has the keyboard: nothing, `focus-bar` or `focus-dash`.
     pub focus: Option<&'a str>,
 }
 

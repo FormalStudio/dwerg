@@ -59,6 +59,15 @@ impl State {
             || used.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
     }
 
+    /// A token for a program that a key starts, good until the user does something else.
+    pub(crate) fn token_of_a_key(&mut self) -> String {
+        let data = XdgActivationTokenData::default();
+        let wish = Wish { made: self.now(), after: Some(self.pressed().map(|pressed| pressed.last)) };
+        data.user_data.insert_if_missing_threadsafe(|| wish);
+        let (token, _) = self.protocols.activation.state.create_external_token(data);
+        token.as_str().to_owned()
+    }
+
     /// Whether the one that asked for a token may still give the focus away: it has the keyboard, or the user has used
     /// nothing else since.
     fn may_give(&self, data: &XdgActivationTokenData) -> bool {

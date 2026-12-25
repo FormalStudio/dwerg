@@ -252,7 +252,7 @@ impl Desk {
     /// goes on once the shell, and each client that this process started or runs in a thread, has answered what it was
     /// told. So what they do takes no time, on a slow machine as on a fast one.
     pub fn advance(&self, by: Duration) {
-        run_down(by.as_nanos() as u64, patience(), |left| {
+        run_down(by.as_nanos() as u64, patience(), Instant::now, |left| {
             self.settle();
             match self.control(&control::Command::Advance { nanoseconds: left }) {
                 Reply::Advanced { left } => left,
@@ -452,18 +452,18 @@ impl Drop for Desk {
 
 /// Takes steps until nothing is left. Ends the test when none of them moved the clock for as long as it has patience, as when
 /// a client is told again and again to draw at once and never draws what it was asked for.
-fn run_down(mut left: u64, patience: Duration, step: impl Fn(u64) -> u64) {
-    let mut moved = Instant::now();
+fn run_down(mut left: u64, patience: Duration, time: impl Fn() -> Instant, step: impl Fn(u64) -> u64) {
+    let mut moved = time();
     loop {
         let now = step(left);
         if now == 0 {
             return;
         }
         if now < left {
-            moved = Instant::now();
+            moved = time();
         }
         assert!(
-            moved.elapsed() < patience,
+            time() - moved < patience,
             "something is due again and again at the same moment, {now} ns from the end"
         );
         left = now;
@@ -480,6 +480,8 @@ pub fn program(name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     #[test]
@@ -491,18 +493,29 @@ mod tests {
         assert_eq!([at(0, 0), at(1, 1), at(2, 0), at(9, 1), at(10, 0), at(11, 1)], [11, 15, 255, 255, 21, 25]);
     }
 
+    /// Each step takes a tenth of the patience.
+    fn run_down_slowly(left: u64, step: impl Fn(u64) -> u64) {
+        let time = Cell::new(Instant::now());
+        run_down(
+            left,
+            Duration::from_millis(50),
+            || time.get(),
+            |left| {
+                time.set(time.get() + Duration::from_millis(5));
+                step(left)
+            },
+        );
+    }
+
     #[test]
     #[should_panic(expected = "again and again at the same moment, 70 ns from the end")]
     fn a_clock_that_stands_still_ends_the_test() {
-        run_down(100, Duration::from_millis(50), |left| left.min(70));
+        run_down_slowly(100, |left| left.min(70));
     }
 
     #[test]
     fn a_clock_that_moves_on_slowly_has_its_time() {
-        run_down(20, Duration::from_millis(50), |left| {
-            std::thread::sleep(Duration::from_millis(5));
-            left - 1
-        });
+        run_down_slowly(20, |left| left - 1);
     }
 
     #[test]

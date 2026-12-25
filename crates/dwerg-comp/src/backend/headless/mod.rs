@@ -105,6 +105,7 @@ struct Screen {
     draw_at: Time,
     /// When its last frame is seen.
     shown_at: Time,
+    on: bool,
 }
 
 impl Screen {
@@ -144,6 +145,10 @@ pub struct Headless {
     busy: Busy,
     gpus: Vec<Gpu>,
     plane: Option<Plane>,
+    /// Whether an output that comes is on.
+    lights_new: bool,
+    /// Those that went on or off.
+    powered: Vec<(OutputId, bool)>,
     /// Whether large pictures are read in a thread. Then a commit with one counts at no certain moment.
     pub apart: bool,
 }
@@ -162,6 +167,8 @@ impl Headless {
             busy: Busy::default(),
             gpus: Vec::new(),
             plane: None,
+            lights_new: true,
+            powered: Vec::new(),
             apart: false,
         };
         for output in outputs {
@@ -191,8 +198,9 @@ impl Headless {
         let target = self.renderer.offscreen(output.size)?;
         let (draw_at, shown_at) = (Time::ZERO, Time::ZERO);
         let HeadlessOutput { vrr, takes, fails, passes, .. } = *output;
-        let screen = Screen { info, target, vrr, takes, fails, passes, given: 0, draw_at, shown_at };
+        let screen = Screen { info, target, vrr, takes, fails, passes, given: 0, draw_at, shown_at, on: true };
         self.screens.insert(id, screen);
+        self.power(id, self.lights_new);
         Ok(())
     }
 
@@ -248,7 +256,7 @@ impl Backend for Headless {
     }
 
     fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
-        let screens = || wanted.iter().filter_map(|output| self.screens.get(output));
+        let screens = || wanted.iter().filter_map(|output| self.screens.get(output)).filter(|screen| screen.on);
         let mut plans = match self.clock {
             ClockKind::Virtual => {
                 latch::plan(now, &self.busy, &screens().filter_map(|screen| screen.job(now)).collect::<Vec<_>>())
@@ -294,6 +302,26 @@ impl Backend for Headless {
         self.busy.devices.insert(device, gpu);
         let submission = if drawn.damage.is_empty() { Submission::Unchanged } else { Submission::Timed };
         Ok(Submitted { submission, counters, way: Way::without_planes(frame) })
+    }
+
+    fn power(&mut self, output: OutputId, on: bool) {
+        if let Some(screen) = self.screens.get_mut(&output)
+            && std::mem::replace(&mut screen.on, on) != on
+        {
+            self.powered.push((output, on));
+        }
+    }
+
+    fn power_new(&mut self, on: bool) {
+        self.lights_new = on;
+    }
+
+    fn shows(&self, output: OutputId) -> bool {
+        self.screens.get(&output).is_some_and(|screen| screen.on)
+    }
+
+    fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
+        std::mem::take(&mut self.powered)
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
