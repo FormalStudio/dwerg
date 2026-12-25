@@ -96,6 +96,7 @@ fn a_panel_that_is_lit_behind_its_lid_comes_when_that_opens() {
     desk.control(&Command::Lid(false));
     desk.advance(ms(100));
     assert_eq!(numbers(&desk).len(), 2);
+    assert!(desk.report().outputs.iter().all(|output| output.on));
 }
 
 #[test]
@@ -112,4 +113,6 @@ fn a_monitor_on_its_way_keeps_a_closed_machine_awake() {
     assert_eq!(has(), (false, false));
     desk.advance(ms(200));
     assert_eq!(has(), (true, true), "it did not come");
+    come(&desk, "1280x800");
+    assert_eq!(has(), (true, false), "another one does");
 }
