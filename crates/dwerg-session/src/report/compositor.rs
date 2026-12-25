@@ -25,7 +25,6 @@ pub struct Said {
     displays: BTreeMap<String, Display>,
     steps: Vec<Step>,
     gaps: Vec<Gap>,
-    pub gpu_files: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

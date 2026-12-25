@@ -23,8 +23,6 @@ pub struct Report {
     pub displays: BTreeMap<String, Display>,
     pub steps: VecDeque<Step>,
     pub gaps: VecDeque<Gap>,
-    /// What the kernel says of the GPU memory of this process, for each open file of a GPU. Nobody else may read it.
-    pub gpu_files: Vec<String>,
     /// The mode that is set at the moment, or was last: of which display, from when, and until when.
     #[serde(skip)]
     setting: Option<(String, Time, Option<Time>)>,
@@ -153,16 +151,6 @@ impl Report {
             call: milliseconds(call),
         };
         keep(&mut self.gaps, gap);
-    }
-
-    /// Asks the kernel again.
-    pub fn look_at_memory(&mut self) {
-        let files = std::fs::read_dir("/proc/self/fdinfo").into_iter().flatten().flatten();
-        let of_gpu = |text: String| {
-            let lines: Vec<_> = text.lines().filter(|line| line.starts_with("drm-")).collect();
-            (!lines.is_empty()).then(|| lines.join("\n"))
-        };
-        self.gpu_files = files.filter_map(|file| of_gpu(std::fs::read_to_string(file.path()).ok()?)).collect();
     }
 
     pub fn write(&self) -> io::Result<PathBuf> {

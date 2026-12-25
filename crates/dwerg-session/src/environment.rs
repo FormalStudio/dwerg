@@ -69,6 +69,11 @@ pub fn changes(login: Variables, manager: &Variables) -> Changes {
     wanted.into_iter().filter_map(differs).collect()
 }
 
+/// Those of the session itself, for when what it wrote down is lost.
+pub fn ours() -> Changes {
+    OURS.map(|(name, now)| (name.to_owned(), Change { before: None, now: now.to_owned() })).into()
+}
+
 /// The new values, as `NAME=value`.
 pub fn assignments(changes: &Changes) -> Vec<String> {
     changes.iter().map(|(name, change)| format!("{name}={}", change.now)).collect()

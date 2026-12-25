@@ -37,7 +37,7 @@ pub fn report() -> Result<String, Failure> {
         }
     };
     let shell = running.as_ref().and_then(|running| child(running.pid, SHELL));
-    gpus(&mut text, running.as_ref(), shell)?;
+    gpus(&mut text, running.as_ref().map(|running| running.pid), shell)?;
     let Some(running) = running else {
         writeln!(text, "\nDwerg does not run as a session of this user.")?;
         return Ok(text);
@@ -103,15 +103,14 @@ fn governor(cpu: &Path) -> Option<String> {
     })
 }
 
-fn gpus(text: &mut String, running: Option<&Running>, shell: Option<u32>) -> Result<(), Failure> {
+fn gpus(text: &mut String, compositor: Option<u32>, shell: Option<u32>) -> Result<(), Failure> {
     let cards = gpus::cards(Path::new("/sys/class/drm")).unwrap_or_default();
     writeln!(text, "\nGPUs")?;
     for card in &cards {
         let state = if card.state.is_empty() { "unknown" } else { &card.state };
         writeln!(text, "  {}: {}, {state}", card.name, card.driver)?;
-        let compositor = running.and_then(|running| running.said.as_ref()).map(|said| said.gpu_files.clone());
-        let shell = shell.map(|pid| gpus::files(Path::new(&format!("/proc/{pid}"))));
-        for (name, files) in [("compositor", compositor), ("shell", shell)] {
+        for (name, pid) in [("compositor", compositor), ("shell", shell)] {
+            let files = pid.map(|pid| gpus::files(Path::new(&format!("/proc/{pid}"))));
             let address = card.address.clone().unwrap_or_default();
             let of_card = |(driver, on, _): &(String, String, String)| *driver == card.driver && *on == address;
             for ((_, _, kind), bytes) in gpus::memory(files.unwrap_or_default()).iter().filter(|(key, _)| of_card(key))

@@ -2,11 +2,12 @@
 
 use std::{
     fs::File,
-    future::poll_fn,
+    future::{Future, pending, poll_fn},
     os::unix::process::CommandExt,
     path::Path,
     pin::{Pin, pin},
     process::Command,
+    task::Poll,
     time::Duration,
 };
 
@@ -27,6 +28,8 @@ const UNITS: [&str; 3] = [SESSION, "dwerg.service", LEADER];
 const ANY: &str = "graphical-session.target";
 /// How long the end of a session may take, its own or the one before.
 const END: Duration = Duration::from_secs(15);
+/// How long the login screen may take to answer.
+const ANSWERS: Duration = Duration::from_secs(10);
 const GONE: &str = "the connection to systemd has ended";
 
 /// Goes on in the user's login shell, which sets what the user's profile has, as on a terminal. Every desktop does.
@@ -73,6 +76,7 @@ async fn session(folder: &Path) -> Result<(), Failure> {
     }
     // A machine that lost its power or its systemd in a session has never done this.
     restore::environment(&manager, folder).await?;
+    restore::note_services(&manager, folder).await?;
     let login: Variables =
         std::env::vars_os().filter_map(|(a, b)| Some((a.into_string().ok()?, b.into_string().ok()?))).collect();
     write(&folder.join("login"), login_lines(&login))?;
@@ -84,8 +88,9 @@ async fn session(folder: &Path) -> Result<(), Failure> {
     // Nothing of this session is to be there when the login screen starts the next one.
     let stopped = manager.stop_unit(SESSION, "replace").await;
     let ended = at_rest(&manager, &[LEADER, "dwerg.service", ANY], END).await;
-    restore::environment(&manager, folder).await?;
+    let restored = restore::environment(&manager, folder).await;
     ran?;
+    restored?;
     stopped?;
     if !ended? {
         tracing::warn!("a part of the session has not ended");
@@ -95,31 +100,44 @@ async fn session(folder: &Path) -> Result<(), Failure> {
 
 /// From the start of the units to the end of the session.
 async fn run(bus: &Connection, manager: &ManagerProxy<'_>) -> Result<(), Failure> {
+    start(manager).await?;
+    tracing::info!("the desktop is there");
+    let target = unit(bus, manager, SESSION).await?;
+    let over = async {
+        let mut states = pin!(target.receive_active_state_changed().await);
+        let mut state = target.active_state().await?;
+        while state == "active" {
+            state = next(states.as_mut()).await.ok_or(GONE)?.get().await?;
+        }
+        Ok(())
+    };
+    // Neither the login screen nor a file of the user's keeps the login from its end.
+    first(over, async {
+        register().await;
+        // The desktop is there without them.
+        if let Err(error) = autostart::start(manager).await {
+            tracing::warn!("the programs that start with the desktop did not: {error}");
+        }
+        pending().await
+    })
+    .await
+}
+
+/// Starts the units, and waits until they run.
+async fn start(manager: &ManagerProxy<'_>) -> Result<(), Failure> {
+    // It ends with this function: a stream that nobody reads stops the whole connection once 64 jobs have ended.
     let mut jobs = pin!(manager.receive_job_removed().await?);
     let start = manager.start_unit(SESSION, "replace").await?;
-    let result = loop {
+    loop {
         let ended = next(jobs.as_mut()).await.ok_or(GONE)?;
         let ended = ended.args()?;
         if ended.job == start {
-            break ended.result;
+            return match &*ended.result {
+                "done" => Ok(()),
+                result => Err(format!("the desktop did not start: {result}").into()),
+            };
         }
-    };
-    if result != "done" {
-        return Err(format!("the desktop did not start: {result}").into());
     }
-    tracing::info!("the desktop is there");
-    register().await;
-    // The desktop is there without them.
-    if let Err(error) = autostart::start(manager).await {
-        tracing::warn!("the programs that start with the desktop did not: {error}");
-    }
-    let target = unit(bus, manager, SESSION).await?;
-    let mut states = pin!(target.receive_active_state_changed().await);
-    let mut state = target.active_state().await?;
-    while state == "active" {
-        state = next(states.as_mut()).await.ok_or(GONE)?.get().await?;
-    }
-    Ok(())
 }
 
 /// Has GDM put its login screen away. Other login screens do not wait for a word.
@@ -130,9 +148,23 @@ async fn register() {
         screen.register_display().await?;
         screen.register_session().await
     };
-    if let Err(error) = said.await {
+    let limit = async {
+        async_io::Timer::after(ANSWERS).await;
+        Err(zbus::Error::Failure(format!("no answer in {ANSWERS:?}")))
+    };
+    if let Err(error) = first(said, limit).await {
         tracing::info!("no login screen was told: {error}");
     }
+}
+
+/// What the first of the two to end says. The other goes no further.
+async fn first<T>(one: impl Future<Output = T>, other: impl Future<Output = T>) -> T {
+    let (mut one, mut other) = (pin!(one), pin!(other));
+    poll_fn(|context| match one.as_mut().poll(context) {
+        Poll::Pending => other.as_mut().poll(context),
+        ended => ended,
+    })
+    .await
 }
 
 async fn next<S: Stream + ?Sized>(mut stream: Pin<&mut S>) -> Option<S::Item> {
