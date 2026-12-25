@@ -8,6 +8,8 @@ use dwerg_test::{Client, Desk, DeskOptions, Report, Role, ScriptedClient, budget
 
 /// Longer than a shell has to answer.
 const HANGS: Duration = Duration::from_secs(6);
+/// What a shell has to come to the desktop's own protocol.
+const STARTS: Duration = Duration::from_secs(10);
 /// `BTN_LEFT`.
 const LEFT: u32 = 0x110;
 /// Longer than a popup takes to open.
@@ -154,6 +156,25 @@ fn a_shell_that_hangs_is_replaced_once_it_is_used() {
     let used = Instant::now();
     desk.until("there is another shell", |r| r.shell.is_some_and(|pid| pid != shell) && drawn(r));
     println!("replaced after {:?}", used.elapsed());
+}
+
+#[test]
+fn a_shell_that_still_starts_has_the_time_it_takes() {
+    let begin = Instant::now();
+    let desk = Desk::with(DeskOptions {
+        outputs: vec!["640x480@60".into()],
+        clock: ClockKind::Real,
+        shell: vec!["sleep".into(), "1000".into()],
+    });
+    let shell = desk.until("it runs", |r| r.shell.is_some()).shell;
+    // It stands for the program above, and answers nothing.
+    let mut starts = desk.connect_as_a_shell_that_starts();
+    starts.window("a", (400, 300), 0xff00_ff00);
+    desk.until("it has a window", |r| r.windows.len() == 1);
+    desk.control(&Command::Pointer { x: 320., y: 240. });
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    desk.until("it is ended", |r| r.shell != shell);
+    assert!(begin.elapsed() >= STARTS, "after {:?}", begin.elapsed());
 }
 
 #[test]

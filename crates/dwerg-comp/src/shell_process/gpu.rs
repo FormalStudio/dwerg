@@ -36,7 +36,11 @@ pub(super) fn environment() -> Vec<(&'static str, String)> {
         tracing::warn!(%error, "the shell may open every GPU");
         Vec::new()
     });
-    let Some((driver, files)) = only(&cards) else { return Vec::new() };
+    variables(&cards)
+}
+
+fn variables(cards: &[Card]) -> Vec<(&'static str, String)> {
+    let Some((driver, files)) = only(cards) else { return Vec::new() };
     let mut variables = vec![("VK_LOADER_DRIVERS_SELECT", format!("{files},{SOFTWARE}"))];
     if driver != "nvidia" && Path::new(MESA).exists() {
         variables.push(("__EGL_VENDOR_LIBRARY_FILENAMES", MESA.to_owned()));
@@ -107,6 +111,31 @@ mod tests {
             symlink(&device, class.join(format!("card{n}/device"))).unwrap();
         }
         (dir, class)
+    }
+
+    #[test]
+    fn a_card_is_what_can_draw_and_the_firmwares_choice_decides_between_two_alike() {
+        let (dir, class) = kernel(&[
+            ("pci0000:00/0000:00:01.0/0000:01:00.0", "amdgpu", "1"),
+            ("pci0000:00/0000:00:02.0/0000:02:00.0", "xe", "0"),
+            ("platform/display", "apple-drm", ""),
+        ]);
+        fs::remove_dir(dir.path().join("devices/platform/display/drm/renderD130")).unwrap();
+        let mut cards = cards(&class).unwrap();
+        cards.sort_by(|a, b| a.driver.cmp(&b.driver));
+        assert_eq!(
+            cards.iter().map(|card| (&*card.driver, card.first)).collect::<Vec<_>>(),
+            [("amdgpu", true), ("xe", false)]
+        );
+        assert_eq!(only(&cards).unwrap().0, "amdgpu");
+        cards.reverse();
+        assert_eq!(only(&cards).unwrap().0, "amdgpu");
+        // The shell has something to draw with when the driver is not installed.
+        assert!(
+            variables(&cards)
+                .iter()
+                .any(|(name, files)| *name == "VK_LOADER_DRIVERS_SELECT" && files.ends_with(SOFTWARE))
+        );
     }
 
     fn files(all: &[(&str, &str, &str)]) -> Option<&'static str> {

@@ -87,6 +87,10 @@ impl State {
 
     /// The user did something that the shell has to do its part of.
     pub(crate) fn shell_was_used(&mut self) {
+        // One that starts has its own time for that, which is longer.
+        if self.shell_process.patience.is_some() {
+            return;
+        }
         let hang = &self.shell_process.hang;
         let Some((shell, _)) = hang.shell.as_ref().filter(|_| hang.waits.is_none()) else { return };
         if shell.send_ping(SERIAL_COUNTER.next_serial()).is_err() {
