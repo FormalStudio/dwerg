@@ -6,6 +6,7 @@ mod bindings;
 mod command;
 mod corner;
 mod gestures;
+mod hold;
 mod layouts;
 
 use std::{collections::BTreeMap, time::Duration};
@@ -15,12 +16,12 @@ use dwerg_settings::{
     Action, Settings,
     keys::{Modifiers, Works},
 };
+use smithay::reexports::wayland_server::DisplayHandle;
 
 use crate::{State, TimerId};
 use bindings::{Bindings, Does, Super};
 
 /// What the desktop knows of the hands on keyboard and mouse.
-#[derive(Debug, Default)]
 pub struct Input {
     bindings: Bindings,
     /// The Super key that is down, and whether nothing else was pressed since.
@@ -28,6 +29,8 @@ pub struct Input {
     /// The key whose action is done again and again.
     repeats: Option<(u32, TimerId)>,
     corner: corner::Pushed,
+    hold: Option<hold::Held>,
+    _globals: hold::Globals,
     pinch: Option<gestures::Pinch>,
     /// A short and a long name for each layout there is.
     layouts: Vec<(String, String)>,
@@ -42,6 +45,27 @@ pub struct Input {
     /// The names of the actions so far.
     #[cfg(feature = "test-control")]
     pub(crate) done: Vec<String>,
+}
+
+impl Input {
+    pub(crate) fn new(display: &DisplayHandle) -> Self {
+        Self {
+            _globals: hold::Globals::new(display),
+            bindings: Bindings::default(),
+            held: None,
+            repeats: None,
+            corner: corner::Pushed::default(),
+            hold: None,
+            pinch: None,
+            layouts: Vec::new(),
+            layout: 0,
+            of_windows: BTreeMap::new(),
+            window: None,
+            names: None,
+            #[cfg(feature = "test-control")]
+            done: Vec::new(),
+        }
+    }
 }
 
 impl State {

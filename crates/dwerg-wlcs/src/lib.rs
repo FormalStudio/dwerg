@@ -85,7 +85,7 @@ fn answer(state: &mut State, call: Call) {
         Call::Connect { stream, client } => state.insert_client(stream, kind(client)),
         Call::Place { client, surface, at } => state.put_window(&kind(client), surface, at),
         Call::Move(to) => state.pointer_moved(to),
-        Call::MoveBy(by) => state.pointer_moved_by(by),
+        Call::MoveBy(by) => state.pointer_moved_by(by, by),
         Call::Button { code, pressed } => state.pointer_button(code, pressed),
         Call::TouchDown { finger, at } => state.touch_down(finger, at),
         Call::TouchMove { finger, to } => state.touch_moved(finger, to),

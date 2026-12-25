@@ -211,6 +211,8 @@ pub struct Access {
 pub struct App {
     /// Whether its windows are games. Without it that is told from what is known of them.
     pub game: Option<bool>,
+    /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
+    pub hold_pointer: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

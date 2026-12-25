@@ -24,10 +24,7 @@ use smithay::{
     },
     reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     utils::{SERIAL_COUNTER, Serial},
-    wayland::{
-        cursor_shape::CursorShapeManagerState, pointer_constraints::PointerConstraintsHandler,
-        pointer_gestures::PointerGesturesState,
-    },
+    wayland::{cursor_shape::CursorShapeManagerState, pointer_gestures::PointerGesturesState},
 };
 
 use crate::{
@@ -170,20 +167,19 @@ impl State {
         if self.drags() {
             return None;
         }
+        self.under(at).filter(|(surface, _)| self.menus_let(surface))
+    }
+
+    /// Whether an open menu or popup leaves input to a surface.
+    pub(crate) fn menus_let(&self, surface: &WlSurface) -> bool {
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
-        self.under(at).filter(|(surface, _)| {
-            let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
-            holder.is_none_or(same) || self.shell_typist().is_some_and(same)
-        })
+        let same = |holder: &WlSurface| surface.id().same_client_as(&holder.id());
+        holder.is_none_or(same) || self.shell_typist().is_some_and(same)
     }
 
     /// The pointer moved to a place on the desktop.
     pub fn pointer_moved(&mut self, to: Point) {
-        let before = self.output_in_use();
-        self.seats.pointer = to;
-        if self.output_in_use() != before {
-            self.output_in_use_changed();
-        }
+        self.set_pointer(to);
         if self.pointer_holds() {
             self.drag_moved(to);
         }
@@ -195,20 +191,20 @@ impl State {
         self.wake_cursor(true);
     }
 
-    /// The pointer moved by this much.
-    pub fn pointer_moved_by(&mut self, by: Point) {
-        let from = self.seats.pointer;
-        let to = Point::new(from.x + by.x, from.y + by.y);
-        let mut at = to;
-        // Without a display there it stays on the one it is on.
-        if !self.is_on_output(to)
-            && let Some(rect) = self.output_in_use().and_then(|output| self.outputs.rect(output))
-        {
-            at.x = to.x.max(rect.x).min(rect.x + rect.width - 1.);
-            at.y = to.y.max(rect.y).min(rect.y + rect.height - 1.);
+    /// Has the pointer at a place, and says whether it was at another one.
+    pub(crate) fn set_pointer(&mut self, to: Point) -> bool {
+        let before = self.output_in_use();
+        let moves = std::mem::replace(&mut self.seats.pointer, to) != to;
+        if self.output_in_use() != before {
+            self.output_in_use_changed();
         }
-        self.pointer_moved(at);
-        self.push_corner(at, by, Point::new(to.x - at.x, to.y - at.y));
+        moves
+    }
+
+    /// Looks for what is below the pointer again as if it had just come.
+    pub(crate) fn forget_below_pointer(&mut self) {
+        self.seats.sent = None;
+        self.seats.moved_below = true;
     }
 
     /// Whether a button is down that nothing is carried with.
@@ -238,14 +234,19 @@ impl State {
         }
         self.look_below_drag();
         let Some(pointer) = self.seats.pointer_handle() else { return };
+        let held = self.held_pointer();
         let at = self.seats.pointer;
-        let under = self.focus_at(at);
+        let under = held.or_else(|| self.focus_at(at));
         self.hover(under.as_ref().and_then(|(surface, point)| self.preview_of(surface, *point)));
         let under = under.filter(|(surface, _)| !self.is_preview(surface));
-        if self.seats.sent.as_ref() == Some(&under) {
-            return;
+        if self.seats.sent.as_ref() != Some(&under) {
+            self.seats.sent = Some(under.clone());
+            self.send_motion(&pointer, at, under.clone());
         }
-        self.seats.sent = Some(under.clone());
+        self.look_at_hold(under.as_ref().map(|(surface, inside)| (surface, *inside)));
+    }
+
+    fn send_motion(&mut self, pointer: &PointerHandle<Self>, at: Point, under: Option<(WlSurface, Point)>) {
         // Smithay subtracts the second value from the pointer's place, which has to give the point in the surface.
         let focus = under.map(|(surface, inside)| (surface, (at.x - inside.x, at.y - inside.y).into()));
         let event = MotionEvent {
@@ -268,7 +269,9 @@ impl State {
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
     fn press(&mut self, at: Point, hand: Hand) -> bool {
-        let under = self.under(at).map(|(surface, _)| surface);
+        // What holds the pointer gets the press, whatever is drawn there.
+        let held = if matches!(hand, Hand::Button(_)) { self.pointer_holder().cloned() } else { None };
+        let under = held.or_else(|| self.under(at).map(|(surface, _)| surface));
         let client = under.as_ref().and_then(Resource::client).map(|client| client.id());
         let root = under.as_ref().map(|surface| self.xdg.base(&root_of(surface)));
         // A press beside a menu leaves what the menu hangs from. The popup that types is an exception, so that one press is
@@ -447,8 +450,6 @@ impl State {
         InputTime::from_micros(self.now().since_start().as_micros() as u64)
     }
 }
-
-impl PointerConstraintsHandler for State {}
 
 /// There are no tablets before WP 2B, but the shapes of pointers and pens come through one protocol.
 impl TabletSeatHandler for State {

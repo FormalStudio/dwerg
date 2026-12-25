@@ -2,6 +2,7 @@
 
 mod corner;
 mod gestures;
+mod hold;
 mod keys;
 mod layouts;
 

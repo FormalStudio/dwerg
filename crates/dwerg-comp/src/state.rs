@@ -226,7 +226,7 @@ impl Compositor {
             shell: Shell::new(&dh, &access),
             shell_process: ShellProcess::default(),
             seats: Seats::new(&dh, options.pointer),
-            input: Input::default(),
+            input: Input::new(&dh),
             desktop,
             protocols: Protocols::new(&dh, &access, &settings),
             access,

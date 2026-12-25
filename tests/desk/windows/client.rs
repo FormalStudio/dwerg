@@ -72,11 +72,16 @@ use wayland_protocols::{
             zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, zwp_linux_dmabuf_feedback_v1,
             zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1, zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
         },
+        pointer_constraints::zv1::client::{
+            zwp_confined_pointer_v1::ZwpConfinedPointerV1, zwp_locked_pointer_v1::ZwpLockedPointerV1,
+            zwp_pointer_constraints_v1::ZwpPointerConstraintsV1,
+        },
         pointer_gestures::zv1::client::{
             zwp_pointer_gesture_hold_v1::ZwpPointerGestureHoldV1,
             zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1,
             zwp_pointer_gesture_swipe_v1::ZwpPointerGestureSwipeV1, zwp_pointer_gestures_v1::ZwpPointerGesturesV1,
         },
+        pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1,
         presentation_time::client::{
             wp_presentation::WpPresentation, wp_presentation_feedback::WpPresentationFeedback,
         },
@@ -85,6 +90,9 @@ use wayland_protocols::{
             zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1,
             zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1,
             zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1,
+        },
+        relative_pointer::zv1::client::{
+            zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1, zwp_relative_pointer_v1::ZwpRelativePointerV1,
         },
         tearing_control::v1::client::{
             wp_tearing_control_manager_v1::WpTearingControlManagerV1, wp_tearing_control_v1::WpTearingControlV1,
@@ -701,6 +709,12 @@ keep! {
     ZwlrLayerSurfaceV1 [zwlr_layer_surface_v1::Event::Configure],
     ZwpLinuxBufferParamsV1,
     ZwpLinuxDmabufV1,
+    WpPointerWarpV1,
+    ZwpConfinedPointerV1,
+    ZwpLockedPointerV1,
+    ZwpPointerConstraintsV1,
+    ZwpRelativePointerManagerV1,
+    ZwpRelativePointerV1,
     ZwpPointerGestureHoldV1,
     ZwpPointerGesturePinchV1,
     ZwpPointerGestureSwipeV1,

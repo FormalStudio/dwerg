@@ -72,7 +72,7 @@ pub enum Command {
         /// Logical pixels.
         y: f64,
     },
-    /// Move the pointer by this much, as a mouse does.
+    /// Move the pointer by this much, as a mouse does that went twice as far.
     PointerBy {
         /// Logical pixels.
         x: f64,
@@ -319,6 +319,8 @@ pub struct Report {
     pub now: u64,
     /// The shell's process.
     pub shell: Option<u32>,
+    /// Where the pointer is on the desktop.
+    pub pointer: (f64, f64),
     /// The outputs.
     pub outputs: Vec<Output>,
     /// The shell's surfaces.
@@ -489,7 +491,9 @@ impl State {
                 })?;
             }
             Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
-            Command::PointerBy { x, y } => self.pointer_moved_by(Point::new(x, y)),
+            Command::PointerBy { x, y } => {
+                self.pointer_moved_by(Point::new(x, y), Point::new(x * 2., y * 2.));
+            }
             Command::Button { code, pressed } => self.pointer_button(code, pressed),
             Command::Wheel { x, y } => {
                 for (axis, turned) in [(Axis::Horizontal, x), (Axis::Vertical, y)] {
@@ -635,6 +639,7 @@ impl State {
         Report {
             now: self.now().since_start().as_nanos() as u64,
             shell: self.shell_process.pid(),
+            pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),
             windows: self.desktop.layout().windows().map(|w| window(w.id)).collect(),
