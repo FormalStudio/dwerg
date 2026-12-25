@@ -279,8 +279,8 @@ impl State {
     }
 }
 
-/// Whether a field is one for a password. `SensitiveData` only asks that nothing is stored, and GTK says it of every field
-/// in a private window, where people write as well. In a field of the shell's it is a password too.
+/// Whether a field is one for a password. `SensitiveData` only asks that nothing is stored, as an app can of a private window,
+/// where people write as well. In a field of the shell's it is a password too.
 fn asks_secret(surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
     matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
         || hint.contains(ContentHint::HiddenText)

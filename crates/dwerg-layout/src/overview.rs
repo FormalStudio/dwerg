@@ -160,8 +160,14 @@ impl Desktop {
             placement.workspaces.push((workspace.id, background.mapped(slot, small)));
             let windows: Vec<_> = windows.collect();
             let (room, apart) = picker.room(slot, background);
-            let previews = previews(&windows, room, apart, screen.height);
-            placement.windows.extend(previews.into_iter().map(|(id, rect)| (id, rect.mapped(slot, small))));
+            // A window is one preview with the dialogs that are attached to it.
+            let wholes = windows.iter().filter(|(id, _)| self.whole_of(*id) == *id);
+            let wholes: Vec<_> = wholes.filter_map(|(id, _)| Some((*id, local(self.extent(*id)?)))).collect();
+            let previews = previews(&wholes, room, apart, screen.height);
+            placement.windows.extend(windows.into_iter().filter_map(|(id, rect)| {
+                let at = wholes.iter().position(|(whole, _)| *whole == self.whole_of(id))?;
+                Some((id, rect.mapped(wholes[at].1, previews[at].1).mapped(slot, small)))
+            }));
         }
         placement
     }
@@ -290,7 +296,7 @@ impl Row {
     }
 }
 
-/// The windows of a workspace in rows, near to where they are on the desktop.
+/// The windows of a workspace in rows, near to where they are on the desktop. Answers in the order it was asked in.
 fn previews(windows: &[(WindowId, Rect)], room: Rect, apart: f64, screen_height: f64) -> Vec<(WindowId, Rect)> {
     let mut all: Vec<_> = windows
         .iter()
@@ -333,7 +339,6 @@ fn previews(windows: &[(WindowId, Rect)], room: Rect, apart: f64, screen_height:
         }
         y += height + apart;
     }
-    // The lowest first again.
     windows.iter().filter_map(|(id, _)| places.iter().find(|(other, _)| other == id).copied()).collect()
 }
 

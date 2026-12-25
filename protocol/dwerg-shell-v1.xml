@@ -741,6 +741,8 @@
       <entry name="urgent" value="32" summary="asks for attention. Cannot be set by the shell"/>
       <entry name="hanging" value="64"
              summary="its app has not answered for 5 s after the user did something with the window. Cannot be set either"/>
+      <entry name="attached" value="128"
+             summary="a dialog that is one with its parent: they move together and are one preview. Cannot be set either"/>
     </enum>
 
     <enum name="window_action" bitfield="true">
@@ -1127,6 +1129,23 @@
       </description>
       <arg name="workspace" type="uint"/>
       <arg name="layout" type="string" summary="as in the settings"/>
+    </event>
+
+    <event name="desktop_menu">
+      <description summary="the menu of the desktop is about to open for this workspace">
+        Somebody pressed the right button where there is no window. The shell makes the popup named desktop-menu anew each
+        time, with placement pointer, as for window_menu.
+      </description>
+      <arg name="workspace" type="uint" summary="the one that is seen there"/>
+    </event>
+
+    <event name="save_workspace_layout">
+      <description summary="the user chose a layout for a workspace with a number">
+        Sent after each choice for a workspace whose number stays, for the shell to write it into the settings. The
+        compositor has laid the workspace out already, and goes by the settings again once they say the same.
+      </description>
+      <arg name="number" type="uint" summary="of the workspace in the settings, from 1"/>
+      <arg name="layout" type="string" allow-null="true" summary="as in the settings, or null for that of the output"/>
     </event>
   </interface>
 </protocol>

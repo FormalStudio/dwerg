@@ -1,16 +1,12 @@
 //! The shell's dialogs about one window: they lie in the middle of it and go wherever it goes.
 
-use dwerg_anim::{Curve, Style};
 use dwerg_layout::{OutputId, WindowId};
 use dwerg_protocol::server::{dwerg_shell_v1::Role, dwerg_surface_v1::Reason};
-use dwerg_scene::{NodeId, Value};
+use dwerg_scene::NodeId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{RoleSurface, place};
 use crate::State;
-
-/// How dark a window is behind its dialog.
-const DARK: f64 = 0.3;
 
 impl RoleSurface {
     /// The window that a dialog is about.
@@ -52,15 +48,9 @@ impl State {
         }
     }
 
-    /// Darkens the window of a dialog that opens or closes.
-    pub(super) fn dim_window(&mut self, i: usize) {
-        let s = &self.shell.surfaces[i];
-        let to = if s.open { DARK } else { 0. };
-        let Some(inside) = s.window().and_then(|window| self.window_inside(window)) else { return };
-        let now = self.now();
-        if let Some(Value::Own(shade)) = self.scene.node_mut(inside).map(|node| &mut node.shade) {
-            shade.to(now, to, Style::new(150, Curve::EaseOutQuad));
-        }
+    /// Whether a window has a dialog of the shell over it.
+    pub(crate) fn has_shell_dialog(&self, window: WindowId) -> bool {
+        self.shell.surfaces.iter().any(|s| s.open && s.window() == Some(window))
     }
 
     /// A window goes, and what is laid into it with it.

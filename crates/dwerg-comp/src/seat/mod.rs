@@ -348,7 +348,8 @@ impl State {
             return None;
         }
         let (root, point) = self.surfaces.in_root(surface, point)?;
-        self.xdg.window(&root).or_else(|| self.labelled(&root, point))
+        let window = self.xdg.window(&root).or_else(|| self.labelled(&root, point))?;
+        Some(self.desktop.layout().whole_of(window))
     }
 
     /// A press at a point of the desktop, before anybody hears of it. False when it closed something and is over with that.
@@ -421,7 +422,7 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
-        if begins && self.window_grabbed(button) {
+        if begins && (self.window_grabbed(button) || self.desktop_pressed(button)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }

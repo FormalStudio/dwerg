@@ -223,7 +223,11 @@ impl State {
         let (window, sides, alone) = (pull.window, pull.sides, pull.alone);
         match alone {
             Some(from) => {
-                let rect = self.pulled_alone(window, sides, from, to);
+                // One that stays in the middle of another one grows at both sides.
+                let is_attached = self.desktop.layout().attached_to(window).is_some();
+                let was = corner(from, sides);
+                let twice = Point::new(2. * to.x - was.x, 2. * to.y - was.y);
+                let rect = self.pulled_alone(window, sides, from, if is_attached { twice } else { to });
                 self.apply(Command::SetRect { window, rect });
             }
             None => self.apply(Command::Pull { window, sides, to }),

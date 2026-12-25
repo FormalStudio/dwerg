@@ -139,7 +139,8 @@ a shortcut from GNOME comes before a plugin's and before that of an action nobod
 * **Actions** are the ones of the key bindings, and `none`. Settings lists those that make sense. A plugin's action is `"plugin:<id>/<name>"`.
 * Two devices of a kind differ: a scroll speed for the built-in pad should not change the one on the desk. `[[input.device]]` overrides by name.
 * `apps."<id>".scroll-speed` multiplies the device's. The owner needs 0.21 for Chromium alone.
-* With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so.
+* With `three-finger-drag` on, the three-finger gestures are off and Settings shows them so. libinput calls it a swipe all the same when the fingers
+  go 5 mm in their first 80 ms: that is the app's, and nothing of the desktop's.
 
 ### Keyboard and shortcuts
 
@@ -228,7 +229,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `windows.raise` | `"click"`, `"never"`, or ms after focus | `"click"` | a | T | |
 | `windows.focus-new` | `"asked"`, `"always"`, `"never"` | `"asked"` **new** | a | I | |
 | `windows.centre-new` | switch | true | a | T | |
-| `windows.attach-dialogs` | switch | false | a | T | |
+| `windows.attach-dialogs` | switch | true | a | T | |
 | `windows.modifier` | `"super"`, `"alt"`, `"none"` | `"super"` | s | T G | |
 | `windows.modifier-resizes` | switch: right button resizes | false | s | T G | |
 | `windows.round-corners` | switch | true **new** | s | O X | |

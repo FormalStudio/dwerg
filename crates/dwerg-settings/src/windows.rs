@@ -55,6 +55,10 @@ table! {
         pub centre_new: bool = true => Windows / Advanced: "Center New Windows" {
             words: "placement middle position", gnome: &["org.gnome.mutter center-new-windows"], applies: Applies::NewWindows,
         },
+        /// Whether a dialog that has to be answered first stays in the middle of its window, which gets darker.
+        pub attach_dialogs: bool = true => Windows / Advanced: "Attach Modal Dialogs" {
+            words: "parent move", gnome: &["org.gnome.mutter attach-modal-dialogs"],
+        },
         /// The key that is held to move a window from anywhere in it, to resize it or to open its menu.
         pub modifier: Modifier = Modifier::Super => Windows / Shown: "Window Action Key" {
             words: "drag move resize super alt", gnome: &["org.gnome.desktop.wm.preferences mouse-button-modifier"],

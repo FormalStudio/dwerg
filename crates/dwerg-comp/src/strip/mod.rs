@@ -6,6 +6,7 @@
 mod bar;
 pub(crate) mod choice;
 mod keys;
+mod menu;
 mod rules;
 mod swipe;
 
