@@ -25,6 +25,7 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter};
 const STALL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    dwerg_tty::hold_signals()?;
     let filter = EnvFilter::builder().with_default_directive(LevelFilter::INFO.into()).from_env_lossy();
     tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::stderr).with_ansi(false).init();
     let mut arguments = std::env::args_os().skip(1);

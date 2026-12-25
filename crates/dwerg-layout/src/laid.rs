@@ -268,6 +268,11 @@ impl Desktop {
         self.laid.get(&workspace).map(|laid| laid.layout)
     }
 
+    /// Whether that was chosen for this workspace with [`Command::SetLayout`].
+    pub fn has_own_layout(&self, workspace: WorkspaceId) -> bool {
+        self.laid.get(&workspace).is_some_and(|laid| laid.chosen.is_some())
+    }
+
     /// How the windows of a workspace share it.
     pub fn arrangement(&self, workspace: WorkspaceId) -> Option<&Arrangement> {
         self.laid.get(&workspace).map(|laid| &laid.now.arrangement)
