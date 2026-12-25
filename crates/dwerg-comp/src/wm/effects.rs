@@ -127,7 +127,9 @@ impl State {
             let away = if rect.size() == output.size() || self.settings.motion.reduced {
                 Pose::GONE
             } else {
-                Pose { size: (0., 0.), by: (output.x - rect.x, output.y - rect.y), opacity: 1. }
+                // It is in what is stretched.
+                let (across, down) = self.desktop.stretch_of(id);
+                Pose { size: (0., 0.), by: ((output.x - rect.x) / across, (output.y - rect.y) / down), opacity: 1. }
             };
             let (from, to) = match minimized {
                 _ if !self.has_effects(id) => (Some(Pose::OWN), Pose::OWN),

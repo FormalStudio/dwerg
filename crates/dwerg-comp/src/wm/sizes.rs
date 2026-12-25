@@ -47,33 +47,27 @@ impl State {
         });
         let seen = |id| {
             let (output, [x, y, width, height]) = self.desktop.frame(&self.scene, id, now)?;
-            let [across, down, right, below] = self.pose_of(id, now);
-            let plus = |a: Sample, b: Sample| Sample { value: a.value + b.value, speed: a.speed + b.speed };
+            let (across, down) = self.pose_of(id, now);
             let times = |a: Sample, b: Sample| Sample {
                 value: a.value * b.value,
                 speed: a.speed * b.value + a.value * b.speed,
             };
-            Some((id, output, [plus(x, right), plus(y, below), times(width, across), times(height, down)]))
+            Some((id, output, [x, y, times(width, across), times(height, down)]))
         };
         changed.filter(|id| self.desktop.is_reshaped(*id)).filter_map(seen).collect()
     }
 
-    /// By how much a window is drawn larger than its place, and how far from there. One that is on its way in or out counts as
-    /// there.
-    fn pose_of(&self, id: WindowId, now: Time) -> [Sample; 4] {
-        let own = [1., 1., 0., 0.].map(|value| Sample { value, speed: 0. });
+    /// By how much a window is drawn larger than its place on its way to that. One that comes or goes is as large.
+    fn pose_of(&self, id: WindowId, now: Time) -> (Sample, Sample) {
         let node = self.window_inside(id).and_then(|inside| self.scene.node(inside));
-        let Some(transform) = node.map(|node| &node.transform).filter(|t| t.origin == Point::default()) else {
-            return own;
-        };
-        let mut pose = own;
-        for (at, value) in pose.iter_mut().zip([&transform.stretch.0, &transform.stretch.1, &transform.x, &transform.y])
-        {
-            if let Value::Own(motion) = value {
-                *at = motion.sample(now);
+        match node.map(|node| &node.transform) {
+            Some(Transform { stretch: (Value::Own(across), Value::Own(down)), origin, .. })
+                if *origin == Point::default() =>
+            {
+                (across.sample(now), down.sample(now))
             }
+            _ => (Sample { value: 1., speed: 0. }, Sample { value: 1., speed: 0. }),
         }
-        pose
     }
 
     /// Has windows go to the sizes they were just told.
@@ -113,10 +107,15 @@ impl State {
                 motion.release(now, Release { target: to, speed: from.speed, spring: SIZES.spring });
             }
         }
+        let [across, down, x, y] = motions;
+        self.desktop.send(&mut self.scene, id, (x, y));
         let Some(node) = self.scene.node_mut(inside) else { return };
-        let [across, down, x, y] = motions.map(Value::Own);
         node.rect = Rect::new(0., 0., width, height).into();
-        node.transform = Transform { stretch: (across, down), origin: Point::default(), x, y, ..Transform::default() };
+        node.transform = Transform {
+            stretch: (Value::Own(across), Value::Own(down)),
+            origin: Point::default(),
+            ..Transform::default()
+        };
         node.opacity = 1.0.into();
         self.redraw_all();
     }

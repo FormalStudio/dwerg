@@ -92,7 +92,7 @@ fn a_window_that_does_not_answer_is_seen_as_it_is_and_cut_off_at_its_place() {
     let (desk, mut app, window) = asked();
     desk.advance(ms(990));
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
-    desk.advance(ms(20));
+    desk.advance(ms(40));
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some([0., 0., 400., 200.]));
     answer(&mut app, &window, (1280, 800), BLUE);
     desk.advance(ms(200));
@@ -102,7 +102,7 @@ fn a_window_that_does_not_answer_is_seen_as_it_is_and_cut_off_at_its_place() {
     app.sync();
     desk.advance(ms(990));
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(REST), "the large picture in the small place");
-    desk.advance(ms(20));
+    desk.advance(ms(40));
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(REST));
     // It answers after all, with a popup that reaches out of it, which nothing cuts off then.
     answer(&mut app, &window, (400, 200), GREEN);
@@ -136,6 +136,7 @@ fn with_reduced_motion_only_the_pictures_fade() {
     desk.advance(ms(200));
     window.toplevel.set_maximized();
     app.sync();
+    desk.frame();
     assert_eq!(desk.capture(1).bounds(rgba(BLUE)), Some(ALL));
     answer(&mut app, &window, (1280, 800), GREEN);
     desk.advance(ms(50));

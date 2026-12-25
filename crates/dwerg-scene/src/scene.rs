@@ -495,13 +495,14 @@ impl Sampler<'_> {
         let scale = parent.scale * zoom;
         if node.snap == Snap::Whole {
             // What is in it is stretched to the edges it has on the way, and not to a part of a pixel beside them.
-            let fitting = |stretch: &mut f64, side: At<(f64, f64)>, length: f64| {
-                if side.now != side.end && length * scale.now > 0. {
-                    *stretch = side.now.1 / (length * scale.now);
+            let fitting = |stretch: &mut At<f64>, side: At<(f64, f64)>, length: At<f64>| {
+                let (now, end) = (length.now * scale.now, length.end * scale.end);
+                if stretch.now != stretch.end && now > 0. && end > 0. {
+                    *stretch = At { now: side.now.1 / now, end: side.end.1 / end };
                 }
             };
-            fitting(&mut stretch.0.now, x, self.value(&node.rect.width));
-            fitting(&mut stretch.1.now, y, self.value(&node.rect.height));
+            fitting(&mut stretch.0, x, self.at(&node.rect.width));
+            fitting(&mut stretch.1, y, self.at(&node.rect.height));
         }
         let rect = Rect::new(origin.now.x, origin.now.y, x.now.1, y.now.1);
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);

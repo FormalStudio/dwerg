@@ -104,6 +104,8 @@ pub(super) struct Shown {
     picture: Size,
     across: Number,
     down: Number,
+    /// How far it still is from its place when it goes there by itself, on its way to nothing.
+    by: (Motion, Motion),
     x: Number,
     y: Number,
     scale: Number,
@@ -119,7 +121,8 @@ fn shape_of(layout: &Desktop, id: WindowId) -> Shape {
 
 impl Shown {
     fn is_settled(&self, time: Time) -> bool {
-        [&self.x, &self.y, &self.scale, &self.across, &self.down].iter().all(|number| number.is_settled(time))
+        let numbers = [&self.x, &self.y, &self.scale, &self.across, &self.down];
+        numbers.iter().all(|number| number.is_settled(time)) && self.by.0.is_settled(time) && self.by.1.is_settled(time)
     }
 }
 
@@ -408,11 +411,26 @@ impl DesktopState {
         let strip = screen.spaces.iter().find(|space| space.id == shown.workspace)?.strip;
         let away = if shown.part == Part::Strip { strip.at(now) } else { Sample::default() };
         let times = |sample: Sample, by: f64| Sample { value: sample.value * by, speed: sample.speed * by };
-        let x = at(&shown.x)?;
-        let x = Sample { value: x.value + away.value, speed: x.speed + away.speed };
+        let plus = |a: Sample, b: Sample| Sample { value: a.value + b.value, speed: a.speed + b.speed };
+        let x = plus(plus(at(&shown.x)?, away), shown.by.0.sample(now));
+        let y = plus(at(&shown.y)?, shown.by.1.sample(now));
         let (width, height) =
             (times(at(&shown.across)?, shown.picture.width), times(at(&shown.down)?, shown.picture.height));
-        Some((shown.output, [x, at(&shown.y)?, width, height]))
+        Some((shown.output, [x, y, width, height]))
+    }
+
+    /// Has a window that is not laid out go to its place from this far.
+    pub(crate) fn send(&mut self, scene: &mut Scene, id: WindowId, by: (Motion, Motion)) {
+        let Some(shown) = self.windows.get_mut(&id).filter(|shown| shown.part == Part::None) else { return };
+        shown.by = by;
+        if let Some(node) = scene.node_mut(shown.node) {
+            (node.transform.x, node.transform.y) = (Value::Own(by.0), Value::Own(by.1));
+        }
+    }
+
+    /// By how much the picture of a window is stretched at rest, across and down.
+    pub(crate) fn stretch_of(&self, id: WindowId) -> (f64, f64) {
+        self.seen(id).map_or((1., 1.), |seen| seen.stretch().1)
     }
 
     /// Whether a window's node is where it was sent.
@@ -680,7 +698,10 @@ impl DesktopState {
                 let scale = at(&shown.scale)?;
                 let scale = Sample { value: scale.value * wider, speed: scale.speed * wider };
                 let (old, old_strip) = was.get(&shown.workspace)?;
-                let inside = [plus(at(&shown.x)?, away(shown.part, old_strip, view), 1.), at(&shown.y)?, scale];
+                // It goes on by itself, unless it is laid out now.
+                let by = |by: &Motion| if view == 0 && part != Part::None { by.sample(now) } else { Sample::default() };
+                let x = plus(at(&shown.x)?, away(shown.part, old_strip, view), 1.);
+                let inside = [plus(x, by(&shown.by.0), 1.), plus(at(&shown.y)?, by(&shown.by.1), 1.), scale];
                 let [x, y, scale] = space.place.within(view, old.out(view, inside, old_slide, now)?, slide, now)?;
                 Some([plus(x, away(part, &space.strip, view), -1.), y, scale])
             };
@@ -724,6 +745,8 @@ impl DesktopState {
                 }
             };
             let listed = window.listed;
+            let goes_on = was_here.filter(|_| part == Part::None);
+            let by = goes_on.map_or((Motion::at(0.), Motion::at(0.)), |shown| shown.by);
             let shape = shape_of(&self.layout, id);
             let shown = Shown {
                 node,
@@ -739,6 +762,7 @@ impl DesktopState {
                 picture,
                 across,
                 down,
+                by,
                 x,
                 y,
                 scale,
@@ -754,7 +778,9 @@ impl DesktopState {
                 node.transform.origin = Point::default();
                 node.transform.scale = value(&shown.scale);
                 let in_strip = part == Part::Strip;
-                node.transform.x = if in_strip { space.strip.value(self.overview, plans.len()) } else { 0.0.into() };
+                let by = (Value::Own(shown.by.0), Value::Own(shown.by.1));
+                node.transform.x = if in_strip { space.strip.value(self.overview, plans.len()) } else { by.0 };
+                node.transform.y = by.1;
                 // Beside its workspace is another one then.
                 node.confined = in_strip && (self.play || sliding);
                 node.transform.stretch = (value(&shown.across), value(&shown.down));
