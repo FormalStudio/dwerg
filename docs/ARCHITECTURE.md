@@ -1135,7 +1135,6 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook. The first run lit only the panel.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2R.
 * **What each driver does to a staying display** when another is lit, above all Apple's and NVIDIA's, and how long links take and drop. Owner: 2A, on the MacBook with its monitor. The first run lit only the panel. The waits of 1.5 and 5 s are guesses until then.
-* **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.

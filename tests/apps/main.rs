@@ -18,11 +18,13 @@ use dwerg_test::{Client, Desk, DeskOptions, Image, Touch, golden, root};
 
 const LEFT: u32 = 272;
 const RIGHT: u32 = 273;
+const MIDDLE: u32 = 274;
 const ESCAPE: u32 = 1;
 const CONTROL: u32 = 29;
 const SHIFT: u32 = 42;
 const C: u32 = 46;
 const V: u32 = 47;
+const SUPER: u32 = 125;
 
 const TYPED: &str = "dwerg types 123";
 const FOREIGN: &str = "from elsewhere";
@@ -163,10 +165,36 @@ fn busiest(log: &Path, weight: impl Fn(&str) -> usize) -> usize {
     all.iter().map(|(time, _)| from(*time)).max().unwrap_or(0)
 }
 
+/// How long the app took for each new size while the border of its half of the screen was pulled to and fro for five seconds.
+/// In order of length.
+fn answers(desk: &Desk, window: u32, at: (f64, f64)) -> Vec<Duration> {
+    let hold = |pressed| desk.control(&control::Command::Key { code: SUPER, pressed });
+    hold(true);
+    drag(desk, at, (5., 400.));
+    let half = || desk.report().places.iter().find(|(id, _)| *id == window).unwrap().1 == [0., 0., 640., 800.];
+    until("it has the left half", || half().then_some(()));
+    still(desk);
+    point(desk, (600., 400.));
+    button(desk, MIDDLE, true);
+    for step in 0..500 {
+        let part = (f64::from(step) * std::f64::consts::TAU / 125.).sin();
+        point(desk, (850. + 300. * part, 400.));
+    }
+    button(desk, MIDDLE, false);
+    hold(false);
+    still(desk);
+    let mut all: Vec<_> = desk.report().answers.iter().map(|(_, took)| Duration::from_nanos(*took)).collect();
+    all.sort();
+    all
+}
+
 fn check(app: &App) {
     let desk = Desk::with(DeskOptions { outputs: vec!["1280x800".into()], clock: ClockKind::Real, shell: Vec::new() });
     let home = tempfile::tempdir().unwrap();
     let (apps, log) = (root().join("tests/apps"), home.path().join("log"));
+    // They take the clipboard without a window, which would open behind the app that is in use and wait there for the keyboard.
+    let toml = "privacy.allowed-programs = [\"/usr/bin/wl-copy\", \"/usr/bin/wl-paste\"]".into();
+    desk.control(&control::Command::Settings { toml });
     let word =
         |word: &&str| word.replace("HOME", home.path().to_str().unwrap()).replace("APPS", apps.to_str().unwrap());
     let words: Vec<_> = app.command.iter().map(word).collect();
@@ -215,9 +243,6 @@ fn check(app: &App) {
 
     // What another program copied takes the place of what is chosen.
     assert!(of(&desk, "wl-copy").arg(FOREIGN).status().unwrap().success());
-    // It has the keyboard while it copies, since it is not among the programs that may see the clipboard. It says that it is done
-    // before its window goes, and what the app has heard of all that can be late.
-    until("the app has the keyboard again", || (desk.report().windows.len() == 1).then_some(()));
     key(&desk, &with(V));
     pause(300);
     write(&desk, " 4");
@@ -267,6 +292,10 @@ fn check(app: &App) {
         }
     }
 
+    let [left, top, ..] = place();
+    let sizes = answers(&desk, window, (left + app.text.0, top + app.text.1));
+    assert!(sizes.len() > 10, "it answers sizes: {sizes:?}");
+
     let mut shell = desk.connect_as(Client::Shell);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
@@ -283,6 +312,9 @@ fn check(app: &App) {
     };
     let names = busiest(&log, named);
     eprintln!("{}: {app_id}, in a second at most {names} bytes of names copied", app.name);
+    let of = |hundredth: usize| sizes[(sizes.len() - 1) * hundredth / 100].as_secs_f64() * 1000.;
+    let [half, most, longest] = [50, 95, 100].map(of);
+    eprintln!("{}: {} sizes, half in {half:.0} ms, 95% in {most:.0} ms, all in {longest:.0} ms", app.name, sizes.len());
 }
 
 #[test]

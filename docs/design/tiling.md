@@ -295,12 +295,30 @@ A new window is given its size before its first picture, from the arrangement it
 
 1. The set gets one size and no other until all have answered. Then the newest one is sent.
 2. The screen shows the last size that all have answered: windows, border and gap from the same moment. An app that was faster is held back like a picture whose fence is not ready.
-3. **The limit is 100 ms.** After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
+3. **The limit is 100 ms,** which [no app has needed](#how-fast-apps-answer). After it the others go on without the late one. That window is stretched until it answers, and it is not waited for again during this pull unless it answers in time once.
 4. A border that moves only the windows of one column, or a free pair, is the same thing with a smaller set.
 
 So the border can lag behind the pointer by the answer of the slowest app that is still in time. The alternative is a border under the pointer with a hole or a cut on one side of it, which is what people call flicker.
 
 **Edges are on whole pixels, also while they move,** and both neighbours round the same number. Otherwise a line of wallpaper shimmers between them. The offset of a strip is rounded too: it is a shift without a change of size, and text stays sharp in it.
+
+### How fast apps answer
+
+From the size that is sent to the commit that answers it, with its buffer ready, while the border of half the panel goes to and fro for five seconds. An M4 laptop at 120 Hz and scale 2, 2026-12-25. Two runs, one of them with ten processes
+that keep the cores busy, which made no difference. Each app alone, then with Ghostty at the other side of the border. In ms, the highest of the four:
+
+| App | Half of them | 95% | Longest |
+| --- | --- | --- | --- |
+| GTK 3 | 16 | 21 | 35 |
+| GTK 4 | 23 | 41 | 57 |
+| Qt 6 | 9 | 16 | 27 |
+| Chromium | 12 | 23 | 59 |
+| Electron | 8 | 16 | 36 |
+| Firefox | 18 | 38 | 67 |
+| Ghostty | 13 | 23 | 40 |
+| NativeDesktop | 11 | 20 | 34 |
+
+Of 15,000 answers 6 took more than 50 ms and none 100. `just apps` measures the same in the container, where the drawing is done by the processor.
 
 ## Finding it and switching it
 
@@ -396,9 +414,8 @@ It decides how a plugin answers, not whether it may. In `spikes/plugins`, before
 3. **The change of hands:** the plugin killed in the middle of an answer, during a drag and during a swipe. 0 px of movement.
 4. **64 windows** in one answer: processor time in the plugin, the shell and the compositor, and what a hostile tree of that size costs the check.
 
-Two more questions are not the plugin's, and 2C and 2S answer them first:
+One more question is not the plugin's:
 
-* **How fast real apps answer a new size:** GTK 4, Qt 6, Chromium, Electron, Firefox, Ghostty and a NativeDesktop app, two at a border, in the container. The 100 ms come from [the rule for title bars](../ARCHITECTURE.md#the-title-bar-dwerg-draws) and are a guess here until then. The same run writes down whether each says its limits with its first commit, on which [floating](#windows-that-float) rests.
 * **The hand:** 400 units for a width against niri's 1,200, and the spring `move`. Only the owner's touchpad answers it, so both are constants in one place, tried in the first hardware session, and no settings.
 
 ## Budgets and tests
