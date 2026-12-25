@@ -163,7 +163,7 @@ impl State {
 
     /// The same, for input that an open menu or popup keeps to its own client, and what the pointer carries to nobody.
     fn focus_at(&self, at: Point) -> Option<(WlSurface, Point)> {
-        if self.drags() {
+        if self.drags() || self.has_window() {
             return None;
         }
         let holder = self.typists_menu().or_else(|| self.menu()).or_else(|| self.shell_popup());
@@ -182,6 +182,9 @@ impl State {
         }
         if self.pointer_holds() {
             self.drag_moved(to);
+        }
+        if self.pointer_has_window() {
+            self.window_dragged(to);
         }
         self.pointer_drags(to);
         self.seats.sent = None;
@@ -284,13 +287,20 @@ impl State {
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
             return self.drop_drag();
-        } else if pressed && self.drags() {
+        } else if !pressed && self.holds_window(Holder::Button(button)) {
+            self.seats.swallowed_buttons.remove(&button);
+            return self.drop_window();
+        } else if pressed && (self.drags() || self.has_window()) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
         // What was pressed on before keeps the pointer until all buttons are up.
         let begins = pressed && !pointer.is_grabbed();
         if begins && !self.press(self.seats.pointer, Hand::Button(button)) {
+            self.seats.swallowed_buttons.insert(button);
+            return;
+        }
+        if begins && self.window_grabbed(button) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
@@ -365,7 +375,7 @@ impl State {
         if !pressed {
             self.desktop_key_up(key);
         }
-        let ended = pressed && (key == ESCAPE && self.cancel_drag() || self.desktop_key(key));
+        let ended = pressed && (key == ESCAPE && (self.cancel_drag() || self.return_window()) || self.desktop_key(key));
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {

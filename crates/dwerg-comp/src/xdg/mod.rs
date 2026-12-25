@@ -35,7 +35,7 @@ struct Entry {
     mapped: bool,
     /// What it asked to be, and the output it asked for, before the layout knew it.
     wanted: (WindowState, Option<OutputId>),
-    /// The size the window has, or was asked to take last.
+    /// The size it was asked to take last, or has when it may choose its own.
     size: Size,
     /// The configure that asked for that size, until the window has answered it.
     resize: Option<Serial>,
@@ -118,6 +118,22 @@ impl Xdg {
         })
     }
 
+    /// Whether a window was asked for a size and no picture of that is seen yet.
+    pub(crate) fn owes_size(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.resize.is_some())
+    }
+
+    /// Whether the commit that a window is about to make is the answer to the last size it was asked for.
+    pub(crate) fn answers(&self, window: WindowId) -> bool {
+        let Some((entry, asked)) = self.windows.get(&window).and_then(|entry| Some((entry, entry.resize?))) else {
+            return false;
+        };
+        with_states(entry.toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
+            data.and_then(|data| Some(data.last_acked.as_ref()?.serial.is_no_older_than(&asked))).unwrap_or(false)
+        })
+    }
+
     /// Asks a window to close.
     pub fn close(&self, window: WindowId) {
         if let Some(entry) = self.windows.get(&window) {
@@ -130,10 +146,22 @@ fn whole(size: Size) -> (i32, i32) {
     (size.width.round() as i32, size.height.round() as i32)
 }
 
+/// What a window hears beside its own state.
+struct Told {
+    /// The sides that touch something.
+    tiled: Edges,
+    active: bool,
+    /// The user pulls a border of it.
+    pulled: bool,
+    size: Size,
+}
+
 impl Entry {
     /// Tells a window its state, its size and what there is room for, when something of that is news.
-    fn configure(&mut self, state: &WindowState, tiled: Edges, active: bool, size: Size, bounds: Size) {
+    fn configure(&mut self, state: &WindowState, told: Told, bounds: Size) {
+        let Told { tiled, active, pulled, size } = told;
         let flags = [
+            (xdg_toplevel::State::Resizing, pulled),
             (xdg_toplevel::State::Activated, active),
             (xdg_toplevel::State::Maximized, state.maximized),
             (xdg_toplevel::State::Fullscreen, state.fullscreen),
@@ -231,14 +259,17 @@ impl State {
             self.map_window(id, geometry.size());
         } else {
             let answered = entry.has_answered();
+            let chooses = !self.desktop.layout().is_placed(id) && self.pulled_size(id).is_none();
+            let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             if answered {
-                (entry.size, entry.resize) = (geometry.size(), None);
+                entry.resize = None;
+                entry.size = if chooses { geometry.size() } else { entry.size };
             }
             let limits = self.desktop.layout().window(id).map(|window| (window.min_size, window.max_size));
             if limits != Some((min_size, max_size)) {
                 self.apply(Command::SetLimits { window: id, min_size, max_size });
             }
-            if answered && !self.desktop.layout().is_placed(id) {
+            if answered && chooses {
                 self.took_size(id, geometry.size());
             }
         }
@@ -251,7 +282,7 @@ impl State {
         let opens = self.xdg.windows.get_mut(&id).is_some_and(|entry| std::mem::take(&mut entry.sizeless));
         let layout = self.desktop.layout();
         let area = self.window_output(id).and_then(|output| layout.work_area(output)).filter(|_| opens);
-        let Some((area, window)) = area.zip(layout.window(id)) else { return self.resized(id, size) };
+        let Some((area, window)) = area.zip(layout.window(id)) else { return self.answered_late(id, size) };
         let rect = window.rect.centered(size);
         let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect }.moved_into(area);
         self.apply(Command::SetRect { window: id, rect });
@@ -321,6 +352,7 @@ impl State {
     }
 
     fn unmap_window(&mut self, id: WindowId, root: &WlSurface) {
+        self.let_go_of(id);
         self.dismiss_popups_of(root);
         self.drop_tree(root);
         self.apply(Command::RemoveWindow(id));
@@ -333,7 +365,7 @@ impl State {
         let bounds = self.bounds(new.output, new.state.fullscreen);
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         let root = entry.toplevel.wl_surface().clone();
-        entry.configure(&new.state, Edges::default(), false, size, bounds);
+        entry.configure(&new.state, Told { tiled: Edges::default(), active: false, pulled: false, size }, bounds);
         self.scale_for(&root);
     }
 
@@ -367,9 +399,11 @@ impl State {
         let moved = self.is_tree_elsewhere(&root);
         let left = if moved { self.tree_enters(&root) } else { None };
         let placed = self.desktop.layout().is_placed(id);
+        let pulled = self.pulled_size(id);
         if let Some(entry) = self.xdg.windows.get_mut(&id) {
-            let size = if entry.sizeless && !placed { Size::default() } else { window.rect.size() };
-            entry.configure(&window.state, tiled, active, size, bounds);
+            let size = pulled.unwrap_or(window.rect.size());
+            let size = if entry.sizeless && !placed { Size::default() } else { size };
+            entry.configure(&window.state, Told { tiled, active, pulled: pulled.is_some(), size }, bounds);
         }
         if moved {
             self.tree_leaves(&root, left.as_ref());
@@ -473,6 +507,21 @@ impl XdgShellHandler for State {
 
     fn unfullscreen_request(&mut self, toplevel: ToplevelSurface) {
         self.window_wants(&toplevel, None, |state| state.fullscreen = false);
+    }
+
+    fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, serial: Serial) {
+        self.window_taken(&toplevel, serial, None);
+    }
+
+    fn resize_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, serial: Serial, edge: xdg_toplevel::ResizeEdge) {
+        use xdg_toplevel::ResizeEdge::{Bottom, BottomLeft, BottomRight, Left, Right, Top, TopLeft, TopRight};
+        let sides = Edges {
+            left: matches!(edge, Left | TopLeft | BottomLeft),
+            right: matches!(edge, Right | TopRight | BottomRight),
+            top: matches!(edge, Top | TopLeft | TopRight),
+            bottom: matches!(edge, Bottom | BottomLeft | BottomRight),
+        };
+        self.window_taken(&toplevel, serial, Some(sides));
     }
 
     fn minimize_request(&mut self, toplevel: ToplevelSurface) {

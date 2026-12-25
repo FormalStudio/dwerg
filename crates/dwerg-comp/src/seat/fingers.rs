@@ -43,6 +43,9 @@ impl State {
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
         }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            return self.window_dragged(to);
+        }
         if self.seats.swallowed_fingers.contains(&finger) {
             return self.overview_dragged(Hand::Finger(finger), to);
         }
@@ -63,6 +66,9 @@ impl State {
         if self.holds(Holder::Finger(slot(finger))) {
             self.drop_drag();
         }
+        if self.holds_window(Holder::Finger(slot(finger))) {
+            self.drop_window();
+        }
         let event = UpEvent { slot: slot(finger), serial: SERIAL_COUNTER.next_serial(), time: self.input_time() };
         touch.up(self, &event);
         touch.frame(self);
@@ -71,6 +77,7 @@ impl State {
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub fn touch_cancelled(&mut self) {
         self.cancel_drag();
+        self.return_window();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled();
         self.lose_fingers();

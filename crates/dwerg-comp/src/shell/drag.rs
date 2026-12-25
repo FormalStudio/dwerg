@@ -101,15 +101,7 @@ impl State {
         hotspot: Point,
         serial: Serial,
     ) {
-        let pointer = self.seats.pointer_handle();
-        let held = match pointer.as_ref().filter(|pointer| pointer.has_grab(serial)) {
-            Some(pointer) => {
-                let start = pointer.grab_start_data();
-                start.map(|start| (Holder::Button(start.button), start.location, self.pointer()))
-            }
-            None => self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), (at.x, at.y).into(), at)),
-        };
-        let (Some(pointer), Some((holder, pressed, at))) = (pointer, held) else {
+        let Some((holder, pressed, at)) = self.holder_of(serial) else {
             object.cancelled();
             return object.landed();
         };
@@ -134,16 +126,37 @@ impl State {
             phase: Phase::Held,
             on: None,
         });
-        match holder {
-            Holder::Button(_) => pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time()),
-            Holder::Finger(_) => self.lose_fingers(),
+        self.take_hand(holder);
+        self.redraw_all();
+    }
+
+    /// The button or the finger that went down with a serial, where that was, and where it is now.
+    pub(crate) fn holder_of(&self, serial: Serial) -> Option<(Holder, Point, Point)> {
+        let pointer = self.seats.pointer_handle().filter(|pointer| pointer.has_grab(serial));
+        if let Some(start) = pointer.and_then(|pointer| pointer.grab_start_data()) {
+            return Some((
+                Holder::Button(start.button),
+                Point::new(start.location.x, start.location.y),
+                self.pointer(),
+            ));
+        }
+        self.finger_of(serial).map(|(finger, at)| (Holder::Finger(finger), at, at))
+    }
+
+    /// The surfaces hear no more of a hand that holds something from now on. What that is has to be known before.
+    pub(crate) fn take_hand(&mut self, holder: Holder) {
+        match (holder, self.seats.pointer_handle()) {
+            (Holder::Button(_), Some(pointer)) => {
+                pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), self.input_time());
+            }
+            (Holder::Button(_), None) => {}
+            (Holder::Finger(_), _) => self.lose_fingers(),
         }
         self.refresh_pointer();
         self.look_below_pointer();
         if matches!(holder, Holder::Button(_)) {
             self.swallow_buttons();
         }
-        self.redraw_all();
     }
 
     /// Whether something is held, so that no surface hears of the pointer.

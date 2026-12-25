@@ -1,0 +1,21 @@
+//! What the user does with windows: carries them about and pulls their borders.
+
+mod hand;
+mod pull;
+mod snap;
+
+use std::collections::BTreeMap;
+
+use dwerg_layout::{Edges, WindowId};
+
+/// What is done with windows now.
+#[derive(Default)]
+pub struct Wm {
+    hold: Option<hand::Hold>,
+    pull: Option<pull::Pull>,
+    /// Windows whose border was let go before they had answered, with the sides that were pulled.
+    late: BTreeMap<WindowId, Edges>,
+    /// How long each answer to a size took while a border was pulled.
+    #[cfg(feature = "test-control")]
+    pub(crate) answers: Vec<(WindowId, std::time::Duration)>,
+}
