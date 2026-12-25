@@ -388,7 +388,7 @@ impl<S: Pipe> Displays<S> {
 
     /// Whether the settings put a display out of use, and another one is there. If they say so of all, the first one stays.
     fn is_unused(&self, key: u32) -> bool {
-        let is_off = |entry: &Entry<S>| entry.said.r#use == Use::Off;
+        let is_off = |entry: &Entry<S>| entry.said.r#use == Some(Use::Off);
         let mut there =
             self.entries.iter().filter(|(_, entry)| !matches!(entry.place, Place::Refused) && !entry.left_out);
         self.entries.get(&key).is_some_and(is_off)

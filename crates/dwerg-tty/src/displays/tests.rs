@@ -83,7 +83,7 @@ fn number(mode: &Mode) -> usize {
 /// What is said of a monitor by its serial number.
 fn say(serial: usize, mode: Option<u16>, r#use: Use) -> Display {
     let mode = mode.map(|mode| Size { width: 1920 - mode * 100, height: 1080 });
-    Display { serial: Some(serial.to_string()), mode, r#use, ..Display::default() }
+    Display { serial: Some(serial.to_string()), mode, r#use: Some(r#use), ..Display::default() }
 }
 
 enum Doing {
@@ -450,7 +450,7 @@ impl World {
     }
 
     fn is_said_off(&self, serial: usize) -> bool {
-        self.said.iter().any(|said| said.serial == Some(serial.to_string()) && said.r#use == Use::Off)
+        self.said.iter().any(|said| said.serial == Some(serial.to_string()) && said.r#use == Some(Use::Off))
     }
 
     /// The compositor hears what is different.
@@ -692,7 +692,7 @@ impl World {
             let is_right = match (self.sockets[at], lit(at)) {
                 (None | Some(HEADSET), place) => place.is_none(),
                 (Some(HOPELESS), Some(Place::Refused)) => true,
-                (Some(HOPELESS), Some(Place::Waits)) => self.displays.pipes().count() == self.pipes as usize,
+                (Some(HOPELESS), Some(Place::Waits)) if !self.is_said_off(HOPELESS) => self.displays.pipes().count() == self.pipes as usize,
                 (Some(serial), Some(Place::Screen(screen))) => {
                     let on = self.wishes[&at].0;
                     let light = if on { Light::Lit } else { Light::Off };

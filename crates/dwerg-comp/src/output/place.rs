@@ -35,12 +35,13 @@ impl State {
     pub(super) fn is_put_out(&self) -> bool {
         let (held, there): (Vec<_>, Vec<_>) =
             self.outputs.ids().into_iter().partition(|id| self.outputs.held.holds(*id));
-        !there.is_empty() && held.into_iter().any(|id| self.said_of(id).is_some_and(|said| said.r#use == Use::Off))
+        !there.is_empty()
+            && held.into_iter().any(|id| self.said_of(id).is_some_and(|said| said.r#use == Some(Use::Off)))
     }
 
     /// The first of the settings' primary displays that is there comes before all others, which makes it that.
     pub(super) fn primary_first(&self, order: &mut [OutputId]) {
-        let said = self.settings.display.iter().enumerate().filter(|(_, said)| said.primary);
+        let said = self.settings.display.iter().enumerate().filter(|(_, said)| said.primary == Some(true));
         let primary =
             said.filter_map(|(at, _)| order.iter().position(|id| self.outputs.said.get(id) == Some(&at))).next();
         if let Some(at) = primary {
@@ -72,7 +73,7 @@ impl State {
 
 /// Where displays of these sizes go, each with the place it was given. One without a place goes to the right of all others.
 /// None covers another one, all touch, and the desktop begins at 0, 0. One whose place is not beside another one, for that
-/// one is missing or has another size now, moves no further than it has to.
+/// one is missing or has another size now, moves no further than it has to, and stays on its side of one that has grown.
 fn arrange(displays: &[((f64, f64), Option<Place>)]) -> Vec<Rect> {
     let mut rects: Vec<Option<Rect>> = vec![None; displays.len()];
     let mut left: Vec<_> = displays
@@ -139,11 +140,21 @@ fn beside(there: &[Rect], rect: Rect) -> Rect {
     let sides = there.iter().flat_map(|other| {
         let x = along(rect.x, rect.width, other.x, other.width);
         let y = along(rect.y, rect.height, other.y, other.height);
-        [(other.x + other.width, y), (other.x - rect.width, y), (x, other.y + other.height), (x, other.y - rect.height)]
+        // Where the two begin says on which side it was put.
+        let is_covered = covers(&rect, other);
+        let was_beside = (rect.x - other.x).abs() >= (rect.y - other.y).abs();
+        let (beside, below) = (is_covered && !was_beside, is_covered && was_beside);
+        [
+            (beside, other.x + other.width, y),
+            (beside, other.x - rect.width, y),
+            (below, x, other.y + other.height),
+            (below, x, other.y - rect.height),
+        ]
     });
     let moved = |to: &Rect| (to.x - rect.x).hypot(to.y - rect.y);
-    let free = sides.map(|(x, y)| Rect { x, y, ..rect }).filter(is_free);
-    free.min_by(|a, b| moved(a).total_cmp(&moved(b))).unwrap_or(rect)
+    let free = sides.map(|(is_other_side, x, y)| (is_other_side, Rect { x, y, ..rect })).filter(|(_, to)| is_free(to));
+    let nearest = free.min_by(|a, b| a.0.cmp(&b.0).then(moved(&a.1).total_cmp(&moved(&b.1))));
+    nearest.map_or(rect, |(_, to)| to)
 }
 
 #[cfg(test)]
@@ -186,6 +197,7 @@ mod tests {
         assert_eq!(places(&[((960., 540.), Some((0, 0))), (HD, Some((1920, 0)))]), [(0., 0.), (960., 0.)]);
         // It is larger now, and the one beside it gives way.
         assert_eq!(places(&[((3840., 2160.), Some((0, 0))), (HD, Some((1920, 0)))])[1], (3840., 0.));
+        assert_eq!(places(&[((3840., 2160.), Some((0, 0))), (HD, Some((0, 1080)))])[1], (0., 2160.));
     }
 
     #[test]

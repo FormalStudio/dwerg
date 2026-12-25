@@ -115,6 +115,7 @@ because that is where a move costs the most and no click can land elsewhere. The
 
 * **What the other display shows** stays as it was, unless the focus was on the one that went or the table says so: then it switches to that workspace, sideways, because the user was working there.
 * **A window that joins** a tiled workspace enters it as a new one would.
+* **Another display becomes the primary one,** by the settings: with `"primary"` the numbers go over to it, and its own workspace goes to the one that was it. Nothing moves in the other two modes.
 * **With nine fixed workspaces** there are nine before, during and after, in all three modes, empty ones included.
 
 ### Where they go when it returns

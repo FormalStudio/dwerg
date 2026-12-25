@@ -24,9 +24,9 @@ table! {
         pub connector: Option<String> = None => Displays / File: "Connector",
         /// Whether it is the primary one, with the dash and the numbered workspaces. The first that says so counts, while
         /// it is there.
-        pub primary: bool = false => Displays / Shown: "Primary Display" { words: "main dash" },
-        /// What it is there for. The only display there is is always on.
-        pub r#use: Use = Use::Extend => Displays / Shown: "Use" { words: "projector turn disable join external" },
+        pub primary: Option<bool> = None => Displays / Shown: "Primary Display" { words: "main dash" },
+        /// What it is there for. Without it, for a part of the desktop. The only display there is is always on.
+        pub r#use: Option<Use> = None => Displays / Shown: "Use" { words: "projector turn disable join external" },
         /// How much larger everything is drawn on it. Without it, as suits its size.
         pub scale: Option<f64> = None => Displays / Shown: "Scale" {
             range: Some((1., 4.)), words: "zoom dpi hidpi larger text size", plugin: Plugin::Read,
@@ -186,7 +186,7 @@ pub fn write_display(file: &Path, monitors: &[Monitor], at: usize, values: &[Sai
     let Some(monitor) = monitors.get(at) else { return Err(NotWritten::Wrong("there is no such display".into())) };
     let before = RefCell::new(Vec::new());
     change(file, "display", |tables| {
-        let said: Vec<_> = tables.iter().map(|table| table.clone().try_into().unwrap_or_default()).collect();
+        let said: Vec<_> = tables.iter().map(who).collect();
         let one = of_monitors(&said, monitors)[at];
         let was = |name: &str| one.and_then(|one| tables[one].get(name).cloned());
         *before.borrow_mut() = values.iter().map(|(name, _)| (*name, was(name))).collect();
@@ -206,6 +206,13 @@ pub fn write_display(file: &Path, monitors: &[Monitor], at: usize, values: &[Sai
         }
     })?;
     Ok(before.into_inner())
+}
+
+/// Which monitor a table is for. Whatever else is in it may be wrong, and costs only itself when the file is read.
+fn who(table: &Table) -> Display {
+    let text = |name: &str| table.get(name).and_then(Value::as_str).map(str::to_owned);
+    let [make, model, serial, connector] = ["make", "model", "serial", "connector"].map(text);
+    Display { make, model, serial, connector, ..Display::default() }
 }
 
 /// What says which monitor a table is for.
@@ -263,6 +270,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::{Origin, Settings};
 
     fn monitor(serial: &str, connector: &str) -> Monitor {
         Monitor { make: "Dell".into(), model: "U2723".into(), serial: serial.into(), connector: connector.into() }
@@ -320,6 +328,20 @@ mod tests {
         assert_eq!(new, format!("[[display]]\n{which_and}"));
         assert_eq!(set(&new, 1, None), format!("[[display]]\n{which}"));
         assert_eq!(set("", 1, None), "");
+    }
+
+    #[test]
+    fn a_wrong_value_does_not_hide_which_monitor_a_table_is_for() {
+        let monitors = [monitor("a", "DP-1")];
+        for wrong in ["scale = 'large'", "layout = 'dwindel'", "mode = 1080", "make = 3", "none = 1"] {
+            let mine = format!("[[display]]\nserial = 'a'\n{wrong}\n");
+            let new = after(&mine, |file| write_display(file, &monitors, 0, &[("rate", Some(60.into()))]).map(drop));
+            assert_eq!(new, format!("{mine}rate = 60\n"));
+            let (settings, mistakes) = Settings::from_layers([(Origin::User, new)], &Settings::default());
+            assert_eq!(mistakes.len(), 1, "{mistakes:?}");
+            let at = of_monitors(&settings.display, &monitors)[0].unwrap();
+            assert_eq!(settings.display[at].rate, Some(60.), "what was chosen counts beside {wrong}");
+        }
     }
 
     #[test]
