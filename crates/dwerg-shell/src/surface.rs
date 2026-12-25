@@ -40,7 +40,7 @@ use wayland_protocols::xdg::{
 pub use dwerg_protocol::client::{
     dwerg_desktop_v1::Event as DesktopEvent,
     dwerg_drag_v1::Event as DragEvent,
-    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose},
+    dwerg_input_method_v1::{Event as TypingEvent, KeyState, Modifiers, Purpose, Way},
     dwerg_shell_v1::Role,
     dwerg_surface_v1::{Placement, Reason, State},
 };

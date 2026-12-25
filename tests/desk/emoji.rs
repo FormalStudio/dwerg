@@ -1,6 +1,9 @@
 //! The picker for emoji, with an app that has a text field.
 
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 use dwerg_comp::control::Command;
 use dwerg_test::{Image, budget, golden};
@@ -394,6 +397,21 @@ fn a_secret_field_gets_a_sign_and_nothing_is_remembered() {
         writing.stage.settle();
         assert!(!writing.stage.folder().join("state/dwerg/emoji").exists(), "{kind:?}");
     }
+}
+
+#[test]
+fn without_a_window_it_says_for_a_second_that_the_emoji_was_copied() {
+    let stage = Scene { outputs: &["900x800"], windows: &[], ..Scene::default() }.open();
+    let is_open = || stage.desk.report().surfaces.iter().any(|surface| surface.name == "emoji" && surface.open);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: true });
+    stage.press(PERIOD);
+    stage.desk.control(&Command::Key { code: SUPER, pressed: false });
+    stage.rest(|_| true);
+    assert!(is_open());
+    let begin = Instant::now();
+    stage.press(ENTER);
+    stage.rest(|_| !is_open());
+    assert!(begin.elapsed() >= Duration::from_millis(900), "{:?}", begin.elapsed());
 }
 
 #[test]

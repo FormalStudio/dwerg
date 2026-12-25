@@ -231,8 +231,14 @@ impl State {
         self.forget_commits();
     }
 
-    /// The app got something else than commits since, so what is before the caret is not known any more.
-    pub(crate) fn forget_commits(&mut self) {
+    /// The app hears of something else than commits next, from the user or from a program that types.
+    pub(crate) fn hears_else(&mut self) {
+        self.end_paste();
+        self.forget_commits();
+    }
+
+    /// What is before the caret is not known any more.
+    fn forget_commits(&mut self) {
         self.shell.surfaces.iter_mut().filter_map(|s| s.typing.as_mut()).for_each(|typing| typing.commits.clear());
     }
 
@@ -242,12 +248,16 @@ impl State {
         let open = self.shell.surfaces[i].open;
         let focus = self.keyboard_focus();
         let into = self.shell.surfaces[i].typing.as_ref().and_then(|typing| typing.into.as_ref());
-        let typed = match &request {
-            // The user may have gone somewhere else while this was on its way.
-            dwerg_input_method_v1::Request::Commit { text } => {
-                into.is_some() && into == focus.as_ref() && self.type_text(text)
+        // The user may have gone somewhere else while this was on its way.
+        let same = open && into == focus.as_ref();
+        let mut in_field = false;
+        let way = match &request {
+            dwerg_input_method_v1::Request::Commit { text } if same && focus.is_none() => self.copy_text(text),
+            dwerg_input_method_v1::Request::Commit { text } if same => {
+                in_field = self.type_text(text);
+                if in_field { Way::Typed } else { self.paste_text(text) }
             }
-            _ => false,
+            _ => Way::NotDelivered,
         };
         let Some(typing) = &mut self.shell.surfaces[i].typing else { return };
         match request {
@@ -258,9 +268,9 @@ impl State {
             }
             dwerg_input_method_v1::Request::Commit { text } => {
                 if open {
-                    typing.commits.push(typed.then_some(text.len() as u32));
+                    typing.commits.push(in_field.then_some(text.len() as u32));
                 }
-                object.committed(if typed { Way::Typed } else { Way::NotDelivered });
+                object.committed(way);
             }
             dwerg_input_method_v1::Request::TakeBack => {
                 if let Some(bytes) = typing.commits.pop().flatten() {

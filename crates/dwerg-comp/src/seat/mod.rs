@@ -388,7 +388,7 @@ impl State {
         self.layer_pressed(root.as_ref());
         self.seats.used = client;
         if root.as_ref() != self.shell_typist() {
-            self.forget_commits();
+            self.hears_else();
         }
         true
     }
@@ -551,7 +551,7 @@ impl State {
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };
         if !taken {
             if pressed {
-                self.forget_commits();
+                self.hears_else();
                 self.note_press(keyboard.current_focus().as_ref(), serial);
             }
             let hears = self.who_hears(key, pressed);

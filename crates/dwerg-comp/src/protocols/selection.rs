@@ -1,12 +1,12 @@
 //! The clipboard and the primary selection, for the app with the keyboard and for the programs that see all of it.
 //!
-//! What was copied never comes through here: whoever pastes hands in a pipe, and the owner writes into it. So one that
+//! What an app copied never comes through here: whoever pastes hands in a pipe, and the owner writes into it. So one that
 //! writes without an end, or never, costs the one that reads. Only the names of the types are kept, for as long as their
 //! source is the selection.
 //!
 //! The lock has no part in it: a clipboard pasted into the field of a locked screen could be read there, by anybody.
 
-use std::time::Duration;
+use std::{os::fd::OwnedFd, sync::Arc, time::Duration};
 
 use dwerg_anim::Time;
 use smithay::{
@@ -31,6 +31,7 @@ use smithay::{
 use crate::{
     State,
     access::{Access, Kind, Restricted},
+    paste,
     state::{ClientState, MOST_UNREAD},
 };
 
@@ -91,7 +92,12 @@ impl State {
 }
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    /// Text of the shell's.
+    type SelectionUserData = Arc<str>;
+
+    fn send_selection(&mut self, _: SelectionTarget, _: String, to: OwnedFd, _: Seat<Self>, text: &Arc<str>) {
+        paste::write(text, to);
+    }
 
     fn new_selection(&mut self, _: SelectionTarget, source: Option<SelectionSource>, _: Seat<Self>) {
         let Some((client, source)) = source.and_then(|source| Some((source.client()?, source))) else { return };
