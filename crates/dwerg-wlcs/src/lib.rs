@@ -19,6 +19,7 @@ use dwerg_comp::{
     ClockKind, Compositor, Error, Options, State,
     access::{Kind, Program},
     backend::headless::Headless,
+    input::HandEvent,
 };
 use dwerg_layout::Point;
 use smithay::reexports::calloop::channel::{self, Channel, Event, Sender};
@@ -84,12 +85,12 @@ fn answer(state: &mut State, call: Call) {
     match call {
         Call::Connect { stream, client } => state.insert_client(stream, kind(client)),
         Call::Place { client, surface, at } => state.put_window(&kind(client), surface, at),
-        Call::Move(to) => state.pointer_moved(to),
-        Call::MoveBy(by) => state.pointer_moved_by(by, by),
-        Call::Button { code, pressed } => state.pointer_button(code, pressed),
-        Call::TouchDown { finger, at } => state.touch_down(finger, at),
-        Call::TouchMove { finger, to } => state.touch_moved(finger, to),
-        Call::TouchUp { finger } => state.touch_up(finger),
+        Call::Move(to) => state.hands_did(HandEvent::PointerTo(to)),
+        Call::MoveBy(by) => state.hands_did(HandEvent::PointerBy { by, raw: by }),
+        Call::Button { code, pressed } => state.hands_did(HandEvent::Button { button: code, pressed }),
+        Call::TouchDown { finger, at } => state.hands_did(HandEvent::TouchDown { finger, at }),
+        Call::TouchMove { finger, to } => state.hands_did(HandEvent::TouchMoved { finger, to }),
+        Call::TouchUp { finger } => state.hands_did(HandEvent::TouchUp { finger }),
         Call::Stop => state.stop(),
     }
 }

@@ -13,7 +13,7 @@ use smithay::{
 use crate::State;
 
 /// What a wheel counts for one click.
-const CLICK: f64 = 120.;
+pub(crate) const CLICK: f64 = 120.;
 /// How far one scrolls, in logical pixels.
 const STEP: f64 = 10.;
 /// How long the wheel does nothing after it went on by a workspace.
@@ -21,7 +21,8 @@ const NEXT: Duration = Duration::from_millis(150);
 
 /// Something scrolled, to the right and down.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Scroll {
+pub struct Scroll {
+    /// What scrolled.
     pub source: AxisSource,
     /// Logical pixels. At 0 the fingers have stopped.
     pub by: [Option<f64>; 2],
@@ -47,7 +48,6 @@ pub(super) struct Wheel {
 impl State {
     /// Scrolls what is under the pointer.
     pub(crate) fn scroll(&mut self, scroll: Scroll) {
-        self.super_used();
         self.look_below_pointer();
         if scroll.source == AxisSource::Wheel && self.wheel_through_workspaces(scroll.turned[1]) {
             return;
@@ -95,7 +95,7 @@ impl State {
     /// With Super held a wheel goes from workspace to workspace. True when it does.
     fn wheel_through_workspaces(&mut self, turned: f64) -> bool {
         let held = self.seats.keyboard_handle().is_some_and(|keyboard| keyboard.modifier_state().logo);
-        if !held || self.shell_modal().is_some() {
+        if !held || !self.may_act(Action::WorkspaceNext) {
             self.input.wheel.toward = 0.;
             return false;
         }
@@ -108,7 +108,7 @@ impl State {
         if wheel.toward.abs() >= CLICK {
             let next = wheel.toward > 0.;
             (wheel.toward, wheel.went) = (0., Some(now));
-            self.act(if next { Action::WorkspaceNext } else { Action::WorkspacePrevious });
+            self.act_for_hands(if next { Action::WorkspaceNext } else { Action::WorkspacePrevious });
         }
         true
     }

@@ -6,13 +6,17 @@ mod bindings;
 mod command;
 mod corner;
 pub mod devices;
+mod event;
 mod gestures;
 mod hold;
 mod layouts;
 mod num_lock;
-pub(crate) mod scroll;
+mod scroll;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_anim::Time;
 use dwerg_layout::{View, WindowId};
@@ -24,6 +28,9 @@ use smithay::reexports::wayland_server::DisplayHandle;
 
 use crate::{State, TimerId};
 use bindings::{Bindings, Does, Super};
+pub use event::HandEvent;
+pub(crate) use scroll::CLICK;
+pub use scroll::Scroll;
 
 /// What the desktop knows of the hands on keyboard and mouse.
 pub struct Input {
@@ -44,8 +51,11 @@ pub struct Input {
     of_windows: BTreeMap<WindowId, u32>,
     /// The window in use last.
     window: Option<WindowId>,
-    /// What the keymap was made from.
+    /// What the keymap was asked to be, and what it was made from.
     names: Option<layouts::Names>,
+    used: layouts::Names,
+    /// The programs of keys that are not there, as far as that was said.
+    missing: BTreeSet<String>,
     devices: Option<devices::Devices>,
     /// When what is being told of happened, by the clock of the devices.
     at: Option<Time>,
@@ -72,6 +82,8 @@ impl Input {
             of_windows: BTreeMap::new(),
             window: None,
             names: None,
+            used: layouts::Names::default(),
+            missing: BTreeSet::new(),
             devices: None,
             at: None,
             wheel: scroll::Wheel::default(),
@@ -104,6 +116,8 @@ impl State {
     }
 
     fn bind_keys(&mut self) {
+        // The key may mean something else now.
+        self.stop_key();
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
         let settings = self.settings.clone();
         self.input.bindings = keyboard.with_xkb_state(self, |context| {
@@ -120,8 +134,8 @@ impl State {
         }
     }
 
-    /// Over what a key would have to work now.
-    fn key_works_over(&self) -> Works {
+    /// Over what an action would have to work now.
+    fn works_over(&self) -> Works {
         if self.shell_modal().is_some() {
             Works::Always
         } else if self.shell_popup().is_some() {
@@ -133,17 +147,37 @@ impl State {
         }
     }
 
-    /// A key went down. True when it is the desktop's, and nobody else hears of it.
-    pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
+    /// Whether an action can be done over what is open now, for keys, gestures and the corner alike.
+    pub(crate) fn may_act(&self, action: Action) -> bool {
+        action.works() >= self.works_over()
+    }
+
+    /// Does what the hands ask for at this moment. False when it does not work over what is open.
+    pub(crate) fn act_for_hands(&mut self, action: Action) -> bool {
+        let may = self.may_act(action);
+        if may {
+            self.act(action);
+        }
+        may
+    }
+
+    /// Any key goes down, whoever it is for. What another one repeats is over, and Super was pressed for this one.
+    fn key_goes_down(&mut self, key: u32) {
         self.stop_key();
-        let over = self.key_works_over();
         if let Some(side) = self.input.bindings.is_super(self.input.layout, key) {
-            // The end of the last press may never have come, when a keyboard was taken away.
-            let alone = self.input.held.is_none_or(|(other, ..)| other == key);
+            let alone = !self.holds_beside(key);
             self.input.held = Some((key, side, alone));
+        } else {
+            self.super_used();
+        }
+    }
+
+    /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
+    pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
+        let over = self.works_over();
+        if self.input.bindings.is_super(self.input.layout, key).is_some() {
             return over != Works::Always;
         }
-        self.super_used();
         let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let held = keyboard.modifier_state();
         if let Some(terminal) = terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some()) {
@@ -152,8 +186,7 @@ impl State {
         }
         let held = Modifiers { super_: held.logo, ctrl: held.ctrl, alt: held.alt, shift: held.shift };
         match self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned() {
-            Some(Does::Action(action)) if action.works() >= over => {
-                self.act(action);
+            Some(Does::Action(action)) if self.act_for_hands(action) => {
                 let (rate, delay) = keyboard.repeat_info();
                 if action.repeats() && rate > 0 {
                     self.act_again(action, key, Duration::from_millis(delay.max(0) as u64), rate as u32);
@@ -170,7 +203,7 @@ impl State {
 
     fn act_again(&mut self, action: Action, key: u32, wait: Duration, rate: u32) {
         let timer = self.after(wait, move |state| {
-            state.act(action);
+            state.act_for_hands(action);
             state.act_again(action, key, Duration::from_secs(1) / rate, rate);
         });
         self.input.repeats = Some((key, timer));
@@ -190,8 +223,8 @@ impl State {
         let Some((_, side, alone)) = self.input.held.take_if(|(held, ..)| *held == key) else { return };
         let tap = self.settings.keys.super_tap;
         let action = if side == Super::Left { tap.left } else { tap.right };
-        if let Some(action) = action.filter(|action| alone && action.works() >= self.key_works_over()) {
-            self.act(action);
+        if let Some(action) = action.filter(|_| alone) {
+            self.act_for_hands(action);
         }
     }
 }

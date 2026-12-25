@@ -1,11 +1,12 @@
 //! Starting the shell, and starting it again. Only the compositor can do that, since the shell gets one end of a socket
 //! from it (`docs/ARCHITECTURE.md`, "When something crashes").
 
+mod scope;
+
 use std::{
     ffi::OsString,
-    io::{self, Read as _},
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::Path,
+    fmt, io,
+    os::unix::net::UnixStream,
     process::{Child, Command},
     time::Duration,
 };
@@ -17,6 +18,8 @@ use rustix::{
 };
 use smithay::reexports::calloop::{Interest, Mode, PostAction, generic::Generic};
 
+pub(crate) use self::scope::in_a_scope;
+use self::scope::{Runs, has_systemd};
 use crate::{State, access::Kind, process, time::TimerId};
 
 /// So many ends within this time, and it starts without its plugins.
@@ -25,7 +28,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// When even that does not help it is started again only so often.
 const WAIT: Duration = Duration::from_secs(5);
 /// One that is not connected by then never will be.
-const COMES: Duration = Duration::from_secs(10);
+pub(crate) const COMES: Duration = Duration::from_secs(10);
 /// The shell's last argument then.
 const WITHOUT_PLUGINS: &str = "--no-plugins";
 const WORDS: &str = "The desktop's panel stopped three times within a minute.\nIt runs without its plugins now.";
@@ -34,9 +37,8 @@ const WORDS: &str = "The desktop's panel stopped three times within a minute.\nI
 #[derive(Debug, Default)]
 pub struct ShellProcess {
     child: Option<Child>,
-    /// Until it runs, when it is to be in a scope: says that it does. `systemd-run` ends in its place when there is none
-    /// to be had, or waits for a manager that does not answer.
-    ran: Option<UnixStream>,
+    /// Until it runs, when it is to be in a scope.
+    ran: Option<Runs>,
     /// When it is ended for not having the desktop's own protocol yet, or a scope.
     patience: Option<TimerId>,
     command: Vec<OsString>,
@@ -64,23 +66,13 @@ impl ShellProcess {
     pub(crate) fn may_have_scope(&self) -> bool {
         !self.unscoped && has_systemd()
     }
-}
 
-/// Puts a program in a scope of its own, so that it is not counted as the compositor when memory runs out or a unit is
-/// stopped. `systemd-run` becomes the program itself, so number, socket and environment stay. What it becomes first says
-/// one byte to the other end of `says`, since the code it ends with can be the program's as well.
-fn in_a_scope(program: &OsString, says: UnixStream) -> Command {
-    let mut command = Command::new("systemd-run");
-    let options = ["--user", "--scope", "--quiet", "--collect", "--slice=session.slice", "--description=Dwerg's shell"];
-    command.args(options).args(["--", "sh", "-c", r#"echo >&0; exec "$0" "$@" </dev/null"#]).arg(program);
-    command.stdin(OwnedFd::from(says));
-    command
-}
-
-/// Whether there is a systemd of this user, as its own programs find it.
-fn has_systemd() -> bool {
-    let of = std::env::var_os("XDG_RUNTIME_DIR");
-    of.is_some_and(|dir| Path::new(&dir).join("systemd/private").exists())
+    /// It was asked for one in vain, and is not asked again.
+    pub(crate) fn has_no_scopes(&mut self, why: &dyn fmt::Display) {
+        if !std::mem::replace(&mut self.unscoped, true) {
+            tracing::warn!(%why, "systemd gives a program no scope of its own");
+        }
+    }
 }
 
 /// Has the kernel end this process before the compositor when memory runs out, also when that is protected.
@@ -105,10 +97,9 @@ impl State {
     fn spawn_shell(&mut self) -> io::Result<()> {
         if self.shell_process.may_have_scope() {
             match self.spawn_in(true) {
-                Err(error) => tracing::warn!(%error, "the shell gets no scope of its own"),
+                Err(error) => self.shell_process.has_no_scopes(&error),
                 started => return started,
             }
-            self.shell_process.unscoped = true;
         }
         self.spawn_in(false)
     }
@@ -117,9 +108,9 @@ impl State {
         let shell = &self.shell_process;
         let Some((program, arguments)) = shell.command.split_first() else { return Ok(()) };
         let (ran, mut command) = if scope {
-            let (ran, says) = UnixStream::pair()?;
+            let (command, ran) = in_a_scope(program, "session.slice", "Dwerg's shell")?;
             self.watch_scope(&ran)?;
-            (Some(ran), in_a_scope(program, says))
+            (Some(ran), command)
         } else {
             (None, Command::new(program))
         };
@@ -148,9 +139,8 @@ impl State {
     }
 
     /// Hears that the shell runs in its scope, or that it never will.
-    fn watch_scope(&self, ran: &UnixStream) -> io::Result<()> {
-        ran.set_nonblocking(true)?;
-        let source = Generic::new(ran.try_clone()?, Interest::READ, Mode::Level);
+    fn watch_scope(&self, ran: &Runs) -> io::Result<()> {
+        let source = Generic::new(ran.stream()?, Interest::READ, Mode::Level);
         let watched = self.handle.insert_source(source, |_, _, state| {
             state.scope_answers();
             Ok(PostAction::Remove)
@@ -160,7 +150,7 @@ impl State {
 
     /// Whether the shell runs just now for the first time. Its own time begins with that, however long systemd took.
     fn scope_answers(&mut self) -> bool {
-        let runs = self.shell_process.ran.as_mut().is_some_and(|ran| matches!(ran.read(&mut [0]), Ok(1)));
+        let runs = self.shell_process.ran.as_mut().is_some_and(Runs::is_so);
         if runs {
             self.shell_process.ran = None;
             self.wait_for_the_shell();
@@ -223,8 +213,7 @@ impl State {
         let shell = &mut self.shell_process;
         let by_itself = status.and_then(Result::ok).is_some_and(|status| status.code().is_some());
         if never_ran && (by_itself || too_late) {
-            tracing::warn!("systemd gives the shell no scope of its own");
-            shell.unscoped = true;
+            shell.has_no_scopes(&"it ended before the shell ran");
             self.at(now, State::start_shell_again);
             return;
         }

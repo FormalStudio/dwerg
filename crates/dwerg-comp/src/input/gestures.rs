@@ -34,8 +34,7 @@ impl State {
     }
 
     /// This many fingers began to move apart, together or around each other.
-    pub fn pinch_begun(&mut self, fingers: u32) {
-        self.super_used();
+    pub(super) fn pinch_begun(&mut self, fingers: u32) {
         // The end of the last one may never have come.
         self.pinch_ended(true);
         let gestures = self.settings.gestures;
@@ -53,7 +52,7 @@ impl State {
     }
 
     /// They moved on: by this much as a whole, to this scale since the start, and by so many degrees clockwise.
-    pub fn pinch_moved(&mut self, by: Point, scale: f64, rotation: f64) {
+    pub(super) fn pinch_moved(&mut self, by: Point, scale: f64, rotation: f64) {
         match &mut self.input.pinch {
             Some(Pinch::Overview(last)) => {
                 let closer = std::mem::replace(last, scale) - scale;
@@ -70,12 +69,12 @@ impl State {
     }
 
     /// They were lifted, or it is something else now.
-    pub fn pinch_ended(&mut self, cancelled: bool) {
+    pub(super) fn pinch_ended(&mut self, cancelled: bool) {
         match self.input.pinch.take() {
             Some(Pinch::Overview(_)) => _ = self.desktop_swipe_ended(cancelled),
             Some(Pinch::Runs(action, scale)) => {
                 if !cancelled && !(CLOSER..=APART).contains(&scale) {
-                    self.act(action);
+                    self.act_for_hands(action);
                 }
             }
             Some(Pinch::Holds(_)) => {}
@@ -88,7 +87,7 @@ impl State {
     }
 
     /// This many fingers rest on the touchpad.
-    pub fn hold_begun(&mut self, fingers: u32) {
+    pub(super) fn hold_begun(&mut self, fingers: u32) {
         let gestures = self.settings.gestures;
         let gesture = if fingers == 3 { gestures.three_hold } else { gestures.four_hold };
         if let Gesture::Run(action) = gesture
@@ -103,11 +102,11 @@ impl State {
     }
 
     /// They were lifted, or began to move, which cancels it.
-    pub fn hold_ended(&mut self, cancelled: bool) {
+    pub(super) fn hold_ended(&mut self, cancelled: bool) {
         if let Some(Pinch::Holds(action)) = self.input.pinch {
             self.input.pinch = None;
             if !cancelled {
-                self.act(action);
+                self.act_for_hands(action);
             }
             return;
         }

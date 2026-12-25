@@ -29,7 +29,7 @@ use smithay::{
     reexports::calloop::{Interest, Mode, PostAction, generic::Generic},
 };
 
-use super::scroll::Scroll;
+use super::{HandEvent, scroll::Scroll};
 use crate::State;
 
 /// Why there are no devices.
@@ -198,9 +198,8 @@ impl State {
 
     /// Another session has the seat from now on. What was held is let go of, and means nothing by that.
     pub fn close_devices(&mut self) {
-        self.super_used();
         self.stop_key();
-        self.touch_cancelled();
+        self.hands_did(HandEvent::TouchCancelled);
         // libinput lets go of each key and button that is down, and ends the gestures.
         if let Some(devices) = &self.input.devices {
             devices.context.suspend();
@@ -267,8 +266,8 @@ impl State {
             Event::Keyboard(KeyboardEvent::Key(event)) => {
                 // Two keyboards can hold the same key.
                 match (event.key_state(), event.seat_key_count()) {
-                    (KeyState::Pressed, 1) => self.key(event.key(), true),
-                    (KeyState::Released, 0) => self.key(event.key(), false),
+                    (KeyState::Pressed, 1) => self.hands_did(HandEvent::Key { key: event.key(), pressed: true }),
+                    (KeyState::Released, 0) => self.hands_did(HandEvent::Key { key: event.key(), pressed: false }),
                     _ => {}
                 }
             }
@@ -283,7 +282,7 @@ impl State {
         match event {
             PointerEvent::Motion(event) => {
                 let raw = Point::new(event.dx_unaccelerated(), event.dy_unaccelerated());
-                self.pointer_moved_by(Point::new(event.dx(), event.dy()), raw);
+                self.hands_did(HandEvent::PointerBy { by: Point::new(event.dx(), event.dy()), raw });
             }
             PointerEvent::MotionAbsolute(event) => {
                 let of = |length: u32| (event.absolute_x_transformed(length), event.absolute_y_transformed(length));
@@ -291,25 +290,29 @@ impl State {
                 let rects = self.outputs.ids().into_iter().filter_map(|id| self.outputs.rect(id));
                 let end = rects.map(|rect| (rect.x + rect.width, rect.y + rect.height));
                 let (right, bottom) = end.fold((0., 0.), |(x, y): (f64, f64), end| (x.max(end.0), y.max(end.1)));
-                self.pointer_moved(Point::new(x * right, y * bottom));
+                self.hands_did(HandEvent::PointerTo(Point::new(x * right, y * bottom)));
             }
             PointerEvent::Button(event) => match (event.button_state(), event.seat_button_count()) {
-                (ButtonState::Pressed, 1) => self.pointer_button(event.button(), true),
-                (ButtonState::Released, 0) => self.pointer_button(event.button(), false),
+                (ButtonState::Pressed, 1) => {
+                    self.hands_did(HandEvent::Button { button: event.button(), pressed: true })
+                }
+                (ButtonState::Released, 0) => {
+                    self.hands_did(HandEvent::Button { button: event.button(), pressed: false })
+                }
                 _ => {}
             },
             PointerEvent::ScrollWheel(event) => {
                 let mut scroll = self.scroll_of(&event.device(), AxisSource::Wheel, &event);
                 scroll.turned = [Axis::Horizontal, Axis::Vertical].map(|axis| event.scroll_value_v120(axis));
-                self.scroll(scroll);
+                self.hands_did(HandEvent::Scroll(scroll));
             }
             PointerEvent::ScrollFinger(event) => {
                 let scroll = self.scroll_of(&event.device(), AxisSource::Finger, &event);
-                self.scroll(scroll);
+                self.hands_did(HandEvent::Scroll(scroll));
             }
             PointerEvent::ScrollContinuous(event) => {
                 let scroll = self.scroll_of(&event.device(), AxisSource::Continuous, &event);
-                self.scroll(scroll);
+                self.hands_did(HandEvent::Scroll(scroll));
             }
             _ => {}
         }
@@ -344,19 +347,24 @@ impl State {
         // A gesture goes as far as the fingers, however fast they are and whatever the pointer's speed is.
         let flat = self.flat_speed(&device);
         let by = |x: f64, y: f64| Point::new(x / flat, y / flat);
-        match event {
-            GestureEvent::Swipe(GestureSwipeEvent::Begin(event)) => self.swipe_begun(event.finger_count() as u32),
-            GestureEvent::Swipe(GestureSwipeEvent::Update(event)) => self.swipe_moved(by(event.dx(), event.dy())),
-            GestureEvent::Swipe(GestureSwipeEvent::End(event)) => self.swipe_ended(event.cancelled()),
-            GestureEvent::Pinch(GesturePinchEvent::Begin(event)) => self.pinch_begun(event.finger_count() as u32),
-            GestureEvent::Pinch(GesturePinchEvent::Update(event)) => {
-                self.pinch_moved(by(event.dx(), event.dy()), event.scale(), event.angle_delta());
+        self.hands_did(match event {
+            GestureEvent::Swipe(GestureSwipeEvent::Begin(event)) => HandEvent::SwipeBegun(event.finger_count() as u32),
+            GestureEvent::Swipe(GestureSwipeEvent::Update(event)) => HandEvent::SwipeMoved(by(event.dx(), event.dy())),
+            GestureEvent::Swipe(GestureSwipeEvent::End(event)) => {
+                HandEvent::SwipeEnded { cancelled: event.cancelled() }
             }
-            GestureEvent::Pinch(GesturePinchEvent::End(event)) => self.pinch_ended(event.cancelled()),
-            GestureEvent::Hold(GestureHoldEvent::Begin(event)) => self.hold_begun(event.finger_count() as u32),
-            GestureEvent::Hold(GestureHoldEvent::End(event)) => self.hold_ended(event.cancelled()),
-            _ => {}
-        }
+            GestureEvent::Pinch(GesturePinchEvent::Begin(event)) => HandEvent::PinchBegun(event.finger_count() as u32),
+            GestureEvent::Pinch(GesturePinchEvent::Update(event)) => {
+                let (by, scale, rotation) = (by(event.dx(), event.dy()), event.scale(), event.angle_delta());
+                HandEvent::PinchMoved { by, scale, rotation }
+            }
+            GestureEvent::Pinch(GesturePinchEvent::End(event)) => {
+                HandEvent::PinchEnded { cancelled: event.cancelled() }
+            }
+            GestureEvent::Hold(GestureHoldEvent::Begin(event)) => HandEvent::HoldBegun(event.finger_count() as u32),
+            GestureEvent::Hold(GestureHoldEvent::End(event)) => HandEvent::HoldEnded { cancelled: event.cancelled() },
+            _ => return,
+        });
     }
 
     fn screen_said(&mut self, event: &TouchEvent) {
@@ -365,18 +373,18 @@ impl State {
                 if let Some(at) =
                     self.on_screen(&event.device(), |w, h| (event.x_transformed(w), event.y_transformed(h)))
                 {
-                    self.touch_down(event.seat_slot(), at);
+                    self.hands_did(HandEvent::TouchDown { finger: event.seat_slot(), at });
                 }
             }
             TouchEvent::Motion(event) => {
                 if let Some(at) =
                     self.on_screen(&event.device(), |w, h| (event.x_transformed(w), event.y_transformed(h)))
                 {
-                    self.touch_moved(event.seat_slot(), at);
+                    self.hands_did(HandEvent::TouchMoved { finger: event.seat_slot(), to: at });
                 }
             }
-            TouchEvent::Up(event) => self.touch_up(event.seat_slot()),
-            TouchEvent::Cancel(_) => self.touch_cancelled(),
+            TouchEvent::Up(event) => self.hands_did(HandEvent::TouchUp { finger: event.seat_slot() }),
+            TouchEvent::Cancel(_) => self.hands_did(HandEvent::TouchCancelled),
             _ => {}
         }
     }

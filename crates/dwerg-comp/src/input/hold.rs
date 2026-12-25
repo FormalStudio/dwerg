@@ -195,7 +195,7 @@ impl State {
     }
 
     /// The pointer moved by this much, and by so much before the speed of the settings was applied.
-    pub fn pointer_moved_by(&mut self, by: Point, raw: Point) {
+    pub(crate) fn pointer_moved_by(&mut self, by: Point, raw: Point) {
         self.look_below_pointer();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         let event = RelativeMotionEvent {

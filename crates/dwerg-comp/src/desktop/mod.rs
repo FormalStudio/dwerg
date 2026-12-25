@@ -21,6 +21,7 @@ use dwerg_scene::{Color, NodeId, ProgressId, Scene};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 pub(crate) use grip::Hand;
+pub(crate) use hands::Swiped;
 
 use crate::{State, TimerId};
 

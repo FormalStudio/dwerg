@@ -14,12 +14,16 @@ use smithay::{
     utils::{Logical, SERIAL_COUNTER, Serial},
 };
 
-use crate::{State, desktop::Hand, shell::Holder};
+use crate::{
+    State,
+    desktop::{Hand, Swiped},
+    shell::Holder,
+};
 
 impl State {
     /// A finger was put on a screen, at a place on the desktop. The number is its own until it is lifted. Beside an open
     /// menu it closes that, as a press of the pointer does.
-    pub fn touch_down(&mut self, finger: u32, at: Point) {
+    pub(crate) fn touch_down(&mut self, finger: u32, at: Point) {
         self.look_below_pointer();
         self.wake_cursor(false);
         let Some(touch) = self.touch() else { return };
@@ -39,7 +43,7 @@ impl State {
     }
 
     /// A finger moved on a screen. The surface it was put on hears of it, wherever it is now.
-    pub fn touch_moved(&mut self, finger: u32, to: Point) {
+    pub(crate) fn touch_moved(&mut self, finger: u32, to: Point) {
         if self.holds(Holder::Finger(slot(finger))) {
             return self.drag_moved(to);
         }
@@ -53,7 +57,7 @@ impl State {
     }
 
     /// A finger was lifted from a screen.
-    pub fn touch_up(&mut self, finger: u32) {
+    pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
@@ -69,7 +73,7 @@ impl State {
     }
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
-    pub fn touch_cancelled(&mut self) {
+    pub(crate) fn touch_cancelled(&mut self) {
         self.cancel_drag();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled();
@@ -91,27 +95,35 @@ impl State {
     }
 
     /// This many fingers, three or more, began to move together on the touchpad.
-    pub fn swipe_begun(&mut self, fingers: u32) {
-        if self.desktop_swipe_begun(fingers) {
-            return;
+    pub(crate) fn swipe_begun(&mut self, fingers: u32) {
+        if !self.desktop_swipe_begun(fingers) {
+            self.tell_swipe(fingers);
         }
+    }
+
+    fn tell_swipe(&mut self, fingers: u32) {
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeBeginEvent { serial: SERIAL_COUNTER.next_serial(), time: self.input_time(), fingers };
         pointer.gesture_swipe_begin(self, &event);
     }
 
     /// They moved on by this much, in logical pixels.
-    pub fn swipe_moved(&mut self, by: Point) {
-        if self.desktop_swipe_moved(by) {
-            return;
-        }
+    pub(crate) fn swipe_moved(&mut self, by: Point) {
+        let by = match self.desktop_swipe_moved(by) {
+            Swiped::Desktop => return,
+            Swiped::App => by,
+            Swiped::AppNow(fingers, so_far) => {
+                self.tell_swipe(fingers);
+                so_far
+            }
+        };
         let Some(pointer) = self.hand() else { return };
         let event = GestureSwipeUpdateEvent { time: self.input_time(), delta: (by.x, by.y).into() };
         pointer.gesture_swipe_update(self, &event);
     }
 
     /// They were lifted, or one more came down and it is no swipe any more.
-    pub fn swipe_ended(&mut self, cancelled: bool) {
+    pub(crate) fn swipe_ended(&mut self, cancelled: bool) {
         if self.desktop_swipe_ended(cancelled) {
             return;
         }

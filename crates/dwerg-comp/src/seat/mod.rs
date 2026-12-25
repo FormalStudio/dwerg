@@ -17,7 +17,7 @@ use smithay::{
     backend::input::{ButtonState, InputTime, KeyState},
     input::{
         Seat, SeatHandler, SeatState,
-        keyboard::{FilterResult, KeyboardHandle, LedState},
+        keyboard::{FilterResult, KeyboardHandle, KeyboardSource, LedState},
         pointer::{AxisFrame, ButtonEvent, CursorImageStatus, MotionEvent, PointerHandle},
         tablet::TabletSeatHandler,
         touch::{GrabStartData, TouchGrab, TouchHandle},
@@ -36,6 +36,8 @@ use crate::{
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
+/// XKB counts keys from 8.
+pub(crate) const XKB_KEYS: u32 = 8;
 
 /// Presses, keys and fingers that all went to one client.
 pub(crate) struct Pressed {
@@ -178,7 +180,7 @@ impl State {
     }
 
     /// The pointer moved to a place on the desktop.
-    pub fn pointer_moved(&mut self, to: Point) {
+    pub(crate) fn pointer_moved(&mut self, to: Point) {
         self.set_pointer(to);
         if self.pointer_holds() {
             self.drag_moved(to);
@@ -205,6 +207,17 @@ impl State {
     pub(crate) fn forget_below_pointer(&mut self) {
         self.seats.sent = None;
         self.seats.moved_below = true;
+    }
+
+    /// Whether a key, a button or a finger is down beside this key.
+    pub(crate) fn holds_beside(&self, key: u32) -> bool {
+        let seats = &self.seats;
+        let keys = seats.keyboard_handle().map(|keyboard| keyboard.pressed_keys()).unwrap_or_default();
+        let hands = [&seats.pressed_buttons, &seats.swallowed_buttons, &seats.swallowed_fingers];
+        keys.iter().any(|other| other.raw() != key + XKB_KEYS)
+            || hands.iter().any(|down| !down.is_empty())
+            || !seats.fingers.is_empty()
+            || self.drags()
     }
 
     /// Whether a button is down that nothing is carried with.
@@ -300,9 +313,8 @@ impl State {
     }
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
-    pub fn pointer_button(&mut self, button: u32, pressed: bool) {
+    pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
-        self.super_used();
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -377,10 +389,9 @@ impl State {
     }
 
     /// A key went down or up, with its number from `linux/input-event-codes.h`.
-    pub fn key(&mut self, key: u32, pressed: bool) {
+    pub(crate) fn key(&mut self, key: u32, pressed: bool) {
         let Some(keyboard) = self.seats.keyboard_handle() else { return };
-        // XKB counts keys from 8.
-        let code = (key + 8).into();
+        let code = (key + XKB_KEYS).into();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
@@ -405,12 +416,17 @@ impl State {
         if pressed {
             self.seats.taken_keys.insert(key);
         }
-        let typed = keyboard.input(self, code, state, serial, time, |_, modifiers, key| {
-            FilterResult::Intercept((key.modified_sym(), *modifiers))
+        let typed = keyboard.input_intercept(KeyboardSource::MAIN, self, code, state, |_, modifiers, key| {
+            (key.modified_sym(), *modifiers)
         });
+        // The app does not hear of the key, and has to know what is held with the next one that it does hear of. While a
+        // popup has borrowed the keys that waits until it gives them back.
+        if typed.is_some_and(|(_, changed)| changed) && !self.borrows_keys() {
+            keyboard.advertise_modifier_state(self);
+        }
         self.look_at_layout();
         self.look_at_num_lock();
-        if let Some((sym, modifiers)) = typed.filter(|_| !ended) {
+        if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
     }

@@ -5,7 +5,7 @@ use std::{collections::VecDeque, time::Duration};
 use dwerg_anim::{Curve, Motion, Style, Time};
 use dwerg_layout::{OutputId, Point, Rect, View};
 use dwerg_scene::{Color, Content, Node, NodeId, Transform, Value};
-use dwerg_settings::keys::Corner;
+use dwerg_settings::{Action, keys::Corner};
 
 use crate::{State, desktop::Layer};
 
@@ -84,7 +84,7 @@ impl State {
         };
         let holds = self.has_button_down();
         let game = self.desktop.view() == View::Desktop && self.has_fullscreen(output);
-        if push <= 0. || holds || game || self.shell_modal().is_some() || self.input.corner.done.is_some() {
+        if push <= 0. || holds || game || !self.may_act(Action::Overview) || self.input.corner.done.is_some() {
             return;
         }
         let now = self.now();

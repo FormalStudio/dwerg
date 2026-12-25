@@ -7,6 +7,7 @@ mod hold;
 mod keys;
 mod layouts;
 mod scroll;
+mod table;
 mod uinput;
 
 use dwerg_comp::control::Command;

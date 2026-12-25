@@ -1,16 +1,14 @@
 //! Key bindings.
 
+use dwerg_comp::control::{Pinch, Swipe, Touch};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_settings::{
-    Action,
-    keys::{Scope, Shortcut},
-};
+use dwerg_settings::keys::Shortcut;
 use dwerg_test::Role;
 use wayland_client::Proxy as _;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
 use super::*;
-use crate::windows::{GREEN, RED, app, client::App, shell, window_at};
+use crate::windows::{GREEN, RED, app, shell, window_at};
 
 /// The key of a symbol on an American keyboard.
 fn code(name: &str) -> u32 {
@@ -58,6 +56,7 @@ fn code(name: &str) -> u32 {
         ("XF86KbdBrightnessUp", 230),
         ("XF86AudioMicMute", 248),
         ("XF86Keyboard", 374),
+        ("XF86RotationLockToggle", 561),
     ];
     let row = |(first, row): &(u32, &str)| row.find(name).map(|at| first + at as u32);
     let function = || name.strip_prefix('F')?.parse::<u32>().ok().map(|number| 58 + number);
@@ -65,56 +64,53 @@ fn code(name: &str) -> u32 {
     ROWS.iter().find_map(row).or_else(function).or_else(named).unwrap_or_else(|| panic!("which key is {name}?"))
 }
 
-fn keys(shortcut: &Shortcut) -> Vec<u32> {
+pub fn keys(shortcut: &Shortcut) -> Vec<u32> {
     let held = shortcut.modifiers;
     let modifiers = [(held.super_, SUPER), (held.ctrl, CTRL), (held.alt, ALT), (held.shift, SHIFT)];
     let held = modifiers.into_iter().filter(|(held, _)| *held).map(|(_, code)| code);
     held.chain([code(&shortcut.key)]).collect()
 }
 
-fn typed(app: &mut App) -> usize {
-    app.sync();
-    let count = app.told(&app.keyboard).into_iter().filter(|event| event.starts_with("Key ")).count();
-    app.forget();
-    count
-}
-
+/// Also when the keys that are held went to the desktop: an app that does not hear of Super types an x.
 #[test]
-fn every_row_of_the_table_sends_its_action_and_the_app_hears_no_key_of_it() {
+fn a_key_that_is_bound_to_nothing_is_the_apps_with_what_is_held() {
     let desk = Desk::start(&["640x480"]);
     let mut app = app(&desk);
     window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
-    let modifiers = |keys: &[u32]| keys.iter().filter(|key| [CTRL, ALT, SHIFT].contains(key)).count();
-    typed(&mut app);
-    let mut rows = 0;
-    for action in Action::all().filter(|action| action.scope() != Scope::Tiled) {
-        for shortcut in action.default_shortcuts() {
-            // The window may have been hidden, and has the keys again after this.
-            window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
-            close_overview(&desk);
-            typed(&mut app);
-            done(&desk);
-            let keys = keys(&shortcut);
-            press(&desk, &keys);
-            assert_eq!(done(&desk), [action.name()], "{shortcut}");
-            let heard = typed(&mut app);
-            assert!(heard <= 2 * modifiers(&keys), "{shortcut}: {heard}");
-            rows += 1;
-        }
-    }
-    assert!(rows > 100, "{rows}");
-}
-
-#[test]
-fn a_key_that_is_bound_to_nothing_is_the_apps_also_with_super() {
-    let desk = Desk::start(&["640x480"]);
-    let mut app = app(&desk);
-    window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
-    typed(&mut app);
-    press(&desk, &[X]);
-    assert_eq!(typed(&mut app), 2);
-    press(&desk, &[SUPER, X]);
-    assert_eq!((typed(&mut app), done(&desk)), (2, Vec::new()));
+    let mut hears = |keys: &[u32]| {
+        app.sync();
+        app.forget();
+        press(&desk, keys);
+        app.sync();
+        let of = |event: &str, name: &str| {
+            let after = event.split(&format!("{name}: ")).nth(1).unwrap();
+            after.split([',', ' ', '}']).next().unwrap().to_owned()
+        };
+        let events = app.told(&app.keyboard).into_iter().map(|event| match event.split(' ').next().unwrap() {
+            "Key" => format!("{} {}", of(event, "key"), if event.contains("Pressed") { "down" } else { "up" }),
+            "Modifiers" => format!("held {}", of(event, "mods_depressed")),
+            other => other.to_owned(),
+        });
+        events.collect::<Vec<_>>()
+    };
+    let (shift, super_) = (1, 64);
+    assert_eq!(hears(&[X]), ["45 down", "45 up"]);
+    assert_eq!(hears(&[SUPER, X]), [&*format!("held {super_}"), "45 down", "45 up", "held 0"]);
+    let both = [
+        &*format!("held {super_}"),
+        "42 down",
+        &*format!("held {}", super_ + shift),
+        "45 down",
+        "45 up",
+        "42 up",
+        &*format!("held {super_}"),
+        "held 0",
+    ];
+    assert_eq!(hears(&[SUPER, SHIFT, X]), both);
+    // Nor does Super stay with it after a shortcut.
+    let after = hears(&[SUPER, SPACE]);
+    assert_eq!(after.last().unwrap(), "held 0", "{after:?}");
+    assert!(done(&desk) == ["input-next"]);
 }
 
 #[test]
@@ -152,12 +148,55 @@ fn super_alone_does_what_the_settings_say_for_each_of_the_two() {
     assert_eq!(done(&desk), ["apps"]);
     // Both at once are no tap of either.
     press(&desk, &[RIGHT_SUPER, SUPER]);
-    // Neither is one with a wheel or with a key that does nothing.
-    key(&desk, SUPER, true);
-    desk.wheel(0., 1.);
-    key(&desk, SUPER, false);
-    press(&desk, &[SUPER, X]);
     assert_eq!(done(&desk), Vec::<String>::new());
+}
+
+/// Whatever hands do between press and release, and what they hold already.
+#[test]
+fn super_with_anything_else_is_no_tap() {
+    let desk = Desk::start(&["640x480"]);
+    let finger = |touch| desk.control(&Command::Touch(touch));
+    let held = |what: &str, act: &dyn Fn()| {
+        key(&desk, SUPER, true);
+        act();
+        key(&desk, SUPER, false);
+        // The wheel goes to the next workspace.
+        assert!(!done(&desk).contains(&"overview".to_owned()), "{what}");
+    };
+    held("a key that does nothing", &|| press(&desk, &[X]));
+    held("a wheel", &|| desk.wheel(0., 1.));
+    held("two fingers", &|| drop(desk.control(&Command::Fingers { x: 0., y: 5. })));
+    held("a button", &|| crate::windows::click(&desk, 100., 100.));
+    held("a swipe", &|| {
+        desk.swipe(Swipe::Begin { fingers: 5 });
+        desk.swipe(Swipe::End { cancelled: true });
+    });
+    held("a pinch", &|| {
+        desk.control(&Command::Pinch(Pinch::Begin { fingers: 2 }));
+        desk.control(&Command::Pinch(Pinch::End { cancelled: true }));
+    });
+    held("fingers that rest", &|| drop(desk.control(&Command::Rest { fingers: 4 })));
+    held("their end", &|| drop(desk.control(&Command::Rest { fingers: 0 })));
+    held("a finger", &|| drop(finger(Touch::Down { finger: 0, x: 10., y: 10. })));
+    held("a finger that moves", &|| drop(finger(Touch::Move { finger: 0, x: 20., y: 20. })));
+    held("a finger that is lifted", &|| drop(finger(Touch::Up { finger: 0 })));
+    let while_down = |what: &str, code: u32| {
+        key(&desk, code, true);
+        press(&desk, &[SUPER]);
+        key(&desk, code, false);
+        assert_eq!(done(&desk), Vec::<String>::new(), "{what}");
+    };
+    while_down("Ctrl", CTRL);
+    while_down("the other Super", RIGHT_SUPER);
+    desk.control(&Command::Button { code: LEFT, pressed: true });
+    press(&desk, &[SUPER]);
+    desk.control(&Command::Button { code: LEFT, pressed: false });
+    assert_eq!(done(&desk), Vec::<String>::new(), "a button that is down");
+    // The mouse may move a little.
+    key(&desk, SUPER, true);
+    desk.control(&Command::PointerBy { x: 3., y: 2. });
+    key(&desk, SUPER, false);
+    assert_eq!(done(&desk), ["overview"]);
 }
 
 #[test]
@@ -177,11 +216,20 @@ fn a_key_that_is_held_steps_on_at_the_rate_of_the_settings() {
     key(&desk, code("XF86AudioMute"), true);
     desk.advance(ms(1000));
     key(&desk, code("XF86AudioMute"), false);
+    assert_eq!(done(&desk), ["volume-mute"]);
+    // One that goes on is stopped by a file that gives its key something else to do.
+    key(&desk, volume, true);
+    settings(&desk, "[keys]\nvolume-up = [\"Super+u\"]");
+    done(&desk);
+    desk.advance(ms(1000));
+    key(&desk, volume, false);
+    assert!(done(&desk).is_empty());
     settings(&desk, "[keyboard]\nrepeat = false");
+    done(&desk);
     key(&desk, volume, true);
     desk.advance(ms(2000));
     key(&desk, volume, false);
-    assert_eq!(done(&desk), ["volume-mute", "volume-up"]);
+    assert_eq!(done(&desk), ["volume-up"]);
 }
 
 #[test]
@@ -221,13 +269,22 @@ fn a_window_goes_to_another_workspace_and_is_followed_there() {
     assert_eq!(active, 2, "{:?}", shell.told(&model));
 }
 
+fn command(text: &str) -> String {
+    format!("[[keys.command]]\nname = \"Say\"\nshortcut = \"Super+x\"\ncommand = {text}")
+}
+
+/// Nothing is left of a program when it has ended.
+fn children(desk: &Desk) -> String {
+    std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", desk.pid())).unwrap().trim().to_owned()
+}
+
 /// The command says where it was started for, and with which right to the focus.
 #[test]
 fn a_command_of_the_users_runs_with_the_right_to_the_focus() {
     let desk = Desk::start(&["640x480"]);
     let said = desk.dir().join("said");
-    let command = format!("echo $WAYLAND_DISPLAY $XDG_ACTIVATION_TOKEN > {0}.part; mv {0}.part {0}", said.display());
-    settings(&desk, &format!("[[keys.command]]\nname = \"Say\"\nshortcut = \"Super+x\"\ncommand = \"{command}\""));
+    let text = format!("echo $WAYLAND_DISPLAY $XDG_ACTIVATION_TOKEN > {0}.part; mv {0}.part {0}", said.display());
+    settings(&desk, &command(&format!("\"sh -c '{text}'\"")));
     let mut app = app(&desk);
     let first = window_at(&desk, &mut app, "first", (0., 0.), (100, 100), RED);
     window_at(&desk, &mut app, "second", (100., 100.), (100, 100), GREEN);
@@ -242,7 +299,73 @@ fn a_command_of_the_users_runs_with_the_right_to_the_focus() {
     assert_eq!(desk.report().windows.last().unwrap().1, "first");
     let entered = app.last(&app.keyboard, "Enter").unwrap();
     assert!(entered.contains(&format!("{:?}", first.surface.id())), "{entered}");
-    // Nothing is left of it when it has ended.
-    let children = std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", desk.pid())).unwrap();
-    assert_eq!(children.trim(), "");
+    desk.until("it has ended", |_| children(&desk).is_empty());
+}
+
+#[test]
+fn no_shell_reads_a_command() {
+    let desk = Desk::start(&["640x480"]);
+    let made = desk.dir().join("$HOME;x");
+    for text in [format!("\"touch '{}'\"", made.display()), format!("[\"touch\", \"{}\"]", made.display())] {
+        settings(&desk, &command(&text));
+        press(&desk, &[SUPER, X]);
+        desk.until("the program has run", |_| made.exists());
+        std::fs::remove_file(&made).unwrap();
+        desk.until("it has ended", |_| children(&desk).is_empty());
+    }
+}
+
+#[test]
+fn a_command_that_fails_is_heard_of_and_a_program_that_is_not_there_once() {
+    let desk = Desk::start(&["640x480"]);
+    let count = |text: &str| desk.log().matches(text).count();
+    settings(&desk, &command("\"sh -c 'exit 3'\""));
+    press(&desk, &[SUPER, X]);
+    desk.until("it failed", |_| count("the command of a key failed") == 1);
+    settings(&desk, &command("\"no-such-program\""));
+    for _ in 0..3 {
+        press(&desk, &[SUPER, X]);
+    }
+    assert_eq!(done(&desk).len(), 4);
+    assert_eq!(count("whose program is not there"), 1);
+    assert_eq!(children(&desk), "");
+}
+
+/// A systemd that refuses, one that is not there after all, and one that hangs.
+#[test]
+fn a_command_without_a_scope_runs_all_the_same() {
+    for systemd in [Some("#!/bin/sh\nexit 1\n"), None, Some("#!/bin/sh\nexec sleep 1000\n")] {
+        let desk = Desk::start(&["640x480"]);
+        let made = desk.dir().join("made");
+        std::fs::create_dir_all(desk.dir().join("systemd/private")).unwrap();
+        if let Some(text) = systemd {
+            crate::overview::restart::systemd_run(&desk, text);
+        }
+        settings(&desk, &command(&format!("\"touch {}\"", made.display())));
+        press(&desk, &[SUPER, X]);
+        if systemd.is_some_and(|text| text.contains("sleep")) {
+            desk.advance(ms(9900));
+            assert!(!made.exists());
+            desk.advance(ms(200));
+        }
+        desk.until("the program has run", |_| made.exists());
+        desk.until("it has ended", |_| children(&desk).is_empty());
+        assert_eq!(desk.log().matches("no scope of its own").count(), 1, "{systemd:?}");
+    }
+}
+
+#[test]
+fn a_command_in_its_scope_runs_once() {
+    let desk = Desk::start(&["640x480"]);
+    let runs = desk.dir().join("runs");
+    let gives = "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n";
+    crate::overview::restart::systemd_run(&desk, gives);
+    settings(&desk, &command(&format!("\"sh -c 'echo run >> {}; exit 1'\"", runs.display())));
+    press(&desk, &[SUPER, X]);
+    desk.until("it failed", |_| desk.log().contains("the command of a key failed"));
+    assert_eq!(std::fs::read_to_string(runs).unwrap(), "run\n");
+    settings(&desk, &command("\"no-such-program\""));
+    press(&desk, &[SUPER, X]);
+    desk.until("that is said", |_| desk.log().contains("whose program is not there"));
+    assert!(!desk.log().contains("no scope of its own"));
 }

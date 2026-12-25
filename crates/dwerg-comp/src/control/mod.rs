@@ -34,7 +34,7 @@ use crate::{
     backend::{self, headless::Headless},
     fifo::may_tear,
     frame::Log,
-    input::scroll::Scroll,
+    input::{HandEvent, Scroll},
     xdg::Wish,
 };
 
@@ -500,11 +500,11 @@ impl State {
                     Ok(())
                 })?;
             }
-            Command::Pointer { x, y } => self.pointer_moved(Point::new(x, y)),
+            Command::Pointer { x, y } => self.hands_did(HandEvent::PointerTo(Point::new(x, y))),
             Command::PointerBy { x, y } => {
-                self.pointer_moved_by(Point::new(x, y), Point::new(x * 2., y * 2.));
+                self.hands_did(HandEvent::PointerBy { by: Point::new(x, y), raw: Point::new(x * 2., y * 2.) });
             }
-            Command::Button { code, pressed } => self.pointer_button(code, pressed),
+            Command::Button { code, pressed } => self.hands_did(HandEvent::Button { button: code, pressed }),
             Command::Wheel { x, y } => {
                 let mouse = self.settings.mouse;
                 let scroll = |turned| Scroll {
@@ -515,47 +515,42 @@ impl State {
                     natural: mouse.natural_scroll,
                 };
                 for turned in [[f64::from(x), 0.], [0., f64::from(y)]].into_iter().filter(|way| *way != [0.; 2]) {
-                    self.scroll(scroll(turned));
+                    self.hands_did(HandEvent::Scroll(scroll(turned)));
                 }
             }
             Command::Fingers { x, y } => {
                 let pad = self.settings.touchpad;
                 let (source, by) = (AxisSource::Finger, [Some(x), Some(y)]);
-                self.scroll(Scroll {
-                    source,
-                    by,
-                    turned: [0.; 2],
-                    speed: pad.scroll_speed,
-                    natural: pad.natural_scroll,
-                });
+                let (speed, natural) = (pad.scroll_speed, pad.natural_scroll);
+                self.hands_did(HandEvent::Scroll(Scroll { source, by, turned: [0.; 2], speed, natural }));
             }
             Command::Devices => {
                 self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
-            Command::Touch(touch) => match touch {
-                Touch::Down { finger, x, y } => self.touch_down(finger, Point::new(x, y)),
-                Touch::Move { finger, x, y } => self.touch_moved(finger, Point::new(x, y)),
-                Touch::Up { finger } => self.touch_up(finger),
-                Touch::Cancel => self.touch_cancelled(),
-            },
-            Command::Swipe(swipe) => match swipe {
-                Swipe::Begin { fingers } => self.swipe_begun(fingers),
-                Swipe::Move { x, y } => self.swipe_moved(Point::new(x, y)),
-                Swipe::End { cancelled } => self.swipe_ended(cancelled),
-            },
-            Command::Pinch(pinch) => match pinch {
-                Pinch::Begin { fingers } => self.pinch_begun(fingers),
-                Pinch::Move { scale } => self.pinch_moved(Point::default(), scale, 0.),
-                Pinch::End { cancelled } => self.pinch_ended(cancelled),
-            },
-            Command::Rest { fingers: 0 } => self.hold_ended(false),
-            Command::Rest { fingers } => self.hold_begun(fingers),
+            Command::Touch(touch) => self.hands_did(match touch {
+                Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
+                Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },
+                Touch::Up { finger } => HandEvent::TouchUp { finger },
+                Touch::Cancel => HandEvent::TouchCancelled,
+            }),
+            Command::Swipe(swipe) => self.hands_did(match swipe {
+                Swipe::Begin { fingers } => HandEvent::SwipeBegun(fingers),
+                Swipe::Move { x, y } => HandEvent::SwipeMoved(Point::new(x, y)),
+                Swipe::End { cancelled } => HandEvent::SwipeEnded { cancelled },
+            }),
+            Command::Pinch(pinch) => self.hands_did(match pinch {
+                Pinch::Begin { fingers } => HandEvent::PinchBegun(fingers),
+                Pinch::Move { scale } => HandEvent::PinchMoved { by: Point::default(), scale, rotation: 0. },
+                Pinch::End { cancelled } => HandEvent::PinchEnded { cancelled },
+            }),
+            Command::Rest { fingers: 0 } => self.hands_did(HandEvent::HoldEnded { cancelled: false }),
+            Command::Rest { fingers } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
             Command::Wallpaper { path } => self.set_wallpaper(path),
-            Command::Key { code, pressed } => self.key(code, pressed),
+            Command::Key { code, pressed } => self.hands_did(HandEvent::Key { key: code, pressed }),
             Command::Compose { done, open } => {
                 if !self.compose(done, open) {
                     return Err("no text field is in use".into());

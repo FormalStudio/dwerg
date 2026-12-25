@@ -1,10 +1,11 @@
 //! Three and four fingers, and what the settings give them to do.
 
 use dwerg_comp::control::{Pinch, Swipe};
+use dwerg_test::Role;
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 
 use super::*;
-use crate::windows::{GREEN, app, window_at};
+use crate::windows::{GREEN, app, client::App, shell, window_at};
 
 fn swipe(desk: &Desk, fingers: u32, by: (f64, f64)) {
     desk.swipe(Swipe::Begin { fingers });
@@ -109,4 +110,61 @@ fn what_has_no_action_is_the_apps_under_the_pointer() {
     app.sync();
     assert_eq!(names(app.told(&swipes)).first().map(String::as_str), Some("Begin"));
     assert!(app.told(&pinches).is_empty());
+}
+
+/// Whose they are is known when they have gone some way, and until then nobody hears of them.
+#[test]
+fn a_swipe_the_other_way_is_the_apps_with_its_begin() {
+    let desk = Desk::start(&["640x480"]);
+    settings(&desk, "[gestures]\nthree-horizontal = \"none\"");
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 100.), (100, 100), GREEN);
+    let swipes = app.bind::<ZwpPointerGesturesV1>().get_swipe_gesture(&app.pointer, &app.handle, ());
+    desk.control(&Command::Pointer { x: 150., y: 150. });
+    app.sync();
+    app.forget();
+    let way = |app: &mut App, by: (f64, f64)| {
+        swipe(&desk, 3, by);
+        app.sync();
+        let events = app.told(&swipes);
+        let names: Vec<_> = events.iter().map(|event| event.split(' ').next().unwrap()).collect();
+        let far = events.iter().filter_map(|event| event.split(" dx: ").nth(1)?.split(',').next()?.parse::<f64>().ok());
+        let (far, begins) = (far.sum::<f64>(), names.iter().filter(|name| **name == "Begin").count());
+        let answer = (far.round(), begins, names.first() == Some(&"Begin"), names.last() == Some(&"End"));
+        app.forget();
+        answer
+    };
+    assert_eq!(way(&mut app, (200., 0.)), (200., 1, true, true));
+    assert_eq!(way(&mut app, (0., -300.)), (0., 0, false, false));
+    assert!(is_open(&desk));
+}
+
+/// It is asked when the fingers are lifted, as for a key at its press.
+#[test]
+fn a_gesture_works_where_its_action_does() {
+    let desk = Desk::start(&["640x480"]);
+    let toml = "[gestures]\nthree-horizontal = \"minimise\"\nthree-pinch = \"minimise\"\nthree-hold = \"minimise\"";
+    settings(&desk, toml);
+    let all = || {
+        swipe(&desk, 3, (250., 0.));
+        pinch(&desk, 3, &[0.6], false);
+        hold(&desk, 3);
+        done(&desk).len()
+    };
+    assert_eq!(all(), 3);
+    let mut shell = shell(&desk);
+    let popup = shell.part(Role::Popup, "quick-settings", None, (100, 100));
+    popup.role.open();
+    shell.fill(&popup, (100, 100), GREEN);
+    assert_eq!(all(), 0, "over a popup");
+    popup.role.close();
+    shell.sync();
+    assert_eq!(all(), 3);
+    // A dialog comes while they are down.
+    desk.control(&Command::Rest { fingers: 3 });
+    let dialog = shell.part(Role::Dialog, "password", None, (200, 100));
+    dialog.role.open();
+    shell.fill(&dialog, (200, 100), GREEN);
+    desk.control(&Command::Rest { fingers: 0 });
+    assert!(done(&desk).is_empty(), "over a dialog");
 }

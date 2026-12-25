@@ -21,7 +21,7 @@ use wayland_client::Connection;
 
 use self::host::{Event, Host};
 use super::{Backend, BackendError, OutputInfo, Schedule, Submission, headless::HeadlessOutput};
-use crate::{State, frame::Presented, output::Identity};
+use crate::{State, frame::Presented, input::HandEvent, output::Identity};
 
 struct Screen {
     info: OutputInfo,
@@ -161,12 +161,12 @@ impl State {
             Event::Pointer(output, x, y) => {
                 let scale = self.outputs.info(output).map_or(1., |info| info.scale);
                 if let Some(rect) = self.outputs.rect(output) {
-                    self.pointer_moved(Point::new(rect.x + x / scale, rect.y + y / scale));
+                    self.hands_did(HandEvent::PointerTo(Point::new(rect.x + x / scale, rect.y + y / scale)));
                 }
             }
-            Event::Button(button, pressed) => self.pointer_button(button, pressed),
-            Event::Axis(turn) => self.pointer_axis(turn.frame(self.input_time())),
-            Event::Key(key, pressed) => self.key(key, pressed),
+            Event::Button(button, pressed) => self.hands_did(HandEvent::Button { button, pressed }),
+            Event::Axis(turn) => self.hands_did(HandEvent::Scroll(turn.scroll())),
+            Event::Key(key, pressed) => self.hands_did(HandEvent::Key { key, pressed }),
         }
     }
 }

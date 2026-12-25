@@ -73,15 +73,51 @@ fn an_option_of_the_keymap_switches_as_well() {
 }
 
 #[test]
-fn a_layout_that_does_not_exist_leaves_the_one_before() {
+fn a_layout_that_does_not_exist_costs_itself_only() {
     let desk = Desk::start(&["640x480"]);
-    settings(&desk, "[keyboard]\nlayouts = [\"es\"]");
     let (mut shell, model) = follower(&desk);
-    told(&mut shell, &model);
+    let system = told(&mut shell, &model);
+    settings(&desk, "[keyboard]\nlayouts = [\"es\", \"klingon\", \"us(klingon)\", \"gr\"]");
+    let layout = |index: u32, short: &str, name: &str| {
+        format!("Layout {{ index: {index}, short_name: \"{short}\", name: \"{name}\" }}")
+    };
+    assert_eq!(told(&mut shell, &model), [layout(0, "es", "Spanish"), layout(1, "gr", "Greek"), active(0)]);
+    assert_eq!(desk.log().matches("there is no such keyboard layout").count(), 2);
     settings(&desk, "[keyboard]\nlayouts = [\"klingon\"]");
-    assert!(told(&mut shell, &model).is_empty());
+    assert_eq!(told(&mut shell, &model), system, "with none left the system's own");
     press(&desk, &[SUPER, A]);
     assert_eq!(done(&desk), ["apps"]);
+}
+
+#[test]
+fn another_option_or_layout_leaves_the_one_in_use_and_the_locks() {
+    const CAPS_LOCK: u32 = 58;
+    const NUM_LOCK: u32 = 69;
+    let desk = Desk::start(&["640x480"]);
+    let toml = |layouts: &str, option: &str| format!("[keyboard]\nlayouts = [{layouts}]\noptions = [{option}]");
+    settings(&desk, &toml("\"es\", \"us\"", ""));
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (0., 0.), (100, 100), GREEN);
+    let locked = |app: &mut App| {
+        app.sync();
+        let modifiers = app.last(&app.keyboard, "Modifiers").unwrap();
+        modifiers.split("mods_locked: ").nth(1).unwrap().split(',').next().unwrap().to_owned()
+    };
+    press(&desk, &[CAPS_LOCK]);
+    press(&desk, &[NUM_LOCK]);
+    press(&desk, &[SUPER, SPACE]);
+    let (locks, before) = (locked(&mut app), group(&mut app));
+    assert_eq!((&*locks, before), ("18", 1), "Caps Lock is 2 and Num Lock 16");
+    for (toml, group_after) in [
+        (toml("\"es\", \"us\"", "\"compose:ralt\""), 1),
+        (toml("\"us\", \"gr\", \"es\"", "\"compose:ralt\""), 0),
+        (toml("\"gr\"", ""), 0),
+    ] {
+        settings(&desk, &toml);
+        assert_eq!((locked(&mut app), group(&mut app)), (locks.clone(), group_after), "{toml}");
+    }
+    press(&desk, &[CAPS_LOCK]);
+    assert_eq!(locked(&mut app), "16");
 }
 
 #[test]

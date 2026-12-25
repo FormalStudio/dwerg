@@ -12,10 +12,10 @@ use dwerg_settings::{
 };
 use smithay::input::keyboard::{Keysym, xkb};
 
+use crate::seat::XKB_KEYS;
+
 /// `KEY_GRAVE` of `linux/input-event-codes.h`, which is above Tab on every keyboard.
 const ABOVE_TAB: u32 = 41;
-/// XKB counts keys from 8.
-const XKB_KEYS: u32 = 8;
 
 /// What a key does.
 #[derive(Clone, Debug, PartialEq)]
@@ -244,6 +244,48 @@ mod tests {
         assert_eq!(free(0, "Super+", KEYPAD_7), "tile-top-left");
         assert_eq!((free(0, "Super+", ABOVE_TAB), free(0, "Super+", TAB)), ("switch-windows-of-app", "super-tab"));
         assert_eq!((free(0, "Super+", DOT), free(0, "", Q)), ("emoji", ""));
+    }
+
+    /// What is wrong is refused where it is read, and nothing that is taken ends the process.
+    #[test]
+    fn any_text_can_be_a_shortcut_in_the_file() {
+        const PARTS: [&str; 20] = [
+            "Super",
+            "ctrl",
+            "+",
+            "+",
+            "a",
+            "Left",
+            "KP_7",
+            "AboveTab",
+            "\0",
+            "\n",
+            " ",
+            "ñ",
+            "ß",
+            "İ",
+            "\u{10ffff}",
+            "_",
+            "U",
+            "0x",
+            "1",
+            "€",
+        ];
+        // Knuth's numbers for a row that is the same each time.
+        let mut random = 1_u64;
+        let mut next = |below: usize| {
+            random = random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (random >> 33) as usize % below
+        };
+        let any = (0..3000).map(|_| (0..next(6)).map(|_| PARTS[next(PARTS.len())]).collect::<String>());
+        let (right, wrong): (Vec<_>, Vec<_>) = any.partition(|text| text.parse::<Shortcut>().is_ok());
+        assert!(right.len() > 300 && wrong.iter().any(|text| text.contains('\0')), "{}", right.len());
+        assert!(right.iter().all(|text| !text.contains('\0')));
+        let quoted = |text: &String| {
+            let escaped = text.chars().map(|c| format!("\\U{:08x}", u32::from(c)));
+            format!("\"{}\"", escaped.collect::<String>())
+        };
+        bindings("us", "", &format!("emoji = [{}]", right.iter().map(quoted).collect::<Vec<_>>().join(", ")));
     }
 
     #[test]

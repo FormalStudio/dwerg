@@ -69,6 +69,8 @@ pub enum Action {
     InputPrevious,
     RestoreShortcuts,
     StopInputCapture,
+    /// Whether the picture turns with the machine.
+    RotationLock,
     Zoom,
     ZoomIn,
     ZoomOut,
@@ -231,6 +233,9 @@ pub enum NoShortcut {
     /// It ends without a key.
     #[error("\"{0}\" has no key beside Super, Ctrl, Alt and Shift")]
     NoKey(String),
+    /// What comes last is the name of no key.
+    #[error("\"{0}\" names no key. One is a character or a name of XKB's, as in \"Super+a\" or \"Super+Left\"")]
+    NoName(String),
     /// Something before the key is not held with others.
     #[error("\"{0}\" is not Super, Ctrl, Alt or Shift")]
     NoModifier(String),
@@ -263,6 +268,14 @@ impl FromStr for Shortcut {
         }
         if key.is_empty() || key.len() > 1 && key.contains('+') || set(key, &mut Modifiers::default()) {
             return Err(none());
+        }
+        let mut chars = key.chars();
+        let is_name = match (chars.next(), chars.next()) {
+            (Some(one), None) => !one.is_control(),
+            _ => key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+        };
+        if !is_name {
+            return Err(NoShortcut::NoName(text.to_owned()));
         }
         Ok(Self { modifiers, key: key.to_owned() })
     }
@@ -299,8 +312,24 @@ pub struct KeyCommand {
     pub name: String,
     /// Its key.
     pub shortcut: Shortcut,
-    /// What `sh` runs.
-    pub command: String,
+    /// The program and what it is given. In the file that is one text, which is split into words by the rules of a shell,
+    /// or a list of them. No shell runs.
+    #[serde(deserialize_with = "words")]
+    pub command: Vec<String>,
+}
+
+fn words<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    let value = Value::deserialize(from)?;
+    let words = match value.as_str() {
+        Some(text) => {
+            shlex::split(text).ok_or_else(|| D::Error::custom(format!("a quote in \"{text}\" has no end")))?
+        }
+        None => Vec::<String>::deserialize(value).map_err(|error| D::Error::custom(error.message()))?,
+    };
+    if words.first().is_none_or(String::is_empty) || words.iter().any(|word| word.contains('\0')) {
+        return Err(D::Error::custom("a command names a program"));
+    }
+    Ok(words)
 }
 
 /// What Super does when it is pressed and let go with nothing in between: `keys.super`, an action for both keys or
@@ -477,6 +506,7 @@ pub struct Keyboard {
     /// Whether each window has its own.
     pub layout_per_window: bool,
     /// XKB's options, `caps:escape`.
+    #[serde(deserialize_with = "options")]
     pub options: Vec<String>,
     /// Whether a key that is held types again and again.
     pub repeat: bool,
@@ -514,6 +544,15 @@ fn some_layouts<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<KeyboardLayout
         return Err(D::Error::custom(format!("at most {LAYOUTS} layouts, each of them once")));
     }
     Ok(layouts)
+}
+
+fn options<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    let options = Vec::<String>::deserialize(from)?;
+    // A comma would begin another one.
+    match options.iter().find(|option| option.chars().any(|c| c.is_control() || c == ',')) {
+        Some(option) => Err(D::Error::custom(format!("\"{}\" is no option", option.escape_debug()))),
+        None => Ok(options),
+    }
 }
 
 fn between<'de, D: Deserializer<'de>, T>(from: D, least: T, most: T) -> Result<T, D::Error>
@@ -654,7 +693,9 @@ mod tests {
             assert_eq!(text.parse::<Shortcut>().unwrap().to_string(), text);
         }
         assert_eq!("shift+super+a".parse::<Shortcut>().unwrap().to_string(), "Super+Shift+a");
-        for text in ["", "Super", "Super+", "Super+Shift", "Hyper+a", "a+b"] {
+        for text in
+            ["", "Super", "Super+", "Super+Shift", "Hyper+a", "a+b", "Super+a\0b", "\0", "Super+\n", "Super+Page Up"]
+        {
             assert!(text.parse::<Shortcut>().is_err(), "{text}");
         }
     }
@@ -687,10 +728,36 @@ mod tests {
             keys.bindings().find(|(shortcut, _)| *shortcut == key).map(|(_, bound)| bound)
         };
         assert_eq!(does("Super+s"), Some(Bound::To(Action::Surface("emoji"))));
-        assert!(matches!(does("Super+v"), Some(Bound::Command(command)) if command.command == "foot"));
+        assert!(matches!(does("Super+v"), Some(Bound::Command(command)) if command.command == ["foot"]));
         assert_eq!((does("Alt+F4"), does("Super+period")), (None, None));
         assert_eq!(does("Super+a"), Some(Bound::To(Action::Apps)));
         assert_eq!(keys.super_tap, SuperTap { left: Some(Action::Overview), right: None });
+    }
+
+    #[test]
+    fn a_text_that_xkb_cannot_have_is_refused_with_its_line() {
+        let text =
+            "[keyboard]\noptions = [\"caps\\u0000\"]\nlayouts = [\"us\\u0000\"]\n[keys]\nclose = [\"Super+a\\u0000b\"]";
+        let (_, mistakes) = Settings::from_layers([(Origin::User, text.to_owned())], &Settings::default());
+        let mut told: Vec<_> = mistakes.iter().map(|mistake| (&*mistake.key, mistake.line)).collect();
+        told.sort_unstable();
+        assert_eq!(told, [("keyboard.layouts", Some(3)), ("keyboard.options", Some(2)), ("keys.close", Some(5))]);
+    }
+
+    #[test]
+    fn a_command_is_split_as_a_shell_does_or_is_a_list() {
+        let command = |text: &str| {
+            let (settings, mistakes) = read(&format!("[[keys.command]]\nshortcut = \"Super+x\"\ncommand = {text}"));
+            let command = settings.keys.commands.first().map(|command| command.command.clone());
+            command.ok_or(mistakes)
+        };
+        let words = |of: &[&str]| Ok(of.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let text = r#"'''foot -e  "my editor" 'a $HOME "b"' c\ d;e'''"#;
+        assert_eq!(command(text), words(&["foot", "-e", "my editor", "a $HOME \"b\"", "c d;e"]));
+        assert_eq!(command(r#"["foot", "-e", "my editor", "'a"]"#), words(&["foot", "-e", "my editor", "'a"]));
+        for wrong in [r#""foot 'a""#, "\"\"", "[]", "[\"\"]", "3", r#""foot \u0000""#] {
+            assert_eq!(command(wrong), Err(vec!["keys.command".to_owned()]), "{wrong}");
+        }
     }
 
     #[test]

@@ -112,6 +112,7 @@ pub(super) static ROWS: &[Row] = &[
     row(ToDisplay(Side::Right), "to-display-right", OnWindows, &["Super+Ctrl+Shift+Right"]),
     row(ToDisplay(Side::Up), "to-display-up", OnWindows, &["Super+Ctrl+Shift+Up"]),
     row(ToDisplay(Side::Down), "to-display-down", OnWindows, &["Super+Ctrl+Shift+Down"]),
+    row(RotationLock, "rotation-lock", OverPopups, &["Super+o", "XF86RotationLockToggle"]),
     row(Displays, "displays", OverPopups, &["Super+p", "XF86Display"]),
     // Workspaces
     row(Workspace(1), "workspace-1", InOverview, &["Super+1"]),

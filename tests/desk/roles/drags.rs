@@ -95,6 +95,22 @@ fn a_carried_icon_is_under_the_pointer_in_the_same_frame_without_a_commit() {
 }
 
 #[test]
+fn escape_that_cancels_a_drag_stops_a_key_that_repeats_as_any_key_does() {
+    let desk = Desk::start(&["640x480"]);
+    let mut scene = scene(&desk);
+    let drag = scene.lift(&desk);
+    // `KEY_VOLUMEUP`.
+    desk.control(&Command::Key { code: 115, pressed: true });
+    desk.advance(ms(1000));
+    assert!(desk.report().actions.len() > 3);
+    key(&desk, ESCAPE, true);
+    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    desk.control(&Command::Reset);
+    desk.advance(ms(1000));
+    assert_eq!(desk.report().actions, [""; 0]);
+}
+
+#[test]
 fn a_drop_flies_into_the_rectangle_and_goes_with_the_picture_that_has_it() {
     let desk = Desk::start(&["640x480"]);
     let mut scene = scene(&desk);

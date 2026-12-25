@@ -56,8 +56,29 @@ impl State {
             Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
-            // Window management, the lock, displays and the magnifier are packages of their own.
-            _ => tracing::info!(action = action.name(), "nothing does this yet"),
+            // Each is of the package that the test of the table names beside it.
+            Action::Switch { .. }
+            | Action::Move
+            | Action::Resize
+            | Action::WindowMenu
+            | Action::Tile(Side::Up | Side::Down)
+            | Action::TileCorner(_)
+            | Action::ChooseLayout
+            | Action::Float
+            | Action::Focus(_)
+            | Action::IntoColumn(_)
+            | Action::NextSize
+            | Action::PreviousSize
+            | Action::MoveTo(_)
+            | Action::ToDisplay(_)
+            | Action::Displays
+            | Action::RotationLock
+            | Action::Lock
+            | Action::RestoreShortcuts
+            | Action::StopInputCapture
+            | Action::Zoom
+            | Action::ZoomIn
+            | Action::ZoomOut => tracing::info!(action = action.name(), "nothing does this yet"),
         }
     }
 

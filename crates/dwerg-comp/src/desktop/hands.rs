@@ -29,8 +29,8 @@ pub(super) struct Hands {
 
 #[derive(Debug)]
 enum Moves {
-    /// It is not known yet which way they go, and what that does upwards and sideways.
-    Begins(Point, [Gesture; 2]),
+    /// It is not known yet which way they go. How many they are, how far they went, and what they do upwards and sideways.
+    Begins(u32, Point, [Gesture; 2]),
     /// A button or a finger went down on the overview.
     Press(Press),
     Overview {
@@ -77,6 +77,15 @@ enum Pressed {
     Behind(Option<(OutputId, WorkspaceId)>),
 }
 
+/// Whose the fingers that swipe are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Swiped {
+    Desktop,
+    App,
+    /// The app's from now on, which has not heard yet of so many fingers that went so far.
+    AppNow(u32, Point),
+}
+
 impl Hands {
     pub fn has_overview(&self) -> bool {
         matches!(self.grip.what(), Some(Moves::Overview { .. }))
@@ -119,23 +128,26 @@ impl State {
         };
         let takes = does != [Gesture::None; 2] && self.shell_modal().is_none();
         if takes {
-            self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(Point::default(), does));
+            self.desktop.hands.grip.begin(Hand::Touchpad, Moves::Begins(fingers, Point::default(), does));
         }
         takes
     }
 
-    pub(crate) fn desktop_swipe_moved(&mut self, by: Point) -> bool {
+    pub(crate) fn desktop_swipe_moved(&mut self, by: Point) -> Swiped {
         let Some(motion) = self.desktop.hands.grip.take(Hand::Touchpad) else {
-            return self.desktop.hands.grip.is_down(Hand::Touchpad);
+            return if self.desktop.hands.grip.is_down(Hand::Touchpad) { Swiped::Desktop } else { Swiped::App };
         };
         let motion = match motion {
-            Moves::Begins(sum, does) => {
+            Moves::Begins(fingers, sum, does) => {
                 let sum = Point::new(sum.x + by.x, sum.y + by.y);
-                if sum.x.hypot(sum.y) < DECIDES {
-                    Moves::Begins(sum, does)
-                } else {
-                    let upright = sum.y.abs() >= sum.x.abs();
-                    self.swipe_taken(if upright { does[0] } else { does[1] }, upright)
+                let upright = sum.y.abs() >= sum.x.abs();
+                match if upright { does[0] } else { does[1] } {
+                    _ if sum.x.hypot(sum.y) < DECIDES => Moves::Begins(fingers, sum, does),
+                    Gesture::None => {
+                        self.desktop.hands.grip.end(Hand::Touchpad);
+                        return Swiped::AppNow(fingers, sum);
+                    }
+                    gesture => self.swipe_taken(gesture, upright),
                 }
             }
             Moves::Overview { tracker, upright, reach, way } => {
@@ -152,7 +164,7 @@ impl State {
             other => other,
         };
         self.desktop.hands.grip.put(motion);
-        true
+        Swiped::Desktop
     }
 
     pub(crate) fn desktop_swipe_ended(&mut self, cancelled: bool) -> bool {
@@ -166,8 +178,8 @@ impl State {
     fn swipe_taken(&mut self, gesture: Gesture, upright: bool) -> Moves {
         let factor = self.settings.gestures.distance;
         match gesture {
-            Gesture::Overview => self.overview_taken(upright),
-            Gesture::Workspaces | Gesture::Sideways => {
+            Gesture::Overview if self.may_act(Action::Overview) => self.overview_taken(upright),
+            Gesture::Workspaces | Gesture::Sideways if self.may_act(Action::WorkspaceNext) => {
                 let taken = self.switch_taken(None, upright, WORKSPACE * factor, Point::default());
                 taken.unwrap_or(Moves::Nothing)
             }
@@ -176,7 +188,7 @@ impl State {
                 let config = TrackerConfig { stops: vec![-1., 0., 1.], distance, fling: FLING, long: false };
                 Moves::Run { action, tracker: Tracker::new(config, self.hand_time(), 0.), upright }
             }
-            Gesture::None => Moves::Nothing,
+            _ => Moves::Nothing,
         }
     }
 
@@ -352,7 +364,7 @@ impl State {
             }
             Moves::Run { action, tracker, .. } => {
                 if release(tracker).target != 0. {
-                    self.act(action);
+                    self.act_for_hands(action);
                 }
             }
             Moves::Begins(..) | Moves::Press(_) | Moves::Nothing => {}
