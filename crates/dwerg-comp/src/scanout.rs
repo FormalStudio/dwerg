@@ -53,13 +53,17 @@ impl State {
 
     /// The fullscreen window of a frame, if there is one.
     pub(crate) fn fullscreen_in(&self, output: OutputId, frame: &Frame) -> Option<Fullscreen> {
-        let windows = self.scene.children(self.desktop.layer(output, Layer::Fullscreen)?);
+        // The layer has a node for each workspace, with the windows in it.
+        let spaces = self.scene.children(self.desktop.layer(output, Layer::Fullscreen)?);
+        let mut windows = spaces.iter().flat_map(|space| self.scene.children(*space)).copied();
+        let seen = |window: NodeId| {
+            let own = self.below(window);
+            let is_own = |quad: &Quad| own.contains(&quad.node);
+            Some((window, frame.quads.iter().position(is_own)?..frame.quads.iter().rposition(is_own)? + 1))
+        };
         // The lowest one. Over it are its dialogs.
-        let window = windows.iter().find(|window| self.scene.node(**window).is_some_and(|node| node.visible))?;
-        let own = self.below(*window);
-        let is_own = |quad: &Quad| own.contains(&quad.node);
-        let quads = frame.quads.iter().position(is_own)?..frame.quads.iter().rposition(is_own)? + 1;
-        let id = self.desktop.layout().windows().map(|it| it.id).find(|id| self.window_node(*id) == Some(*window));
+        let (window, quads) = windows.find_map(seen)?;
+        let id = self.desktop.layout().windows().map(|it| it.id).find(|id| self.window_node(*id) == Some(window));
         let root = id.and_then(|id| self.xdg.surface(id));
         Some(Fullscreen { quads, game: root.is_some_and(|root| self.is_game(root)), tears: root.is_some_and(may_tear) })
     }
