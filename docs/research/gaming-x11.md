@@ -377,12 +377,45 @@ The share is of a fast run's rate at the same place in the benchmark:
 * At rest both take the same power (5.4 W with `teo`, 5.5 W with `menu`, four turns of 45 seconds each), and the same Rust crates build in 17.3 and 17.4 s (five builds each). The g815 is always on its charger, so battery was
   not measured.
 * BeamNG hardly waits for the processor and gains less. Two runs each, 99% of its frame times with `teo` / `menu`: Vulkan 18.1, 18.5 / 25.7, 18.1 ms; D3D12 under Proton 26.9, 26.3 / 29.1, 30.9 ms; DX11 under Proton 29.3, 30.2 / 156.6, 30.4 ms.
-* **What stays is Proton's D3D12.** BeamNG in D3D12 runs at 50 to 56 fps against 62 to 74 in Windows, and a Godot scene needs about 4 ms more of GPU time per picture on both Proton builds. The cause is not known; no compositor is involved.
+* **What stays is Proton's D3D12**, and it has [two separate causes](#where-the-gpu-time-goes-in-d3d12-under-proton): one for BeamNG (50 to 56 fps against 62 to 74 in Windows), one for a Godot scene (4 ms more of GPU time per picture). No compositor is involved.
   Native Vulkan (73 to 90 fps) and DX11 (25 to 46) are at the level of Windows (59 to 80, 29 to 40). Cyberpunk does not show the loss.
 * Higher power limits, `thermald` and a frame cap were tried and dropped: the processor hit its limit because of the stutter's cause and not the other way round.
 * **For Dwerg:** the hardware report names the idle governor when the machine has a sleep state that takes over 100 µs to leave, since a compositor's thread waits for the same wakeups. Dwerg changes no system
   setting by itself; this one is in the owner's spec for the g815 since 2026-12-24.
 * `dev/lab/feel/knobs.py` switches one setting within a run, `guard.sh` holds one for a whole run and puts it back.
+
+### Where the GPU time goes in D3D12 under Proton
+
+Measured on the g815 with gamescope alone, GE-Proton 11-16 and driver 620.85.02, everything in alternating order. Native Vulkan and Vulkan under Proton give the same frame times (6.8 ms of GPU time) at the same clocks and power,
+so the driver, Wine and the clocks are not the cause. Which Proton build and which descriptor model make no difference either.
+
+**Godot: tables of constants.** Godot makes its D3D12 shaders with Mesa's `spirv_to_dxil`, which writes a constant table as a local array with one store per element. NVIDIA's D3D12 compiler folds that. Its SPIR-V compiler does not, and
+runs every store for every pixel. Two passes carry the whole loss: SSAO takes 2.2 ms and SSIL 3.1 ms, against 0.16 and 0.42 ms in D3D12 on Windows.
+
+* Without Proton (`spikes/shader-tables`): one compute shader at 2560x1440 takes 5.0 ms with 128 stores and 0.30 ms with the same table as a constant. On Windows NVIDIA's Vulkan driver (621.40) is as slow: 5.2 and 0.29 ms.
+* Neither vkd3d-proton nor dxil-spirv has a switch for it, and dxil-spirv's newest version (`5544e408`) does not fold it. With a pass of our own in dxil-spirv the unmodified scene is level with Vulkan, three rounds each:
+
+| Scene, 2560x1440 | fps | Median | 99% | GPU time |
+| --- | --- | --- | --- | --- |
+| D3D12, Proton as shipped | 86 to 89 | 10.8 to 11.1 ms | 11.6 to 12.5 ms | 10.6 to 10.9 ms |
+| D3D12, dxil-spirv with the pass | 138 | 6.9 ms | 7.4 to 7.5 ms | 6.75 ms |
+| Vulkan, same Proton | 141 to 143 | 6.9 ms | 8.4 to 9.0 ms | 6.7 ms |
+
+* 61 of the scene's 232 shaders have such a table, and none of BeamNG's 1303. The pass changes nothing for BeamNG (50.0 fps) or Cyberpunk 2077 (108 and 111 fps without, 110 and 110 with), so it helps games whose shaders come through Mesa: Godot's.
+
+**BeamNG: drawing that the GPU drives itself.** The game's D3D12 renderer draws with `ExecuteIndirect` and changes root constants per draw. vkd3d-proton puts that on `VK_EXT_device_generated_commands`, and there the card waits: 90% busy
+at 75 W, against 94 to 107 W in Windows. The game's own switch `-nogfxgpudriven` turns that way of drawing off. Three alternating pairs:
+
+| BeamNG, D3D12 under Proton | fps | Median | 99% | Over 25 ms | GPU |
+| --- | --- | --- | --- | --- | --- |
+| As it is | 49.7, 50.1, 50.0 | 19.9 to 20.0 ms | 28.7 to 31.4 ms | 215, 42, 46 | 74 to 76 W |
+| `-nogfxgpudriven` | 67.6, 65.2, 67.9 | 14.6 to 15.2 ms | 17.7 to 19.9 ms | 1, 2, 0 | 97 to 102 W |
+
+* Constants in video memory (`VKD3D_CONFIG=small_vram_rebar`; vkd3d-proton leaves them in system memory on cards of 8 GB) make no difference: 50.0 fps.
+* Whether the time is lost in NVIDIA's driver or in how vkd3d-proton uses the extension is not separated. The game was not measured in Windows with the switch.
+* The age of input was not measured in these runs.
+
+**For Dwerg:** nothing to do in the compositor.
 
 ### How a game run is measured
 
