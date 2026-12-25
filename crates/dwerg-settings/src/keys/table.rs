@@ -383,8 +383,7 @@ pub(super) static ROWS: &[Row] = &[
     )
     .gnome(Gnome::whole(wm!("switch-input-source-backward"))),
     row(RestoreShortcuts, "restore-shortcuts", "Take Shortcuts Back from an App", OnWindows, &["Super+Escape"])
-        .gnome(Gnome::whole(&["org.gnome.mutter.wayland.keybindings restore-shortcuts"]))
-        .waits("2B"),
+        .gnome(Gnome::whole(&["org.gnome.mutter.wayland.keybindings restore-shortcuts"])),
     row(StopInputCapture, "stop-input-capture", "Stop Input Capture", Always, &["Super+Shift+Escape"])
         .gnome(Gnome::whole(mutter!("cancel-input-capture")))
         .waits("3B"),

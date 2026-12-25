@@ -722,6 +722,11 @@
       <entry name="apps" value="2" summary="the app grid"/>
     </enum>
 
+    <enum name="question">
+      <description summary="what an app wants that the user has to allow"/>
+      <entry name="shortcuts" value="0" summary="all keys, the desktop's too, while it has the keyboard"/>
+    </enum>
+
     <enum name="error">
       <entry name="invalid_state" value="0" summary="not one of the entries, or one the shell cannot set"/>
     </enum>
@@ -793,6 +798,14 @@
         is on the screen.
       </description>
       <arg name="serial" type="uint" summary="of the wallpaper this answers, or 0 for a change of theme"/>
+    </request>
+
+    <request name="answer">
+      <description summary="what the user said to a question">
+        Ignored for a serial that is not open, since the answer can cross question_gone. The compositor keeps it.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="allowed" type="uint" summary="1 for yes. Everything else is no"/>
     </request>
 
     <event name="output">
@@ -932,6 +945,33 @@
       <arg name="pixels" type="fd"/>
       <arg name="width" type="uint" summary="128 at most, as is the height"/>
       <arg name="height" type="uint"/>
+    </event>
+
+    <event name="question">
+      <description summary="an app wants something that the user has to allow">
+        The shell shows its dialog at once, without waiting for done. The question is open until answer or
+        question_gone, and one is open at a time. A dialog that closes for another reason is no answer: the shell shows
+        it again, and a new shell gets the question with the same serial after its first done. None is sent while the
+        session is locked.
+
+        An app asks while the user is typing into it, so the dialog does not begin with the focus on a button, and takes
+        no key and no button of the mouse, Escape included, until half a second has gone by without any. The app_id can
+        be as long as a message and hold anything, so it is shown apart from the shell's own words.
+      </description>
+      <arg name="serial" type="uint" summary="never 0, and not used twice for another question"/>
+      <arg name="about" type="uint" enum="question"/>
+      <arg name="app_id" type="string"
+           summary="what the app says it is, which can be nothing"/>
+      <arg name="vouched" type="uint" summary="1 when a sandbox vouches for the app_id"/>
+      <arg name="way_back" type="string"
+           summary="for shortcuts, the shortcut that takes them back, as in Super+Escape. Empty when none is set"/>
+    </event>
+
+    <event name="question_gone">
+      <description summary="the surface that asked is gone">
+        The dialog closes.
+      </description>
+      <arg name="serial" type="uint"/>
     </event>
 
     <event name="done">

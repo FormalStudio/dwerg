@@ -227,6 +227,10 @@ table! {
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",
         },
+        /// Whether it gets all keys, those of the desktop too, when it wants them. Without it the user is asked.
+        pub all_keys: Option<bool> = None => Apps / Advanced: "Use All Keys" {
+            words: "shortcuts inhibit virtual machine remote desktop permission", plugin: Plugin::Never, opens: true,
+        },
         /// How far it scrolls, as a factor on what others do.
         pub scroll_speed: Option<f64> = None => Apps / Advanced: "Scroll Speed" { range: SCROLL, words: "wheel touchpad" },
     }

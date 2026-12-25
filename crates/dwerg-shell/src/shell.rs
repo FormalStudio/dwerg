@@ -10,6 +10,7 @@ use crate::{
     model::{Action, Desktop},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
+    question::{self, Ask},
     search::{self, Leaves, Search},
 };
 
@@ -24,6 +25,7 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
+    question: Option<Entity<Ask>>,
 }
 
 impl Shell {
@@ -41,6 +43,7 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
+            question: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));
         let covered = shell.clone();
@@ -153,6 +156,12 @@ impl Shell {
             match previews::open(display, self.shown.desktop.clone(), self.apps.clone(), cx) {
                 Ok(previews) => drop(self.previews.insert(display, previews)),
                 Err(error) => tracing::error!("no labels for windows: {error:#}"),
+            }
+        }
+        if self.question.is_none() {
+            match question::open(self.shown.desktop.clone(), self.apps.clone(), cx) {
+                Ok(question) => self.question = Some(question),
+                Err(error) => tracing::error!("no dialog for questions: {error:#}"),
             }
         }
     }

@@ -56,6 +56,7 @@ impl State {
             Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
+            Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
             Action::Switch { .. }
             | Action::Move
@@ -74,7 +75,6 @@ impl State {
             | Action::Displays
             | Action::RotationLock
             | Action::Lock
-            | Action::RestoreShortcuts
             | Action::StopInputCapture
             | Action::Zoom
             | Action::ZoomIn

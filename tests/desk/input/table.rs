@@ -88,7 +88,9 @@ fn heard(scene: &mut Scene) -> Vec<String> {
 fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
     let modifiers = |keys: &[u32]| keys.iter().filter(|key| [CTRL, ALT, SHIFT].contains(key)).count();
     let (mut now, mut rows) = (scene(), 0);
-    for action in Action::all().filter(|action| action.scope() != Scope::Tiled) {
+    // `inhibit.rs` has an app to take the shortcuts back from.
+    let here = |action: &Action| action.scope() != Scope::Tiled && *action != Action::RestoreShortcuts;
+    for action in Action::all().filter(here) {
         let (comes, before) = if waits(action) { (String::new(), &[][..]) } else { comes_of(action) };
         for shortcut in action.default_shortcuts() {
             for first in before {

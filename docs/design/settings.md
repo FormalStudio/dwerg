@@ -249,6 +249,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".game` | `"auto"`, switch | `"auto"` | a | O | |
 | `apps."<id>".tearing` | `"asked"`, `"always"`, `"never"`; only while the app is scanned out | `"asked"` | a | O | |
 | `apps."<id>".hold-pointer` | switch: the pointer stays on the screen of the fullscreen app in use | true for a game, else false | a | O | |
+| `apps."<id>".all-keys` | switch: gets all keys, the desktop's too, when it asks for them | none: the user is asked | a | O | never |
 | `apps."<id>".vrr` | `"display"`: as the display's `vrr`, `"on"`, `"off"` | `"display"` | a, and in the game panel | O | never |
 | `apps."<id>".frame-limit` | none, or 20 to 1,000; only if [the spike](games.md#the-frame-limit) allows it | none | a, and in the game panel | O | never |
 | `apps."<id>".power-profile` | `"unchanged"`, `"performance"`, `"power-saver"`, while the app is in front | `"unchanged"` | a, and in the game panel | O | never |

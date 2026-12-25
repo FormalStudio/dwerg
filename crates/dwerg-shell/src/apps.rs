@@ -89,6 +89,8 @@ impl Apps {
                 let told = apps.update(cx, |apps, cx| {
                     apps.installed = Some(installed);
                     apps.refresh(cx);
+                    // The names are known now, also when the dash is as it was.
+                    cx.notify();
                 });
                 if told.is_err() {
                     return;
@@ -125,6 +127,12 @@ impl Apps {
     /// The app that a window belongs to.
     pub fn of_window(&self, window: u32) -> Option<&Entry> {
         self.entries.iter().find(|entry| entry.windows.contains(&window))
+    }
+
+    /// What the app with this id is called, which can be nothing. `None` until the installed ones are read.
+    pub fn name_of(&self, app_id: &str) -> Option<SharedString> {
+        let app = self.installed.as_ref()?.of_window(app_id);
+        Some(one_line(app.map_or(app_id, |app| &app.name)))
     }
 
     /// How many are pinned, and how many are not.
