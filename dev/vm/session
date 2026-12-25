@@ -360,6 +360,21 @@ def the_lock_asks_the_pam_of_the_system(m):
     answer(lab.PASSWORD)
     opens("the password opens it after a wrong one")
 
+    # What system-auth counts would keep the user out now. The lab's own sudo asks for no password otherwise.
+    m.guest.root("echo 'Defaults verifypw=always' >/etc/sudoers.d/asks")
+    try:
+        m.user("! echo wrong | sudo -k -S -v")
+    finally:
+        m.guest.root("rm /etc/sudoers.d/asks")
+    assert "V" in m.guest.root("faillock --user lab"), "the wrong password of sudo was not counted"
+    lock()
+    for _ in range(3):
+        answer("wrong")
+        stays("a wrong password opened it")
+    answer(lab.PASSWORD)
+    opens("the right password opens it after four wrong ones")
+    m.guest.root("faillock --user lab --reset")
+
     accounts = {
         "a shutdown is planned": ("echo soon >/run/nologin", "rm /run/nologin"),
         "the account has expired": ("chage -E 1 lab", "chage -E -1 lab"),
