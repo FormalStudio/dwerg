@@ -21,6 +21,7 @@
 #![warn(missing_docs)]
 
 mod check;
+mod display;
 mod edit;
 mod font;
 mod gnome;
@@ -44,6 +45,7 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use display::Display;
 pub use gnome::FromGnome;
 pub use gtk::{Bridge, give_back};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
@@ -125,6 +127,10 @@ record::table! {
         pub power: Power,
         /// The lock screen.
         pub lock: Lock,
+        /// What differs for one display. The first that fits counts.
+        pub display: Vec<Display> = Vec::new() => Displays / Shown: "Displays" {
+            words: "monitor screen", plugin: Plugin::Never,
+        },
         /// Sound.
         pub sound: Sound,
         /// The overview.

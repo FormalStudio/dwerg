@@ -1,0 +1,336 @@
+//! What happens while nobody does anything: a display marked as OLED gets the screensaver, the displays dim and go off, the session
+//! is locked and the machine sleeps, each after its own time. Input ends it, and what somebody holds puts it off
+//! ([`holds`]). Every wait is counted from what is known here, so nothing has to be set anew with each touch.
+
+mod battery;
+mod holds;
+mod inhibit;
+mod notify;
+mod pads;
+
+use std::{collections::BTreeSet, time::Duration};
+
+use dwerg_anim::{Curve, Motion, Style, Time};
+use dwerg_layout::OutputId;
+use dwerg_scene::{Content, Node, NodeId, Rect, Value};
+use smithay::{
+    reexports::{
+        wayland_protocols::ext::idle_notify::v1::server::ext_idle_notifier_v1::ExtIdleNotifierV1,
+        wayland_server::DisplayHandle,
+    },
+    wayland::idle_inhibit::IdleInhibitManagerState,
+};
+
+pub use self::holds::Asked;
+use crate::{State, TimerId, desktop::Layer, lock};
+
+/// How often gamepads are looked at.
+const PADS: Duration = Duration::from_secs(5);
+
+/// How long the screensaver takes to cover everything.
+const FADE: Style = Style::new(800, Curve::Linear);
+
+/// How much black is over a display that is about to go off.
+const DIM: f64 = 0.7;
+
+/// The screensaver of a display marked as OLED, and how long a game holds that off, unless the settings say something else.
+const OLED: Marked = Marked { screensaver: 180, game_idle: 600 };
+
+struct Marked {
+    screensaver: u32,
+    game_idle: u32,
+}
+
+/// Something that puts the waits off while it is there, and has them begin anew when it ends.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    held: bool,
+    ended: Time,
+}
+
+impl Span {
+    fn set(&mut self, held: bool, now: Time) {
+        if self.held && !held {
+            self.ended = now;
+        }
+        self.held = held;
+    }
+}
+
+/// The state of all of it.
+pub(crate) struct Idle {
+    /// When a hand did something last, or the machine woke.
+    touched: Time,
+    /// Holds on the displays by anything but a game, and those by games.
+    others: Span,
+    games: Span,
+    /// Holds on the machine.
+    machine: Span,
+    holds: holds::Holds,
+    notify: notify::Notify,
+    /// What is over the displays, and how black it is. A screensaver comes over what dims.
+    savers: Vec<(OutputId, NodeId, f64)>,
+    /// The displays that were switched off for the time.
+    dark: BTreeSet<OutputId>,
+    /// Since when all of them are.
+    all_dark: Option<Time>,
+    /// When the machine was sent to sleep last.
+    sent: Time,
+    /// Whether it runs on battery, once that was asked since the last input.
+    battery: Option<bool>,
+    timer: Option<(Time, TimerId)>,
+    /// Gamepads count, and somebody looks at them.
+    pads_count: bool,
+    pads_watched: bool,
+}
+
+/// Which of the waits are over, and when the next one is.
+struct Due {
+    now: Time,
+    next: Option<Time>,
+}
+
+impl Due {
+    /// Whether so many seconds have passed since then. 0 is never.
+    fn is(&mut self, since: Option<Time>, seconds: u32) -> bool {
+        let at = since.filter(|_| seconds > 0).map(|since| since + Duration::from_secs(seconds.into()));
+        if let Some(at) = at.filter(|at| *at > self.now) {
+            self.next = Some(self.next.map_or(at, |next| next.min(at)));
+        }
+        at.is_some_and(|at| at <= self.now)
+    }
+}
+
+impl Idle {
+    pub fn new(display: &DisplayHandle) -> Self {
+        IdleInhibitManagerState::new::<State>(display);
+        display.create_global::<State, ExtIdleNotifierV1, _>(notify::VERSION, notify::Global);
+        Self {
+            touched: Time::ZERO,
+            others: Span::default(),
+            games: Span::default(),
+            machine: Span::default(),
+            holds: holds::Holds::default(),
+            notify: notify::Notify::default(),
+            savers: Vec::new(),
+            dark: BTreeSet::new(),
+            all_dark: None,
+            sent: Time::ZERO,
+            battery: None,
+            timer: None,
+            pads_count: false,
+            pads_watched: false,
+        }
+    }
+
+    /// Since when nothing holds a display. A game's hold ends `limit` seconds after the last input where there is a limit,
+    /// and the first thing that waits, for `first` seconds, comes at that moment.
+    fn since(&self, limit: Option<u32>, first: u32) -> Option<Time> {
+        if self.others.held {
+            return None;
+        }
+        let since = self.touched.max(self.others.ended);
+        match limit {
+            // It stays off when the game ends by itself, or lets go.
+            Some(limit) if self.games.held => {
+                Some(since.max(self.touched + Duration::from_secs(limit.saturating_sub(first).into())))
+            }
+            _ if self.games.held => None,
+            _ => Some(since.max(self.games.ended)),
+        }
+    }
+}
+
+impl State {
+    /// Whether an output is marked as one that wears out where a picture stands still.
+    fn is_oled(&self, output: OutputId) -> bool {
+        let Some(info) = self.outputs.info(output) else { return false };
+        let identity = &info.identity;
+        let is = [&*identity.maker, &identity.model, &identity.serial, &info.name];
+        self.settings.display.iter().find(|display| display.is(is)).is_some_and(|display| display.oled == Some(true))
+    }
+
+    /// Somebody is there.
+    pub(crate) fn touched(&mut self) {
+        self.idle.touched = self.now();
+        self.tell_activity();
+        // Input only has a wait end later, and then nothing is done at each touch. What was over already waits anew.
+        let anew = self.light() | self.idle.battery.take().is_some();
+        if anew || self.idle.timer.is_none() {
+            self.look_at_idle();
+        }
+    }
+
+    /// Whether a display is off since nobody was there.
+    pub(crate) fn is_dark(&self, output: OutputId) -> bool {
+        self.idle.dark.contains(&output)
+    }
+
+    /// Whether all of them are.
+    pub fn are_all_dark(&self) -> bool {
+        self.idle.all_dark.is_some()
+    }
+
+    /// Ends the screensavers and switches the displays on. False when there was nothing of that.
+    fn light(&mut self) -> bool {
+        let rests = !self.idle.savers.is_empty() || !self.idle.dark.is_empty() || self.idle.all_dark.is_some();
+        for (_, node, _) in std::mem::take(&mut self.idle.savers) {
+            self.scene.remove(node);
+            self.redraw_all();
+        }
+        if self.idle.all_dark.take().is_some() {
+            self.power_new(true);
+        }
+        for output in std::mem::take(&mut self.idle.dark) {
+            self.power(output, true);
+        }
+        rests
+    }
+
+    /// Something that holds the displays or the machine came or went.
+    pub(crate) fn holds_changed(&mut self) {
+        let (now, held) = (self.now(), self.held());
+        let idle = &mut self.idle;
+        let before = (idle.others.held, idle.games.held, idle.machine.held);
+        idle.others.set(held.others, now);
+        idle.games.set(held.games, now);
+        idle.machine.set(held.machine, now);
+        if before != (held.others, held.games, held.machine) {
+            self.set_notify_held(held.others || held.games);
+            self.look_at_idle();
+        }
+    }
+
+    /// Does what the time has come for, and waits for what is next.
+    pub(crate) fn look_at_idle(&mut self) {
+        if let Some((_, timer)) = self.idle.timer.take() {
+            self.cancel(timer);
+        }
+        if self.sleep != lock::Sleep::Awake {
+            // Where this clock goes on in a sleep, every wait would be over at the wake. That begins them anew.
+            return;
+        }
+        let mut due = Due { now: self.now(), next: None };
+        let settings = self.settings.clone();
+        let (power, lock) = (&settings.power, &settings.lock);
+        let outputs = self.outputs.ids();
+        self.idle.dark.retain(|output| outputs.contains(output));
+        self.idle.savers.retain(|(output, ..)| outputs.contains(output));
+        let (mut goes_dark, mut listens) = (Vec::new(), false);
+        for &output in &outputs {
+            if self.idle.dark.contains(&output) {
+                continue;
+            }
+            let marked = self.is_oled(output).then_some(OLED);
+            let or =
+                |set: Option<u32>, usual: fn(Marked) -> u32| set.unwrap_or(marked.as_ref().map_or(0, |_| usual(OLED)));
+            let saver = or(power.screensaver, |marked| marked.screensaver);
+            let limit = or(power.game_idle, |marked| marked.game_idle);
+            let first = if saver > 0 { saver } else { power.screen_off };
+            let since = self.idle.since((marked.is_some() && limit > 0).then_some(limit), first);
+            listens |= marked.is_some() && limit > 0 && self.idle.games.held;
+            if due.is(since, power.screen_off) {
+                goes_dark.push(output);
+                continue;
+            }
+            let savers = self.idle.savers.iter().filter(|(other, ..)| *other == output);
+            let black = savers.fold(0., |most: f64, (.., black)| most.max(*black));
+            if black < 1. && due.is(since, saver) {
+                self.darken(output, 1.);
+            } else if black == 0. && power.dim && due.is(since, power.screen_off - power.screen_off / 5) {
+                self.darken(output, DIM);
+            }
+        }
+        if !outputs.is_empty() && self.idle.dark.len() + goes_dark.len() == outputs.len() {
+            let since = *self.idle.all_dark.get_or_insert(due.now);
+            // With no delay it comes before the displays go off, so that nothing else is on them when they are on again.
+            if lock.on_screen_off && !self.is_locked() && (lock.delay == 0 || due.is(Some(since), lock.delay)) {
+                self.lock();
+            }
+        }
+        if !goes_dark.is_empty() {
+            if self.are_all_dark() {
+                self.power_new(false);
+            }
+            for output in goes_dark {
+                self.idle.dark.insert(output);
+                self.power(output, false);
+            }
+        }
+        self.suspend_when_due(&mut due);
+        self.idle.pads_count = listens;
+        if listens && !std::mem::replace(&mut self.idle.pads_watched, true) {
+            self.watch_pads(pads::Pads::default());
+        }
+        if let Some(next) = due.next {
+            let timer = self.at(next, |state| {
+                state.idle.timer = None;
+                state.look_at_idle();
+            });
+            self.idle.timer = Some((next, timer));
+        }
+    }
+
+    fn watch_pads(&mut self, mut pads: pads::Pads) {
+        let look = || {
+            let moved = pads.moved();
+            (pads, moved)
+        };
+        self.work(look, |state, (pads, moved)| {
+            if moved {
+                state.touched();
+            }
+            state.after(PADS, |state| {
+                if state.idle.pads_count {
+                    state.watch_pads(pads);
+                } else {
+                    state.idle.pads_watched = false;
+                }
+            });
+        });
+    }
+
+    fn suspend_when_due(&mut self, due: &mut Due) {
+        if self.idle.machine.held {
+            return;
+        }
+        let since = self.idle.touched.max(self.idle.machine.ended).max(self.idle.sent);
+        let [plugged, battery] = [self.settings.power.suspend_plugged, self.settings.power.suspend_battery];
+        let seconds = match self.idle.battery {
+            _ if plugged == battery => plugged,
+            Some(true) => battery,
+            Some(false) => plugged,
+            // It is only asked when the answer counts.
+            None => {
+                let sooner = [plugged, battery].into_iter().filter(|seconds| *seconds > 0).min().unwrap_or(0);
+                if due.is(Some(since), sooner) {
+                    self.work(battery::is_used, |state, battery| {
+                        state.idle.battery = Some(battery);
+                        state.look_at_idle();
+                    });
+                }
+                return;
+            }
+        };
+        if due.is(Some(since), seconds) {
+            tracing::info!("nobody was there for {seconds} s, so the machine sleeps");
+            (self.idle.sent, self.idle.battery) = (due.now, None);
+            self.fall_asleep();
+            due.is(Some(due.now), seconds);
+        }
+    }
+
+    /// Black over everything on an output, or a part of it. An OLED's pixels are off then, and come back at once.
+    fn darken(&mut self, output: OutputId, black: f64) {
+        let place = self.desktop.layer(output, Layer::Saver).zip(self.outputs.rect(output));
+        let Some((layer, on)) = place else { return };
+        let mut opacity = Motion::at(0.);
+        opacity.to(self.moment(), black, FADE);
+        let color = Content::Color(lock::PLAIN.into());
+        let node = Node { opacity: Value::Own(opacity), ..Node::new(Rect::new(0., 0., on.width, on.height), color) };
+        if let Some(node) = self.scene.insert(layer, node) {
+            self.idle.savers.push((output, node, black));
+            self.redraw(output);
+        }
+    }
+}

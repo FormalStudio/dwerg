@@ -345,7 +345,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `power.game-idle` | seconds without input, gamepads included, after which a game no longer holds off the screensaver; 0 is never | 0, or 600 with a display marked as OLED | a | O | never |
 | `power.screen-off` | seconds, 0 is never | 300 | s | S | never |
 | `power.suspend-plugged`, `power.suspend-battery` | seconds | 900 | s | S G | never |
-| `power.dim` | switch | true | s | S | never |
+| `power.dim` | switch, for the last fifth of `screen-off` | true | s | S | never |
 | `power.lid`, `power.lid-docked` | `"suspend"`, `"lock"`, `"nothing"` | `"suspend"`, `"nothing"` | s | I | never |
 | `power.button` | `"suspend"`, `"ask"`, `"power-off"`, `"nothing"` | `"suspend"` | s | S | never |
 | `power.saver-on-low-battery` | switch | true | s | S | never |

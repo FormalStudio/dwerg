@@ -60,6 +60,7 @@ impl State {
             self.cancel(end);
             self.lock.woke = Some(self.now());
             self.reopen_devices();
+            self.touched();
             self.redraw_all();
         }
     }
@@ -76,9 +77,14 @@ impl State {
 
     /// The lid was closed or opened. Also when it is only said again.
     pub fn lid_moved(&mut self, closed: bool) {
-        if self.lid_is(closed) && closed {
+        if !self.lid_is(closed) {
+            return;
+        }
+        if closed {
             let power = &self.settings.power;
             self.lid_does(if self.has_monitor() { power.lid_docked } else { power.lid });
+        } else {
+            self.touched();
         }
     }
 
@@ -123,12 +129,13 @@ impl State {
         let is_back = panels().any(|info| self.outputs.info(info.id).is_none());
         if self.lid_closed && !covered && is_back {
             self.after(LOST, |state| {
-                if state.lid_closed && !state.has_monitor() {
+                // One that is switched off can lose its link for as long as it is.
+                if state.lid_closed && !state.has_monitor() && !state.are_all_dark() {
                     state.lid_does(state.settings.power.lid);
                 }
             });
         }
-        if covered || is_back {
+        if covered || (is_back && !self.are_all_dark()) {
             panels().for_each(|panel| self.backend.power(panel.id, !covered));
         }
         all.into_iter().filter(|info| !(covered && info.builtin)).collect()

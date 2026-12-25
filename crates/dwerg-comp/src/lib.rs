@@ -21,6 +21,7 @@
 //! | [`latch`] | When each output's next frame is begun | the core owner, then 2A |
 //! | [`backend`] | What draws and shows frames | the core owner; `headless` 1C, `nested` 1H |
 //! | [`bus`] | What the thread that talks to D-Bus brings and hears | 2K |
+//! | [`idle`] | What happens while nobody does anything, and what puts it off | 2K |
 //! | [`lock`] | The lock, and the process that shows it | 2K |
 //! | [`protocols`] | The clipboard, activation, the list of windows | 2D |
 //! | `ring` | Where the time of the last frames went | 2A |
@@ -38,6 +39,7 @@ pub mod control;
 pub mod desktop;
 pub mod fifo;
 mod frame;
+pub mod idle;
 pub mod input;
 pub mod latch;
 pub mod layers;

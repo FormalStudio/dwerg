@@ -433,6 +433,8 @@ pub struct Output {
     pub period: u64,
     /// How many buffers of clients its last frame was drawn from.
     pub pictures: usize,
+    /// Whether its pipe is on.
+    pub on: bool,
 }
 
 /// One of the shell's surfaces.
@@ -741,7 +743,13 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
+            Some(Output {
+                number: id.raw(),
+                scale: info.scale,
+                period,
+                pictures: self.sync.pictures(id),
+                on: self.backend.shows(id),
+            })
         };
         let window = |id| {
             let info = self.xdg.info(id);

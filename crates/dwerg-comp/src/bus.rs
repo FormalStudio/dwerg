@@ -5,13 +5,13 @@ use std::io;
 
 use smithay::reexports::calloop::channel::{self, SyncSender};
 
-use crate::{Error, State};
+use crate::{Error, State, idle::Asked};
 
 /// How many facts wait at most. More of them hold up the thread that brings them and nothing else.
 const WAIT: usize = 16;
 
 /// Something a bus has to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
     /// The session has to be locked.
     Lock,
@@ -19,6 +19,8 @@ pub enum News {
     Sleeps(u64),
     /// It is awake again, or did not sleep after all.
     Woke,
+    /// These are all the programs that ask for something on the buses now.
+    Asked(Vec<Asked>),
 }
 
 /// Brings [`News`] to the compositor, from any thread.
@@ -59,6 +61,7 @@ impl State {
             channel::Event::Msg(News::Lock) => state.lock(),
             channel::Event::Msg(News::Sleeps(night)) => state.goes_to_sleep(night),
             channel::Event::Msg(News::Woke) => state.woke(),
+            channel::Event::Msg(News::Asked(asked)) => state.asked_on_bus(asked),
             channel::Event::Closed => {}
         };
         self.handle.insert_source(news, heard).map_err(|error| Error::Loop(error.to_string()))?;

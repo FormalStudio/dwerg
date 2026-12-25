@@ -101,7 +101,7 @@ fn a_setting_waits_for_a_package_only_until_that_is_done() {
         }
     }
     let reference = dwerg_settings::reference();
-    assert!(reference.contains("| not yet: 2K | "), "{reference}");
+    assert!(reference.contains("| not yet: 3E | "), "{reference}");
     assert!(reference.contains("| at once, not yet for the desktop itself: 2P | "));
 }
 
@@ -158,19 +158,26 @@ fn a_wrong_value_of_any_form_is_written_over_and_reset() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     for record in records() {
         let key = record.key.replace('*', "plain");
-        let (above, last) = key.rsplit_once('.').unwrap();
-        for wrong in [
+        // A list can be at the top of the file, with nothing above it.
+        let (above, last) = key.rsplit_once('.').unzip();
+        let last = last.unwrap_or(&key);
+        let in_above = above.map(|above| {
+            [
+                format!("{above} = {{ {last}.x = 1, {last}.y.z = 2 }}"),
+                format!("{above} = {{ {last} = {{ x.y = 1 }} }}"),
+                format!("[{above}]\n{last}.x = 1\n{last}.y = 2"),
+            ]
+        });
+        let on_top = [
             format!("{key}.x = 1"),
             format!("{key} = {{ x = 1 }} # why"),
-            format!("{above} = {{ {last}.x = 1, {last}.y.z = 2 }}"),
-            format!("{above} = {{ {last} = {{ x.y = 1 }} }}"),
-            format!("[{above}]\n{last}.x = 1\n{last}.y = 2"),
             format!("[{key}]\n# why\nx = 1\ny.z = 2"),
             format!("[{key}.x]\ny = 1"),
             format!("[[{key}]]\nx = 1\n[[{key}]]"),
             format!("{key} = [[1], 'a']"),
             format!("{key} = 1979-05-27"),
-        ] {
+        ];
+        for wrong in on_top.into_iter().chain(in_above.into_iter().flatten()) {
             let text = format!("# Mine\n{wrong}\n[unknown]\nx = 1\n");
             for new in [Some(some(record, &mut random)), None] {
                 fs::write(&file, &text).unwrap();
@@ -194,7 +201,7 @@ fn what_is_no_table_above_a_key_is_never_removed() {
     let mut random = Random(0x2545_f491_4f6c_dd1d);
     for record in records() {
         let key = record.key.replace('*', "plain");
-        let (above, last) = key.rsplit_once('.').unwrap();
+        let Some((above, last)) = key.rsplit_once('.') else { continue };
         for wrong in
             [format!("{above} = 3"), format!("[[{above}]]\n{last} = 'mine'\n[[{above}]]"), format!("{above} = [{{}}]")]
         {

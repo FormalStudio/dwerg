@@ -1,14 +1,17 @@
 //! The compositor's end of D-Bus, on one thread of its own: logind, which asks for the lock and hears of it, and has the
-//! machine sleep. Must never hold up the compositor, and knows nothing of Wayland or a display: only facts pass between the two ([`dwerg_comp::bus`]).
+//! machine sleep, and the names by which programs ask that nothing goes to sleep. Must never hold up the compositor, and
+//! knows nothing of Wayland or a display: only facts pass between the two ([`dwerg_comp::bus`]).
 //!
 //! A bus that is not there, does not answer or goes away costs nothing but what it would have asked for. It is looked for
 //! again after a while.
 #![warn(missing_docs)]
 
 mod logind;
+mod names;
 
 use std::{
-    future::{Future, poll_fn},
+    cell::Cell,
+    future::{Future, pending, poll_fn},
     io,
     pin::pin,
     sync::{
@@ -21,7 +24,7 @@ use std::{
 };
 
 use async_io::{Async, Timer};
-use dwerg_comp::bus::{Bus, Teller};
+use dwerg_comp::bus::{Bus, News, Teller};
 use rustix::{
     event::{EventfdFlags, eventfd},
     fd::OwnedFd,
@@ -36,6 +39,8 @@ const AGAIN: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(60)];
 pub struct Places {
     /// The address of the system bus, or none for the machine's own.
     pub system: Option<String>,
+    /// The same of the session bus.
+    pub user: Option<String>,
     /// logind's name of the session, which `XDG_SESSION_ID` has. The process cannot be asked for it: it runs under the
     /// user's manager, which is in no session.
     pub session: Option<String>,
@@ -88,9 +93,12 @@ async fn woken(event: &Async<OwnedFd>) -> io::Result<()> {
     event.read_with(|event| Ok(rustix::io::read(event, &mut [0; 8]).map(drop)?)).await
 }
 
+fn event() -> io::Result<Async<OwnedFd>> {
+    Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?)
+}
+
 /// Starts the thread. What it hears goes to `teller`.
 pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
-    let event = || Async::new(eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?);
     let (locked, nights, may_sleep) = Default::default();
     let [changed, suspend, power_off] = [event()?, event()?, event()?];
     let facts = Arc::new(Facts { locked, nights, may_sleep, changed, suspend, power_off });
@@ -99,35 +107,55 @@ pub fn start(places: Places, teller: Teller) -> io::Result<Box<dyn Bus>> {
     Ok(Box::new(told))
 }
 
-/// Stays with the bus for as long as the compositor is there.
+/// Stays with both buses for as long as the compositor is there.
 async fn serve(places: &Places, facts: &Facts, teller: &Teller) {
-    let Some(session) = &places.session else {
-        return tracing::warn!("there is no XDG_SESSION_ID, so logind cannot ask for the lock and hears nothing of it");
+    let machine = async {
+        let Some(session) = &places.session else {
+            tracing::warn!("there is no XDG_SESSION_ID, so logind cannot ask for the lock and hears nothing of it");
+            return pending().await;
+        };
+        let system = || places.system.as_deref().map_or_else(Builder::system, Builder::address);
+        stay("logind", system, async |bus, wait| {
+            logind::serve(bus, session, facts, teller, || wait.set(AGAIN[0])).await
+        })
+        .await;
     };
-    let [mut wait, most] = AGAIN;
-    loop {
-        match connect(places.system.as_deref()).await {
-            Ok(bus) => {
-                let ended = beside(&bus, logind::serve(&bus, session, facts, teller, || wait = AGAIN[0])).await;
-                match ended {
-                    Ok(()) => return,
-                    Err(error) => tracing::warn!("logind: {error}"),
-                }
+    let user = async {
+        let own = || places.user.as_deref().map_or_else(Builder::session, Builder::address);
+        let answer = async |bus: &Connection, wait: &Cell<Duration>| {
+            let ended = names::serve(bus, event()?, teller, || wait.set(AGAIN[0])).await;
+            if ended.is_err() {
+                // Whoever asked for something is not heard of any more.
+                teller.tell(News::Asked(Vec::new()));
             }
-            Err(error) => tracing::warn!("no system bus: {error}"),
-        }
-        Timer::after(wait).await;
-        wait = most.min(wait * 2);
-    }
+            ended
+        };
+        stay("the session's bus", own, answer).await;
+    };
+    first(machine, user).await;
 }
 
-async fn connect(address: Option<&str>) -> zbus::Result<Connection> {
-    let builder = match address {
-        Some(address) => Builder::address(address)?,
-        None => Builder::system()?,
-    };
-    // Its own would be one more thread.
-    builder.internal_executor(false).build().await
+/// Does something with a bus, and looks for it again after a while when it is not there or ends. Until that ends without
+/// an error. What it does says when the bus works.
+async fn stay<'a>(
+    what: &str,
+    place: impl Fn() -> zbus::Result<Builder<'a>>,
+    work: impl AsyncFn(&Connection, &Cell<Duration>) -> zbus::Result<()>,
+) {
+    let wait = Cell::new(AGAIN[0]);
+    loop {
+        let done = async {
+            // Its own executor would be one more thread.
+            let bus = place()?.internal_executor(false).build().await?;
+            beside(&bus, work(&bus, &wait)).await
+        };
+        match done.await {
+            Ok(()) => return,
+            Err(error) => tracing::warn!("{what}: {error}"),
+        }
+        Timer::after(wait.get()).await;
+        wait.set(AGAIN[1].min(wait.get() * 2));
+    }
 }
 
 /// Does something with a connection while it reads and writes.

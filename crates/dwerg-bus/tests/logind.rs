@@ -210,7 +210,11 @@ impl Machine {
         // A laptop.
         let outputs = ["640x480+notch=60x20".parse().unwrap()];
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Real)).unwrap();
-        let places = Places { system: Some(address(dir.path())), session: session.map(Into::into) };
+        let places = Places {
+            system: Some(address(dir.path())),
+            user: Some(address(dir.path())),
+            session: session.map(Into::into),
+        };
         compositor.connect_bus(|teller| dwerg_bus::start(places, teller).map(wrap)).unwrap();
         Self { compositor, dir }
     }

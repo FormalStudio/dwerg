@@ -58,12 +58,14 @@ pub enum Layer {
     Drag,
     /// Modal questions with the dimming behind them.
     Dialog,
-    /// The lock, over everything.
+    /// The lock, over the whole session.
     Lock,
+    /// The screensaver, over everything.
+    Saver,
 }
 
 impl Layer {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Background,
         Self::LayerBottom,
         Self::Windows,
@@ -79,6 +81,7 @@ impl Layer {
         Self::Drag,
         Self::Dialog,
         Self::Lock,
+        Self::Saver,
     ];
 
     /// Where a window belongs. In the overview all of them are previews, under the dash and the search.
@@ -245,6 +248,7 @@ impl State {
             self.layers.window_used();
         }
         self.refresh_focus();
+        self.holds_changed();
         self.redraw_all();
     }
 
@@ -325,6 +329,7 @@ mod tests {
             Layer::Banner,
             Layer::Dialog,
             Layer::Lock,
+            Layer::Saver,
         ];
         assert!(order.is_sorted_by(|below, above| below < above), "{order:?}");
         assert!(Layer::ALL.iter().enumerate().all(|(i, layer)| *layer as usize == i));

@@ -102,6 +102,7 @@ impl State {
         self.backend.lock();
         self.lock_captures();
         self.take_hands_off();
+        self.holds_changed();
         self.restart_frames();
         self.cover_changed();
         true
@@ -145,14 +146,16 @@ impl State {
         self.layout_of_lock(false);
         self.shell_desktops().for_each(|to| self.send_question(to));
         self.refresh_focus();
+        self.holds_changed();
         self.redraw_all();
     }
 
     /// What an output shows while the session is locked, for the picture and for what is under a hand alike, back to front.
     /// None while it is not.
     pub(crate) fn locked_nodes(&self, output: OutputId) -> Option<Vec<NodeId>> {
-        let nodes = || self.desktop.layer(output, Layer::Lock).into_iter().chain(self.cursor_node(output)).collect();
-        self.is_locked().then(nodes)
+        let layer = |layer| self.desktop.layer(output, layer);
+        let nodes = || [layer(Layer::Lock), self.cursor_node(output), layer(Layer::Saver)].into_iter().flatten();
+        self.is_locked().then(|| nodes().collect())
     }
 
     /// Whether an output has yet to show the lock, and may not rest before it does.
@@ -175,7 +178,8 @@ impl State {
         covers.shown.remove(&output);
         if covers.put_out.contains(&output) {
             self.after(REFUSES, move |state| {
-                if state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output)) {
+                let put_out = state.lock.covers.as_mut().is_some_and(|covers| covers.put_out.remove(&output));
+                if put_out && !state.is_dark(output) {
                     state.power(output, true);
                 }
             });
