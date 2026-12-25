@@ -140,18 +140,22 @@ fn a_workspace_takes_its_tiles_along_as_fast_as_the_fingers_were() {
 
 #[test]
 fn the_end_comes_back_from_a_flick_without_going_past() {
-    let mut tiles = strip(&["1280x800@60"], 6, 4);
-    fingers(&tiles.desk);
-    let mut ways = on_by(&tiles, 40., 12, 5);
-    lift(&tiles.desk);
-    let lifted = ways.len();
-    ways.extend(after(&tiles, 40, 5));
-    // It is pulled to the left, and never lies further to the right than where it rests.
-    assert!(ways[lifted - 1] < -80., "{ways:?}");
-    assert!(ways[lifted..].iter().all(|x| *x <= 0.5), "{ways:?}");
-    assert!((ways[lifted] - ways[lifted - 1]).abs() < 40., "{ways:?}");
-    assert_eq!(ways.last(), Some(&0.));
-    assert!(is_in_front(&mut tiles));
+    // Lifted right behind the end, where the fingers still have their whole speed, and further out.
+    for frames in [7, 12] {
+        let mut tiles = strip(&["1280x800@60"], 6, 4);
+        fingers(&tiles.desk);
+        let mut ways = on_by(&tiles, 40., frames, 5);
+        lift(&tiles.desk);
+        let lifted = ways.len();
+        ways.extend(after(&tiles, 40, 5));
+        // It is pulled to the left, and never lies further to the right than where it rests.
+        assert!(ways[lifted - 1] < -70., "{ways:?}");
+        assert!(ways[lifted..].iter().all(|x| *x <= 0.5), "{ways:?}");
+        // With the speed in the strip as well as in its workspace it would hardly turn round in the first frame.
+        assert!((10. ..40.).contains(&(ways[lifted] - ways[lifted - 1])), "{ways:?}");
+        assert_eq!(ways.last(), Some(&0.));
+        assert!(is_in_front(&mut tiles));
+    }
 }
 
 #[test]
@@ -239,13 +243,16 @@ fn the_end_that_is_pulled_during_a_switch_gives_way_from_where_it_is_seen() {
     tiles.shell.sync();
     tiles.rest();
     tiles.use_window(3);
-    tiles.desk.advance(ms(48));
+    tiles.desk.advance(FRAME);
     fingers(&tiles.desk);
-    // Almost at the end.
-    on_by(&tiles, 95., 2, 4);
-    let ways = on_by(&tiles, 10., 10, 5);
-    let steps = steps(&ways);
-    assert!(steps.iter().all(|step| step.abs() < 130.), "{ways:?} {steps:?}");
+    // At the end of the strip, while the workspace has some way to go.
+    for _ in 0..2 {
+        tiles.desk.swipe(Swipe::Move { x: -230., y: 0. });
+        tiles.desk.advance(FRAME);
+    }
+    let ways = on_by(&tiles, 5., 6, 5);
+    assert!(steps(&ways).iter().all(|step| step.abs() < 17.), "{ways:?}");
+    assert!(ways[0] < 340., "it is there at once: {ways:?}");
     lift(&tiles.desk);
     assert_at_rest(&tiles);
     assert!(is_in_front(&mut tiles));
@@ -404,6 +411,11 @@ fn a_dialog_that_is_kept_in_sight_stays_there() {
             place(&tiles.desk, 6),
             frames.iter().map(|frame| across(frame, 6)).collect::<Vec<_>>()
         );
+        fingers(&tiles.desk);
+        let held = on_by(&tiles, 20., 9, 6);
+        assert!(held.iter().all(|x| *x == was.0), "{state:?} goes with the fingers: {was:?} {held:?}");
+        lift(&tiles.desk);
+        tiles.rest();
         tiles.model.set_window_state(6, state, 0);
         tiles.shell.sync();
     }
