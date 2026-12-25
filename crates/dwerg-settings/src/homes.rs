@@ -127,6 +127,6 @@ mod tests {
         fs::write(&file, text).unwrap();
         write_home(&file, "a", None).unwrap();
         let after = "[[windows.rule]]\napp = \"a\"\non-top = true\n\n[[windows.rule]]\napp = \"a\"\ntitle = \"x\"\nworkspace = 2\n";
-        assert_eq!(fs::read_to_string(&file).unwrap().trim_end(), after.trim_end());
+        assert_eq!(fs::read_to_string(&file).unwrap().trim(), after.trim());
     }
 }

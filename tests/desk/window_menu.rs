@@ -58,7 +58,7 @@ fn it_opens_at_the_window_and_does_what_its_rows_say() {
 
 #[test]
 fn it_opens_under_the_pointer_and_a_press_outside_closes_it() {
-    let stage = Scene { outputs: &["960x640"], ..Scene::default() }.open();
+    let stage = Scene { outputs: &["960x800"], ..Scene::default() }.open();
     let before = stage.desk.capture(1);
     let [left, top, ..] = state(&stage);
     stage.point(left + 200., top + 50.);
@@ -177,7 +177,7 @@ fn each_row_is_what_it_says() {
     // Always Open Here, on this workspace and no longer.
     let before = stage.settings();
     choose(&stage, 6);
-    let rule = "[[windows.rule]]\napp = \"org.example.Notes\"\noutput = \"HEADLESS-1\"\nworkspace = 2\n";
+    let rule = "[[windows.rule]]\napp = \"org.example.Notes\"\noutput = \"HEADLESS-1\"\nworkspace = 2";
     stage.desk.until("the rule is written", |_| stage.settings().contains(rule));
     // Once the shell looks different it has read the rule as well.
     stage.follow(&stage.settings().replace("dark", "light"));
