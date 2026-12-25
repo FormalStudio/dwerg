@@ -24,8 +24,7 @@ use wayland_protocols::wp::{
 };
 
 use crate::{
-    away::{moves, switch},
-    seat::{OTHER, OURS, Painter, Seat, run, terminal, until},
+    seat::{OTHER, OURS, Painter, Seat, moves, run, switch, terminal, until},
     uinput::{Device, KEY, REL, STEP},
     vkms::Card,
 };
