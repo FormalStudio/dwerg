@@ -2,6 +2,7 @@
 //! the layout, and is the compositor's to find out.
 
 mod devices;
+mod gnome;
 mod table;
 
 use std::{collections::BTreeMap, fmt, iter, str::FromStr};
@@ -13,9 +14,12 @@ use serde::{
 };
 use toml::Value;
 
-use crate::record::{About, Choice, Field, Form, Kind, Level, More, Page, Plugin, Setting, choices, table};
+use crate::record::{
+    About, Choice, Field, Form, Import, Kind, Level, More, Page, Plugin, Setting, Waits, choices, table,
+};
 
 pub use devices::*;
+pub(crate) use gnome::{command, layouts};
 
 /// Something that a key, a gesture or a click can have the desktop do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -183,6 +187,11 @@ impl Action {
         let steps = ["volume-up", "volume-down", "brightness-up", "brightness-down", "keyboard-light-up"];
         matches!(self, Self::ZoomIn | Self::ZoomOut)
             || matches!(self, Self::Tell(name) if name == "keyboard-light-down" || steps.iter().any(|step| name.starts_with(step)))
+    }
+
+    /// Its shortcuts from what GNOME has under the names of its record, or nothing if one of them can not be had.
+    pub(crate) fn gnomes_shortcuts(self, said: &[Option<&Value>]) -> Option<Value> {
+        gnome::shortcuts(self.row()?, said)
     }
 
     /// GNOME's keys for it.
@@ -487,19 +496,32 @@ impl Serialize for Keys {
 
 impl Setting for Keys {
     fn kind() -> Kind {
-        fn field<T: Setting>(name: &str, label: &'static str, help: &'static str, plugin: Plugin) -> Field {
-            let more = More { words: "shortcut key binding hotkey", plugin, ..More::NONE };
+        fn field<T: Setting>(name: &str, label: &'static str, help: &'static str, more: More) -> Field {
+            let more = More { words: "shortcut key binding hotkey", ..more };
             let about = Some(About { page: Page::Keyboard, level: Level::Shown, label, more });
             Field { name: name.to_owned(), help, form: Form::of::<T>(), about }
         }
+        let of_super = |import: Import| {
+            let gnome = &["org.gnome.mutter overlay-key"];
+            More { plugin: Plugin::Never, gnome, import: Some(import), ..More::NONE }
+        };
+        let commands = More {
+            plugin: Plugin::Never,
+            gnome: &["org.gnome.settings-daemon.plugins.media-keys custom-keybindings"],
+            ..More::NONE
+        };
         let tap = "What Super does when it is pressed and let go with nothing in between.";
         let right = "The same for the right one, when that is something else.";
         let own = [
-            field::<Tap>(SUPER, "Super", tap, Plugin::Never),
-            field::<Tap>(SUPER_RIGHT, "Right Super", right, Plugin::Never),
-            field::<Vec<KeyCommand>>(COMMAND, "Commands", "Programs with a key.", Plugin::Never),
+            field::<Tap>(SUPER, "Super", tap, of_super(|said| gnome::super_tap(false, said))),
+            field::<Tap>(SUPER_RIGHT, "Right Super", right, of_super(|said| gnome::super_tap(true, said))),
+            field::<Vec<KeyCommand>>(COMMAND, "Commands", "Programs with a key.", commands),
         ];
-        let of = |row: &table::Row| field::<Vec<Shortcut>>(row.name, row.label, "Its shortcuts.", Plugin::Read);
+        let of = |row: &table::Row| {
+            let more =
+                More { plugin: Plugin::Read, gnome: row.gnome.names, waits: row.waits.map(Waits::For), ..More::NONE };
+            field::<Vec<Shortcut>>(row.name, row.label, "Its shortcuts.", more)
+        };
         Kind::Table(own.into_iter().chain(table::ROWS.iter().map(of)).collect())
     }
 }
@@ -599,7 +621,12 @@ table! {
     pub struct Keyboard {
         /// The layouts, the first one in use at the start, or the system's. Four count, which is as many as XKB takes.
         pub layouts: Vec<KeyboardLayout> = Vec::new() => Keyboard / Shown: "Layouts" {
-            words: "input sources language", plugin: Plugin::Read,
+            words: "input sources language", plugin: Plugin::Read, gnome: &["org.gnome.desktop.input-sources sources"],
+            // Where all are input methods there is none to take.
+            import: Some(|said| match (layouts(said[0]?), said[0]?.as_array()?.is_empty()) {
+                (layouts, false) if layouts.is_empty() => None,
+                (layouts, _) => Some(layouts.into()),
+            }),
         },
         /// Whether each window has its own layout.
         pub layout_per_window: bool = false => Keyboard / Shown: "Layout for Each Window" {
@@ -619,9 +646,21 @@ table! {
             range: Some((100., 2000.)), unit: "ms", gnome: &["org.gnome.desktop.peripherals.keyboard delay"],
         },
         /// How often it types in a second.
-        pub repeat_rate: u32 = 33 => Keyboard / Shown: "Repeat Speed" { range: Some((1., 200.)), unit: "per second" },
+        pub repeat_rate: u32 = 33 => Keyboard / Shown: "Repeat Speed" {
+            range: Some((1., 200.)), unit: "per second", words: "rate interval",
+            gnome: &["org.gnome.desktop.peripherals.keyboard repeat-interval"],
+            // The time between two.
+            import: Some(|said| Some(((1000. / said[0]?.as_integer()? as f64).round() as i64).into())),
+        },
         /// Num Lock when the session begins.
-        pub num_lock: NumLock = NumLock::Remember => Keyboard / Advanced: "Num Lock at Login",
+        pub num_lock: NumLock = NumLock::Remember => Keyboard / Advanced: "Num Lock at Login" {
+            gnome: &[
+                "org.gnome.desktop.peripherals.keyboard remember-numlock-state",
+                "org.gnome.desktop.peripherals.keyboard numlock-state",
+            ],
+            // The second one is how it was last, and nobody's choice.
+            import: Some(|said| Some(if said[0].and_then(Value::as_bool) == Some(false) { "off" } else { "remember" }.into())),
+        },
     }
 }
 

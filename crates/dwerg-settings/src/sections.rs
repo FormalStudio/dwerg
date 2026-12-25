@@ -1,10 +1,16 @@
 //! The sections of the file whose settings need no more than a line each.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use toml::Value;
 
 use crate::{
+    font, gnome,
     keys::{HotCorner, SCROLL},
-    record::{Applies, Colour, Plugin, choices, table},
+    record::{Applies, Colour, Either, Plugin, Waits, choices, table},
 };
 
 fn list(items: &[&str]) -> Vec<String> {
@@ -17,6 +23,34 @@ table! {
         /// Whether the desktop and its apps are light or dark.
         pub style: Scheme = Scheme::Light => Appearance / Shown: "Style" {
             words: "dark night light theme mode", gnome: &["org.gnome.desktop.interface color-scheme"],
+            import: Some(|said| Some(if said[0]?.as_str()? == "prefer-dark" { "dark" } else { "light" }.into())),
+        },
+        /// The colour of what is chosen, turned on or suggested: one of GNOME's, one like `#4385be`, the wallpaper's or
+        /// the theme's.
+        pub accent: Either<Accent, Colour> = Either::This(Accent::Blue) => Appearance / Shown: "Accent Color" { waits: Some(Waits::Partly("2P", "the desktop itself")),
+            words: "highlight colour", gnome: &["org.gnome.desktop.interface accent-color"],
+            // The names that only Dwerg has are none of GNOME's.
+            import: Some(|said| said[0].filter(|name| !["wallpaper", "theme"].map(Some).contains(&name.as_str())).cloned()),
+        },
+        /// The picture behind the windows, or a colour like `#36363a`, or Dwerg's own.
+        pub wallpaper: Option<Picture> = None => Appearance / Shown: "Wallpaper" {
+            words: "background picture desktop image colour",
+            gnome: &[
+                "org.gnome.desktop.background picture-uri",
+                "org.gnome.desktop.background picture-options",
+                "org.gnome.desktop.background primary-color",
+            ],
+            import: Some(background),
+        },
+        /// The one in the dark style, or the same.
+        pub wallpaper_dark: Option<Picture> = None => Appearance / Shown: "Wallpaper in the Dark Style" {
+            words: "background picture desktop image night",
+            gnome: &[
+                "org.gnome.desktop.background picture-uri-dark",
+                "org.gnome.desktop.background picture-options",
+            ],
+            // A colour is that of both styles.
+            import: Some(|said| if is_plain(said[1]) { None } else { picture(said[0]?) }),
         },
         /// How much what is behind a popup or a see-through part of a window is blurred, from 0 for not at all to 1.
         pub blur: f64 = 1. => Appearance / Shown: "Blur" { range: Some((0., 1.)), words: "transparency glass" },
@@ -36,6 +70,19 @@ table! {
         pub icons: String = "Adwaita".into() => Appearance / Shown: "Icons" {
             words: "theme", gnome: &["org.gnome.desktop.interface icon-theme"],
         },
+        /// The theme of the sounds that apps play, by the name of its folder.
+        pub sounds: String = "freedesktop".into() => Sound / Shown: "Sound Theme" {
+            words: "alert event", gnome: &["org.gnome.desktop.sound theme-name"],
+        },
+        /// Whether apps play a sound when something happens.
+        pub event_sounds: bool = true => Sound / Shown: "Event Sounds" {
+            words: "alert beep", gnome: &["org.gnome.desktop.sound event-sounds"],
+        },
+        /// The theme of GTK 3's apps, by the name of its folder. The dark style takes the one of this name and `-dark`.
+        pub gtk3_theme: String = "adw-gtk3".into() => Appearance / Advanced: "GTK 3 Theme" {
+            words: "legacy applications", gnome: &["org.gnome.desktop.interface gtk-theme"],
+            import: Some(|said| Some(said[0]?.as_str()?.trim_end_matches("-dark").into())),
+        },
     }
 
     /// How things move.
@@ -43,15 +90,42 @@ table! {
         /// No motion that is only for show.
         pub reduced: bool = false => Accessibility / Shown: "Reduce Motion" {
             words: "animations effects", gnome: &["org.gnome.desktop.interface enable-animations"], plugin: Plugin::Read,
+            import: Some(|said| Some((!said[0]?.as_bool()?).into())),
         },
     }
 
     /// Text.
     pub struct Fonts {
+        /// The font of windows and of the desktop, and its size in points.
+        pub interface: String = "Adwaita Sans 11".into() => Appearance / Shown: "Interface Text" {
+            words: "font typeface", gnome: &["org.gnome.desktop.interface font-name"],
+        },
+        /// The font of documents.
+        pub document: String = "Adwaita Sans 12".into() => Appearance / Shown: "Document Text" {
+            words: "font typeface", gnome: &["org.gnome.desktop.interface document-font-name"],
+        },
+        /// The font of terminals and code, whose letters are all as wide.
+        pub monospace: String = "Adwaita Mono 11".into() => Appearance / Shown: "Monospace Text" {
+            words: "font typeface terminal code", gnome: &["org.gnome.desktop.interface monospace-font-name"],
+        },
         /// How much larger than its set size all text is.
         pub scale: f64 = 1. => Appearance / Shown: "Text Size" {
             range: Some((0.5, 3.)), words: "large scaling factor",
             gnome: &["org.gnome.desktop.interface text-scaling-factor"],
+        },
+        /// How much letters are moved onto the pixels.
+        pub hinting: Hinting = Hinting::Slight => Appearance / Advanced: "Hinting" {
+            words: "font sharp", gnome: &["org.gnome.desktop.interface font-hinting"],
+        },
+        /// How the edges of letters are smoothed.
+        pub antialiasing: Antialiasing = Antialiasing::Greyscale => Appearance / Advanced: "Antialiasing" {
+            words: "font smooth subpixel rgba", gnome: &["org.gnome.desktop.interface font-antialiasing"],
+            import: Some(|said| Some(match said[0]?.as_str()? {
+                "none" => "none",
+                "grayscale" => "greyscale",
+                "rgba" => "subpixel",
+                _ => return None,
+            }.into())),
         },
     }
 
@@ -68,6 +142,10 @@ table! {
         /// Its items up to the edge where a line of text ends.
         pub right: Vec<String> = list(&["plugins", "tray", "indicators", "input", "status"]) => Bar / Shown: "End" {
             words: "top panel items right", plugin: Plugin::Read,
+        },
+        /// How full the battery is, as a number.
+        pub battery_percentage: bool = false => Power / Shown: "Show Battery Percentage" { waits: Some(Waits::For("2M")),
+            words: "bar top panel", gnome: &["org.gnome.desktop.interface show-battery-percentage"],
         },
     }
 
@@ -89,6 +167,10 @@ table! {
         pub seconds: bool = false => Region / Shown: "Seconds in the Bar" {
             words: "clock", gnome: &["org.gnome.desktop.interface clock-show-seconds"],
         },
+        /// The number of the week in the calendar.
+        pub week_numbers: bool = false => Region / Shown: "Week Numbers" { waits: Some(Waits::For("2F")),
+            words: "calendar", gnome: &["org.gnome.desktop.calendar show-weekdate"],
+        },
     }
 
     /// The dash of the overview, and the dock it becomes on the desktop.
@@ -97,6 +179,10 @@ table! {
         pub pinned: Vec<String> = ["Epiphany", "Calendar", "Music", "Nautilus", "Software", "TextEditor"]
             .map(|app| format!("org.gnome.{app}")).into() => Bar / Shown: "Pinned Apps" {
             words: "dash favourites favorites launcher", gnome: &["org.gnome.shell favorite-apps"], plugin: Plugin::Read,
+            import: Some(|said| {
+                let app = |app: &Value| Some(app.as_str()?.trim_end_matches(".desktop").into());
+                said[0]?.as_array()?.iter().map(app).collect::<Option<Vec<Value>>>().map(Value::from)
+            }),
         },
         /// What a click on an app does.
         pub click: Click = Click::Focus => Bar / Shown: "Click on an App" { words: "dash launch new instance" },
@@ -115,6 +201,7 @@ table! {
         /// The corner of a display that opens it when the pointer is pushed into it.
         pub hot_corner: HotCorner = HotCorner::TopLeft => Workspaces / Shown: "Hot Corner" {
             words: "activities pointer edge", gnome: &["org.gnome.desktop.interface enable-hot-corners"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "top-left" } else { "off" }.into())),
         },
     }
 
@@ -130,6 +217,8 @@ table! {
     pub struct App {
         /// Whether its windows are games. Without it that is told from what is known of them.
         pub game: Option<bool> = None => Apps / Advanced: "Is a Game" { words: "gaming fullscreen" },
+        /// Whether its windows get round corners where they draw square ones. Without it, as all windows.
+        pub round_corners: Option<bool> = None => Apps / Advanced: "Round Corners" { waits: Some(Waits::For("2N")), words: "shadow frame" },
         /// Whether the pointer stays on its screen while it is fullscreen and in use. Without it that is so for a game.
         pub hold_pointer: Option<bool> = None => Apps / Advanced: "Keep the Pointer on Its Screen" {
             words: "game mouse confine fullscreen",
@@ -156,6 +245,54 @@ choices! {
         Dark = "dark": "Dark",
     }
 
+    /// A colour for what is chosen, by its name.
+    pub enum Accent {
+        /// GNOME's.
+        Blue = "blue": "Blue",
+        /// GNOME's.
+        Teal = "teal": "Teal",
+        /// GNOME's.
+        Green = "green": "Green",
+        /// GNOME's.
+        Yellow = "yellow": "Yellow",
+        /// GNOME's.
+        Orange = "orange": "Orange",
+        /// GNOME's.
+        Red = "red": "Red",
+        /// GNOME's.
+        Pink = "pink": "Pink",
+        /// GNOME's.
+        Purple = "purple": "Purple",
+        /// GNOME's.
+        Slate = "slate": "Slate",
+        /// The strongest colour of the picture.
+        Wallpaper = "wallpaper": "From the Wallpaper",
+        /// The theme's own.
+        Theme = "theme": "From the Theme",
+    }
+
+    /// How much letters are moved onto the pixels.
+    pub enum Hinting {
+        /// Not at all.
+        None = "none": "None",
+        /// Up and down only.
+        Slight = "slight": "Slight",
+        /// Between the two others.
+        Medium = "medium": "Medium",
+        /// Both ways.
+        Full = "full": "Full",
+    }
+
+    /// How the edges of letters are smoothed.
+    pub enum Antialiasing {
+        /// Not at all.
+        None = "none": "None",
+        /// In greys.
+        Greyscale = "greyscale": "Standard",
+        /// With the three colours of a pixel.
+        Subpixel = "subpixel": "Subpixel",
+    }
+
     /// How many hours the clock counts to.
     pub enum Hours {
         /// 0 to 23.
@@ -172,5 +309,83 @@ choices! {
         FocusOrMinimise = "focus-or-minimise": "Go to Its Window or Minimize It",
         /// Opens another window.
         NewWindow = "new-window": "Open a New Window",
+    }
+}
+
+impl Fonts {
+    /// The family of the interface font.
+    pub fn family(&self) -> Option<String> {
+        Some(font::read(&self.interface).0).filter(|family| !family.is_empty())
+    }
+
+    /// How large the text of the interface is beside GNOME's 11 points.
+    pub fn text_scale(&self) -> f64 {
+        self.scale * font::read(&self.interface).1.unwrap_or(11.) / 11.
+    }
+}
+
+impl Appearance {
+    /// What is behind the windows in the style that there is now, or nothing for Dwerg's own.
+    pub fn picture(&self) -> Option<&Picture> {
+        let dark = self.wallpaper_dark.as_ref().filter(|_| self.style == Scheme::Dark);
+        dark.or(self.wallpaper.as_ref())
+    }
+}
+
+/// What can be behind the windows: one colour, or a picture.
+pub type Picture = Either<Colour, PathBuf>;
+
+/// The endings of the files that the compositor reads. GNOME has others too, such as a list of pictures in XML.
+pub const PICTURES: [&str; 5] = ["jpg", "jpeg", "png", "webp", "jxl"];
+
+/// The file of an address, if it can be shown.
+fn picture(address: &Value) -> Option<Value> {
+    let path = gnome::address(address.as_str()?)?;
+    let ending = Path::new(&path).extension()?.to_str()?.to_lowercase();
+    PICTURES.contains(&&*ending).then(|| path.into())
+}
+
+/// Whether GNOME shows a colour in place of the picture.
+fn is_plain(options: Option<&Value>) -> bool {
+    options.and_then(Value::as_str) == Some("none")
+}
+
+/// GNOME's wallpaper: its address, how it fills the display, and the colour that is there without one.
+fn background(said: &[Option<&Value>]) -> Option<Value> {
+    if !is_plain(said[1]) {
+        return picture(said[0]?);
+    }
+    // GNOME's own, where the user has set none.
+    let colour = said[2].map_or(Some("#023c88"), Value::as_str)?;
+    // Each part can be written with four digits as well.
+    let digits = colour.strip_prefix('#').filter(|digits| digits.is_ascii())?;
+    match digits.len() {
+        6 => Some(colour.into()),
+        12 => Some(format!("#{}{}{}", &digits[..2], &digits[4..6], &digits[8..10]).into()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::read;
+
+    #[test]
+    fn the_dark_picture_is_for_the_dark_style_alone() {
+        for (style, dark, wanted) in [
+            ("light", "wallpaper-dark = '/night'", Some("/day")),
+            ("dark", "wallpaper-dark = '/night'", Some("/night")),
+            ("dark", "", Some("/day")),
+        ] {
+            let settings = read(&format!("[appearance]\nstyle = '{style}'\nwallpaper = '/day'\n{dark}"));
+            assert_eq!(settings.appearance.picture(), wanted.map(|path| Either::That(path.into())).as_ref());
+        }
+        let night = read("[appearance]\nwallpaper-dark = '/night'");
+        assert_eq!(night.appearance.picture(), None);
+        let Some(Either::This(colour)) = read("appearance.wallpaper = '#36363a'").appearance.wallpaper.clone() else {
+            unreachable!("a colour is no path")
+        };
+        assert_eq!((colour.as_str(), colour.rgba()), ("#36363a", [0x36, 0x36, 0x3a, 255]));
     }
 }

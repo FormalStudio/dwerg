@@ -95,7 +95,7 @@ fn the_keyboard_goes_from_the_entry_to_the_dash_and_back_with_a_letter() {
     stage.key(ESCAPE);
     stage.key(TAB);
     stage.key(ENTER);
-    assert!(stage.started("Browser"));
+    stage.starts("Browser");
     stage.overview(1);
     assert!(stage.desk.capture(1) == rest, "no ring the next time");
     stage.write(&[N, O]);

@@ -12,6 +12,8 @@ the settings are in [gnome-complaints.md](../research/gnome-complaints.md), what
 4. **One record per setting, in code** (`dwerg-settings`): key, type and range, default, level, page, label, search words, GNOME's name
    for the import, unit, when a change is seen, and what a plugin may do (`set`, `read`, `never`). The file's checks, the Settings app's controls, its search, the reference for users and the
    permission dialog are all made from that record. A setting that is missing in one of them cannot exist.
+5. **No control pretends.** A setting that nothing acts on yet says so in its record (`waits`), with the package that will, for all of it or for a part. The
+   reference shows it, and Settings shows such a control greyed out with "Not yet". A test fails when the package is done and the record still waits.
 
 ## Where a value comes from
 
@@ -71,6 +73,34 @@ what was read it goes back and the change is made again on top of it. Two gaps a
 rename, and an editor that opened the file before ours took its place and writes more than ten milliseconds after.
 What a crash in the middle leaves is tidied up at the next login: files of ours go, and one that another program had saved is kept beside the settings as
 `settings-recovered-1.toml`, which is told.
+
+### GTK's apps, and GNOME afterwards
+
+GTK reads its fonts, theme, cursor and title bar buttons from GNOME's own keys in dconf. They are the user's GNOME too, so **Dwerg only borrows them, and GNOME is as it was
+after every session**:
+
+* Only what the user or a plugin has set here is written there, 20 keys at most. A default is not, so what is set in GNOME stays until it is set here as well.
+* What a key had, or that it had nothing, is in `~/.local/state/dwerg/gnome-before.toml` and on the disk before anything is written into it. A shell that starts again
+  finds it there and does not take Dwerg's value for the user's.
+* A key goes back when its line leaves the file, and all of them at the end of the session. `dwerg-give-back` does that: the session's leader runs it when it stops, for
+  whatever reason, and after a power cut an autostart entry does at the next login into any other desktop. It ends at once when nothing is borrowed or a session of Dwerg's still runs.
+* A key that has neither what Dwerg wrote nor what it had before was changed by somebody else, and stays. One that still has the old value gets it once more: what a shell sent before it
+  died can be on its way yet, and the service writes in the order in which it was told.
+* `dconf` has five seconds. What went wrong is told, and tried once again ten seconds later. A value that `dconf` does not take stays in the ledger alone, and the others go back.
+* A key that the administrator has locked is left out, and told once.
+* A theme is named only when it is installed. A font's hinting and smoothing need `font-rendering = 'manual'` beside them, which goes with them and only then.
+* Nothing is written outside of a session of Dwerg's, such as by a shell in a window or in a test.
+
+`just gnome` runs the tests of this with the real `dconf`, on a bus of its own in a container.
+
+**The import** (`dwerg-import`) reads what the user has set in GNOME and what the distribution has set in place of GNOME's defaults, prints it as a settings file, and names
+what is not taken over. With `--write` it prints each key that changes and then writes only what the file says nothing of. What it writes is the user's own from then on:
+a shortcut from GNOME comes before a plugin's and before that of an action nobody touched.
+
+* A shortcut set in GNOME takes the place of the one here. Where GNOME has a second name for the keys that a keyboard has for it (`volume-up-static`), those stay. If one of an action's shortcuts can not be had, all of them are named and none is written.
+* Shortcuts that an extension wrote are nobody's choice, as those of Tiling Assistant. One of an action that Dwerg has not is named only if it had a key.
+* `switch-applications` and `switch-windows` are named and not taken over: they say what Alt+Tab goes through, which is `switcher.alt-tab`.
+* Of the input sources the first four layouts are taken. Input methods are not, and are named.
 
 ## The settings
 
@@ -248,7 +278,7 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `appearance.colours.<token>` | colour | the theme's | f | X O | |
 | `appearance.radius` | 0 to 2, a factor | 1 | a | X | |
 | `appearance.blur` | 0 to 1 | 1 **new** | s | X I | |
-| `appearance.wallpaper`, `.wallpaper-dark` | file | ours | s | S | |
+| `appearance.wallpaper`, `.wallpaper-dark` | file (JPEG, PNG, WebP, JPEG XL) or a colour | ours | s | S | |
 | `appearance.wallpaper-fit` | `"fill"`, `"fit"`, `"centre"`, `"tile"`, `"span"` | `"fill"` | s | T | |
 | `appearance.icons`, `.cursor`, `.cursor-size` | name, name, px | ours, ours, 24 | s | T G O | |
 | `appearance.sounds`, `.event-sounds` | name, switch | freedesktop, true | s | T S | |

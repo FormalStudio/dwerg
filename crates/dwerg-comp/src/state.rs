@@ -1,7 +1,7 @@
 use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
 
 use dwerg_scene::Scene;
-use dwerg_settings::Settings;
+use dwerg_settings::{Settings, Watch};
 use smithay::{
     reexports::{
         calloop::{EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic},
@@ -26,6 +26,7 @@ use crate::{
     protocols::Protocols,
     ready::Ready,
     seat::Seats,
+    settings,
     shell::Shell,
     shell_process::ShellProcess,
     surface::Surfaces,
@@ -62,10 +63,12 @@ pub struct Options {
     pub shell: Vec<OsString>,
     /// Whether to draw the pointer. A backend in a window of another compositor has that one's.
     pub pointer: bool,
-    /// The picture behind the windows, or none for a plain colour.
+    /// The picture behind the windows while the settings name none, or none for a plain colour.
     pub wallpaper: Option<PathBuf>,
-    /// The settings to begin with.
-    pub settings: Settings,
+    /// The user's settings file, which is followed, or none for the defaults.
+    pub settings: Option<PathBuf>,
+    /// Where what is in effect is kept, for a start at which that file has a mistake.
+    pub kept: Option<PathBuf>,
     /// The path of the test control socket.
     #[cfg(feature = "test-control")]
     pub control: Option<PathBuf>,
@@ -151,6 +154,7 @@ impl State {
         if !same_theme {
             self.cursor_theme_changed();
         }
+        self.show_wallpaper();
         self.blur_changed();
         self.show_backdrops();
         self.redraw_all();
@@ -169,6 +173,7 @@ pub struct Compositor {
     event_loop: EventLoop<'static, State>,
     state: State,
     socket: String,
+    _settings: Option<Watch>,
 }
 
 impl Compositor {
@@ -207,7 +212,11 @@ impl Compositor {
 
         let backend = backend(&handle)?;
         let access = Access::new(&dh);
-        let settings = Arc::new(options.settings);
+        let (settings, watch) = match &options.settings {
+            Some(file) => settings::follow(file, options.kept, &handle).map_err(|e| failed(&e))?,
+            None => Default::default(),
+        };
+        let settings = Arc::new(settings);
         let mut scene = Scene::new();
         let desktop = DesktopState::new(&mut scene);
         let mut state = State {
@@ -247,7 +256,7 @@ impl Compositor {
         }
         state.start_shell(&options.shell, &name)?;
         state.be_ready_soon();
-        Ok(Self { event_loop, state, socket: name })
+        Ok(Self { event_loop, state, socket: name, _settings: watch })
     }
 
     /// The name of the Wayland socket.

@@ -20,6 +20,7 @@ use rustix::{
 
 use crate::{
     Mistake, Origin, Settings,
+    parse::parse,
     read::{Unread, keep, read_settings, settings, text},
     write::tidy,
 };
@@ -29,6 +30,8 @@ const QUIET: Duration = Duration::from_millis(50);
 const LONGEST: Duration = Duration::from_secs(1);
 /// How long a file has to be away or empty before the settings are the defaults: some editors take it away first.
 pub(crate) const GONE: Duration = Duration::from_millis(300);
+/// How often in that time it is looked at again, and one that is no TOML any more too: it may be half written.
+const LOOKS: u32 = 3;
 /// How long after an error it is tried again, which is twice as long after each one up to the longest.
 const AGAIN: Duration = Duration::from_millis(250);
 const LAST_AGAIN: Duration = Duration::from_secs(60);
@@ -127,6 +130,8 @@ struct Files {
     names: BTreeMap<i32, BTreeSet<OsString>>,
     /// Whether the file said something when it was read last.
     said: bool,
+    /// Whether it was a text that can be read, then.
+    whole: bool,
     /// How long it is until the next try, while something is in the way that no event tells the end of.
     again: Option<Duration>,
 }
@@ -135,7 +140,7 @@ impl Files {
     fn new(file: &Path) -> io::Result<Self> {
         let file = std::path::absolute(file)?;
         // It may be that nobody could read it, so until it was read here it is taken for one that said something.
-        let mut files = Self { file, inotify: None, names: BTreeMap::new(), said: true, again: None };
+        let mut files = Self { file, inotify: None, names: BTreeMap::new(), said: true, whole: true, again: None };
         let followed = files.follow();
         files.tried(followed.err());
         Ok(files)
@@ -201,6 +206,7 @@ impl Files {
             return None;
         }
         let end = Instant::now() + LONGEST;
+        let mut looks = 0;
         loop {
             loop {
                 match self.wait(stop, Some(Instant::now() + QUIET)) {
@@ -212,14 +218,25 @@ impl Files {
             let followed = self.follow();
             let text = text(&self.file);
             let says = text.as_ref().map_or(true, |text| !text.trim().is_empty());
-            if self.said && !says && Instant::now() < end {
-                match self.wait(stop, Some(Instant::now() + GONE)) {
-                    Woken::Changed => continue,
-                    Woken::Stopped => return None,
-                    Woken::Late => {}
+            let whole = match &text {
+                Ok(text) => parse(text).is_ok(),
+                // The end can be in the middle of a letter.
+                Err(unread) => unread.error.kind() != io::ErrorKind::InvalidData,
+            };
+            // Also after the longest time: who writes without a pause may just have emptied it.
+            if (self.said && !says || self.whole && !whole) && looks < LOOKS {
+                looks += 1;
+                let next = Instant::now() + GONE / LOOKS;
+                loop {
+                    match self.wait(stop, Some(next)) {
+                        Woken::Changed => {}
+                        Woken::Stopped => return None,
+                        Woken::Late => break,
+                    }
                 }
+                continue;
             }
-            self.said = says;
+            (self.said, self.whole) = (says, whole);
             // The system's own errors can pass without an event, unlike what is wrong with the file.
             let system = |unread: &Unread| unread.error.raw_os_error().map(io::Error::from_raw_os_error);
             self.tried(followed.err().or_else(|| system(text.as_ref().err()?)));
@@ -568,6 +585,36 @@ mod tests {
         assert!(files.matters().unwrap(), "the link is another one");
         fs::write(path("two/settings.toml"), blur(0.1)).unwrap();
         assert!(files.matters().unwrap(), "and what is in the other folder counts");
+    }
+
+    #[test]
+    fn a_file_that_is_written_in_two_steps_is_told_once_and_one_that_stays_half_is_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.9)).unwrap();
+        let (_, told, _watch) = start(&file);
+        let mut values = (10..90).map(|value| f64::from(value) / 100.);
+        for half in [&b""[..], b"[appearance]\nblur = ", b"# ma\xc3"] {
+            // On a busy computer the second step can be too late.
+            let was_in_time = values.by_ref().take(20).any(|value| {
+                let begun = Instant::now();
+                fs::write(&file, half).unwrap();
+                thread::sleep(QUIET * 3);
+                fs::write(&file, blur(value)).unwrap();
+                if begun.elapsed() < GONE {
+                    assert_eq!(next(&told), (value, vec![]), "{half:?}");
+                    return true;
+                }
+                while next(&told).0 != value {}
+                false
+            });
+            assert!(was_in_time, "nothing here is ever in time");
+            fs::write(&file, half).unwrap();
+            let (value, mistakes) = next(&told);
+            assert_eq!((value == 1., mistakes.is_empty()), (half.is_empty(), half.is_empty()), "{half:?}");
+            fs::write(&file, blur(0.9)).unwrap();
+            assert_eq!(next(&told), (0.9, vec![]));
+        }
     }
 
     #[test]
