@@ -570,3 +570,57 @@ fn a_display_that_is_only_dimmed_hears_everything() {
     press(&desk, &[ENTER]);
     assert_eq!(typed(&mut app), ["28 down", "28 up"]);
 }
+
+/// The OLED is on the left and black, and the other display is lit.
+#[test]
+fn a_press_on_a_lit_display_counts_while_another_one_is_black() {
+    let toml = OLED.to_owned() + "[power]\nscreen-off = 0";
+    for (at, counts) in [(100., false), (740., true)] {
+        let desk = start(&["640x480", "640x480"], &toml);
+        let mut app = app(&desk);
+        let seat = tablets(&mut app);
+        // The one that was opened last has the keyboard.
+        let places = if counts { [100., 740.] } else { [740., 100.] };
+        for x in places {
+            // It opens on the display with the pointer.
+            desk.control(&Command::Pointer { x, y: 50. });
+            window_at(&desk, &mut app, "app", (x, 100.), (200, 200), RED);
+        }
+        let point = |x| drop(desk.control(&Command::Pointer { x, y: 150. }));
+        let darkens = |app: &mut App| {
+            wait(&desk, 182);
+            assert!(is_black(&desk, 1) && !is_black(&desk, 2) && on(&desk) == [true, true]);
+            app.sync();
+            app.forget();
+        };
+        let comes = |heard: Vec<String>, names: [&str; 2]| {
+            let presses = heard.iter().filter(|told| names.iter().any(|name| told.starts_with(name))).count();
+            assert_eq!(presses, if counts { 2 } else { 0 }, "{names:?} at {at}: {heard:?}");
+            wait(&desk, 1);
+            assert!(!is_black(&desk, 1), "all of them wake");
+        };
+        point(at + 50.);
+        darkens(&mut app);
+        press(&desk, &[ENTER]);
+        comes(typed(&mut app), ["28 down", "28 up"]);
+
+        darkens(&mut app);
+        desk.control(&Command::Button { code: LEFT, pressed: true });
+        desk.control(&Command::Button { code: LEFT, pressed: false });
+        let pointer = app.pointer.clone();
+        comes(told(&mut app, &pointer), ["Button", "Button"]);
+
+        darkens(&mut app);
+        desk.control(&Command::Touch(Touch::Down { finger: 0, x: at + 50., y: 150. }));
+        desk.control(&Command::Touch(Touch::Up { finger: 0 }));
+        let touch = app.touch.clone();
+        comes(told(&mut app, &touch), ["Down", "Up"]);
+
+        desk.control(&Command::Pen(Pen::Near { x: at + 50., y: 150. }));
+        let tool = tool(&mut app, &seat);
+        darkens(&mut app);
+        desk.control(&Command::Pen(Pen::Tip { down: true }));
+        desk.control(&Command::Pen(Pen::Tip { down: false }));
+        comes(told(&mut app, &tool), ["Down", "Up"]);
+    }
+}

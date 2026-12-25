@@ -298,7 +298,7 @@ fn a_game_on_another_workspace_is_neither_seen_nor_clicked() {
     let (desk, mut shell, _app, model) = with_a_large_window();
     model.set_window_state(1, WindowState::Fullscreen, 1);
     shell.sync();
-    desk.advance(ms(100));
+    desk.advance(ms(300));
     let game = desk.capture(1);
     assert_eq!((game.at(320, 10), game.at(320, 240)), (BLUE, BLUE));
 

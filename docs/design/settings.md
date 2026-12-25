@@ -376,9 +376,11 @@ What holds the displays holds the machine as well: a fullscreen window, a film, 
 asked for the machine itself and "keep awake" in the quick settings do, so a film that was left open does not empty the
 battery.
 
-What wakes a display that is off, or black with the screensaver, does nothing else while the session is not locked: the key,
-the button, the finger or the tip of the pen goes to no app and has no shortcut done. Moving the pointer only wakes. At the
-lock the first key counts, since people type their password into the dark.
+Whatever a hand does wakes all displays. While the session is not locked, a press that lands on a display that is off, or black
+with the screensaver, does nothing else: it goes to no app and has no shortcut done, since nobody saw where it would go. A
+button, a finger and the tip of a pen land where they are, and a key on the display with the window that has the keyboard, or
+the one in use without such a window. So a key for a monitor that is lit still arrives while an OLED beside it is black. Moving
+the pointer only wakes. At the lock the first key counts, since people type their password into the dark.
 
 `session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 

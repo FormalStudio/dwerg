@@ -213,3 +213,35 @@ fn a_client_that_was_ahead_and_rests_leaves_no_pictures_behind() {
     }
     assert!(after <= before + 40, "{before} MiB before, and {after} after 200 pictures");
 }
+
+/// Each of them fades out behind the new one.
+#[test]
+fn a_window_that_changes_its_size_leaves_no_pictures_behind() {
+    // SAFETY: nextest runs each test in a process of its own, and no other thread is running yet.
+    unsafe { std::env::set_var("MALLOC_MMAP_THRESHOLD_", "1048576") };
+    let desk = Desk::start(&["1280x800@60"]);
+    let mut client = desk.connect();
+    let window = client.window("large", SIZE, color(0, 0));
+    let mut turn = |times: usize| {
+        for _ in 0..times {
+            for (whole, size) in [(true, (1280, 800)), (false, SIZE)] {
+                if whole {
+                    window.toplevel.set_maximized()
+                } else {
+                    window.toplevel.unset_maximized()
+                }
+                client.sync();
+                client.acknowledge(&window);
+                client.commit(&window.surface, size, color(0, 0));
+                client.sync();
+                desk.advance(Duration::from_millis(600));
+            }
+        }
+        (memory(&desk), desk.report().scene)
+    };
+    let (before, scene) = turn(2);
+    // 5.7 MiB in each turn.
+    let (after, still) = turn(12);
+    assert_eq!(still, scene);
+    assert!(after <= before + 40, "{before} MiB before, and {after} after 12 turns");
+}

@@ -233,7 +233,8 @@ fn plays(output: &str, commits: impl Iterator<Item = u64>) -> (Vec<u64>, Vec<Fra
     let mut app = Watched::start(output);
     app.window.toplevel.set_app_id("steam_app_620".into());
     app.window.toplevel.set_fullscreen(None);
-    app.at_60(60);
+    // It never answers the size of the output, and is stretched to it for a second.
+    app.at_60(70);
     let begin = app.desk.report().now;
     let mut committed = Vec::new();
     for at in commits {

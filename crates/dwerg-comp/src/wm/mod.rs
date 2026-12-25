@@ -11,6 +11,7 @@ mod hover;
 mod mark;
 mod pull;
 pub(crate) mod rules;
+mod sizes;
 mod snap;
 mod switch;
 
@@ -26,6 +27,7 @@ pub struct Wm {
     hold: Option<hand::Hold>,
     mark: Option<mark::Mark>,
     leaving: Vec<effects::Leaving>,
+    sizes: sizes::Sizes,
     pull: Option<pull::Pull>,
     /// Windows whose border was let go before they had answered, with the sides that were pulled.
     late: BTreeMap<WindowId, Edges>,

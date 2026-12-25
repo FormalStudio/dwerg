@@ -246,6 +246,7 @@ impl State {
             };
         }
         let now = self.moment();
+        let before = self.frames_before(&changes, now);
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
         if changes.iter().any(|change| matches!(change, Change::Window(_))) {
@@ -272,6 +273,7 @@ impl State {
                 }
             }
         }
+        self.follow_sizes(&changes, before);
         new.into_iter().for_each(|window| self.opened_out_of_view(window));
         self.look_at_place_of_held();
         self.tell_shell(&changes);

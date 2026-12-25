@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dwerg_anim::{Curve, Motion, Release, Sample, Style, Time};
-use dwerg_layout::{Change, Desktop, OutputId, Picker, Point, Rect, Size, View, WindowId, WorkspaceId};
+use dwerg_layout::{Change, Desktop, OutputId, Picker, Point, Rect, Size, Tile, View, WindowId, WorkspaceId};
 use dwerg_scene::{
     Color, ColorValue, Content, Corners, Node, NodeId, ProgressId, RectValue, Scene, ShadowValue, Snap, Transform,
     Value,
@@ -98,10 +98,32 @@ pub(super) struct Shown {
     /// Which of [`WINDOW_LAYERS`].
     pub layer: usize,
     pub part: Part,
+    shape: Shape,
     size: Size,
+    /// The size of what is in the node, and how much larger than that the window is, across and down.
+    picture: Size,
+    across: Number,
+    down: Number,
+    /// How far it still is from its place when it goes there by itself, on its way to nothing.
+    by: (Motion, Motion),
     x: Number,
     y: Number,
     scale: Number,
+}
+
+/// What gives a window its size: fullscreen, maximized, or its tile.
+type Shape = (bool, bool, Option<Tile>);
+
+fn shape_of(layout: &Desktop, id: WindowId) -> Shape {
+    let state = layout.window(id).map(|window| window.state).unwrap_or_default();
+    (state.fullscreen, state.maximized, layout.tile(id))
+}
+
+impl Shown {
+    fn is_settled(&self, time: Time) -> bool {
+        let numbers = [&self.x, &self.y, &self.scale, &self.across, &self.down];
+        numbers.iter().all(|number| number.is_settled(time)) && self.by.0.is_settled(time) && self.by.1.is_settled(time)
+    }
 }
 
 /// Where the screen has a window on the desktop.
@@ -113,13 +135,16 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
-    /// Across and down.
-    fn stretch(&self) -> (f64, f64) {
-        let share = |to: f64, from: f64| if from > 0. { to / from } else { 1. };
-        self.picture.map_or((1., 1.), |picture| {
-            (share(self.rect.width, picture.width), share(self.rect.height, picture.height))
-        })
+    /// The size of its picture, and by how much that is stretched across and down.
+    fn stretch(&self) -> (Size, (f64, f64)) {
+        let picture = self.picture.unwrap_or(self.rect.size());
+        (picture, (share(self.rect.width, picture.width), share(self.rect.height, picture.height)))
     }
+}
+
+/// How often a length goes into another one.
+fn share(of: f64, length: f64) -> f64 {
+    if length > 0. { of / length } else { 1. }
 }
 
 type Follows = (ProgressId, ProgressId);
@@ -338,12 +363,80 @@ impl DesktopState {
         }
     }
 
+    /// The size of its picture while a window is stretched.
+    pub(crate) fn stretched(&self, id: WindowId) -> Option<Size> {
+        self.stretched.get(&id).copied()
+    }
+
     /// A stretched window has another picture, or one of the size it was asked for.
-    pub(crate) fn still_stretched(&mut self, scene: &mut Scene, id: WindowId, picture: Option<Size>) {
+    pub(crate) fn still_stretched(&mut self, scene: &mut Scene, id: WindowId, picture: Option<Size>, now: Time) {
         if self.stretched.get(&id).is_some_and(|before| picture != Some(*before)) {
             self.stretch(id, picture);
-            self.put_window(scene, id);
+            self.fit_picture(scene, id, now);
         }
+    }
+
+    /// The picture in a window's node has another size, and the window goes on to where it was going.
+    pub(crate) fn fit_picture(&mut self, scene: &mut Scene, id: WindowId, now: Time) {
+        let Some((seen, shown)) = self.seen(id).zip(self.windows.get_mut(&id)) else { return };
+        let Some(screen) = self.screens.get(&shown.output) else { return };
+        let before = std::mem::replace(&mut shown.picture, seen.stretch().0);
+        let (across, down) = (share(before.width, shown.picture.width), share(before.height, shown.picture.height));
+        shown.across = shown.across.plus(&shown.across, across - 1., now);
+        shown.down = shown.down.plus(&shown.down, down - 1., now);
+        if let Some(node) = scene.node_mut(shown.node) {
+            let value = |number: &Number| number.value(self.overview, screen.slide);
+            (node.rect.width, node.rect.height) = (shown.picture.width.into(), shown.picture.height.into());
+            node.transform.stretch = (value(&shown.across), value(&shown.down));
+        }
+    }
+
+    /// Whether something else gives a window its size than the last time it was laid out, or an arrangement no longer does.
+    /// One that is minimized goes to the corner instead.
+    pub(crate) fn is_reshaped(&self, id: WindowId) -> bool {
+        let Some(shown) = self.windows.get(&id).filter(|_| self.layout.is_shown(id)) else { return false };
+        shown.shape != shape_of(&self.layout, id) || shown.part != Part::None && part(&self.layout, id) == Part::None
+    }
+
+    /// Whether a window is one of an arrangement.
+    pub(crate) fn is_laid_out(&self, id: WindowId) -> bool {
+        self.windows.get(&id).is_some_and(|shown| shown.part != Part::None)
+    }
+
+    /// Where a window's node is on the desktop of its output, and how large.
+    pub(crate) fn frame(&self, scene: &Scene, id: WindowId, now: Time) -> Option<(OutputId, [Sample; 4])> {
+        let shown = self.windows.get(&id)?;
+        let screen = self.screens.get(&shown.output)?;
+        let slide = scene.progress(screen.slide)?.sample(now);
+        let at = |number: &Number| number.at(0, slide, now);
+        let strip = screen.spaces.iter().find(|space| space.id == shown.workspace)?.strip;
+        let away = if shown.part == Part::Strip { strip.at(now) } else { Sample::default() };
+        let times = |sample: Sample, by: f64| Sample { value: sample.value * by, speed: sample.speed * by };
+        let plus = |a: Sample, b: Sample| Sample { value: a.value + b.value, speed: a.speed + b.speed };
+        let x = plus(plus(at(&shown.x)?, away), shown.by.0.sample(now));
+        let y = plus(at(&shown.y)?, shown.by.1.sample(now));
+        let (width, height) =
+            (times(at(&shown.across)?, shown.picture.width), times(at(&shown.down)?, shown.picture.height));
+        Some((shown.output, [x, y, width, height]))
+    }
+
+    /// Has a window that is not laid out go to its place from this far.
+    pub(crate) fn send(&mut self, scene: &mut Scene, id: WindowId, by: (Motion, Motion)) {
+        let Some(shown) = self.windows.get_mut(&id).filter(|shown| shown.part == Part::None) else { return };
+        shown.by = by;
+        if let Some(node) = scene.node_mut(shown.node) {
+            (node.transform.x, node.transform.y) = (Value::Own(by.0), Value::Own(by.1));
+        }
+    }
+
+    /// By how much the picture of a window is stretched at rest, across and down.
+    pub(crate) fn stretch_of(&self, id: WindowId) -> (f64, f64) {
+        self.seen(id).map_or((1., 1.), |seen| seen.stretch().1)
+    }
+
+    /// Whether a window's node is where it was sent.
+    pub(crate) fn is_there(&self, id: WindowId, time: Time) -> bool {
+        self.windows.get(&id).is_none_or(|shown| shown.is_settled(time))
     }
 
     /// Where the screen has a window on the desktop.
@@ -398,11 +491,12 @@ impl DesktopState {
             return self.arrange(scene, Time::ZERO);
         }
         let (x, y) = (seen.rect.x - on.rect.x, seen.rect.y - on.rect.y);
-        shown.size = seen.rect.size();
-        (shown.x, shown.y) = (Number::new(vec![Aim::Fixed(x)]), Number::new(vec![Aim::Fixed(y)]));
+        let (picture, stretch) = seen.stretch();
+        (shown.size, shown.picture) = (seen.rect.size(), picture);
+        let fixed = |value: f64| Number::new(vec![Aim::Fixed(value)]);
+        (shown.x, shown.y, shown.across, shown.down) = (fixed(x), fixed(y), fixed(stretch.0), fixed(stretch.1));
         if let Some(node) = scene.node_mut(shown.node) {
-            let (size, stretch) = (seen.picture.unwrap_or(seen.rect.size()), seen.stretch());
-            node.rect = Rect::new(x, y, size.width, size.height).into();
+            node.rect = Rect::new(x, y, picture.width, picture.height).into();
             node.transform.stretch = (stretch.0.into(), stretch.1.into());
         }
         self.spread(scene, id);
@@ -540,7 +634,7 @@ impl DesktopState {
             };
             let Some(window) = self.layout.window(id) else { continue };
             let Some(seen) = self.seen(id) else { continue };
-            let (size, stretch) = (seen.rect.size(), seen.stretch());
+            let (size, (picture, stretch)) = (seen.rect.size(), seen.stretch());
             let layer = Layer::of_window(self.layout.level(id), self.layout.is_over_panel(id), rested);
             let layer = WINDOW_LAYERS.iter().position(|other| *other == layer).unwrap_or(0);
             let known = self.windows.get(&id).filter(|shown| scene.node(shown.node).is_some());
@@ -600,18 +694,33 @@ impl DesktopState {
                         .then(|| [from(&x[view], rect.width), from(&y[view], rect.height), Sample::default()]);
                 };
                 let at = |number: &Number| number.at(view, old_slide, now);
-                // One that made itself larger is as wide as before.
-                let (scale, wider) = (at(&shown.scale)?, shown.size.width / size.width.max(1.));
+                // One that has another size is as wide as before. On the desktop it is so in both ways, by its stretch.
+                let wider = if view == 0 { 1. } else { shown.size.width / size.width.max(1.) };
+                let scale = at(&shown.scale)?;
                 let scale = Sample { value: scale.value * wider, speed: scale.speed * wider };
                 let (old, old_strip) = was.get(&shown.workspace)?;
-                let inside = [plus(at(&shown.x)?, away(shown.part, old_strip, view), 1.), at(&shown.y)?, scale];
+                // It goes on by itself, unless it is laid out now.
+                let by = |by: &Motion| if view == 0 && part != Part::None { by.sample(now) } else { Sample::default() };
+                let x = plus(at(&shown.x)?, away(shown.part, old_strip, view), 1.);
+                let inside = [plus(x, by(&shown.by.0), 1.), plus(at(&shown.y)?, by(&shown.by.1), 1.), scale];
                 let [x, y, scale] = space.place.within(view, old.out(view, inside, old_slide, now)?, slide, now)?;
                 Some([plus(x, away(part, &space.strip, view), -1.), y, scale])
             };
-            // What is laid out goes to another place also on the desktop. One of another size is there at once.
+            // What is laid out goes to another place also on the desktop.
             let seen_here = stays.is_some_and(|shown| scene.node(shown.node).is_some_and(|node| node.visible));
-            let same_size = stays.is_some_and(|shown| shown.size == size);
-            let goes = part != Part::None && !jumps && seen_here && same_size && desktop.is_some();
+            let goes = part != Part::None && !jumps && seen_here && desktop.is_some();
+            let was_large = |of: fn(&Shown) -> &Number, before: fn(&Size) -> f64| {
+                let large = was_here.filter(|_| glides || goes).and_then(|shown| {
+                    let (at, by) = (of(shown).at(0, old_slide, now)?, share(before(&shown.picture), before(&picture)));
+                    Some(Sample { value: at.value * by, speed: at.speed * by })
+                });
+                move |view: usize| large.filter(|_| view == 0)
+            };
+            let stretched = |to: f64, was: &dyn Fn(usize) -> Option<Sample>| {
+                Number::glide(vec![Aim::Fixed(to); plans.len()], was, slide, now)
+            };
+            let across = stretched(stretch.0, &was_large(|shown| &shown.across, |size| size.width));
+            let down = stretched(stretch.1, &was_large(|shown| &shown.down, |size| size.height));
             let was: Vec<_> = (0..plans.len()).map(|view| was(view).filter(|_| glides || goes && view == 0)).collect();
             let number = |aims, part: usize| {
                 Number::glide(aims, |view| was.get(view).copied().flatten().map(|was| was[part]), slide, now)
@@ -637,22 +746,45 @@ impl DesktopState {
                 }
             };
             let listed = window.listed;
-            let shown = Shown { node, inside, minimized, goes, output, workspace: on, layer, part, size, x, y, scale };
+            let goes_on = was_here.filter(|_| part == Part::None);
+            let by = goes_on.map_or((Motion::at(0.), Motion::at(0.)), |shown| shown.by);
+            let shape = shape_of(&self.layout, id);
+            let shown = Shown {
+                node,
+                inside,
+                minimized,
+                goes,
+                output,
+                workspace: on,
+                layer,
+                part,
+                shape,
+                size,
+                picture,
+                across,
+                down,
+                by,
+                x,
+                y,
+                scale,
+            };
             if let Some(node) = scene.node_mut(node) {
                 let value = |number: &Number| number.value(follows.0, follows.1);
                 node.rect = RectValue {
                     x: value(&shown.x),
                     y: value(&shown.y),
-                    width: (size.width / stretch.0).into(),
-                    height: (size.height / stretch.1).into(),
+                    width: picture.width.into(),
+                    height: picture.height.into(),
                 };
                 node.transform.origin = Point::default();
                 node.transform.scale = value(&shown.scale);
                 let in_strip = part == Part::Strip;
-                node.transform.x = if in_strip { space.strip.value(self.overview, plans.len()) } else { 0.0.into() };
+                let by = (Value::Own(shown.by.0), Value::Own(shown.by.1));
+                node.transform.x = if in_strip { space.strip.value(self.overview, plans.len()) } else { by.0 };
+                node.transform.y = by.1;
                 // Beside its workspace is another one then.
                 node.confined = in_strip && (self.play || sliding);
-                node.transform.stretch = (stretch.0.into(), stretch.1.into());
+                node.transform.stretch = (value(&shown.across), value(&shown.down));
                 node.visible = desktop.is_some() || goes;
                 node.snap = match node.snap {
                     _ if whole => Snap::Whole,
@@ -745,14 +877,15 @@ impl DesktopState {
 
     /// Whether everything is where the overview and the switches have it.
     pub(super) fn is_settled(&self, time: Time) -> bool {
-        let windows = self.windows.values().flat_map(|shown| [&shown.x, &shown.y, &shown.scale]);
         let spaces = self.screens.values().flat_map(|screen| &screen.spaces);
         let spaces = spaces.flat_map(|space| {
             let Place { x, y, width, height, scale } = &space.place;
             [x, y, width, height, scale]
         });
         let mut strips = self.screens.values().flat_map(|screen| &screen.spaces);
-        windows.chain(spaces).all(|number| number.is_settled(time)) && strips.all(|space| space.strip.is_settled(time))
+        self.windows.values().all(|shown| shown.is_settled(time))
+            && spaces.into_iter().all(|number| number.is_settled(time))
+            && strips.all(|space| space.strip.is_settled(time))
     }
 
     /// The strips that were sent somewhere since the last time, with how far they are from it.
