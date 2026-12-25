@@ -309,6 +309,37 @@ def a_report_says_nothing_of_the_user(m):
     assert "does not run" in m.user("dwerg-session report")
 
 
+def only_the_password_opens_the_lock(m):
+    """By the installed PAM service, also while a shutdown is planned, which keeps everybody else out."""
+    m.log_in("dwerg")
+    login = m.guest.root("sed -n 's/^XDG_SESSION_ID=//p' /run/user/1000/dwerg/login").strip().strip('"')
+    hint = f"loginctl show-session {login} --value -p LockedHint"
+    is_locked = lambda: m.guest.root(hint).strip() == "yes"
+    view = lab.Session(m.guest, {}, m.log)
+    try:
+        for planned in (False, True):
+            m.guest.root("touch /run/nologin" if planned else "rm -f /run/nologin")
+            assert not is_locked()
+            m.guest.root(f"loginctl lock-session {login}")
+            m.until("it is locked", f"[ $({hint}) = yes ]")
+            view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+            view.shot(f"locked-{planned}")
+            for password, opens in ((lab.PASSWORD + "x", False), ("", False), (lab.PASSWORD, True)):
+                if password:
+                    view.settle(m.guest("type", text=password)["t"], STILL)
+                m.guest("key", keys="Return")
+                if opens:
+                    m.until("it is open", f"[ $({hint}) = no ]")
+                else:
+                    # PAM answers a wrong one some 2 s later.
+                    time.sleep(5)
+                    assert is_locked(), f"{password!r} has opened it"
+    finally:
+        m.guest.root("rm -f /run/nologin")
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
 def programs_start_with_it(m):
     """Those of the autostart folder, with their delay, and only those that are for this desktop."""
     entry = "[Desktop Entry]\nType=Application\nName=%s\nExec=sh -c \"date +%%%%s.%%%%N >/tmp/started-%s; exec sleep 1000\"\n%s\n"
@@ -400,7 +431,7 @@ def the_second_gpu_stays_closed(m):
 
 
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
-         every_end_leaves_nothing, gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
+         only_the_password_opens_the_lock, every_end_leaves_nothing, gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, what_the_user_started_stays,
          what_cannot_be_read_keeps_nobody_in]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
 

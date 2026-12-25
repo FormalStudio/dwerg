@@ -11,16 +11,17 @@ license=(MIT)
 # dconf writes GNOME's settings.
 depends=(
     dbus dconf fontconfig freetype2 gcc-libs glibc libdisplay-info libglvnd libinput libxcb libxkbcommon libxkbcommon-x11
-    mesa rtkit seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
+    mesa pam rtkit seatd systemd systemd-libs util-linux vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal
     xdg-desktop-portal-gtk
 )
 makedepends=(clang git pkgconf rustup wayland-protocols)
 optdepends=(
+    'fprintd: a finger that opens the lock'
     'gcr-4: the ssh agent that GNOME uses'
     'gdm: a login screen'
     'gnome-keyring: a place for passwords'
 )
-backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json)
+backup=(etc/nvidia/nvidia-application-profiles-rc.d/50-dwerg.json etc/pam.d/dwerg etc/pam.d/dwerg-fingerprint)
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
 
