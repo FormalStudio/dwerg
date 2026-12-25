@@ -213,8 +213,10 @@ fn its_motion_is_smooth_and_can_be_turned_round() {
         let [x, y, width, height] = rect(&stage).map(|side| side as u32);
         (x - 10, y - 10, width + 20, height + 20)
     };
+    stage.after_a_refresh();
     stage.press(UP_KEY);
     let opens = stage.desk.strip(1, Some(place), &[20, 50, 80, 200]);
+    stage.after_a_refresh();
     stage.press(MUTE);
     let empties = stage.desk.strip(1, Some(place), &[20, 50]);
     stage.press(MUTE);

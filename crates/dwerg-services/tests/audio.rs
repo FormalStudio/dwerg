@@ -48,6 +48,11 @@ fn own_folder() -> tempfile::TempDir {
     folder
 }
 
+/// How many threads this process has.
+fn threads() -> usize {
+    std::fs::read_dir("/proc/self/task").unwrap().count()
+}
+
 /// Waits until something is so of what is known.
 async fn until(sound: &RefCell<Sound>, what: &str, so: impl Fn(&Sound) -> bool) {
     let begin = Instant::now();
@@ -79,6 +84,7 @@ fn the_devices_come_and_go_with_pipewire_and_do_what_they_are_told() {
             Timer::after(Duration::from_millis(100)).await;
             assert_eq!(sound.borrow().device(Way::Out, Instant::now()), None);
 
+            let alone = threads();
             let server = Server::start(folder.path());
             until(&sound, "the devices are there", |sound| {
                 told(sound, Way::Out).is_some() && told(sound, Way::In).is_some()
@@ -109,6 +115,8 @@ fn the_devices_come_and_go_with_pipewire_and_do_what_they_are_told() {
 
             drop(server);
             until(&sound, "it is gone", |sound| told(sound, Way::Out).is_none()).await;
+            // What is left of the connection would ask for a server every two seconds.
+            until(&sound, "its thread has ended", |_| threads() == alone).await;
             let _server = Server::start(folder.path());
             until(&sound, "it is back", |sound| told(sound, Way::Out).is_some()).await;
         };

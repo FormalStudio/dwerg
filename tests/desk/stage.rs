@@ -203,6 +203,14 @@ impl Stage {
         self.rest(|_| true);
     }
 
+    /// Goes on until the first output has just shown a frame. A picture shows the last one before its moment, and how much
+    /// time has passed until here is different in every run, so the moments of a film count from there.
+    pub fn after_a_refresh(&self) {
+        let report = self.desk.report();
+        let next = report.now.next_multiple_of(report.outputs[0].period);
+        self.desk.advance(Duration::from_nanos(next + 10_000 - report.now));
+    }
+
     pub fn press(&self, code: u32) {
         for pressed in [true, false] {
             self.desk.control(&Command::Key { code, pressed });
