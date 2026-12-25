@@ -340,6 +340,22 @@ fn a_window_can_have_the_focus_where_it_lies_and_come_to_the_front_without_it() 
     assert_eq!(desktop.apply(Command::Focus(Some(w(2)))), []);
 }
 
+/// It can lie over the edge of its output, and the ones there are under it then.
+#[test]
+fn a_window_that_is_raised_over_those_of_another_output_only_is_told() {
+    let mut desktop = desktop(2, Rules::default());
+    open(&mut desktop, 1);
+    let there = desktop.active_workspace(o(2)).unwrap();
+    desktop.apply(Command::ActivateWorkspace(there));
+    open(&mut desktop, 2);
+    let own = desktop.window(w(1)).unwrap().workspace;
+    assert_ne!(own, there);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(1), w(2)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), [Change::Stacking(own)]);
+    assert_eq!(desktop.stacked_with(there, w(1)), [w(2), w(1)]);
+    assert_eq!(desktop.apply(Command::Raise(w(1))), []);
+}
+
 #[test]
 fn a_window_can_open_on_a_workspace_that_is_not_shown() {
     let mut desktop = desktop(2, Rules { count: Count::Fixed(3), ..Rules::default() });

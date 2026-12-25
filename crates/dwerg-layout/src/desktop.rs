@@ -229,7 +229,8 @@ pub enum Change {
     /// Another window has the focus, or none.
     Focus(Option<WindowId>),
     /// Its windows are in another order, are not the same ones, or one has another [`Desktop::level`] or
-    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of.
+    /// [`Desktop::is_over_panel`], or went or came back with the window it is a dialog of. Also when one was raised over
+    /// windows of other workspaces only, as [`Desktop::stacked_with`] has them.
     Stacking(WorkspaceId),
 }
 
@@ -656,6 +657,12 @@ impl Desktop {
             if !was.iter().map(|id| place(before, *id)).eq(workspace.windows.iter().map(|id| place(self, *id))) {
                 changes.push(Change::Stacking(workspace.id));
             }
+        }
+        if self.raised != before.raised
+            && !changes.iter().any(|change| matches!(change, Change::Stacking(_)))
+            && let Some(front) = self.raised.last().and_then(|id| self.windows.get(id))
+        {
+            changes.push(Change::Stacking(front.workspace));
         }
         if self.focus != before.focus {
             changes.push(Change::Focus(self.focus));

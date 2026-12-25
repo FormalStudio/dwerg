@@ -818,6 +818,7 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
         assert_eq!(changes.contains(&Change::Place(id)), place && was != is, "{id:?}");
         assert_eq!(changes.contains(&Change::WindowRemoved(id)), is.is_none());
     }
+    let (mut known, mut restacked, mut across) = (BTreeSet::new(), BTreeSet::new(), false);
     for raw in 1..=4 {
         let on = o(raw);
         let (was, is) = (before.output(on), after.output(on));
@@ -834,16 +835,33 @@ fn told(before: &Desktop, after: &Desktop, changes: &[Change]) {
             assert_eq!(changes.contains(&Change::Workspace(workspace.id)), !same);
             let was = (1..=4).flat_map(|raw| before.workspaces(o(raw))).find(|w| w.id == workspace.id);
             if let Some(was) = was {
+                known.insert(workspace.id);
                 // `hold` has compared the last one with what is on top.
                 let place = |desktop: &Desktop, id: &WindowId| {
                     (*id, level(desktop, *id), is_shown(desktop, *id), desktop.is_over_panel(*id))
                 };
                 let was: Vec<_> = was.windows.iter().map(|id| place(before, id)).collect();
                 let is: Vec<_> = workspace.windows.iter().map(|id| place(after, id)).collect();
-                assert_eq!(changes.contains(&Change::Stacking(workspace.id)), was != is);
+                if was != is {
+                    restacked.insert(workspace.id);
+                }
+                // A window of another output can lie over these.
+                let with = |desktop: &Desktop, id: WindowId| {
+                    let mut order = desktop.stacked_with(workspace.id, id);
+                    order.retain(|id| before.window(*id).is_some() && after.window(*id).is_some());
+                    order
+                };
+                let mut shared = after.all_windows().filter(|window| before.window(window.id).is_some());
+                across |= shared.any(|window| with(before, window.id) != with(after, window.id));
             }
         }
     }
+    let stacking: Vec<_> =
+        changes.iter().filter_map(|change| if let Change::Stacking(id) = change { Some(*id) } else { None }).collect();
+    assert!(!across || !stacking.is_empty(), "a window of another output is over others or under them now");
+    let told: BTreeSet<_> = stacking.iter().copied().filter(|id| known.contains(id)).collect();
+    // One alone may stand for that.
+    assert!(told == restacked || restacked.is_empty() && stacking.len() == 1, "{told:?} {restacked:?}");
     let focus = (before.focus() != after.focus()).then_some(Change::Focus(after.focus()));
     assert_eq!(changes.iter().find(|change| matches!(change, Change::Focus(_))), focus.as_ref());
 }

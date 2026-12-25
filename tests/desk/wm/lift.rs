@@ -34,7 +34,7 @@ impl Overview {
 
     fn of(outputs: &[&str], windows: impl Fn(&Desk, &mut App) -> Vec<Window>) -> Self {
         let desk = Desk::start(outputs);
-        let mut shell = shell(&desk);
+        let shell = shell(&desk);
         let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
         let mut app = app(&desk);
         let windows = windows(&desk, &mut app);
