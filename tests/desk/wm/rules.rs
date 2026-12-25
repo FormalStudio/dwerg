@@ -288,6 +288,8 @@ fn the_pointer_takes_the_focus_nowhere_while_it_is_for_something_else() {
     key(&desk, ALT, false);
     is_over("the switcher");
 
+    // The overview comes while it is on its way.
+    pointer(&desk, 150., 150.);
     desk.control(&Command::Overview { view: 1 });
     desk.advance(ms(1000));
     pointer(&desk, 5., 400.);
@@ -305,7 +307,7 @@ fn the_pointer_takes_the_focus_nowhere_while_it_is_for_something_else() {
     assert!(app.last(&app.keyboard, "Key { ").is_some(), "the overview took it from the window");
     assert_eq!(used(&desk), 2, "the overview");
 
-    // The lock comes while it is on its way.
+    // So does the lock.
     pointer(&desk, 550., 150.);
     desk.advance(ms(100));
     pointer(&desk, 150., 150.);
