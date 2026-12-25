@@ -8,19 +8,24 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+async-io.workspace = true
 clap.workspace = true
 dwerg-protocol = { workspace = true, features = ["client"] }
 dwerg-services.workspace = true
 dwerg-settings.workspace = true
 dwerg-ui.workspace = true
+libc.workspace = true
 nd-adwaita.workspace = true
 nd-gpui = { workspace = true, features = ["platform"] }
 nd-icons.workspace = true
+pam-sys2.workspace = true
+rustix.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 dwerg-protocol = { workspace = true, features = ["client", "server"] }

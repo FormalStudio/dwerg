@@ -111,7 +111,7 @@ impl State {
     pub(crate) fn open_window_menu(&mut self, id: WindowId, at: Option<Point>) {
         let layout = self.desktop.layout();
         let Some(window) = layout.window(id).filter(|window| window.listed) else { return };
-        if self.desktop.view() != View::Desktop || self.shell_modal().is_some() {
+        if self.desktop.view() != View::Desktop || self.is_modal() {
             return;
         }
         let reason = if at.is_some() { Reason::Pointer } else { Reason::Key };

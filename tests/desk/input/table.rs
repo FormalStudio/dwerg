@@ -36,6 +36,8 @@ struct Scene {
 fn scene() -> Scene {
     let desk = Desk::start(&["640x480"]);
     settings(&desk, "[keyboard]\nlayouts = [\"us\", \"es\"]");
+    // Without a program that could unlock it the session is not locked.
+    desk.control(&Command::LockProgram(vec!["true".into()]));
     let mut shell = shell(&desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     let mut app = app(&desk);
@@ -75,16 +77,19 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::Switch { which: Cycle::AltTab | Cycle::SuperTab | Cycle::OfApp, .. } => of("Switcher {"),
         Action::Switch { .. } => of("Focus {"),
         Action::InputNext | Action::InputPrevious => of("ActiveLayout {"),
+        Action::Lock => of("Locked"),
         other => panic!("what comes of {}?", other.name()),
     }
 }
 
-/// What it gave the shell and the app to hear that is not about time, sizes of pictures or keys.
+/// What it gave the shell and the app to hear that is not about time, sizes of pictures or keys, and whether the session
+/// is locked, which neither is told.
 fn heard(scene: &mut Scene) -> Vec<String> {
-    let Scene { shell, model, app, window, .. } = scene;
+    let Scene { desk, shell, model, app, window } = scene;
     shell.sync();
     app.sync();
-    let told = shell.told(model).into_iter().chain(app.told(&window.toplevel)).map(ToString::to_string).collect();
+    let told = shell.told(model).into_iter().chain(app.told(&window.toplevel)).map(ToString::to_string);
+    let told = told.chain(desk.report().locked.0.then(|| "Locked".to_owned())).collect();
     shell.forget();
     app.forget();
     told

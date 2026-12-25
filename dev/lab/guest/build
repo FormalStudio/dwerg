@@ -11,7 +11,7 @@ libc=musl
 target=$arch-unknown-linux-$libc
 mkdir -p "$repo/target/lab"
 # The toolchain lives in a volume other containers install into as well, so one at a time.
-exec docker run --rm --init -v "$repo:/src" -v dwerg-cache:/cache -w /src/dev/lab/guest \
+exec docker run --rm --init -v "$repo:/src" -v "${DWERG_CACHE:-dwerg-box}:/cache" -w /src/dev/lab/guest \
     -e CARGO_TARGET_DIR=/src/target/lab -e CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
     dwerg-dev bash -c '
         set -e

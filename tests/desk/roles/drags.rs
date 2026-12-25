@@ -408,10 +408,12 @@ fn a_lock_ends_a_drag_and_closes_the_popup() {
     let desk = Desk::start(&["640x480"]);
     let mut scene = scene(&desk);
     let drag = scene.lift(&desk);
+    desk.control(&Command::Lock(true));
     let mut lock = App::new(desk.connect_as(Client::Lock).connection.clone());
     let screen = lock.part(Role::Lock, "", Some(0), (640, 480));
     lock.fill(&screen, (640, 480), BLUE);
-    assert_eq!(scene.told(&drag), ["Cancelled"]);
+    // It flies nowhere: there is nobody to see it.
+    assert_eq!(scene.told(&drag), ["Cancelled", "Landed"]);
     assert_eq!(scene.shell.last(&scene.popup.role, "Closed"), Some("Closed { reason: Value(Desktop) }"));
 }
 

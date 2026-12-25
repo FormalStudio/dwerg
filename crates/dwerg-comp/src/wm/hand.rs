@@ -140,7 +140,7 @@ impl State {
 
     fn take_window(&mut self, window: WindowId, sides: Option<Edges>, holder: Holder, from: Point) {
         let fullscreen = self.desktop.layout().window(window).is_none_or(|window| window.state.fullscreen);
-        let busy = self.wm.hold.is_some() || self.shell_modal().is_some();
+        let busy = self.wm.hold.is_some() || self.is_modal();
         if busy || self.desktop.view() != View::Desktop || fullscreen {
             return;
         }
@@ -174,7 +174,7 @@ impl State {
     /// Gives a window to the arrow keys and to the pointer, which goes to its middle. It is let go by enter or a click.
     pub(super) fn take_by_keys(&mut self, window: WindowId, resize: bool) {
         let Some(rect) = self.desktop.layout().window(window).map(|window| window.rect) else { return };
-        if self.wm.hold.is_some() || self.shell_modal().is_some() || self.desktop.view() != View::Desktop {
+        if self.wm.hold.is_some() || self.is_modal() || self.desktop.view() != View::Desktop {
             return;
         }
         self.apply(Command::ActivateWindow(window));

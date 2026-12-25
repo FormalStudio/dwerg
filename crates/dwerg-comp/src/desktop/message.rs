@@ -45,7 +45,8 @@ fn write(text: &str, scale: f32) -> Pixels {
 }
 
 impl State {
-    /// Shows a few words at the top of the output in use for a while, over everything but the lock.
+    /// Shows a few words at the top of the output in use for a while, over everything there is, and over the
+    /// lock while it is locked.
     pub(crate) fn say(&mut self, text: &'static str) {
         let info = self.output_in_use().and_then(|output| self.outputs.info(output));
         let Some((output, scale)) = info.map(|info| (info.id, info.scale)) else { return };
@@ -59,7 +60,8 @@ impl State {
     }
 
     fn show_words(&mut self, output: dwerg_layout::OutputId, id: ContentId, size: (f64, f64), scale: f64) {
-        let place = self.desktop.layer(output, Layer::Dialog).zip(self.outputs.rect(output));
+        let layer = if self.is_locked() { Layer::Lock } else { Layer::Dialog };
+        let place = self.desktop.layer(output, layer).zip(self.outputs.rect(output));
         let Some((layer, on)) = place else { return self.remove_picture(id) };
         let top = self.desktop.layout.output(output).map_or(0., |output| output.reserved.top);
         let (width, height) = (size.0 + 2. * PADDING.0, size.1 + 2. * PADDING.1);

@@ -60,6 +60,12 @@ impl Waiting {
         }
     }
 
+    /// How long ago a hand did the last thing that one can still wait for.
+    pub(crate) fn since(&self, now: Time) -> Option<u32> {
+        let since = now.since_start().checked_sub(self.last?.since_start())?;
+        (since <= WAITS).then_some(since.as_micros() as u32)
+    }
+
     /// Whether a hand waits now.
     pub(crate) fn waits(&self, now: Time) -> bool {
         !self.held.is_empty() || self.last.is_some_and(|last| now <= last + WAITS)

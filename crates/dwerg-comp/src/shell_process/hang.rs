@@ -77,10 +77,10 @@ impl State {
         }
     }
 
-    /// The user pressed something of this client's.
-    pub(crate) fn client_was_used(&mut self, client: Option<&ClientId>) {
+    /// The user pressed something that these clients heard of.
+    pub(crate) fn clients_were_used(&mut self, clients: &[ClientId]) {
         let shell = self.shell_process.hang.shell.as_ref();
-        if shell.is_some_and(|(_, id)| Some(id) == client) {
+        if shell.is_some_and(|(_, id)| clients.contains(id)) {
             self.shell_was_used();
         }
     }

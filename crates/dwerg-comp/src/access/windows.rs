@@ -1,6 +1,6 @@
 //! `zwlr_foreign_toplevel_manager_v1`: every window for the shell, the portal and allowed programs. Everybody else gets a
-//! short list of its own windows and those taken for games, on which its requests do nothing. An overlay finds the game
-//! that way.
+//! short list of those taken for games, on which its requests do nothing: which game it is, whether it is in use and
+//! fullscreen, and on which output. An overlay finds the game that way.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -22,7 +22,7 @@ use smithay::{
     wayland::{Dispatch2, GlobalDispatch2},
 };
 
-use super::{Access, Restricted};
+use super::Restricted;
 use crate::{State, xdg::WindowInfo};
 
 /// How long a list pays for the news of one window. An app can change its windows as often as it likes, and libwayland ends
@@ -71,8 +71,19 @@ struct List {
 }
 
 impl List {
-    fn has(&self, window: &Known) -> bool {
-        self.whole || window.game || window.surface.id().same_client_as(&self.manager.id())
+    /// What it may know of a window.
+    fn sees(&self, window: &Known) -> Option<Known> {
+        if self.whole {
+            return Some(window.clone());
+        }
+        let app_id = &window.info.app_id;
+        window.game.then(|| Known {
+            // It has to have a title, and what the game calls itself can say what is done in it.
+            info: WindowInfo { title: app_id.clone(), app_id: app_id.clone() },
+            state: WindowState { fullscreen: window.state.fullscreen, ..WindowState::default() },
+            parent: None,
+            ..window.clone()
+        })
     }
 
     fn handle(&self, window: WindowId) -> Option<&ZwlrForeignToplevelHandleV1> {
@@ -81,7 +92,7 @@ impl List {
 
     /// Says what is different from what it was told before, as much as there is room for.
     fn tell(&mut self, display: &DisplayHandle, windows: &[Known], time: Time) {
-        let mut now: Vec<_> = windows.iter().filter(|window| self.has(window)).cloned().collect();
+        let mut now: Vec<_> = windows.iter().filter_map(|window| self.sees(window)).collect();
         parents_in(&mut now);
         let before = std::mem::take(&mut self.told);
         let old = |id| before.iter().find(|old| old.id == id);
@@ -200,9 +211,8 @@ impl Lists {
 struct Global(Box<dyn Fn(&Client) -> bool + Send + Sync>);
 
 /// Offers the lists, to the same clients that are offered layer-shell: to a sandboxed app with the same question.
-pub(super) fn offer(display: &DisplayHandle, access: &Access) {
-    let filter = Box::new(access.filter(Restricted::LayerShell));
-    display.create_global::<State, ZwlrForeignToplevelManagerV1, _>(3, Global(filter));
+pub(super) fn offer(display: &DisplayHandle, filter: impl Fn(&Client) -> bool + Send + Sync + 'static) {
+    display.create_global::<State, ZwlrForeignToplevelManagerV1, _>(3, Global(Box::new(filter)));
 }
 
 impl State {
