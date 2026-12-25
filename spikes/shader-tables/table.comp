@@ -1,0 +1,27 @@
+#version 450
+// A sample pattern in a local table that every pixel reads at an index of its own. STORES fills the table
+// element by element at the start of main, the way Mesa's spirv_to_dxil writes it; otherwise it is a constant.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, std430) writeonly buffer Out { float o[]; };
+layout(push_constant) uniform P { uint width; uint taps; };
+#define F(i) (float((i) * 37 % 128) / 128.0)
+#ifdef STORES
+#define S(i) t[i] = F(i);
+#else
+#define S(i) F(i),
+#endif
+#define S8(i) S(i) S(i + 1) S(i + 2) S(i + 3) S(i + 4) S(i + 5) S(i + 6) S(i + 7)
+#define S64(i) S8(i) S8(i + 8) S8(i + 16) S8(i + 24) S8(i + 32) S8(i + 40) S8(i + 48) S8(i + 56)
+#ifndef STORES
+const float t[129] = float[](S64(0) S64(64) 0.0);
+#endif
+void main() {
+#ifdef STORES
+  float t[128];
+  S64(0) S64(64)
+#endif
+  uint n = gl_GlobalInvocationID.y * width + gl_GlobalInvocationID.x, h = n * 2654435761u;
+  float a = 0.0;
+  for (uint i = 0; i < taps; i++) a += t[(h + i * 4u) & 127u] * t[(h + i * 4u + 1u) & 127u];
+  o[n] = a;
+}
