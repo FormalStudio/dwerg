@@ -223,6 +223,9 @@ struct Drag {
     share: f32,
 }
 
+/// Where what can be pressed is, in the frame that is drawn.
+type Places = Vec<(Key, Bounds<Pixels>)>;
+
 /// The panel.
 pub(super) struct Sheet {
     playing: Entity<NowPlaying>,
@@ -248,7 +251,7 @@ pub(super) struct Sheet {
     /// How far it is pressed, as the alpha of a colour.
     presses: Fades<Key>,
     scroll: ScrollHandle,
-    places: Rc<RefCell<Vec<(Key, Bounds<Pixels>)>>>,
+    places: Rc<RefCell<Places>>,
     anchors: HashMap<DisplayId, Bounds<Pixels>>,
 }
 
