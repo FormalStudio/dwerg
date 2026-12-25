@@ -10,7 +10,10 @@ use dwerg_protocol::server::{
     dwerg_surface_v1::{self, DwergSurfaceV1, Placement, Reason},
 };
 use dwerg_scene::{Color, Content, Node, Value};
-use smithay::{reexports::wayland_server::Resource, utils::SERIAL_COUNTER};
+use smithay::{
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
+    utils::SERIAL_COUNTER,
+};
 
 use super::{RoleSurface, opens, place::Spot};
 use crate::{State, TimerId, desktop::Layer, strip::choice};
@@ -90,10 +93,19 @@ pub(crate) fn rests_at(now: Time, rests: impl Fn(Time) -> bool) -> Time {
 }
 
 impl State {
-    /// The output a surface opens on: after a key the focused window's, else the pointer's.
+    /// The output a surface opens on: after a key the one that keys are for, which need not have a window, else the
+    /// pointer's.
     pub(crate) fn output_for(&self, reason: Reason) -> Option<OutputId> {
-        let focused = self.desktop.layout().focus().filter(|_| reason == Reason::Key);
-        focused.and_then(|window| self.window_output(window)).or_else(|| self.output_in_use())
+        let keys = (reason == Reason::Key).then(|| {
+            let layout = self.desktop.layout();
+            layout.focus().and_then(|window| self.window_output(window)).or_else(|| layout.output_in_use())
+        });
+        keys.flatten().or_else(|| self.output_in_use())
+    }
+
+    /// The output of the choice, for the switcher that shows it.
+    fn output_of_choice(&self, i: usize) -> Option<OutputId> {
+        self.strips.choice.filter(|_| self.switcher(choice::NAME) == Some(i)).map(|choice| choice.output)
     }
 
     /// The output a popup at the caret opens on, which is where the caret is, however it was asked for.
@@ -162,7 +174,7 @@ impl State {
             let why = if role == Role::Popup { Reason::Replaced } else { Reason::Desktop };
             self.close_popups(Some(i), why);
         }
-        let to = self.output_of_caret(i).or_else(|| self.output_for(reason));
+        let to = self.output_of_choice(i).or_else(|| self.output_of_caret(i)).or_else(|| self.output_for(reason));
         let s = &self.shell.surfaces[i];
         if let Some(output) = to.filter(|output| s.fixed.is_none() && s.on != *output) {
             // What is left of a motion on the other output is not carried over.
@@ -272,6 +284,10 @@ impl State {
 
     /// Opens or closes the surface of a name, as its key does.
     pub fn toggle_surface(&mut self, name: &str, reason: Reason) {
+        if name == choice::NAME && self.strips.choice.is_none() {
+            // No key is held that would close it.
+            return;
+        }
         self.shell_was_used();
         let Some(output) = self.output_for(reason) else { return };
         // One that goes with the output in use stays where it was opened, and its key closes it from everywhere.
@@ -296,6 +312,10 @@ impl State {
         let s = &mut self.shell.surfaces[i];
         let wanted = self.shell.wanted.take_if(|wanted| opens(s.role) && wanted.name == s.name);
         if let Some(wanted) = wanted.filter(|wanted| now - wanted.since < WANTED_FOR) {
+            let left = SWITCHER_WAITS.saturating_sub(now - wanted.since);
+            if s.role == Role::Switcher && !left.is_zero() {
+                return self.open_later(i, left);
+            }
             s.opening = Some(Opening { reason: wanted.reason, timer: None });
         }
     }
@@ -314,6 +334,18 @@ impl State {
 
     fn switcher(&self, name: &str) -> Option<usize> {
         self.shell.surfaces.iter().position(|s| s.role == Role::Switcher && s.name == name)
+    }
+
+    /// The surface of the switcher of a name, if there is one.
+    pub(crate) fn switcher_surface(&self, name: &str) -> Option<&WlSurface> {
+        self.switcher(name).map(|i| &self.shell.surfaces[i].surface)
+    }
+
+    /// Asks a switcher for a picture, which the shell makes once it has done all it was told before.
+    pub(crate) fn ask_switcher(&mut self, name: &str) {
+        if let Some(i) = self.switcher(name) {
+            self.ask(i);
+        }
     }
 
     /// Has a switcher open for a key, or show what that key selected.

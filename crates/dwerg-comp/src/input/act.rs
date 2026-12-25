@@ -23,6 +23,9 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
+        if action != Action::ChooseLayout {
+            self.end_choice(false);
+        }
         match action {
             Action::Overview => self.show(match self.desktop.view() {
                 View::Desktop => View::Windows,
