@@ -6,7 +6,11 @@ use std::time::Duration;
 use dwerg_layout::{Command, Rect, WindowId};
 use dwerg_protocol::server::{dwerg_desktop_v1::SwitcherMode, dwerg_surface_v1::Reason};
 use dwerg_scene::{Content, Node, NodeId};
-use dwerg_settings::{Reach, Through, keys::Cycle};
+use dwerg_settings::{
+    Reach, Through,
+    keys::{Cycle, Modifiers},
+};
+use smithay::reexports::wayland_server::{Resource, backend::ClientId};
 
 use super::mark::ACCENT;
 use crate::{State, TimerId};
@@ -51,6 +55,14 @@ struct Choice {
     window: usize,
     /// Whether it goes through the windows of the group.
     inside: bool,
+}
+
+/// What the windows of an app have in common. One that says no id is known by its connection.
+#[derive(PartialEq)]
+enum Of {
+    Id(String),
+    Client(ClientId),
+    Window(WindowId),
 }
 
 /// What a key does to a switch.
@@ -174,12 +186,11 @@ impl State {
         let all = settings.workspace.unwrap_or(own) == Reach::All;
         let layout = self.desktop.layout();
         let focus = layout.focus().map(|id| self.head(id));
-        let app = |id| self.xdg.info(id).app_id;
-        let of_app = focus.map(app);
+        let of_app = focus.map(|id| self.app_of(id));
         let takes = |id: WindowId| match which {
             // Of one that is minimized there is nothing to put a frame round.
             Cycle::Windows => layout.is_visible(id),
-            Cycle::WindowsOfApp => layout.is_visible(id) && Some(app(id)) == of_app,
+            Cycle::WindowsOfApp => layout.is_visible(id) && Some(self.app_of(id)) == of_app,
             _ => all || self.is_on_a_shown_workspace(id),
         };
         let Some(mut choice) = Choice::new(through, self.groups(through, takes)) else { return };
@@ -197,19 +208,28 @@ impl State {
 
     /// The windows to switch between. A dialog is one with the window it belongs to.
     fn groups(&self, through: Through, takes: impl Fn(WindowId) -> bool) -> Vec<Vec<WindowId>> {
-        let mut groups: Vec<(String, Vec<WindowId>)> = Vec::new();
+        let mut groups: Vec<(Of, Vec<WindowId>)> = Vec::new();
         let all: Vec<_> = self.desktop.layout().windows().map(|window| self.head(window.id)).collect();
         for id in all.into_iter().rev() {
             if groups.iter().any(|(_, windows)| windows.contains(&id)) || !takes(id) {
                 continue;
             }
-            let app = self.xdg.info(id).app_id;
+            let app = self.app_of(id);
             match groups.iter_mut().find(|(other, _)| through == Through::Apps && *other == app) {
                 Some((_, windows)) => windows.push(id),
                 None => groups.push((app, vec![id])),
             }
         }
         groups.into_iter().map(|(_, windows)| windows).collect()
+    }
+
+    fn app_of(&self, id: WindowId) -> Of {
+        let app = self.xdg.info(id).app_id;
+        if !app.is_empty() {
+            return Of::Id(app);
+        }
+        let client = self.xdg.surface(id).and_then(Resource::client);
+        client.map_or(Of::Window(id), |client| Of::Client(client.id()))
     }
 
     /// The window that a dialog, or a dialog of that, belongs to.
@@ -305,8 +325,9 @@ impl State {
         let Some(Switch { choice, popup, .. }) = &self.wm.switch else { return };
         if *popup {
             let windows = choice.groups.iter().flatten().flat_map(|id| id.raw().to_ne_bytes()).collect::<Vec<_>>();
+            let counts = choice.groups.iter().flat_map(|group| (group.len() as u32).to_ne_bytes()).collect::<Vec<_>>();
             for to in self.shell_desktops() {
-                to.switcher(choice.selected().raw(), windows.clone(), choice.mode());
+                to.switcher(choice.selected().raw(), windows.clone(), counts.clone(), choice.mode());
             }
             self.show_switcher();
         } else {

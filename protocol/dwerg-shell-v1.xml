@@ -971,10 +971,12 @@
       <description summary="what the switcher has selected">
         Sent before the switcher's update and with each further key. The compositor changes the window by itself when
         the key is let go, whether the switcher is on screen by then or not. The windows are all that it goes through, in
-        their order. With the mode apps or app_windows those of one app are together, the one used last first.
+        their order. With the mode apps or app_windows those of one app are together, the one used last first. Which
+        those are is said by counts, since a program need not say an app id.
       </description>
       <arg name="window" type="uint"/>
       <arg name="windows" type="array" summary="32 bits for each"/>
+      <arg name="counts" type="array" summary="how many of them each app has, or 1 for each window, 32 bits each"/>
       <arg name="mode" type="uint" enum="switcher_mode"/>
     </event>
 

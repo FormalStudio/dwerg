@@ -239,23 +239,19 @@ impl Switcher {
 
     /// Finds the apps of the windows it goes through.
     fn tiles(&self, at: &Switching, cx: &App) -> Vec<Tile> {
-        let (desktop, apps) = (self.desktop.read(cx), self.apps.read(cx));
-        let id = |window: &u32| desktop.windows.get(window).map(|window| &*window.app_id).unwrap_or_default();
-        let mut tiles: Vec<Tile> = Vec::new();
-        for (place, window) in at.windows.iter().enumerate() {
-            let with_the_last = at.mode != SwitcherMode::Windows
-                && place.checked_sub(1).is_some_and(|before| id(&at.windows[before]) == id(window));
-            if let Some(tile) = tiles.last_mut().filter(|_| with_the_last) {
-                tile.windows.end = place + 1;
-                continue;
-            }
-            let app = apps.of_window(*window);
+        let apps = self.apps.read(cx);
+        let mut start = 0;
+        let tile = |count: &u32| {
+            let windows = start..start + *count as usize;
+            start = windows.end;
+            let window = *at.windows.get(windows.clone())?.first()?;
+            let app = apps.of_window(window);
             let name = app.map_or_else(|| words::UNKNOWN_APP.into(), |app| app.name.clone());
-            let name = if at.mode == SwitcherMode::Windows { self.title(*window, cx).unwrap_or(name) } else { name };
+            let name = if at.mode == SwitcherMode::Windows { self.title(window, cx).unwrap_or(name) } else { name };
             let icon = app.map(|app| app.icon.clone()).unwrap_or_default();
-            tiles.push(Tile { name, icon, windows: place..place + 1 });
-        }
-        tiles
+            Some(Tile { name, icon, windows })
+        };
+        at.counts.iter().map_while(tile).collect()
     }
 
     fn title(&self, window: u32, cx: &App) -> Option<SharedString> {

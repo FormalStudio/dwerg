@@ -161,6 +161,8 @@ pub struct Switching {
     pub window: u32,
     /// All that it goes through, in this order.
     pub windows: Vec<u32>,
+    /// How many of them each app has, or 1 for each window.
+    pub counts: Vec<u32>,
     /// Whether it goes through apps, the windows of one or all windows.
     pub mode: SwitcherMode,
 }
@@ -190,9 +192,9 @@ impl Desktop {
                     desktop.can = Some(WindowAction::from_bits_truncate(can.into()));
                     cx.emit(MenuOf(window));
                 }
-                DesktopEvent::Switcher { window, windows, mode: WEnum::Value(mode) } => {
-                    let number = |bytes: &[u8; 4]| u32::from_ne_bytes(*bytes);
-                    cx.emit(Switching { window, windows: windows.as_chunks().0.iter().map(number).collect(), mode });
+                DesktopEvent::Switcher { window, windows, counts, mode: WEnum::Value(mode) } => {
+                    let numbers = |bytes: &[u8]| bytes.as_chunks().0.iter().copied().map(u32::from_ne_bytes).collect();
+                    cx.emit(Switching { window, windows: numbers(&windows), counts: numbers(&counts), mode });
                 }
                 event => {
                     if desktop.apply(event) {
