@@ -279,6 +279,7 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     if let Some(outputs) = outputs {
         state.set_outputs(outputs);
     }
+    state.note_power();
     for (output, presented) in news.presented {
         state.presented(output, presented);
     }
@@ -378,6 +379,17 @@ impl Tty {
                 self.report.sets(&screen.info.name, now());
                 Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
             }
+            Step::Darken { connector, unseen: id } => {
+                news.presented.extend(id.map(|id| (id, unseen())));
+                let screen = self.card.displays.on(connector);
+                let Some((screen, compositor)) =
+                    screen.and_then(|screen| screen.compositor.take().map(|it| (screen, it)))
+                else {
+                    return self.card.displays.darkened(connector, &Err(Refusal::Taken));
+                };
+                self.report.sets(&screen.info.name, now());
+                Work::Darken { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+            }
             Step::PutOut(mut screen) => {
                 self.report.sets(&screen.info.name, now());
                 let work = Work::PutOut { compositor: screen.compositor.take(), black: screen.black.take() };
@@ -443,6 +455,17 @@ impl Tty {
                     if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
                         self.flipped(crtc, at, sequence, news);
                     }
+                }
+            }
+            Done::Darkened { connector, crtc, compositor, result, took } => {
+                self.report.has_set(now());
+                tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a display was switched off");
+                if let Some(screen) = self.card.displays.at(crtc) {
+                    screen.compositor = Some(compositor);
+                    if result.is_ok() {
+                        screen.goes_dark();
+                    }
+                    self.card.displays.darkened(connector, &result);
                 }
             }
             Done::PutOut => {
@@ -723,6 +746,24 @@ impl Backend for Tty {
 
     fn lock(&mut self) {
         self.lock.raise();
+    }
+
+    fn power(&mut self, output: OutputId, on: bool) {
+        self.card.displays.power(output, on);
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn power_new(&mut self, on: bool) {
+        self.card.displays.power_new(on);
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn shows(&self, output: OutputId) -> bool {
+        self.card.displays.shows(output)
+    }
+
+    fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
+        self.card.displays.take_powered()
     }
 
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {

@@ -153,6 +153,66 @@ fn a_callback_outlives_all_outputs() {
 }
 
 #[test]
+fn a_client_on_a_display_that_is_off_draws_no_more_often_than_a_hidden_one() {
+    let desk = Desk::start(&["640x480"]);
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (100, 100), 0xff35_84e4);
+    desk.advance(ms(100));
+    app.sync();
+    let mut ask = |wait| {
+        let before = app.heard.frames;
+        window.surface.frame(&app.handle, ());
+        window.surface.commit();
+        app.sync();
+        desk.advance(ms(wait));
+        app.sync();
+        app.heard.frames - before
+    };
+    assert_eq!(ask(100), 1);
+    desk.control(&Command::Power { output: 1, on: false });
+    assert_eq!(ask(900), 0);
+    desk.advance(ms(200));
+    assert_eq!(ask(2000), 2, "the client would wait until the display is on again");
+    desk.control(&Command::Power { output: 1, on: true });
+    assert_eq!(ask(100), 1);
+}
+
+#[test]
+fn a_display_that_is_off_is_given_no_frame_and_the_newest_picture_when_it_is_on() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::Pointer { x: 320., y: 240. });
+    let mut app = desk.connect();
+    let window = app.window("org.example.App", (100, 100), 0xff35_84e4);
+    desk.advance(ms(100));
+    desk.control(&Command::Power { output: 1, on: false });
+    desk.control(&Command::Reset);
+    app.commit(&window.surface, (100, 100), 0xff00_ff00);
+    desk.advance(ms(100));
+    let report = desk.report();
+    assert_eq!(report.outputs.len(), 2, "its windows would move");
+    assert!(report.frames.iter().all(|frame| frame.output != 1));
+    assert_eq!(desk.capture(1).at(320, 240), BLUE);
+    desk.control(&Command::Power { output: 1, on: true });
+    desk.advance(ms(100));
+    assert_eq!(desk.capture(1).at(320, 240), GREEN);
+}
+
+#[test]
+fn a_display_that_comes_while_new_ones_stay_dark_is_given_no_frame() {
+    let desk = Desk::start(&["640x480"]);
+    desk.control(&Command::PowerNew(false));
+    desk.control(&Command::Reset);
+    desk.control(&Command::Connect { output: "640x480".into() });
+    desk.advance(ms(100));
+    let report = desk.report();
+    assert_eq!(report.outputs.len(), 2);
+    assert!(report.frames.iter().all(|frame| frame.output != 2));
+    desk.control(&Command::Power { output: 2, on: true });
+    desk.advance(ms(100));
+    assert!(desk.report().frames.iter().any(|frame| frame.output == 2));
+}
+
+#[test]
 fn a_window_is_drawn_again_when_the_last_output_comes_back() {
     let desk = Desk::start(&["640x480"]);
     let mut app = desk.connect();

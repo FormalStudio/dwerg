@@ -652,6 +652,9 @@ input event -> main thread, stamped with its kernel time
 * **Fixed workspaces keep their count and numbers** whichever display goes.
 * **Locking throws away every frame that waits,** and each frame carries a number that is compared with the lock's right before its commit ([The lock](design/displays.md#the-lock)).
 * **With no display at all** compositor and apps go on, and clients keep the last `wl_output`.
+* **A display that is switched off** (`State::power`) has no pipe, not a black picture. It stays an output, so no window moves, and its clients draw no more often than hidden ones. The last wish counts.
+  `State::powered` hears of it when it has really happened, and `Backend::shows` says until then that an old picture may be seen. When it is lit again its mode is set with black, and the next frame is drawn whole.
+  While the screens are off, `State::power_new(false)` keeps a display dark that comes, which a monitor on DisplayPort does whenever it sleeps. It is an output without having been lit. If its mode is refused later, it goes and comes back with another one.
 * **A driver may still switch a staying display off,** and no test commit tells. It is seen by its late flip and is in the report.
 
 ## Two GPUs

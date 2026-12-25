@@ -9,6 +9,7 @@
 //! * What the driver says while another session has the card is no refusal.
 //! * What is gone is worked out before what is new, so a monitor that moves to another connector keeps its number.
 //! * Each mode of a monitor is tried once, until something is different.
+//! * A display that is to be off is known and keeps its pipe, but nothing sets a mode on it.
 
 use std::collections::BTreeMap;
 
@@ -52,11 +53,15 @@ impl<S: Pipe> Pipe for Box<S> {
 /// How far a screen is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Light {
-    /// Its mode is to be set.
+    /// Its pipe is off.
+    Off,
+    /// Its mode is to be set again, and an old picture may be seen until then.
     Dark,
-    /// It is being set, or its picture was not seen yet.
+    /// Its mode is being set, or its picture was not seen yet.
     Coming,
     Lit,
+    /// Its pipe is being switched off.
+    Going,
 }
 
 struct Screen<S> {
@@ -65,6 +70,10 @@ struct Screen<S> {
     light: Light,
     /// The compositor knows it. It goes on doing so while the display is lit anew.
     known: bool,
+    /// Whether it is to be lit.
+    on: bool,
+    /// Whether the compositor was told that it is. It takes one that is new for lit.
+    told_on: Option<bool>,
     own: S,
 }
 
@@ -106,7 +115,10 @@ pub enum Step<S> {
     /// Sets the mode of [`Displays::on`] this connector. If the compositor waits for a frame of this output, nobody will see
     /// that one any more, and it has to hear so.
     Light { connector: connector::Handle, unseen: Option<OutputId> },
-    /// Switches a display off.
+    /// Switches the pipe of [`Displays::on`] this connector off, for a display that is to stay dark. For `unseen` see
+    /// [`Light`](Self::Light).
+    Darken { connector: connector::Handle, unseen: Option<OutputId> },
+    /// Switches a display off that is gone.
     PutOut(S),
 }
 
@@ -126,6 +138,7 @@ enum AtWork {
     Look,
     Prepare(OutputId, crtc::Handle),
     Light,
+    Darken,
     PutOut,
 }
 
@@ -161,6 +174,8 @@ pub struct Displays<S> {
     plain: Option<u32>,
     /// [`known`](Self::known) says something else.
     changed: bool,
+    /// Whether a display that comes is to be lit.
+    lights_new: bool,
 }
 
 impl<S: Pipe> Default for Displays<S> {
@@ -179,6 +194,7 @@ impl<S: Pipe> Default for Displays<S> {
             looked: false,
             plain: None,
             changed: false,
+            lights_new: true,
         }
     }
 }
@@ -207,9 +223,9 @@ impl<S: Pipe> Displays<S> {
         self.pipes_mut().map(|screen| &mut screen.own)
     }
 
-    /// Those that take frames.
+    /// Those that take frames, and go on doing so.
     pub fn lit(&self) -> impl Iterator<Item = &S> {
-        self.pipes().filter(|screen| screen.light == Light::Lit).map(|screen| &screen.own)
+        self.pipes().filter(|screen| screen.light == Light::Lit && screen.on).map(|screen| &screen.own)
     }
 
     /// The one with this number, if it takes frames.
@@ -222,8 +238,42 @@ impl<S: Pipe> Displays<S> {
         self.pipes().filter(|screen| screen.known).map(|screen| &screen.own)
     }
 
+    /// Whether a display is to be lit.
+    pub fn power(&mut self, id: OutputId, on: bool) {
+        self.pipes_mut().filter(|screen| screen.id == id).for_each(|screen| screen.on = on);
+    }
+
+    /// Whether a display that comes is to be lit, or that is on its way and not known yet.
+    pub fn power_new(&mut self, on: bool) {
+        self.lights_new = on;
+        self.pipes_mut().filter(|screen| !screen.known).for_each(|screen| screen.on = on);
+    }
+
+    /// Whether something of this session can be seen on a display, if only an old picture.
+    pub fn shows(&self, id: OutputId) -> bool {
+        let shows = self.pipes().any(|screen| screen.id == id && screen.light != Light::Off);
+        shows && !self.paused && !self.foreign
+    }
+
+    /// The known displays that went on or off since the last call.
+    pub fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
+        let news = |screen: &mut Screen<S>| {
+            let on = match screen.light {
+                Light::Lit => true,
+                Light::Off if !screen.on => false,
+                _ => return None,
+            };
+            (screen.told_on.replace(on) != Some(on)).then_some((screen.id, on))
+        };
+        self.pipes_mut().filter(|screen| screen.known).filter_map(news).collect()
+    }
+
     /// Whether [`known`](Self::known) says something else since the last call.
     pub fn has_changed(&mut self) -> bool {
+        // Nothing will be seen on one that stays dark, and it is known all the same.
+        let dark = self.pipes_mut().filter(|screen| !screen.known && screen.light == Light::Off && !screen.on);
+        let new = dark.map(|screen| screen.known = true).count();
+        self.changed |= new > 0;
         std::mem::take(&mut self.changed)
     }
 
@@ -350,12 +400,22 @@ impl<S: Pipe> Displays<S> {
         }
         for entry in self.entries.values_mut() {
             if let Place::Screen(screen) = &mut entry.place
-                && screen.light == Light::Dark
                 && screen.own.at_home()
             {
-                (screen.light, self.at_work) = (Light::Coming, Some(AtWork::Light));
+                let connector = entry.connector;
+                let work = match (screen.light, screen.on) {
+                    (Light::Off | Light::Dark, true) => AtWork::Light,
+                    (Light::Dark | Light::Lit, false) => AtWork::Darken,
+                    _ => continue,
+                };
+                self.at_work = Some(work);
                 let unseen = screen.own.lose_frame().then_some(screen.id);
-                return Some(Step::Light { connector: entry.connector, unseen });
+                if work == AtWork::Light {
+                    screen.light = Light::Coming;
+                    return Some(Step::Light { connector, unseen });
+                }
+                screen.light = Light::Going;
+                return Some(Step::Darken { connector, unseen });
             }
         }
         let overlaid = self.screens().any(S::overlaid);
@@ -424,7 +484,7 @@ impl<S: Pipe> Displays<S> {
         if self.foreign {
             return;
         }
-        self.pipes_mut().for_each(|screen| screen.light = Light::Dark);
+        self.pipes_mut().for_each(|screen| screen.light = Light::Off);
         self.entries.values_mut().for_each(|entry| entry.relight = false);
         self.retry();
         self.stirred();
@@ -507,7 +567,7 @@ impl<S: Pipe> Displays<S> {
                     Light::Lit if entry.failed == RELIGHTS => self.give_up(key, mode + 1),
                     Light::Lit => (screen.light, entry.failed) = (Light::Dark, entry.failed + 1),
                     Light::Coming => entry.relight = true,
-                    Light::Dark => {}
+                    Light::Off | Light::Dark | Light::Going => {}
                 }
             }
             // The link does not carry it any more.
@@ -543,7 +603,8 @@ impl<S: Pipe> Displays<S> {
         entry.place = match result {
             Ok((own, mode)) => {
                 entry.mode = mode;
-                Place::Screen(Screen { id, crtc, light: Light::Dark, known: false, own })
+                let (on, told_on) = (self.lights_new, Some(true));
+                Place::Screen(Screen { id, crtc, light: Light::Off, known: false, on, told_on, own })
             }
             Err(Refusal::Driver(_)) if !self.foreign => Place::Refused,
             Err(Refusal::Room) => {
@@ -570,6 +631,21 @@ impl<S: Pipe> Displays<S> {
         }
     }
 
+    /// The pipe of a display that stays is off, or it is not. One that the driver does not switch off stays lit.
+    pub fn darkened(&mut self, connector: connector::Handle, result: &Result<(), Refusal>) {
+        self.at_work = None;
+        let Some(entry) = self.entries.get_mut(&connector.into()) else { return };
+        let Place::Screen(screen) = &mut entry.place else { return };
+        screen.light = match result {
+            Ok(()) => Light::Off,
+            Err(Refusal::Driver(_)) if !self.foreign => {
+                (screen.on, screen.told_on) = (true, None);
+                Light::Dark
+            }
+            Err(_) => Light::Dark,
+        };
+    }
+
     /// The first picture of a display was seen.
     pub fn seen(&mut self, connector: connector::Handle) {
         let Some(entry) = self.entries.get_mut(&connector.into()) else { return };
@@ -585,7 +661,7 @@ impl<S: Pipe> Displays<S> {
         }
     }
 
-    /// A display is off.
+    /// A display that is gone is off.
     pub fn off(&mut self) {
         self.at_work = None;
     }

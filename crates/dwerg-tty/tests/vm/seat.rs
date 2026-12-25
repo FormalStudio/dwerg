@@ -55,6 +55,29 @@ pub fn shows_text(terminal: u32) -> bool {
     run("kbdinfo", &["-C", &format!("/dev/tty{terminal}"), "getmode"]).trim() == "text"
 }
 
+/// Waits until each of these displays shows new frames.
+pub fn moves(seat: &Seat, outputs: &[u32]) {
+    until(&format!("{outputs:?} change"), || {
+        seat.act(&control::Command::Reset);
+        std::thread::sleep(Duration::from_millis(100));
+        let report = seat.report();
+        let frames =
+            |output: &u32| report.frames.iter().filter(|frame| frame.output == *output && frame.changed).count();
+        outputs.iter().all(|output| frames(output) >= 3).then_some(())
+    });
+}
+
+/// Looks at another terminal.
+pub fn switch(to: u32) {
+    run("chvt", &[&to.to_string()]);
+    until("the other terminal can be seen", || (terminal() == to).then_some(()));
+}
+
+/// How many frames the first display has shown.
+pub fn frames(seat: &Seat, card: &Card) -> u64 {
+    seat.displays()["displays"][&card.connectors()[0]]["frames"].as_u64().unwrap()
+}
+
 /// The compositor.
 pub struct Seat {
     dir: PathBuf,

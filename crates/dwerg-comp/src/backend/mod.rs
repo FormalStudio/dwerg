@@ -188,6 +188,27 @@ pub trait Backend: std::any::Any {
     /// was drawn after this.
     fn lock(&mut self) {}
 
+    /// Whether an output is to be lit. The last wish counts, and what came of it is in
+    /// [`take_powered`](Self::take_powered). One that is off has no pipe, and is given no frame. Through
+    /// [`State::power`](crate::State::power).
+    fn power(&mut self, _output: OutputId, _on: bool) {}
+
+    /// Whether displays that come from now on are lit. One that is not is an output all the same, and has gone off. Through
+    /// [`State::power_new`](crate::State::power_new).
+    fn power_new(&mut self, _on: bool) {}
+
+    /// Whether something can be seen on an output, if only an old picture: it is one until its pipe is off, and again from the
+    /// moment that its mode is set. Nothing is while another session has the displays.
+    fn shows(&self, _output: OutputId) -> bool {
+        true
+    }
+
+    /// The outputs that really went on or off since the last call. One that is new counts as on before. When there is news of
+    /// this the backend calls [`State::note_power`](crate::State::note_power).
+    fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
+        Vec::new()
+    }
+
     /// What an output shows, read back. For tests and screenshots.
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError>;
 

@@ -384,6 +384,45 @@ impl State {
             self.cancel(timer);
         }
         self.frames.scanouts.retain(|(other, _), _| *other != output);
+        self.shows_nothing(output);
+    }
+
+    /// Whether a display is to be lit. What becomes of it is heard later.
+    pub fn power(&mut self, output: OutputId, on: bool) {
+        self.backend.power(output, on);
+        self.note_power();
+    }
+
+    /// Whether displays that come from now on are lit.
+    pub fn power_new(&mut self, on: bool) {
+        self.backend.power_new(on);
+        self.note_power();
+    }
+
+    /// Hears which outputs went on or off. For the backend, when it has news of that.
+    pub fn note_power(&mut self) {
+        for (output, on) in self.backend.take_powered() {
+            self.powered(output, on);
+        }
+    }
+
+    /// An output has gone on, or its pipe is off now. The surfaces on one that is off are not seen, and their clients draw no
+    /// more often than those of hidden ones.
+    fn powered(&mut self, output: OutputId, on: bool) {
+        tracing::info!(?output, on, "a display was switched");
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.dirty = true;
+        if on {
+            return self.replan();
+        }
+        progress.moving = false;
+        progress.shown.clear();
+        progress.feedback = None;
+        self.shows_nothing(output);
+    }
+
+    /// The last frame of an output is not seen any more, and there is no next one for now.
+    fn shows_nothing(&mut self, output: OutputId) {
         self.sync.drop_buffers(output);
         self.fifo.drop_output(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();

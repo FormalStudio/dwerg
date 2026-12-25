@@ -81,6 +81,15 @@ pub enum Command {
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
+    /// Switch a display on or off.
+    Power {
+        /// Its number.
+        output: u32,
+        /// Whether it is to be lit.
+        on: bool,
+    },
+    /// Light displays that come from now on, or leave them dark.
+    PowerNew(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -493,6 +502,8 @@ impl State {
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
+            Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
+            Command::PowerNew(on) => self.power_new(on),
             Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.key(code, pressed),
             Command::Compose { done, open } => {
