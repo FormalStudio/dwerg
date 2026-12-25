@@ -3,6 +3,7 @@
 
 mod row;
 mod sheet;
+mod spectrum;
 
 use std::{
     collections::HashMap,
@@ -17,6 +18,7 @@ use dwerg_services::{
         Bus, Command, Event, Player, Players, Press, carry_out,
         cover::{self, Cover},
         follow,
+        spectrum::Heights,
     },
 };
 use dwerg_ui::{
@@ -33,8 +35,12 @@ use nd_theme::color::mix;
 
 pub(crate) use row::width;
 
-use self::{row::Row, sheet::Sheet};
-use crate::{apps::Apps, model::Desktop, surface::Surface};
+use self::{
+    row::Row,
+    sheet::Sheet,
+    spectrum::{Bars, Spectrum},
+};
+use crate::{apps::Apps, model::Desktop, sound::Sound, surface::Surface};
 
 /// The name of the panel among the popups, which a key can open too.
 pub(crate) const NAME: &str = "now-playing";
@@ -71,6 +77,8 @@ pub struct NowPlaying {
     pressed: Option<(DisplayId, bool)>,
     /// Since when no time goes by for a player that plays.
     still: Option<Instant>,
+    /// How high the bars are whatever is heard.
+    bars: Option<Heights>,
 }
 
 impl NowPlaying {
@@ -98,9 +106,9 @@ impl NowPlaying {
         playing
     }
 
-    /// Has the time of a track stay where the player says it is, for a test's pictures.
-    pub fn stand_still(&mut self) {
-        self.still = Some(Instant::now());
+    /// Has the time of a track stay where the player says it is and the bars at these heights, for a test's pictures.
+    pub fn stand_still(&mut self, bars: Heights) {
+        (self.still, self.bars) = (Some(Instant::now()), Some(bars));
     }
 
     /// How far into the track a player is.
@@ -258,7 +266,8 @@ pub(crate) struct Views {
     playing: Entity<NowPlaying>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
-    rows: HashMap<DisplayId, Entity<Row>>,
+    spectrum: Entity<Spectrum>,
+    rows: HashMap<DisplayId, (Entity<Row>, Entity<Bars>)>,
     sheet: Option<Entity<Sheet>>,
 }
 
@@ -267,10 +276,12 @@ impl Views {
         playing: Entity<NowPlaying>,
         desktop: Entity<Desktop>,
         apps: Entity<Apps>,
+        sound: Entity<Sound>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&playing, |views, _, cx| views.follow(cx)).detach();
-        Self { playing, desktop, apps, rows: HashMap::new(), sheet: None }
+        let spectrum = cx.new(|cx| Spectrum::new(playing.clone(), desktop.clone(), sound, cx));
+        Self { playing, desktop, apps, spectrum, rows: HashMap::new(), sheet: None }
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
@@ -284,13 +295,18 @@ impl Views {
             if self.rows.contains_key(&display) || !displays.contains(&display) {
                 continue;
             }
-            match row::open(display, seat, self.playing.clone(), self.desktop.clone(), cx) {
-                Ok(row) => drop(self.rows.insert(display, row)),
+            let row = row::open(display, seat.clone(), self.playing.clone(), self.desktop.clone(), cx);
+            let both = row.and_then(|row| {
+                Ok((row, spectrum::open(display, seat, self.playing.clone(), self.spectrum.clone(), cx)?))
+            });
+            match both {
+                Ok(both) => drop(self.rows.insert(display, both)),
                 Err(error) => tracing::error!("what plays is not in the bar: {error:#}"),
             }
         }
         if self.sheet.is_none() {
-            match sheet::open(self.playing.clone(), self.desktop.clone(), self.apps.clone(), cx) {
+            match sheet::open(self.playing.clone(), self.desktop.clone(), self.apps.clone(), self.spectrum.clone(), cx)
+            {
                 Ok(sheet) => self.sheet = Some(sheet),
                 Err(error) => tracing::error!("no panel for what plays: {error:#}"),
             }

@@ -53,8 +53,8 @@ impl Shell {
             .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
-        let playing = shown.playing.clone();
-        let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), cx));
+        let (playing, sound) = (shown.playing.clone(), shown.sound.clone());
+        let playing = cx.new(|cx| now_playing::Views::new(playing, desktop.clone(), apps.clone(), sound, cx));
         let shell = cx.new(|cx| Self {
             settings,
             shown,

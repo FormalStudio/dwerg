@@ -5,7 +5,7 @@ use std::{
     cmp::Ordering,
     collections::HashMap,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use dwerg_services::media::{Player, Press, Repeat};
@@ -27,7 +27,11 @@ use nd_adwaita::{
 };
 use nd_icons::Icon;
 
-use super::{Frames, NAME, NOTE, NowPlaying, Text, clock, framed, is_dark, tinted};
+use super::{
+    Frames, NAME, NOTE, NowPlaying, Text, clock, framed, is_dark,
+    spectrum::{Beat, STEP, Spectrum},
+    tinted,
+};
 use crate::{
     apps::Apps,
     focus,
@@ -232,6 +236,7 @@ pub(super) struct Sheet {
     playing: Entity<NowPlaying>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
+    spectrum: Entity<Spectrum>,
     surface: Option<Surface>,
     /// What it shows, which stays while it closes.
     shown: Option<Shown>,
@@ -244,6 +249,8 @@ pub(super) struct Sheet {
     /// Whether the last thing pressed was a key, so that it shows where the focus is.
     by_key: bool,
     drag: Option<Drag>,
+    /// When the time is to be looked at again, and what wakes up for it while the bars do not move.
+    due: Option<Instant>,
     ticks: Option<Task<()>>,
     /// See [`Sheet::marks`]: how it was drawn last, and how many pixels of a display the slider has.
     marks: [u64; 3],
@@ -263,12 +270,14 @@ pub(super) fn open(
     playing: Entity<NowPlaying>,
     desktop: Entity<Desktop>,
     apps: Entity<Apps>,
+    spectrum: Entity<Spectrum>,
     cx: &mut App,
 ) -> anyhow::Result<Entity<Sheet>> {
     let sheet = cx.new(|cx| Sheet {
         playing: playing.clone(),
         desktop,
         apps: apps.clone(),
+        spectrum: spectrum.clone(),
         surface: None,
         shown: None,
         tracks: 0,
@@ -277,6 +286,7 @@ pub(super) fn open(
         is_unfolded: false,
         by_key: false,
         drag: None,
+        due: None,
         ticks: None,
         marks: [0; 3],
         dots: 0.,
@@ -297,6 +307,7 @@ pub(super) fn open(
     let surface = open_surface(cx, options, listener, move |window, cx| {
         view.update(cx, |_, cx| {
             cx.observe_in(&playing, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
+            cx.subscribe(&spectrum, |sheet, _, beat, cx| sheet.beat(beat, cx)).detach();
             cx.observe_in(&apps, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |sheet, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_window_visibility(window, |sheet, visibility, _, cx| {
@@ -325,7 +336,7 @@ impl Sheet {
                 self.focus_on(first, cx);
             }
             SurfaceEvent::Closed(_) => {
-                (self.is_open, self.drag, self.ticks) = (false, None, None);
+                (self.is_open, self.drag, self.due, self.ticks) = (false, None, None, None);
                 self.playing.update(cx, NowPlaying::closed);
             }
             // Until then it can be seen.
@@ -424,22 +435,45 @@ impl Sheet {
             && self.is_open
             && self.shown.as_ref().is_some_and(|shown| shown.is_playing && shown.length.is_some());
         if !goes {
+            (self.due, self.ticks) = (None, None);
+            return;
+        }
+        let due = *self.due.get_or_insert_with(|| Instant::now() + TICK);
+        if self.spectrum.read(cx).is_stepping() {
             self.ticks = None;
         } else if self.ticks.is_none() {
             self.ticks = Some(cx.spawn(async move |sheet, cx| {
+                let mut due = due;
                 loop {
-                    cx.background_executor().timer(TICK).await;
-                    let go = |sheet: &mut Self, cx: &mut Context<Self>| {
-                        if sheet.marks(cx) != sheet.marks {
-                            cx.notify();
-                        }
-                    };
-                    if sheet.update(cx, go).is_err() {
-                        return;
-                    }
+                    cx.background_executor().timer(due.saturating_duration_since(Instant::now())).await;
+                    let Ok(Some(next)) = sheet.update(cx, |sheet, cx| sheet.pass(cx)) else { return };
+                    due = next;
                 }
             }));
         }
+    }
+
+    /// The bars have moved, or do not move any more.
+    fn beat(&mut self, beat: &Beat, cx: &mut Context<Self>) {
+        match beat {
+            // The nearest of their steps does for it.
+            Beat::Step if self.due.is_some_and(|due| due <= Instant::now() + STEP / 2) => {
+                self.pass(cx);
+            }
+            Beat::Step if self.ticks.is_none() => {}
+            Beat::Step | Beat::Rest => self.tick(cx),
+        }
+    }
+
+    /// Shows the time there is now. Returns when to look again.
+    fn pass(&mut self, cx: &mut Context<Self>) -> Option<Instant> {
+        if self.marks(cx) != self.marks {
+            cx.notify();
+        }
+        let now = Instant::now();
+        // Counted from when it was due, so that the steps do not add up to a slower time.
+        self.due = self.due.map(|due| (due + TICK).max(now));
+        self.due
     }
 
     /// Shows the list of the players or folds it.

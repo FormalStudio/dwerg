@@ -12,6 +12,9 @@ use crate::{costs, stage::*};
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
 mod players;
 use players::{Bus, Kopuz, PLAYING, Track, change};
+#[path = "../../crates/dwerg-services/tests/listening/mod.rs"]
+mod listening;
+use listening::EAR;
 
 /// The output of the extension's pictures.
 const SCREEN: [&str; 2] = ["1512x982*1", "3024x1964*2"];
@@ -157,7 +160,8 @@ fn draw_cover(file: &Path) {
 }
 
 fn rows(report: &Report) -> Vec<&Surface> {
-    report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem)).collect()
+    let items = report.surfaces.iter().filter(|surface| surface.role == u32::from(Role::BarItem));
+    items.filter(|surface| surface.name == "now-playing").collect()
 }
 
 fn panel(report: &Report) -> Option<&Surface> {
@@ -587,6 +591,122 @@ fn all_of_it_goes_with_the_player() {
     band.play("kopuz", &song);
     stage.settle();
     assert!(stage.bar(1, 32) == there);
+}
+
+/// Where each bar is in a picture of the item's end, 22 wide and as high as the bar of the shell.
+fn bars(image: &Image, scale: i64) -> Vec<Rect> {
+    let high = i64::from(image.height) / scale;
+    (0..6).map(|bar| drawn_in(image, [bar * 4, 1, 2, high - 2], scale)).collect()
+}
+
+/// The end of the item.
+fn end(stage: &Stage, scale: i64) -> Image {
+    let [left, _, width, height] = row(stage);
+    part(&stage.desk.capture(1), [left + width - 22, 0, 22, height], scale)
+}
+
+const BARS: [&str; 2] = ["players=still", "bars=0,0.25,0.5,0.75,1,0.5"];
+
+#[test]
+fn the_bars_are_as_high_as_what_is_heard() {
+    let band = Band::new();
+    for (name, settings, scale) in [("dark", DARK, 1), ("dark", DARK, 2), ("light", LIGHT, 1), ("light", LIGHT, 2)] {
+        let stage = band.open(Scene { outputs: &[SCREEN[scale - 1]], settings, machine: &BARS, ..Scene::default() });
+        let picture = end(&stage, scale as i64);
+        if scale == 2 {
+            let high: Vec<_> = bars(&picture, 2).iter().map(|[.., height]| *height).collect();
+            assert_eq!(high, [4, 12, 20, 28, 36, 20], "2 for silence and 16 more for the loudest, at scale 2");
+        }
+        stage.overview(1);
+        stage.settle();
+        golden!("2H", &format!("bars-{name}-{scale}"), Image::row(&[picture, end(&stage, scale as i64)]));
+    }
+
+    // The last shell has hung up on the Kopuz of the first band.
+    let band = Band::new();
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], machine: &BARS, ..Scene::default() });
+    let up = end(&stage, 2);
+    band.change(&Track { status: "Paused", ..song(band.folder()) });
+    stage.settle();
+    let dots = end(&stage, 2);
+    assert!(bars(&dots, 2).iter().all(|[.., height]| *height == 4), "dots while it is paused");
+    band.change(&song(band.folder()));
+    stage.settle();
+    assert!(end(&stage, 2) == up);
+    let reduced = format!("{DARK}\nmotion.reduced = true");
+    let stage = band.open(Scene { outputs: &[SCREEN[1]], settings: &reduced, machine: &BARS, ..Scene::default() });
+    assert!(end(&stage, 2) == dots, "dots without motion");
+}
+
+/// The shell that is shipped, with a player on its bus and PipeWire of the test's own.
+#[test]
+fn the_bars_move_with_the_sound_and_cost_nothing_while_they_are_still() {
+    let bus = Bus::start();
+    let track = Track { title: "Harbour Lights", ..PLAYING };
+    let paused = Track { status: "Paused", ..track };
+    let (player, _hears) = block_on(bus.play("music", paused));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe {
+        std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address);
+        std::env::set_var(listening::PORTS.0, listening::PORTS.1);
+    }
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let _server = listening::serve(desk.dir());
+    let _app = listening::play(desk.dir(), "music", &["100", "400", "1200", "5000"]);
+    let listens = || listening::node(desk.dir(), EAR).is_some();
+    let dots = || {
+        let report = desk.report();
+        let bars = report.surfaces.iter().find(|surface| surface.name == EAR).unwrap();
+        let [x, y, width, height] = whole(bars.rect);
+        // As one that is drawn for the first time it is there a little later than the shell's bar.
+        let drawn = drawn_in(&desk.capture(1), [x - 1, y - 1, width + 1, height + 2], 1);
+        drawn[3] == 2
+    };
+    let is_there = |report: &Report| report.surfaces.iter().any(|s| s.name == EAR && s.picture.is_some());
+    let begins = || {
+        listening::until("it listens", listens);
+        listening::link(desk.dir(), "music", &format!("{EAR}:input_MONO"));
+        listening::until("the bars move", || !dots());
+    };
+    let ends = |why: &str| {
+        listening::until(why, || !listens());
+        listening::until(why, dots);
+    };
+
+    desk.until("the bars are drawn", is_there);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!listens() && dots(), "it is paused");
+
+    block_on(change(&player, track));
+    begins();
+    desk.control(&Command::Reset);
+    std::thread::sleep(Duration::from_secs(5));
+    let mut commits = BTreeMap::new();
+    for (_, name, _) in desk.report().commits {
+        *commits.entry(name).or_insert(0) += 1;
+    }
+    println!("{commits:?}");
+    let bars = commits.remove(EAR).unwrap_or_default();
+    assert!(bars > 25, "the bars were drawn {bars} times in 5 s");
+    budget!("2H", "spectrum-commits", (bars as f64 / 5.).round() as u32);
+    budget!("2H", "commits-beside-spectrum", commits.values().sum::<u32>());
+
+    let mut app = desk.connect();
+    let window = app.window("org.example.Film", (400, 300), 0xff80_8080);
+    window.toplevel.set_fullscreen(None);
+    app.sync();
+    listening::until("nobody sees them", || !listens());
+    window.toplevel.unset_fullscreen();
+    app.sync();
+    begins();
+
+    block_on(change(&player, paused));
+    ends("a pause");
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "paused-wakeups", woken.values().sum::<u64>() as u32);
+    assert!(dots());
 }
 
 /// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.

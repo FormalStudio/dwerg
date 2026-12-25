@@ -4,9 +4,11 @@
 //! [`Players::press`] asks for. Behaviour, limits and times are those of the Now Playing extension for
 //! GNOME (`docs/design/now-playing/spec.md`).
 
+pub mod capture;
 pub mod cover;
 mod kopuz;
 mod mpris;
+pub mod spectrum;
 
 use std::time::{Duration, Instant};
 
