@@ -1074,6 +1074,10 @@ impl<S: Pipe> Displays<S> {
 
     /// The first picture of a display was seen.
     pub fn seen(&mut self, connector: connector::Handle) {
+        // Another session has had the card since it was handed over, and everything is lit again.
+        if !self.ours() {
+            return;
+        }
         let Some(entry) = self.entries.get_mut(&connector.into()) else { return };
         let Place::Screen(screen) = &mut entry.place else { return };
         if screen.light != Light::Coming {

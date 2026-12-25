@@ -783,6 +783,26 @@ fn a_card_that_is_gone_is_not_asked_again() {
     assert_eq!(world.displays.known().count(), 0);
 }
 
+#[test]
+fn a_display_whose_mode_was_set_across_a_look_at_another_terminal_is_not_lit_yet() {
+    let mut world = World::new(1);
+    world.obeys = true;
+    while !matches!(world.doing, Some(Doing::Light(_))) {
+        world.finish();
+        world.answer_for(true);
+        world.begin();
+        world.hear();
+    }
+    world.displays.pause();
+    world.hear();
+    world.displays.resume();
+    world.finish();
+    world.seen();
+    world.hear();
+    assert_eq!(world.displays.known().count(), 0, "it was said to stay away");
+    assert_eq!(settled(&mut world), [(0, 0)]);
+}
+
 /// Has everything done that is to be done, and says in which mode each display is lit.
 fn settled(world: &mut World) -> Vec<(usize, usize)> {
     world.rest();
