@@ -17,7 +17,7 @@ use wayland_protocols_wlr::{
 };
 
 use super::{BLUE, GREEN, layers::overlay, short_list};
-use crate::windows::{client::App, rgba, window_at};
+use crate::windows::{client::App, ms, rgba, window_at};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -49,7 +49,10 @@ impl Nested {
         let mut command = Command::new("sh");
         command.args(["-c", "read _; exec \"$0\" \"$@\" </dev/null"]).arg(program("dwerg")).args(Self::ARGUMENTS);
         command.envs(variables.iter().copied()).stdin(Stdio::piped());
-        Self(Self::on(desk, &mut command))
+        let nested = Self(Self::on(desk, &mut command));
+        // The kernel says when it began in steps of 10 ms, and what is done in the same one could be before that.
+        std::thread::sleep(ms(20));
+        nested
     }
 
     pub fn goes_on(&mut self, desk: &Desk) {
