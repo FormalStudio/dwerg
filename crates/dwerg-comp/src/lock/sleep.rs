@@ -44,10 +44,11 @@ impl State {
         self.lets_sleep();
     }
 
-    /// Lets the machine sleep once nothing of the session is seen, or when there is no lock to wait for.
+    /// Lets the machine sleep once nothing of the session is seen, or when there is no lock to wait for. The displays that
+    /// another session has wake with its picture, and show the lock first when they come back.
     pub(crate) fn lets_sleep(&mut self) {
         if let Sleep::Waits(end, night) = self.sleep
-            && (self.shows_lock() || !self.is_locked())
+            && (self.shows_lock() || !self.is_locked() || self.backend.is_away())
         {
             self.sleep = Sleep::Falls(end);
             self.tell_bus(|bus| bus.may_sleep(night));
@@ -59,7 +60,9 @@ impl State {
         if let Sleep::Waits(end, _) | Sleep::Falls(end) = std::mem::take(&mut self.sleep) {
             self.cancel(end);
             self.lock.woke = Some(self.now());
-            self.reopen_devices();
+            if !self.backend.is_away() {
+                self.reopen_devices();
+            }
             self.redraw_all();
         }
     }

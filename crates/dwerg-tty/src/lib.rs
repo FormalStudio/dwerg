@@ -140,6 +140,8 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
             SessionEvent::PauseSession => {
                 state.close_devices();
                 with(state, |tty, news| tty.pause(news));
+                // The machine may wait for a display that nobody can draw on now.
+                state.note_power();
             }
             SessionEvent::ActivateSession => {
                 with(state, |tty, news| tty.resume(news));
@@ -829,6 +831,10 @@ impl Backend for Tty {
 
     fn shows_gone(&self) -> bool {
         self.card.displays.shows_gone()
+    }
+
+    fn is_away(&self) -> bool {
+        self.card.displays.paused()
     }
 
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
