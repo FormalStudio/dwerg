@@ -3,7 +3,7 @@
 
 use dwerg_settings::{Action, keys::Works};
 use smithay::{
-    reexports::wayland_server::DisplayHandle,
+    reexports::wayland_server::{DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface},
     wayland::keyboard_shortcuts_inhibit::{
         KeyboardShortcutsInhibitHandler, KeyboardShortcutsInhibitState, KeyboardShortcutsInhibitor,
         KeyboardShortcutsInhibitorSeat,
@@ -20,8 +20,9 @@ pub(super) struct Inhibit {
     /// That of the surface which has all keys now.
     active: Option<KeyboardShortcutsInhibitor>,
     /// The app that the user took them back from. It has them again when the user comes back from another app, and not when
-    /// it gives the keyboard to another surface of its own, whichever of its connections has that.
-    taken_back: Option<Who>,
+    /// it gives the keyboard to another surface of its own, whichever of its connections has that, nor when
+    /// it calls itself something else.
+    taken_back: Option<(ClientId, Who)>,
 }
 
 impl Inhibit {
@@ -42,8 +43,9 @@ impl State {
         self.withdraw_for_the_dead();
         let focus = self.keyboard_focus();
         if self.input.inhibit.taken_back.is_some() {
-            let used = focus.as_ref().and_then(|surface| self.who(surface));
-            self.input.inhibit.taken_back.take_if(|from| used.is_some_and(|who| who != *from));
+            let used = focus.as_ref().and_then(|surface| self.who_has(surface));
+            let back = &mut self.input.inhibit.taken_back;
+            back.take_if(|(from, app)| used.is_some_and(|(client, who)| client != *from && who != *app));
         }
         let wants = focus.filter(|_| self.input.inhibit.taken_back.is_none());
         let wants = wants.and_then(|surface| self.seats.seat().keyboard_shortcuts_inhibitor_for_surface(&surface));
@@ -56,6 +58,10 @@ impl State {
         self.input.inhibit.active.iter().for_each(KeyboardShortcutsInhibitor::activate);
     }
 
+    fn who_has(&self, surface: &WlSurface) -> Option<(ClientId, Who)> {
+        Some((surface.client()?.id(), self.who(surface)?))
+    }
+
     /// Whether an app has the keys of the desktop.
     pub(super) fn app_has_all_keys(&self) -> bool {
         let active = self.input.inhibit.active.as_ref();
@@ -65,7 +71,7 @@ impl State {
 
     /// The user wants the keys of the desktop back.
     pub(super) fn restore_shortcuts(&mut self) {
-        if let Some(from) = self.input.inhibit.active.as_ref().and_then(|one| self.who(one.wl_surface())) {
+        if let Some(from) = self.input.inhibit.active.as_ref().and_then(|one| self.who_has(one.wl_surface())) {
             self.input.inhibit.taken_back = Some(from);
             self.look_at_inhibitors();
         }

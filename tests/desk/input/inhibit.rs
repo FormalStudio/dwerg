@@ -125,6 +125,11 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
     let own = open(&desk, &mut again, "org.example.Machine");
     close(&mut again, own);
     assert!(!has_all(&mut app, &inhibitor), "nor does another connection of it");
+    for name in ["org.example.Else", "org.example.Machine"] {
+        window.toplevel.set_app_id(name.into());
+        window.surface.commit();
+        assert!(!has_all(&mut app, &inhibitor), "nor another name");
+    }
 
     // Who goes to another app and comes back wants to go on.
     let mut other = crate::windows::app(&desk);
