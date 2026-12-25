@@ -236,9 +236,9 @@ impl State {
             let savers = self.idle.savers.iter().filter(|(other, ..)| *other == output);
             let black = savers.fold(0., |most: f64, (.., black)| most.max(*black));
             if black < 1. && due.is(since, saver) {
-                self.darken(output, 1.);
+                self.blacken(output, 1.);
             } else if black == 0. && power.dim && due.is(since, power.screen_off - power.screen_off / 5) {
-                self.darken(output, DIM);
+                self.blacken(output, DIM);
             }
         }
         let are_dark = if outputs.is_empty() {
@@ -323,7 +323,7 @@ impl State {
     }
 
     /// Black over everything on an output, or a part of it. An OLED's pixels are off then, and come back at once.
-    fn darken(&mut self, output: OutputId, black: f64) {
+    fn blacken(&mut self, output: OutputId, black: f64) {
         let place = self.desktop.layer(output, Layer::Saver).zip(self.outputs.rect(output));
         let Some((layer, on)) = place else { return };
         let mut opacity = Motion::at(0.);
