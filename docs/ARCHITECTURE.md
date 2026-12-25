@@ -839,15 +839,31 @@ renderer's ([Measurements](#measurements)).
 | Compositor and shell at rest, PSS | 58 and 77 MB. The compositor has 82 after the overview, windows and a video |
 | Compositor, GPU memory | 53 MB at rest, 62 after use |
 | Frames and processor time at rest | none |
-| Missed frames, overview motions | 13 of 8,634, or 1.5 in 1,000, against 18 before frames were planned for what follows below. With thirty processes that keep the processor busy 9 of 5,620, or 1.6 |
-| Missed frames, a video in a window | 63 of 5,176, or 12 in 1,000, all in 3 of 10 videos. Under the same load 116 of 5,195, or 22, and 111 of them in 3 of 10. **Over the budget** |
+| Compositor, GPU memory with the display switched off | 31 MB, from 57. The second time 30, from 31. One picture stays, not explained |
 | A fullscreen OpenGL or 8-bit Vulkan client | scanned out, none missed in 605 frames |
 
-Late means more than half a step of the panel. In the second row the main thread had `SCHED_RR` in most runs. The program that only flips lost 3 of 5,999 frames on the idle machine, so the panel and its driver are near half the budget by themselves.
+**Missed frames there,** later that day, with the main thread on `SCHED_RR`. Each row is three runs of 40 overview motions over a video, or of 20 videos of 60 frames a second in a window. Late means more than half a step of the panel, and the age is the time from the start of a frame, when it takes the input, until it is seen: median, then 95%, each from the lowest run to the highest:
 
-**The videos that miss, miss in a row.** The panel shows its picture again a step before the video's next frame, refuses that one for a step, and can go on with that for seconds. It begins after a frame that was late, or while a video finds its pace. `latch::Steps` does not foresee it, and the program that only flips does it only after some rows of gaps.
-What was tried on the panel: a lead of 2.2, 3, 3.5, 4 and 5 ms, where each had such rows; making up for the lag at once, which kept them going, with up to 33% late; and any lag, where nothing is late and the video falls to 30 or 20 frames a second. So count the frames too, and not only the late ones.
-A frame two steps after the last one is nearly always taken (all but 10 of 21,034). So the next thing to try is to show the last picture again two steps before a video's frame, for a while after a late one.
+| | Late | Refused by the panel | Frames a second | Age, ms |
+| --- | --- | --- | --- | --- |
+| Overview, at rest | 4 of 7,049, or 0.6 in 1,000 | 2 | 83 to 84 | 8.0, 8.1 to 8.5 |
+| Overview, thirty busy processes | 57 of 7,071, or 8.1 | 37 | 83 to 84 | 8.2, 8.2 |
+| Overview, a hand on the pointer | 29 of 7,858, or 3.7 | 4 | 92 to 93 | 6.2 to 6.4, 7.4 |
+| Overview, both | 151 of 7,864, or 19 | 37 | 92 to 93 | 5.4, 7.3 to 7.8 |
+| Video, at rest | 397 of 12,976, or 31 | 371 | 60 | 4.4 to 5.1, 5.8 to 8.1 |
+| Video, thirty busy processes | 839 of 13,031, or 64 | 782 | 60 | 4.6 to 5.2, 5.5 to 8.0 |
+| Video, a hand on the pointer | 185 of 16,428, or 11 | 90 | 75 to 76 | 2.8 to 2.9, 3.6 to 5.2 |
+| Video, both | 806 of 16,329, or 49 | 407 | 75 | 3.0 to 3.4, 5.4 to 7.0 |
+
+**Only the overview at rest without a hand is within the budget,** with 0, 1 and 3 late frames in the three runs and 1 in 2,355, or 0.4 in 1,000, in one before them. The same run under load had 47 of 2,364, or 20. Everything else is over it. The program that only flips lost 3 of 5,999 frames on the idle machine, so the panel and its driver are near half the budget by themselves.
+
+**The videos that miss, miss in a row.** The panel shows its picture again a step before the video's next frame, refuses that one for a step, and can go on with that for seconds. It begins after a frame that was late, or while a video finds its pace. At rest 350 of the 397 are in 5 of 60 videos, all in one run, and the other two runs lost 5 and 15. So one run says little about a change. `latch::Steps` does not foresee it, and the program that only flips does it only after some rows of gaps.
+What was tried on the panel, and is not in the code:
+
+* A lead of 2.2, 3, 3.5, 4 and 5 ms. Each had such rows.
+* Making up for the lag at once, which kept them going, with up to 33% late.
+* Any lag, where nothing is late and the video falls to 30 or 20 frames a second.
+* Making up for it one frame later, so that one frame comes 4.2 ms later than it could. In turns with the code as it is, three runs of each, the panel refused 28 frames of a video at rest and not 371, but 381 and not 90 with a hand, 918 and not 782 under load, and 329 and not 407 with both. The frames per second were the same. With a hand or under load the 95% of the age rose in five of six turns, by up to 3.5 ms.
 
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
@@ -1151,7 +1167,7 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 
 ## Open questions
 
-* **Rows of late frames in a video on the M4's panel,** which refuses them ([Budgets](#budgets)), and with them the 1 in 1,000 is not met there. Owner: 2A.
+* **Rows of late frames in a video on the M4's panel,** which refuses them. Four ways to end them were tried and none is good enough ([Budgets](#budgets)). The 1 in 1,000 is met there only by the overview at rest without a hand. Owner: 2A.
 * **The old pixels between the Intel and the NVIDIA.** Owner: 2R, before its other work. The test of a cure and the way until then are under [Two GPUs](#two-gpus).
 * **A compositor on a real screen of the Intel,** a game there, and the cursor's plane on it. The screen was dark on the day of the runs. Owner: 2R.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook. The first run lit only the panel.
