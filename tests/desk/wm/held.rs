@@ -186,7 +186,7 @@ fn both_end_in_the_same_ways() {
 
         // The shell takes its surface off the screen.
         held.begin(at);
-        held.parts[at].role.close();
+        held.model.toggle_surface(name.into());
         held.shell.sync();
         key(&held.desk, SUPER, false);
         held.is_as_before(&format!("{name}: the shell closes it"));
