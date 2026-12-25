@@ -1,8 +1,8 @@
 //! What plays: the players on the bus, which of them counts, and what it can be told.
 //!
 //! [`follow`] tells what happens on the bus, [`Players`] is what is known from it, and [`carry_out`] does what
-//! [`Players::press`] asks for. Behaviour, limits and times are those of the owner's extension
-//! (`docs/design/now-playing/spec.md`).
+//! [`Players::press`] asks for. Behaviour, limits and times are those of the Now Playing extension for
+//! GNOME (`docs/design/now-playing/spec.md`).
 
 pub mod cover;
 mod kopuz;
@@ -18,14 +18,16 @@ use zbus::{
 pub use mpris::follow;
 pub use zbus::Connection as Bus;
 
+use crate::text::one_line;
+
 /// The part of a player's bus name that all have.
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 
-/// A web page can put anything of any length in a title.
 const LONGEST: usize = 512;
 
+/// What a player says of itself, as it is shown. A web page can put anything of any length in a title.
 fn label(text: &str) -> String {
-    text.chars().take(LONGEST).collect()
+    one_line(text).chars().take(LONGEST).collect()
 }
 
 /// What comes after the last track.

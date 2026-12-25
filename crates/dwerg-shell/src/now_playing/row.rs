@@ -83,6 +83,7 @@ pub(crate) fn width(title: &str, style: &Style, window: &Window) -> Pixels {
 struct Seen {
     title: SharedString,
     is_playing: bool,
+    /// By a window, by the lock, or as its display is off.
     is_covered: bool,
     /// Whether the overview is open or opens, which counts where that has another ink.
     overview: bool,
@@ -149,6 +150,7 @@ pub(super) fn open(
             cx.observe_in(&playing, window, |row, _, window, cx| row.follow(window, cx)).detach();
             cx.observe_in(&desktop, window, |row, _, window, cx| row.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |row, window, cx| row.follow(window, cx)).detach();
+            cx.observe_window_visibility(window, |row, _, window, cx| row.follow(window, cx)).detach();
         });
         view
     })?;
@@ -164,7 +166,8 @@ impl Row {
     /// Shows what there is now.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let desktop = self.desktop.read(cx);
-        let (is_covered, overview) = (desktop.is_covered(self.display, cx), desktop.overview != Overview::Closed);
+        let is_covered = !window.visibility().is_visible() || desktop.is_covered(self.display, cx);
+        let overview = desktop.overview != Overview::Closed;
         let playing = self.playing.read(cx);
         let seat = playing.seats.get(&self.display).cloned();
         let seen = match playing.current().filter(|_| seat.is_some()) {

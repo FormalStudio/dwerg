@@ -395,6 +395,18 @@ mod tests {
         assert_eq!(track(&[("xesam:title", "é".repeat(600).into())]).title.chars().count(), 512);
     }
 
+    /// The letters of an emoji are held together by one that can not be seen, which stays.
+    #[test]
+    fn what_a_web_page_writes_stays_in_its_line_and_turns_nothing_round() {
+        let all = "Night\n\tFerry\u{202e} \u{2067}live\u{200b}\u{1b}[1m \u{1f468}\u{200d}\u{1f373}\0";
+        let clean = "Night Ferry live[1m \u{1f468}\u{200d}\u{1f373}";
+        let artists = Value::from(vec![all, "Marisol Vega"]);
+        let track = track(&[("xesam:title", all.into()), ("xesam:album", all.into()), ("xesam:artist", artists)]);
+        assert_eq!([&*track.title, &*track.album], [clean; 2]);
+        assert_eq!(track.artist, format!("{clean}, Marisol Vega"));
+        assert_eq!(identity_of(&props(&[("Identity", all.into())])).name, clean);
+    }
+
     #[test]
     fn what_a_player_leaves_out_it_can_not_do() {
         assert_eq!(report_of(&Props::new()), Report::default());

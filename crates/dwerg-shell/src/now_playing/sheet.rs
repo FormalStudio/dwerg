@@ -238,6 +238,8 @@ pub(super) struct Sheet {
     /// How many tracks there were while it was open.
     tracks: usize,
     is_open: bool,
+    /// Not while its display is off, for one.
+    is_seen: bool,
     is_unfolded: bool,
     /// Whether the last thing pressed was a key, so that it shows where the focus is.
     by_key: bool,
@@ -271,6 +273,7 @@ pub(super) fn open(
         shown: None,
         tracks: 0,
         is_open: false,
+        is_seen: false,
         is_unfolded: false,
         by_key: false,
         drag: None,
@@ -296,6 +299,11 @@ pub(super) fn open(
             cx.observe_in(&playing, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_in(&apps, window, |sheet, _, window, cx| sheet.follow(window, cx)).detach();
             cx.observe_global_in::<Look>(window, |sheet, window, cx| sheet.follow(window, cx)).detach();
+            cx.observe_window_visibility(window, |sheet, visibility, _, cx| {
+                sheet.is_seen = visibility.is_visible();
+                sheet.tick(cx);
+            })
+            .detach();
         });
         view
     })?;
@@ -412,7 +420,9 @@ impl Sheet {
 
     /// Goes along with the time for as long as somebody can see it go.
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let goes = self.is_open && self.shown.as_ref().is_some_and(|shown| shown.is_playing && shown.length.is_some());
+        let goes = self.is_seen
+            && self.is_open
+            && self.shown.as_ref().is_some_and(|shown| shown.is_playing && shown.length.is_some());
         if !goes {
             self.ticks = None;
         } else if self.ticks.is_none() {

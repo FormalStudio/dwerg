@@ -581,10 +581,12 @@ impl State {
         (progress.changed, progress.record, progress.count) = (None, None, None);
         if on {
             progress.dirty = true;
+            self.sight_changed();
             return self.replan();
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.sight_changed();
         self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);

@@ -64,8 +64,10 @@ struct RoleSurface {
     sent: Option<Sent>,
     acknowledged: bool,
     open: bool,
-    /// The shell knows that it can be seen.
+    /// It is somewhere, as nothing is over it.
     shown: bool,
+    /// What it was told, which is also hidden while the session is locked or its output is off.
+    seen: bool,
     /// Until when it is on its way.
     motion: Option<TimerId>,
     opening: Option<motion::Opening>,
@@ -550,10 +552,22 @@ impl State {
     }
 
     fn tell_visibility(&mut self, i: usize, shown: bool) {
+        self.shell.surfaces[i].shown = shown;
+        self.tell_seen(i);
+    }
+
+    fn tell_seen(&mut self, i: usize) {
+        let s = &self.shell.surfaces[i];
+        let seen = s.shown && (s.role == Role::Lock || !self.is_locked()) && !self.is_off(s.on);
         let s = &mut self.shell.surfaces[i];
-        if std::mem::replace(&mut s.shown, shown) != shown {
-            s.object.visibility(if shown { Visibility::Shown } else { Visibility::Hidden });
+        if std::mem::replace(&mut s.seen, seen) != seen {
+            s.object.visibility(if seen { Visibility::Shown } else { Visibility::Hidden });
         }
+    }
+
+    /// The session was locked or unlocked, or an output went on or off.
+    pub(crate) fn sight_changed(&mut self) {
+        (0..self.shell.surfaces.len()).for_each(|i| self.tell_seen(i));
     }
 
     /// Says where a surface came to rest.
@@ -1017,6 +1031,7 @@ impl Dispatch2<DwergShellV1, State> for Bound {
                     acknowledged: false,
                     open: false,
                     shown: false,
+                    seen: false,
                     motion: None,
                     opening: None,
                     keyboard: false,

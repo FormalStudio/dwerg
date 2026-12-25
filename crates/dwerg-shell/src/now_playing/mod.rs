@@ -1,5 +1,5 @@
-//! Now Playing: what plays, as an item of the bar and in a panel that opens from it. A port of the owner's GNOME
-//! extension. `docs/design/now-playing/spec.md` has its sizes, colours and times.
+//! Now Playing: what plays, as an item of the bar and in a panel that opens from it. A port of the Now Playing extension for
+//! GNOME. `docs/design/now-playing/spec.md` has its sizes, colours and times.
 
 mod row;
 mod sheet;

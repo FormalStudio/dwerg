@@ -1,0 +1,5 @@
+# WP 2H. The limits come from docs/design/now-playing/spec.md: nothing where nobody sees it.
+
+[locked-wakeups]
+limit = 0
+unit = "of any thread of the shell in 20 s behind the lock, while a track with a long title plays"

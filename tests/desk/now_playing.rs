@@ -1,13 +1,13 @@
-//! Now Playing in the bar and its panel, beside the pictures of the owner's extension in `docs/design/now-playing`.
+//! Now Playing in the bar and its panel, beside the pictures of the extension for GNOME in `docs/design/now-playing`.
 
 use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver, time::Duration};
 
 use async_io::block_on;
 use dwerg_comp::control::{Command, Surface};
-use dwerg_test::{Image, Report, Role, golden, root};
+use dwerg_test::{Image, Report, Role, budget, golden, probe, root};
 use zbus::Connection;
 
-use crate::stage::*;
+use crate::{costs, stage::*};
 
 #[path = "../../crates/dwerg-services/tests/players/mod.rs"]
 mod players;
@@ -587,4 +587,39 @@ fn all_of_it_goes_with_the_player() {
     band.play("kopuz", &song);
     stage.settle();
     assert!(stage.bar(1, 32) == there);
+}
+
+/// The shell that is shipped, with a title that goes round in some seconds and the panel open until the lock comes.
+#[test]
+fn a_long_title_wakes_nobody_behind_the_lock_and_goes_on_after_it() {
+    let bus = Bus::start();
+    let title = "The Long Way Home from the Pier";
+    let (_player, _hears) = block_on(bus.play("music", Track { title, ..PLAYING }));
+    // SAFETY: nextest gives each test a process, and nothing in this one reads the environment at the same time.
+    unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", &bus.address) };
+    let costs::Real { desk, shell, folder: _folder } = costs::start(&[]);
+    let is_there = |report: &Report| rows(report).first().is_some_and(|row| row.picture.is_some());
+    let [left, _, width, height] = whole(rows(&desk.until("the item is drawn", is_there))[0].rect);
+    let look = || part(&desk.capture(1), [left + 28, 0, width - 58, height], 1);
+    let goes = |why: &str| {
+        let first = look();
+        desk.until(why, |_| look() != first);
+    };
+    goes("the title goes round");
+    desk.control(&Command::Pointer { x: (left + width - 11) as f64, y: 16. });
+    for pressed in [true, false] {
+        desk.control(&Command::Button { code: LEFT, pressed });
+    }
+    desk.until("the panel is open", |report| panel(report).is_some_and(|panel| panel.open));
+
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    desk.control(&Command::Lock(true));
+    let report = desk.report();
+    assert!(report.locked.0 && !panel(&report).unwrap().open);
+    costs::begin_a_minute();
+    let woken = probe::wakeups(&[shell]);
+    println!("{woken:?}");
+    budget!("2H", "locked-wakeups", woken.values().sum::<u64>() as u32);
+    desk.control(&Command::Lock(false));
+    goes("it goes on");
 }

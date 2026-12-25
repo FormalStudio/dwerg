@@ -430,6 +430,29 @@ fn a_press_on_the_bar_leaves_the_popup_to_the_shell() {
 }
 
 #[test]
+fn the_shell_hears_when_a_lock_or_a_display_that_is_off_hides_a_surface() {
+    let desk = Desk::start(&["640x480", "640x480"]);
+    desk.control(&Command::LockProgram(vec!["true".into()]));
+    let mut shell = shell(&desk);
+    let panels = [0, 1].map(|output| {
+        let panel = shell.part(Role::Panel, "", Some(output), (0, 32));
+        shell.fill(&panel, (640, 32), GREEN);
+        panel
+    });
+    let mut heard = |command: &Command| {
+        shell.forget();
+        desk.control(command);
+        desk.frame();
+        shell.sync();
+        panels.each_ref().map(|panel| shell.last(&panel.role, "Visibility").map(|told| told.contains("Shown")))
+    };
+    assert_eq!(heard(&Command::Power { output: 2, on: false }), [None, Some(false)]);
+    assert_eq!(heard(&Command::Lock(true)), [Some(false), None]);
+    assert_eq!(heard(&Command::Power { output: 2, on: true }), [None; 2], "it is locked still");
+    assert_eq!(heard(&Command::Lock(false)), [Some(true); 2]);
+}
+
+#[test]
 fn with_reduced_motion_a_popup_fades_in_its_place() {
     let begins = |reduced| {
         let desk = Desk::start(&["640x480@1000"]);

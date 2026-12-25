@@ -105,6 +105,7 @@ impl State {
         self.holds_changed();
         self.restart_frames();
         self.cover_changed();
+        self.sight_changed();
         true
     }
 
@@ -147,6 +148,7 @@ impl State {
         self.refresh_focus();
         self.unlock_outputs();
         self.holds_changed();
+        self.sight_changed();
         self.redraw_all();
     }
 
