@@ -430,7 +430,8 @@ impl State {
             self.key_was_let_go(key);
         }
         let ended = pressed
-            && (key == ESCAPE && self.empty_hands()
+            && (self.choice_takes(key)
+                || key == ESCAPE && self.empty_hands()
                 || self.key_is_bound(key)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
@@ -443,6 +444,7 @@ impl State {
             keyboard.input::<(), _>(self, code, state, serial, time, |_, _, _| FilterResult::Forward);
             self.look_at_layout();
             self.look_at_num_lock();
+            self.look_at_choice();
             return;
         }
         if pressed {
@@ -458,6 +460,7 @@ impl State {
         }
         self.look_at_layout();
         self.look_at_num_lock();
+        self.look_at_choice();
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }

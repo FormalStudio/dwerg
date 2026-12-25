@@ -76,6 +76,7 @@ impl State {
             Action::IntoColumn(side) => self.ask_layout(Ask::Column(toward(side))),
             Action::NextSize => self.ask_layout(Ask::NextSize),
             Action::PreviousSize => self.ask_layout(Ask::Turn),
+            Action::ChooseLayout => self.choose_layout(),
             // Each is of the package that the test of the table names beside it.
             Action::Switch { .. }
             | Action::Move
@@ -83,7 +84,6 @@ impl State {
             | Action::WindowMenu
             | Action::Tile(Side::Up | Side::Down)
             | Action::TileCorner(_)
-            | Action::ChooseLayout
             | Action::Displays
             | Action::RotationLock
             | Action::Lock

@@ -13,7 +13,7 @@ use dwerg_scene::{Color, Content, Node, Value};
 use smithay::{reexports::wayland_server::Resource, utils::SERIAL_COUNTER};
 
 use super::{RoleSurface, opens, place::Spot};
-use crate::{State, TimerId, desktop::Layer};
+use crate::{State, TimerId, desktop::Layer, strip::choice};
 
 /// How long the OSD of a key waits for the picture that answers it.
 const OSD_WAITS: Duration = Duration::from_millis(100);
@@ -131,6 +131,9 @@ impl State {
             self.tell_visibility(i, true);
         } else {
             object.closed(reason);
+            if s.role == Role::Switcher && s.name == choice::NAME {
+                self.strips.choice = None;
+            }
             let root = self.shell.surfaces[i].surface.clone();
             self.dismiss_popups_of(&root);
             self.stop_typing(i);
@@ -281,7 +284,7 @@ impl State {
         let open = !s.open && s.opening.is_none();
         match s.role {
             Role::Osd => self.show_osd(name),
-            Role::Switcher if open => self.show_switcher(),
+            Role::Switcher if open => self.show_switcher(name),
             _ => self.set_open(i, open, reason),
         }
     }
@@ -308,11 +311,28 @@ impl State {
         }
     }
 
-    /// Has the switcher open for a key, or show what that key selected.
-    pub(crate) fn show_switcher(&mut self) {
-        let Some(i) = self.shell.surfaces.iter().position(|s| s.role == Role::Switcher) else { return };
+    fn switcher(&self, name: &str) -> Option<usize> {
+        self.shell.surfaces.iter().position(|s| s.role == Role::Switcher && s.name == name)
+    }
+
+    /// Has a switcher open for a key, or show what that key selected.
+    pub(crate) fn show_switcher(&mut self, name: &str) {
+        let Some(i) = self.switcher(name) else {
+            if self.shell.wanted.as_ref().is_none_or(|wanted| wanted.name != name) {
+                self.toggle_surface(name, Reason::Key);
+            }
+            return;
+        };
         self.ask(i);
         self.open_later(i, SWITCHER_WAITS);
+    }
+
+    /// The keys that a switcher is open for were let go. One that is not there yet does not come any more.
+    pub(crate) fn hide_switcher(&mut self, name: &str) {
+        self.shell.wanted.take_if(|wanted| wanted.name == name);
+        if let Some(i) = self.switcher(name) {
+            self.set_open(i, false, Reason::Key);
+        }
     }
 
     /// Asks for a picture of what the shell knows now.

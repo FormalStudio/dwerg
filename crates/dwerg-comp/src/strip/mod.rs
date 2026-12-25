@@ -3,6 +3,7 @@
 //! [`dwerg_layout`] says where everything rests. A window that has another place then goes there by the spring, and what
 //! moves a whole strip is one offset that all of its windows have. No window hears a size of any of that.
 
+pub(crate) mod choice;
 mod keys;
 mod rules;
 mod swipe;
@@ -10,7 +11,7 @@ mod swipe;
 use std::collections::BTreeMap;
 
 use dwerg_anim::{Motion, Release, Sample, Spring, Time};
-use dwerg_layout::{Desktop, Level, Scroll, WindowId, WorkspaceId};
+use dwerg_layout::{Desktop, Layout, Level, OutputId, Scroll, WindowId, WorkspaceId};
 use dwerg_scene::{ProgressId, Value};
 
 pub(crate) use swipe::{Sideways, Swipe};
@@ -124,10 +125,16 @@ pub(crate) fn part(layout: &Desktop, id: WindowId) -> Part {
     Part::None
 }
 
-/// The timers for strips that move.
+/// The timers for strips that move, and which layouts the user chose.
 #[derive(Debug, Default)]
 pub(crate) struct Strips {
     rests: BTreeMap<WorkspaceId, TimerId>,
+    /// The key that goes through the layouts is held.
+    pub(crate) choice: Option<choice::Choice>,
+    /// Those of displays. A monitor keeps its number while the session lasts.
+    of_outputs: BTreeMap<OutputId, &'static dyn Layout>,
+    /// What the shell was told of each workspace.
+    told: BTreeMap<WorkspaceId, (&'static str, bool)>,
 }
 
 impl State {

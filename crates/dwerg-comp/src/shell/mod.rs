@@ -239,9 +239,10 @@ impl State {
         self.shell.info(&self.scene)
     }
 
-    /// The switcher in the scene, also while it goes away.
+    /// The switcher that is open, also while it goes away.
     pub(crate) fn switcher_node(&self) -> Option<NodeId> {
-        self.shell.surfaces.iter().find(|s| s.role == Role::Switcher)?.node
+        let seen = |s: &&RoleSurface| s.role == Role::Switcher && (s.open || s.motion.is_some());
+        self.shell.surfaces.iter().find(seen)?.node
     }
 
     pub(crate) fn shell_output(&self, root: &WlSurface) -> Option<OutputId> {

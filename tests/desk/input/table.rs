@@ -45,7 +45,6 @@ const WAITING: &[(&str, &[&str])] = &[
             "rotation-lock",
         ],
     ),
-    ("2S", &["choose-layout"]),
     (
         "nobody: a free window on the only display has nowhere to go",
         &[
@@ -114,6 +113,7 @@ fn comes_of(action: Action) -> (String, &'static [&'static str]) {
         Action::ToWorkspace(_) | Action::ToWorkspaceNext | Action::ToWorkspacePrevious => of("Window {"),
         Action::ToWorkspaceFirst | Action::ToWorkspaceLast => of("Window {"),
         Action::InputNext | Action::InputPrevious => of("ActiveLayout {"),
+        Action::ChooseLayout => of("WorkspaceLayout {"),
         other => panic!("what comes of {}?", other.name()),
     }
 }

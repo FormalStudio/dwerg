@@ -32,7 +32,10 @@ impl State {
         let layout = self.desktop.layout();
         for output in layout.outputs() {
             self.send_output(to, output.id);
-            layout.workspaces(output.id).for_each(|workspace| self.send_workspace(to, workspace.id));
+            for workspace in layout.workspaces(output.id) {
+                self.send_workspace(to, workspace.id);
+                self.send_workspace_layout(to, workspace.id);
+            }
         }
         layout.windows().for_each(|window| self.send_window(to, window.id));
         to.focus(self.listed(layout.focus()));
@@ -65,7 +68,9 @@ impl State {
         self.feedback_changed(changes);
         // It is told nothing of places, which change with every step of a drag.
         let is_news = |change: &Change| !matches!(change, Change::Place(_) | Change::Stacking(_));
-        for to in self.shell.desktops.iter().filter(|_| changes.iter().any(is_news)) {
+        let other_layouts = self.other_layouts();
+        let is_told = changes.iter().any(is_news) || !other_layouts.is_empty();
+        for to in self.shell.desktops.iter().filter(|_| is_told) {
             for change in changes {
                 match change {
                     Change::Output(id) => self.send_output(to, *id),
@@ -81,6 +86,7 @@ impl State {
                     Change::WindowRemoved(_) | Change::Place(_) | Change::Stacking(_) => {}
                 }
             }
+            other_layouts.iter().for_each(|id| self.send_workspace_layout(to, *id));
             to.done();
         }
         let moves = |change: &Change| !matches!(change, Change::Focus(_));
@@ -122,6 +128,11 @@ impl State {
             });
             self.tell_shell(&renamed.into_iter().map(Change::Window).collect::<Vec<_>>());
         }
+    }
+
+    /// The connections that follow the model.
+    pub(crate) fn shell_models(&self) -> &[DwergDesktopV1] {
+        &self.shell.desktops
     }
 
     /// A key of the shell's was pressed.
@@ -238,6 +249,16 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                 _ => object.post_error(Error::InvalidState, "not a state of the overview"),
             },
             Request::SetLayout { index } => state.set_layout(index),
+            Request::SetWorkspaceLayout { workspace, layout } => {
+                if let Some(workspace) = WorkspaceId::new(workspace) {
+                    state.set_workspace_layout(workspace, layout.as_deref());
+                }
+            }
+            Request::SetOutputLayout { output, layout } => {
+                if let Some(output) = OutputId::new(output) {
+                    state.set_output_layout(output, layout.as_deref());
+                }
+            }
             Request::ToggleSurface { name } => state.toggle_surface(&name, Reason::Request),
             _ => {}
         }

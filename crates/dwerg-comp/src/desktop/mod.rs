@@ -204,6 +204,8 @@ impl State {
         self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
+            // A workspace without windows can have got another layout.
+            self.tell_shell(&[]);
             return if picked {
                 self.refresh_focus()
             };
