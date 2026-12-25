@@ -283,3 +283,11 @@ fn a_layout_hears_of_a_window_that_finds_no_room_when_it_comes_back() {
     desktop.apply(Command::ActivateWindow(w(1)));
     assert_eq!(ASKED.take(), []);
 }
+
+#[test]
+fn an_answer_with_free_windows_is_none() {
+    let mut desktop = laid(PLUGIN, 2);
+    let last = question();
+    assert_eq!(answer(&mut desktop, last, Arrangement::default(), Some(w(1))), []);
+    assert_eq!(placed(&desktop, 2), [1, 2]);
+}

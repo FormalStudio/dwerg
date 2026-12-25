@@ -88,7 +88,7 @@ fn the_shell_takes_little_memory() {
 }
 
 /// How many bytes a process, or with a thread's number that thread, has read.
-fn has_read(process: u32, thread: Option<u32>) -> u64 {
+pub fn has_read(process: u32, thread: Option<u32>) -> u64 {
     let of = thread.map_or(String::new(), |thread| format!("/task/{thread}"));
     let io = std::fs::read_to_string(format!("/proc/{process}{of}/io")).unwrap();
     io.lines().find_map(|line| line.strip_prefix("rchar: ")).unwrap().parse().unwrap()

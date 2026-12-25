@@ -22,7 +22,7 @@ Package 3L, with parts in Trove and NativeDesktop.
 | `$XDG_RUNTIME_DIR/dbus-1/services` is looked in before all other folders for services of the session | `dbus-daemon(1)`, "Session bus", and [dbus-broker's launcher](https://github.com/bus1/dbus-broker/blob/main/src/launch/launcher.c) |
 | glycin reads each picture in a process under `bwrap`, and can go on without the sandbox where `bwrap` is forbidden | [source](https://gitlab.gnome.org/GNOME/glycin/-/blob/main/glycin-core/src/sandbox.rs) |
 | Ubuntu forbids user namespaces, which `bwrap` needs, to programs without a profile | [release notes](https://documentation.ubuntu.com/release-notes/24.04/) |
-| NativeDesktop's branch `preview` has the view, the readers and the sandboxed helper, for Linux, macOS and Windows. It is not on its main branch yet | its guide `docs/content/guides/preview.md`, `crates/nd/src/preview`, `nd-preview`, `nd-helper`, at `731caf93` |
+| NativeDesktop has the view, the readers and the sandboxed helper on its main branch, for Linux, macOS and Windows | its guide `docs/content/guides/preview.md`, `crates/nd/src/preview`, `nd-preview`, `nd-helper`, at `e294754f` |
 | Trove reads pictures, text, folders and archives in its own process, and starts other programs' thumbnailers without a sandbox | `trove-preview`, at the commit in its checkout on 24 December 2026 |
 
 ## What the user does
@@ -102,7 +102,7 @@ The icon's picture is the app's own: the compositor cuts it out of the surface t
 
 | Part | Where | Owner |
 | --- | --- | --- |
-| What is shown: window, keys, zoom, player, readers, sandbox | `nd::preview`, `nd-preview`, `nd-helper` | NativeDesktop, on its branch `preview` |
+| What is shown: window, keys, zoom, player, readers, sandbox | `nd::preview`, `nd-preview`, `nd-helper` | NativeDesktop |
 | The viewer as a program: bus names, the list of files, the folder's facts, the end after 30 s | Trove, `trove --preview` | Trove's work list |
 | The call and the origin | `nd::system::quick_look`, `nd-gpui` | NativeDesktop's work list |
 | Lift, growth, return | `crates/dwerg-comp/src/preview` | 3L |
@@ -121,14 +121,16 @@ Name `org.dwerg.FilePreview`, path `/org/dwerg/FilePreview`, started by D-Bus. T
 ```
 org.dwerg.FilePreview1
   Show(as uris, u index, s parent, a{sv} options)   parent: "wayland:<handle>", as the portals have it
-                                                    options: "activation-token" s, "from" s ("folder", "selection")
+                                                    options: "activation-token" s, "from" s ("folder", "selection"),
+                                                    "keep-open" b
   Close()
   signals to the caller only:
     Moved(u index)     the selection should follow
-    Closed(s reason)   "user", "opened", "caller-gone", "failed"
+    Closed(s reason)   "user", "opened", "caller-gone", "replaced", "failed"
 ```
 
-* `Show` while it is open shows the new files in the same window. The same file again closes it, which makes Space a switch for callers that do not follow its state.
+* `Show` while it is open shows the new files in the same window. The same file again closes it, which makes Space a switch for callers that do not follow its state. A caller that does says `keep-open`, and the same file changes nothing. `nd` does.
+* Another caller's `Show` takes the viewer over. The one before hears `Closed("replaced")`, and its `Close` closes nothing any more.
 * The caller leaves the bus: the preview closes. It was the caller's.
 * At most 10,000 uris, only `file:`. Everything else is refused.
 * It is no way to see a file one may not: the viewer runs as the user, shows it to the user, and says nothing about it to the caller.
@@ -185,7 +187,7 @@ If the first measurement is over 400 ms, the first thing to cut is what `nd` doe
 
 ## Files that want to do harm
 
-A preview opens files the user has not decided to trust. That is the point of it. All of this is `nd-helper`'s and `nd-preview`'s, built and tested on their branch, and Trove gets it by calling `Application::run`:
+A preview opens files the user has not decided to trust. That is the point of it. All of this is `nd-helper`'s and `nd-preview`'s, built and tested there, and Trove gets it by calling `Application::run`:
 
 | | |
 | --- | --- |
@@ -253,8 +255,8 @@ In `budgets/3L.toml`:
 
 | | Waits for |
 | --- | --- |
-| NativeDesktop: `nd::preview`, `nd-preview`, `nd-helper` | nothing. On the branch `preview`, to be merged |
-| Trove: `--preview` | that merge, and the two gaps in the [work list](nativedesktop-apps.md#the-work-list-for-nativedesktop). Works on any desktop |
+| NativeDesktop: `nd::preview`, `nd-preview`, `nd-helper` | nothing. On its main branch |
+| Trove: `--preview` | the two gaps in the [work list](nativedesktop-apps.md#the-work-list-for-nativedesktop). Works on any desktop |
 | NativeDesktop: the call on Linux, the event, the origin | the bus interface above |
 | **3L:** protocol, motion, the shell's Space, the session's service file | 2Q for the lifted thing, 2C for windows, 3C for results that can have the focus |
 
@@ -275,5 +277,5 @@ In `budgets/3L.toml`:
 
 * The time of a cold start, and with it the 30 s.
 * Film and sound in the sandbox. Today they are outside it.
-* `nd::preview` and `nd-helper` were read on their branch and not run for this page.
+* `nd::preview` and `nd-helper` were read and not run for this page.
 * The service file in the runtime folder was read in the sources of both buses and not tried.

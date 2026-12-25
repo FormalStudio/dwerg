@@ -222,7 +222,7 @@ pub struct Window {
     /// Whether it floats when nobody said anything. Decided when it opened and when it became a dialog, never by what it
     /// says of itself later.
     pub loose: bool,
-    /// How many windows were opened before it.
+    /// How many windows were opened, or were put among others by the user, before it. Without room for all the last floats.
     pub opened: u32,
 }
 

@@ -244,7 +244,7 @@ pub struct Desktop {
     pub(crate) unseen: OutputId,
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
     pub(crate) imagined: bool,
-    /// How many windows were opened.
+    /// How many windows were opened or came to a workspace.
     opened: u32,
 }
 
@@ -766,6 +766,14 @@ impl Desktop {
     /// Whether the desktop gives a window its size, so that it takes none by itself: it is fullscreen, maximized or tiled.
     pub fn is_placed(&self, id: WindowId) -> bool {
         self.windows.get(&id).is_some_and(|window| window.restore.is_some())
+    }
+
+    /// Where there is no room for all, a window that comes to others gives way to them.
+    pub(crate) fn comes_last(&mut self, id: WindowId) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.opened = self.opened;
+            self.opened += 1;
+        }
     }
 
     /// The size a window would be given if it opened now, or none when it may choose its own.
