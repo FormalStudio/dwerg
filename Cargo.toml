@@ -114,8 +114,8 @@ dwerg-comp = [
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
-  "dwerg-comp", "dwerg-render", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json",
-  "thiserror", "tracing", "zbus",
+  "dwerg-comp", "dwerg-render", "dwerg-settings", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix",
+  "serde", "serde_json", "thiserror", "tracing", "zbus",
 ]
 dwerg-bus = ["dwerg-comp", "async-io", "rustix", "tracing", "zbus"]
 dwerg = ["dwerg-bus", "dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
