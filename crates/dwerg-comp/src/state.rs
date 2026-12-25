@@ -29,6 +29,7 @@ use crate::{
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
+    strip::Strips,
     wm::Wm,
     xdg::Xdg,
 };
@@ -114,6 +115,7 @@ pub struct State {
     pub(crate) seats: Seats,
     pub(crate) desktop: DesktopState,
     pub(crate) wm: Wm,
+    pub(crate) strips: Strips,
     pub(crate) protocols: Protocols,
 }
 
@@ -149,6 +151,7 @@ impl State {
         }
         self.blur_changed();
         self.show_backdrops();
+        self.rules_changed();
         self.redraw_all();
     }
 
@@ -227,6 +230,7 @@ impl Compositor {
             seats: Seats::new(&dh, options.pointer),
             desktop,
             wm: Wm::default(),
+            strips: Strips::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             backend,
@@ -234,6 +238,7 @@ impl Compositor {
             handle,
             display: dh,
         };
+        state.rules_changed();
         state.set_wallpaper(options.wallpaper);
         state.set_outputs(state.backend.outputs());
         #[cfg(feature = "test-control")]

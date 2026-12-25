@@ -43,6 +43,14 @@ table! {
         },
     }
 
+    /// How windows share a workspace.
+    pub struct Tiling {
+        /// Whether windows lie where they are put, fill the screen, or are columns side by side that go past it.
+        pub layout: TilingLayout = TilingLayout::Free => Windows / Shown: "Layout" {
+            words: "tiling tiles dwindle scrolling columns strip floating",
+        },
+    }
+
     /// Text.
     pub struct Fonts {
         /// How much larger than its set size all text is.
@@ -129,6 +137,16 @@ choices! {
         Light = "light": "Light",
         /// Light text on dark.
         Dark = "dark": "Dark",
+    }
+
+    /// How windows are laid out.
+    pub enum TilingLayout {
+        /// Where the user puts them.
+        Free = "free": "Free",
+        /// Each new one halves the one in use.
+        Dwindle = "dwindle": "Dwindle",
+        /// In columns, of which the screen shows a part.
+        Scrolling = "scrolling": "Scrolling",
     }
 
     /// How many hours the clock counts to.

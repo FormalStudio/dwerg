@@ -42,7 +42,7 @@ pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
     reference,
 };
-pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme};
+pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme, Tiling, TilingLayout};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 
@@ -82,6 +82,8 @@ record::table! {
         pub apps: BTreeMap<String, App>,
         /// How things move.
         pub motion: Motion,
+        /// How windows share a workspace.
+        pub tiling: Tiling,
         /// Text.
         pub fonts: Fonts,
         /// The top bar.

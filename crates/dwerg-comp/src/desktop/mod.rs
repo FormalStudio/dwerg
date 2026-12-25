@@ -104,6 +104,8 @@ pub struct DesktopState {
     play: bool,
     /// With reduced motion things are at their next place at once, and a cover hides that.
     still: bool,
+    /// What the layout changes now is there at once, because it follows a hand or a display.
+    jumps: bool,
     /// That cover is there now.
     covered: bool,
     /// The shell heard that the overview goes somewhere, and not yet that it is there.
@@ -132,6 +134,7 @@ impl DesktopState {
             overview: scene.add_progress(Motion::at(0.)),
             play: false,
             still: false,
+            jumps: false,
             covered: false,
             goes: false,
             cover: overview::Cover::default(),
@@ -192,6 +195,7 @@ impl State {
         if picked {
             self.layers.window_used();
         }
+        self.desktop.jumps = matches!(command, Command::Pull { .. } | Command::SetOutputs(_) | Command::SetOutput(_));
         let changes = self.desktop.layout.apply(command);
         if changes.is_empty() {
             return if picked {

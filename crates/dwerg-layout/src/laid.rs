@@ -334,8 +334,8 @@ impl Desktop {
         self.spot(id).is_some()
     }
 
-    /// Whether a layout gave a window its place.
-    pub(crate) fn is_laid_out(&self, id: WindowId) -> bool {
+    /// Whether a layout gave a window its place, and not the user or a state of the window among free ones.
+    pub fn is_laid_out(&self, id: WindowId) -> bool {
         let layout = self.windows.get(&id).and_then(|window| self.layout(window.workspace));
         layout.is_some_and(|layout| !is_free(layout)) && self.is_tiled(id)
     }

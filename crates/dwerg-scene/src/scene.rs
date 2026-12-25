@@ -53,6 +53,8 @@ struct Inherited {
     opacity: f64,
     light: f64,
     clips: Vec<Clip>,
+    /// What cuts off a child that is confined.
+    bounds: Clip,
     group: Option<usize>,
     snap: f64,
 }
@@ -257,6 +259,7 @@ impl Scene {
             opacity: 1.,
             light: 1.,
             clips: Vec::new(),
+            bounds: Clip { rect: Rect::new(0., 0., root.size.0.into(), root.size.1.into()), radius: 0.0.into() },
             group: None,
             snap: 1.,
         };
@@ -422,6 +425,11 @@ impl Sampler<'_> {
         // What rests is on the pixel exactly, not beside it by what adding and taking away leaves.
         let now = if now == end && snap == 1. {
             rest
+        } else if kind == Snap::Whole {
+            // Counted from where they rest, so that neighbours take each step together.
+            let (left, right) = ((now.0 - end.0).round(), (now.0 + now.1 - end.0 - end.1).round());
+            let whole = (rest.0 + left, (rest.1 + right - left).max(0.));
+            (now.0 + (whole.0 - now.0) * snap, now.1 + (whole.1 - now.1) * snap)
         } else {
             (now.0 + (rest.0 - end.0) * snap, (now.1 + (rest.1 - end.1) * snap).max(0.))
         };
@@ -462,6 +470,8 @@ impl Sampler<'_> {
         let radius = fitting(node.radius.map(|radius| self.value(radius).max(0.) * scale.now), rect);
         let fade = (self.value(&node.fade.0) * scale.now, self.value(&node.fade.1) * scale.now);
         let size = scale.now / self.output;
+        let mut before = parent.clips.clone();
+        before.extend(node.confined.then_some(parent.bounds));
         let quad = |part, paint| Quad {
             node: id,
             part,
@@ -472,7 +482,7 @@ impl Sampler<'_> {
             fade,
             opacity: opacity as f32,
             shade: (1. - light) as f32,
-            clips: parent.clips.clone(),
+            clips: before.clone(),
             region: None,
             paint,
         };
@@ -525,11 +535,11 @@ impl Sampler<'_> {
             };
             self.quads.extend(paint.map(|paint| quad(CONTENT, paint)));
         }
-        let mut clips = parent.clips.clone();
+        let (mut clips, bounds) = (before.clone(), Clip { rect, radius });
         if node.clip {
-            clips.push(Clip { rect, radius });
+            clips.push(bounds);
         }
-        let inherited = Inherited { origin, scale, stretch, opacity, light, clips, group, snap };
+        let inherited = Inherited { origin, scale, stretch, opacity, light, clips, bounds, group, snap };
         for child in &entry.children {
             self.visit(*child, &inherited);
         }
@@ -627,6 +637,55 @@ mod tests {
 
     fn ms(ms: u64) -> Time {
         Time::ZERO + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn neighbours_that_move_meet_on_a_pixel_at_every_moment_however_often_they_turn() {
+        let mut scene = Scene::new();
+        let output = OutputId::new(1).unwrap();
+        let root = scene.set_output(output, (2000, 100), 1.5, Color::default());
+        // Three beside each other, whose edges are between pixels at this scale.
+        let edges = [0., 333., 701., 1034.];
+        let content = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let nodes = [0, 1, 2].map(|i| {
+            let rect = Rect::new(edges[i], 0., edges[i + 1] - edges[i], 100.);
+            scene.insert(root, Node { snap: Snap::Whole, ..Node::new(rect, content()) }).unwrap()
+        });
+        let mut now = ms(0);
+        for (turn, to) in [-333., 401., -57., 0.].into_iter().enumerate() {
+            for node in nodes {
+                let Value::Own(by) = &mut scene.node_mut(node).unwrap().transform.x else { unreachable!() };
+                by.pull(now, to, Spring::MOVE);
+            }
+            let rest = nodes.map(|node| rect_of(&scene, output, node, now + Duration::from_secs(9)).width);
+            for step in 1..=20 {
+                let at = now + Duration::from_micros(3_170 * step + 7 * turn as u64);
+                let [a, b, c] = nodes.map(|node| rect_of(&scene, output, node, at));
+                assert_eq!((a.x + a.width, b.x + b.width), (b.x, c.x), "{to} {step}");
+                assert_eq!([a, b, c].map(|rect| rect.x.fract()), [0.; 3]);
+                // No picture is drawn in another size than at rest.
+                assert_eq!([a, b, c].map(|rect| rect.width), rest);
+            }
+            now = now + Duration::from_micros(3_170 * 20 + 7 * turn as u64);
+        }
+    }
+
+    #[test]
+    fn one_that_is_confined_ends_at_its_parent_and_one_beside_it_does_not() {
+        let (mut scene, output, root) = scene();
+        let parent = scene.insert(root, Node::new(Rect::new(10., 10., 20., 20.), Content::None)).unwrap();
+        let red = || Content::Color(Color::from_argb(0xffff_0000).into());
+        let inside = Node { confined: true, ..Node::new(Rect::new(-5., 0., 10., 10.), red()) };
+        let inside = scene.insert(parent, inside).unwrap();
+        let child = scene.insert(inside, Node::new(Rect::new(0., 0., 5., 5.), red())).unwrap();
+        let beside = scene.insert(parent, Node::new(Rect::new(-5., 0., 10., 10.), red())).unwrap();
+        let clips = |scene: &Scene, node| {
+            let frame = scene.sample(output, Time::ZERO).unwrap();
+            frame.quads.iter().find(|quad| quad.node == node).map(|quad| quad.clips.clone())
+        };
+        let ends = Clip { rect: Rect::new(20., 20., 40., 40.), radius: 0.0.into() };
+        assert_eq!((clips(&scene, inside), clips(&scene, beside)), (Some(vec![ends]), Some(vec![])));
+        assert_eq!(clips(&scene, child), None, "all of it is outside");
     }
 
     #[test]

@@ -94,7 +94,7 @@ impl State {
     }
 
     /// Lays out the desktop again when something else than the layout has changed.
-    pub(super) fn arrange(&mut self) {
+    pub(crate) fn arrange(&mut self) {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.arrange(&mut self.scene, now);
@@ -107,6 +107,7 @@ impl State {
     /// Everything has a place again, and some of it may be on its way there.
     pub(super) fn arranged(&mut self) {
         self.switches_begin();
+        self.strips_begin();
         if self.desktop.rests.is_some() {
             self.overview_rests_later();
         }
