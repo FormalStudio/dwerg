@@ -299,6 +299,7 @@ def a_report_says_nothing_of_the_user(m):
     said = m.user("dwerg-session report")
     (OUT / "report").write_text(said + "\n")
     assert "before all ordinary programs" in said and " frames, " in said and "shell: " in said, said
+    assert "where the time of the last" in said and "Dwerg's thread: " in said and "the longest times with an old picture" in said, said
     host = m.guest.root("cat /etc/hostname /etc/machine-id").split()
     for word in ["lab", "/home", "Marked", *host]:
         assert word.lower() not in said.lower(), f"{word!r} is in the report:\n{said}"

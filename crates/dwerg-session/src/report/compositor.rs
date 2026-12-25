@@ -37,6 +37,75 @@ struct Display {
     variable_refused: bool,
     pointer: BTreeMap<String, u64>,
     scanout: BTreeMap<String, u64>,
+    timings: Timings,
+}
+
+/// Of the last frames, in milliseconds.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Timings {
+    frames: usize,
+    waited: Spread,
+    thread: Spread,
+    gpu: Spread,
+    display: Spread,
+    late: Spread,
+    gaps: Vec<Old>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Spread {
+    median: f64,
+    most: f64,
+}
+
+/// A time for which an old picture was seen although there was something newer, by the stages of the frame that ended it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Old {
+    seconds_ago: f64,
+    milliseconds: f64,
+    waited: f64,
+    thread: f64,
+    gpu: f64,
+    display: f64,
+    late: f64,
+}
+
+/// Until the frame was begun, handed over, drawn and seen. Why one took long is not known here.
+const STAGES: [&str; 4] = ["before it was begun", "Dwerg's thread", "the GPU", "the display"];
+
+impl Timings {
+    fn write(&self, text: &mut String) -> fmt::Result {
+        if self.frames == 0 {
+            return writeln!(text, "  no frame is kept to tell where its time went");
+        }
+        writeln!(
+            text,
+            "  where the time of the last {} frames went: half of them took up to, 95 of 100 up to",
+            self.frames
+        )?;
+        let stages = STAGES.into_iter().zip([&self.waited, &self.thread, &self.gpu, &self.display]);
+        for (what, Spread { median, most }) in stages.chain([("later than planned", &self.late)]) {
+            writeln!(text, "    {what}: {median:.1} ms, {most:.1} ms")?;
+        }
+        if !self.gaps.is_empty() {
+            writeln!(text, "  the longest times with an old picture, each with what took the most of it first")?;
+        }
+        for gap in &self.gaps {
+            let mut stages: Vec<_> = STAGES.into_iter().zip([gap.waited, gap.thread, gap.gpu, gap.display]).collect();
+            stages.sort_by(|(_, a), (_, b)| b.total_cmp(a));
+            let all: Vec<_> = stages.iter().map(|(what, took)| format!("{what} {took:.1}")).collect();
+            let Old { seconds_ago, milliseconds, late, .. } = gap;
+            writeln!(
+                text,
+                "    {milliseconds:.1} ms, {seconds_ago:.1} s ago: {}, and {late:.1} later than planned",
+                all.join(", ")
+            )?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -80,6 +149,7 @@ impl Said {
                 let counts: Vec<_> = counts.iter().map(|(name, frames)| format!("{name} {frames}")).collect();
                 writeln!(text, "  {what}: {}", if counts.is_empty() { "none seen".into() } else { counts.join(", ") })?;
             }
+            display.timings.write(text)?;
         }
         if !self.steps.is_empty() {
             writeln!(text, "\nChanges of the displays, by seconds since the machine was started")?;
@@ -110,7 +180,11 @@ mod tests {
         let said = r#"{
             "driver": "apple", "realtime": true, "title": "SECRET",
             "displays": { "eDP-1": { "mode": "3024x1964@120", "frames": 100, "missed": 2, "variable": 7, "app": "SECRET",
-                "pointer": { "Plane": 90, "Transparent": 10 }, "last-key": "SECRET" } },
+                "pointer": { "Plane": 90, "Transparent": 10 }, "last-key": "SECRET",
+                "timings": { "frames": 90, "app": "SECRET", "gpu": { "median": 1.04, "most": 2, "highest": 31 }, "gaps": [
+                    { "seconds_ago": 0.76, "milliseconds": 34, "waited": 1, "thread": 1, "gpu": 31, "display": 1, "late": 30,
+                      "scanout": "SECRET" }] } },
+                "HDMI-A-1": { "mode": "1920x1080@60" } },
             "steps": [{ "at": 1.5, "display": "DP-1", "what": "link", "milliseconds": 1234.56, "error": null }],
             "gaps": [{ "at": 2, "display": "eDP-1", "during": "DP-1", "milliseconds": 33.3, "call": 30 }]
         }"#;
@@ -123,6 +197,11 @@ mod tests {
             "  variable rate: 7 frames",
             "  pointer: Plane 90, Transparent 10",
             "  scanout: none seen",
+            "  where the time of the last 90 frames went: half of them took up to, 95 of 100 up to",
+            "    the GPU: 1.0 ms, 2.0 ms",
+            "    later than planned: 0.0 ms, 0.0 ms",
+            "    34.0 ms, 0.8 s ago: the GPU 31.0, before it was begun 1.0, Dwerg's thread 1.0, the display 1.0, and 30.0 later than planned",
+            "  no frame is kept to tell where its time went",
             "  1.500 DP-1: link 1234.6 ms",
             "  2.000 eDP-1: 33.3 ms during DP-1, 30.0 ms of it in the kernel's call",
         ] {
