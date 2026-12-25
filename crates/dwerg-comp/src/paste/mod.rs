@@ -2,9 +2,10 @@
 //! the shortcut that pastes. What the user copied stays theirs: its owner hears nothing of this, nor does a clipboard
 //! history. The app is offered it again before it hears of anything else.
 
-use std::{io::Write, os::fd::OwnedFd, sync::Arc};
+use std::{io::IoSlice, os::fd::OwnedFd, sync::Arc};
 
 use dwerg_protocol::server::dwerg_input_method_v1::Way;
+use rustix::io::{Errno, ReadWriteFlags, pwritev2};
 use smithay::{
     input::keyboard::{Keysym, SerializedMods},
     reexports::wayland_server::Resource,
@@ -16,6 +17,9 @@ use crate::{State, input::hotkeys::is_shells};
 
 /// What the text is called, by the names that Wayland and X11 apps look for.
 const TYPES: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING"];
+
+/// In place of an offset, which a pipe has not: `-1` of `pwritev2(2)`.
+const HERE: u64 = u64::MAX;
 
 /// The bits of two modifiers, which are the same in every keymap.
 const SHIFT: u32 = 1 << 0;
@@ -55,13 +59,17 @@ fn is_terminal(app: &str) -> bool {
     TERMINALS.contains(&app.trim_end_matches(".desktop"))
 }
 
-/// Writes text to whoever asked for it. It is short, and one that has no room for it in its pipe goes without.
-pub(crate) fn write(text: &str, to: OwnedFd) {
-    let written = rustix::fs::fcntl_setfl(&to, rustix::fs::OFlags::NONBLOCK)
-        .map_err(Into::into)
-        .and_then(|()| std::fs::File::from(to).write_all(text.as_bytes()));
-    if let Err(error) = written {
-        tracing::debug!(%error, "an app did not read what it pasted");
+/// Writes text to whoever asked for it. It is short, and one that has no room for it in its pipe goes without. No write
+/// here may wait, whatever the app handed in: it shares the pipe's flags, so `O_NONBLOCK` would be its choice.
+pub(crate) fn write(text: &str, to: &OwnedFd) {
+    let mut left = text.as_bytes();
+    while !left.is_empty() {
+        match pwritev2(to, &[IoSlice::new(left)], HERE, ReadWriteFlags::NOWAIT) {
+            Ok(0) => return,
+            Ok(written) => left = &left[written..],
+            Err(Errno::INTR) => {}
+            Err(error) => return tracing::debug!(%error, "an app did not read what it pasted"),
+        }
     }
 }
 
@@ -129,7 +137,7 @@ mod tests {
     fn a_pipe_that_nobody_empties_holds_nobody_up() {
         let (mut out, into) = pipe().unwrap();
         let more = "x".repeat(1_000_000);
-        write(&more, into.into());
+        write(&more, &into.into());
         let mut read = Vec::new();
         out.read_to_end(&mut read).unwrap();
         assert!(!read.is_empty() && read.len() < more.len());

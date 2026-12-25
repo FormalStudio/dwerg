@@ -96,7 +96,7 @@ impl SelectionHandler for State {
     type SelectionUserData = Arc<str>;
 
     fn send_selection(&mut self, _: SelectionTarget, _: String, to: OwnedFd, _: Seat<Self>, text: &Arc<str>) {
-        paste::write(text, to);
+        paste::write(text, &to);
     }
 
     fn new_selection(&mut self, _: SelectionTarget, source: Option<SelectionSource>, _: Seat<Self>) {
