@@ -161,6 +161,14 @@ fn a_hand_that_is_lost_leaves_the_window_where_it_was() {
     pointer(&desk, 350., 320.);
     assert_eq!(place(&desk, 1)[0], 100.);
 
+    // Another session gets the seat.
+    grab(&desk, &mut app, &window, 150., 120.);
+    pointer(&desk, 250., 320.);
+    assert_eq!(place(&desk, 1)[0], 200.);
+    desk.control(&Command::CloseDevices);
+    assert_eq!(place(&desk, 1), [100., 100., 300., 200.]);
+    button(&desk, false);
+
     let finger = |x: f64, y: f64| desk.touch(Touch::Down { finger: 1, x, y });
     finger(150., 120.);
     app.sync();

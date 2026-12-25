@@ -29,7 +29,7 @@ use smithay::{
     },
 };
 
-use crate::{State, TimerId, surface::geometry};
+use crate::{State, TimerId, surface::geometry, wm::asked::Opens};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -355,9 +355,10 @@ impl State {
         new.state.fullscreen |= borderless;
         let allowed = new.focus && new.listed;
         let token = self.token_of_opening(id);
-        new.focus &= self.may_open_in_front(&new, token.as_ref());
+        let opens = self.may_open_in_front(&new, token.as_ref());
+        new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window.
-        let asks = allowed && !new.focus && new.parent.is_none();
+        let asks = allowed && opens == Opens::Behind && new.parent.is_none();
         let sizeless = !borderless && self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
@@ -367,7 +368,9 @@ impl State {
         }
         self.apply(Command::AddWindow(new));
         self.window_opens(id);
-        if asks {
+        if allowed && opens == Opens::Later {
+            self.waits_for_front(id);
+        } else if asks {
             self.ask_for_attention(id);
         }
     }

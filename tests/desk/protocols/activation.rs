@@ -255,11 +255,86 @@ fn a_dialog_of_the_portal_is_in_front_unless_somebody_is_typing() {
     assert!(opens_in_front(&mut two, 1), "after two letters");
     used(&two);
     press(&two, A, 3);
-    assert!(!opens_in_front(&mut two, 1), "after three");
-    two.desk.advance(ms(1_900));
-    assert!(!opens_in_front(&mut two, 1));
-    two.desk.advance(ms(100));
+    two.desk.advance(ms(2_000));
     assert!(opens_in_front(&mut two, 1), "after a pause");
+}
+
+/// Somebody types into the first app while the second one opens a window, which is the third.
+fn held_back() -> Two {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 3);
+    let mut second = app(&two.desk);
+    std::mem::swap(&mut second, &mut two.second);
+    opens(&mut two, &mut second, None);
+    std::mem::swap(&mut second, &mut two.second);
+    assert_eq!(two.state(), (1, vec![]), "it waits, and says nothing");
+    two
+}
+
+#[test]
+fn a_window_that_opens_while_somebody_is_typing_comes_in_front_when_they_rest() {
+    let mut two = held_back();
+    two.desk.advance(ms(1_500));
+    press_key(&two);
+    two.desk.advance(ms(1_990));
+    assert_eq!(two.state(), (1, vec![]));
+    two.desk.advance(ms(10));
+    assert_eq!(two.state(), (3, vec![]));
+
+    // Enter is no text, and no other app: the time is that of the last letter.
+    let mut two = held_back();
+    two.desk.advance(ms(1_000));
+    press(&two, ENTER, 1);
+    two.desk.advance(ms(990));
+    assert_eq!(two.state(), (1, vec![]));
+    two.desk.advance(ms(10));
+    assert_eq!(two.state(), (3, vec![]));
+}
+
+#[test]
+fn a_window_that_waits_stays_behind_when_the_user_goes_elsewhere_and_says_that_it_is_ready() {
+    // With a click in another app.
+    let mut two = two();
+    let mut third = app(&two.desk);
+    window_at(&two.desk, &mut third, "third", (0., 300.), (100, 100), BLUE);
+    click(&two.desk, 50., 150.);
+    press(&two, A, 3);
+    let mut second = app(&two.desk);
+    std::mem::swap(&mut second, &mut two.second);
+    opens(&mut two, &mut second, None);
+    click(&two.desk, 50., 350.);
+    assert_eq!(two.state(), (3, vec![4]));
+    click(&two.desk, 50., 150.);
+    two.desk.advance(ms(3_000));
+    assert_eq!(two.state(), (1, vec![4]));
+
+    // By the dash, where nothing is pressed in an app.
+    let mut two = held_back();
+    let mut third = app(&two.desk);
+    window_at(&two.desk, &mut third, "third", (0., 300.), (100, 100), BLUE);
+    two.model.activate_window(4);
+    assert_eq!(two.state(), (4, vec![]));
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (4, vec![3]));
+
+    // To a film.
+    let mut two = held_back();
+    two.toplevels[0].set_fullscreen(None);
+    two.first.sync();
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (1, vec![3]));
+}
+
+#[test]
+fn a_program_that_starts_by_itself_does_not_take_the_text_and_is_not_left_waiting() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 3);
+    Nested::start_apart(&two.desk);
+    assert_eq!(two.state(), (1, vec![]));
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (3, vec![]));
 }
 
 #[test]

@@ -28,18 +28,35 @@ impl Nested {
     }
 
     pub fn start_with(desk: &Desk, variables: &[(&str, &str)]) -> Self {
-        let child = Command::new(program("dwerg"))
-            .args(["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"])
+        let mut command = Command::new(program("dwerg"));
+        command.args(Self::ARGUMENTS).envs(variables.iter().copied());
+        let nested = Self(Self::on(desk, &mut command));
+        Self::opens(desk);
+        nested
+    }
+
+    /// Starts one that nobody is the parent of, as what is started in tmux descends from no terminal. It ends with the desk.
+    pub fn start_apart(desk: &Desk) {
+        let mut command = Command::new("sh");
+        command.args(["-c", "\"$0\" \"$@\" &"]).arg(program("dwerg")).args(Self::ARGUMENTS);
+        assert!(Self::on(desk, &mut command).wait().unwrap().success());
+        Self::opens(desk);
+    }
+
+    const ARGUMENTS: [&str; 7] = ["--backend", "nested", "--output", "320x240", "--socket", "wayland-inner", "--shell"];
+
+    fn on(desk: &Desk, command: &mut Command) -> Child {
+        command
             .env("XDG_RUNTIME_DIR", desk.dir())
             .env("WAYLAND_DISPLAY", desk.socket())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .envs(variables.iter().copied())
             .stdin(Stdio::null())
             .spawn()
-            .unwrap();
-        let nested = Self(child);
+            .unwrap()
+    }
+
+    fn opens(desk: &Desk) {
         desk.until("it has a window", |report| report.windows.iter().any(|(_, app, _)| app == "dwerg"));
-        nested
     }
 
     fn connect(&self, desk: &Desk) -> App {

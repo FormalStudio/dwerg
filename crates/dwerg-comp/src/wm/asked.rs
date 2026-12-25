@@ -8,7 +8,7 @@ use std::{
 };
 
 use dwerg_anim::Time;
-use dwerg_layout::{NewWindow, Window};
+use dwerg_layout::{Command, NewWindow, OutputId, Window, WindowId};
 use smithay::{
     input::keyboard::{Keysym, ModifiersState},
     reexports::wayland_server::{Client, Resource, backend::ClientId},
@@ -34,8 +34,27 @@ pub(super) struct Asked {
     other: Option<Press>,
     /// The keys of text since something else was done, and only the last ones that matter.
     text: VecDeque<Time>,
+    /// The last key of text, whatever was done after it.
+    letter: Option<Time>,
     /// Whose windows may take the focus, until another app is used.
     rights: HashMap<ClientId, Right>,
+    waiting: Vec<Waiting>,
+}
+
+/// A window that opened while somebody was typing, and comes in front when they rest.
+struct Waiting {
+    window: WindowId,
+    /// Its own app, and the one that was typed into.
+    of: [Option<ClientId>; 2],
+}
+
+/// Where a window opens.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Opens {
+    InFront,
+    /// Behind for as long as somebody is typing, as [`State::waits_for_front`] sees to.
+    Later,
+    Behind,
 }
 
 /// A key, a button or a finger that went down in an app.
@@ -50,8 +69,10 @@ struct Press {
 enum Right {
     /// The user started it, by a token or from the shell. That holds over a fullscreen window as well.
     Started,
-    /// It was used last, or began by itself since anything else was.
+    /// It was used last.
     Uses,
+    /// Its process began since anything else was used, for whatever reason.
+    Began,
 }
 
 /// What is known of the time when the user asked for a window.
@@ -80,7 +101,10 @@ impl Asked {
             self.other = Some(last);
         }
         self.rights.retain(|other, _| *other == client);
-        self.rights.entry(client).or_insert(Right::Uses);
+        let right = self.rights.entry(client).or_insert(Right::Uses);
+        if *right == Right::Began {
+            *right = Right::Uses;
+        }
     }
 
     fn is_typing(&self, now: Time) -> bool {
@@ -92,9 +116,13 @@ impl State {
     /// A key, a button or a finger went down in a client.
     pub(crate) fn client_used(&mut self, client: &Client) {
         // The bar and the search are no app.
-        if client.get_data::<ClientState>().is_none_or(|data| data.kind != Kind::Shell) {
-            self.wm.asked.used(client.id());
+        if client.get_data::<ClientState>().is_some_and(|data| data.kind == Kind::Shell) {
+            return;
         }
+        let used = Some(client.id());
+        self.wm.asked.used(client.id());
+        let late: Vec<_> = self.wm.asked.waiting.extract_if(.., |waiting| !waiting.of.contains(&used)).collect();
+        late.into_iter().for_each(|waiting| self.ask_for_attention(waiting.window));
     }
 
     /// The user did something else than typing.
@@ -109,6 +137,7 @@ impl State {
             self.typing_ends();
         } else if !is_chord && key.key_char().is_some_and(|letter| !letter.is_control()) {
             let now = self.now();
+            self.wm.asked.letter = Some(now);
             let text = &mut self.wm.asked.text;
             text.push_back(now);
             if text.len() > TYPES {
@@ -133,37 +162,88 @@ impl State {
     }
 
     /// Whether a window that opens takes the focus.
-    pub(crate) fn may_open_in_front(&mut self, new: &NewWindow, token: Option<&XdgActivationTokenData>) -> bool {
-        let Some(client) = self.xdg.surface(new.id).and_then(Resource::client) else { return true };
+    pub(crate) fn may_open_in_front(&mut self, new: &NewWindow, token: Option<&XdgActivationTokenData>) -> Opens {
+        let Some(client) = self.client_of(new.id) else { return Opens::InFront };
         let when = self.asked_for(&client, token);
         if let When::Now(right) = when {
             self.wm.asked.rights.insert(client.id(), right);
         }
         let layout = self.desktop.layout();
-        let Some(used) = layout.focus() else { return true };
-        let of = |window| self.xdg.surface(window).and_then(Resource::client);
+        let Some(used) = layout.focus() else { return Opens::InFront };
         if let Some(parent) = new.parent {
             if layout.descends(used, parent) || layout.descends(parent, used) {
-                return true;
+                return Opens::InFront;
             }
-            if of(parent) != of(used) {
-                return false;
+            if self.client_of(parent) != self.client_of(used) {
+                return Opens::Behind;
             }
         }
-        // Its own fullscreen window does not keep an app from opening another one.
-        let output = new.output.or_else(|| layout.output_in_use());
+        let over = self.is_over_another(&client, new.output.or_else(|| layout.output_in_use()));
+        match when {
+            When::Now(Right::Started) => Opens::InFront,
+            When::Before => Opens::Behind,
+            _ if over => Opens::Behind,
+            When::Now(Right::Uses) => Opens::InFront,
+            When::Now(Right::Began) | When::Unknown if self.wm.asked.is_typing(self.now()) => Opens::Later,
+            When::Now(Right::Began) | When::Unknown => Opens::InFront,
+        }
+    }
+
+    fn client_of(&self, window: WindowId) -> Option<Client> {
+        self.xdg.surface(window)?.client()
+    }
+
+    /// Whether a window on this output would take the place of a fullscreen one in use. Its own does not keep an app from
+    /// opening another one.
+    fn is_over_another(&self, client: &Client, output: Option<OutputId>) -> bool {
+        let layout = self.desktop.layout();
         let covers = |window: &&Window| {
             window.state.fullscreen
                 && layout.is_visible(window.id)
                 && layout.is_over_panel(window.id)
-                && (window.id == used || self.window_output(window.id) == output)
+                && (layout.focus() == Some(window.id) || self.window_output(window.id) == output)
         };
-        let over = layout.all_windows().filter(covers).any(|film| of(film.id).as_ref() != Some(&client));
-        match when {
-            When::Now(right) => right == Right::Started || !over,
-            When::Before => false,
-            When::Unknown => !over && !self.wm.asked.is_typing(self.now()),
+        layout.all_windows().filter(covers).any(|film| self.client_of(film.id).as_ref() != Some(client))
+    }
+
+    /// A window opened while somebody was typing.
+    pub(crate) fn waits_for_front(&mut self, window: WindowId) {
+        let used = self.desktop.layout().focus();
+        let of = [Some(window), used].map(|window| Some(self.client_of(window?)?.id()));
+        let is_first = self.wm.asked.waiting.is_empty();
+        self.wm.asked.waiting.push(Waiting { window, of });
+        if is_first {
+            self.look_at_waiting();
         }
+    }
+
+    /// Those that wait come in front when nobody has typed for a while, and otherwise that is looked at again then.
+    fn look_at_waiting(&mut self) {
+        let rests = self.wm.asked.letter.map_or(Time::ZERO, |letter| letter + TYPING);
+        if self.wm.asked.waiting.is_empty() {
+            return;
+        }
+        if self.now() < rests {
+            self.at(rests, Self::look_at_waiting);
+            return;
+        }
+        for Waiting { window, of } in std::mem::take(&mut self.wm.asked.waiting) {
+            let layout = self.desktop.layout();
+            // The user can have gone to another window without a press in it, from the dash or with a key.
+            let used = layout.focus().map(|focus| self.client_of(focus).map(|client| client.id()));
+            let stays = used.is_none_or(|used| of.contains(&used)) && layout.is_visible(window);
+            let over = self.client_of(window).is_none_or(|own| self.is_over_another(&own, self.window_output(window)));
+            if stays && !over {
+                self.apply(Command::ActivateWindow(window));
+            } else {
+                self.ask_for_attention(window);
+            }
+        }
+    }
+
+    /// A window is gone.
+    pub(crate) fn waits_no_more(&mut self, window: WindowId) {
+        self.wm.asked.waiting.retain(|waiting| waiting.window != window);
     }
 
     /// When the user asked for a window of a client that opens now, perhaps with a token.
@@ -194,7 +274,7 @@ impl State {
         }
         match self.wm.asked.beside(&id) {
             Some(press) if !process::started_since(process, press.at) => When::Before,
-            _ => When::Now(Right::Uses),
+            _ => When::Now(Right::Began),
         }
     }
 }

@@ -140,6 +140,8 @@ pub enum Command {
     },
     /// Listen to the keyboards, mice and touchpads of this machine, which has to be one for tests.
     Devices,
+    /// Have the devices closed, as when another session gets the seat.
+    CloseDevices,
     /// Do something with a finger on a screen.
     Touch(Touch),
     /// Do something with three or more fingers on the touchpad.
@@ -577,6 +579,7 @@ impl State {
             Command::Devices => {
                 self.open_devices("seat0", Files, |_| ()).map_err(|error| error.to_string())?;
             }
+            Command::CloseDevices => self.close_devices(),
             Command::Touch(touch) => self.hands_did(match touch {
                 Touch::Down { finger, x, y } => HandEvent::TouchDown { finger, at: Point::new(x, y) },
                 Touch::Move { finger, x, y } => HandEvent::TouchMoved { finger, to: Point::new(x, y) },
