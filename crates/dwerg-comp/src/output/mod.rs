@@ -267,6 +267,7 @@ impl State {
                 self.is_lit(id, coming);
             }
         }
+        self.look_at_start();
         self.place_outputs(&order);
         self.offer_buffers();
         let set = order.iter().filter_map(|id| Some(self.outputs.entries.get(id)?.as_laid_out()));

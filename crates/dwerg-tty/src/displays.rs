@@ -320,6 +320,16 @@ impl<S: Pipe> Displays<S> {
         !self.paused && (coming || going)
     }
 
+    /// Whether one is on its way that is not [`known`](Self::known).
+    pub fn bring_more(&self) -> bool {
+        self.entries.values().any(|entry| match &entry.place {
+            Place::Screen(screen) => !screen.known,
+            Place::Waits => !entry.left_out,
+            Place::Preparing => true,
+            Place::Refused => false,
+        })
+    }
+
     /// What there is to say since the last call of those that are not [`known`](Self::known).
     pub fn take_news(&mut self) -> Vec<News> {
         let mut news = Vec::new();

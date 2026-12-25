@@ -872,6 +872,10 @@ impl Backend for Tty {
         self.card.displays.shows_gone()
     }
 
+    fn brings_more(&self) -> bool {
+        self.card.displays.bring_more()
+    }
+
     fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
         self.card.displays.take_powered()
     }

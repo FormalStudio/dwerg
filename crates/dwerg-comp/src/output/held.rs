@@ -24,6 +24,9 @@ pub(super) struct Held {
     /// All displays of the session, in the order in which they came. A monitor that comes later takes the place of no other,
     /// and is the first one only while those before it are away.
     order: Vec<OutputId>,
+    /// All displays that the session began with are lit or stay away. Until then the backend's order counts, and not which of
+    /// them was lit first.
+    has_begun: bool,
     /// The key that is pressed now was for something that could not be seen.
     blind: bool,
     /// The layout is to change once no hand holds anything.
@@ -48,6 +51,9 @@ impl Held {
     }
 
     pub(super) fn sort(&mut self, all: &mut [OutputInfo]) {
+        if !self.has_begun && self.waits.is_empty() {
+            self.order.clear();
+        }
         let new = all.iter().map(|info| info.id).filter(|id| !self.order.contains(id)).collect::<Vec<_>>();
         self.order.extend(new);
         all.sort_by_key(|info| self.order.iter().position(|id| *id == info.id));
@@ -132,6 +138,12 @@ impl Waits {
 }
 
 impl State {
+    /// Looks whether the session still waits for a display that it began with.
+    pub(super) fn look_at_start(&mut self) {
+        let waits = self.outputs.with_coming().into_iter().any(|id| self.outputs.is_new(id)) || self.backend.brings_more();
+        self.outputs.held.has_begun |= !waits && !self.outputs.held.is_new();
+    }
+
     /// Has everything that waits for a display do so this many times shorter.
     #[cfg_attr(not(feature = "test-control"), allow(dead_code))]
     pub(crate) fn hasten_displays(&mut self, times: u32) {

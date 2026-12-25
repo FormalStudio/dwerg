@@ -113,6 +113,7 @@ impl State {
             self.take_apart(output);
             self.retire(entry.output, entry.globals);
         }
+        self.look_at_start();
     }
 
     /// Something is different that a display on its way may have waited for.

@@ -315,6 +315,44 @@ fn a_display_that_comes_moves_none_of_those_that_are_lit() {
     }
 }
 
+/// The display at the left end, which is the primary one.
+fn first(desk: &Desk, app: &mut App) -> u32 {
+    let window = window_at(desk, app, "app", (100., 300.), (300, 200), BLUE);
+    desk.advance(ms(100));
+    let shows = |id: &u32| desk.capture(*id).bounds(rgba(BLUE)).is_some();
+    let on = outputs(desk).into_iter().find(shows).unwrap();
+    window.toplevel.destroy();
+    window.xdg.destroy();
+    window.surface.destroy();
+    app.sync();
+    desk.advance(ms(500));
+    on
+}
+
+#[test]
+fn the_first_display_of_the_backend_is_the_primary_one_whichever_is_lit_first() {
+    let start = || {
+        let desk = Desk::start(&[]);
+        come(&desk, "1280x800");
+        come(&desk, "800x600");
+        desk.advance(ms(5100));
+        desk.control(&Command::Lit { output: 2 });
+        let app = app(&desk);
+        (desk, app)
+    };
+    let (desk, mut app) = start();
+    desk.control(&Command::Lit { output: 1 });
+    assert_eq!(first(&desk, &mut app), 1);
+
+    // One that stays away at the start is a later one when it comes.
+    let (desk, mut app) = start();
+    desk.control(&Command::StayAway { output: 1 });
+    desk.control(&Command::ComeBack { output: 1 });
+    desk.advance(ms(600));
+    desk.control(&Command::Lit { output: 1 });
+    assert_eq!((outputs(&desk).len(), first(&desk, &mut app)), (2, 2));
+}
+
 #[test]
 fn a_held_display_that_comes_in_another_mode_moves_nothing_before_it_is_lit() {
     for size in [None, Some((640, 480))] {
