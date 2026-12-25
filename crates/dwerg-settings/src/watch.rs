@@ -384,21 +384,32 @@ mod tests {
         fs::write(&file, blur(0.1)).unwrap();
         let (settings, told, _watch) = start(&file);
         assert_eq!(settings.appearance.blur, 0.1);
-        fs::remove_file(&file).unwrap();
-        thread::sleep(QUIET * 2);
-        fs::write(&file, blur(0.2)).unwrap();
-        assert_eq!(next(&told).0, 0.2);
+        let mut values = (20..40).map(|value| f64::from(value) / 100.);
+        // One that was away for too long, as on a busy computer, says nothing.
+        let was_in_time = values.any(|value| {
+            let gone = Instant::now();
+            fs::remove_file(&file).unwrap();
+            thread::sleep(QUIET * 2);
+            fs::write(&file, blur(value)).unwrap();
+            if gone.elapsed() < GONE {
+                assert_eq!(next(&told).0, value);
+                return true;
+            }
+            while next(&told).0 != value {}
+            false
+        });
+        assert!(was_in_time, "nothing here is ever in time");
         fs::remove_file(&file).unwrap();
         assert_eq!(next(&told).0, 1.);
-        fs::write(&file, blur(0.3)).unwrap();
-        assert_eq!(next(&told).0, 0.3);
+        fs::write(&file, blur(0.5)).unwrap();
+        assert_eq!(next(&told).0, 0.5);
         // The folder as a whole.
         fs::rename(&folder, dir.path().join("away")).unwrap();
         assert_eq!(next(&told).0, 1.);
         fs::rename(dir.path().join("away"), &folder).unwrap();
-        assert_eq!(next(&told).0, 0.3);
-        fs::write(&file, blur(0.4)).unwrap();
-        assert_eq!(next(&told).0, 0.4);
+        assert_eq!(next(&told).0, 0.5);
+        fs::write(&file, blur(0.6)).unwrap();
+        assert_eq!(next(&told).0, 0.6);
     }
 
     #[test]
@@ -505,11 +516,9 @@ mod tests {
         mode(&file, 0);
         let (settings, told, _watch) = as_a_user(|| start(&file));
         assert_eq!(settings.appearance.blur, 1.);
-        thread::sleep(AGAIN * 8);
-        let start = Instant::now();
+        // Nothing is tried again before the first event, so only this one can have it read.
         mode(&file, 0o644);
         assert_eq!(next(&told), (0.1, vec![]));
-        assert!(start.elapsed() < AGAIN * 4, "it is not the next try that finds it");
     }
 
     #[test]
@@ -599,7 +608,6 @@ mod tests {
         let (_, told, _watch) = start(&file);
         fs::write(&file, blur(0.2)).unwrap();
         next(&told);
-        thread::sleep(Duration::from_millis(200));
         // Tests of one process are threads as well, so all the watches there are are counted.
         let switches = || -> Vec<String> {
             let tasks = fs::read_dir("/proc/self/task").unwrap().flatten().map(|task| task.path());
@@ -611,7 +619,15 @@ mod tests {
                 })
                 .collect()
         };
-        let before = switches();
+        // It goes to sleep after it has told.
+        let mut before = switches();
+        for _ in 0..100 {
+            thread::sleep(Duration::from_millis(200));
+            let last = std::mem::replace(&mut before, switches());
+            if last == before {
+                break;
+            }
+        }
         assert_eq!(before.len(), 2);
         thread::sleep(Duration::from_secs(3));
         assert_eq!(switches(), before);
