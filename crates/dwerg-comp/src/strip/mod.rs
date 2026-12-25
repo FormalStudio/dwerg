@@ -3,6 +3,7 @@
 //! [`dwerg_layout`] says where everything rests. A window that has another place then goes there by the spring, and what
 //! moves a whole strip is one offset that all of its windows have. No window hears a size of any of that.
 
+mod bar;
 pub(crate) mod choice;
 mod keys;
 mod rules;
@@ -139,6 +140,7 @@ pub(crate) fn part(layout: &Desktop, id: WindowId) -> Part {
 #[derive(Debug, Default)]
 pub(crate) struct Strips {
     rests: BTreeMap<WorkspaceId, TimerId>,
+    bars: BTreeMap<OutputId, bar::Bar>,
     /// The key that goes through the layouts is held.
     pub(crate) choice: Option<choice::Choice>,
     /// Those of displays. A monitor keeps its number while the session lasts.
@@ -165,7 +167,9 @@ impl State {
                 let seen = view - offset.at(shown).value;
                 self.wake_strip(workspace, (seen.min(view), seen.max(view)), None);
             }
+            self.show_bar(workspace);
         }
+        self.bars_follow();
         self.strip_changes_under_fingers();
     }
 
