@@ -164,7 +164,7 @@ impl State {
         self.set_cursor(CursorImageStatus::Hidden);
     }
 
-    pub(super) fn set_cursor(&mut self, image: CursorImageStatus) {
+    pub(crate) fn set_cursor(&mut self, image: CursorImageStatus) {
         if self.seats.cursor.image == image {
             // The same surface can have another hotspot.
             return self.place_cursor();

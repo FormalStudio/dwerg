@@ -1,4 +1,10 @@
-use std::{ffi::OsString, os::unix::net::UnixStream, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::OsString,
+    os::unix::net::UnixStream,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 use dwerg_scene::Scene;
 use dwerg_settings::{Settings, Watch};
@@ -32,6 +38,7 @@ use crate::{
     surface::Surfaces,
     sync::Sync,
     time::{ClockKind, Timers},
+    wm::Wm,
     xdg::Xdg,
 };
 
@@ -82,6 +89,8 @@ pub(crate) const MOST_UNREAD: usize = 1 << 20;
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
     pub kind: Kind,
+    /// It has had a window.
+    pub had_window: AtomicBool,
 }
 
 impl ClientData for ClientState {
@@ -118,6 +127,7 @@ pub struct State {
     pub(crate) seats: Seats,
     pub(crate) input: Input,
     pub(crate) desktop: DesktopState,
+    pub(crate) wm: Wm,
     pub(crate) protocols: Protocols,
     pub(crate) ready: Ready,
 }
@@ -136,7 +146,8 @@ impl State {
 
     /// Takes a connection of a client whose kind is known.
     pub fn insert_client(&mut self, stream: UnixStream, kind: Kind) {
-        let data = ClientState { compositor: CompositorClientState::default(), kind };
+        let data =
+            ClientState { compositor: CompositorClientState::default(), kind, had_window: AtomicBool::new(false) };
         if let Err(error) = self.display.insert_client(stream, Arc::new(data)) {
             tracing::warn!(%error, "a client could not be added");
         }
@@ -239,6 +250,7 @@ impl Compositor {
             seats: Seats::new(&dh, options.pointer),
             input: Input::new(&dh),
             desktop,
+            wm: Wm::default(),
             protocols: Protocols::new(&dh, &access, &settings),
             access,
             ready: Ready::of_this_unit(),

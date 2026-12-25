@@ -27,6 +27,7 @@ mod geometry;
 mod laid;
 mod layout;
 mod model;
+mod open;
 mod overview;
 mod resolve;
 mod rules;

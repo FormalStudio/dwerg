@@ -122,7 +122,7 @@ pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size
 fn a_window_beside_its_output_draws_once_a_second_until_it_comes_in() {
     let desk = Desk::start(&["640x480@60"]);
     let mut app = app(&desk);
-    let window = window_at(&desk, &mut app, "app", (-100., 100.), (100, 50), GREEN);
+    let window = window_at(&desk, &mut app, "app", (-99.8, 100.), (100, 50), GREEN);
     desk.advance(ms(500));
     let mut answers_in = |width: i32, time: u64| {
         let mut answers = 0;
@@ -619,8 +619,10 @@ fn a_press_counts_until_the_keyboard_is_somebody_elses() {
     first.sync();
     let mut second = app(&desk);
     window_at(&desk, &mut second, "second", (100., 100.), (100, 100), GREEN);
+    let press = first.serial(&first.pointer);
+    click(&desk, 110., 110.);
     let menu = first.bare_popup(Some(&window.xdg), &first.below((50, 50), (0, 0, 10, 10)));
-    menu.popup.grab(&first.seat, first.serial(&first.pointer));
+    menu.popup.grab(&first.seat, press);
     menu.surface.commit();
     first.sync();
     assert_eq!(first.last(&menu.popup, "PopupDone"), Some("PopupDone"));

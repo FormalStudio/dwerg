@@ -180,9 +180,11 @@ fn a_surface_that_takes_keys_on_demand_has_them_from_a_press_on_it_to_one_beside
     press(&desk, 400., 200.);
     assert!(tap(&desk, &mut writing));
     press(&desk, 50., 50.);
-    assert!(tap(&desk, &mut notes));
+    assert!((0..3).all(|_| tap(&desk, &mut notes)));
     window_at(&desk, &mut writing, (300., 100.), (200, 200), RED);
-    assert!(tap(&desk, &mut writing), "a window that opens is the one in use");
+    assert!(tap(&desk, &mut notes), "a window that nobody asked for, while somebody is typing");
+    window_at(&desk, &mut notes, (300., 100.), (200, 200), RED);
+    assert!(notes.last(&notes.keyboard, "Leave").is_some() && !tap(&desk, &mut writing), "one of the app in use");
 }
 
 /// A surface that takes keys on demand, as a launcher is.
@@ -255,6 +257,10 @@ fn a_launcher_does_not_take_the_keyboard_from_the_lock_the_shell_a_menu_or_a_gam
 
     let mut playing = app(&desk);
     game(&desk, &mut playing, (640, 480));
+    // The first one closes the menu.
+    for _ in 0..2 {
+        press(&desk, 50., 400.);
+    }
     launcher(&mut runs, Layer::Top);
     assert!(tap(&desk, &mut playing) && !tap(&desk, &mut runs), "nobody sees it");
 }
