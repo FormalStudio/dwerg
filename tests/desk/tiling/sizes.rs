@@ -33,6 +33,24 @@ fn a_column_that_grows_pushes_the_next_one_with_its_edge() {
     assert_eq!(widths.last(), Some(&1280.));
 }
 
+/// Its app has not answered, and a tile beside it goes. It is not stretched again for that.
+#[test]
+fn a_tile_that_is_late_stays_as_it_is_when_it_only_moves() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 2);
+    tiles.windows[1].toplevel.set_fullscreen(None);
+    tiles.app.sync();
+    tiles.desk.advance(ms(1_100));
+    let seen = |tiles: &Tiles| tiles.desk.capture(1).bounds(rgba(GREEN)).map(|bounds| bounds[2]);
+    assert_eq!(seen(&tiles), Some(640.));
+    let gone = tiles.windows.remove(0);
+    gone.toplevel.destroy();
+    gone.xdg.destroy();
+    gone.surface.destroy();
+    tiles.app.sync();
+    tiles.desk.advance(ms(600));
+    assert_eq!(seen(&tiles), Some(640.));
+}
+
 #[test]
 fn a_split_that_is_left_by_one_is_filled_by_the_others_on_the_way() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);

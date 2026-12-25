@@ -22,8 +22,8 @@ const PATIENCE: Duration = Duration::from_secs(1);
 /// The windows whose pictures are not those of their size.
 #[derive(Default)]
 pub(super) struct Sizes {
-    /// They have not answered, and are stretched until then.
-    waits: BTreeMap<WindowId, TimerId>,
+    /// They have not answered this size. They are stretched until then or until the timer, and as they are after it.
+    waits: BTreeMap<WindowId, (Size, Option<TimerId>)>,
     /// They have answered, and the old pictures are still behind the new one.
     fades: BTreeMap<WindowId, Fade>,
 }
@@ -130,19 +130,26 @@ impl State {
     }
 
     fn stretch_until_answered(&mut self, id: WindowId, now: Time) {
+        let Some(size) = self.desktop.layout().window(id).map(|window| window.rect.size()) else { return };
+        // It only goes to another place.
+        if self.wm.sizes.waits.get(&id).is_some_and(|(asked, _)| *asked == size) {
+            return;
+        }
         let Some(picture) = self.xdg.surface(id).and_then(crate::surface::geometry).map(Rect::size) else { return };
         self.desktop.stretch(id, Some(picture));
         self.desktop.fit_picture(&mut self.scene, id, now);
         self.cut_off(id, false);
         let timer = self.after(PATIENCE, move |state| state.size_is_late(id));
-        if let Some(before) = self.wm.sizes.waits.insert(id, timer) {
+        if let Some((_, Some(before))) = self.wm.sizes.waits.insert(id, (size, Some(timer))) {
             self.cancel(before);
         }
     }
 
     /// An app has not answered. Its window is shown as large as it is, cut off at its place.
     fn size_is_late(&mut self, id: WindowId) {
-        self.wm.sizes.waits.remove(&id);
+        if let Some((_, timer)) = self.wm.sizes.waits.get_mut(&id) {
+            *timer = None;
+        }
         self.desktop.stretch(id, None);
         let now = self.moment();
         self.desktop.fit_picture(&mut self.scene, id, now);
@@ -158,7 +165,8 @@ impl State {
 
     /// An app has drawn its window in the size it was asked for last, which is seen when its surfaces are laid again.
     pub(crate) fn size_seen(&mut self, id: WindowId, root: &WlSurface, size: Size) {
-        let Some(timer) = self.wm.sizes.waits.remove(&id) else { return self.cut_off(id, false) };
+        let timer = self.wm.sizes.waits.remove(&id).and_then(|(_, timer)| timer);
+        let Some(timer) = timer else { return self.cut_off(id, false) };
         self.cancel(timer);
         let before = self.desktop.stretched(id).filter(|before| *before != size);
         let Some((before, inside)) = before.zip(self.window_inside(id)) else { return };
@@ -207,7 +215,7 @@ impl State {
     /// A window is gone, or without a picture.
     pub(super) fn forget_size(&mut self, id: WindowId) {
         self.end_fade(id);
-        if let Some(timer) = self.wm.sizes.waits.remove(&id) {
+        if let Some((_, Some(timer))) = self.wm.sizes.waits.remove(&id) {
             self.cancel(timer);
         }
     }
