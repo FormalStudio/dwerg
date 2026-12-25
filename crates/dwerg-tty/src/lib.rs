@@ -77,7 +77,7 @@ use crate::{
 };
 
 #[cfg(feature = "test-control")]
-pub use crate::work::would_light;
+pub use crate::{priority::is_raised, work::would_light};
 
 /// The one GPU.
 const GPU: DeviceId = DeviceId(0);
@@ -195,7 +195,7 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     signals::listen(handle, tell_report).map_err(|e| refused(&e))?;
     let report = Report::of(driver(&fd));
     // After the shaders are compiled, which takes longer than the limit allows.
-    priority::raise();
+    priority::raise(handle);
 
     let card = Card {
         fd,

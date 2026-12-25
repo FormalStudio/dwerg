@@ -2,9 +2,11 @@
 //! of a delay nor of a program that is turned off, so those two are added to the units here.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf},
+    sync::mpsc::channel,
     thread,
     time::Duration,
 };
@@ -23,25 +25,30 @@ const STEP: Duration = Duration::from_millis(5);
 pub async fn start(manager: &ManagerProxy<'_>) -> Result<(), Failure> {
     let units = units()?;
     take_back(&units)?;
-    add(&units, &all().await?);
+    let startups = Startups::new(|name| std::env::var_os(name)).ok_or("there is no home folder")?;
+    add(&units, &read(move |tell| startups.each(tell), READS).await);
     manager.reload().await?;
     manager.start_unit(TARGET, "replace").await?;
     Ok(())
 }
 
-/// A folder or a link of the user's can lead to a server that does not answer, so the files are read beside the rest.
-async fn all() -> Result<Vec<Startup>, Failure> {
-    let startups = Startups::new(|name| std::env::var_os(name)).ok_or("there is no home folder")?;
-    let reads = thread::spawn(move || startups.all());
+/// A folder or a link of the user's can lead to a server that does not answer, so the files are read beside the rest, and
+/// what is there after so long counts.
+async fn read(
+    each: impl FnOnce(&mut dyn FnMut(String, Option<Startup>)) + Send + 'static,
+    most: Duration,
+) -> Vec<Startup> {
+    let (tell, told) = channel();
+    let reads = thread::spawn(move || each(&mut |id, one| drop(tell.send((id, one)))));
     let mut waited = Duration::ZERO;
-    while !reads.is_finished() {
-        if waited >= READS {
-            return Err(format!("the autostart folders were not read in {READS:?}").into());
-        }
+    while !reads.is_finished() && waited < most {
         async_io::Timer::after(STEP).await;
         waited += STEP;
     }
-    Ok(reads.join().map_err(|_| "the autostart folders were not read")?)
+    if !reads.is_finished() {
+        tracing::warn!("not all of the autostart files were read in {most:?}, so some may start that are off");
+    }
+    told.try_iter().collect::<BTreeMap<_, _>>().into_values().flatten().collect()
 }
 
 /// Adds to their units what they need.
@@ -140,6 +147,22 @@ mod tests {
         );
         assert!(added("a").is_err());
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_file_that_does_not_end_costs_only_what_comes_after_it() {
+        let startups = async_io::block_on(read(
+            |tell| {
+                let one =
+                    |id: &str| Startup { id: id.into(), name: id.into(), command: id.into(), delay: 0, on: false };
+                tell("off".into(), Some(one("off")));
+                tell("gone".into(), Some(one("gone")));
+                tell("gone".into(), None);
+                thread::sleep(Duration::from_secs(1000));
+            },
+            Duration::from_millis(200),
+        ));
+        assert_eq!(startups.iter().map(|one| &*one.id).collect::<Vec<_>>(), ["off"]);
     }
 
     #[test]

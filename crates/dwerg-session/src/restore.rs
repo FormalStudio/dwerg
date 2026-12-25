@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeSet, io::ErrorKind, path::Path, time::Duration};
 
-use zbus::{Connection, zvariant::OwnedObjectPath};
+use zbus::{Connection, fdo::DBusProxy, zvariant::OwnedObjectPath};
 
 use crate::{
     Failure, autostart,
@@ -63,16 +63,26 @@ enum Fate {
     Again,
     /// The bus or a socket started it for somebody who asked, and does so for the next one.
     Stops,
-    /// The user started it.
+    /// The user started it, or it is not done yet.
     Stays,
 }
 
-fn fate(name: &str, before: &BTreeSet<String>, bus_name: &str, triggered_by: &[String]) -> Fate {
-    // The bus gives a service that has no unit one with a name of this kind.
-    let by_the_bus = !bus_name.is_empty() || name.starts_with("dbus-");
+/// Whether the bus started it, or can start it again, for which it has to know the name.
+fn by_the_bus(name: &str, bus_name: &str, known: &BTreeSet<String>) -> bool {
+    // A service that has no unit gets one with a name of this kind from the bus.
+    name.starts_with("dbus-:") || known.contains(bus_name)
+}
+
+/// Whether a socket starts it for the next one who asks. One that has an instance for each connection leaves each to
+/// whoever is connected.
+fn by_a_socket(name: &str, triggered_by: &[String]) -> bool {
+    triggered_by.iter().any(|unit| unit.ends_with(".socket") && unit.contains('@') == name.contains('@'))
+}
+
+fn fate(name: &str, before: &BTreeSet<String>, asked_for: bool) -> Fate {
     if before.contains(name) {
         Fate::Again
-    } else if by_the_bus || triggered_by.iter().any(|unit| unit.ends_with(".socket")) {
+    } else if asked_for {
         Fate::Stops
     } else {
         Fate::Stays
@@ -84,10 +94,12 @@ async fn services(bus: &Connection, manager: &ManagerProxy<'_>, folder: &Path) -
     let file = folder.join(SERVICES);
     let before = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     std::fs::remove_file(file).ok();
+    let known = DBusProxy::new(bus).await?.list_activatable_names().await?;
+    let known = known.into_iter().map(|name| name.to_string()).collect();
     let mut stopped = Vec::new();
-    for (name, .., path, _, _, _) in manager.list_units_by_patterns(&RUNNING, &["*.service"]).await? {
+    for (name, _, _, state, .., path, _, _, _) in manager.list_units_by_patterns(&RUNNING, &["*.service"]).await? {
         // One that has ended by now has nothing to say.
-        let Ok(Some(fate)) = fate_of(bus, &name, path, &before).await else { continue };
+        let Ok(Some(fate)) = fate_of(bus, &name, &state, path, &before, &known).await else { continue };
         let done = match fate {
             Fate::Again => manager.restart_unit(&name, "replace").await,
             Fate::Stops => manager.stop_unit(&name, "replace").await,
@@ -110,8 +122,10 @@ async fn services(bus: &Connection, manager: &ManagerProxy<'_>, folder: &Path) -
 async fn fate_of(
     bus: &Connection,
     name: &str,
+    state: &str,
     path: OwnedObjectPath,
     before: &BTreeSet<String>,
+    known: &BTreeSet<String>,
 ) -> zbus::Result<Option<Fate>> {
     let service = ServiceProxy::builder(bus).path(&path)?.build().await?;
     let environment = std::fs::read(format!("/proc/{}/environ", service.main_pid().await?)).unwrap_or_default();
@@ -119,8 +133,14 @@ async fn fate_of(
     if !environment.split(|byte| *byte == 0).any(|one| one == ours.as_bytes()) {
         return Ok(None);
     }
+    // It is in the middle of what it has to do, a backup for one, and ends after that.
+    if state == "activating" && service.kind().await? == "oneshot" {
+        return Ok(Some(Fate::Stays));
+    }
     let unit = UnitProxy::builder(bus).path(&path)?.build().await?;
-    Ok(Some(fate(name, before, &service.bus_name().await?, &unit.triggered_by().await?)))
+    let asked_for =
+        by_the_bus(name, &service.bus_name().await?, known) || by_a_socket(name, &unit.triggered_by().await?);
+    Ok(Some(fate(name, before, asked_for)))
 }
 
 #[cfg(test)]
@@ -129,15 +149,23 @@ mod tests {
 
     #[test]
     fn only_what_starts_by_itself_when_somebody_asks_is_stopped() {
-        let before = BTreeSet::from(["sync.service".to_owned(), "mail.service".to_owned()]);
-        let fate = |name, bus_name, by: &[&str]| {
-            fate(name, &before, bus_name, &by.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>())
-        };
-        assert_eq!(fate("sync.service", "", &[]), Fate::Again);
-        assert_eq!(fate("mail.service", "org.example.Mail", &["mail.socket"]), Fate::Again);
-        assert_eq!(fate("xdg-desktop-portal.service", "org.freedesktop.portal.Desktop", &[]), Fate::Stops);
-        assert_eq!(fate("dbus-:1.2-org.example.Notes@0.service", "", &[]), Fate::Stops);
-        assert_eq!(fate("gnome-keyring-daemon.service", "", &["gnome-keyring-daemon.socket"]), Fate::Stops);
-        assert_eq!(fate("backup.service", "", &["backup.timer"]), Fate::Stays);
+        let known = BTreeSet::from(["org.freedesktop.portal.Desktop".to_owned()]);
+        assert!(by_the_bus("xdg-desktop-portal.service", "org.freedesktop.portal.Desktop", &known));
+        assert!(by_the_bus("dbus-:1.2-org.example.Notes@0.service", "", &known));
+        // A name says only that it has one.
+        assert!(!by_the_bus("mine.service", "org.example.Mine", &known));
+        assert!(!by_the_bus("dbus-monitor.service", "", &known));
+
+        let by_a_socket = |name, by: &str| by_a_socket(name, &[by.to_owned()]);
+        assert!(by_a_socket("gnome-keyring-daemon.service", "gnome-keyring-daemon.socket"));
+        assert!(by_a_socket("agent@work.service", "agent@work.socket"));
+        assert!(!by_a_socket("asks@3-1000.service", "asks.socket"));
+        assert!(!by_a_socket("backup.service", "backup.timer"));
+
+        let before = BTreeSet::from(["sync.service".to_owned()]);
+        assert_eq!(fate("sync.service", &before, false), Fate::Again);
+        assert_eq!(fate("sync.service", &before, true), Fate::Again);
+        assert_eq!(fate("notes.service", &before, true), Fate::Stops);
+        assert_eq!(fate("notes.service", &before, false), Fate::Stays);
     }
 }
