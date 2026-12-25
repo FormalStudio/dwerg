@@ -88,11 +88,11 @@ pub struct Seat {
 impl Seat {
     /// Starts it on a card, with other modes than the best ones for some connectors.
     pub fn start(card: &Card, modes: &str) -> Self {
-        Self::start_with(card, modes, &[])
+        Self::start_with(card, modes, &[], &[])
     }
 
-    /// The same with these in its environment.
-    pub fn start_with(card: &Card, modes: &str, environment: &[&str]) -> Self {
+    /// The same with these in its environment, and with this program as its shell.
+    pub fn start_with(card: &Card, modes: &str, environment: &[&str], shell: &[&str]) -> Self {
         let failed = Said;
         // logind starts a login on each terminal that is looked at, and that one hangs up whoever has the terminal.
         for terminal in [OURS, OTHER] {
@@ -135,7 +135,7 @@ impl Seat {
         if let Ok(value) = std::env::var("RUST_LOG") {
             command.arg("-E").arg(format!("RUST_LOG={value}"));
         }
-        command.arg(program).arg(dir.join("control")).arg("wayland-test");
+        command.arg(program).arg(dir.join("control")).arg("wayland-test").args(shell);
         assert!(command.status().unwrap().success());
         let stream = until("the compositor has started", || {
             assert!(Self::pid().is_some(), "it has ended");

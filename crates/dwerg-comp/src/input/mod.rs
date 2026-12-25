@@ -14,6 +14,7 @@ mod inhibit;
 mod layouts;
 mod num_lock;
 mod scroll;
+mod waiting;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -36,6 +37,7 @@ pub struct Input {
     bindings: Bindings,
     /// The Super key that is down, and whether nothing else was pressed since.
     held: Option<(u32, Super, bool)>,
+    pub(crate) waiting: waiting::Waiting,
     /// The key whose action is done again and again.
     repeats: Option<(u32, TimerId)>,
     corner: corner::Pushed,
@@ -74,6 +76,7 @@ impl Input {
             _globals: hold::Globals::new(display),
             bindings: Bindings::default(),
             held: None,
+            waiting: waiting::Waiting::default(),
             repeats: None,
             corner: corner::Pushed::default(),
             hold: None,

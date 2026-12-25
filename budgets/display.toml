@@ -25,6 +25,7 @@ limit = 10
 unit = "% of the pictures drawn after a row of frames that moved only the pointer that come later than planned"
 waits-for = "dev/vm/run"
 
+# Some 1 µs. The limit is far above that, since the time is taken on machines that have other work.
 [watching-a-turn]
-limit = 5
+limit = 50
 unit = "µs in each turn of the main thread for the timer that says when it does not come to rest"

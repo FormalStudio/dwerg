@@ -440,6 +440,8 @@ pub struct Frame {
     pub drawn_at: u64,
     /// The time it shows, in nanoseconds.
     pub shown_at: u64,
+    /// When it was seen, in nanoseconds. Later than that when it was late.
+    pub seen_at: u64,
     /// Whether it was different from the one before.
     pub changed: bool,
     /// Times a framebuffer was drawn into.
@@ -467,6 +469,7 @@ impl From<&FrameRecord> for Frame {
             output: record.output.raw(),
             drawn_at: record.drawn_at.since_start().as_nanos() as u64,
             shown_at: record.shown_at.since_start().as_nanos() as u64,
+            seen_at: record.seen_at.since_start().as_nanos() as u64,
             changed: record.changed,
             passes: record.counters.passes,
             draws: record.counters.draws,
