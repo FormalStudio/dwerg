@@ -1,7 +1,7 @@
 //! What the real shell keeps in memory with its popups ready, and what it gets for that. The surfaces are those of
 //! `crates/dwerg-shell/examples/kept.rs`.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dwerg_comp::{ClockKind, control::Command};
 use dwerg_test::{Desk, DeskOptions, Report, Role, budget, probe, program};
@@ -49,6 +49,9 @@ fn seven_popups_that_are_kept_ready_take_little_memory() {
     budget!("memory", "kept-popups-buffers", buffers());
     // They draw something new eleven seconds after they closed, and keep what they drew it into for ten.
     std::thread::sleep(Duration::from_secs(22));
+    // So does the bar when the clock begins a minute.
+    let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() % 60;
+    std::thread::sleep(Duration::from_secs(12_u64.saturating_sub(second)));
     budget!("memory", "kept-popups-buffers-at-rest", buffers());
     let name = POPUPS[0];
     toggle(&desk, name);
