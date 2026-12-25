@@ -118,6 +118,11 @@ impl Desktop {
         self.lineage(id).all(|window| !window.state.minimized)
     }
 
+    /// Whether a window is where it is on every workspace the user goes to: a sticky one, and the one in the hand.
+    pub fn stays(&self, id: WindowId) -> bool {
+        self.is_sticky(id) || self.lineage(id).any(|window| self.is_held(window.id))
+    }
+
     /// Whether a window follows its output from workspace to workspace, or one it is a dialog of does.
     pub(crate) fn is_sticky(&self, id: WindowId) -> bool {
         self.lineage(id).any(|window| window.state.sticky)

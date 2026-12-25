@@ -1,8 +1,8 @@
 //! What keys and the window menu do with a window.
 
 use dwerg_comp::control::Command;
-use dwerg_protocol::client::dwerg_desktop_v1::WindowAction;
-use dwerg_test::Desk;
+use dwerg_protocol::client::{dwerg_desktop_v1::WindowAction, dwerg_surface_v1::Placement};
+use dwerg_test::{Desk, Role};
 
 use super::{ESCAPE, button, place, pointer};
 use crate::windows::{
@@ -31,8 +31,9 @@ fn keys(desk: &Desk, codes: &[u32]) {
     codes.iter().rev().for_each(|code| key(desk, *code, false));
 }
 
-/// Draws what a window was asked for.
-fn answer(app: &mut App, window: &Window, color: u32) {
+/// Draws what a window was asked for with the last frame.
+fn answer(desk: &Desk, app: &mut App, window: &Window, color: u32) {
+    desk.frame();
     app.sync();
     let told = app.last(&window.toplevel, "Configure ").unwrap();
     let number = |name: &str| {
@@ -94,21 +95,21 @@ fn arrow_keys_choose_an_edge_and_pull_it() {
     assert_eq!(place(&desk, 1), [100., 100., 400., 200.], "the first one says which edge");
     for _ in 0..3 {
         keys(&desk, &[RIGHT]);
-        answer(&mut app, &window, BLUE);
+        answer(&desk, &mut app, &window, BLUE);
     }
     assert_eq!(place(&desk, 1), [100., 100., 430., 200.]);
     keys(&desk, &[UP]);
     keys(&desk, &[UP]);
-    answer(&mut app, &window, BLUE);
+    answer(&desk, &mut app, &window, BLUE);
     assert_eq!(place(&desk, 1), [100., 90., 430., 210.]);
     keys(&desk, &[ESCAPE]);
-    answer(&mut app, &window, BLUE);
+    answer(&desk, &mut app, &window, BLUE);
     assert_eq!(place(&desk, 1), [100., 100., 400., 200.], "both ways are taken back");
 
     keys(&desk, &[ALT, F8]);
     pointer(&desk, 90., 200.);
     pointer(&desk, 60., 200.);
-    answer(&mut app, &window, BLUE);
+    answer(&desk, &mut app, &window, BLUE);
     keys(&desk, &[ENTER]);
     let [left, _, width, _] = place(&desk, 1);
     assert!(left < 100. && left + width == 500., "the pointer took the edge it came to: {left} {width}");
@@ -122,16 +123,38 @@ fn the_shell_is_told_what_can_be_done_and_does_it() {
     let window = window_at(&desk, &mut app, "app", (100., 100.), (400, 200), BLUE);
     let mut other = crate::windows::app(&desk);
     let behind = window_at(&desk, &mut other, "other", (600., 100.), (100, 100), GREEN);
-    let menu = |shell: &mut App, app: &mut App, window: &Window| {
+    let menu_for = |shell: &mut App, app: &mut App, window: &Window, serial: u32, (x, y): (i32, i32)| {
         shell.sync();
         shell.forget();
-        window.toplevel.show_window_menu(&app.seat, 0, 10, 20);
+        window.toplevel.show_window_menu(&app.seat, serial, x, y);
         app.sync();
         shell.sync();
         shell.last(&model, "WindowMenu").map(ToString::to_string)
     };
+    let menu = |shell: &mut App, app: &mut App, window: &Window| {
+        app.sync();
+        let pressed = app.serial(&app.pointer);
+        menu_for(shell, app, window, pressed, (10, 20))
+    };
+    crate::windows::click(&desk, 650., 150.);
+    other.sync();
+    let pressed = other.serial(&other.pointer);
     crate::windows::click(&desk, 150., 150.);
-    assert_eq!(menu(&mut shell, &mut other, &behind), None, "it is not in use");
+    assert_eq!(menu_for(&mut shell, &mut other, &behind, pressed, (10, 20)), None, "it is not in use");
+    assert_eq!(menu_for(&mut shell, &mut app, &window, 0, (10, 20)), None, "nobody pressed on it for that");
+    app.sync();
+    let pressed = app.serial(&app.pointer);
+    assert!(menu_for(&mut shell, &mut app, &window, pressed, (-900, 5000)).is_some());
+    let popup = shell.part(Role::Popup, "window-menu", None, (80, 50));
+    shell.fill(&popup, (80, 50), 0xff00_0000);
+    popup.role.set_placement(Placement::Pointer);
+    popup.role.open();
+    popup.surface.commit();
+    shell.sync();
+    let at = desk.report().surfaces.iter().find(|surface| surface.name == "window-menu").unwrap().rect;
+    assert!(at.is_some_and(|[x, y, ..]| (x, y) == (100., 300.)), "nowhere but on the window: {at:?}");
+    popup.role.destroy();
+    popup.surface.destroy();
     let told = menu(&mut shell, &mut app, &window).unwrap();
     assert!(told.contains("Maximize | Move | Resize | WorkspaceNext | OutputRight)"), "{told}");
     window.toplevel.set_min_size(400, 200);

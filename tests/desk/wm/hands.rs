@@ -1,14 +1,16 @@
 //! What comes between a hand and the window in it, or its border.
 
 use dwerg_comp::control::{Command, Touch};
-use dwerg_test::Desk;
+use dwerg_test::{Desk, Role};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::{ResizeEdge, XdgToplevel};
 
 use super::{BLUE, ESCAPE, GREEN, LEFT, answer, app, asked, button, drag, grab, ms, pair, place, pointer, pull, seen};
 use crate::windows::{
     client::{App, Window},
-    window_at,
+    shell, window_at,
 };
+
+const SUPER: u32 = 125;
 
 /// Escape, or the button comes up.
 fn ends(desk: &Desk, escape: bool) {
@@ -60,6 +62,7 @@ fn a_window_that_opened_maximized_has_the_hand_at_the_same_share_of_its_width() 
     window.surface.commit();
     app.sync();
     answer(&mut app, &window, BLUE);
+    desk.advance(ms(500));
     grab(&desk, &mut app, &window, 1200., 10.);
     pointer(&desk, 1200., 100.);
     app.sync();
@@ -216,11 +219,12 @@ fn a_size_that_comes_after_the_hand_has_let_go_keeps_the_other_sides() {
     app.sync();
     assert_eq!(asked(&app, &window), (400, 300));
     desk.advance(ms(500));
+    assert_eq!(seen(&desk, 0xe4), [300, 200, 400, 300], "stretched for as long");
     app.ack(&window.xdg);
     app.paint(&window.surface, (380, 280), BLUE);
     window.surface.commit();
     app.sync();
-    assert_eq!(place(&desk, 1), [320., 220., 380., 280.]);
+    assert_eq!((place(&desk, 1), seen(&desk, 0xe4)), ([320., 220., 380., 280.], [320, 220, 380, 280]));
 }
 
 /// Where the left one of a pair ends and where the right one begins.
@@ -271,4 +275,155 @@ fn a_window_dropped_at_the_top_of_another_display_is_maximized_there() {
     let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
     super::carry(&desk, &mut app, &window, (450., 320.), (1900., 0.));
     assert_eq!((place(&desk, 1), asked(&app, &window)), ([1280., 0., 1280., 800.], (1280, 800)));
+}
+
+#[test]
+fn a_neighbour_that_has_not_answered_stays_stretched_when_the_hand_lets_go() {
+    let desk = Desk::start(&["1280x800"]);
+    let [(mut one, left), (mut two, right)] = pulled(&desk);
+    answer(&mut two, &right, GREEN);
+    button(&desk, false);
+    for wait in [150, 5_000] {
+        desk.advance(ms(wait));
+        assert_eq!(border(&desk), (740, 740), "after {wait} ms");
+    }
+    one.paint(&left.surface, (600, 800), BLUE);
+    left.surface.commit();
+    one.sync();
+    assert_eq!(border(&desk), (740, 740), "another picture that is no answer");
+    answer(&mut one, &left, BLUE);
+    assert_eq!(border(&desk), (740, 740));
+    // From then on it is as large as its picture.
+    one.paint(&left.surface, (600, 800), BLUE);
+    left.surface.commit();
+    one.sync();
+    assert_eq!(seen(&desk, 0xe4), [0, 0, 600, 800]);
+}
+
+#[test]
+fn an_app_that_draws_without_a_pause_lives_through_a_border() {
+    let desk = Desk::start(&["1280x800"]);
+    let [(mut one, left), _two] = pulled(&desk);
+    answer(&mut one, &left, BLUE);
+    for _ in 0..12 {
+        (0..100).for_each(|_| left.surface.commit());
+        one.sync();
+    }
+    assert!(!one.is_dead());
+}
+
+#[test]
+fn a_window_in_the_hand_goes_along_to_another_workspace() {
+    for escape in [false, true] {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        window_at(&desk, &mut app, "other", (900., 500.), (100, 100), GREEN);
+        let window = window_at(&desk, &mut app, "app", (100., 100.), (300, 200), BLUE);
+        grab(&desk, &mut app, &window, 150., 120.);
+        pointer(&desk, 250., 220.);
+        go(&desk, 2);
+        // It does not go with the workspace that leaves, not even on the way.
+        for _ in 0..30 {
+            assert_eq!(seen(&desk, 0xe4), [200, 200, 300, 200]);
+        }
+        assert_eq!(seen(&desk, 0x7e), [0; 4]);
+        pointer(&desk, 350., 320.);
+        assert_eq!(seen(&desk, 0xe4), [300, 300, 300, 200]);
+        ends(&desk, escape);
+        desk.advance(ms(500));
+        assert_eq!(seen(&desk, 0xe4), if escape { [0; 4] } else { [300, 300, 300, 200] });
+        go(&desk, 1);
+        desk.advance(ms(1000));
+        assert_eq!(seen(&desk, 0xe4), if escape { [100, 100, 300, 200] } else { [0; 4] });
+    }
+}
+
+/// Super and the number of a workspace.
+fn go(desk: &Desk, number: u32) {
+    for (code, pressed) in [(SUPER, true), (number + 1, true), (number + 1, false), (SUPER, false)] {
+        desk.control(&Command::Key { code, pressed });
+    }
+}
+
+/// Whether the last a window heard of the second display is that it is there.
+fn is_on_both(app: &App, window: &Window) -> bool {
+    let told = app.told(&window.surface);
+    let count = |what: &str| told.iter().filter(|told| told.starts_with(what)).count();
+    count("Enter") == count("Leave") + 2
+}
+
+#[test]
+fn a_window_that_comes_to_lie_across_two_displays_hears_of_both() {
+    let desk = Desk::start(&["1280x800", "1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (900., 300.), (300, 200), BLUE);
+    pull(&desk, &mut app, &window, (1198., 400.), ResizeEdge::Right);
+    pointer(&desk, 1398., 400.);
+    button(&desk, false);
+    app.sync();
+    answer(&mut app, &window, BLUE);
+    assert_eq!(place(&desk, 1), [900., 300., 500., 200.]);
+    assert!(is_on_both(&app, &window), "{:?}", app.told(&window.surface));
+    grab(&desk, &mut app, &window, 950., 320.);
+    drag(&desk, 550., 320.);
+    app.sync();
+    assert!(!is_on_both(&app, &window));
+    ends(&desk, true);
+    app.sync();
+    assert!(is_on_both(&app, &window), "{:?}", app.told(&window.surface));
+}
+
+#[test]
+fn a_window_that_has_its_place_from_a_state_is_not_taken() {
+    let states: [fn(&XdgToplevel); 2] = [XdgToplevel::set_maximized, |toplevel| toplevel.set_fullscreen(None)];
+    for (fullscreen, state) in states.into_iter().enumerate() {
+        let desk = Desk::start(&["1280x800"]);
+        let mut app = app(&desk);
+        let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+        state(&window.toplevel);
+        app.sync();
+        answer(&mut app, &window, BLUE);
+        pull(&desk, &mut app, &window, (1278., 400.), ResizeEdge::Right);
+        drag(&desk, 1000., 400.);
+        app.sync();
+        assert_eq!((place(&desk, 1), asked(&app, &window)), ([0., 0., 1280., 800.], (1280, 800)));
+        button(&desk, false);
+        if fullscreen == 1 {
+            grab(&desk, &mut app, &window, 640., 10.);
+            drag(&desk, 640., 400.);
+            assert_eq!(place(&desk, 1), [0., 0., 1280., 800.]);
+        }
+    }
+}
+
+#[test]
+fn no_window_is_taken_in_the_overview() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+    desk.control(&Command::Overview { view: 1 });
+    desk.advance(ms(1000));
+    pointer(&desk, 640., 400.);
+    desk.control(&Command::Key { code: SUPER, pressed: true });
+    button(&desk, true);
+    drag(&desk, 700., 500.);
+    drag(&desk, 740., 540.);
+    assert_eq!(place(&desk, 1), [400., 300., 300., 200.]);
+}
+
+#[test]
+fn a_window_is_not_made_so_high_that_it_goes_under_the_panel() {
+    let desk = Desk::start(&["1280x800"]);
+    let (mut shell, mut app) = (shell(&desk), app(&desk));
+    let panel = shell.part(Role::Panel, "", Some(0), (0, 32));
+    shell.fill(&panel, (1280, 32), 0xff00_0000);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), BLUE);
+    pull(&desk, &mut app, &window, (550., 301.), ResizeEdge::Top);
+    drag(&desk, 550., 2.);
+    app.sync();
+    assert_eq!(asked(&app, &window), (300, 468));
+    answer(&mut app, &window, BLUE);
+    button(&desk, false);
+    app.sync();
+    assert_eq!(place(&desk, 1), [400., 32., 300., 468.]);
 }

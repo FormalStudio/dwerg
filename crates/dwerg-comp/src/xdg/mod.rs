@@ -298,6 +298,7 @@ impl State {
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             let answered = entry.has_answered();
             let chooses = !self.desktop.layout().is_placed(id) && self.pulled_size(id).is_none();
+            self.desktop.still_stretched(&mut self.scene, id, (!answered).then(|| geometry.size()));
             let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
             if answered {
                 entry.resize = None;
@@ -359,7 +360,9 @@ impl State {
         new.focus &= opens == Opens::InFront;
         // A dialog is seen on its window.
         let asks = allowed && opens == Opens::Behind && new.parent.is_none();
-        let sizeless = !borderless && self.desktop.layout().first_size(&new).is_some();
+        // What its first configure said. One that is maximized for its own size has one to go back to.
+        let told = NewWindow { size: Size::default(), ..new.clone() };
+        let sizeless = !borderless && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
         #[cfg(feature = "test-control")]
@@ -644,14 +647,17 @@ impl XdgShellHandler for State {
         &mut self,
         toplevel: ToplevelSurface,
         _: WlSeat,
-        _: Serial,
+        serial: Serial,
         at: smithay::utils::Point<i32, smithay::utils::Logical>,
     ) {
         let layout = self.desktop.layout();
-        // An app that is not in use can not have it open.
-        let window = self.xdg.window(toplevel.wl_surface()).filter(|id| layout.focus() == Some(*id));
+        // An app that is not in use can not have it open, nor one that the user did not ask for it.
+        let asked = toplevel.wl_surface().client().is_some_and(|client| self.was_pressed_on(&client.id(), serial));
+        let window = self.xdg.window(toplevel.wl_surface()).filter(|id| asked && layout.focus() == Some(*id));
         if let Some(window) = window.and_then(|id| layout.window(id)) {
-            let at = Point::new(window.rect.x + f64::from(at.x), window.rect.y + f64::from(at.y));
+            let (x, y) = (f64::from(at.x).max(0.), f64::from(at.y).max(0.));
+            let (x, y) = (x.min(window.rect.width), y.min(window.rect.height));
+            let at = Point::new(window.rect.x + x, window.rect.y + y);
             self.open_window_menu(window.id, Some(at));
         }
     }

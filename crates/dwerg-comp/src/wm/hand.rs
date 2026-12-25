@@ -9,7 +9,7 @@ use smithay::{
 };
 
 use super::{acts::way, snap::Snap};
-use crate::{State, input::kept_in, shell::Holder, surface::root_of};
+use crate::{State, input::kept_in, seat::Holder, surface::root_of};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
 const LOOSE: f64 = 48.;
@@ -387,6 +387,7 @@ impl State {
             }
             Does::Carries(..) => self.apply(Command::Hold(None)),
         }
+        self.window_put(hold.window);
         true
     }
 

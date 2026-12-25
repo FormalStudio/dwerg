@@ -664,7 +664,8 @@ fn hold(desktop: &Desktop, known: &Known) {
         assert_eq!(desktop.numbered(count as usize + 1), None);
     }
     if let Some(focus) = desktop.focus().and_then(|focus| desktop.window(focus)) {
-        assert!(outputs.iter().any(|output| desktop.active_workspace(*output) == Some(focus.workspace)));
+        let active = |output: &OutputId| desktop.active_workspace(*output) == Some(focus.workspace);
+        assert!(desktop.stays(focus.id) || outputs.iter().any(active));
     }
 }
 
@@ -899,12 +900,23 @@ fn come_back(desktop: &Desktop, held: Option<WindowId>, seed: u64) {
 
     // The use goes back to it too, or a strip shows the one that has it.
     let away = Command::SetState { window: id, state: WindowState { minimized: true, ..state } };
+    let gone = after(vec![away.clone()]);
     let mut back = vec![away, Command::SetState { window: id, state }];
     back.extend(desktop.focus().map(Command::ActivateWindow));
     let back = after(back);
     // One that finds no room again has its layout asked, which makes one of its own of a taken over arrangement.
     let other = !is_own(desktop, workspace) && back.arrangement(workspace) != desktop.arrangement(workspace);
-    assert!(other || near(&back) == near(desktop), "{id:?} was minimized: {:?} {:?}", near(&back), near(desktop));
+    // A strip goes to the column that gets the use meanwhile, and has no reason to leave it for one that has none.
+    let arrangement = desktop.arrangement(workspace).unwrap();
+    let place = |desktop: &Desktop| gone.focus().and_then(|id| desktop.window(id)).map(|window| window.rect);
+    let went =
+        matches!(arrangement, Arrangement::Strip(_)) && !arrangement.contains(id) && place(&gone) != place(desktop);
+    assert!(
+        other || went || near(&back) == near(desktop),
+        "{id:?} was minimized: {:?} {:?}",
+        near(&back),
+        near(desktop)
+    );
 
     if is_own(desktop, workspace) && !desktop.floats(id) {
         let floats = |floats| Command::SetFloating { window: id, floats };

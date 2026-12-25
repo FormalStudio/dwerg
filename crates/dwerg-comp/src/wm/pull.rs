@@ -14,6 +14,10 @@ use crate::{State, TimerId, desktop::Seen, surface::geometry};
 /// No side of a window is made shorter than this, whatever it says it can be.
 const LEAST: f64 = 32.;
 
+/// How many commits wait behind an answer. An app that goes on drawing without a pause does not wait for its neighbours, or
+/// it would soon have more commits waiting than a client may.
+const MOST_BEHIND: usize = 100;
+
 type Places = BTreeMap<WindowId, Rect>;
 
 pub(super) struct Pull {
@@ -46,6 +50,8 @@ struct Answer {
     wait: Option<u64>,
     /// The buffer is ready.
     ready: bool,
+    /// Commits that came after it and wait behind it.
+    behind: usize,
 }
 
 /// The corner that is pulled by these sides.
@@ -230,16 +236,25 @@ impl State {
     /// Holds back the commit of a window that has answered its size, until the others have as well. `wait` is what holds it
     /// back for its buffer.
     pub(crate) fn hold_for_border(&mut self, surface: &WlSurface, wait: Option<u64>) {
-        let Some(pull) = &self.wm.pull else { return };
-        let window = self.xdg.window(surface).filter(|window| pull.together.owes(*window));
-        let window = window.filter(|window| pull.held.iter().all(|answer| answer.window != *window));
+        let Some(pull) = &mut self.wm.pull else { return };
+        let window = self.xdg.window(surface);
+        if let Some(answer) = pull.held.iter_mut().find(|answer| Some(answer.window) == window) {
+            answer.behind += 1;
+            if answer.behind == MOST_BEHIND {
+                let window = answer.window;
+                // Not now: the transaction of this commit is still being made.
+                self.handle.insert_idle(move |state| state.answer_waits_no_more(window));
+            }
+            return;
+        }
+        let window = window.filter(|window| pull.together.owes(*window));
         let Some((window, client)) = window.filter(|window| self.xdg.answers(*window)).zip(surface.client()) else {
             return;
         };
         let barrier = Barrier::new(false);
         add_blocker(surface, barrier.clone());
         if let Some(pull) = &mut self.wm.pull {
-            pull.held.push(Answer { window, client, barrier, wait, ready: false });
+            pull.held.push(Answer { window, client, barrier, wait, ready: false, behind: 0 });
         }
         if wait.is_none() {
             // Not now: the commit does not count yet.
@@ -304,6 +319,10 @@ impl State {
             self.cancel(timer);
         }
         self.let_count(pull.held);
+        for window in pull.told.keys() {
+            let picture = self.xdg.surface(*window).and_then(geometry).map(Rect::size);
+            self.desktop.stretch(*window, picture.filter(|_| self.xdg.owes_size(*window)));
+        }
         self.show_windows_at(BTreeMap::new());
         if let (Some(_), Some(rect)) = (pull.alone, pull.asked.1.get(&pull.window)) {
             let picture = self.xdg.surface(pull.window).and_then(geometry).map(Rect::size);
@@ -318,6 +337,7 @@ impl State {
         for window in pull.told.into_keys() {
             self.window_placed(window);
         }
+        self.window_put(pull.window);
     }
 
     /// A window that may choose its size has answered with one. When its border was let go before that, the other sides stay
@@ -325,7 +345,10 @@ impl State {
     pub(crate) fn answered_late(&mut self, window: WindowId, size: Size) {
         let rect = self.desktop.layout().window(window).map(|window| window.rect);
         match self.wm.late.remove(&window).zip(rect) {
-            Some((sides, rect)) => self.apply(Command::SetRect { window, rect: sized(rect, sides, size) }),
+            Some((sides, rect)) => {
+                self.apply(Command::SetRect { window, rect: sized(rect, sides, size) });
+                self.window_put(window);
+            }
             None => self.resized(window, size),
         }
     }
@@ -338,8 +361,13 @@ impl State {
         }
         pull.together.remove(window);
         pull.told.remove(&window);
-        let answers: Vec<_> = pull.held.extract_if(.., |answer| answer.window == window).collect();
-        self.let_count(answers);
+        self.answer_waits_no_more(window);
         self.pull_on();
+    }
+
+    fn answer_waits_no_more(&mut self, window: WindowId) {
+        let Some(pull) = &mut self.wm.pull else { return };
+        let answers = pull.held.extract_if(.., |answer| answer.window == window).collect();
+        self.let_count(answers);
     }
 }

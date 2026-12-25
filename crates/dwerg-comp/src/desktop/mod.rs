@@ -117,6 +117,9 @@ pub struct DesktopState {
     across: BTreeMap<WindowId, BTreeMap<OutputId, NodeId>>,
     /// Windows that the screen has somewhere else on the desktop than the layout.
     seen: BTreeMap<WindowId, Seen>,
+    /// The size of the picture of each window that has not answered since its border was let go. It is stretched for as
+    /// long.
+    stretched: BTreeMap<WindowId, Size>,
     /// Those whose node is a new one, without their surfaces.
     bare: Vec<WindowId>,
     /// The window whose preview is pointed at.
@@ -143,6 +146,7 @@ impl DesktopState {
             windows: BTreeMap::new(),
             across: BTreeMap::new(),
             seen: BTreeMap::new(),
+            stretched: BTreeMap::new(),
             bare: Vec::new(),
             hovered: None,
             hands: hands::Hands::default(),

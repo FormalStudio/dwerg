@@ -190,25 +190,13 @@ impl Plan {
         }
         for (window, rect) in placement.windows {
             // A sticky one is in the workspace in front, wherever it belongs.
-            let on = if is_sticky(layout, window) { Some(active) } else { of(window) };
+            let on = if layout.stays(window) { Some(active) } else { of(window) };
             let Some((small, large)) = on.and_then(|on| Some((place(on)?, *spaces.get(&on)?))) else { continue };
             let large = rect.mapped(small, Rect { x: 0., y: 0., ..large });
             windows.insert(window, large);
         }
         Self { front, spaces, windows, step: (!grid).then_some(step), beside }
     }
-}
-
-/// Whether a window stays where it is while the workspaces change.
-fn is_sticky(layout: &Desktop, window: WindowId) -> bool {
-    let mut at = layout.window(window);
-    while let Some(window) = at {
-        if window.state.sticky {
-            return true;
-        }
-        at = window.parent.and_then(|parent| layout.window(parent));
-    }
-    false
 }
 
 /// The workspaces to show: those of the layout, and those it has given up behind what they were behind.
@@ -306,6 +294,7 @@ impl DesktopState {
             if let Change::WindowRemoved(id) = change
                 && let Some(shown) = self.windows.remove(id)
             {
+                self.stretched.remove(id);
                 scene.remove(shown.node);
             }
         }
@@ -327,9 +316,26 @@ impl DesktopState {
         windows.into_iter().for_each(|id| self.put_window(scene, id));
     }
 
+    /// The pull of a window's border has ended. What it has not answered is seen in the size it was asked for.
+    pub(crate) fn stretch(&mut self, id: WindowId, picture: Option<Size>) {
+        match picture {
+            Some(picture) => drop(self.stretched.insert(id, picture)),
+            None => drop(self.stretched.remove(&id)),
+        }
+    }
+
+    /// A stretched window has another picture, or one of the size it was asked for.
+    pub(crate) fn still_stretched(&mut self, scene: &mut Scene, id: WindowId, picture: Option<Size>) {
+        if self.stretched.get(&id).is_some_and(|before| picture != Some(*before)) {
+            self.stretch(id, picture);
+            self.put_window(scene, id);
+        }
+    }
+
     /// Where the screen has a window on the desktop.
     pub(super) fn seen(&self, id: WindowId) -> Option<Seen> {
-        let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture: None });
+        let picture = self.stretched.get(&id).copied();
+        let own = || Some(Seen { rect: self.layout.window(id)?.rect, picture });
         self.seen.get(&id).copied().or_else(own)
     }
 
@@ -374,7 +380,7 @@ impl DesktopState {
     fn put_window(&mut self, scene: &mut Scene, id: WindowId) {
         let Some((seen, shown)) = self.seen(id).zip(self.windows.get_mut(&id)) else { return };
         let Some(on) = self.layout.output(shown.output) else { return };
-        if is_sticky(&self.layout, id) {
+        if self.layout.stays(id) {
             return self.arrange(scene, Time::ZERO);
         }
         let (x, y) = (seen.rect.x - on.rect.x, seen.rect.y - on.rect.y);
@@ -501,10 +507,11 @@ impl DesktopState {
 
         let rested = if self.play { self.rested } else { View::Desktop };
         let mut stacks: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-        let windows: Vec<_> =
+        let mut windows: Vec<_> =
             self.layout.workspaces(output).flat_map(|w| w.windows.iter().map(|id| (w.id, *id))).collect();
+        windows.sort_by_key(|(_, id)| self.layout.is_held(*id));
         for (on, id) in windows {
-            let sticky = is_sticky(&self.layout, id);
+            let sticky = self.layout.stays(id);
             let on = if sticky { active } else { on };
             let Some((index, space)) = screen.spaces.iter().enumerate().find(|(_, space)| space.id == on) else {
                 continue;

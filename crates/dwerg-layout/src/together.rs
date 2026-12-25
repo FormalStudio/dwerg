@@ -112,14 +112,4 @@ impl Together {
     pub fn is_early(&self, id: WindowId) -> bool {
         self.shown != self.asked && self.windows.get(&id).is_some_and(|member| member.has == self.asked)
     }
-
-    /// Whether the newest place is on the screen, and every window has a picture for it or is waited for no longer. Then
-    /// the pull can end.
-    pub fn is_settled(&self, now: Duration) -> bool {
-        let late = |member: &Member| {
-            member.late || member.owes.is_some_and(|(_, since)| now.saturating_sub(since) >= Self::LIMIT)
-        };
-        let done = |member: &Member| member.has == self.wanted || late(member);
-        self.shown == self.wanted && self.windows.values().all(done)
-    }
 }

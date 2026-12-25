@@ -85,10 +85,9 @@ impl State {
         // The shell can give any window the focus, so its word is enough.
         let kind = data.as_ref().and_then(|data| data.downcast_ref::<ClientState>()).map(|data| &data.kind);
         let focus = self.keyboard_focus().and_then(|surface| surface.client());
-        let pressed = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
         kind == Some(&Kind::Shell)
             || focus.is_some_and(|focus| focus.id() == *client)
-            || pressed.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
+            || serial.is_some_and(|serial| self.was_pressed_on(client, serial))
     }
 
     /// A token for a program that a key starts.

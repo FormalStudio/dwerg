@@ -8,6 +8,7 @@
 mod behind;
 mod cursor;
 mod fingers;
+mod holder;
 mod text_input;
 mod theme;
 
@@ -31,9 +32,10 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
-    shell::Holder,
     surface::{root_of, takes_input},
 };
+
+pub(crate) use holder::Holder;
 
 /// `KEY_ESC` of `linux/input-event-codes.h`.
 const ESCAPE: u32 = 1;
@@ -399,6 +401,12 @@ impl State {
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
     pub(crate) fn pressed(&self) -> Option<&Pressed> {
         self.seats.pressed.as_ref()
+    }
+
+    /// Whether a client was pressed on last, and the serial it gives is of that.
+    pub(crate) fn was_pressed_on(&self, client: &ClientId, serial: Serial) -> bool {
+        let pressed = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
+        pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
     }
 
     /// A button came up that no finger let go of. What the desktop would do for a click or a drop is not done.
