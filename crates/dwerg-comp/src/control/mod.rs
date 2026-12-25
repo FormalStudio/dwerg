@@ -29,7 +29,7 @@ use smithay::{
 };
 
 use crate::{
-    Error, FrameRecord, State,
+    Error, FrameRecord, State, Timings,
     access::{Kind, Program},
     backend::{self, headless::Headless},
     fifo::may_tear,
@@ -386,6 +386,8 @@ pub struct Report {
     pub caret: Option<[f64; 4]>,
     /// The frames since the last reset.
     pub frames: Vec<Frame>,
+    /// Where the time of the last ones went, by the number of the output, as the report of the session has it.
+    pub timings: Vec<(u32, Timings)>,
     /// Each commit of a surface of the shell since the last reset, also of one that is gone: role, name and output.
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
@@ -734,6 +736,7 @@ impl State {
             games: those(&|surface| self.is_game(surface)),
             tearing: those(&may_tear),
             caret: self.text_field().and_then(|field| field.caret).map(|c| [c.x, c.y, c.width, c.height]),
+            timings: self.timings().map(|(output, timings)| (output.raw(), timings)).collect(),
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),

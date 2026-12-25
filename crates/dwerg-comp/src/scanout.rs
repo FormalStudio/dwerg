@@ -5,12 +5,14 @@ use std::collections::BTreeSet;
 
 use dwerg_layout::OutputId;
 use dwerg_scene::{Frame, Fullscreen, NodeId, Quad};
+use serde::{Deserialize, Serialize};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use crate::{State, backend::Way, desktop::Layer, fifo::may_tear};
 
 /// Whether a frame is a client's own buffer, or why it was drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "test-control", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "kebab-case"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Scanout {
     /// It was drawn, and there is no fullscreen window.
     Desktop,
@@ -51,8 +53,8 @@ impl State {
         all
     }
 
-    /// The fullscreen window of a frame, if there is one.
-    pub(crate) fn fullscreen_in(&self, output: OutputId, frame: &Frame) -> Option<Fullscreen> {
+    /// The fullscreen window of a frame and its surface, if there is one.
+    pub(crate) fn fullscreen_in(&self, output: OutputId, frame: &Frame) -> Option<(Fullscreen, Option<WlSurface>)> {
         // The layer has a node for each workspace, with the windows in it.
         let spaces = self.scene.children(self.desktop.layer(output, Layer::Fullscreen)?);
         let mut windows = spaces.iter().flat_map(|space| self.scene.children(*space)).copied();
@@ -65,7 +67,8 @@ impl State {
         let (window, quads) = windows.find_map(seen)?;
         let id = self.desktop.layout().windows().map(|it| it.id).find(|id| self.window_node(*id) == Some(window));
         let root = id.and_then(|id| self.xdg.surface(id));
-        Some(Fullscreen { quads, game: root.is_some_and(|root| self.is_game(root)), tears: root.is_some_and(may_tear) })
+        let (game, tears) = (root.is_some_and(|root| self.is_game(root)), root.is_some_and(may_tear));
+        Some((Fullscreen { quads, game, tears }, root.cloned()))
     }
 
     /// Which row of the list a frame is.

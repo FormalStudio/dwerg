@@ -6,6 +6,7 @@
 //! | `access`, `guests` | 1H |
 //! | `bench` | 1E |
 //! | `binary`, `frames`, `latch`, `shell` | the core owner |
+//! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
 //! | `overview` | 1F |
@@ -21,6 +22,7 @@ mod bench;
 mod binary;
 mod costs;
 mod dash;
+mod frame_ring;
 mod frames;
 mod guests;
 mod input;
