@@ -43,7 +43,13 @@ pub(super) fn come(desk: &Desk, output: &str) {
     desk.control(&Command::Come { output: output.into() });
 }
 
+/// Once the display that stays has had its next frame, behind which a first picture is drawn.
 pub(super) fn pictures(desk: &Desk) -> Vec<(u32, bool)> {
+    desk.advance(ms(17));
+    pictures_now(desk)
+}
+
+fn pictures_now(desk: &Desk) -> Vec<(u32, bool)> {
     // What is to be done in this turn is done when the clock moves.
     desk.advance(Duration::from_nanos(1));
     desk.report().first_pictures
@@ -86,7 +92,7 @@ fn a_display_waits_half_a_second_for_its_panel_which_then_fades_in_where_it_has_
     come(&desk, "800x600");
     let panel = bar(&mut shell);
     desk.advance(ms(499));
-    assert_eq!(pictures(&desk), NONE);
+    assert_eq!(pictures_now(&desk), NONE);
     desk.advance(ms(2));
     assert_eq!(pictures(&desk), [(2, true)]);
     assert_eq!(desk.capture(2).at(400, 10), rgba(PAPER));
@@ -141,7 +147,7 @@ fn a_mode_that_is_refused_makes_its_picture_void() {
     desk.advance(ms(450));
     desk.control(&Command::Refuse { output: 2, size: (640, 480) });
     desk.advance(ms(140));
-    assert_eq!(pictures(&desk).len(), 1, "the panel is as wide as before");
+    assert_eq!(pictures_now(&desk).len(), 1, "the panel is as wide as before");
     shell.fill(&panel, (640, 32), GREEN);
     assert_eq!(pictures(&desk), [(2, true), (2, true)]);
     let picture = desk.capture(2);
@@ -149,7 +155,7 @@ fn a_mode_that_is_refused_makes_its_picture_void() {
 
     desk.control(&Command::Refuse { output: 2, size: (320, 240) });
     desk.advance(ms(149));
-    assert_eq!(pictures(&desk).len(), 2);
+    assert_eq!(pictures_now(&desk).len(), 2);
     desk.advance(ms(2));
     assert_eq!(pictures(&desk).len(), 3, "the first half second is long over");
     desk.control(&Command::Lit { output: 2 });
@@ -214,7 +220,7 @@ fn a_lock_that_comes_while_a_display_waits_is_all_that_it_shows() {
     desk.control(&Command::Lock(true));
     shell.fill(&panel, (800, 32), GREEN);
     desk.advance(ms(299));
-    assert_eq!(pictures(&desk), NONE, "the panel does not belong in it");
+    assert_eq!(pictures_now(&desk), NONE, "the panel does not belong in it");
     desk.advance(ms(2));
     assert_eq!(pictures(&desk), [(2, true)]);
     assert_eq!(desk.capture(2).bounds(BLACK), Some([0., 0., 800., 600.]));
@@ -342,6 +348,27 @@ fn a_display_that_stays_misses_no_frame_for_one_that_comes() {
     let seen: Vec<_> = report.frames.iter().filter(|frame| frame.output == 1 && frame.changed).collect();
     let longest = seen.windows(2).map(|two| two[1].seen_at - two[0].seen_at).max().unwrap();
     assert!(seen.len() > 55 && longest < 17_000_000, "{} frames, {longest} ns", seen.len());
+}
+
+#[test]
+fn a_first_picture_is_drawn_behind_the_next_frame_of_a_display_that_stays() {
+    let (desk, mut shell) = stage();
+    let mut app = app(&desk);
+    let window = app.window((200, 200), BLUE);
+    come(&desk, "800x600");
+    let panel = bar(&mut shell);
+    desk.advance(ms(100));
+    desk.control(&Command::Reset);
+    app.paint(&window.surface, (200, 200), GREEN);
+    window.surface.commit();
+    app.sync();
+    shell.fill(&panel, (800, 32), GREEN);
+    let frames = || desk.report().frames.iter().filter(|frame| frame.output == 1).count();
+    assert_eq!((pictures_now(&desk), frames()), (NONE.to_vec(), 0));
+    while frames() == 0 {
+        desk.advance(Duration::from_micros(100));
+    }
+    assert_eq!(pictures(&desk), [(2, true)]);
 }
 
 /// Paints a window blue but for a spot, and says that only the spot is new.

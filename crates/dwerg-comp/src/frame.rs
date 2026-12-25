@@ -280,6 +280,11 @@ impl State {
         }
     }
 
+    /// Whether any output has a frame that is still to be drawn.
+    pub(crate) fn has_planned(&self) -> bool {
+        self.frames.outputs.values().any(|progress| matches!(progress.stage, Stage::Planned(..)))
+    }
+
     /// Whether an output shows a window that hands may play in without a word to the compositor.
     fn is_played(&self, output: OutputId, frame: &Frame) -> bool {
         let plays = |root: &WlSurface| self.xdg.window(root).is_some() && (self.is_game(root) || may_tear(root));
@@ -395,6 +400,7 @@ impl State {
         let shown: Vec<_> = self.shown(output).cloned().collect();
         self.end_turns(&shown);
         self.look_when_due();
+        self.light_behind();
     }
 
     /// Where the time of the last frames of each output went, for the backend's report.

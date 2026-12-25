@@ -83,7 +83,7 @@ The backend knows the kernel, and the compositor knows what a picture is. For a 
   Only a commit the kernel already has shows the old one, and there is no window in it.
 * **A display that is held** comes with the same number and in the same way. Its windows are still in the model, and 3 leaves them out. If the wait for it ends while it is on its way, the model gives it up, and it goes on as one that is new.
 * **The driver does not take the picture** though it takes the mode: it is asked once more with a black one, and only then is the mode refused.
-* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread, planned after those that a staying display needs next, and the rest is on the `display` thread.
+* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread. When a staying display has a frame planned, it is drawn right after that one, where there is the most room, or after 50 ms if none comes, and the rest is on the `display` thread.
 * **No first picture** is asked for a display that comes while the screens are off, nor for one that is lit again in its place. They are lit by the other rules.
 
 ## A display goes

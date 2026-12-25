@@ -153,7 +153,8 @@ fn a_still_picture_is_whole_on_a_display_that_comes_back() {
         std::thread::sleep(Duration::from_millis(wait));
         card.plug(1, true);
         until("it is lit with all of it", || whole().then_some(()));
-        std::thread::sleep(Duration::from_millis(500));
+        // So long that the next loss has a wait of its own.
+        std::thread::sleep(Duration::from_millis(1600));
         assert!(whole(), "{:06x?}", device.shown(1));
     }
 }

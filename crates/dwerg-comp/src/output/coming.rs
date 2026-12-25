@@ -10,7 +10,7 @@ use dwerg_scene::Frame;
 
 use dwerg_protocol::server::dwerg_shell_v1::Role;
 
-use super::Reserver;
+use super::{Entry, Reserver};
 use crate::{State, TimerId, backend::OutputInfo, desktop::Layer, lock::PLAIN};
 
 /// How long a display waits for its wallpaper and its panel, from when it was named.
@@ -19,6 +19,8 @@ const WAIT: Duration = Duration::from_millis(500);
 const AGAIN: Duration = Duration::from_millis(150);
 /// The same for the first display of a session. The shell has only just been started, and there is nothing else to look at.
 const FIRST: Duration = Duration::from_secs(5);
+/// How long a first picture waits at most for the next frame of a display that is lit.
+const BEHIND: Duration = Duration::from_millis(50);
 /// The height of a panel that nobody has seen yet.
 const PANEL: f64 = 32.;
 
@@ -32,6 +34,8 @@ pub(super) struct Coming {
     pub(super) told: bool,
     /// Its panel was in that.
     whole: bool,
+    /// Its first picture is drawn right after the next frame of another display.
+    behind: bool,
     /// It is looked at in this turn of the event loop.
     asked: bool,
 }
@@ -135,13 +139,43 @@ impl State {
         self.has_wallpaper(output) && (!self.has_shell() || self.shell_has(Role::Panel, output))
     }
 
-    /// Gives the backend the first picture of a display.
+    /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more
+    /// room on this thread than right after a frame.
     fn light(&mut self, output: OutputId) {
+        let waits = self.has_planned();
+        let entry = self.outputs.entries.get_mut(&output);
+        let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
+        if !waits {
+            return self.light_now(output);
+        }
+        if std::mem::replace(&mut coming.behind, true) {
+            return;
+        }
+        let before = coming.timer.take();
+        let timer = self.after(BEHIND, move |state| state.light_now(output));
+        if let Some(coming) = self.outputs.entries.get_mut(&output).and_then(|entry| entry.coming.as_mut()) {
+            coming.timer = Some(timer);
+        }
+        if let Some(timer) = before {
+            self.cancel(timer);
+        }
+    }
+
+    /// A lit display has its frame. One that comes is next, and another one after the next frame.
+    pub(crate) fn light_behind(&mut self) {
+        let behind = |entry: &Entry| entry.coming.as_ref().is_some_and(|coming| coming.behind);
+        let next = self.outputs.entries.iter().find(|(_, entry)| behind(entry)).map(|(id, _)| *id);
+        if let Some(output) = next {
+            self.light_now(output);
+        }
+    }
+
+    fn light_now(&mut self, output: OutputId) {
         let whole = !self.has_shell() || self.shell_has(Role::Panel, output);
         // The timer of one that was locked meanwhile may go on.
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
-        (coming.told, coming.whole) = (true, whole);
+        (coming.told, coming.whole, coming.behind) = (true, whole, false);
         if let Some(timer) = coming.timer.take() {
             self.cancel(timer);
         }
