@@ -197,7 +197,7 @@ impl State {
     /// where windows are.
     pub fn apply(&mut self, command: Command) {
         // The user picks a window, which may be the one in use beside a layer surface that has the keyboard.
-        let picked = matches!(command, Command::ActivateWindow(id) if self.desktop.layout.window(id).is_some());
+        let picked = matches!(command, Command::ActivateWindow(id) | Command::Press(id) if self.desktop.layout.window(id).is_some());
         if picked {
             self.layers.window_used();
         }
@@ -273,7 +273,15 @@ impl State {
     /// A button was pressed on a tree of surfaces, or on none.
     pub(crate) fn pressed_on(&mut self, root: Option<&WlSurface>) {
         if let Some(window) = root.and_then(|root| self.xdg.window(root)) {
-            self.apply(Command::ActivateWindow(window));
+            self.apply(Command::Press(window));
+        }
+    }
+
+    /// A strip goes to the column that was pressed when nothing is down any more, so that a selection stays under the
+    /// pointer.
+    pub(crate) fn press_ends(&mut self) {
+        if self.desktop.layout.is_pressed() && !self.has_hand_down() {
+            self.apply(Command::EndPress);
         }
     }
 }

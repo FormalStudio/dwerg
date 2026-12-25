@@ -123,5 +123,6 @@ impl State {
             E::HoldBegun(fingers) => self.hold_begun(fingers),
             E::HoldEnded { cancelled, .. } => self.hold_ended(cancelled),
         }
+        self.press_ends();
     }
 }

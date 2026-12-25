@@ -115,12 +115,14 @@ impl State {
 
     /// They moved on by this much, in logical pixels.
     pub(crate) fn swipe_moved(&mut self, by: Point) {
-        let by = match self.desktop_swipe_moved(by) {
+        // As two fingers scroll, and as GNOME has it. An app hears what the fingers did.
+        let way = if self.settings.touchpad.natural_scroll { 1. } else { -1. };
+        let by = match self.desktop_swipe_moved(Point::new(by.x * way, by.y * way)) {
             Swiped::Desktop => return,
             Swiped::App => by,
             Swiped::AppNow(fingers, so_far) => {
                 self.tell_swipe(fingers);
-                so_far
+                Point::new(so_far.x * way, so_far.y * way)
             }
         };
         let Some(pointer) = self.hand() else { return };

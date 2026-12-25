@@ -13,7 +13,8 @@ fn layout(name: TilingLayout) -> &'static dyn Layout {
     }
 }
 
-fn rules(settings: &Settings) -> Rules {
+/// Only what the settings say is another one.
+fn rules(settings: &Settings, now: &Rules) -> Rules {
     let said = &settings.tiling;
     let tiling = Tiling {
         layout: layout(said.layout),
@@ -25,14 +26,30 @@ fn rules(settings: &Settings) -> Rules {
             dwerg_settings::Follow::Least => Follow::Least,
             dwerg_settings::Follow::Centre => Follow::Centre,
         },
-        ..Tiling::default()
+        ..now.tiling.clone()
     };
-    Rules { tiling, ..Rules::default() }
+    Rules { tiling, ..now.clone() }
 }
 
 impl State {
     /// There are other settings.
     pub(crate) fn rules_changed(&mut self) {
-        self.apply(Command::SetRules(rules(&self.settings)));
+        self.apply(Command::SetRules(rules(&self.settings, self.desktop.layout().rules())));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dwerg_layout::{Count, Displays};
+
+    use super::*;
+
+    #[test]
+    fn what_the_settings_do_not_say_stays() {
+        let tiling = Tiling { workspaces: vec![(2, &Dwindle)], gap: 9., ..Tiling::default() };
+        let now = Rules { count: Count::Fixed(4), displays: Displays::Separate, tiling, ..Rules::default() };
+        let next = rules(&Settings::default(), &now);
+        assert_eq!((next.tiling.gap, &next.tiling.workspaces), (0., &now.tiling.workspaces));
+        assert_eq!((next.count, next.displays), (now.count, now.displays));
     }
 }

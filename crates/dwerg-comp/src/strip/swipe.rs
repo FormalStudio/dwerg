@@ -19,11 +19,13 @@ pub(crate) struct Swipe {
     width: f64,
     /// The strip as the tracker knows it.
     strip: Scroll,
+    /// Between which views the windows have been told to draw.
+    woken: Option<(f64, f64)>,
 }
 
 /// What a swipe that begins sideways moves.
 pub(crate) enum Sideways {
-    Strip(Swipe),
+    Strip(Box<Swipe>),
     /// The workspaces of this output, or of the one that is used for a swipe between them anywhere.
     Workspaces(Option<OutputId>),
 }
@@ -66,12 +68,12 @@ impl State {
             distance,
             width: 1.,
             strip: strip.clone(),
+            woken: None,
         };
         let shown = self.strip_seen(workspace).unwrap_or(strip.view);
-        let Some(swipe) = self.swipe_from(swipe, shown) else { return Sideways::Workspaces(None) };
-        self.show_swipe(&swipe);
-        self.wake_strip(workspace);
-        Sideways::Strip(swipe)
+        let Some(mut swipe) = self.swipe_from(swipe, shown) else { return Sideways::Workspaces(None) };
+        self.show_swipe(&mut swipe);
+        Sideways::Strip(Box::new(swipe))
     }
 
     /// Where the view of a strip is seen now.
@@ -92,19 +94,17 @@ impl State {
     }
 
     pub(crate) fn strip_swiped(&mut self, mut swipe: Swipe, by: f64) -> Option<Swipe> {
-        if self.desktop.layout().active_workspace(swipe.output) != Some(swipe.workspace) {
-            self.leave_swipe(swipe.output, swipe.workspace);
-            return None;
-        }
         swipe = self.swipe_with_changes(swipe)?;
         swipe.tracker.update(self.hand_time(), by);
-        self.show_swipe(&swipe);
+        self.show_swipe(&mut swipe);
         Some(swipe)
     }
 
-    /// Columns came, went or changed under the fingers.
+    /// Columns came, went or changed under the fingers, or the strip did.
     pub(crate) fn swipe_with_changes(&mut self, swipe: Swipe) -> Option<Swipe> {
-        let Some(now) = self.desktop.layout().strip(swipe.workspace) else {
+        let layout = self.desktop.layout();
+        let in_front = layout.active_workspace(swipe.output) == Some(swipe.workspace);
+        let Some(now) = layout.strip(swipe.workspace).filter(|_| in_front) else {
             self.leave_swipe(swipe.output, swipe.workspace);
             return None;
         };
@@ -113,46 +113,59 @@ impl State {
         }
         // With reduced motion it is not under the fingers.
         let seen = self.strip_seen(swipe.workspace).filter(|_| !self.settings.motion.reduced);
-        let view = seen.unwrap_or_else(|| swipe.view());
+        let view = seen.map_or_else(|| swipe.view(), |seen| seen + swipe.split().1);
         self.swipe_from(swipe, view)
     }
 
     /// Has the strip where the fingers are. Past its end the workspace gives way with everything on it, and what is beside
     /// it can be seen.
-    pub(crate) fn show_swipe(&mut self, swipe: &Swipe) {
+    pub(crate) fn show_swipe(&mut self, swipe: &mut Swipe) {
         if self.settings.motion.reduced {
+            // Until now it may have been.
+            if self.desktop.strip_offset(swipe.workspace).is_some_and(|offset| offset.is_held()) {
+                self.leave_swipe(swipe.output, swipe.workspace);
+            }
             return;
         }
         let (view, past) = swipe.split();
+        let ahead = (view - swipe.width, view + swipe.width);
+        let woken = swipe.woken.unwrap_or((f64::INFINITY, f64::NEG_INFINITY));
+        if ahead.0 < woken.0 || ahead.1 > woken.1 {
+            self.wake_strip(swipe.workspace, ahead, swipe.woken);
+            swipe.woken = Some((ahead.0.min(woken.0), ahead.1.max(woken.1)));
+        }
         self.desktop.hold_strip(&mut self.scene, swipe.workspace, view);
         self.push_workspaces(swipe.output, past);
         self.redraw_all();
     }
 
-    /// The fingers were lifted. The focus changes now, and not when the strip rests.
+    /// The fingers were lifted. The focus changes now, and not when the strip rests, and not at all when the swipe was taken
+    /// away.
     pub(crate) fn strip_let_go(&mut self, swipe: Swipe, cancelled: bool) {
         let now = self.hand_time();
         let Some(swipe) = self.swipe_with_changes(swipe) else { return };
         let (_, past) = swipe.split();
         let Swipe { output, workspace, tracker, width, .. } = swipe;
-        let release = if cancelled { tracker.cancel(now) } else { tracker.release(now) };
-        if !self.settings.motion.reduced {
-            let speed = release.speed * width;
-            let shown = self.moment();
-            self.desktop.let_strip_go(workspace, shown, Release { target: 0., speed, ..release });
-            let speed = if past == 0. { 0. } else { speed };
-            self.let_workspaces_go(output, Release { speed, ..release });
+        // The spring of a cancelled one is for the place where it began, and the strip may have been on its way then.
+        let release =
+            if cancelled { Release { spring: Spring::MOVE, ..tracker.cancel(now) } } else { tracker.release(now) };
+        // One of the two has the speed, or their sum would be twice that of the fingers.
+        let speed = release.speed * width;
+        let (strip, workspaces) = if past == 0. { (speed, 0.) } else { (0., speed) };
+        self.desktop.let_strip_go(workspace, self.moment(), Release { target: 0., speed: strip, ..release });
+        self.let_workspaces_go(output, Some(Release { speed: workspaces, ..release }));
+        if !cancelled {
+            self.apply(Command::Scroll { workspace, to: release.target * width });
         }
-        self.apply(Command::Scroll { workspace, to: release.target * width });
         self.arrange();
         self.redraw_all();
     }
 
-    /// The strip is gone, or not in front any more. The fingers do nothing until they are lifted.
+    /// Strip and workspaces go to their places, whatever the fingers do.
     fn leave_swipe(&mut self, output: OutputId, workspace: WorkspaceId) {
         let release = Release { target: 0., speed: 0., spring: Spring::MOVE };
         self.desktop.let_strip_go(workspace, self.moment(), release);
-        self.let_workspaces_go(output, release);
+        self.let_workspaces_go(output, None);
         self.arrange();
     }
 }

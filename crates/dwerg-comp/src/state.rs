@@ -155,6 +155,10 @@ impl State {
         self.blur_changed();
         self.show_backdrops();
         self.rules_changed();
+        if before.motion.reduced != self.settings.motion.reduced {
+            // What is on its way or under a hand is at its place then.
+            self.arrange();
+        }
         self.redraw_all();
     }
 

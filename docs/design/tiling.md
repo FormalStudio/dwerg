@@ -139,7 +139,7 @@ Over the tiles, wherever the user puts them, and with everything a free window c
 It is decided at the window's first commit, which has no picture yet, because its size is sent right after it. By then an app has said its parent, its limits and its name. An X11 window is asked when it wants to be shown. It is decided again when a window becomes a dialog.
 Later limits change nothing: some apps fix their size for a moment at the start, and a window in use must not jump out of its place.
 
-A dialog lies over the middle of its parent and moves with it when the strip moves. Every other floating window stays on the screen.
+A dialog lies over the middle of its parent and moves with it when the strip moves, unless the user keeps it above others or on every workspace. Every other floating window stays on the screen.
 
 ### Fullscreen, maximised, minimised
 
@@ -205,6 +205,8 @@ The strip and the workspaces lie on one line, which is what GNOME's sideways wor
 4. **A swipe that begins at the end and goes on outward switches the workspace.** "At the end" means where the strip is going to rest and not where it is: after a flick to the last column a second flick outward switches at once, also while the strip is still on its way. It goes on to its end by itself while the workspace follows the finger.
    With a strip that fits the screen both ends are here, so it is GNOME's swipe.
 5. **Fingers that go down on a moving strip catch it** and move it on from where it is. Only outward, on a strip that is on its way to its end, do they switch the workspace. The first direction decides, by the distance at which every swipe chooses its axis.
+6. **A swipe that is taken away,** as when a fourth finger comes down, puts the strip back and leaves the focus.
+7. **`touchpad.natural-scroll = false` turns every swipe of the desktop round,** as in GNOME. An app hears what the fingers did.
 
 With `workspaces.displays = "primary"` a secondary display has one workspace, so nothing follows its strip: it gives way on both sides and stops there, with the wallpaper beyond it. The workspaces of the primary display do not move by a swipe over another one, as in GNOME.
 
@@ -218,7 +220,7 @@ Super with the wheel stays GNOME's switch between workspaces.
 * **A window is drawn on its workspace's output only.** The scene has a tree for each output, so nothing of the strip can appear on the next display. A free window that lies over two displays is drawn on both, which 2C builds, and it asks the model which of
   the two it has. It never decides by where the rectangle lies.
 * **During a switch between workspaces** a strip is clipped to its own workspace. A clip as large as the output must not end scanout.
-* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. When the fingers go down or a key moves the view, the windows it can reach are woken at once.
+* **Frame callbacks:** a window with a pixel on the output gets them at the output's rate, every other one once a second, as on a hidden workspace. A window is woken before it is seen: when a key moves the view, what lies on the way, and under the fingers what is less than a width away.
 * **After 3 s without a pixel** a window is told `suspended`, on hidden workspaces and minimised as well. That is GNOME's time.
 * **A window that is being recorded** counts as seen (3B).
 * **While the strip moves** a thin bar at the lower edge shows the columns and the part in view, and goes a second later, like GTK's scroll bars. A window that opens out of view without the focus lights its part of the bar.

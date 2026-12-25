@@ -52,6 +52,8 @@ pub(super) struct Screen {
     known: Vec<WorkspaceId>,
     /// A finger has the switch.
     pub held: bool,
+    /// How far it was from the workspace in front when something on that began to push it.
+    pub pushed: f64,
     /// How a finger let go of it, for the next change of the workspace in front.
     pub release: Option<Release>,
     /// The output's size and what is taken from its edges, as it was laid out last.
@@ -282,6 +284,7 @@ impl DesktopState {
             dots,
             known: Vec::new(),
             held: false,
+            pushed: 0.,
             release: None,
             shape: None,
             rests: None,
@@ -385,7 +388,10 @@ impl DesktopState {
         screen.shape = Some(shape);
 
         let sample = |scene: &Scene, id| scene.progress(id).map(|motion| motion.sample(now)).unwrap_or_default();
+        // Under a finger it has no speed of its own, and all that is on it had the finger's.
+        let speed = screen.release.map(|release| release.speed);
         let old_slide = sample(scene, screen.slide);
+        let old_slide = Sample { speed: speed.unwrap_or(old_slide.speed), ..old_slide };
         let sliding = self.slides(scene, screen, now);
         let stays = |i: usize| !new && (sliding || (old_slide.value - i as f64).abs() < 1.);
         let order = merged(&before, &ids, stays);
@@ -448,6 +454,9 @@ impl DesktopState {
             };
             space.place = place;
             space.strip.follow(self.layout.strip(*id), now, jumps);
+            if self.still {
+                space.strip.jump();
+            }
             let visible = self.play || sliding || i as f64 == front;
             for node in space.nodes.into_iter().chain([space.back]) {
                 if let Some(node) = scene.node_mut(node) {
