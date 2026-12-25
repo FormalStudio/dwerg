@@ -14,6 +14,7 @@ doctest = false
 [dependencies]
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-layout.workspace = true
+dwerg-settings.workspace = true
 smithay.workspace = true
 tracing-subscriber.workspace = true
 wayland-sys = { version = "0.31", features = ["client"] }

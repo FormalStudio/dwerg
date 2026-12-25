@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use dwerg_layout::Rect;
 use dwerg_scene::{Blur, Color, Material, NodeId};
-use dwerg_settings::Appearance;
+use dwerg_settings::{Appearance, Scheme};
 use smithay::{
     reexports::{
         wayland_protocols::ext::background_effect::v1::server::ext_background_effect_manager_v1::{
@@ -55,8 +55,8 @@ struct Look {
 }
 
 impl Look {
-    fn new(Appearance { blur, dark, .. }: &Appearance) -> Self {
-        let brightness = if *dark { 0.6 } else { 1. };
+    fn new(Appearance { blur, style, .. }: &Appearance) -> Self {
+        let brightness = if *style == Scheme::Dark { 0.6 } else { 1. };
         Self { blur: Blur { radius: RADIUS, brightness }, strength: blur.clamp(0., 1.) }
     }
 }

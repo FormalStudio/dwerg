@@ -1,0 +1,619 @@
+//! Reads the user's file again whenever it is another one, on a thread that sleeps until the kernel tells it so.
+
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::{OsStr, OsString},
+    io,
+    mem::MaybeUninit,
+    os::{fd::OwnedFd, unix::ffi::OsStrExt},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use rustix::{
+    event::{EventfdFlags, PollFd, PollFlags, eventfd, poll},
+    fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags},
+    io::Errno,
+};
+
+use crate::{
+    Mistake, Origin, Settings,
+    read::{Unread, keep, read_settings, settings, text},
+    write::tidy,
+};
+
+/// How long nothing has to happen before the file is read, since many programs write in steps, and how long at most.
+const QUIET: Duration = Duration::from_millis(50);
+const LONGEST: Duration = Duration::from_secs(1);
+/// How long a file has to be away or empty before the settings are the defaults: some editors take it away first.
+pub(crate) const GONE: Duration = Duration::from_millis(300);
+/// How long after an error it is tried again, which is twice as long after each one up to the longest.
+const AGAIN: Duration = Duration::from_millis(250);
+const LAST_AGAIN: Duration = Duration::from_secs(60);
+/// As many links as the kernel follows.
+const LINKS: usize = 40;
+
+/// What happens to a folder itself, and to what is in it. A file counts when it is closed, not while it is written.
+const SELF: WatchFlags = WatchFlags::MOVE_SELF.union(WatchFlags::DELETE_SELF).union(WatchFlags::ONLYDIR);
+const INSIDE: WatchFlags = WatchFlags::CLOSE_WRITE
+    .union(WatchFlags::CREATE)
+    .union(WatchFlags::MOVE)
+    .union(WatchFlags::DELETE)
+    .union(WatchFlags::ATTRIB);
+
+/// Watches the user's file, until it is dropped.
+#[derive(Debug)]
+pub struct Watch {
+    stop: Arc<OwnedFd>,
+}
+
+impl Watch {
+    /// Reads the settings, and calls `changed` with new ones, or with other mistakes, whenever they are not the ones
+    /// before. That happens on a thread of the watch's own, so `changed` hands them on.
+    ///
+    /// A value that is wrong stays as it was, as [`Settings::from_layers`] has it. At a login that is what it was before
+    /// that: `kept` is the file of [`kept_file`](crate::kept_file), and the thread writes it. A file that is not there is
+    /// one that says nothing. The file may be a link, or in a folder that is one, and need not be there yet, nor its
+    /// folder. While it can not be read or watched that is tried again, at longer and longer steps up to a minute. The
+    /// error is that of the thread, without which nothing is told. A [`write`](fn@crate::write) that a crash cut off is
+    /// tidied up here.
+    pub fn start(
+        file: &Path,
+        kept: Option<PathBuf>,
+        mut changed: impl FnMut(Settings, Vec<Mistake>) + Send + 'static,
+    ) -> (Settings, Vec<Mistake>, io::Result<Self>) {
+        let found = tidy(file).unwrap_or_else(|error| {
+            tracing::warn!("{}: {error}", file.display());
+            Vec::new()
+        });
+        // The file is watched first and read then, so that no change is between the two.
+        let files = Files::new(file);
+        let (settings, mut mistakes) = read_settings(file, kept.as_deref());
+        let mut told = (settings.clone(), mistakes.clone());
+        let start = || {
+            let mut files = files?;
+            let stop = Arc::new(eventfd(0, EventfdFlags::CLOEXEC)?);
+            let watch = Self { stop: stop.clone() };
+            let run = move || {
+                let keep = |settings: &Settings| {
+                    if let Some(Err(error)) = kept.as_deref().map(|kept| keep(kept, settings)) {
+                        tracing::warn!("the settings are not kept: {error}");
+                    }
+                };
+                keep(&told.0);
+                while let Some(text) = files.next(&stop) {
+                    let new = self::settings(text, &told.0);
+                    if new != told {
+                        told = new.clone();
+                        keep(&new.0);
+                        changed(new.0, new.1);
+                    }
+                }
+            };
+            thread::Builder::new().name("settings".into()).spawn(run)?;
+            Ok(watch)
+        };
+        let watch = start();
+        mistakes.extend(found.into_iter().map(|found| Mistake {
+            origin: Origin::User,
+            key: String::new(),
+            line: None,
+            error: format!("a crash cut off a change, and what another program had saved is in {}", found.display()),
+        }));
+        (settings, mistakes, watch)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        // It fails only when the number in it is as high as it goes, and then the thread is awake.
+        let _ = rustix::io::write(&*self.stop, &1_u64.to_ne_bytes());
+    }
+}
+
+enum Woken {
+    Changed,
+    Stopped,
+    Late,
+}
+
+struct Files {
+    file: PathBuf,
+    /// Nothing when it was not to be had, or is broken.
+    inotify: Option<OwnedFd>,
+    /// The names in each watched folder that matter.
+    names: BTreeMap<i32, BTreeSet<OsString>>,
+    /// Whether the file said something when it was read last.
+    said: bool,
+    /// How long it is until the next try, while something is in the way that no event tells the end of.
+    again: Option<Duration>,
+}
+
+impl Files {
+    fn new(file: &Path) -> io::Result<Self> {
+        let file = std::path::absolute(file)?;
+        // It may be that nobody could read it, so until it was read here it is taken for one that said something.
+        let mut files = Self { file, inotify: None, names: BTreeMap::new(), said: true, again: None };
+        let followed = files.follow();
+        files.tried(followed.err());
+        Ok(files)
+    }
+
+    /// Has the next try later than the last one after an error, and none without one.
+    fn tried(&mut self, error: Option<io::Error>) {
+        self.again = error.map(|error| match self.again {
+            None => {
+                tracing::error!("{}: {error}, which is tried again", self.file.display());
+                AGAIN
+            }
+            Some(last) => LAST_AGAIN.min(last * 2),
+        });
+    }
+
+    fn follow(&mut self) -> io::Result<()> {
+        self.follow_from(folders(&self.file))
+    }
+
+    /// Watches what decides which file it is, as that is now. `folders` are those that did a moment ago.
+    fn follow_from(&mut self, mut folders: BTreeMap<PathBuf, BTreeSet<OsString>>) -> io::Result<()> {
+        let inotify = match &self.inotify {
+            Some(inotify) => inotify,
+            None => {
+                self.names.clear();
+                self.inotify.insert(inotify::init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK)?)
+            }
+        };
+        let mut failed = None;
+        for _ in 0..LINKS {
+            let mut names = BTreeMap::new();
+            failed = None;
+            for (folder, inside) in &folders {
+                let flags = if inside.is_empty() { SELF } else { SELF | INSIDE };
+                match inotify::add_watch(inotify, folder, flags) {
+                    Ok(watch) => drop(names.insert(watch, inside.clone())),
+                    Err(Errno::NOENT | Errno::NOTDIR) => {}
+                    // One that is only on the way can be closed to us.
+                    Err(Errno::ACCESS) if inside.is_empty() => {}
+                    Err(error) => failed = Some(error.into()),
+                }
+            }
+            for old in self.names.keys().filter(|old| !names.contains_key(old)) {
+                // The watch of a folder that is gone is gone too.
+                let _ = inotify::remove_watch(inotify, *old);
+            }
+            self.names = names;
+            // What came in between was seen by nobody.
+            let now = self::folders(&self.file);
+            if now == folders {
+                break;
+            }
+            folders = now;
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Sleeps until the file may be another one, and returns what it says. Nothing when that is over.
+    fn next(&mut self, stop: &Arc<OwnedFd>) -> Option<Result<String, Unread>> {
+        let again = self.again.map(|again| Instant::now() + again);
+        if let Woken::Stopped = self.wait(stop, again) {
+            return None;
+        }
+        let end = Instant::now() + LONGEST;
+        loop {
+            loop {
+                match self.wait(stop, Some(Instant::now() + QUIET)) {
+                    Woken::Changed if Instant::now() < end => {}
+                    Woken::Stopped => return None,
+                    _ => break,
+                }
+            }
+            let followed = self.follow();
+            let text = text(&self.file);
+            let says = text.as_ref().map_or(true, |text| !text.trim().is_empty());
+            if self.said && !says && Instant::now() < end {
+                match self.wait(stop, Some(Instant::now() + GONE)) {
+                    Woken::Changed => continue,
+                    Woken::Stopped => return None,
+                    Woken::Late => {}
+                }
+            }
+            self.said = says;
+            // The system's own errors can pass without an event, unlike what is wrong with the file.
+            let system = |unread: &Unread| unread.error.raw_os_error().map(io::Error::from_raw_os_error);
+            self.tried(followed.err().or_else(|| system(text.as_ref().err()?)));
+            return Some(text);
+        }
+    }
+
+    fn wait(&mut self, stop: &Arc<OwnedFd>, until: Option<Instant>) -> Woken {
+        match self.try_wait(stop, until) {
+            Ok(woken) => woken,
+            Err(error) => {
+                // It is made anew by the next `follow`, and what it had to tell may be lost.
+                self.inotify = None;
+                self.tried(Some(error));
+                thread::sleep(self.again.unwrap_or(AGAIN));
+                // Without a poll that works this is how the end is seen.
+                if Arc::strong_count(stop) == 1 { Woken::Stopped } else { Woken::Late }
+            }
+        }
+    }
+
+    fn try_wait(&mut self, stop: &OwnedFd, until: Option<Instant>) -> io::Result<Woken> {
+        loop {
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            let left = left.map(|left| left.try_into().map_err(io::Error::other)).transpose()?;
+            let mut ready = vec![PollFd::new(stop, PollFlags::IN)];
+            ready.extend(self.inotify.as_ref().map(|inotify| PollFd::new(inotify, PollFlags::IN)));
+            match poll(&mut ready, left.as_ref()) {
+                Err(Errno::INTR) => continue,
+                Ok(0) => return Ok(Woken::Late),
+                ready => ready?,
+            };
+            if !ready[0].revents().is_empty() {
+                return Ok(Woken::Stopped);
+            }
+            if self.matters()? {
+                return Ok(Woken::Changed);
+            }
+        }
+    }
+
+    /// Takes all that the kernel has to tell, and says whether any of it is about the file.
+    fn matters(&mut self) -> io::Result<bool> {
+        let Some(inotify) = &self.inotify else { return Ok(false) };
+        let mut space = [MaybeUninit::uninit(); 4096];
+        let mut events = inotify::Reader::new(inotify, &mut space);
+        let mut matters = false;
+        loop {
+            match events.next() {
+                Ok(event) => {
+                    let name = event.file_name().map(|name| OsStr::from_bytes(name.to_bytes()));
+                    let lost = event.events().contains(ReadFlags::QUEUE_OVERFLOW);
+                    matters |= lost
+                        || match (self.names.get(&event.wd()), name) {
+                            (Some(names), Some(name)) => names.contains(name),
+                            // It is about the folder. One that is no longer watched ends with an event as well.
+                            (watched, None) => watched.is_some(),
+                            (None, _) => false,
+                        };
+                }
+                Err(Errno::AGAIN) => return Ok(matters),
+                Err(Errno::INTR) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+}
+
+/// The folders on the way to a file, through every link, each with the names in it that can lead elsewhere: a link, the
+/// file, or the first one that is not there.
+fn folders(file: &Path) -> BTreeMap<PathBuf, BTreeSet<OsString>> {
+    let parts = |path: &Path| path.components().map(|part| part.as_os_str().to_owned()).collect::<VecDeque<_>>();
+    let (mut folders, mut left, mut at) = (BTreeMap::<_, BTreeSet<_>>::new(), parts(file), PathBuf::from("/"));
+    let mut links = 0;
+    while let Some(part) = left.pop_front() {
+        match Path::new(&part).components().next() {
+            Some(Component::RootDir) => at = PathBuf::from("/"),
+            Some(Component::ParentDir) => drop(at.pop()),
+            Some(Component::Normal(name)) => {
+                let path = at.join(name);
+                let is = path.symlink_metadata();
+                if is.as_ref().is_ok_and(std::fs::Metadata::is_dir) {
+                    folders.entry(path.clone()).or_default();
+                    at = path;
+                    continue;
+                }
+                folders.entry(at.clone()).or_default().insert(name.to_owned());
+                let to = is.ok().filter(|is| is.is_symlink() && links < LINKS).and_then(|_| path.read_link().ok());
+                let Some(to) = to else { break };
+                links += 1;
+                let mut parts = parts(&to);
+                parts.append(&mut left);
+                left = parts;
+            }
+            _ => {}
+        }
+    }
+    folders
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+        sync::mpsc::{Receiver, RecvTimeoutError, channel},
+    };
+
+    use super::*;
+
+    type Told = Receiver<(Settings, Vec<Mistake>)>;
+
+    fn start(file: &Path) -> (Settings, Told, Watch) {
+        let (send, told) = channel();
+        let (settings, _, watch) =
+            Watch::start(file, None, move |settings, mistakes| drop(send.send((settings, mistakes))));
+        (settings, told, watch.unwrap())
+    }
+
+    fn next(told: &Told) -> (f64, Vec<Mistake>) {
+        let (settings, mistakes) = told.recv_timeout(Duration::from_secs(20)).unwrap();
+        (settings.appearance.blur, mistakes)
+    }
+
+    fn blur(value: f64) -> String {
+        format!("[appearance]\nblur = {value:?}\n")
+    }
+
+    #[test]
+    fn a_change_is_told_once_however_the_file_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // Neither the file nor its folder is there.
+        let file = dir.path().join("config/dwerg/settings.toml");
+        let (settings, told, watch) = start(&file);
+        assert_eq!(*settings, crate::Values::default());
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, blur(0.1)).unwrap();
+        assert_eq!(next(&told), (0.1, vec![]));
+        // In place, by another file with its name, and by our own writer.
+        fs::write(&file, blur(0.2)).unwrap();
+        assert_eq!(next(&told).0, 0.2);
+        let other = file.with_file_name("other");
+        fs::write(&other, blur(0.3)).unwrap();
+        fs::rename(&other, &file).unwrap();
+        assert_eq!(next(&told).0, 0.3);
+        crate::write(&file, "appearance.blur", |_| Some(0.4.into())).unwrap();
+        assert_eq!(next(&told).0, 0.4);
+        // Something else in it, or beside it, is no change.
+        fs::write(&file, format!("# Mine\n{}", blur(0.4))).unwrap();
+        fs::write(&other, blur(0.9)).unwrap();
+        assert_eq!(told.recv_timeout(GONE * 3).unwrap_err(), RecvTimeoutError::Timeout);
+        drop(watch);
+        assert_eq!(told.recv_timeout(Duration::from_secs(20)).unwrap_err(), RecvTimeoutError::Disconnected);
+    }
+
+    #[test]
+    fn a_file_that_goes_and_comes_back_is_never_the_defaults_and_one_that_stays_away_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("dwerg");
+        let file = folder.join("settings.toml");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&file, blur(0.1)).unwrap();
+        let (settings, told, _watch) = start(&file);
+        assert_eq!(settings.appearance.blur, 0.1);
+        fs::remove_file(&file).unwrap();
+        thread::sleep(QUIET * 2);
+        fs::write(&file, blur(0.2)).unwrap();
+        assert_eq!(next(&told).0, 0.2);
+        fs::remove_file(&file).unwrap();
+        assert_eq!(next(&told).0, 1.);
+        fs::write(&file, blur(0.3)).unwrap();
+        assert_eq!(next(&told).0, 0.3);
+        // The folder as a whole.
+        fs::rename(&folder, dir.path().join("away")).unwrap();
+        assert_eq!(next(&told).0, 1.);
+        fs::rename(dir.path().join("away"), &folder).unwrap();
+        assert_eq!(next(&told).0, 0.3);
+        fs::write(&file, blur(0.4)).unwrap();
+        assert_eq!(next(&told).0, 0.4);
+    }
+
+    #[test]
+    fn links_are_followed_and_so_is_one_that_goes_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for (name, value) in [("one", 0.1), ("two", 0.2)] {
+            fs::create_dir(path(name)).unwrap();
+            fs::write(path(name).join("mine.toml"), blur(value)).unwrap();
+        }
+        // The folder is a link, and the file in it is one too, by a path from there.
+        symlink("one", path("dwerg")).unwrap();
+        symlink("mine.toml", path("one/settings.toml")).unwrap();
+        symlink("../two/mine.toml", path("two/settings.toml")).unwrap();
+        let (settings, told, _watch) = start(&path("dwerg/settings.toml"));
+        assert_eq!(settings.appearance.blur, 0.1);
+        fs::write(path("one/mine.toml"), blur(0.3)).unwrap();
+        assert_eq!(next(&told).0, 0.3);
+        symlink("two", path("new")).unwrap();
+        fs::rename(path("new"), path("dwerg")).unwrap();
+        assert_eq!(next(&told).0, 0.2);
+        fs::write(path("two/mine.toml"), blur(0.4)).unwrap();
+        assert_eq!(next(&told).0, 0.4);
+        // A link to nothing is a mistake, and all stays as it was.
+        fs::remove_file(path("two/mine.toml")).unwrap();
+        let (value, mistakes) = next(&told);
+        assert_eq!((value, mistakes.len()), (0.4, 1));
+    }
+
+    #[test]
+    fn a_mistake_is_told_and_leaves_what_was_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let (_, told, _watch) = start(&file);
+        fs::write(&file, "[appearance]\nblur = 7\ncursor-size = 48\n").unwrap();
+        let (value, mistakes) = next(&told);
+        assert_eq!((value, mistakes[0].line, &*mistakes[0].key), (0.1, Some(2), "appearance.blur"));
+        fs::write(&file, "[appearance]\nblur = 0.5\n[dock").unwrap();
+        let (value, mistakes) = next(&told);
+        assert_eq!((value, mistakes[0].line, &*mistakes[0].key), (0.1, Some(3), ""), "all of it stays");
+        fs::write(&file, blur(0.2)).unwrap();
+        assert_eq!(next(&told), (0.2, vec![]));
+    }
+
+    /// Runs as somebody whom the mode of a file stops, which it does not do with the administrator, as whom the tests run
+    /// in their container.
+    fn as_a_user<T: Send>(run: impl FnOnce() -> T + Send) -> T {
+        thread::scope(|scope| {
+            let run = || {
+                if rustix::process::geteuid().is_root() {
+                    rustix::thread::set_thread_uid(rustix::fs::Uid::from_raw(65534)).unwrap();
+                }
+                run()
+            };
+            scope.spawn(run).join().unwrap()
+        })
+    }
+
+    /// A folder that everybody may use.
+    fn open_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        mode(dir.path(), 0o777);
+        dir
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_can_not_be_read_for_a_while_is_followed_when_it_can() {
+        let dir = open_folder();
+        let folder = dir.path().join("dwerg");
+        let file = folder.join("settings.toml");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&file, blur(0.1)).unwrap();
+        mode(&folder, 0o755);
+        let (settings, told, _watch) = as_a_user(|| start(&file));
+        assert_eq!(settings.appearance.blur, 0.1);
+        // The file, whose mode is an event.
+        mode(&file, 0);
+        let (value, mistakes) = next(&told);
+        assert_eq!((value, mistakes.len()), (0.1, 1));
+        fs::write(&file, blur(0.2)).unwrap();
+        mode(&file, 0o644);
+        assert_eq!(next(&told), (0.2, vec![]));
+        // Its folder, whose mode is none.
+        mode(&folder, 0);
+        fs::write(&file, blur(0.3)).unwrap();
+        let (value, mistakes) = next(&told);
+        assert_eq!((value, mistakes.len()), (0.2, 1));
+        mode(&folder, 0o755);
+        assert_eq!(next(&told), (0.3, vec![]));
+        fs::write(&file, blur(0.4)).unwrap();
+        assert_eq!(next(&told).0, 0.4);
+    }
+
+    #[test]
+    fn another_mode_alone_is_a_change() {
+        let dir = open_folder();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        mode(&file, 0);
+        let (settings, told, _watch) = as_a_user(|| start(&file));
+        assert_eq!(settings.appearance.blur, 1.);
+        thread::sleep(AGAIN * 8);
+        let start = Instant::now();
+        mode(&file, 0o644);
+        assert_eq!(next(&told), (0.1, vec![]));
+        assert!(start.elapsed() < AGAIN * 4, "it is not the next try that finds it");
+    }
+
+    #[test]
+    fn tries_come_later_and_later_and_end_with_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(&dir.path().join("settings.toml")).unwrap();
+        assert_eq!(files.again, None);
+        let mut steps = Vec::new();
+        for _ in 0..11 {
+            files.tried(Some(io::ErrorKind::Other.into()));
+            steps.extend(files.again.map(|again| again.as_millis()));
+        }
+        assert_eq!((steps[..3].to_vec(), steps[10]), (vec![250, 500, 1000], 60_000));
+        files.tried(None);
+        assert_eq!(files.again, None);
+    }
+
+    /// The kernel's queue is gone, as with too many open files at the start.
+    #[test]
+    fn a_watch_that_breaks_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        let mut files = Files::new(&file).unwrap();
+        files.inotify = Some(fs::File::open(dir.path()).unwrap().into());
+        fs::write(&file, blur(0.1)).unwrap();
+        let stop = Arc::new(eventfd(0, EventfdFlags::CLOEXEC).unwrap());
+        let _watch = Watch { stop: stop.clone() };
+        assert_eq!(files.next(&stop).unwrap().unwrap(), blur(0.1));
+        fs::write(&file, blur(0.2)).unwrap();
+        assert_eq!(files.next(&stop).unwrap().unwrap(), blur(0.2));
+    }
+
+    #[test]
+    fn a_link_that_changes_while_it_is_followed_is_followed_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for name in ["one", "two"] {
+            fs::create_dir(path(name)).unwrap();
+        }
+        symlink("one", path("dwerg")).unwrap();
+        let file = path("dwerg/settings.toml");
+        let before = folders(&file);
+        let mut files = Files::new(&file).unwrap();
+        fs::remove_file(path("dwerg")).unwrap();
+        symlink("two", path("dwerg")).unwrap();
+        files.follow_from(before).unwrap();
+        assert!(files.matters().unwrap(), "the link is another one");
+        fs::write(path("two/settings.toml"), blur(0.1)).unwrap();
+        assert!(files.matters().unwrap(), "and what is in the other folder counts");
+    }
+
+    #[test]
+    fn a_file_that_is_written_all_the_time_is_read_after_a_while() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let (_, told, _watch) = start(&file);
+        let end = Instant::now() + LONGEST * 4;
+        let mut first = None;
+        while Instant::now() < end && first.is_none() {
+            fs::write(&file, blur(0.2)).unwrap();
+            thread::sleep(QUIET / 10);
+            first = told.try_recv().ok();
+        }
+        assert_eq!(first.map(|(settings, _)| settings.appearance.blur), Some(0.2));
+    }
+
+    #[test]
+    fn more_events_than_the_kernel_keeps_are_a_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::new(&dir.path().join("settings.toml")).unwrap();
+        let others = ["a", "b"].map(|name| dir.path().join(name));
+        others.iter().for_each(|other| fs::write(other, "").unwrap());
+        assert!(!files.matters().unwrap(), "others are none of ours");
+        let most: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
+        for number in 0..=most {
+            mode(&others[number % 2], 0o600);
+        }
+        assert!(files.matters().unwrap());
+    }
+
+    #[test]
+    fn it_sleeps_while_nothing_happens() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.toml");
+        fs::write(&file, blur(0.1)).unwrap();
+        let (_, told, _watch) = start(&file);
+        fs::write(&file, blur(0.2)).unwrap();
+        next(&told);
+        thread::sleep(Duration::from_millis(200));
+        // Tests of one process are threads as well, so all the watches there are are counted.
+        let switches = || -> Vec<String> {
+            let tasks = fs::read_dir("/proc/self/task").unwrap().flatten().map(|task| task.path());
+            let ours =
+                tasks.filter(|task| fs::read_to_string(task.join("comm")).is_ok_and(|name| name == "settings\n"));
+            ours.map(|task| fs::read_to_string(task.join("status")).unwrap())
+                .flat_map(|status| {
+                    status.lines().filter(|line| line.contains("ctxt")).map(str::to_owned).collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let before = switches();
+        assert_eq!(before.len(), 2);
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(switches(), before);
+    }
+}

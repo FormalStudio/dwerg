@@ -16,7 +16,7 @@ const CONTROL: u32 = 29;
 const BACKSPACE: u32 = 14;
 const HOME: u32 = 102;
 
-const PINS: &str = "dock.pinned = [\"org.example.Browser\"]\nappearance.dark = true\n";
+const PINS: &str = "dock.pinned = [\"org.example.Browser\"]\nappearance.style = \"dark\"\n";
 
 fn scene<'a>() -> Scene<'a> {
     Scene { outputs: &["960x640"], settings: PINS, apps: &[("Browser", "text-html")], ..Scene::default() }
