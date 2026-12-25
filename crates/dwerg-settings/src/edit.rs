@@ -135,7 +135,9 @@ fn change(text: &str, path: &mut Vec<Step>, old: Option<&Value>, new: Option<&Va
         (DeValue::Table(_), Some(Value::Table(new))) => {
             names(text, path, old.and_then(Value::as_table).unwrap_or(&Table::new()), new)
         }
-        (DeValue::Array(_), Some(Value::Array(new))) if is_sections(text, value) && new.iter().all(Value::is_table) => {
+        (DeValue::Array(_), Some(Value::Array(new)))
+            if is_sections(text, value) && !new.is_empty() && new.iter().all(Value::is_table) =>
+        {
             entries(text, path, old.unwrap_or(&now).as_array()?, new)
         }
         _ if is_spread(text, value) => {
@@ -581,6 +583,8 @@ mod tests {
             assert_eq!(set(text, "dock.click", Some(&1.into())), after);
             assert_eq!(set(text, "dock.click", None), none);
         }
+        let none = Value::Array(Vec::new());
+        assert_eq!(set("[[bar.left]]\na = 1\n", "bar.left", Some(&none)), "[bar]\nleft = []\n");
     }
 
     #[test]
