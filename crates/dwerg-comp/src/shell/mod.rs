@@ -37,6 +37,7 @@ use crate::{
     State, TimerId,
     access::{Access, Kind, Restricted},
     desktop::Layer,
+    input::hotkeys::is_shells,
     lock::LockObject,
     output::Reserver,
     state::ClientState,
@@ -723,6 +724,14 @@ impl State {
     /// Whether all input is for the lock, also before there is anything of it, or for a dialog.
     pub(crate) fn is_modal(&self) -> bool {
         self.is_locked() || self.dialog().is_some()
+    }
+
+    /// Whether what has the keyboard asks the user on behalf of the desktop. A program that types there would answer for the
+    /// user, and an input method would hear the answer. All of the shell's does, a new role as well, apart from the search
+    /// entry: keys choose and press in the others. That one has a field in use says nothing, as GPUI says it of each.
+    pub(crate) fn asks_for_desktop(&self, focus: Option<&WlSurface>) -> bool {
+        let is_search = |of: &WlSurface| self.shell.surfaces.iter().any(|s| s.role == Role::Search && s.surface == *of);
+        self.is_modal() || focus.is_some_and(|focus| is_shells(focus) && !is_search(focus))
     }
 
     /// Whether the lock or a dialog leaves input to a surface with a role, a window or a layer surface.
