@@ -1,5 +1,6 @@
 //! A layout for a workspace and for a display, by the key that goes through them and by what the shell asks for.
 
+use dwerg_protocol::client::dwerg_desktop_v1::WindowState;
 use dwerg_test::Role;
 
 use super::*;
@@ -10,6 +11,10 @@ const T: u32 = 20;
 const ESCAPE: u32 = 1;
 const LEFT_ARROW: u32 = 105;
 const RIGHT_ARROW: u32 = 106;
+const UP_ARROW: u32 = 103;
+const DOWN_ARROW: u32 = 108;
+const END: u32 = 107;
+const RIGHT_BUTTON: u32 = 0x111;
 const SIZE: (i32, i32) = (200, 40);
 
 fn key(tiles: &Tiles, code: u32, pressed: bool) {
@@ -146,12 +151,15 @@ fn a_picture_that_comes_after_the_key_was_let_go_is_not_shown() {
 }
 
 #[test]
-fn a_picture_that_is_made_while_the_key_is_held_opens() {
+fn a_picture_that_is_made_while_the_key_is_held_opens_when_it_is_time() {
     let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
     key(&tiles, SUPER, true);
     press(&tiles.desk, &[T]);
+    tiles.desk.advance(ms(60));
     let part = switcher(&mut tiles);
-    tiles.desk.advance(ms(16));
+    tiles.desk.advance(ms(64));
+    assert!(!opened(&mut tiles, &part), "the first one waits as long as every other");
+    tiles.desk.advance(ms(48));
     assert!(opened(&mut tiles, &part));
     key(&tiles, SUPER, false);
     tiles.rest();
@@ -199,4 +207,222 @@ fn a_workspace_has_its_own_layout_or_that_of_its_display() {
     again.sync();
     let line = format!("WorkspaceLayout {{ workspace: {second}, layout: \"scrolling\", own: 0 }}");
     assert_eq!(again.last(&model, &line), Some(&*line));
+}
+
+/// Holds Super and has the layouts on the screen, with the next one selected.
+fn hold(tiles: &mut Tiles, part: &Part) {
+    key(tiles, SUPER, true);
+    press(&tiles.desk, &[T]);
+    draw(tiles, part);
+    tiles.desk.advance(ms(200));
+    assert!(opened(tiles, part));
+}
+
+fn is_open(tiles: &mut Tiles, part: &Part) -> bool {
+    tiles.shell.sync();
+    let all = tiles.shell.told(&part.role);
+    let last = all.into_iter().rfind(|told| told.starts_with("Opened") || told.starts_with("Closed"));
+    last.is_some_and(|told| told.starts_with("Opened"))
+}
+
+fn button(tiles: &Tiles, pressed: bool) {
+    tiles.desk.control(&Command::Button { code: LEFT, pressed });
+}
+
+#[test]
+fn a_display_without_a_window_is_the_one_that_gets_a_layout_when_it_is_in_use() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    let [first, second] = [1, 2].map(|output| shown(&mut tiles, output));
+    // The pointer stays on the first one.
+    tiles.desk.control(&Command::Pointer { x: 100., y: 790. });
+    tiles.model.activate_workspace(second);
+    tiles.shell.sync();
+    hold(&mut tiles, &part);
+    let on = tiles.desk.report().surfaces.iter().find(|s| s.name == "window-layout").unwrap().output;
+    assert_eq!(on, 2);
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert_eq!(told(&mut tiles, second), ("dwindle".into(), true));
+    assert_eq!(told(&mut tiles, first), ("free".into(), false));
+}
+
+#[test]
+fn a_key_that_is_lost_chooses_nothing() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    hold(&mut tiles, &part);
+    tiles.desk.control(&Command::KeyLost { code: SUPER });
+    tiles.rest();
+    assert_eq!(told(&mut tiles, workspace), ("free".into(), false));
+    assert!(!is_open(&mut tiles, &part));
+}
+
+#[test]
+fn another_shortcut_leaves_the_choice_and_does_what_it_does() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 2);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    // Up and down are none here.
+    hold(&mut tiles, &part);
+    press(&tiles.desk, &[UP_ARROW]);
+    press(&tiles.desk, &[DOWN_ARROW]);
+    assert!(is_open(&mut tiles, &part));
+    press(&tiles.desk, &[END]);
+    tiles.rest();
+    assert!(!is_open(&mut tiles, &part));
+    assert_ne!(shown(&mut tiles, 1), workspace, "to the last workspace");
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), false));
+    let now = shown(&mut tiles, 1);
+    assert_eq!(told(&mut tiles, now), ("dwindle".into(), false));
+}
+
+#[test]
+fn a_press_on_a_window_leaves_the_choice() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    tiles.desk.control(&Command::Pointer { x: 100., y: 700. });
+    // Its menu, and the window itself.
+    for code in [RIGHT_BUTTON, LEFT] {
+        hold(&mut tiles, &part);
+        assert!(is_open(&mut tiles, &part), "{code}");
+        tiles.desk.control(&Command::Button { code, pressed: true });
+        tiles.rest();
+        assert!(!is_open(&mut tiles, &part), "{code}");
+        key(&tiles, SUPER, false);
+        tiles.desk.control(&Command::Button { code, pressed: false });
+        tiles.rest();
+        assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), false), "{code}");
+    }
+}
+
+#[test]
+fn a_workspace_that_leaves_takes_the_choice_along() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    hold(&mut tiles, &part);
+    tiles.model.activate_workspace(tiles.next_workspace());
+    tiles.shell.sync();
+    assert!(!is_open(&mut tiles, &part));
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert_eq!(told(&mut tiles, workspace), ("free".into(), false));
+}
+
+#[test]
+fn with_the_button_down_the_click_decides_and_not_the_key() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    tiles.desk.control(&Command::Pointer { x: 640., y: 400. });
+    for clicks in [true, false] {
+        hold(&mut tiles, &part);
+        let before = told(&mut tiles, workspace);
+        button(&tiles, true);
+        key(&tiles, SUPER, false);
+        tiles.rest();
+        assert_eq!(told(&mut tiles, workspace), before, "the button is still down");
+        assert!(is_open(&mut tiles, &part));
+        button(&tiles, false);
+        if clicks {
+            tiles.model.set_workspace_layout(workspace, Some("scrolling".into()));
+        }
+        draw(&mut tiles, &part);
+        tiles.rest();
+        // Next to all of them it is none.
+        assert_eq!(told(&mut tiles, workspace), ("scrolling".into(), true));
+        assert!(!is_open(&mut tiles, &part));
+    }
+}
+
+#[test]
+fn a_dialog_and_the_lock_end_the_choice() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    hold(&mut tiles, &part);
+    let dialog = tiles.shell.part(Role::Dialog, "question", None, (100, 100));
+    tiles.shell.fill(&dialog, (100, 100), GREEN);
+    dialog.role.open();
+    dialog.surface.commit();
+    tiles.shell.sync();
+    assert!(!is_open(&mut tiles, &part));
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert_eq!(told(&mut tiles, workspace), ("free".into(), false));
+    dialog.role.close();
+    tiles.shell.sync();
+    tiles.rest();
+
+    hold(&mut tiles, &part);
+    tiles.desk.control(&Command::Lock(true));
+    assert!(!is_open(&mut tiles, &part));
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert_eq!(told(&mut tiles, workspace), ("free".into(), false));
+}
+
+#[test]
+fn the_layouts_do_not_open_without_their_key() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 1);
+    let part = switcher(&mut tiles);
+    tiles.model.toggle_surface("window-layout".into());
+    tiles.shell.sync();
+    assert_eq!(tiles.shell.last(&part.role, "Update"), None, "it is not even asked for a picture");
+    tiles.rest();
+    assert!(!opened(&mut tiles, &part));
+}
+
+#[test]
+fn a_click_on_the_layout_in_use_is_no_choice() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 1);
+    let part = switcher(&mut tiles);
+    let workspace = shown(&mut tiles, 1);
+    hold(&mut tiles, &part);
+    tiles.model.set_workspace_layout(workspace, Some("dwindle".into()));
+    tiles.shell.sync();
+    key(&tiles, SUPER, false);
+    tiles.rest();
+    assert!(!is_open(&mut tiles, &part));
+    assert_eq!(told(&mut tiles, workspace), ("dwindle".into(), false));
+}
+
+/// Maximized, fullscreen and minimized ones too.
+#[test]
+fn through_all_layouts_and_back_every_window_is_as_it_was() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "free", 5);
+    for (number, state) in [(1, WindowState::Maximized), (2, WindowState::Fullscreen), (3, WindowState::Minimized)] {
+        tiles.model.set_window_state(number, state, 1);
+        tiles.shell.sync();
+        tiles.answer();
+        tiles.rest();
+    }
+    let all = |tiles: &mut Tiles| {
+        tiles.shell.sync();
+        [1, 2, 3, 4, 5].map(|number| {
+            let is = tiles.shell.last(&tiles.model, &format!("Window {{ window: {number},")).unwrap().to_owned();
+            (place(&tiles.desk, number), is)
+        })
+    };
+    let before = all(&mut tiles);
+    for layout in ["dwindle", "scrolling", "free"] {
+        choose(&mut tiles, &[T]);
+        let workspace = shown(&mut tiles, 1);
+        assert_eq!(told(&mut tiles, workspace).0, layout);
+        assert_eq!(all(&mut tiles).map(|(_, is)| is), before.clone().map(|(_, is)| is), "{layout}");
+    }
+    assert_eq!(all(&mut tiles), before);
+    // And each has its own place under what it was.
+    for (number, state) in [(1, WindowState::Maximized), (2, WindowState::Fullscreen)] {
+        tiles.model.set_window_state(number, state, 0);
+        tiles.shell.sync();
+        tiles.answer();
+        tiles.rest();
+        assert!(place(&tiles.desk, number)[2] < 1280., "{number}");
+    }
 }

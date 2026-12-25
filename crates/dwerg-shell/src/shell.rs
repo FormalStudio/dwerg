@@ -27,8 +27,8 @@ pub struct Shell {
     /// Of the primary display.
     dash: Option<Entity<Dash>>,
     search: Option<Entity<Search>>,
-    window_menu: Entity<WindowMenu>,
     layouts: Option<Entity<Layouts>>,
+    window_menu: Entity<WindowMenu>,
     question: Option<Entity<Ask>>,
 }
 
@@ -47,8 +47,8 @@ impl Shell {
             previews: HashMap::new(),
             dash: None,
             search: None,
-            window_menu: cx.new(|_| WindowMenu::default()),
             layouts: None,
+            window_menu: cx.new(|_| WindowMenu::default()),
             question: None,
         });
         shell.update(cx, |shell, cx| shell.cover(cx));

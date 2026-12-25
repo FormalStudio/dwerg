@@ -67,7 +67,8 @@ fn the_primary_display_is_the_one_in_the_settings_while_it_is_there() {
         key(&desk, TWO);
         desk.control(&Command::Key { code: SUPER, pressed: false });
     };
-    let primary = "[[display]]\nmodel = 'Headless 9'\nprimary = true\n[[display]]\nmodel = 'Headless 2'\nprimary = true";
+    let primary =
+        "[[display]]\nmodel = 'Headless 9'\nprimary = true\n[[display]]\nmodel = 'Headless 2'\nprimary = true";
     // The numbers are the first display's, and the window is on the other one's own workspace.
     next();
     assert!(is_seen(2));

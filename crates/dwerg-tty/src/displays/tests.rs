@@ -692,7 +692,9 @@ impl World {
             let is_right = match (self.sockets[at], lit(at)) {
                 (None | Some(HEADSET), place) => place.is_none(),
                 (Some(HOPELESS), Some(Place::Refused)) => true,
-                (Some(HOPELESS), Some(Place::Waits)) if !self.is_said_off(HOPELESS) => self.displays.pipes().count() == self.pipes as usize,
+                (Some(HOPELESS), Some(Place::Waits)) if !self.is_said_off(HOPELESS) => {
+                    self.displays.pipes().count() == self.pipes as usize
+                }
                 (Some(serial), Some(Place::Screen(screen))) => {
                     let on = self.wishes[&at].0;
                     let light = if on { Light::Lit } else { Light::Off };

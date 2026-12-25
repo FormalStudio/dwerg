@@ -14,6 +14,9 @@ impl State {
     pub(crate) fn act(&mut self, action: Action) {
         #[cfg(feature = "test-control")]
         self.input.done.push(action.name().to_owned());
+        if action != Action::ChooseLayout {
+            self.end_choice(false);
+        }
         match action {
             Action::Overview => self.show(match self.desktop.view() {
                 View::Desktop => View::Windows,
@@ -97,7 +100,7 @@ impl State {
     /// What the bindings with a scope are for on the workspace in use.
     pub(crate) fn key_scope(&self) -> Scope {
         let layout = self.desktop.layout();
-        let on = self.output_for(Reason::Key).and_then(|output| layout.active_workspace(output));
+        let on = self.output_with_keys().and_then(|output| layout.active_workspace(output));
         if on.is_none_or(|on| layout.is_free(on)) { Scope::Free } else { Scope::Tiled }
     }
 
@@ -149,7 +152,7 @@ impl State {
     fn output_of_keys(&self) -> Option<OutputId> {
         let layout = self.desktop.layout();
         let several = |output: &OutputId| layout.workspaces(*output).count() > 1;
-        self.output_for(Reason::Key).filter(several).or_else(|| layout.primary_output())
+        self.output_with_keys().filter(several).or_else(|| layout.primary_output())
     }
 
     fn workspaces_in_use(&self) -> Vec<WorkspaceId> {

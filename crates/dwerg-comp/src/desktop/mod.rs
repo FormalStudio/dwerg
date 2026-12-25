@@ -258,6 +258,7 @@ impl State {
                 }
             }
         }
+        self.look_at_choice();
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();

@@ -309,7 +309,8 @@ impl State {
         if let Some(targets) = pending.targets {
             s.targets = targets;
         }
-        if pending.ready.is_some() && pending.ready == s.update {
+        let answers = pending.ready.is_some() && pending.ready == s.update;
+        if answers {
             s.update = None;
         }
         if pending.resize {
@@ -329,6 +330,9 @@ impl State {
             self.set_open(i, true, Reason::Request);
         }
         self.open_if_ready(i);
+        if answers {
+            self.click_was_heard(root);
+        }
         self.handed_over(root);
         true
     }

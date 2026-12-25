@@ -148,17 +148,17 @@ pub struct Action(pub String);
 
 impl EventEmitter<Action> for Desktop {}
 
-/// The menu of a window is asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MenuOf(pub u32);
-
-impl EventEmitter<MenuOf> for Desktop {}
-
 /// The compositor is to open a surface that is not there: its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wanted(pub String);
 
 impl EventEmitter<Wanted> for Desktop {}
+
+/// The menu of a window is asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuOf(pub u32);
+
+impl EventEmitter<MenuOf> for Desktop {}
 
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

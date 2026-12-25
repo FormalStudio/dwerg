@@ -11,6 +11,7 @@ fn held(style: &str) -> Stage {
     let stage = Scene { outputs: &["960x640"], settings: &settings, ..Scene::default() }.open();
     stage.desk.control(&Command::Key { code: SUPER, pressed: true });
     stage.key(T);
+    stage.settle();
     stage
 }
 
@@ -38,5 +39,6 @@ fn a_click_on_a_layout_chooses_it_and_the_next_time_it_goes_on_from_there() {
     assert_eq!(place(&stage.desk, 1), [0., 32., 960., 608.]);
     stage.desk.control(&Command::Key { code: SUPER, pressed: true });
     stage.key(T);
+    stage.settle();
     golden!("2S", "layouts-again", stage.desk.capture(1));
 }
