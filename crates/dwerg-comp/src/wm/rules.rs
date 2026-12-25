@@ -47,6 +47,7 @@ impl State {
             Either::That(count) => Count::Fixed(count),
         };
         rules.uncentred = !self.settings.windows.centre_new;
+        rules.detached = !self.settings.windows.attach_dialogs;
         self.apply(Command::SetRules(rules));
     }
 

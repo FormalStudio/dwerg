@@ -65,6 +65,8 @@ pub struct Window {
     pub sticky: bool,
     /// Whether its app does not answer.
     pub hanging: bool,
+    /// Whether it is a dialog that is one with its parent.
+    pub attached: bool,
 }
 
 /// A keyboard layout.
@@ -118,6 +120,8 @@ pub struct Desktop {
     pub outputs: BTreeMap<u32, Output>,
     /// The workspaces of all displays.
     pub workspaces: BTreeMap<u32, Workspace>,
+    /// How each of them has its windows.
+    pub laid_out: BTreeMap<u32, LaidOut>,
     /// The windows that belong in a list.
     pub windows: BTreeMap<u32, Window>,
     /// How large the previews of windows are in the overview.
@@ -177,6 +181,32 @@ pub struct Switching {
 
 impl EventEmitter<Switching> for Desktop {}
 
+/// How the windows of a workspace are laid out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaidOut {
+    /// By its name in the settings.
+    pub layout: String,
+    /// Whether that is for this workspace alone, and not for its display.
+    pub own: bool,
+}
+
+/// The menu of the desktop is wanted for a workspace.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuOfDesktop(pub u32);
+
+impl EventEmitter<MenuOfDesktop> for Desktop {}
+
+/// The user chose how the windows of a numbered workspace are laid out, and the settings are to say so.
+#[derive(Clone, Debug)]
+pub struct SaveLayout {
+    /// The workspace's number in the settings.
+    pub number: u32,
+    /// The layout by its name there, or none for that of its display.
+    pub layout: Option<String>,
+}
+
+impl EventEmitter<SaveLayout> for Desktop {}
+
 /// The overview's places of rest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Overview {
@@ -197,6 +227,8 @@ impl Desktop {
             heard.update(cx, |desktop, cx| match event {
                 DesktopEvent::Action { name } => cx.emit(Action(name)),
                 DesktopEvent::Wanted { name, .. } => cx.emit(Wanted(name)),
+                DesktopEvent::DesktopMenu { workspace } => cx.emit(MenuOfDesktop(workspace)),
+                DesktopEvent::SaveWorkspaceLayout { number, layout } => cx.emit(SaveLayout { number, layout }),
                 DesktopEvent::WindowMenu { window, can } => {
                     desktop.can = Some(WindowAction::from_bits_truncate(can.into()));
                     cx.emit(MenuOf(window));
@@ -233,7 +265,13 @@ impl Desktop {
             DesktopEvent::Workspace { workspace, output, index, active } => {
                 self.workspaces.insert(workspace, Workspace { output, index, active: active != 0 });
             }
-            DesktopEvent::WorkspaceRemoved { workspace } => drop(self.workspaces.remove(&workspace)),
+            DesktopEvent::WorkspaceRemoved { workspace } => {
+                self.workspaces.remove(&workspace);
+                self.laid_out.remove(&workspace);
+            }
+            DesktopEvent::WorkspaceLayout { workspace, layout, own } => {
+                self.laid_out.insert(workspace, LaidOut { layout, own: own != 0 });
+            }
             DesktopEvent::Window { window, workspace, parent, app_id, title, state } => {
                 let state = WindowState::from_bits_truncate(state.into());
                 let is = |one| state.contains(one);
@@ -248,6 +286,7 @@ impl Desktop {
                     above: is(WindowState::Above),
                     sticky: is(WindowState::Sticky),
                     hanging: is(WindowState::Hanging),
+                    attached: is(WindowState::Attached),
                 };
                 if self.windows.insert(window, known).is_none() {
                     // The model comes in the order of the focus. Later, one that opens without it was never used.
@@ -359,9 +398,9 @@ impl Desktop {
         self.command(|desktop| desktop.set_layout(next as u32));
     }
 
-    /// Has the windows of a workspace laid out in another way.
-    pub fn lay_out(&self, workspace: u32, layout: &str) {
-        self.command(|desktop| desktop.set_workspace_layout(workspace, Some(layout.to_owned())));
+    /// Has the windows of a workspace laid out in another way, or as those of its display.
+    pub fn lay_out(&self, workspace: u32, layout: Option<&str>) {
+        self.command(|desktop| desktop.set_workspace_layout(workspace, layout.map(ToOwned::to_owned)));
     }
 
     /// Goes to a window.
@@ -387,6 +426,13 @@ impl Desktop {
     /// Asks a window to close.
     pub fn close(&self, window: u32) {
         self.command(|desktop| desktop.close_window(window));
+    }
+
+    /// Asks a window to close, and before it the dialogs that are attached to it, since many an app stays open for those.
+    pub fn close_whole(&self, window: u32) {
+        let dialogs = self.windows.iter().filter(|(_, other)| other.attached && other.parent == window);
+        dialogs.for_each(|(dialog, _)| self.close_whole(*dialog));
+        self.close(window);
     }
 
     /// Turns one state of a window on or off.

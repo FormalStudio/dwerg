@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use dwerg_comp::{ClockKind, control::Command};
+use dwerg_comp::{
+    ClockKind,
+    control::{Command, Pen, Touch},
+};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::{Desk, DeskOptions};
 use wayland_protocols::{
@@ -11,7 +14,13 @@ use wayland_protocols::{
     wp::idle_inhibit::zv1::client::zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1,
 };
 
-use crate::windows::{app, client::App, client::Window, ms, shell, window_at};
+use crate::{
+    input::{
+        pen::{tablets, told, tool},
+        press,
+    },
+    windows::{LEFT, app, client::App, client::Window, ms, shell, window_at},
+};
 
 const RED: u32 = 0xffe0_1b24;
 const OLED: &str = "[[display]]\nconnector = \"HEADLESS-1\"\noled = true\n";
@@ -366,4 +375,198 @@ fn a_program_that_asks_for_a_million_is_ended_or_not_heard() {
     drop((window, greedy));
     wait(&desk, 301);
     assert_eq!(on(&desk), [false]);
+}
+
+/// What an app hears of the keyboard: which keys, and which modifiers are held.
+fn typed(app: &mut App) -> Vec<String> {
+    app.sync();
+    let of = |event: &str, name: &str| {
+        let after = event.split(&format!("{name}: ")).nth(1).unwrap();
+        after.split([',', ' ', '}']).next().unwrap().to_owned()
+    };
+    let events = app.told(&app.keyboard).into_iter().filter_map(|event| match event.split(' ').next().unwrap() {
+        "Key" => Some(format!("{} {}", of(event, "key"), if event.contains("Pressed") { "down" } else { "up" })),
+        "Modifiers" => Some(format!("held {}", of(event, "mods_depressed"))),
+        _ => None,
+    });
+    let events = events.collect();
+    app.forget();
+    events
+}
+
+const ENTER: u32 = 28;
+const CTRL: u32 = 29;
+const SHIFT: u32 = 42;
+const X: u32 = 45;
+const SUPER: u32 = 125;
+
+/// The ways in which a session that is not locked is not seen, each with the settings and the seconds that it takes.
+const UNSEEN: [(&str, u64); 3] = [
+    ("[power]\nscreensaver = 5\nscreen-off = 0", 8),
+    ("[power]\nscreen-off = 10\n[lock]\non-screen-off = false", 12),
+    ("[power]\nscreen-off = 10\n[lock]\ndelay = 100", 12),
+];
+
+/// A desktop with an app under the pointer that has the keyboard, once nobody sees it any more.
+fn unseen(toml: &str, seconds: u64) -> (Desk, App) {
+    let desk = start(&["640x480"], toml);
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 100.), (200, 200), RED);
+    desk.control(&Command::Pointer { x: 150., y: 150. });
+    app.sync();
+    goes_dark(&desk, seconds);
+    app.sync();
+    app.forget();
+    (desk, app)
+}
+
+fn goes_dark(desk: &Desk, seconds: u64) {
+    wait(desk, seconds);
+    assert!(on(desk) == [false] || is_black(desk, 1));
+    assert!(!desk.report().locked.0);
+}
+
+fn is_lit(desk: &Desk) {
+    wait(desk, 1);
+    assert_eq!(on(desk), [true]);
+    assert!(red(desk, 1));
+}
+
+#[test]
+fn the_key_that_wakes_a_display_is_typed_nowhere() {
+    for (toml, seconds) in UNSEEN {
+        let (desk, mut app) = unseen(toml, seconds);
+        press(&desk, &[ENTER]);
+        assert_eq!(typed(&mut app), [""; 0], "{toml}");
+        is_lit(&desk);
+        press(&desk, &[ENTER]);
+        assert_eq!(typed(&mut app), ["28 down", "28 up"], "{toml}");
+        // One that is still down goes on being nobody's, and the next one is the app's.
+        goes_dark(&desk, seconds);
+        desk.control(&Command::Key { code: ENTER, pressed: true });
+        press(&desk, &[X]);
+        desk.control(&Command::Key { code: ENTER, pressed: false });
+        assert_eq!(typed(&mut app), ["45 down", "45 up"], "{toml}");
+    }
+}
+
+#[test]
+fn a_modifier_that_wakes_a_display_counts_for_the_next_key_and_does_not_stay() {
+    for (toml, seconds) in UNSEEN {
+        let (desk, mut app) = unseen(toml, seconds);
+        for (modifier, held) in [(SHIFT, 1), (CTRL, 4), (SUPER, 64)] {
+            press(&desk, &[modifier, X]);
+            let held = format!("held {held}");
+            assert_eq!(typed(&mut app), [&*held, "45 down", "45 up", "held 0"], "{toml}");
+            press(&desk, &[X]);
+            assert_eq!(typed(&mut app), ["45 down", "45 up"], "{toml}");
+            goes_dark(&desk, seconds);
+        }
+        // The rest of a shortcut has it done, and Super alone only wakes.
+        desk.control(&Command::Reset);
+        press(&desk, &[SUPER]);
+        assert_eq!(desk.report().actions, [""; 0], "{toml}");
+        is_lit(&desk);
+        goes_dark(&desk, seconds);
+        desk.control(&Command::Reset);
+        press(&desk, &[SUPER, 31]);
+        assert_eq!(desk.report().actions, ["quick-settings"], "{toml}");
+    }
+}
+
+#[test]
+fn a_shortcut_of_one_key_that_wakes_a_display_does_nothing_else() {
+    let (toml, seconds) = UNSEEN[1];
+    let (desk, _app) = unseen(toml, seconds);
+    desk.control(&Command::Reset);
+    press(&desk, &[113]);
+    assert_eq!(desk.report().actions, [""; 0]);
+    press(&desk, &[113]);
+    assert_eq!(desk.report().actions, ["volume-mute"]);
+}
+
+#[test]
+fn the_button_or_finger_that_wakes_a_display_presses_nothing() {
+    for (toml, seconds) in UNSEEN {
+        let (desk, mut app) = unseen(toml, seconds);
+        let (pointer, touch) = (app.pointer.clone(), app.touch.clone());
+        let button = |pressed| desk.control(&Command::Button { code: LEFT, pressed });
+        button(true);
+        button(false);
+        assert_eq!(told(&mut app, &pointer), [""; 0], "{toml}");
+        is_lit(&desk);
+        button(true);
+        button(false);
+        let clicks = told(&mut app, &pointer);
+        assert_eq!(clicks.iter().filter(|told| told.starts_with("Button")).count(), 2, "{toml}: {clicks:?}");
+
+        goes_dark(&desk, seconds);
+        app.sync();
+        app.forget();
+        let finger = |touch| desk.control(&Command::Touch(touch));
+        finger(Touch::Down { finger: 0, x: 150., y: 150. });
+        finger(Touch::Move { finger: 0, x: 160., y: 150. });
+        assert_eq!(told(&mut app, &touch), [""; 0], "{toml}");
+        // The second one is put down on what is seen.
+        finger(Touch::Down { finger: 1, x: 170., y: 150. });
+        finger(Touch::Up { finger: 0 });
+        finger(Touch::Up { finger: 1 });
+        let events = told(&mut app, &touch);
+        let count = |name| events.iter().filter(|told| told.starts_with(name)).count();
+        assert_eq!((count("Down"), count("Up")), (1, 1), "{toml}: {events:?}");
+    }
+}
+
+#[test]
+fn moving_the_pointer_wakes_and_the_click_after_it_counts() {
+    for (toml, seconds) in UNSEEN {
+        let (desk, mut app) = unseen(toml, seconds);
+        let pointer = app.pointer.clone();
+        desk.control(&Command::Pointer { x: 152., y: 150. });
+        desk.control(&Command::Button { code: LEFT, pressed: true });
+        desk.control(&Command::Button { code: LEFT, pressed: false });
+        let events = told(&mut app, &pointer);
+        assert_eq!(events.iter().filter(|told| told.starts_with("Button")).count(), 2, "{toml}: {events:?}");
+        is_lit(&desk);
+    }
+}
+
+#[test]
+fn the_tip_of_a_pen_that_wakes_a_display_draws_nothing() {
+    for (toml, seconds) in UNSEEN {
+        let desk = start(&["640x480"], toml);
+        let mut app = app(&desk);
+        let seat = tablets(&mut app);
+        window_at(&desk, &mut app, "app", (100., 100.), (200, 200), RED);
+        let pen = |pen| desk.control(&Command::Pen(pen));
+        pen(Pen::Near { x: 150., y: 150. });
+        let tool = tool(&mut app, &seat);
+        let presses = |app: &mut App| -> Vec<String> {
+            told(app, &tool).into_iter().filter(|told| ["Down", "Up"].contains(&&**told)).collect()
+        };
+        goes_dark(&desk, seconds);
+        presses(&mut app);
+        pen(Pen::Tip { down: true });
+        pen(Pen::Move { x: 160., y: 150., pressure: 0.5 });
+        pen(Pen::Tip { down: false });
+        assert_eq!(presses(&mut app), [""; 0], "{toml}");
+        is_lit(&desk);
+        pen(Pen::Tip { down: true });
+        pen(Pen::Tip { down: false });
+        assert_eq!(presses(&mut app), ["Down", "Up"], "{toml}");
+    }
+}
+
+#[test]
+fn a_display_that_is_only_dimmed_hears_everything() {
+    let desk = start(&["640x480"], "[power]\nscreen-off = 100");
+    let mut app = app(&desk);
+    window_at(&desk, &mut app, "app", (100., 100.), (200, 200), RED);
+    touch(&desk);
+    wait(&desk, 85);
+    assert!(!red(&desk, 1) && !is_black(&desk, 1));
+    app.sync();
+    app.forget();
+    press(&desk, &[ENTER]);
+    assert_eq!(typed(&mut app), ["28 down", "28 up"]);
 }

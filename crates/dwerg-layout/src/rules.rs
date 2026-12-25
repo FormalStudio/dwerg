@@ -1,6 +1,6 @@
 use crate::{OutputId, Tiling};
 
-/// The settings `workspaces.*`, `tiling.*` and `windows.centre-new`, and which output is the first one.
+/// The settings `workspaces.*`, `tiling.*`, `windows.centre-new` and `windows.attach-dialogs`, and which output is the first one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rules {
     /// `workspaces.count`.
@@ -18,6 +18,8 @@ pub struct Rules {
     pub tiling: Tiling,
     /// `windows.centre-new` is off: a new window lies where there is room for it, and not in the middle.
     pub uncentred: bool,
+    /// `windows.attach-dialogs` is off: a modal dialog can be moved by itself.
+    pub detached: bool,
 }
 
 /// How many workspaces there are.

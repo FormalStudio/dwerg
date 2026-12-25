@@ -7,6 +7,7 @@ mod holds;
 mod inhibit;
 mod notify;
 mod pads;
+mod wake;
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -82,6 +83,8 @@ pub(crate) struct Idle {
     /// Gamepads count, and somebody looks at them.
     pads_count: bool,
     pads_watched: bool,
+    /// What is down since it woke a display, which nobody else hears of.
+    woken_by: wake::WokenBy,
 }
 
 /// Which of the waits are over, and when the next one is.
@@ -120,6 +123,7 @@ impl Idle {
             timer: None,
             pads_count: false,
             pads_watched: false,
+            woken_by: wake::WokenBy::default(),
         }
     }
 

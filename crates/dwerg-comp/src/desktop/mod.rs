@@ -253,11 +253,17 @@ impl State {
         if changes.iter().any(|change| matches!(change, Change::Window(_))) {
             self.follow_minimized();
         }
+        if changes.iter().any(|change| matches!(change, Change::Window(_) | Change::WindowRemoved(_))) {
+            self.dim_behind_dialogs();
+        }
         self.stack_leaving();
         self.stack_mark();
         self.follow_switch();
         self.arranged();
-        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
+        std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| {
+            self.show_window(id);
+            self.darken(id, 0);
+        });
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.
         if changes.iter().any(|change| matches!(change, Change::Output(_) | Change::Workspace(_) | Change::Focus(_))) {
             self.windows_placed();
@@ -433,6 +439,7 @@ mod tests {
                 listed: true,
                 sized: false,
                 floats: None,
+                modal: false,
             }));
             let node = self.scene.node_mut(self.desktop.windows[&id(raw)].node).unwrap();
             node.content = Content::Color(Color { r: 1., g: 1., b: 1., a: 1. }.into());

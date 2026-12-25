@@ -185,6 +185,13 @@ pub enum Command {
         /// The window it is a dialog of.
         parent: Option<WindowId>,
     },
+    /// A dialog has to be answered before its parent can be used again, or not any more.
+    SetModal {
+        /// The dialog.
+        window: WindowId,
+        /// See [`Window::modal`].
+        modal: bool,
+    },
 }
 
 /// Where a window is put.
@@ -209,8 +216,8 @@ pub enum Change {
     Workspace(WorkspaceId),
     /// A workspace is gone.
     WorkspaceRemoved(WorkspaceId),
-    /// A window is new, or its state, workspace, parent, limits, [`Desktop::tiled`] or [`Desktop::tile`] are different, and
-    /// maybe its place.
+    /// A window is new, or its state, workspace, parent, limits, [`Desktop::tiled`], [`Desktop::tile`] or
+    /// [`Desktop::attached_to`] are different, and maybe its place.
     Window(WindowId),
     /// Nothing but a window's place or size is different, as with every step of a drag.
     Place(WindowId),
@@ -321,7 +328,7 @@ impl Desktop {
             _ => None,
         };
         match command {
-            Command::SetRules(rules) => self.rules = rules,
+            Command::SetRules(rules) => self.set_rules(rules),
             Command::SetOutputs(outputs) => self.set_outputs(outputs),
             Command::SetOutput(output) => {
                 if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {
@@ -382,6 +389,7 @@ impl Desktop {
                 }
             }
             Command::SetParent { window, parent } => self.set_parent(window, parent),
+            Command::SetModal { window, modal } => drop(self.windows.entry(window).and_modify(|w| w.modal = modal)),
         }
         self.share_out();
         self.follow_outputs(&before, by_hand);
@@ -404,6 +412,10 @@ impl Desktop {
             _ => return None,
         };
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
+        // What is attached to it comes along, and it stays in the middle of what it is attached to.
+        if self.attached_to(id).is_some() || self.windows.keys().any(|other| self.attached_to(*other) == Some(id)) {
+            return None;
+        }
         if self.on_an_output(id, rect) != rect {
             return None;
         }
@@ -425,6 +437,11 @@ impl Desktop {
         // Before the arrangements, where a strip follows the use.
         if self.focus.is_some_and(|focus| !self.is_visible(focus)) {
             self.focus_last();
+        }
+        if let Some((focus, dialog)) = self.focus.map(|focus| (focus, self.answers_for(focus)))
+            && dialog != focus
+        {
+            self.set_focus(dialog);
         }
         if let Some(window) = self.focus.and_then(|focus| self.windows.get(&focus)) {
             self.current = self.output_of(window.workspace);
@@ -456,7 +473,8 @@ impl Desktop {
                 None => (window.rect, window.restore) = (own, None),
             }
         }
-        let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();
+        let goes_along = |w: &&Window| w.over.is_some() || self.attached_to(w.id).is_some();
+        let mut dialogs: Vec<_> = self.windows.values().filter(goes_along).map(|w| w.id).collect();
         dialogs.sort_by_key(|id| self.lineage(*id).count());
         dialogs.into_iter().for_each(|id| self.go_along(id));
         let stacked: Vec<_> = self.workspaces.iter().map(|w| self.stacked(w.id)).collect();
@@ -471,6 +489,38 @@ impl Desktop {
         let is_laid = |over: &Window| over.id != id && over.workspace == on && self.is_tiled(over.id);
         let kept = |window: &Window| window.state.sticky || window.state.level != Level::Normal;
         self.lineage(id).find(|window| is_laid(window) || kept(window)).filter(|window| is_laid(window))
+    }
+
+    /// The window that a modal dialog lies in the middle of, wherever that one is.
+    pub fn attached_to(&self, id: WindowId) -> Option<WindowId> {
+        let dialog = self.windows.get(&id).filter(|dialog| dialog.modal && !self.rules.detached)?;
+        let parent = self.windows.get(&dialog.parent?)?;
+        (parent.listed && parent.workspace == dialog.workspace).then_some(parent.id)
+    }
+
+    /// The window that one is a part of: itself, or for a dialog the window that it and all between them are attached to.
+    pub fn whole_of(&self, id: WindowId) -> WindowId {
+        std::iter::successors(Some(id), |id| self.attached_to(*id)).last().unwrap_or(id)
+    }
+
+    /// What a window covers with the dialogs that are attached to it, wherever those reach out of it.
+    pub fn extent(&self, id: WindowId) -> Option<Rect> {
+        let own = self.windows.get(&id)?.rect;
+        let dialogs = self.windows.keys().filter(|other| self.whole_of(**other) == id && self.is_shown(**other));
+        Some(dialogs.filter_map(|dialog| self.windows.get(dialog)).fold(own, |all, dialog| all.around(dialog.rect)))
+    }
+
+    /// The dialog that has to be answered before a window can be used, or the window.
+    fn answers_for(&self, mut id: WindowId) -> WindowId {
+        let asks = |other: &WindowId, id| {
+            let window = self.windows.get(other).filter(|window| window.modal && window.listed);
+            window.is_some_and(|window| window.parent == Some(id)) && self.is_visible(*other)
+        };
+        // Parents make no circle.
+        while let Some(dialog) = self.raised.iter().rfind(|other| asks(other, id)) {
+            id = *dialog;
+        }
+        id
     }
 
     /// Whether a dialog stays as it is for now, since it or the window it goes along with is not shown or in the hand.
@@ -505,6 +555,17 @@ impl Desktop {
     /// Puts a dialog where it belongs by the place of its parent.
     fn go_along(&mut self, id: WindowId) {
         let Some(dialog) = self.windows.get(&id) else { return };
+        if let Some(parent) = self.attached_to(id).and_then(|parent| self.windows.get(&parent)) {
+            let size = dialog.restore.unwrap_or(dialog.rect).size();
+            let place = parent.rect.centered(size);
+            let place = Rect { x: place.x.floor(), y: place.y.floor(), ..place };
+            let over = self.laid_out_parent(id).map(|with| Over::new(with, place));
+            if let Some(dialog) = self.windows.get_mut(&id) {
+                *dialog.own() = place;
+                (dialog.given, dialog.over) = (None, over);
+            }
+            return;
+        }
         let Some(over) = dialog.over.filter(|over| !self.waits(id, *over)) else { return };
         let place = self.beside(dialog, over);
         let goes_with = self.laid_out_parent(id);
@@ -567,7 +628,7 @@ impl Desktop {
             }
         }
         for (id, window) in &self.windows {
-            let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id));
+            let told = |desktop: &Self| (desktop.tiled(*id), desktop.tile(*id), desktop.attached_to(*id));
             match before.windows.get(id).filter(|old| old.is_like(window) && told(self) == told(before)) {
                 Some(old) if old == window => {}
                 Some(_) => changes.push(Change::Place(*id)),
@@ -698,7 +759,9 @@ impl Desktop {
 
     fn move_to_output(&mut self, id: WindowId, rect: Rect) {
         let rect = Rect { width: rect.width.max(0.), height: rect.height.max(0.), ..rect };
-        let active = self.output_at(rect).map(|output| self.screens[&output].active);
+        // One in the hand is on the workspace it was taken from.
+        let on = self.output_at(rect).filter(|_| !self.is_held(id));
+        let active = on.map(|output| self.screens[&output].active);
         let visible = self.is_visible(id);
         let Some(window) = self.windows.get_mut(&id).filter(|w| w.restore.is_none()) else { return };
         let Some(active) = active else { return self.move_to(id, rect, None) };
@@ -832,6 +895,7 @@ mod tests {
             listed: true,
             sized: false,
             floats: None,
+            modal: false,
         }
     }
 

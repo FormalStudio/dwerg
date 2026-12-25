@@ -55,6 +55,7 @@ impl Desktop {
             max_size: new.max_size,
             listed: new.listed,
             floats: new.floats,
+            modal: new.modal,
             loose: is_loose(&new) || parent.is_some(),
             opened: self.opened,
         };
