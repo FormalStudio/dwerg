@@ -27,7 +27,10 @@ pub fn start(arguments: &[&str]) -> Real {
         std::fs::write(folder.path().join(format!("applications/org.example.{name}.desktop")), text).unwrap();
     }
     let mut shell = vec!["env".into()];
-    shell.extend(["XDG_DATA_HOME", "XDG_CONFIG_HOME"].map(|name| format!("{name}={}", folder.path().display()).into()));
+    shell.extend(
+        ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]
+            .map(|name| format!("{name}={}", folder.path().display()).into()),
+    );
     shell.push(program("dwerg-shell").into());
     shell.extend(arguments.iter().map(Into::into));
     let desk = Desk::with(DeskOptions { outputs: vec!["1920x1080".into()], clock: ClockKind::Real, shell });

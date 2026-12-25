@@ -1,10 +1,20 @@
 //! Touchpads, mice and pointing sticks, and what one of them has of its own.
 
+use toml::Value;
+
 use crate::record::{Plugin, choices, table};
 
 const SPEED: Option<(f64, f64)> = Some((-1., 1.));
 /// What a scroll speed can be, as a factor.
 pub(crate) const SCROLL: Option<(f64, f64)> = Some((0.05, 5.));
+
+fn acceleration(said: &[Option<&Value>]) -> Option<Value> {
+    match said[0]?.as_str()? {
+        "default" | "adaptive" => Some("adaptive".into()),
+        "flat" => Some("flat".into()),
+        _ => None,
+    }
+}
 
 choices! {
     /// When a touchpad works.
@@ -57,7 +67,13 @@ table! {
     pub struct Touchpad {
         /// When it works.
         pub enabled: Enabled = Enabled::Always => Pointing / Shown: "Touchpad" {
-            words: "off disable trackpad", plugin: Plugin::Never,
+            words: "off disable trackpad", plugin: Plugin::Never, gnome: &["org.gnome.desktop.peripherals.touchpad send-events"],
+            import: Some(|said| Some(match said[0]?.as_str()? {
+                "enabled" => "always",
+                "disabled-on-external-mouse" => "no-mouse",
+                "disabled" => "never",
+                _ => return None,
+            }.into())),
         },
         /// The speed of the pointer.
         pub speed: f64 = 0. => Pointing / Shown: "Touchpad Speed" {
@@ -65,10 +81,12 @@ table! {
         },
         /// Whether the pointer goes farther when the finger is fast.
         pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Advanced: "Touchpad Acceleration" {
-            words: "flat profile trackpad",
+            words: "flat profile trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad accel-profile"], import: Some(acceleration),
         },
         /// How far it scrolls, as a factor on how far the fingers move.
-        pub scroll_speed: f64 = 1. => Pointing / Shown: "Touchpad Scroll Speed" { range: SCROLL, words: "trackpad" },
+        pub scroll_speed: f64 = 1. => Pointing / Shown: "Touchpad Scroll Speed" {
+            range: SCROLL, words: "trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad scroll-speed"],
+        },
         /// Whether the content goes the way of the fingers.
         pub natural_scroll: bool = true => Pointing / Shown: "Natural Scrolling on the Touchpad" {
             words: "reverse direction trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad natural-scroll"],
@@ -76,6 +94,16 @@ table! {
         /// What scrolls.
         pub scroll_method: ScrollMethod = ScrollMethod::TwoFingers => Pointing / Shown: "Scroll Method" {
             words: "edge touchpad trackpad",
+            gnome: &[
+                "org.gnome.desktop.peripherals.touchpad two-finger-scrolling-enabled",
+                "org.gnome.desktop.peripherals.touchpad edge-scrolling-enabled",
+            ],
+            import: Some(|said| match (said[0].and_then(Value::as_bool), said[1].and_then(Value::as_bool)) {
+                (None | Some(true), _) => Some("two-fingers".into()),
+                (_, Some(true)) => Some("edge".into()),
+                // Neither scrolls.
+                _ => None,
+            }),
         },
         /// Whether a tap is a click.
         pub tap_to_click: bool = true => Pointing / Shown: "Tap to Click" {
@@ -95,11 +123,26 @@ table! {
         },
         /// What a secondary click is.
         pub secondary_click: SecondaryClick = SecondaryClick::TwoFingers => Pointing / Shown: "Secondary Click" {
-            words: "right button touchpad trackpad",
+            words: "right button touchpad trackpad", gnome: &["org.gnome.desktop.peripherals.touchpad click-method"],
+            // Its default is another one for each touchpad.
+            import: Some(|said| Some(match said[0]?.as_str()? {
+                "fingers" => "two-fingers",
+                "areas" => "corner",
+                "none" => "none",
+                _ => return None,
+            }.into())),
         },
         /// How long after a key it does nothing. At 0 it always works.
         pub off_while_typing: u32 = 500 => Pointing / Shown: "Off While Typing" {
             range: Some((0., 5000.)), unit: "ms", words: "disable palm touchpad trackpad",
+            gnome: &[
+                "org.gnome.desktop.peripherals.touchpad disable-while-typing",
+                "org.gnome.desktop.peripherals.touchpad disable-while-typing-timeout",
+            ],
+            import: Some(|said| match said[0].and_then(Value::as_bool) {
+                Some(false) => Some(0.into()),
+                _ => Some(said[1].cloned().unwrap_or_else(|| 500.into())),
+            }),
         },
     }
 
@@ -111,7 +154,7 @@ table! {
         },
         /// Whether the pointer goes farther when the mouse is fast.
         pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Mouse Acceleration" {
-            words: "flat profile",
+            words: "flat profile", gnome: &["org.gnome.desktop.peripherals.mouse accel-profile"], import: Some(acceleration),
         },
         /// How far a click of the wheel scrolls, as a factor.
         pub scroll_speed: f64 = 1. => Pointing / Shown: "Mouse Scroll Speed" { range: SCROLL, words: "wheel" },
@@ -120,7 +163,19 @@ table! {
             words: "reverse direction wheel", gnome: &["org.gnome.desktop.peripherals.mouse natural-scroll"],
         },
         /// The button for ordinary clicks.
-        pub primary_button: Button = Button::Left => Pointing / Shown: "Primary Button" { words: "left-handed" },
+        pub primary_button: Button = Button::Left => Pointing / Shown: "Primary Button" {
+            words: "left-handed", gnome: &["org.gnome.desktop.peripherals.mouse left-handed"],
+            import: Some(|said| Some(if said[0]?.as_bool()? { "right" } else { "left" }.into())),
+        },
+        /// Whether the middle button pastes what is selected.
+        pub middle_click_paste: bool = false => Pointing / Shown: "Middle Click Paste" {
+            words: "primary selection clipboard button", gnome: &["org.gnome.desktop.interface gtk-enable-primary-paste"],
+        },
+        /// How long after the first click a second one makes a double click.
+        pub double_click: u32 = 400 => Pointing / Advanced: "Double Click Time" {
+            range: Some((100., 1000.)), unit: "ms", words: "delay speed button",
+            gnome: &["org.gnome.desktop.peripherals.mouse double-click"],
+        },
     }
 
     /// The sticks between the keys of some laptops.
@@ -131,7 +186,7 @@ table! {
         },
         /// Whether the pointer goes farther still when the stick is pushed harder.
         pub acceleration: Acceleration = Acceleration::Adaptive => Pointing / Shown: "Pointing Stick Acceleration" {
-            words: "flat profile trackpoint",
+            words: "flat profile trackpoint", gnome: &["org.gnome.desktop.peripherals.pointingstick accel-profile"], import: Some(acceleration),
         },
     }
 
@@ -211,6 +266,9 @@ impl Input {
             scroll_speed: own.scroll_speed.unwrap_or(all.scroll_speed),
             natural_scroll: own.natural_scroll.unwrap_or(all.natural_scroll),
             primary_button: own.primary_button.unwrap_or(all.primary_button),
+            // These are the apps' to look at, which know no single device.
+            middle_click_paste: all.middle_click_paste,
+            double_click: all.double_click,
         }
     }
 

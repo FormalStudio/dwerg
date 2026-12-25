@@ -168,13 +168,16 @@ impl State {
 
     /// Looks at every commit of a surface before it counts.
     pub(crate) fn watch_commits(&self, surface: &WlSurface) {
-        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.hold_until_ready(surface));
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            let wait = state.hold_until_ready(surface);
+            state.hold_for_border(surface, wait);
+        });
     }
 
     /// Holds a commit back until its buffer is ready. That of a synchronized subsurface holds back the commit of its parent,
-    /// which it is a part of.
-    fn hold_until_ready(&mut self, surface: &WlSurface) {
-        let Some(client) = surface.client() else { return };
+    /// which it is a part of. Gives the number of the wait, if there is one.
+    fn hold_until_ready(&mut self, surface: &WlSurface) -> Option<u64> {
+        let client = surface.client()?;
         let held = client.get_data::<ClientState>().map_or(0, |data| data.compositor.held_commits());
         let waits = self.sync.waits.iter().filter(|wait| wait.client == client).count();
         let due = self.fifo.waits_of(&client);
@@ -187,16 +190,21 @@ impl State {
             };
             // Not now: libwayland is in the middle of a request of this client, and `kill` frees it on the spot.
             self.handle.insert_idle(move |state| client.kill(&state.display, error));
-            return;
+            return None;
         }
         self.hold_until_due(surface, &client);
-        let Some(attached) = attached(surface) else { return };
-        let Some(buffer) = attached else { return upload::forget(surface) };
+        let Some(buffer) = attached(surface)? else {
+            upload::forget(surface);
+            return None;
+        };
         if let Some(number) = self.upload(surface, &buffer, |state| state.sync.number()) {
-            return self.hold(number, surface, client, None);
+            self.hold(number, surface, client, None);
+            return Some(number);
         }
         #[cfg(feature = "test-control")]
-        self.hold_for_test(surface, &client, &buffer);
+        if let Some(number) = self.hold_for_test(surface, &client, &buffer) {
+            return Some(number);
+        }
         let need = match (acquire_point(surface), get_dmabuf(&buffer)) {
             (Some(point), _) if !point.is_signaled() => Need::Point(point),
             (None, Ok(dmabuf)) => {
@@ -205,7 +213,7 @@ impl State {
                 }
                 Need::Fence(dmabuf.clone())
             }
-            _ => return,
+            _ => return None,
         };
         let number = self.sync.number();
         let ready = move |state: &mut Self| {
@@ -225,13 +233,19 @@ impl State {
                     let ready = move |(), _: &mut Dmabuf, state: &mut Self| ready(state).map(drop);
                     self.handle.insert_source(source, ready).map_err(|e| e.error)
                 }
-                Ok(None) => return,
+                Ok(None) => return None,
                 Err(error) => Err(error.into()),
             },
         };
         match source {
-            Ok(source) => self.hold(number, surface, client, Some(source)),
-            Err(error) => tracing::warn!(%error, "a buffer is shown without knowing whether it is ready"),
+            Ok(source) => {
+                self.hold(number, surface, client, Some(source));
+                Some(number)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a buffer is shown without knowing whether it is ready");
+                None
+            }
         }
     }
 
@@ -245,6 +259,7 @@ impl State {
         let Some(index) = self.sync.waits.iter().position(|wait| wait.number == number) else { return };
         let wait = self.sync.waits.swap_remove(index);
         wait.barrier.signal();
+        self.border_buffer_ready(number);
         self.apply_ready(&wait.client);
     }
 
@@ -314,13 +329,13 @@ impl DrmSyncobjHandler for State {
 
 #[cfg(feature = "test-control")]
 impl State {
-    fn hold_for_test(&mut self, surface: &WlSurface, client: &Client, buffer: &WlBuffer) {
+    fn hold_for_test(&mut self, surface: &WlSurface, client: &Client, buffer: &WlBuffer) -> Option<u64> {
         let size = smithay::backend::renderer::buffer_dimensions(buffer).map(|size| (size.w, size.h));
-        if let Some(size) = size.filter(|size| self.sync.unready.contains_key(size)) {
-            let number = self.sync.number();
-            self.hold(number, surface, client.clone(), None);
-            self.sync.unready.entry(size).or_default().push(number);
-        }
+        let size = size.filter(|size| self.sync.unready.contains_key(size))?;
+        let number = self.sync.number();
+        self.hold(number, surface, client.clone(), None);
+        self.sync.unready.entry(size).or_default().push(number);
+        Some(number)
     }
 
     /// Has buffers of this size not ready from now on, or ready again with all that wait for one.

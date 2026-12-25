@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::LazyLock};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use toml::{
-    Table, Value,
+    Value,
     de::{DeTable, DeValue},
 };
 
@@ -25,6 +25,8 @@ pub enum Kind {
     Colour,
     /// The path of a file or a folder.
     File,
+    /// From one time of the day to another, like `20:00-06:00`.
+    Times,
     /// A key with the ones held beside it, like `Super+Shift+Left`.
     Shortcut,
     /// A program and what it is given, in words as for a shell.
@@ -121,6 +123,7 @@ impl Kind {
             Self::Text => "a text".into(),
             Self::Colour => "a colour like \"#36363a\"".into(),
             Self::File => "a path".into(),
+            Self::Times => "two times like \"20:00-06:00\"".into(),
             Self::Shortcut => "a shortcut like \"Super+Shift+Left\"".into(),
             Self::Command => "a program and what it is given, like \"foot -e nano\"".into(),
             Self::KeyboardLayout => "a layout like \"es\" or \"us(intl)\"".into(),
@@ -182,6 +185,9 @@ pub struct More {
     pub words: &'static str,
     /// GNOME's names for it, each a schema and a key: `org.gnome.desktop.interface icon-theme`.
     pub gnome: &'static [&'static str],
+    /// Makes its value from those of [`More::gnome`], in that order and without what nobody has set there. Without it
+    /// the first one is the value.
+    pub import: Option<Import>,
     /// What a plugin may do with it.
     pub plugin: Plugin,
     /// Whether it can give somebody a right. After a login at which the file can not be read it is its default, and not
@@ -191,7 +197,30 @@ pub struct More {
     pub unit: &'static str,
     /// When a change is seen.
     pub applies: Applies,
+    /// What has to be built before a change is seen at all. Nobody may be shown a control that seems to work.
+    pub waits: Option<Waits>,
 }
+
+/// The package of `docs/ROADMAP.md` that makes a setting do something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    /// Until then it does nothing.
+    For(&'static str),
+    /// Until then it does nothing for this.
+    Partly(&'static str, &'static str),
+}
+
+impl std::fmt::Display for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::For(package) => write!(f, "not yet: {package}"),
+            Self::Partly(package, what) => write!(f, "not yet for {what}: {package}"),
+        }
+    }
+}
+
+/// Makes a value from GNOME's, or nothing where it has none that fits.
+pub type Import = fn(&[Option<&Value>]) -> Option<Value>;
 
 impl More {
     /// Nothing more to say.
@@ -199,10 +228,12 @@ impl More {
         range: None,
         words: "",
         gnome: &[],
+        import: None,
         plugin: Plugin::Set,
         opens: false,
         unit: "",
         applies: Applies::AtOnce,
+        waits: None,
     };
 }
 
@@ -321,20 +352,20 @@ pub(crate) fn at(path: &[String]) -> Option<&'static Form> {
 }
 
 /// Takes away what can give somebody a right.
-pub(crate) fn close(table: &mut Table, form: &Form) {
-    match &form.kind {
-        Kind::Table(fields) => {
+pub(crate) fn close(value: &mut Value, kind: &Kind) {
+    match (kind, value) {
+        (Kind::Table(fields), Value::Table(table)) => {
             for field in fields {
                 if field.about.is_some_and(|about| about.more.opens) {
                     table.remove(&field.name);
-                } else if let Some(Value::Table(below)) = table.get_mut(&field.name) {
-                    close(below, &field.form);
+                } else if let Some(value) = table.get_mut(&field.name) {
+                    close(value, &field.form.kind);
                 }
             }
         }
-        Kind::Map(form) => {
-            table.iter_mut().filter_map(|(_, value)| value.as_table_mut()).for_each(|one| close(one, form))
-        }
+        (Kind::Map(each), Value::Table(table)) => table.iter_mut().for_each(|(_, one)| close(one, &each.kind)),
+        (Kind::List(each), Value::Array(list)) => list.iter_mut().for_each(|one| close(one, &each.kind)),
+        (Kind::Either(kinds), value) => kinds.iter().for_each(|kind| close(value, kind)),
         _ => {}
     }
 }
@@ -423,6 +454,12 @@ impl Colour {
     /// As it was written.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Red, green, blue and how much covers what is behind it.
+    pub fn rgba(&self) -> [u8; 4] {
+        let part = |at: usize| u8::from_str_radix(self.0.get(at..at + 2)?, 16).ok();
+        [1, 3, 5, 7].map(|at| part(at).unwrap_or(255))
     }
 }
 
@@ -533,6 +570,11 @@ pub fn reference() -> String {
             Applies::AtOnce => "at once",
             Applies::NewWindows => "in new windows",
             Applies::NextLogin => "at the next login",
+        };
+        let seen = match about.more.waits {
+            Some(waits @ Waits::For(_)) => waits.to_string(),
+            Some(waits) => format!("{seen}, {waits}"),
+            None => seen.into(),
         };
         text += &format!("| `{key}` | {wanted} | {default} | {seen} | {help} |\n");
     }

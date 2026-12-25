@@ -45,12 +45,14 @@ mod ready;
 mod ring;
 pub mod scanout;
 pub mod seat;
+mod settings;
 pub mod shell;
 pub mod shell_process;
 mod state;
 pub mod surface;
 pub mod sync;
 mod time;
+pub mod wm;
 pub mod xdg;
 
 pub use frame::{FrameRecord, Presented};

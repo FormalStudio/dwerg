@@ -185,6 +185,8 @@ pub struct Dash {
     surface: Option<Surface>,
     /// The app whose menu is open.
     menu: Option<(Item, WindowHandle<Menu>)>,
+    /// Where its tile was when that opened, and whether it was pinned.
+    menu_at: Option<(Bounds<Pixels>, bool)>,
     names: Names,
     /// The size asked for last.
     asked: Size<Pixels>,
@@ -256,11 +258,18 @@ impl Dash {
             scrolled: px(0.),
             surface: None,
             menu: None,
+            menu_at: None,
             names: Names::default(),
             asked: Size::default(),
         };
         dash.know(cx);
         dash
+    }
+
+    /// Has icons of another size at most, and room for those of the style.
+    pub fn set_largest(&mut self, largest: Option<u32>, cx: &mut Context<Self>) {
+        self.largest = largest;
+        self.refresh(cx);
     }
 
     /// The display it is on.
@@ -352,6 +361,16 @@ impl Dash {
                 self.set_keyboard(false, cx);
             }
         }
+        // A menu hangs from the place that its tile had, and the compositor moves no popup that is open. What it
+        // offers for the pin is of when it opened, too.
+        let moves = matches!(&self.menu, Some((Item::App(id), _)) if self.menu_at != self.tile_of(id, cx));
+        if let Some((_, menu)) = self.menu.take_if(|_| moves) {
+            cx.defer(move |cx| {
+                if let Err(error) = menu.update(cx, |_, window, _| window.remove_window()) {
+                    tracing::debug!("the menu went before it was closed: {error}");
+                }
+            });
+        }
         let Some(surface) = self.surface.clone() else { return };
         // The scale is the window's, which can not be read while a window is what called this.
         let dash = cx.weak_entity();
@@ -439,6 +458,16 @@ impl Dash {
         }
     }
 
+    /// The tile of an app from the middle of the display, at the scale of one, and whether it is pinned.
+    fn tile_of(&self, id: &str, cx: &App) -> Option<(Bounds<Pixels>, bool)> {
+        let entries = self.apps.read(cx).entries();
+        let index = entries.iter().position(|entry| entry.id == *id)?;
+        let shape = self.shape(Grid::new(1.), cx);
+        let left = shape.app(index) - shape.size().width / 2.;
+        let tile = Bounds::new(point(left, px(0.)), size(shape.tile(), shape.size().height));
+        Some((tile, entries[index].pinned))
+    }
+
     /// Opens the menu of an app over its tile.
     fn open_menu(&mut self, id: &SharedString, by_key: bool, window: &Window, cx: &mut Context<Self>) {
         let layout = self.layout(window, cx);
@@ -451,19 +480,17 @@ impl Dash {
             Row { label, run: Rc::new(move |cx| apps.update(cx, |apps, cx| apps.take(&id, &offer, cx))) }
         };
         let sections = sections.into_iter().map(|section| section.into_iter().map(row).collect()).collect();
-        let style = Look::of(cx).overview.on(window);
+        let screen = px(self.seen.size.1 as f32);
         let place = Place {
             parent: window.window_handle(),
             over: Bounds::new(point(layout.app(index), px(0.)), size(shape.tile(), shape.size().height)),
             // Between the dash and the search entry, which is as far from the bar as the dash from the edge.
-            room: px(self.seen.size.1 as f32)
-                - style.bar_height()
-                - style.entry_size().height
-                - shape.size().height
-                - MENU_FREE * 4.,
+            room: Box::new(move |style| {
+                screen - style.bar_height() - style.entry_size().height - shape.size().height - MENU_FREE * 4.
+            }),
         };
         let name = self.apps.read(cx).entries()[index].name.clone();
-        match menu::open(place, name, sections, &style, by_key, window, cx) {
+        match menu::open(place, name, sections, |look| &look.overview, by_key, window, cx) {
             Ok(opened) => {
                 let item = Item::App(id.clone());
                 if let Ok(view) = opened.entity(cx) {
@@ -475,6 +502,7 @@ impl Dash {
                     .detach();
                 }
                 self.menu = Some((item, opened));
+                self.menu_at = self.tile_of(id, cx);
                 cx.notify();
             }
             Err(error) => tracing::error!("no menu: {error:#}"),

@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 clap.workspace = true
 dwerg-comp.workspace = true
+dwerg-settings.workspace = true
 dwerg-tty.workspace = true
 tracing-subscriber.workspace = true
 

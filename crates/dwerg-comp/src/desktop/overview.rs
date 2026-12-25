@@ -278,16 +278,17 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, path::Path};
+
     use dwerg_layout::View;
-    use dwerg_settings::{Origin, Settings};
 
     use crate::{ClockKind, Compositor, Options, backend::headless::Headless};
 
     /// The view of the first frame, and how far the overview is open in it.
-    fn begins_in(text: &str) -> (View, Option<f64>) {
-        let (settings, mistakes) = Settings::from_layers([(Origin::User, text.to_owned())], &Settings::default());
-        assert!(mistakes.is_empty(), "{mistakes:?}");
-        let options = Options { settings, clock: ClockKind::Virtual, ..Options::default() };
+    fn begins_in(folder: &Path, text: &str) -> (View, Option<f64>) {
+        let file = folder.join("settings.toml");
+        fs::write(&file, text).unwrap();
+        let options = Options { settings: Some(file), clock: ClockKind::Virtual, ..Options::default() };
         let outputs = ["640x480".parse().unwrap()];
         let mut compositor = Compositor::new(options, |_| Headless::open(&outputs, ClockKind::Virtual)).unwrap();
         let state = compositor.state();
@@ -301,7 +302,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // SAFETY: no other thread of this process runs yet.
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", dir.path()) };
-        assert_eq!(begins_in(""), (View::Desktop, Some(0.)));
-        assert_eq!(begins_in("overview.at-login = true"), (View::Windows, Some(1.)));
+        assert_eq!(begins_in(dir.path(), ""), (View::Desktop, Some(0.)));
+        assert_eq!(begins_in(dir.path(), "overview.at-login = true"), (View::Windows, Some(1.)));
     }
 }
