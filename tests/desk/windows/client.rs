@@ -44,6 +44,9 @@ use wayland_protocols::{
             ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
             ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
         },
+        idle_notify::v1::client::{
+            ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
+        },
         image_capture_source::v1::client::{
             ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
             ext_image_capture_source_v1::ExtImageCaptureSourceV1,
@@ -69,6 +72,9 @@ use wayland_protocols::{
         fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        idle_inhibit::zv1::client::{
+            zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
         },
         keyboard_shortcuts_inhibit::zv1::client::{
             zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
@@ -294,6 +300,12 @@ impl App {
     /// Whether a global is announced to it.
     pub fn sees(&self, interface: &str) -> bool {
         self.heard.globals.iter().any(|global| global.1 == interface)
+    }
+
+    /// How many of a global are there.
+    pub fn count(&self, interface: &str) -> usize {
+        let there = |global: &&(u32, String, u32)| global.1 == interface && !self.heard.removed.contains(&global.0);
+        self.heard.globals.iter().filter(there).count()
     }
 
     /// Binds the output with this number in the order they were announced in, whether it is still there or not.
@@ -754,6 +766,10 @@ keep! {
     WpCommitTimingManagerV1,
     WpContentTypeManagerV1,
     WpContentTypeV1,
+    ZwpIdleInhibitManagerV1,
+    ZwpIdleInhibitorV1,
+    ExtIdleNotifierV1,
+    ExtIdleNotificationV1,
     WpCursorShapeDeviceV1,
     WpCursorShapeManagerV1,
     WpFifoManagerV1,

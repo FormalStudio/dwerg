@@ -103,6 +103,41 @@ fn every_window_is_where_it_was_when_the_displays_are_the_first_ones_again() {
 }
 
 #[test]
+fn a_window_that_was_put_on_a_third_display_belongs_there() {
+    // Its workspace ends with its display, so that it is the window that has a home.
+    let mut desktop = common::desktop(3, common::rules(Count::Dynamic, Displays::Primary));
+    desktop.apply(Command::AddWindow(NewWindow { output: Some(o(2)), ..window(1) }));
+    common::connect(&mut desktop, &[1, 3]);
+    assert!(row(&desktop, 1).contains(&desktop.window(w(1)).unwrap().workspace));
+    let there = common::output(3).rect;
+    let rect = Rect::new(there.x + 100., 100., 800., 600.);
+    desktop.apply(Command::SetRect { window: w(1), rect });
+    common::connect(&mut desktop, &[1, 2, 3]);
+    assert_eq!(desktop.window(w(1)).unwrap().rect, rect);
+    assert!(row(&desktop, 3).contains(&desktop.window(w(1)).unwrap().workspace));
+}
+
+/// Only the primary display keeps its workspaces when the others go, so those of two end at once.
+#[test]
+fn each_workspace_that_ended_comes_back_as_it_was_laid_out() {
+    let tiling = Tiling { layout: &Dwindle, ..Tiling::default() };
+    let mut desktop = common::desktop(3, Rules { displays: Displays::Primary, tiling, ..Rules::default() });
+    for raw in 1..=4_u32 {
+        desktop.apply(Command::AddWindow(NewWindow { output: Some(o(1 + raw.div_ceil(2))), ..window(raw) }));
+    }
+    let sides = Edges { right: true, ..NONE };
+    pull(&mut desktop, 1, sides, 1920. + 500., 500.);
+    pull(&mut desktop, 3, sides, 2. * 1920. + 700., 500.);
+    // The workspaces are others then.
+    let places = |desktop: &Desktop| all(desktop).into_iter().map(|(id, _, rect, order)| (id, rect, order)).collect();
+    let was: Vec<_> = places(&desktop);
+    common::connect(&mut desktop, &[1]);
+    assert!(places(&desktop) != was);
+    common::connect(&mut desktop, &[1, 2, 3]);
+    assert_eq!(places(&desktop), was);
+}
+
+#[test]
 fn a_layout_changed_with_ten_windows_and_back_leaves_every_one_where_it_was() {
     for (one, other) in [(&Free as &'static dyn Layout, &Dwindle as &'static dyn Layout), (&Dwindle, &Scrolling)] {
         for (one, other) in [(one, other), (other, one), (&Free, &Scrolling)] {

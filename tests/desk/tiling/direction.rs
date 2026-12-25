@@ -37,6 +37,18 @@ fn the_focus_goes_to_the_tile_on_a_side_and_from_the_last_one_to_the_display() {
 }
 
 #[test]
+fn no_key_leads_to_a_display_that_is_dark() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "dwindle", 1);
+    tiles.desk.control(&Command::Lose { output: 2 });
+    for shortcut in ["Super+Right", "Super+Shift+Right", "Super+Ctrl+Shift+Right"] {
+        press(&tiles.desk, &keys(&shortcut.parse().unwrap()));
+        tiles.answer();
+        assert_eq!(tiles.desk.report().outputs.len(), 2, "{shortcut} does not end the wait");
+        assert_eq!((focus(&tiles), place(&tiles.desk, 1)[0]), (1, 0.), "{shortcut}");
+    }
+}
+
+#[test]
 fn a_window_moves_past_a_tile_and_then_to_the_display() {
     let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "scrolling", 2);
     assert_eq!(spots(&tiles, 2), [(0., 0.), (640., 0.)]);

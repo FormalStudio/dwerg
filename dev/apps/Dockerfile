@@ -4,6 +4,7 @@ ARG BASE
 FROM ${BASE}
 RUN pacman -Syu --noconfirm --needed \
       gtk3 gtk4 python-gobject python-pyqt6 qt6-wayland chromium electron firefox ghostty wl-clipboard \
+      libadwaita xdg-desktop-portal xdg-desktop-portal-gtk \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
 # An input method with an engine that composes. The one for Pinyin would bring all of Qt's web engine.
 RUN pacman -Syu --noconfirm --needed fcitx5 fcitx5-anthy \

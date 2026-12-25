@@ -225,7 +225,7 @@ fn an_overlay_finds_the_game_and_follows_it_to_another_output() {
     first.layer.destroy();
     let second = bare(&discord, Some(&discord.outputs[1]), Layer::Overlay);
     show(&mut discord, &second, (100, 100), RED);
-    desk.frame();
+    desk.advance(Duration::from_millis(200));
     assert_eq!([desk.capture(2).at(400, 300), desk.capture(2).at(100, 100)], [RED, BLUE].map(rgba));
 
     // An output that it learns of later has the game on it as well.

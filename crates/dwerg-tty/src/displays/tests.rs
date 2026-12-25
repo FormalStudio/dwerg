@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, btree_map};
 
 use smithay::reexports::drm::control::from_u32;
 
@@ -14,6 +14,8 @@ struct Fake {
     overlaid: bool,
     /// It has a frame that was not seen yet.
     flies: bool,
+    /// It has what it is to be lit with.
+    first: bool,
 }
 
 impl Pipe for Fake {
@@ -31,6 +33,10 @@ impl Pipe for Fake {
 
     fn goes_dark(&mut self) {
         self.overlaid = false;
+    }
+
+    fn forget_first(&mut self) {
+        self.first = false;
     }
 }
 
@@ -112,6 +118,8 @@ struct World {
     unclear: bool,
     /// What the compositor was told last of each display it knows.
     lit: BTreeMap<OutputId, bool>,
+    /// The displays that the compositor was told of and does not know yet, and whether it has answered.
+    coming: BTreeMap<OutputId, bool>,
     told: Vec<String>,
 }
 
@@ -149,6 +157,7 @@ impl World {
             lights_new: true,
             unclear: false,
             lit: BTreeMap::new(),
+            coming: BTreeMap::new(),
             told: Vec::new(),
         }
     }
@@ -209,6 +218,8 @@ impl World {
                 let id = self.displays.on(connector).unwrap().id;
                 self.check(self.wishes[&socket(connector)].0, "it lights a display that is to stay dark");
                 self.check(self.displays.shows(id), "an old picture may be seen on it, and nobody says so");
+                let ready = self.displays.on(connector).is_some_and(|screen| std::mem::take(&mut screen.first));
+                self.check(ready || self.lit.contains_key(&id), "a new one is lit without its first picture");
                 Doing::Light(connector)
             }
             Step::Darken { connector, unseen } => {
@@ -306,6 +317,7 @@ impl World {
                                 home: true,
                                 overlaid: false,
                                 flies: false,
+                                first: false,
                             },
                             mode,
                         )),
@@ -415,9 +427,27 @@ impl World {
             let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
             self.lit.retain(|id, _| known.contains(id));
             for id in known {
-                self.lit.entry(id).or_insert(true);
+                let asked = self.coming.remove(&id);
+                if let btree_map::Entry::Vacant(new) = self.lit.entry(id) {
+                    new.insert(true);
+                    let dark = !self.displays.shows(id);
+                    self.check(dark || asked == Some(true), "a display is lit that nobody has heard of");
+                }
                 for wish in self.wishes.values_mut().filter(|wish| wish.2 == Some(id)) {
                     wish.1 = false;
+                }
+            }
+        }
+        for news in self.displays.take_news() {
+            self.note(format!("{news:?}"));
+            match news {
+                News::Comes(id) => {
+                    self.check(!self.lit.contains_key(&id), "one comes that is there");
+                    self.coming.insert(id, false);
+                }
+                News::StaysAway(id) => {
+                    let named = self.coming.remove(&id).is_some();
+                    self.check(named, "one stays away that nobody has heard of");
                 }
             }
         }
@@ -429,11 +459,35 @@ impl World {
         }
     }
 
+    /// The compositor has the first picture of a display, or of all.
+    fn answer_for(&mut self, all: bool) {
+        for (id, answered) in &mut self.coming {
+            if !*answered && (all || self.dice.one_in(2)) {
+                *answered = true;
+                self.told.push(format!("{id:?} is ready"));
+                self.displays.ready(*id).into_iter().for_each(|screen| screen.first = true);
+            }
+        }
+    }
+
+    /// The session is locked, and what was drawn before is drawn again.
+    fn lock(&mut self) {
+        self.note("locked".into());
+        self.displays.lock();
+        let old = self.displays.screens().any(|screen| screen.first);
+        self.check(!old, "a picture from before the lock is kept");
+        for id in self.coming.iter().filter(|(_, answered)| **answered).map(|(id, _)| *id) {
+            self.displays.ready(id).into_iter().for_each(|screen| screen.first = true);
+        }
+    }
+
     /// Something happens.
     fn event(&mut self) {
         let before = self.sockets;
-        match self.dice.below(17) {
+        match self.dice.below(20) {
             16 => self.wish(),
+            17 | 18 => self.answer_for(false),
+            19 => self.lock(),
             0 => self.replug(),
             1 => {
                 self.away = !self.away;
@@ -515,6 +569,8 @@ impl World {
             let connector = self.displays.entries.iter().find_map(on);
             self.note(format!("seen on {connector:?}"));
             connector.into_iter().for_each(|connector| self.displays.seen(connector));
+            let kept = self.displays.known().any(|screen| screen.first);
+            self.check(!kept, "a first picture is kept that will never be shown");
         }
         // The other kind of picture that is seen.
         if !self.away {
@@ -531,6 +587,12 @@ impl World {
     fn look_at_all(&mut self) {
         self.hear();
         let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
+        self.check(
+            !self.away || self.coming.is_empty(),
+            "one is still said to come while another session has the card",
+        );
+        let gone = |id: &&OutputId| !self.displays.entries.values().any(|entry| entry.id == Some(**id));
+        self.check(!self.coming.keys().any(|id| gone(&id)), "one is still said to come that is gone");
         self.check(known.iter().collect::<BTreeSet<_>>().len() == known.len(), "two displays have the same number");
         self.waits.retain(|id| known.contains(id));
         for (at, id) in &self.staying {
@@ -576,6 +638,7 @@ impl World {
                 self.displays.lit_mut(id).into_iter().for_each(|screen| screen.overlaid = false);
             }
             self.come_home();
+            self.answer_for(true);
             self.begin();
             self.finish();
             self.seen();
@@ -584,6 +647,7 @@ impl World {
         let begins = self.begin();
         self.check(!begins, "it does not come to rest");
         self.check(self.waits.is_empty(), "the compositor waits for a frame that nobody tells it of");
+        self.check(self.coming.is_empty(), "the compositor waits for a display that does not come");
         let lit = |at: usize| self.displays.entries.get(&handle(at).into()).map(|entry| &entry.place);
         let mut dark = 0;
         for at in 0..SOCKETS {
@@ -642,6 +706,8 @@ fn a_card_that_is_gone_is_not_asked_again() {
         world.begin();
         world.finish();
         world.seen();
+        world.hear();
+        world.answer_for(true);
     }
     world.displays.stirred();
     assert!(world.begin());

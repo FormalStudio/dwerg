@@ -82,6 +82,12 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
+        let wakes = self.lands_unseen(&event);
+        // The kernel and libinput let go of things as well.
+        if !matches!(event, E::KeyLost { .. } | E::ButtonLost { .. } | E::TouchCancelled) {
+            self.touched();
+        }
+        let Some(event) = self.without_wake(event, wakes) else { return };
         // These are added up for an app that is behind, and what comes after them waits for none of that.
         if !matches!(
             &event,
@@ -95,7 +101,12 @@ impl State {
         }
         // Without a wildcard: whoever adds a kind says here what it means for Super.
         match &event {
-            E::Key { key, pressed: true } => self.key_goes_down(*key),
+            E::Key { key, pressed: true } => {
+                self.key_goes_down(*key);
+                if wakes {
+                    self.super_used();
+                }
+            }
             // Letting go of Super is what ends the tap. A hand that rests on the mouse moves it without meaning to.
             E::Key { pressed: false, .. } | E::PointerTo(_) | E::PointerBy { .. } => {}
             // So does one with a pen in it, and only what that touches is meant.
@@ -127,10 +138,17 @@ impl State {
         if !matches!(event, E::Key { pressed: true, .. }) {
             self.input.waiting.note(&event, false, now);
         }
+        if matches!(event, E::PointerTo(_) | E::PointerBy { .. } | E::Button { pressed: true, .. } | E::Scroll(_)) {
+            self.pointer_is_aimed();
+        }
         match event {
             E::Key { key, pressed } => {
+                if pressed {
+                    self.key_is_aimed(key);
+                }
                 let ours = self.key(key, pressed);
                 if pressed {
+                    self.key_was_aimed();
                     self.input.waiting.note(&event, ours, now);
                 }
             }

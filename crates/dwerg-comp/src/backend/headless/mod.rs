@@ -180,7 +180,8 @@ impl Screen {
         let (output, device, free, needs) = (self.info.id, self.info.device, self.shown_at, latch::MARGIN);
         let margin = if begins == Begins::Ahead && self.vrr { latch::ahead(self.period()) } else { needs };
         let (usual, at_once) = (thread + gpu, begins == Begins::AtOnce);
-        let job = Job { output, device, pace, pending: None, free, thread, gpu, usual, needs, margin, at_once };
+        let (pending, gives_way) = (None, false);
+        let job = Job { output, device, pace, pending, free, thread, gpu, usual, needs, margin, at_once, gives_way };
         (!self.vrr || self.shown_at <= now).then_some(job)
     }
 }
@@ -189,6 +190,12 @@ impl Screen {
 pub struct Headless {
     renderer: Renderer,
     screens: BTreeMap<OutputId, Screen>,
+    /// Those without a link.
+    lost: BTreeMap<OutputId, Screen>,
+    /// Those that are not lit yet, and whether they have what they are lit with.
+    coming: BTreeMap<OutputId, (Screen, bool)>,
+    /// Every answer there was for one of them, and whether it was a picture.
+    pub answers: Vec<(OutputId, bool)>,
     /// The number of the last output.
     last: u32,
     clock: ClockKind,
@@ -212,6 +219,9 @@ impl Headless {
         let mut headless = Self {
             renderer: Renderer::software()?,
             screens: BTreeMap::new(),
+            lost: BTreeMap::new(),
+            coming: BTreeMap::new(),
+            answers: Vec::new(),
             last: 0,
             clock,
             busy: Busy::default(),
@@ -229,6 +239,14 @@ impl Headless {
 
     /// Adds an output, before [`State::set_outputs`](crate::State::set_outputs).
     pub fn connect(&mut self, output: &HeadlessOutput) -> Result<(), BackendError> {
+        let screen = self.make(output)?;
+        let id = screen.info.id;
+        self.screens.insert(id, screen);
+        self.power(id, self.lights_new);
+        Ok(())
+    }
+
+    fn make(&mut self, output: &HeadlessOutput) -> Result<Screen, BackendError> {
         self.last += 1;
         let number = self.last;
         let id = OutputId::new(number).ok_or_else(|| BackendError::Unavailable("too many outputs".into()))?;
@@ -249,7 +267,7 @@ impl Headless {
         let [draw_at, shown_at, flipped_at] = [Time::ZERO; 3];
         let HeadlessOutput { vrr, steps, late, hangs, takes, fails, holds, passes, stays, .. } = *output;
         let (given, on, locks) = (0, true, false);
-        let screen = Screen {
+        Ok(Screen {
             info,
             target,
             vrr,
@@ -267,19 +285,71 @@ impl Headless {
             shown_at,
             flipped_at,
             on,
-        };
-        self.screens.insert(id, screen);
-        self.power(id, self.lights_new);
-        Ok(())
+        })
+    }
+
+    /// Finds an output that is to be lit, for [`State::output_comes`](crate::State::output_comes).
+    pub fn come(&mut self, output: &HeadlessOutput) -> Result<OutputInfo, BackendError> {
+        let screen = self.make(output)?;
+        let info = screen.info.clone();
+        self.coming.insert(info.id, (screen, false));
+        Ok(info)
+    }
+
+    /// The same with one that was lost.
+    pub fn come_back(&mut self, output: OutputId) -> Option<OutputInfo> {
+        let screen = self.lost.remove(&output)?;
+        let info = screen.info.clone();
+        self.coming.insert(output, (screen, false));
+        Some(info)
+    }
+
+    /// One that is to be lit takes only this size, and what was drawn for it is void.
+    pub fn refuse(&mut self, output: OutputId, size: (i32, i32)) -> Result<OutputInfo, BackendError> {
+        let target = self.renderer.offscreen(size)?;
+        let (screen, ready) = self.coming.get_mut(&output).ok_or(BackendError::NoOutput(output))?;
+        (screen.info.size, screen.target, *ready) = (size, target, false);
+        Ok(screen.info.clone())
+    }
+
+    /// One that is to be lit does not come. It can come back.
+    pub fn stay_away(&mut self, output: OutputId) {
+        if let Some((screen, _)) = self.coming.remove(&output) {
+            self.lost.insert(output, screen);
+        }
+    }
+
+    /// One that is to be lit is lit, if it has an answer.
+    pub fn is_lit(&mut self, output: OutputId) -> bool {
+        let lit = self.coming.extract_if(.., |id, (_, ready)| *id == output && *ready).next();
+        let there = lit.is_some();
+        self.screens.extend(lit.map(|(id, (screen, _))| (id, screen)));
+        there
     }
 
     /// Takes an output away, before [`State::set_outputs`](crate::State::set_outputs).
     pub fn disconnect(&mut self, output: OutputId) {
         self.screens.remove(&output);
+        self.lost.remove(&output);
+    }
+
+    /// The link of an output drops, before [`State::set_outputs`](crate::State::set_outputs).
+    pub fn lose(&mut self, output: OutputId) {
+        if let Some(screen) = self.screens.remove(&output) {
+            self.lost.insert(output, screen);
+        }
+    }
+
+    /// It is there again, as the same monitor.
+    pub fn find(&mut self, output: OutputId) {
+        if let Some(screen) = self.lost.remove(&output) {
+            self.screens.insert(output, screen);
+        }
     }
 
     fn screen(&mut self, output: OutputId) -> Result<(&mut Renderer, &mut Screen), BackendError> {
-        let screen = self.screens.get_mut(&output).ok_or(BackendError::NoOutput(output))?;
+        let coming = self.coming.get_mut(&output).map(|(screen, _)| screen);
+        let screen = self.screens.get_mut(&output).or(coming).ok_or(BackendError::NoOutput(output))?;
         Ok((&mut self.renderer, screen))
     }
 }
@@ -406,6 +476,18 @@ impl Backend for Headless {
 
     fn lock(&mut self) {
         self.screens.values_mut().for_each(|screen| screen.locks = true);
+        self.coming.values_mut().for_each(|(_, ready)| *ready = false);
+    }
+
+    fn light(&mut self, output: OutputId, first: Option<&Frame>) {
+        self.answers.push((output, first.is_some()));
+        let Some((screen, ready)) = self.coming.get_mut(&output) else { return };
+        (*ready, screen.locks) = (true, true);
+        if let Some(frame) = first
+            && let Err(error) = self.renderer.draw(frame, &mut screen.target)
+        {
+            tracing::error!(%error, "a first picture was not drawn");
+        }
     }
 
     fn power(&mut self, output: OutputId, on: bool) {

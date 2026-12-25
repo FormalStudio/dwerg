@@ -58,7 +58,7 @@ impl State {
     }
 
     /// Whether what a window does is seen on the desktop, when it is not minimized.
-    fn has_effects(&self, id: WindowId) -> bool {
+    pub(super) fn has_effects(&self, id: WindowId) -> bool {
         let layout = self.desktop.layout();
         let active = self.window_output(id).and_then(|output| layout.active_workspace(output));
         let here = layout.window(id).is_some_and(|window| window.state.sticky || Some(window.workspace) == active);
@@ -80,6 +80,7 @@ impl State {
 
     /// A window is about to be gone. Its last pictures go by and by.
     pub(crate) fn window_closes(&mut self, id: WindowId, root: &WlSurface) {
+        self.forget_size(id);
         let layout = self.desktop.layout();
         let window = layout.window(id).filter(|_| self.has_effects(id) && layout.is_visible(id));
         let Some((rect, dialog)) = window.map(|window| (window.rect, window.parent.is_some())) else { return };
@@ -122,11 +123,17 @@ impl State {
             let output = self.window_output(id).and_then(|output| self.outputs.rect(output));
             let Some((window, output)) = self.desktop.layout().window(id).zip(output) else { continue };
             let rect = window.rect;
+            // It can have got another size meanwhile.
+            if !minimized && self.waits_for_picture(id) {
+                self.stretch_until_answered(id, self.moment());
+            }
             // One as large as its output only fades.
             let away = if rect.size() == output.size() || self.settings.motion.reduced {
                 Pose::GONE
             } else {
-                Pose { size: (0., 0.), by: (output.x - rect.x, output.y - rect.y), opacity: 1. }
+                // It is in what is stretched.
+                let (across, down) = self.desktop.stretch_of(id);
+                Pose { size: (0., 0.), by: ((output.x - rect.x) / across, (output.y - rect.y) / down), opacity: 1. }
             };
             let (from, to) = match minimized {
                 _ if !self.has_effects(id) => (Some(Pose::OWN), Pose::OWN),

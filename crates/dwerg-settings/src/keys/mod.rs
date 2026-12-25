@@ -182,6 +182,59 @@ impl Action {
         self.row().map_or(Works::OnWindows, |row| row.works)
     }
 
+    /// Whether it does something to the window in use, or to its place.
+    pub fn is_for_a_window(self) -> bool {
+        match self {
+            Self::Close
+            | Self::Minimise
+            | Self::Maximise
+            | Self::Restore
+            | Self::Unmaximise
+            | Self::ToggleMaximised
+            | Self::Fullscreen
+            | Self::Move
+            | Self::Resize
+            | Self::WindowMenu
+            | Self::Tile(_)
+            | Self::TileCorner(_)
+            | Self::Float
+            | Self::MoveTo(_)
+            | Self::ToDisplay(_)
+            | Self::IntoColumn(_)
+            | Self::NextSize
+            | Self::PreviousSize
+            | Self::ToWorkspace(_)
+            | Self::ToWorkspaceNext
+            | Self::ToWorkspacePrevious
+            | Self::ToWorkspaceFirst
+            | Self::ToWorkspaceLast => true,
+            Self::Overview
+            | Self::Apps
+            | Self::OverviewNext
+            | Self::OverviewPrevious
+            | Self::Surface(_)
+            | Self::Tell(_)
+            | Self::Lock
+            | Self::Switch { .. }
+            | Self::ChooseLayout
+            | Self::Focus(_)
+            | Self::Displays
+            | Self::Workspace(_)
+            | Self::WorkspaceNext
+            | Self::WorkspacePrevious
+            | Self::WorkspaceFirst
+            | Self::WorkspaceLast
+            | Self::InputNext
+            | Self::InputPrevious
+            | Self::RestoreShortcuts
+            | Self::StopInputCapture
+            | Self::RotationLock
+            | Self::Zoom
+            | Self::ZoomIn
+            | Self::ZoomOut => false,
+        }
+    }
+
     /// Whether it is done again and again while its key is held.
     pub fn repeats(self) -> bool {
         let steps = ["volume-up", "volume-down", "brightness-up", "brightness-down", "keyboard-light-up"];

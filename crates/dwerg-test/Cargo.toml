@@ -20,6 +20,12 @@ name = "apps"
 path = "../../tests/apps/main.rs"
 test = false
 
+# Only by its name, with `just film`: in the image of the apps as well.
+[[test]]
+name = "film"
+path = "../../tests/film/main.rs"
+test = false
+
 [dependencies]
 dwerg-comp = { workspace = true, features = ["test-control"] }
 dwerg-protocol = { workspace = true, features = ["client"] }
@@ -38,6 +44,7 @@ wayland-protocols-misc = { workspace = true, features = ["client"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 
 [dev-dependencies]
+image.workspace = true
 libc.workspace = true
 dwerg-settings.workspace = true
 x11rb.workspace = true

@@ -1,16 +1,18 @@
 //! A user's GNOME: a home with themes, and a `dconf`. That is a script, or with `DWERG_DCONF=real` the real one on a bus of
 //! its own, as `just gnome` runs these tests.
 
+mod program;
+
 use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
     io::{BufRead, BufReader},
-    os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command, Stdio},
 };
 
+use program::program;
 use tempfile::TempDir;
 
 const FOLDER: &str = "/org/gnome/desktop/";
@@ -18,11 +20,6 @@ const FOLDER: &str = "/org/gnome/desktop/";
 pub struct Gnome {
     dir: TempDir,
     bus: Option<Child>,
-}
-
-fn program(path: PathBuf, text: &str) {
-    fs::write(&path, text).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// The lines of a dump, each with its folder.
@@ -62,7 +59,7 @@ impl Gnome {
             fs::create_dir_all(path(name)).unwrap();
         }
         if std::env::var_os("DWERG_DCONF").is_none() {
-            program(path("dconf"), include_str!("dconf.sh"));
+            program(&path("dconf"), include_str!("dconf.sh"));
             for (key, value) in site {
                 let file = path("site").join(format!("{}{key}", &FOLDER[1..]));
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -91,7 +88,7 @@ impl Gnome {
         BufReader::new(bus.stdout.take().unwrap()).read_line(&mut address).unwrap();
         let here = dir.path().display();
         program(
-            path("dconf"),
+            &path("dconf"),
             &format!(
                 "#!/bin/sh\necho \"$*\" >>{here}/log\n\
                  export HOME={here}/home XDG_CONFIG_HOME={here}/config XDG_RUNTIME_DIR={here}/run\n\
@@ -200,14 +197,21 @@ impl Gnome {
         fs::write(self.dir.path().join("state/dwerg/gnome-before.toml"), text.replace(old, new)).unwrap();
     }
 
+    fn rename(&self, from: &str, to: &str) {
+        for end in ["", ".text"] {
+            let [from, to] = [from, to].map(|name| self.dir.path().join(format!("{name}{end}")));
+            fs::rename(from, to).unwrap();
+        }
+    }
+
     /// From now on `dconf` does this for each write.
     fn writes(&self, what: &str) {
         let dconf = self.dir.path().join("dconf");
-        fs::rename(&dconf, self.dir.path().join("dconf-whole")).unwrap();
+        self.rename("dconf", "dconf-whole");
         let text = format!(
             "#!/bin/sh\nhere=$(dirname \"$0\")\n[ \"$1\" != load ] || {{ {what}; }}\nexec \"$here/dconf-whole\" \"$@\"\n"
         );
-        program(dconf, &text);
+        program(&dconf, &text);
     }
 
     /// From now on it never ends when it writes.
@@ -221,7 +225,7 @@ impl Gnome {
     }
 
     pub fn repair(&self) {
-        fs::rename(self.dir.path().join("dconf-whole"), self.dir.path().join("dconf")).unwrap();
+        self.rename("dconf-whole", "dconf");
     }
 }
 

@@ -16,3 +16,6 @@ decisions rest on.
 - Build output stays in `target/`, run artifacts in `artifacts/`. Neither is committed.
 - Never open a window or start a compositor on the owner's own session (the MacBook's or g815's).
   Test headless.
+- The README is for people who come across Dwerg, so it shows what makes them curious and leaves out how it was built. When
+  something lands that a visitor would want to see, film it (`just film`, scenes in `tests/film/films.rs`), give it its place
+  and take out what it replaces. It is no list of all features and no report of progress.

@@ -466,8 +466,10 @@ fn a_window_stays_in_the_hand_when_another_display_goes() {
         desk.control(&Command::Disconnect { output: goes });
         assert_eq!(place(&desk, 1), [to - 50., 300., 300., 200.]);
         desk.control(&Command::PointerBy { x: 20., y: 0. });
-        button(&desk, false);
         assert_eq!(place(&desk, 1)[0], to - 30.);
+        button(&desk, false);
+        // The one that is left begins at 0 once nothing is held.
+        assert_eq!(place(&desk, 1)[0], if goes == 1 { to - 30. - 1280. } else { to - 30. });
     }
 }
 
@@ -485,4 +487,15 @@ fn a_window_that_gets_a_state_by_a_key_is_out_of_the_hand() {
     pointer(&desk, 350., 420.);
     button(&desk, false);
     assert_eq!(place(&desk, 1), [0., 0., 1280., 800.]);
+}
+
+#[test]
+fn a_neighbour_that_never_answers_stays_stretched_for_as_long_as_the_border_is_held() {
+    let desk = Desk::start(&["1280x800"]);
+    let [_one, (mut two, right)] = pulled(&desk);
+    answer(&mut two, &right, GREEN);
+    for wait in [150, 1_000, 1_000] {
+        desk.advance(ms(wait));
+        assert_eq!(border(&desk), (740, 740), "after {wait} ms more");
+    }
 }

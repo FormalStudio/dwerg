@@ -190,6 +190,22 @@ impl Laid {
         before.find(|other| arrangement.contains(**other)).copied().or_else(|| arrangement.windows().first().copied())
     }
 
+    /// Whether the user chose the layout for this workspace.
+    pub(crate) fn is_chosen(&self) -> bool {
+        !self.chosen.is_empty()
+    }
+
+    /// The layout is to be asked again for the windows that it gave no leaf.
+    pub(crate) fn ask_again(&mut self) {
+        self.now.left_out.clear();
+    }
+
+    /// Makes a window one that was never here.
+    pub(crate) fn take_out(&mut self, id: WindowId) {
+        self.order.retain(|other| *other != id);
+        self.now.arrangement.remove(id);
+    }
+
     /// What a window takes along from here.
     fn luggage(&self, window: WindowId) -> Luggage {
         let width = match &self.now.arrangement {
@@ -523,7 +539,11 @@ impl Desktop {
     pub(crate) fn lay_out(&mut self, before: &Self) {
         let touched = self.touched(before);
         let gone: Vec<_> = self.laid.keys().copied().filter(|on| self.workspaces.iter().all(|w| w.id != *on)).collect();
-        let elsewhere = |on: WorkspaceId, id: &WindowId| self.windows.get(id).is_some_and(|w| w.workspace != on);
+        // An arrangement that is back has windows that were elsewhere already.
+        let was = |on: WorkspaceId, id: &WindowId| before.windows.get(id).is_some_and(|w| w.workspace == on);
+        let elsewhere = |on: WorkspaceId, id: &WindowId| {
+            was(on, id) && self.windows.get(id).is_some_and(|window| window.workspace != on)
+        };
         let along: Vec<_> = touched
             .iter()
             .chain(&gone)
@@ -833,6 +853,9 @@ impl Desktop {
         }
         if from != on || free && !matches!(spot, Spot::At(_)) {
             self.leave(id, from);
+        }
+        if free {
+            self.homes.placed(id);
         }
         if from != on {
             // It is in the order of one workspace only, wherever it ends up.
