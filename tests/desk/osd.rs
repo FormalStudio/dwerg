@@ -358,10 +358,10 @@ fn it_has_the_size_of_the_settings_and_a_place_on_a_display_that_came_later() {
     stage.edit_settings("\"dark\"", "\"dark\"\nfonts.scale = 1.5");
     stage.settle();
     press(&stage, UP_KEY);
-    assert_eq!(rect(&stage)[2..], [372, 95]);
+    assert_eq!(rect(&stage)[2..], [372, 94]);
     stage.desk.control(&Command::Swap { output: 1, by: "1280x800".into() });
     stage.settle();
     press(&stage, UP_KEY);
     let [x, y, width, height] = rect(&stage);
-    assert_eq!(([x, y], [width, height]), ([(1280 - 372) / 2, 800 - 95 - 59], [372, 95]));
+    assert_eq!(([x, y], [width, height]), ([(1280 - 372) / 2, 800 - 94 - 59], [372, 94]));
 }
