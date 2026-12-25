@@ -422,7 +422,7 @@ impl State {
             self.seats.swallowed_buttons.insert(button);
             return;
         }
-        if begins && self.window_grabbed(button) {
+        if begins && (self.window_grabbed(button) || self.desktop_pressed(button)) {
             self.seats.swallowed_buttons.insert(button);
             return;
         }

@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use dwerg_anim::{Curve, Motion, Style, Time};
-use dwerg_layout::{OutputId, Point, Rect, WindowId};
+use dwerg_layout::{OutputId, Point, Rect, WindowId, WorkspaceId};
 use dwerg_protocol::server::{
     dwerg_desktop_v1::WindowAction,
     dwerg_shell_v1::Role,
@@ -35,6 +35,8 @@ pub(super) struct Opening {
 
 /// The name of the popup that is the menu of a window.
 const WINDOW_MENU: &str = "window-menu";
+/// The name of the popup that is the menu of the desktop.
+const DESKTOP_MENU: &str = "desktop-menu";
 
 /// A name a key asked for before there was a surface of it.
 #[derive(Clone)]
@@ -372,10 +374,20 @@ impl State {
 
     /// Has the shell make the menu of a window, which opens at this point.
     pub(crate) fn want_menu(&mut self, window: WindowId, can: WindowAction, at: Point, reason: Reason) {
-        self.close_popups(None, Reason::Replaced);
-        self.shell.wanted = Some(Wanted { name: WINDOW_MENU.into(), reason, since: self.now(), at: Some(at) });
+        self.want_popup_at(WINDOW_MENU, at, reason);
         self.shell.menu = Some((window, can));
         self.shell.desktops.iter().for_each(|to| to.window_menu(window.raw(), can));
+    }
+
+    /// Has the shell make the menu of the desktop, for a workspace.
+    pub(crate) fn want_desktop_menu(&mut self, workspace: WorkspaceId, at: Point) {
+        self.want_popup_at(DESKTOP_MENU, at, Reason::Pointer);
+        self.shell.desktops.iter().for_each(|to| to.desktop_menu(workspace.raw()));
+    }
+
+    fn want_popup_at(&mut self, name: &str, at: Point, reason: Reason) {
+        self.close_popups(None, Reason::Replaced);
+        self.shell.wanted = Some(Wanted { name: name.into(), reason, since: self.now(), at: Some(at) });
     }
 
     /// Tells what can be done with the window of the last menu, when that is something else now. The menu may still be open

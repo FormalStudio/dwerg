@@ -343,7 +343,7 @@ Names a person can read: **Free**, **Split**, **Scrolling**. In the file they ar
 * **What a screen reader gets of the popup** was read once, on 25 December 2026: a list box "Window Layout" with the options "Free", "Split" and "Scrolling", each with a click, and one of them selected. The one selected was "Free" after "Scrolling" had been chosen and the key pressed again, as on the screen.
   For that `render` in `crates/dwerg-shell/src/layouts` called `window.activate_a11y()` and wrote `window.debug_a11y_tree_json()` to a file after each frame, with `gpui-pre`'s feature `test-support` turned on in a copy of the repository, during `cargo nextest run -p dwerg-test --test desk -E 'test(/tiling::shown::a_click/)'`. None of that is in the shell: the feature changes how its tasks run.
 * The switch happens at the choice and not while going through the list, so an app gets one new size and not three. All windows go to their new places in one movement.
-* On a workspace with a fixed number the choice is written to `[[workspaces.layout]]` in the user's file. On a dynamic one it lives as long as the workspace.
+* On a workspace with a fixed number the choice is written to `[[workspaces.layout]]` in the user's file, and "As the Display" takes it out again. The choice counts until the file says it; from then on, and as soon as something else is written there by hand, the file does. On a dynamic one it lives as long as the workspace.
 * The pictures come from a design package, in `docs/design/tiling/`: the popup, the cards, the menu, the tile, the mark for a drop, the bar under the strip.
 
 ## Settings
