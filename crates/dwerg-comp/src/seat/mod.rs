@@ -63,8 +63,8 @@ pub struct Seats {
     /// Buttons and fingers whose press closed something, or began a drag, and whose release nobody hears of either.
     swallowed_buttons: BTreeSet<u32>,
     swallowed_fingers: BTreeSet<u32>,
-    /// The fingers that are down, with the serial of that, the place on the desktop and the surface there.
-    fingers: BTreeMap<u32, (Serial, Point, Option<WlSurface>)>,
+    /// The fingers that are down.
+    fingers: BTreeMap<u32, fingers::Down>,
     /// Keys whose press the focused surface did not hear of.
     taken_keys: BTreeSet<u32>,
     /// The client that got the last press, until the keyboard goes to somebody else.
@@ -119,6 +119,10 @@ impl Seats {
 }
 
 impl Seats {
+    pub(crate) fn seat(&self) -> &Seat<State> {
+        &self.seat
+    }
+
     pub(crate) fn pointer_handle(&self) -> Option<PointerHandle<State>> {
         self.seat.get_pointer()
     }
@@ -427,8 +431,7 @@ impl State {
     /// A wheel turned, or two fingers moved.
     pub(crate) fn pointer_axis(&mut self, frame: AxisFrame) {
         let Some(pointer) = self.seats.pointer_handle() else { return };
-        pointer.axis(self, frame);
-        pointer.frame(self);
+        self.send_scroll(&pointer, frame);
     }
 
     /// A key went down or up, with its number from `linux/input-event-codes.h`.

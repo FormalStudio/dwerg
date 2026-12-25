@@ -1,7 +1,7 @@
 //! Keyboards, mice, touchpads and touch screens, as libinput has them: which there are, their settings, and what comes from
 //! them. The rest of the compositor hears of it through the methods that a test calls as well.
 
-use std::ffi::c_int;
+use std::{ffi::c_int, path::Path, time::Duration};
 
 use ::input::{
     AccelProfile, AsRaw as _, Device, DeviceCapability, DeviceConfigError, DeviceConfigResult, DragLockState, Event,
@@ -43,12 +43,36 @@ pub enum NoDevices {
     Loop(#[from] std::io::Error),
 }
 
+/// How soon and for how long devices are opened again that are there and do not answer.
+const AGAIN: Duration = Duration::from_millis(200);
+const PATIENCE: Duration = Duration::from_secs(10);
+
 /// What libinput has open.
 pub(super) struct Devices {
     context: Libinput,
     all: Vec<Device>,
+    /// Another session has them.
+    away: bool,
+    /// Those that were lost and not pulled out, by the names of their nodes, and since when they are tried.
+    lost: Vec<String>,
+    since: Option<Time>,
     /// Goes to another virtual terminal.
     switch: Box<dyn FnMut(i32)>,
+}
+
+impl Devices {
+    /// Whether there are lost ones. What is open again is none, and neither is what was pulled out.
+    fn are_lost(&mut self) -> bool {
+        let is_open = |name: &String| self.all.iter().any(|device| device.sysname() == name);
+        self.lost.retain(|name| !is_open(name) && Path::new("/dev/input").join(name).exists());
+        !self.lost.is_empty()
+    }
+}
+
+/// How long to wait after a try. Twice as long each time, since every try lets go of what is held on the devices that work.
+fn next_wait(tried_for: Duration) -> Option<Duration> {
+    let left = PATIENCE.checked_sub(tried_for).filter(|left| !left.is_zero())?;
+    Some(left.min(tried_for + AGAIN))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,7 +216,14 @@ impl State {
             Ok(PostAction::Continue)
         };
         self.handle.insert_source(source, listen).map_err(|error| std::io::Error::other(error.error))?;
-        self.input.devices = Some(Devices { context, all: Vec::new(), switch: Box::new(switch) });
+        self.input.devices = Some(Devices {
+            context,
+            all: Vec::new(),
+            away: false,
+            lost: Vec::new(),
+            since: None,
+            switch: Box::new(switch),
+        });
         self.read_devices(false);
         self.num_lock_at_start();
         Ok(())
@@ -203,7 +234,9 @@ impl State {
         self.stop_key();
         self.hands_did(HandEvent::TouchCancelled);
         // libinput lets go of each key and button that is down, and ends the gestures.
-        if let Some(devices) = &self.input.devices {
+        if let Some(devices) = &mut self.input.devices {
+            devices.away = true;
+            devices.lost.extend(devices.all.iter().map(|device| device.sysname().to_owned()));
             devices.context.suspend();
         }
         self.read_devices(true);
@@ -212,6 +245,7 @@ impl State {
     /// The seat is this session's again.
     pub fn reopen_devices(&mut self) {
         if let Some(devices) = &mut self.input.devices {
+            devices.away = false;
             // They were opened without the seat if the session began while another one had it, and say nothing then.
             devices.context.suspend();
             if devices.context.resume().is_err() {
@@ -219,6 +253,40 @@ impl State {
             }
         }
         self.read_devices(false);
+        self.look_for_lost_devices();
+    }
+
+    /// Opens the devices again until all are back that were lost. When the terminal is away and back before libseat has
+    /// looked, the kernel has taken them away and libseat tells nothing of it, and logind can refuse one that is asked for
+    /// too early.
+    fn look_for_lost_devices(&mut self) {
+        let now = self.now();
+        let Some(devices) = self.input.devices.as_mut().filter(|devices| !devices.away) else { return };
+        if devices.since.is_none() && devices.are_lost() {
+            devices.since = Some(now);
+            self.after(AGAIN, Self::reopen_lost_devices);
+        }
+    }
+
+    fn reopen_lost_devices(&mut self) {
+        let now = self.now();
+        let Some(devices) = &mut self.input.devices else { return };
+        let Some(since) = devices.since.take().filter(|_| !devices.away && devices.are_lost()) else { return };
+        let Some(wait) = next_wait(now - since) else {
+            let lost = std::mem::take(&mut devices.lost);
+            return tracing::error!(?lost, "devices do not come back");
+        };
+        tracing::warn!(lost = ?devices.lost, "devices are opened again");
+        // Set meanwhile, so that this try does not begin the row anew.
+        devices.since = Some(since);
+        self.close_devices();
+        self.reopen_devices();
+        let Some(devices) = &mut self.input.devices else { return };
+        if devices.are_lost() {
+            self.after(wait, Self::reopen_lost_devices);
+        } else {
+            devices.since = None;
+        }
     }
 
     pub(super) fn switch_terminal(&mut self, to: i32) {
@@ -258,6 +326,12 @@ impl State {
             self.device_said(event, lost);
         }
         self.input.at = None;
+        if !all_go && !gone.is_empty() {
+            if let Some(devices) = &mut self.input.devices {
+                devices.lost.extend(gone.iter().map(|device| device.sysname().to_owned()));
+            }
+            self.look_for_lost_devices();
+        }
     }
 
     fn device_said(&mut self, event: Event, lost: bool) {
@@ -421,3 +495,19 @@ impl State {
 
 /// libinput's own limit for the factor of a flat profile.
 const SLOWEST: f64 = 0.005;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices_that_do_not_come_back_are_tried_five_times_in_ten_seconds() {
+        let mut tried_for = AGAIN;
+        let mut tries = 0;
+        while let Some(wait) = next_wait(tried_for) {
+            tried_for += wait;
+            tries += 1;
+        }
+        assert_eq!((tries, tried_for), (5, PATIENCE));
+    }
+}

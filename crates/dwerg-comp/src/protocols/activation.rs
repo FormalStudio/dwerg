@@ -79,14 +79,17 @@ impl State {
         }
     }
 
+    fn is_shell(&self, client: &ClientId) -> bool {
+        let data = self.display.backend_handle().get_client_data(client.clone()).ok();
+        data.as_ref().and_then(|data| data.downcast_ref()).is_some_and(|data: &ClientState| data.kind == Kind::Shell)
+    }
+
     /// Whether the user is using a client: it has the keyboard, or was pressed on last and the serial it gives is of that.
     fn is_in_use(&self, client: &ClientId, serial: Option<Serial>) -> bool {
-        let data = self.display.backend_handle().get_client_data(client.clone()).ok();
-        // The shell can give any window the focus, so its word is enough.
-        let kind = data.as_ref().and_then(|data| data.downcast_ref::<ClientState>()).map(|data| &data.kind);
         let focus = self.keyboard_focus().and_then(|surface| surface.client());
         let pressed = self.pressed().filter(|pressed| pressed.client.as_ref() == Some(client));
-        kind == Some(&Kind::Shell)
+        // The shell can give any window the focus, so its word is enough.
+        self.is_shell(client)
             || focus.is_some_and(|focus| focus.id() == *client)
             || pressed.zip(serial).is_some_and(|(pressed, serial)| serial.is_no_older_than(&pressed.first))
     }
@@ -136,7 +139,11 @@ impl XdgActivationHandler for State {
             self.protocols.activation.state.remove_token(&token);
             self.client_started(client.id(), then);
             self.show(View::Desktop);
-            self.apply(Command::ActivateWindow(window));
+            if data.client_id.as_ref().is_none_or(|client| self.is_shell(client)) {
+                self.apply(Command::ActivateWindow(window));
+            } else {
+                self.apply_for_an_app(Command::ActivateWindow(window));
+            }
         } else {
             self.ask_for_attention(window);
         }

@@ -303,7 +303,7 @@ impl State {
             let output = self.window_output(window);
             let over = self.client_of(window).is_none_or(|own| self.is_over_another(&own, by.as_ref(), output));
             if stays && !over {
-                self.apply(Command::ActivateWindow(window));
+                self.apply_for_an_app(Command::ActivateWindow(window));
             } else {
                 self.ask_for_attention(window);
             }

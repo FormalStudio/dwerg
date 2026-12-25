@@ -19,6 +19,20 @@ pub const CLEAR: &str = "Clear";
 /// An app that says neither its name nor its id.
 pub const UNKNOWN_APP: &str = "Unknown App";
 
+/// The dialog that asks whether an app may have all keys.
+pub const ALL_KEYS: &str = "Allow Use of All Keys?";
+pub const ALLOW: &str = "Allow";
+pub const DENY: &str = "Deny";
+
+/// `way_back` is the shortcut that ends it. Without one there are the keys that nothing can take.
+pub fn all_keys(way_back: &str) -> SharedString {
+    let back = match way_back {
+        "" => "No shortcut is set to get them back. Ctrl+Alt+F3 always takes you out of it.".into(),
+        keys => format!("Press {keys} to get your shortcuts back."),
+    };
+    format!("This app wants to get every key you press, including desktop shortcuts. {back}").into()
+}
+
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()
 }
