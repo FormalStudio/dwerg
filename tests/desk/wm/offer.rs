@@ -148,6 +148,13 @@ fn whatever_else_the_user_does_ends_it() {
     stage.with_super(RIGHT);
     assert_eq!(place(&stage.desk, 4), [640., 0., 640., 800.], "another shortcut does what it does");
     assert_eq!(stage.shown(), Some([220., 380., 200., 40.]), "and has other room beside it");
+    key(&stage.desk, SUPER, true);
+    for (side, there) in [(LEFT, 0.), (RIGHT, 640.)] {
+        tap(&stage.desk, side);
+        assert_eq!(place(&stage.desk, 4), [there, 0., 640., 800.], "without letting go of Super");
+        assert!(stage.shown().is_some());
+    }
+    key(&stage.desk, SUPER, false);
     window_at(&stage.desk, &mut stage.app, "e", (300., 300.), (100, 100), BLUE);
     assert_eq!(stage.shown(), None);
 }
