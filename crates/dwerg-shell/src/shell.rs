@@ -6,10 +6,11 @@ use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 use crate::{
     apps::Apps,
     dash::{self, Dash, Typed},
+    desktop_menu::DesktopMenu,
     hanging::Hanging,
-    layouts::{self, Layouts},
+    layouts::{self, Layouts, Saves},
     look::Look,
-    model::{Action, Desktop, MenuOf, Wanted},
+    model::{Action, Desktop, MenuOf, MenuOfDesktop, SaveLayout, Wanted},
     panel::{self, Items, Panel, Shown},
     previews::{self, Previews},
     question::{self, Ask},
@@ -31,6 +32,7 @@ pub struct Shell {
     search: Option<Entity<Search>>,
     layouts: Option<Entity<Layouts>>,
     window_menu: Entity<WindowMenu>,
+    desktop_menu: Entity<DesktopMenu>,
     question: Option<Entity<Ask>>,
     switcher: Option<Entity<Switcher>>,
     _hanging: Entity<Hanging>,
@@ -42,6 +44,9 @@ impl Shell {
     pub fn start(settings: Settings, file: Option<PathBuf>, shown: Shown, cx: &mut App) -> Entity<Self> {
         Look::set(&settings, cx);
         let desktop = shown.desktop.clone();
+        let saves = cx.new(|_| Saves::new(file.clone()));
+        cx.subscribe(&desktop, move |_, layout: &SaveLayout, cx| saves.update(cx, |saves, cx| saves.save(layout, cx)))
+            .detach();
         let apps = Apps::start(&settings.dock, file, desktop.clone(), cx);
         let hanging = cx.new(|cx| Hanging::new(desktop.clone(), apps.clone(), cx));
         let shell = cx.new(|cx| Self {
@@ -54,6 +59,7 @@ impl Shell {
             search: None,
             layouts: None,
             window_menu: cx.new(WindowMenu::new),
+            desktop_menu: cx.new(DesktopMenu::new),
             question: None,
             switcher: None,
             _hanging: hanging,
@@ -70,7 +76,20 @@ impl Shell {
         let asked = shell.clone();
         cx.subscribe(&desktop, move |_, of: &MenuOf, cx| asked.update(cx, |shell, cx| shell.open_window_menu(*of, cx)))
             .detach();
+        let asked = shell.clone();
+        cx.subscribe(&desktop, move |_, of: &MenuOfDesktop, cx| {
+            asked.update(cx, |shell, cx| shell.open_desktop_menu(*of, cx));
+        })
+        .detach();
         shell
+    }
+
+    fn open_desktop_menu(&self, MenuOfDesktop(of): MenuOfDesktop, cx: &mut App) {
+        let Some(near) = self.bars.values().find_map(|bar| bar.read(cx).surface().cloned()) else { return };
+        let desktop = &self.shown.desktop;
+        if let Err(error) = self.desktop_menu.update(cx, |menu, cx| menu.open(of, desktop, &near, cx)) {
+            tracing::error!("no desktop menu: {error:#}");
+        }
     }
 
     fn open_window_menu(&self, MenuOf(of): MenuOf, cx: &mut App) {

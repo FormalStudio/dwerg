@@ -8,6 +8,7 @@
 
 pub mod apps;
 pub mod dash;
+mod desktop_menu;
 mod dialog;
 mod focus;
 mod hanging;
