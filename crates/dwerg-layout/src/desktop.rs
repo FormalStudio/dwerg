@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc};
 use crate::{
     Arrangement, Ask, Displays, Edges, Given, Layout, NewWindow, Output, OutputId, Over, Place, Point, Rect, Rules,
     Size, Tile, Window, WindowId, WindowState, Workspace, WorkspaceId,
+    homes::Homes,
     laid::{Held, Laid, Pulling},
 };
 
@@ -242,6 +243,7 @@ pub struct Desktop {
     pub(crate) pulling: Option<Pulling>,
     /// The output that [`OutputId::UNSEEN`] stands for.
     pub(crate) unseen: OutputId,
+    pub(crate) homes: Homes,
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
     pub(crate) imagined: bool,
     /// How many windows were opened or came to a workspace.
@@ -278,6 +280,7 @@ impl Desktop {
             held: None,
             pulling: None,
             unseen,
+            homes: Homes::default(),
             imagined: false,
             opened: 0,
         };
@@ -302,9 +305,13 @@ impl Desktop {
             Command::Put { window, spot: Spot::Own, .. } => Some(window).filter(|id| self.is_held(*id)),
             _ => None,
         };
+        let displays = matches!(command, Command::SetOutputs(_));
         match command {
             Command::SetRules(rules) => self.rules = rules,
-            Command::SetOutputs(outputs) => self.set_outputs(outputs),
+            Command::SetOutputs(outputs) => {
+                self.set_outputs(outputs);
+                self.workspaces_return(&before);
+            }
             Command::SetOutput(output) => {
                 if let Some(screen) = self.screens.get_mut(&output.id).filter(|_| output.id != OutputId::UNSEEN) {
                     screen.output = output;
@@ -361,6 +368,11 @@ impl Desktop {
             Command::SetParent { window, parent } => self.set_parent(window, parent),
         }
         self.share_out();
+        if displays {
+            self.go_home(&before);
+            // Those that left may have been the last ones there.
+            self.share_out();
+        }
         self.follow_outputs(&before, by_hand);
         self.settle(&before);
         self.changes_since(&before)
@@ -440,6 +452,7 @@ impl Desktop {
         for (workspace, windows) in self.workspaces.iter_mut().zip(stacked) {
             workspace.windows = windows;
         }
+        self.note_shown();
     }
 
     /// The window that a dialog goes along with.
@@ -590,6 +603,9 @@ impl Desktop {
         self.windows.entry(id).and_modify(|w| w.loose = true);
         let (dialogs, mut others): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.raised).into_iter().partition(|other| self.descends(*other, id));
+        for dialog in dialogs.iter().filter(|id| self.windows[*id].workspace != workspace) {
+            self.homes.forget(*dialog);
+        }
         self.move_windows(&dialogs, workspace);
         let was_behind = |others: &[WindowId]| others.iter().position(|other| *other == parent).map(|at| at + 1);
         // In front of the parent, and of the dialogs it has already.
@@ -671,8 +687,9 @@ impl Desktop {
         let Some(window) = self.windows.get_mut(&id).filter(|w| w.restore.is_none()) else { return };
         let Some(active) = active else { return self.move_to(id, rect, None) };
         (window.rect, window.given, window.over) = (rect, None, None);
-        if visible {
+        if visible && window.workspace != active {
             window.workspace = active;
+            self.homes.forget(id);
         }
     }
 
