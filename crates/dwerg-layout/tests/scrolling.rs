@@ -340,3 +340,13 @@ fn a_direction_leads_to_the_tile_there_and_used_last() {
     choose(&mut desktop, &Free);
     assert_eq!(toward(&desktop, 1, Side::Right), None);
 }
+
+#[test]
+fn after_a_column_got_another_width_the_strip_goes_on_from_what_is_seen() {
+    let tiling = Tiling { layout: &Scrolling, column_width: 0.4, widths: vec![0.8], ..Tiling::default() };
+    let mut desktop = with(tiling, 3);
+    desktop.apply(Command::Ask { window: w(3), ask: Ask::NextSize });
+    assert_eq!(x(&desktop, 3), (384., 1920.));
+    desktop.apply(Command::ActivateWindow(w(2)));
+    assert_eq!(x(&desktop, 2), (0., 768.));
+}

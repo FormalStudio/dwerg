@@ -242,18 +242,20 @@ impl State {
     pub(crate) fn holds_beside(&self, key: u32) -> bool {
         let seats = &self.seats;
         let keys = seats.keyboard_handle().map(|keyboard| keyboard.pressed_keys()).unwrap_or_default();
-        let hands = [&seats.pressed_buttons, &seats.swallowed_buttons, &seats.swallowed_fingers];
-        keys.iter().any(|other| other.raw() != key + XKB_KEYS)
-            || hands.iter().any(|down| !down.is_empty())
-            || !seats.fingers.is_empty()
-            || seats.tablets.are_pressed()
-            || self.drags()
+        keys.iter().any(|other| other.raw() != key + XKB_KEYS) || self.has_hand_down() || self.drags()
     }
 
     /// Whether a button is down that nothing is carried with.
     pub(crate) fn has_button_down(&self) -> bool {
         let seats = &self.seats;
         !(seats.pressed_buttons.is_empty() && seats.swallowed_buttons.is_empty()) && !self.pointer_holds()
+    }
+
+    /// Whether any button, finger or pen is down.
+    pub(crate) fn has_hand_down(&self) -> bool {
+        let seats = &self.seats;
+        let hands = [&seats.pressed_buttons, &seats.swallowed_buttons, &seats.swallowed_fingers];
+        hands.iter().any(|down| !down.is_empty()) || !seats.fingers.is_empty() || seats.tablets.are_pressed()
     }
 
     /// Something under the pointer may be somewhere else. What it is on now is looked for once in each turn of the event

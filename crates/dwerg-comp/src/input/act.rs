@@ -1,6 +1,6 @@
 //! Carries out what a key, a gesture, the corner or a click on a title bar stands for. The one place that does.
 
-use dwerg_layout::{Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
+use dwerg_layout::{self as layout, Ask, Command, OutputId, Spot, Tile, View, WindowId, WindowState, WorkspaceId};
 use dwerg_protocol::server::dwerg_surface_v1::Reason;
 use dwerg_settings::{
     Action,
@@ -8,6 +8,15 @@ use dwerg_settings::{
 };
 
 use crate::State;
+
+fn toward(side: Side) -> layout::Side {
+    match side {
+        Side::Left => layout::Side::Left,
+        Side::Right => layout::Side::Right,
+        Side::Up => layout::Side::Top,
+        Side::Down => layout::Side::Bottom,
+    }
+}
 
 impl State {
     /// Does it to what is in use.
@@ -56,6 +65,17 @@ impl State {
             Action::ToWorkspaceLast => self.take_to(self.workspaces_in_use().last().copied()),
             Action::InputNext => self.next_layout(1),
             Action::InputPrevious => self.next_layout(-1),
+            Action::Float => self.toggle_floating(),
+            Action::Focus(side) => self.focus_toward(toward(side)),
+            Action::MoveTo(side) => self.move_toward(toward(side)),
+            Action::ToDisplay(side) => {
+                if let Some(window) = self.window_in_use() {
+                    self.take_to_display(window, toward(side));
+                }
+            }
+            Action::IntoColumn(side) => self.ask_layout(Ask::Column(toward(side))),
+            Action::NextSize => self.ask_layout(Ask::NextSize),
+            Action::PreviousSize => self.ask_layout(Ask::Turn),
             Action::Lock => self.lock(),
             Action::RestoreShortcuts => self.restore_shortcuts(),
             // The record of each says which package it waits for.
@@ -66,13 +86,6 @@ impl State {
             | Action::Tile(Side::Up | Side::Down)
             | Action::TileCorner(_)
             | Action::ChooseLayout
-            | Action::Float
-            | Action::Focus(_)
-            | Action::IntoColumn(_)
-            | Action::NextSize
-            | Action::PreviousSize
-            | Action::MoveTo(_)
-            | Action::ToDisplay(_)
             | Action::Displays
             | Action::RotationLock
             | Action::StopInputCapture
@@ -84,7 +97,9 @@ impl State {
 
     /// What the bindings with a scope are for on the workspace in use.
     pub(crate) fn key_scope(&self) -> Scope {
-        Scope::Free
+        let layout = self.desktop.layout();
+        let on = self.output_for(Reason::Key).and_then(|output| layout.active_workspace(output));
+        if on.is_none_or(|on| layout.is_free(on)) { Scope::Free } else { Scope::Tiled }
     }
 
     fn window_in_use(&self) -> Option<WindowId> {
