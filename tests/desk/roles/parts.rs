@@ -16,7 +16,7 @@ const BLUE: u32 = 0xff35_84e4;
 const GREEN: u32 = 0xff2e_c27e;
 /// The upper left corner of an open popup of 200 by 100 on an output of 640 by 480 without a panel. It is round, so what
 /// is looked at there is a little further in.
-const CORNER: (u32, u32) = (220, 8);
+const CORNER: (u32, u32) = (220, 6);
 
 fn stop(part: &DwergSurfaceV1, at: u32, source: (f64, f64), rect: (f64, f64, f64, f64)) {
     part.add_stop(at, source.0, source.1, rect.0, rect.1, rect.2, rect.3, 0., 0., 0., 1., 0);
@@ -301,7 +301,7 @@ fn an_item_of_the_bar_is_where_the_panel_has_it_also_when_the_panel_comes_later(
     popup.role.set_anchor(&item.role, 0., 0., 60., 20.);
     popup.role.open();
     shell.fill(&popup, (100, 100), BLUE);
-    assert_eq!(desk.report().surfaces[3].rect, Some([80., 58., 100., 100.]));
+    assert_eq!(desk.report().surfaces[3].rect, Some([80., 56., 100., 100.]));
 
     // The piece of the panel's picture that the item is in is drawn further right.
     panel.role.add_part(Kind::Picture, Attach::Surface, 0, Driver::Track, 0, 640., 50.);

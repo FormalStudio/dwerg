@@ -29,7 +29,7 @@ fn a_bar_that_is_not_at_the_edge_is_named() {
     let mut shell = desk.connect_as(Client::Shell);
     let panel = shell.surface(Role::Panel, "", Some(0), (0, 32));
     shell.fill(&panel, 0xff00_00ff);
-    let item = shell.surface(Role::BarItem, "", Some(0), (0, 32));
+    let item = shell.surface(Role::BarItem, "", Some(0), (1920, 32));
     assert_eq!(shell.size(&item), Some((1920, 32)));
     item.role.set_anchor(&panel.role, 0., 40., 1920., 32.);
     shell.fill(&item, 0xff00_0000);

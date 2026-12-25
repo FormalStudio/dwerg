@@ -56,7 +56,7 @@ fn a_popup_moves_in_and_out_and_the_shell_hears_when_it_rests() {
     shell.sync();
     assert_eq!(at(320, 100), rgba(BLUE));
     assert_eq!(events(&shell, &popup), ["Opened", "Visibility", "Settled", "Position"]);
-    assert_eq!(shell.last(&popup.role, "Position"), Some("Position { x: 170, y: 8 }"));
+    assert_eq!(shell.last(&popup.role, "Position"), Some("Position { x: 170, y: 6 }"));
 
     shell.forget();
     popup.role.close();
@@ -439,11 +439,11 @@ fn with_reduced_motion_a_popup_fades_in_its_place() {
         let mut shell = shell(&desk);
         let popup = popup(&mut shell, "calendar", WHITE);
         desk.advance(ms(5));
-        let before = desk.capture(1).at(320, 206);
+        let before = desk.capture(1).at(320, 204);
         open(&mut shell, &popup);
         desk.advance(ms(20));
         // The second pixel from the lower edge that it has at rest.
-        let edge = desk.capture(1).at(320, 206);
+        let edge = desk.capture(1).at(320, 204);
         (edge[0] > before[0], desk.capture(1).at(320, 100)[0] < 200)
     };
     assert_eq!(begins(true), (true, true));

@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    cmp::Ordering,
     collections::HashMap,
     rc::Rc,
     time::Duration,
@@ -585,20 +586,24 @@ enum Way {
     Down,
 }
 
-/// The one that is nearest in a direction. Below the last there is the first again.
+/// The nearest one beside it in its row, or in the nearest row above or below. Below the last there is the first again.
 fn nearest(places: &[(Key, Bounds<Pixels>)], from: Key, way: Way) -> Option<Key> {
     let (_, at) = places.iter().find(|(key, _)| *key == from)?;
-    let is_there = |to: &Bounds<Pixels>| match way {
-        Way::Left => to.right() <= at.left(),
-        Way::Right => to.left() >= at.right(),
-        Way::Up => to.bottom() <= at.top(),
-        Way::Down => to.top() >= at.bottom(),
+    let is_there = |to: &Bounds<Pixels>| {
+        let is_beside = to.top() < at.bottom() && at.top() < to.bottom();
+        match way {
+            Way::Left => is_beside && to.right() <= at.left(),
+            Way::Right => is_beside && to.left() >= at.right(),
+            Way::Up => to.bottom() <= at.top(),
+            Way::Down => to.top() >= at.bottom(),
+        }
     };
     let far = |to: &Bounds<Pixels>| {
         let by = to.center() - at.center();
-        by.x.as_f32().hypot(by.y.as_f32())
+        (by.y.abs(), by.x.abs())
     };
-    let there = places.iter().filter(|(_, to)| is_there(to)).min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)));
+    let there = places.iter().filter(|(_, to)| is_there(to));
+    let there = there.min_by(|(_, a), (_, b)| far(a).partial_cmp(&far(b)).unwrap_or(Ordering::Equal));
     there.or_else(|| places.first().filter(|_| way == Way::Down)).map(|(key, _)| *key)
 }
 
@@ -1109,6 +1114,9 @@ mod tests {
         }
         assert_eq!(down, [Key::Cover, Key::Seek, Key::Source, Key::Play, Key::Cover]);
         assert_eq!(go(Key::Cover, Way::Right), Some(Key::Like));
+        assert_eq!(go(Key::Like, Way::Down), Some(Key::Seek));
+        assert_eq!(go(Key::Repeat, Way::Up), Some(Key::Source));
+        assert_eq!(go(Key::Source, Way::Right), None);
         assert_eq!(go(Key::Play, Way::Left), Some(Key::Previous));
         assert_eq!(go(Key::Shuffle, Way::Left), None);
         assert_eq!(go(Key::Cover, Way::Up), None);
