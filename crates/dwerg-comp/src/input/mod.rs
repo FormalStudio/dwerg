@@ -153,7 +153,7 @@ impl State {
 
     /// Over what an action would have to work now.
     fn works_over(&self) -> Works {
-        if self.is_modal() || self.holds_window(Holder::Keys) {
+        if self.is_modal() || self.holds_window(Holder::Keys) || self.is_switching() {
             Works::Always
         } else if self.shell_popup().is_some() {
             Works::OverPopups
@@ -218,18 +218,27 @@ impl State {
         })
     }
 
+    /// The terminal that a key leads to with what is held now, whatever is open.
+    pub(crate) fn terminal_of(&self, key: u32) -> Option<i32> {
+        let held = self.held_modifiers();
+        terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some())
+    }
+
     /// Whether a key that went down is the desktop's, and nobody else hears of it. Does what it is bound to.
     pub(crate) fn key_is_bound(&mut self, key: u32) -> bool {
-        let over = self.works_over();
-        let is_apps = self.app_has_all_keys();
         if self.input.bindings.is_super(self.input.layout, key).is_some() {
-            return over != Works::Always && !is_apps;
+            return self.works_over() != Works::Always && !self.app_has_all_keys();
         }
-        let held = self.held_modifiers();
-        if let Some(terminal) = terminal(key).filter(|_| held.ctrl && held.alt && self.input.devices.is_some()) {
+        if let Some(terminal) = self.terminal_of(key) {
             self.switch_terminal(terminal);
             return true;
         }
+        self.key_is_bound_with(key, self.held_modifiers())
+    }
+
+    /// The same as if these were held.
+    pub(crate) fn key_is_bound_with(&mut self, key: u32, held: Modifiers) -> bool {
+        let (over, is_apps) = (self.works_over(), self.app_has_all_keys());
         let does = self.input.bindings.find(self.input.layout, key, held, self.key_scope()).cloned();
         match does.filter(|does| !is_apps || matches!(does, Does::Action(action) if inhibit::is_never_an_apps(*action)))
         {

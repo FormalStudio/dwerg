@@ -257,6 +257,9 @@ impl State {
 
     /// A key goes down. False when there is no switch it could be for.
     pub(crate) fn key_switches(&mut self, key: u32) -> bool {
+        if self.terminal_of(key).is_some() {
+            self.cancel_switch(Reason::Key);
+        }
         let Some(switch) = &self.wm.switch else { return false };
         let kin: &[_] = if switch.popup {
             &[Cycle::AltTab, Cycle::SuperTab, Cycle::OfApp]
@@ -281,11 +284,17 @@ impl State {
                 _ => None,
             },
         });
-        if let Some(step) = step {
-            self.step_switch(step);
-            if step.repeats() {
-                self.repeat_key(key, move |state| state.step_switch(step));
+        let Some(step) = step else {
+            // What holds the switch open is not held for a key like those of the volume.
+            let without = Modifiers { shift, ..Modifiers::default() };
+            if !self.key_is_bound(key) {
+                self.key_is_bound_with(key, without);
             }
+            return true;
+        };
+        self.step_switch(step);
+        if step.repeats() {
+            self.repeat_key(key, move |state| state.step_switch(step));
         }
         true
     }

@@ -38,6 +38,7 @@ pub const F6: u16 = 64;
 const F7: u16 = 65;
 const RIGHT: u16 = 106;
 const ESC: u16 = 1;
+const TAB: u16 = 15;
 const LEFT: u16 = 0x110;
 
 /// A device that udev knows of.
@@ -351,6 +352,31 @@ fn the_keys_of_the_terminals_work_whatever_is_wrong_and_whoever_has_the_keyboard
     });
     leaves(&mut keyboard, "while the keys move a window");
     tap(&mut keyboard, ESC);
+
+    // Alt and Tab hold a switch to the first window, and the keys lead away at the first try.
+    app.heard.keyboard.clear();
+    let other = app.window("other", (320, 200), 0xff00_8000);
+    let in_use = || seat.report().windows.last().map(|(number, ..)| *number);
+    let was = until("the other window is in use", || in_use().filter(|_| seat.report().windows.len() == 2));
+    until("the keyboard is back", || {
+        tap(&mut keyboard, B);
+        app.sync();
+        keys(&app).contains(&(B.into(), false)).then_some(())
+    });
+    seat.act(&Command::Reset);
+    press(&mut keyboard, ALT, true);
+    tap(&mut keyboard, TAB);
+    until("a switch is on", || (!seat.report().actions.is_empty()).then_some(()));
+    press(&mut keyboard, CTRL, true);
+    press(&mut keyboard, F6, true);
+    until("the keys lead to the other terminal during a switch", || (terminal() == OTHER).then_some(()));
+    for key in [F6, CTRL, ALT] {
+        press(&mut keyboard, key, false);
+    }
+    switch(OURS);
+    assert_eq!(in_use(), Some(was), "nothing was chosen");
+    other.toplevel.destroy();
+    app.sync();
 
     let mut queue = app.connection.new_event_queue::<AllKeys>();
     let handle = queue.handle();
