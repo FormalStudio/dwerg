@@ -45,7 +45,7 @@ use toml::Value;
 
 pub use check::Mistake;
 pub use gnome::FromGnome;
-pub use gtk::{Bridge, give_back};
+pub use gtk::{Bridge, give_back, lent_file};
 pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
