@@ -960,6 +960,24 @@ What follows from it:
 * **What the machine has to do for it is not Dwerg's.** Dwerg changes no setting of the kernel. The largest one found, an idle governor that made games stutter, is in [`GAMES.md`](GAMES.md) for whoever sets a machine up, and `dwerg-session report` names it when it is wrong.
 * The rest of the desktop takes little from it: at rest it wakes nothing, a covered shell surface is not drawn, and memory that runs out costs a frame and not the session.
 
+## The session
+
+GDM starts `dwerg-session`, which is **the login for as long as it lives**, and everything else is a unit of the user's systemd (`packaging/systemd`):
+
+| Unit | What it is |
+| --- | --- |
+| `dwerg-session.target` | the session, bound to `graphical-session.target`, on which the user's own services and the apps hang |
+| `dwerg.service` | the compositor. It is ready with the first frame that was seen, and only then the rest starts and GDM puts its login screen away. Without a display it waits for one |
+| `dwerg-leader.service` | waits on a file lock that `dwerg-session` holds, so the kernel tells of the login's end also when that was killed. First to start and last to stop, and its last step cleans up |
+
+* **Any end is the end of all:** a logout (`systemctl --user stop graphical-session.target`, which ends the apps before the compositor), a compositor that dies, a login that is ended from outside. `dwerg-session` ends when everything has stopped, and GDM comes back.
+* **The environment is set before the first unit starts,** so nothing starts without `WAYLAND_DISPLAY`. For that the socket has a name of its own, `wayland-dwerg`, and not the next free one. The user's login shell runs first, as in other desktops, so what the profile sets is there too. The number of the login, its seat and its terminal go to the compositor only.
+* **What is set is taken back.** `dwerg-session` writes down each variable with its value from before. At the end each gets that value again, or goes, unless somebody has changed it since. The user's systemd can go on after a logout, and GNOME would find ours otherwise. For the same reason services that were started for this session, which the socket's name in their environment tells, are stopped with it.
+* **The bus has no environment of its own** with `dbus-broker`, which starts its services through systemd. With `dbus-daemon`, services without a unit would not find the display.
+* **The keyring and the ssh agent** are the ones GNOME uses, by their sockets. Chromium and Electron use the keyring only on a desktop they know, so `GNOME_DESKTOP_SESSION_ID` is set, which they and `xdg-open` look at last.
+
+`dev/vm/session` runs all of this with GDM and GNOME in turns.
+
 ## When something crashes
 
 **An app.** The shell started it as a service, and `ExecMainCode` of the unit says how its main process ended. A signal or a core dump gives one notification with "Open again", and a loop of them one and not ten. Not when the session ends, and not when the user
