@@ -396,6 +396,7 @@ impl State {
         let client = on.and_then(Resource::client).map(|client| client.id());
         let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
         let first = before.map_or(last, |before| before.first);
+        self.client_was_used(client.as_ref());
         self.seats.pressed = Some(Pressed { client, first });
     }
 

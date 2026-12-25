@@ -325,7 +325,7 @@ With `oled` on, the page offers `bar.hide = "windows"` beside it: a bar that nev
 | `privacy.allowed-programs` | list of paths | none | s | O | never |
 | `privacy.allowed-overlays` | list of sandboxed apps that may draw over others | none | a | O | never |
 
-`session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps.
+`session.autostart` is a view of the standard folder and not a second list, so other desktops keep seeing the same apps. It is therefore no key of the file: `dwerg_settings::Startups` reads and changes it.
 
 `"docked"` means an external display is connected. That is what GNOME does today without saying so.
 

@@ -21,13 +21,13 @@ use smithay::{
     wayland::{
         compositor::with_states,
         shell::xdg::{
-            PopupSurface, PositionerState, SurfaceCachedState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            XdgShellSurfaceUserData, XdgToplevelSurfaceData,
+            PopupSurface, PositionerState, ShellClient, SurfaceCachedState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, XdgShellSurfaceUserData, XdgToplevelSurfaceData,
         },
     },
 };
 
-use crate::{State, TimerId, surface::geometry, wm::asked::Opens};
+use crate::{State, TimerId, shell_process::hang::xdg_shell, surface::geometry, wm::asked::Opens};
 
 struct Entry {
     toplevel: ToplevelSurface,
@@ -99,7 +99,7 @@ pub struct Wish {
 impl Xdg {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
-            state: XdgShellState::new::<State>(display),
+            state: xdg_shell(display),
             windows: BTreeMap::new(),
             last: 0,
             popups: Vec::new(),
@@ -517,6 +517,14 @@ impl State {
 impl XdgShellHandler for State {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.xdg.state
+    }
+
+    fn new_client(&mut self, client: ShellClient) {
+        self.client_can_answer(client);
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.client_answers(&client);
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {

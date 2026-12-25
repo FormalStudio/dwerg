@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Dwerg
+Comment=This session logs you into Dwerg
+Exec=/usr/bin/dwerg-session
+TryExec=/usr/bin/dwerg-session
+Type=Application
+DesktopNames=Dwerg
+X-GDM-SessionRegisters=true
