@@ -3,6 +3,7 @@
 
 mod game;
 mod peer;
+mod question;
 mod windows;
 
 use std::{
@@ -22,6 +23,8 @@ use smithay::{
         },
     },
 };
+
+pub(crate) use question::About;
 
 use crate::{State, state::ClientState};
 
@@ -120,6 +123,7 @@ pub struct Access {
     /// The user's folder, where programs are allowed that others than root can write to.
     home: Option<PathBuf>,
     lists: windows::Lists,
+    questions: question::Questions,
     _security_context: SecurityContextState,
     _content_type: ContentTypeState,
 }
@@ -133,6 +137,7 @@ impl Access {
             _content_type: ContentTypeState::new::<State>(display),
             home: peer::home(),
             lists: windows::Lists::default(),
+            questions: question::Questions::default(),
             grants,
         };
         windows::offer(display, &access);

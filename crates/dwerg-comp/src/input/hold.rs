@@ -226,7 +226,7 @@ impl State {
         }
     }
 
-    pub(super) fn base_of(&self, surface: &WlSurface) -> WlSurface {
+    pub(crate) fn base_of(&self, surface: &WlSurface) -> WlSurface {
         self.xdg.base(&root_of(surface))
     }
 

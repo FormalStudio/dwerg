@@ -1,10 +1,12 @@
 //! What keys, fingers on the touchpad and the hot corner have the desktop do.
 
+mod ask;
 mod behind;
 mod corner;
 mod devices;
 mod gestures;
 mod hold;
+mod inhibit;
 mod keys;
 mod layouts;
 mod scroll;

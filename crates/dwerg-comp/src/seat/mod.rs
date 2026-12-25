@@ -115,6 +115,10 @@ impl Seats {
 }
 
 impl Seats {
+    pub(crate) fn seat(&self) -> &Seat<State> {
+        &self.seat
+    }
+
     pub(crate) fn pointer_handle(&self) -> Option<PointerHandle<State>> {
         self.seat.get_pointer()
     }

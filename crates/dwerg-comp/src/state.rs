@@ -274,6 +274,7 @@ impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
         self.look_below_pointer();
+        self.look_at_inhibitors();
         self.tell_names();
         self.tell_lists();
         if let Err(error) = self.display.flush_clients() {

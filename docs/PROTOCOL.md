@@ -136,6 +136,18 @@ its text and the compositor repeats them. `commit` types through text-input, or 
 the keyboard is not at the app any more, the answer is `not_delivered` and the text is nowhere, not on the clipboard either. `take_back`
 removes the last commit, back to when the popup opened.
 
+## Asking the user
+
+Some things an app gets only after the user has said yes, like all keys for a virtual machine. The compositor sends `question` with what it is
+about and the app, the shell shows a dialog, and the user's `answer` goes back with the serial. The compositor keeps it, so that the
+app is asked about once, however often it tries. What `settings.toml` says of the app comes before the answer.
+
+* One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
+  gone, the shell crashed) is no answer: it opens again, and a new shell gets the open question after its first `done`.
+* Only 1 is a yes. Escape is a no. The dialog does not begin with the focus on a button, since the user was typing into the app
+  when it opened.
+* A sandbox vouches for its app's id. Any other app says its own, and one that says none is allowed only while it is connected.
+
 ## Changing the colours
 
 1. The user picks a wallpaper. The compositor sends `wallpaper` with a copy of 128 px at most and keeps showing the old one.

@@ -1,0 +1,96 @@
+//! The dialog that asks whether an app may have all keys, in the real shell.
+
+use dwerg_test::golden;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
+    zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
+    zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
+};
+
+use super::*;
+use crate::{
+    stage::{ENTER, Scene, Stage},
+    windows::{GREEN, app, client::App, window_at},
+};
+
+struct Asked {
+    stage: Stage,
+    app: App,
+    inhibitor: Inhibitor,
+}
+
+/// An app that wants all keys, and the dialog is open.
+fn asked(name: &str, scene: Scene) -> Asked {
+    let stage = Scene { apps: &[("Machines", "")], windows: &[], ..scene }.open();
+    let mut app = app(&stage.desk);
+    let window = window_at(&stage.desk, &mut app, name, (100., 100.), (200, 100), GREEN);
+    let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
+    app.sync();
+    let asked = Asked { stage, app, inhibitor };
+    asked.wait(true);
+    asked
+}
+
+impl Asked {
+    fn wait(&self, open: bool) {
+        let is = |report: &dwerg_test::Report| {
+            report.surfaces.iter().any(|s| s.name == "question" && s.picture.is_some() && s.open) == open
+        };
+        self.stage.rest(is);
+        self.stage.settle();
+    }
+
+    fn is_allowed(&mut self) -> bool {
+        self.app.sync();
+        self.app.told(&self.inhibitor).last() == Some(&"Active")
+    }
+}
+
+#[test]
+fn the_dialog_in_dark_and_light() {
+    for (name, style) in [("dark", "dark"), ("light", "light")] {
+        for (scale, output) in [("1x", "800x600"), ("2x", "1600x1200@60*2")] {
+            let settings = format!("appearance.style = {style:?}");
+            let scene = Scene { outputs: &[output], settings: &settings, ..Scene::default() };
+            let asked = asked("org.example.Machines", scene);
+            golden!("input", &format!("question-{name}-{scale}"), asked.stage.desk.capture(1));
+        }
+    }
+    // An app that nothing is known of but its id, in a large text, with the keyboard on the first button.
+    let large = Scene { outputs: &["800x600"], settings: "fonts.scale = 1.5", ..Scene::default() };
+    let asked = asked("org.example.a-program-with-quite-a-long-name-that-has-to-go-over-lines", large);
+    asked.stage.key(TAB);
+    golden!("input", "question-large", asked.stage.desk.capture(1));
+}
+
+#[test]
+fn what_was_typed_for_the_app_allows_nothing_and_escape_is_a_no() {
+    let mut asked = asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    for key in [ENTER, SPACE, X] {
+        asked.stage.key(key);
+    }
+    asked.wait(true);
+    assert!(!asked.is_allowed());
+    asked.stage.key(ESCAPE);
+    asked.wait(false);
+    assert!(!asked.is_allowed());
+}
+
+#[test]
+fn the_first_button_denies_and_the_second_allows() {
+    for (tabs, allows) in [(1, false), (2, true)] {
+        let mut asked = asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+        (0..tabs).for_each(|_| asked.stage.key(TAB));
+        asked.stage.key(ENTER);
+        asked.wait(false);
+        assert_eq!(asked.is_allowed(), allows);
+    }
+}
+
+#[test]
+fn the_dialog_goes_with_the_app() {
+    let asked = asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    let Asked { stage, app, inhibitor } = asked;
+    drop(app);
+    let asked = Asked { app: crate::windows::app(&stage.desk), stage, inhibitor };
+    asked.wait(false);
+}
