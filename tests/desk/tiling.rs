@@ -2,7 +2,7 @@
 
 use dwerg_comp::control::{Command, Frame};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_test::{Cost, Desk, budget};
+use dwerg_test::{Cost, Desk, Image, budget, golden};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::windows::{
@@ -87,6 +87,12 @@ impl Tiles {
 
     fn rest(&self) {
         self.desk.advance(ms(3_500));
+    }
+
+    /// The one that the shell heard of last, which has no window.
+    fn next_workspace(&self) -> u32 {
+        let last = self.shell.last(&self.model, "Workspace {").unwrap();
+        last.split(['{', ',', ':']).nth(2).unwrap().trim().parse().unwrap()
     }
 
     fn use_window(&mut self, number: u32) {
@@ -333,9 +339,7 @@ fn between_two_workspaces_no_column_goes_past_its_own() {
     let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
     tiles.use_window(1);
     tiles.rest();
-    let last = tiles.shell.last(&tiles.model, "Workspace {").unwrap();
-    let next = last.split(['{', ',', ':']).nth(2).unwrap().trim().parse().unwrap();
-    tiles.model.activate_workspace(next);
+    tiles.model.activate_workspace(tiles.next_workspace());
     tiles.shell.sync();
     let mut between = 0;
     for _ in 0..40 {
@@ -347,4 +351,83 @@ fn between_two_workspaces_no_column_goes_past_its_own() {
         between += usize::from(row.contains(&rgba(GREEN)) && row[1279] != rgba(GREEN));
     }
     assert!(between > 5, "{between}");
+}
+
+#[test]
+fn a_strip_draws_what_is_in_view_and_at_rest_nothing() {
+    let draws = |count| {
+        let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", count);
+        tiles.use_window(1);
+        tiles.rest();
+        let rest = tiles.desk.cost(|| tiles.desk.advance(ms(10_000)));
+        assert_eq!(rest.passes(), 0, "{:?}", rest.frames);
+        tiles.use_window(2);
+        tiles.use_window(3);
+        let (_, frames) = tiles.frames(1, 640);
+        frames.iter().map(|frame| frame.draws).max().unwrap()
+    };
+    // While it moves by one column three of them are in view. The others cost nothing.
+    let (few, many) = (draws(3), draws(9));
+    budget!("2S", "quads-out-of-view", many.saturating_sub(few) as u32);
+}
+
+#[test]
+fn a_strip_goes_to_the_display_that_is_left_as_it_was() {
+    let mut tiles = Tiles::new(&["1280x800@60", "1280x800@60"], "scrolling", 6);
+    tiles.use_window(4);
+    tiles.answer();
+    tiles.rest();
+    let (picture, begun) = (tiles.desk.capture(1), tiles.heard());
+    for change in [Command::Disconnect { output: 1 }, Command::Connect { output: "1280x800@60".into() }] {
+        tiles.desk.control(&change);
+        tiles.answer();
+        tiles.rest();
+        assert!(tiles.desk.capture(2).pixels == picture.pixels, "{change:?}");
+    }
+    let resized = tiles.windows.iter().zip(&begun).filter(|(window, begun)| {
+        let sizes = tiles.sizes(window);
+        sizes[**begun..].iter().any(|size| *size != sizes[**begun - 1])
+    });
+    assert_eq!(resized.count(), 0, "it is as large");
+}
+
+#[test]
+fn the_overview_has_every_column_and_they_fly_in_from_their_sides() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 6);
+    tiles.use_window(3);
+    tiles.rest();
+    let before = place(&tiles.desk, 3);
+    tiles.desk.control(&Command::Overview { view: 1 });
+    let (_, frames) = tiles.frames(1, 800);
+    // The view had 3 and 4. The others are seen first at the edge they come over.
+    let first = |number| frames.iter().find_map(|frame| across(frame, number)).unwrap();
+    assert!([1, 2].iter().all(|number| first(*number).0 < 0.), "{:?}", [1, 2].map(first));
+    assert!([5, 6].iter().all(|number| first(*number).1 > 1280.), "{:?}", [5, 6].map(first));
+    let last = frames.last().unwrap();
+    for (number, [x, y, width, height]) in &last.places {
+        assert!(*x >= 0. && x + width <= 1280. && *y >= 0. && y + height <= 800., "{number} is not in the picture");
+    }
+    assert_eq!(last.places.len(), 6);
+    tiles.desk.control(&Command::Overview { view: 0 });
+    tiles.rest();
+    assert_eq!(place(&tiles.desk, 3), before);
+    assert_eq!(tiles.desk.capture(1).at(100, 400), rgba(COLORS[2]));
+}
+
+#[test]
+fn how_a_strip_looks() {
+    let mut tiles = Tiles::new(&["640x400@60"], "scrolling", 6);
+    tiles.use_window(1);
+    tiles.rest();
+    let mut pictures = vec![tiles.desk.capture(1)];
+    tiles.use_window(4);
+    tiles.desk.advance(ms(112));
+    pictures.push(tiles.desk.capture(1));
+    tiles.rest();
+    pictures.push(tiles.desk.capture(1));
+    tiles.model.activate_workspace(tiles.next_workspace());
+    tiles.shell.sync();
+    tiles.desk.advance(ms(80));
+    pictures.push(tiles.desk.capture(1));
+    golden!("2S", "strip", Image::row(&pictures));
 }

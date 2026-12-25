@@ -31,3 +31,7 @@ unit = "callbacks a second for a window without a pixel"
 [frames-for-a-window-out-of-view]
 limit = 0
 unit = "frames drawn while a window without a pixel commits"
+
+[quads-out-of-view]
+limit = 0
+unit = "more quads in a frame of a moving strip with nine columns than with three"
