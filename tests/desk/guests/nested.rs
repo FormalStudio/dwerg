@@ -1,6 +1,7 @@
 //! `dwerg --backend nested`, as a window of the compositor under test.
 
 use std::{
+    io::Write,
     os::unix::net::UnixStream,
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -29,7 +30,7 @@ impl Nested {
 
     pub fn start_with(desk: &Desk, variables: &[(&str, &str)]) -> Self {
         let mut command = Command::new(program("dwerg"));
-        command.args(Self::ARGUMENTS).envs(variables.iter().copied());
+        command.args(Self::ARGUMENTS).envs(variables.iter().copied()).stdin(Stdio::null());
         let nested = Self(Self::on(desk, &mut command));
         Self::opens(desk);
         nested
@@ -38,8 +39,21 @@ impl Nested {
     /// Starts one that nobody is the parent of, as what is started in tmux descends from no terminal. It ends with the desk.
     pub fn start_apart(desk: &Desk) {
         let mut command = Command::new("sh");
-        command.args(["-c", "\"$0\" \"$@\" &"]).arg(program("dwerg")).args(Self::ARGUMENTS);
+        command.args(["-c", "\"$0\" \"$@\" &"]).arg(program("dwerg")).args(Self::ARGUMENTS).stdin(Stdio::null());
         assert!(Self::on(desk, &mut command).wait().unwrap().success());
+        Self::opens(desk);
+    }
+
+    /// One that has begun and opens its window with [`Nested::goes_on`].
+    pub fn start_slowly(desk: &Desk, variables: &[(&str, &str)]) -> Self {
+        let mut command = Command::new("sh");
+        command.args(["-c", "read _; exec \"$0\" \"$@\" </dev/null"]).arg(program("dwerg")).args(Self::ARGUMENTS);
+        command.envs(variables.iter().copied()).stdin(Stdio::piped());
+        Self(Self::on(desk, &mut command))
+    }
+
+    pub fn goes_on(&mut self, desk: &Desk) {
+        self.0.stdin.take().unwrap().write_all(b"\n").unwrap();
         Self::opens(desk);
     }
 
@@ -50,7 +64,6 @@ impl Nested {
             .env("XDG_RUNTIME_DIR", desk.dir())
             .env("WAYLAND_DISPLAY", desk.socket())
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
-            .stdin(Stdio::null())
             .spawn()
             .unwrap()
     }

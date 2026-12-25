@@ -62,6 +62,7 @@ impl State {
     /// A finger was lifted from a screen.
     pub(crate) fn touch_up(&mut self, finger: u32) {
         self.look_below_pointer();
+        self.hand_rests();
         let Some(touch) = self.touch() else { return };
         self.seats.fingers.remove(&finger);
         if self.seats.swallowed_fingers.remove(&finger) {
@@ -80,6 +81,7 @@ impl State {
 
     /// The fingers on a screen turned out to mean something else, a gesture of the desktop for example.
     pub(crate) fn touch_cancelled(&mut self) {
+        self.hand_rests();
         self.empty_hands();
         self.seats.swallowed_fingers.clear();
         self.overview_press_cancelled(|hand| matches!(hand, Hand::Finger(_)));

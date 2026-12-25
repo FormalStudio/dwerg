@@ -130,11 +130,11 @@ impl XdgActivationHandler for State {
             return;
         }
         let then = self.token_is_of(&data);
-        let client =
-            surface.client().filter(|client| then.is_some_and(|then| self.is_unused_since(&client.id(), then)));
-        if let Some(client) = client {
+        if let Some((client, then)) =
+            surface.client().zip(then).filter(|(client, then)| self.may_come(&client.id(), *then))
+        {
             self.protocols.activation.state.remove_token(&token);
-            self.client_started(client.id());
+            self.client_started(client.id(), then);
             self.show(View::Desktop);
             self.apply(Command::ActivateWindow(window));
         } else {

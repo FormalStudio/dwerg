@@ -320,22 +320,29 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
 
 1. The time is that of its activation token. An app that knows nothing of tokens has the one that it was started with in its
    environment all the same: the dash, the search and the keys give one to all they start. Without a token, the first window
-   of a new process was asked for when that process began.
+   of a new process was asked for when that process began. That says nothing for a service, which begins when another
+   program needs it, as a portal does: one in a unit of systemd's that is neither a scope nor called `app-`, or one that the
+   bus has started.
 2. With a known time it opens in front, unless a key or a button went down in another app since. Then it opens behind and
-   says that it is ready. Motion and scrolling do not count.
+   says that it is ready. Motion and scrolling do not count. Of two apps that the user started, the older one does not cover
+   the newer once that has a window.
 3. When the time is not known (a portal's dialog, a service that has run for long), or only that the process began since, it
-   opens in front, unless the user is in the middle of typing: the last thing they did was text, three keys of it within the
-   last two seconds. Enter, a shortcut or a click ends that, and the count begins anew. So `code .` in a terminal brings the
-   editor that runs to the front. A window that is held back for this waits, and says nothing: two seconds after the last
-   key of text it comes in front, so that `wl-paste` in tmux gets the clipboard and lets its editor go on. When the user has
-   gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready. For a time that is
-   known only from the process, text is no use of another app in the sense of the second point: it has the window wait, and
-   that is all. Otherwise a letter between the start of `wl-paste` and its window would hold that back for good.
-4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, and the
-   second point still holds.
+   opens in front, unless the user is in the middle of typing: the last thing they did was text, three keys of it in a row,
+   each within two seconds of the one before. Enter, a shortcut or a click ends that, and the count begins anew. So `code .`
+   in a terminal brings the editor that runs to the front. A button or a finger that is held down keeps it back as well. A
+   window that is held back for this waits, and says nothing: two seconds after the last key, be it text or one that corrects
+   it, and with nothing held down, it comes in front, so that `wl-paste` in tmux gets the clipboard and lets its editor go
+   on. When the user has gone to another app by then, or to a fullscreen window, it stays behind and says that it is ready.
+   A press in its own app ends the wait without that. For a time that is known only from the process, text is no use of
+   another app in the sense of the second point: it has the window wait, and that is all. Otherwise a letter between the
+   start of `wl-paste` and its window would hold that back for good.
+4. Over a fullscreen window of another app only what the user started opens in front, by a token or from the shell, or what
+   they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
+   runs in tmux does not descend from the terminal. The second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
    after it are one start. The app used last has it too, so Ctrl+N works while somebody types.
-6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more.
+6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
+   the user started it. When no part of that window can be seen it says that it is ready.
 
 A token is good for a minute, and a process is new for as long.
 

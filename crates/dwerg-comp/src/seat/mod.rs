@@ -81,6 +81,12 @@ pub struct Seats {
 }
 
 impl Seats {
+    /// Whether a button or a finger is down.
+    pub(crate) fn are_down(&self) -> bool {
+        let buttons = !self.pressed_buttons.is_empty() || !self.swallowed_buttons.is_empty();
+        buttons || !self.fingers.is_empty() || !self.swallowed_fingers.is_empty()
+    }
+
     pub(crate) fn new(display: &DisplayHandle, shows_pointer: bool) -> Self {
         let mut state = SeatState::new();
         let mut seat = state.new_wl_seat(display, "seat0");
@@ -324,6 +330,9 @@ impl State {
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
         self.look_below_pointer();
+        if !pressed {
+            self.hand_rests();
+        }
         let Some(pointer) = self.seats.pointer_handle() else { return };
         if !pressed && self.holds(Holder::Button(button)) {
             self.seats.swallowed_buttons.remove(&button);
@@ -379,7 +388,7 @@ impl State {
     fn note_touch(&mut self, on: Option<&WlSurface>, serial: Serial) {
         self.typing_ends();
         self.note_press(on, serial);
-        self.app_acted_on(on);
+        self.app_acted_on(on, false);
     }
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {

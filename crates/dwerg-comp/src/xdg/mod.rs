@@ -133,6 +133,11 @@ impl Xdg {
         })
     }
 
+    /// Whether the size that a window wants without a state is not known.
+    pub(crate) fn is_sizeless(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|entry| entry.sizeless)
+    }
+
     /// Whether a window was asked for a size and no picture of that is seen yet.
     pub(crate) fn owes_size(&self, window: WindowId) -> bool {
         self.windows.get(&window).is_some_and(|entry| entry.resize.is_some())
@@ -313,18 +318,19 @@ impl State {
         let token = self.token_of_opening(id);
         let opens = self.may_open_in_front(&new, token.as_ref());
         new.focus &= opens == Opens::InFront;
-        // A dialog is seen on its window.
-        let asks = allowed && opens == Opens::Behind && new.parent.is_none();
+        // A dialog is seen on its window, if that is.
+        let is_seen = |parent| self.xdg.surface(parent).is_some_and(|root| !self.shown_on(root).is_empty());
+        let asks = allowed && opens == Opens::Behind && !new.parent.is_some_and(is_seen);
         let sizeless = self.desktop.layout().first_size(&new).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless) = (size, None, sizeless);
         #[cfg(feature = "test-control")]
         self.xdg.wishes.remove(&self.xdg.info(id).app_id);
         self.apply(Command::AddWindow(new));
-        if allowed && opens == Opens::Later {
-            self.waits_for_front(id);
-        } else if asks {
-            self.ask_for_attention(id);
+        match opens {
+            Opens::Later(by) if allowed => self.waits_for_front(id, by),
+            _ if asks => self.ask_for_attention(id),
+            _ => {}
         }
     }
 

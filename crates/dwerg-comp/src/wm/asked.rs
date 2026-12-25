@@ -1,11 +1,7 @@
 //! When the user asked for a window, which says whether it opens in front of what is used. The rule is in
 //! `docs/ARCHITECTURE.md`, "Which window gets the focus".
 
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::atomic::Ordering::Relaxed,
-    time::Duration,
-};
+use std::{collections::HashMap, sync::atomic::Ordering::Relaxed, time::Duration};
 
 use dwerg_anim::Time;
 use dwerg_layout::{Command, NewWindow, OutputId, Window, WindowId};
@@ -17,12 +13,15 @@ use smithay::{
 
 use crate::{State, access::Kind, process, state::ClientState};
 
-/// How many keys of text with nothing else between them are typing, and how long that lasts after the first of them.
+/// How many keys of text in a row are typing, and how long after the last key somebody still types.
 const TYPES: usize = 3;
 const TYPING: Duration = Duration::from_secs(2);
 
 /// How long an app may take until its first window, by its token or by its process.
 pub(crate) const STARTS: Duration = Duration::from_secs(60);
+
+/// How long after Enter in an app a program is what that called.
+const CALLS: Duration = Duration::from_secs(1);
 
 /// What the user did in apps.
 #[derive(Default)]
@@ -32,28 +31,33 @@ pub(super) struct Asked {
     all: Presses,
     /// Those that were no text and no Shift or the like alone.
     acts: Presses,
-    /// The keys of text since something else was done, and only the last ones that matter.
-    text: VecDeque<Time>,
-    /// The last key of text, whatever was done after it.
-    letter: Option<Time>,
+    /// How many keys of text there were since something else was done, none of them long after the one before.
+    text: usize,
+    /// The last key of text, or that corrects some, whatever was done after it.
+    key: Option<Time>,
     /// Whose windows may take the focus, until another app is used.
     rights: HashMap<ClientId, Right>,
+    /// The start of which the user saw something last: when they asked for it, and whose it is.
+    newest: Option<(Time, ClientId)>,
     waiting: Vec<Waiting>,
 }
 
-/// A window that opened while somebody was typing, and comes in front when they rest.
+/// A window that opened while the user was busy, and comes in front when they rest.
 struct Waiting {
     window: WindowId,
-    /// Its own app, and the one that was typed into.
-    of: [Option<ClientId>; 2],
+    /// Its own app, and the one that was used.
+    own: Option<ClientId>,
+    used: Option<ClientId>,
+    /// The app that called it, whose fullscreen window it may cover.
+    by: Option<ClientId>,
 }
 
 /// Where a window opens.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) enum Opens {
     InFront,
-    /// Behind for as long as somebody is typing, as [`State::waits_for_front`] sees to.
-    Later,
+    /// Behind for as long as the user is busy, as [`State::waits_for_front`] sees to. With the app that called it.
+    Later(Option<ClientId>),
     Behind,
 }
 
@@ -70,16 +74,18 @@ struct Press {
     number: u64,
     /// By [`process::since_boot`].
     at: Duration,
+    is_enter: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Right {
-    /// The user started it, by a token or from the shell. That holds over a fullscreen window as well.
-    Started,
+    /// The user started it then, by a token or from the shell. That holds over a fullscreen window as well.
+    Started(Time),
     /// It was used last.
     Uses,
-    /// Its process began since anything else was used, for whatever reason.
-    Began,
+    /// Its process began since anything else was used, for whatever reason. When the app in use called it, it may open
+    /// over a fullscreen window of that one.
+    Began(Option<ClientId>),
 }
 
 /// What is known of the time when the user asked for a window.
@@ -93,7 +99,10 @@ enum When {
 
 /// A moment between two presses.
 #[derive(Clone, Copy)]
-pub(crate) struct Moment(u64);
+pub(crate) struct Moment {
+    presses: u64,
+    at: Time,
+}
 
 impl Presses {
     /// The last one in another app than this.
@@ -101,8 +110,8 @@ impl Presses {
         self.last.as_ref().filter(|press| press.client != *client).or(self.other.as_ref())
     }
 
-    fn add(&mut self, client: ClientId, number: u64) {
-        let press = Press { client: client.clone(), number, at: process::since_boot() };
+    fn add(&mut self, client: ClientId, number: u64, is_enter: bool) {
+        let press = Press { client: client.clone(), number, at: process::since_boot(), is_enter };
         if let Some(last) = self.last.replace(press).filter(|last| last.client != client) {
             self.other = Some(last);
         }
@@ -118,16 +127,16 @@ fn app_of(on: Option<&WlSurface>) -> Option<Client> {
 impl Asked {
     fn used(&mut self, client: ClientId) {
         self.presses += 1;
-        self.all.add(client.clone(), self.presses);
+        self.all.add(client.clone(), self.presses, false);
         self.rights.retain(|other, _| *other == client);
         let right = self.rights.entry(client).or_insert(Right::Uses);
-        if *right == Right::Began {
+        if matches!(right, Right::Began(_)) {
             *right = Right::Uses;
         }
     }
 
     fn is_typing(&self, now: Time) -> bool {
-        self.text.len() == TYPES && self.text.front().is_some_and(|first| now < *first + TYPING)
+        self.text >= TYPES && self.key.is_some_and(|last| now < last + TYPING)
     }
 }
 
@@ -137,65 +146,70 @@ impl State {
         let Some(client) = app_of(on) else { return };
         let used = Some(client.id());
         self.wm.asked.used(client.id());
-        let late: Vec<_> = self.wm.asked.waiting.extract_if(.., |waiting| !waiting.of.contains(&used)).collect();
+        self.wm.asked.waiting.retain(|waiting| waiting.own != used);
+        let late: Vec<_> = self.wm.asked.waiting.extract_if(.., |waiting| waiting.used != used).collect();
         late.into_iter().for_each(|waiting| self.ask_for_attention(waiting.window));
     }
 
     /// What went down was a button, a finger, or a key that is no text.
-    pub(crate) fn app_acted_on(&mut self, on: Option<&WlSurface>) {
+    pub(crate) fn app_acted_on(&mut self, on: Option<&WlSurface>, is_enter: bool) {
         if let Some(client) = app_of(on) {
             let number = self.wm.asked.presses;
-            self.wm.asked.acts.add(client.id(), number);
+            self.wm.asked.acts.add(client.id(), number, is_enter);
         }
     }
 
     /// The user did something else than typing.
     pub(crate) fn typing_ends(&mut self) {
-        self.wm.asked.text.clear();
+        self.wm.asked.text = 0;
     }
 
     /// A key went down in an app.
     pub(crate) fn key_typed(&mut self, key: Keysym, modifiers: ModifiersState) {
+        if key.is_modifier_key() {
+            return;
+        }
         let is_chord = modifiers.ctrl || modifiers.alt || modifiers.logo;
         let is_text = !is_chord && key.key_char().is_some_and(|letter| !letter.is_control());
-        if !is_text && !key.is_modifier_key() {
+        let is_enter = matches!(key, Keysym::Return | Keysym::KP_Enter);
+        if !is_text {
             let on = self.keyboard_focus();
-            self.app_acted_on(on.as_ref());
+            self.app_acted_on(on.as_ref(), is_enter);
         }
-        if is_chord && !key.is_modifier_key() || matches!(key, Keysym::Return | Keysym::KP_Enter) {
-            self.typing_ends();
-        } else if is_text {
-            let now = self.now();
-            self.wm.asked.letter = Some(now);
-            let text = &mut self.wm.asked.text;
-            text.push_back(now);
-            if text.len() > TYPES {
-                text.pop_front();
-            }
+        if is_chord || is_enter {
+            return self.typing_ends();
         }
+        let now = self.now();
+        let asked = &mut self.wm.asked;
+        let goes_on = asked.key.replace(now).is_some_and(|last| now < last + TYPING);
+        asked.text = if goes_on { asked.text } else { 0 } + usize::from(is_text);
     }
 
     /// Now, for [`State::is_unused_since`].
     pub(crate) fn moment_of_use(&self) -> Moment {
-        Moment(self.wm.asked.presses)
+        Moment { presses: self.wm.asked.presses, at: self.now() }
     }
 
     /// Whether the user has used no other app than this one since.
-    pub(crate) fn is_unused_since(&self, client: &ClientId, Moment(then): Moment) -> bool {
-        self.wm.asked.all.beside(client).is_none_or(|press| press.number <= then)
+    pub(crate) fn is_unused_since(&self, client: &ClientId, then: Moment) -> bool {
+        self.wm.asked.all.beside(client).is_none_or(|press| press.number <= then.presses)
     }
 
-    /// The user started an app, or something in one that runs.
-    pub(crate) fn client_started(&mut self, client: ClientId) {
-        self.wm.asked.rights.insert(client, Right::Started);
+    /// The user started an app then, or something in one that runs, and this is it.
+    pub(crate) fn client_started(&mut self, client: ClientId, then: Moment) {
+        self.wm.asked.rights.insert(client.clone(), Right::Started(then.at));
+        self.wm.asked.newest = Some((then.at, client));
     }
 
     /// Whether a window that opens takes the focus.
     pub(crate) fn may_open_in_front(&mut self, new: &NewWindow, token: Option<&XdgActivationTokenData>) -> Opens {
         let Some(client) = self.client_of(new.id) else { return Opens::InFront };
         let when = self.asked_for(&client, token);
-        if let When::Now(right) = when {
-            self.wm.asked.rights.insert(client.id(), right);
+        if let When::Now(right) = &when {
+            self.wm.asked.rights.insert(client.id(), right.clone());
+        }
+        if let When::Now(Right::Started(then)) = when {
+            self.wm.asked.newest = Some((then, client.id()));
         }
         let layout = self.desktop.layout();
         let Some(used) = layout.focus() else { return Opens::InFront };
@@ -203,19 +217,26 @@ impl State {
             if layout.descends(used, parent) || layout.descends(parent, used) {
                 return Opens::InFront;
             }
-            if self.client_of(parent) != self.client_of(used) {
+            let is_started = matches!(when, When::Now(Right::Started(_)));
+            if !is_started && self.client_of(parent) != self.client_of(used) {
                 return Opens::Behind;
             }
         }
-        let over = self.is_over_another(&client, new.output.or_else(|| layout.output_in_use()));
+        let by = if let When::Now(Right::Began(by)) = &when { by.clone() } else { None };
+        let output = new.output.or_else(|| layout.output_in_use());
         match when {
-            When::Now(Right::Started) => Opens::InFront,
+            When::Now(Right::Started(_)) => Opens::InFront,
             When::Before => Opens::Behind,
-            _ if over => Opens::Behind,
+            _ if self.is_over_another(&client, by.as_ref(), output) => Opens::Behind,
             When::Now(Right::Uses) => Opens::InFront,
-            When::Now(Right::Began) | When::Unknown if self.wm.asked.is_typing(self.now()) => Opens::Later,
-            When::Now(Right::Began) | When::Unknown => Opens::InFront,
+            _ if self.wm.asked.is_typing(self.now()) || self.holds_down() => Opens::Later(by),
+            _ => Opens::InFront,
         }
+    }
+
+    /// Whether a button or a finger is down.
+    fn holds_down(&self) -> bool {
+        self.wm.hold.is_some() || self.seats.are_down()
     }
 
     fn client_of(&self, window: WindowId) -> Option<Client> {
@@ -223,8 +244,8 @@ impl State {
     }
 
     /// Whether a window on this output would take the place of a fullscreen one in use. Its own does not keep an app from
-    /// opening another one.
-    fn is_over_another(&self, client: &Client, output: Option<OutputId>) -> bool {
+    /// opening another one, nor what is called in it.
+    fn is_over_another(&self, client: &Client, by: Option<&ClientId>, output: Option<OutputId>) -> bool {
         let layout = self.desktop.layout();
         let covers = |window: &&Window| {
             window.state.fullscreen
@@ -232,36 +253,53 @@ impl State {
                 && layout.is_over_panel(window.id)
                 && (layout.focus() == Some(window.id) || self.window_output(window.id) == output)
         };
-        layout.all_windows().filter(covers).any(|film| self.client_of(film.id).as_ref() != Some(client))
+        let mut films = layout.all_windows().filter(covers).map(|film| self.id_of(film.id));
+        films.any(|film| film.is_none_or(|film| film != client.id() && Some(&film) != by))
     }
 
-    /// A window opened while somebody was typing.
-    pub(crate) fn waits_for_front(&mut self, window: WindowId) {
-        let used = self.desktop.layout().focus();
-        let of = [Some(window), used].map(|window| Some(self.client_of(window?)?.id()));
+    fn id_of(&self, window: WindowId) -> Option<ClientId> {
+        Some(self.client_of(window)?.id())
+    }
+
+    /// A window opened while the user was busy, `by` the app that called it.
+    pub(crate) fn waits_for_front(&mut self, window: WindowId, by: Option<ClientId>) {
+        let used = self.desktop.layout().focus().and_then(|used| self.id_of(used));
         let is_first = self.wm.asked.waiting.is_empty();
-        self.wm.asked.waiting.push(Waiting { window, of });
+        self.wm.asked.waiting.push(Waiting { window, own: self.id_of(window), used, by });
         if is_first {
             self.look_at_waiting();
         }
     }
 
-    /// Those that wait come in front when nobody has typed for a while, and otherwise that is looked at again then.
+    /// A button or a finger came up.
+    pub(crate) fn hand_rests(&mut self) {
+        if !self.wm.asked.waiting.is_empty() {
+            // Not now: what it held is still being let go.
+            self.handle.insert_idle(Self::look_at_waiting);
+        }
+    }
+
+    /// Those that wait come in front when no key was typed for a while and nothing is held down, and otherwise that is
+    /// looked at again then.
     fn look_at_waiting(&mut self) {
-        let rests = self.wm.asked.letter.map_or(Time::ZERO, |letter| letter + TYPING);
-        if self.wm.asked.waiting.is_empty() {
+        let rests = self.wm.asked.key.map_or(Time::ZERO, |last| last + TYPING);
+        if self.wm.asked.waiting.is_empty() || self.holds_down() {
             return;
         }
         if self.now() < rests {
             self.at(rests, Self::look_at_waiting);
             return;
         }
-        for Waiting { window, of } in std::mem::take(&mut self.wm.asked.waiting) {
+        for Waiting { window, own, used, by } in std::mem::take(&mut self.wm.asked.waiting) {
             let layout = self.desktop.layout();
             // The user can have gone to another window without a press in it, from the dash or with a key.
-            let used = layout.focus().map(|focus| self.client_of(focus).map(|client| client.id()));
-            let stays = used.is_none_or(|used| of.contains(&used)) && layout.is_visible(window);
-            let over = self.client_of(window).is_none_or(|own| self.is_over_another(&own, self.window_output(window)));
+            let now = layout.focus().map(|focus| self.id_of(focus));
+            if now.as_ref().is_some_and(|now| *now == own) {
+                continue;
+            }
+            let stays = now.is_none_or(|now| now == used) && layout.is_visible(window);
+            let output = self.window_output(window);
+            let over = self.client_of(window).is_none_or(|own| self.is_over_another(&own, by.as_ref(), output));
             if stays && !over {
                 self.apply(Command::ActivateWindow(window));
             } else {
@@ -279,15 +317,16 @@ impl State {
     fn asked_for(&mut self, client: &Client, token: Option<&XdgActivationTokenData>) -> When {
         let id = client.id();
         let is_first = client.get_data::<ClientState>().is_some_and(|data| !data.had_window.swap(true, Relaxed));
-        let is_good = |token| self.token_is_of(token).map(|then| self.is_unused_since(&id, then));
-        let by_token = token.and_then(is_good);
-        if by_token == Some(true) {
-            return When::Now(Right::Started);
+        let then = token.and_then(|token| self.token_is_of(token));
+        if let Some(then) = then.filter(|then| self.is_unused_since(&id, *then)) {
+            return self.started(id, then.at);
         }
-        if let Some(right) = self.wm.asked.rights.get(&id) {
-            return When::Now(*right);
+        match self.wm.asked.rights.get(&id) {
+            Some(Right::Started(then)) => return self.started(id, *then),
+            Some(right) => return When::Now(right.clone()),
+            None => {}
         }
-        if by_token.is_some() {
+        if then.is_some() {
             return When::Before;
         }
         // A process that has had a window did not begin for this one: the portal's next dialog is of another wish.
@@ -299,12 +338,77 @@ impl State {
         // An app that knows nothing of tokens has the one that it or its parent was started with all the same.
         let token = process::variable(process, "XDG_ACTIVATION_TOKEN").and_then(|token| self.take_token(token));
         if let Some(then) = token.and_then(|token| self.token_is_of(&token)) {
-            return if self.is_unused_since(&id, then) { When::Now(Right::Started) } else { When::Before };
+            return if self.is_unused_since(&id, then) { self.started(id, then.at) } else { When::Before };
+        }
+        if is_service(client) || process::variable(process, STARTED_BY_THE_BUS).is_some() {
+            return When::Unknown;
         }
         // Text only has it wait. What a key called in an editor would else be held back for good by the next letter.
-        match self.wm.asked.acts.beside(&id) {
-            Some(press) if !process::started_since(process, press.at) => When::Before,
-            _ => When::Now(Right::Began),
+        let last = self.wm.asked.acts.beside(&id);
+        if last.is_some_and(|press| !process::started_since(process, press.at)) {
+            return When::Before;
         }
+        When::Now(Right::Began(self.called_in(process, last)))
+    }
+
+    /// The user started an app then, and has used no other since.
+    fn started(&mut self, client: ClientId, then: Time) -> When {
+        let right = Right::Started(then);
+        if self.is_outdone(&client, then) {
+            // Its next window is of the same start.
+            self.wm.asked.rights.insert(client, right);
+            return When::Before;
+        }
+        When::Now(right)
+    }
+
+    /// Whether what the user asked for then can still come in front.
+    pub(crate) fn may_come(&self, client: &ClientId, then: Moment) -> bool {
+        self.is_unused_since(client, then) && !self.is_outdone(client, then.at)
+    }
+
+    /// Whether the user has started another app after this one, and has it already.
+    fn is_outdone(&self, client: &ClientId, then: Time) -> bool {
+        self.wm.asked.newest.as_ref().is_some_and(|(newest, of)| then < *newest && of != client)
+    }
+
+    /// The app in use, if a process that began after the last press there is what that called: a child of it, or one that
+    /// began right after Enter. What runs in tmux is no child of the terminal.
+    fn called_in(&self, process: i32, last: Option<&Press>) -> Option<ClientId> {
+        let used = self.client_of(self.desktop.layout().focus()?)?;
+        let id = used.id();
+        let is_child = || used.get_credentials(&self.display).is_ok_and(|peer| process::descends(process, peer.pid));
+        let is_called =
+            |press: &Press| press.is_enter && press.client == id && !process::started_since(process, press.at + CALLS);
+        (last.is_some_and(is_called) || is_child()).then_some(id)
+    }
+}
+
+/// What the bus says to a program that it starts, unless it has systemd do that.
+const STARTED_BY_THE_BUS: &str = "DBUS_STARTER_ADDRESS";
+
+/// Whether a client is a service, which begins when another program needs it: that says nothing of the user. An app of
+/// systemd's has a name for that.
+fn is_service(client: &Client) -> bool {
+    let data = client.get_data::<ClientState>();
+    let unit = data.and_then(|data| if let Kind::App(program) = &data.kind { program.unit.as_deref() } else { None });
+    unit.is_some_and(is_services)
+}
+
+fn is_services(unit: &str) -> bool {
+    unit.ends_with(".service") && !unit.starts_with("app-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_begins_for_another_program_and_an_app_for_the_user() {
+        let services = ["xdg-desktop-portal-gtk.service", "dbus-:1.2-org.gnome.Nautilus@0.service", "tmux.service"];
+        assert!(services.into_iter().all(is_services));
+        let others =
+            ["app-org.gnome.Nautilus@af.service", "app-dwerg-foot-12.scope", "session-2.scope", "run-r1.scope"];
+        assert!(!others.into_iter().any(is_services));
     }
 }

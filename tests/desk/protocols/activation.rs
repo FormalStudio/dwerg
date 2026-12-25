@@ -1,6 +1,6 @@
 //! Which app gets to the front, and which one asks for attention.
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, Touch};
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -9,7 +9,11 @@ use wayland_protocols::xdg::{
 };
 
 use crate::guests::nested::Nested;
-use crate::windows::{BLUE, GREEN, LEFT, RED, app, click, client::App, ms, rgba, shell, window_at};
+use crate::windows::{
+    BLUE, GREEN, LEFT, RED, app, click,
+    client::{App, Window},
+    ms, rgba, shell, window_at,
+};
 
 /// A press on the first of two apps, and the second one has the keyboard: the state in which somebody could steal it.
 struct Two {
@@ -187,7 +191,7 @@ fn a_client_has_a_few_tokens_and_no_more() {
     assert_eq!(two.state(), (1, vec![]), "and nobody else's");
 }
 
-fn opens(two: &mut Two, app: &mut App, token: Option<&str>) {
+fn opens(two: &mut Two, app: &mut App, token: Option<&str>) -> Window {
     let window = app.bare_window();
     if let Some(token) = token {
         activate(app, token, &window.surface);
@@ -196,12 +200,16 @@ fn opens(two: &mut Two, app: &mut App, token: Option<&str>) {
     window.surface.commit();
     app.sync();
     two.shell.sync();
+    window
 }
 
 const A: u32 = 30;
 const O: u32 = 24;
 const ENTER: u32 = 28;
 const DOWN: u32 = 108;
+const BACKSPACE: u32 = 14;
+const SHIFT: u32 = 42;
+const SUPER: u32 = 125;
 const CONTROL: u32 = 29;
 
 fn press_key(two: &Two) {
@@ -260,17 +268,120 @@ fn a_dialog_of_the_portal_is_in_front_unless_somebody_is_typing() {
     assert!(opens_in_front(&mut two, 1), "after a pause");
 }
 
-/// Somebody types into the first app while the second one opens a window, which is the third.
+/// The second app opens a window, which is the third, and it waits.
+fn waits(two: &mut Two) -> Window {
+    let mut second = app(&two.desk);
+    std::mem::swap(&mut second, &mut two.second);
+    let window = opens(two, &mut second, None);
+    std::mem::swap(&mut second, &mut two.second);
+    assert_eq!(two.state(), (1, vec![]), "it waits, and says nothing");
+    window
+}
+
+/// Somebody types into the first app meanwhile.
 fn held_back() -> Two {
+    held_back_with_window().0
+}
+
+fn held_back_with_window() -> (Two, Window) {
     let mut two = two();
     click(&two.desk, 50., 150.);
     press(&two, A, 3);
+    let window = waits(&mut two);
+    (two, window)
+}
+
+#[test]
+fn whoever_corrects_what_they_typed_still_types() {
+    let mut two = held_back();
+    for key in [BACKSPACE, DOWN] {
+        two.desk.advance(ms(1_500));
+        press(&two, key, 1);
+        assert_eq!(two.state(), (1, vec![]));
+    }
+    two.desk.advance(ms(1_990));
+    assert_eq!(two.state(), (1, vec![]));
+    two.desk.advance(ms(10));
+    assert_eq!(two.state(), (3, vec![]));
+}
+
+#[test]
+fn slow_letters_are_typing_as_well_and_so_are_those_with_shift() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 1);
+    two.desk.advance(ms(1_900));
+    two.desk.control(&Command::Key { code: SHIFT, pressed: true });
+    press(&two, A, 1);
+    two.desk.control(&Command::Key { code: SHIFT, pressed: false });
+    two.desk.advance(ms(1_900));
+    press(&two, A, 1);
+    waits(&mut two);
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (3, vec![]));
+    // After a pause the count begins anew.
+    click(&two.desk, 50., 150.);
+    press(&two, A, 2);
+    two.desk.advance(ms(2_000));
+    press(&two, A, 1);
+    assert!(opens_in_front(&mut two, 1));
+}
+
+#[test]
+fn a_window_waits_for_a_hand_that_holds_something_down() {
+    let button = |pressed| Command::Button { code: LEFT, pressed };
+    let finger =
+        |down| Command::Touch(if down { Touch::Down { finger: 1, x: 50., y: 150. } } else { Touch::Up { finger: 1 } });
+    for hand in [&button as &dyn Fn(bool) -> Command, &finger] {
+        let mut two = two();
+        two.desk.control(&Command::Pointer { x: 50., y: 150. });
+        two.desk.control(&hand(true));
+        waits(&mut two);
+        two.desk.advance(ms(5_000));
+        assert_eq!(two.state(), (1, vec![]));
+        two.desk.control(&hand(false));
+        assert_eq!(two.state(), (3, vec![]));
+    }
+}
+
+#[test]
+fn a_window_that_waits_is_forgotten_with_a_press_in_its_app_and_when_it_goes() {
+    let mut two = held_back();
+    click(&two.desk, 350., 150.);
+    two.desk.advance(ms(3_000));
+    assert_eq!(two.state(), (2, vec![]));
+
+    let (mut two, window) = held_back_with_window();
+    window.surface.attach(None, 0, 0);
+    window.surface.commit();
+    two.second.sync();
+    two.desk.advance(ms(1_000));
     let mut second = app(&two.desk);
     std::mem::swap(&mut second, &mut two.second);
-    opens(&mut two, &mut second, None);
-    std::mem::swap(&mut second, &mut two.second);
-    assert_eq!(two.state(), (1, vec![]), "it waits, and says nothing");
-    two
+    // The same one again, which the user has not asked for.
+    window.surface.commit();
+    second.sync();
+    second.ack(&window.xdg);
+    second.paint(&window.surface, (100, 100), BLUE);
+    two.toplevels[0].set_fullscreen(None);
+    two.first.sync();
+    window.surface.commit();
+    second.sync();
+    let state = two.state();
+    assert!(state.0 == 1 && state.1.len() == 1);
+    two.toplevels[0].unset_fullscreen();
+    two.first.sync();
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), state);
+}
+
+#[test]
+fn a_window_that_was_minimized_while_it_waited_stays_so_and_says_that_it_is_ready() {
+    let (mut two, window) = held_back_with_window();
+    window.toplevel.set_minimized();
+    two.second.sync();
+    two.desk.advance(ms(2_000));
+    assert_eq!(two.state(), (1, vec![3]));
 }
 
 #[test]
@@ -393,6 +504,7 @@ fn a_dialog_is_in_front_of_its_window_and_of_another_app_only_when_that_is_in_us
         window.surface.commit();
         app.sync();
     };
+    two.desk.frame();
     dialog(&mut two.second, &two.toplevels[1]);
     assert_eq!(two.state(), (1, vec![]), "nobody has to be told of what is seen on its window");
     two.desk.advance(ms(500));
@@ -400,6 +512,26 @@ fn a_dialog_is_in_front_of_its_window_and_of_another_app_only_when_that_is_in_us
     assert_eq!(two.desk.capture(1).at(350, 150), rgba(RED));
     dialog(&mut two.first, &two.toplevels[0]);
     assert_eq!(two.state(), (4, vec![]));
+
+    // On a window that is covered nobody sees it, unless the user has started it.
+    let large = window_at(&two.desk, &mut two.first, "large", (200., 50.), (300, 300), BLUE);
+    let region = two.first.compositor.create_region(&two.first.handle, ());
+    region.add(0, 0, 300, 300);
+    large.surface.set_opaque_region(Some(&region));
+    two.first.paint(&large.surface, (300, 300), BLUE);
+    large.surface.commit();
+    two.first.sync();
+    two.desk.frame();
+    dialog(&mut two.second, &two.toplevels[1]);
+    assert_eq!(two.state(), (5, vec![6]));
+    let chosen = token(&mut two.shell, None);
+    let window = two.second.bare_window();
+    window.toplevel.set_parent(Some(&two.toplevels[1]));
+    activate(&mut two.second, &chosen, &window.surface);
+    two.second.paint(&window.surface, (50, 50), RED);
+    window.surface.commit();
+    two.second.sync();
+    assert_eq!(two.state().0, 7);
 }
 
 /// The first app shows a film, and was used last.
@@ -411,13 +543,84 @@ fn film() -> Two {
 }
 
 #[test]
+fn what_is_called_in_a_fullscreen_app_opens_over_it() {
+    // A child of it, however it was called.
+    let mut two = film();
+    two.first.sync();
+    let _child = Nested::start(&two.desk);
+    assert_eq!(two.state(), (3, vec![]));
+
+    // One of another program, as in tmux: right after Enter, and for whoever types on, when they rest.
+    for (keys, waits) in [(&[ENTER][..], false), (&[ENTER, A, A, A], true)] {
+        let mut two = film();
+        two.first.sync();
+        keys.iter().for_each(|key| press(&two, *key, 1));
+        Nested::start_apart(&two.desk);
+        assert_eq!(two.state(), (if waits { 1 } else { 3 }, vec![]));
+        two.desk.advance(ms(2_000));
+        assert_eq!(two.state(), (3, vec![]));
+    }
+    // Long after it, that says nothing.
+    let mut two = film();
+    two.first.sync();
+    press(&two, ENTER, 1);
+    std::thread::sleep(ms(1_100));
+    Nested::start_apart(&two.desk);
+    assert_eq!(two.state(), (1, vec![3]));
+}
+
+#[test]
+fn a_film_on_a_workspace_that_nobody_sees_keeps_nothing_back() {
+    let mut two = film();
+    two.first.sync();
+    for (code, pressed) in [(SUPER, true), (3, true), (3, false), (SUPER, false)] {
+        two.desk.control(&Command::Key { code, pressed });
+    }
+    let mut third = app(&two.desk);
+    window_at(&two.desk, &mut third, "third", (0., 100.), (100, 100), GREEN);
+    click(&two.desk, 50., 150.);
+    assert!(opens_in_front(&mut two, 1));
+}
+
+#[test]
+fn a_program_that_the_bus_starts_did_not_begin_for_the_user() {
+    for (variables, state) in [(&[][..], (1, vec![3])), (&[("DBUS_STARTER_ADDRESS", "unix:")], (3, vec![]))] {
+        let mut two = two();
+        let mut slow = Nested::start_slowly(&two.desk, variables);
+        click(&two.desk, 50., 150.);
+        slow.goes_on(&two.desk);
+        assert_eq!(two.state(), state);
+    }
+}
+
+#[test]
+fn of_two_apps_from_the_dash_the_older_one_does_not_cover_the_newer() {
+    for older_first in [false, true] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        let older = token(&mut two.shell, None);
+        two.desk.advance(ms(500));
+        let newer = token(&mut two.shell, None);
+        let (mut one, mut other) = (app(&two.desk), app(&two.desk));
+        if older_first {
+            opens(&mut two, &mut one, Some(&older));
+            opens(&mut two, &mut other, Some(&newer));
+            assert_eq!(two.state(), (4, vec![]));
+        } else {
+            opens(&mut two, &mut other, Some(&newer));
+            opens(&mut two, &mut one, Some(&older));
+            assert_eq!(two.state(), (3, vec![4]));
+        }
+        // Nor does its next window.
+        opens(&mut two, &mut one, None);
+        assert_eq!(two.state(), if older_first { (4, vec![5]) } else { (3, vec![4, 5]) });
+    }
+}
+
+#[test]
 fn over_a_film_opens_only_what_the_user_started() {
     let mut two = film();
     two.first.sync();
-    let by_itself = Nested::start(&two.desk);
-    assert_eq!(two.state(), (1, vec![3]));
-    drop(by_itself);
-    two.desk.until("it is gone", |report| report.windows.len() == 2);
     assert!(!opens_in_front(&mut two, 1), "nor does the window of one that runs");
     // It knows nothing of tokens, and has one all the same.
     let token = token(&mut two.shell, None);
