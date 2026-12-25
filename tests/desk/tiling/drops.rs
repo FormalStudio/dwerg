@@ -330,9 +330,14 @@ fn ctrl_gives_the_keys_small_steps_and_the_window_stays_a_tile() {
 fn over_a_tile_without_room_for_it_a_window_has_no_mark() {
     let mut tiles = Tiles::new(&["1280x800@60"], "dwindle", 3);
     redden(&mut tiles);
+    // Those at the right can not be smaller, so that one as wide as this has no half and only goes to the left one.
+    for tile in &tiles.windows[1..] {
+        tile.toplevel.set_min_size(600, 390);
+        tile.surface.commit();
+    }
     let window = tiles.app.bare_window();
-    window.toplevel.set_min_size(500, 350);
-    tiles.app.paint(&window.surface, (500, 350), GREEN);
+    window.toplevel.set_min_size(650, 350);
+    tiles.app.paint(&window.surface, (650, 350), GREEN);
     window.surface.commit();
     tiles.app.sync();
     tiles.answer();
@@ -343,12 +348,12 @@ fn over_a_tile_without_room_for_it_a_window_has_no_mark() {
     grab(&tiles.desk, &mut tiles.app, &window, left + 250., top + 10.);
     pointer(&tiles.desk, 320., 60.);
     tiles.desk.advance(ms(500));
-    assert_ne!(pixel(&tiles, 20, 200), bare, "the upper half is large enough");
+    assert_ne!(pixel(&tiles, 20, 200), bare, "there is room when the others give way");
     pointer(&tiles.desk, 960., 30.);
     tiles.desk.advance(ms(500));
     assert_eq!(pixel(&tiles, 20, 200), bare);
     lets_go(&mut tiles);
-    assert_eq!((places(&tiles), place(&tiles.desk, 4)), (THREE.to_vec(), [710., 20., 500., 350.]));
+    assert_eq!((places(&tiles), place(&tiles.desk, 4)), (THREE.to_vec(), [710., 20., 650., 350.]));
 }
 
 #[test]

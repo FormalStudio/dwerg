@@ -518,6 +518,6 @@ fn one_that_has_not_answered_its_size_is_stretched_in_the_hand_too() {
     let picture = desk.capture(1);
     let blue = |x: u32, y: u32| picture.at(x, y)[2];
     // It is 256 by 160 there.
-    let [middle, corner, beside] = [blue(640, 100), blue(755, 170), blue(780, 170)];
+    let [middle, corner, beside] = [blue(640, 100), blue(755, 150), blue(780, 150)];
     assert!(middle.abs_diff(corner) < 40 && corner > beside + 20, "{middle} {corner} {beside}");
 }
