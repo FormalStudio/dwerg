@@ -617,6 +617,16 @@ input event -> main thread, stamped with its kernel time
   one of our motions runs, that is a steady 120 Hz. After a rest, the first frame goes out as soon as it is drawn, with no wait
   at all. A client's video at 24 or 60 frames sets the rate by itself.
   **Some panels take a frame only at steps.** That of an M4 laptop, 120 Hz, has 240 of them in a second: 8.3, 12.5, 16.7 ms after the last flip and nothing between, to the microsecond. No driver says so. The backend learns it from the frames it saw, and then the target is the first step that the frame can meet, and it is begun as late as that allows.
+  Three more things were measured there with a program that does nothing but flip, and no document says them:
+  * *The panel shows its picture again by itself,* after a frame that stays longer than the one before it, then a step later each time, and at every tenth step. It refuses the step after each of those. `latch::Steps` knows them (563 of 564 frames as it says), and a frame is not planned for one.
+  * *Its driver needs 1.6 to 2 ms before the step,* so 2.2 are kept.
+  * *5.8 ms before is too early.* The panel shows its last picture again first.
+* **A frame that no hand waits for is handed over 5 ms before its step.** The kernel leaves a woken thread behind another program's for 2 to 3 ms, also while other cores have nothing to do. That happens to our thread, where `SCHED_RR` cures it, and to the kernel's own threads that drive the panel, which no program can move. With thirty busy processes the program that only flips
+  lost 33 of 2,392 frames 2.2 ms before the step, and 1 of 2,400 with 5 ms. What moves by the clock alone, like the overview, is begun as soon as the last frame is seen, since it shows the same then. A video, or anything else that changes half a second after the last touch of a device, waits until 5 ms before, and one that comes too late for that is shown a step later, all of it, so its frames stay as far apart.
+  After one that was late, the next is not shown a step sooner to make up for it, up to a lag of 3 steps. That makes the [rows of refused frames](#budgets) rarer and does not end them.
+  While a hand moves something the latch is as late as ever, and fixed displays do none of this.
+* **The first frame of a motion** can cost ten times what the one before it did: an overview paints the whole screen where a video changed a window. The plan knows that a motion starts, and keeps a record of its own for what such frames cost. Until there is one, it leaves the GPU half a refresh for it.
+  A variable panel's is begun at once. A fixed display's is not: with it, a popup whose picture came just after the key was a refresh later.
 * **A variable panel beside a fixed monitor,** which is the MacBook's normal desk, on one thread and one GPU (`crates/dwerg-comp/src/latch.rs`):
   1. The fixed output is planned first. A frame that is late there is seen a whole refresh later. The slots for its next three deadlines are kept free, on the thread and on the GPU.
   2. The panel's frame gets the latest slot that is left before its target. If the fixed output has that slot, the panel is drawn earlier and still shown at its target.
@@ -820,12 +830,15 @@ renderer's ([Measurements](#measurements)).
 | Compositor and shell at rest, PSS | 58 and 77 MB. The compositor has 82 after the overview, windows and a video |
 | Compositor, GPU memory | 53 MB at rest, 62 after use |
 | Frames and processor time at rest | none |
-| Missed frames, overview motions | 13 in 1,000, and 17 with thirty processes that keep the processor busy. **Over the budget** |
-| Missed frames, a video in a window | 8 in 1,000, and 16 under the same load |
+| Missed frames, overview motions | 13 of 8,634, or 1.5 in 1,000, against 18 before frames were planned for what follows below. With thirty processes that keep the processor busy 9 of 5,620, or 1.6 |
+| Missed frames, a video in a window | 63 of 5,176, or 12 in 1,000, all in 3 of 10 videos. Under the same load 116 of 5,195, or 22, and 111 of them in 3 of 10. **Over the budget** |
 | A fullscreen OpenGL or 8-bit Vulkan client | scanned out, none missed in 605 frames |
 
-Late means more than half a step of the panel. The miss that repeats is the first frame of each overview motion: it costs the GPU 3.5 ms where the
-frame before it cost 0.4, and the plan expects what the last 32 frames cost.
+Late means more than half a step of the panel. In the second row the main thread had `SCHED_RR` in most runs. The program that only flips lost 3 of 5,999 frames on the idle machine, so the panel and its driver are near half the budget by themselves.
+
+**The videos that miss, miss in a row.** The panel shows its picture again a step before the video's next frame, refuses that one for a step, and can go on with that for seconds. It begins after a frame that was late, or while a video finds its pace. `latch::Steps` does not foresee it, and the program that only flips does it only after some rows of gaps.
+What was tried on the panel: a lead of 2.2, 3, 3.5, 4 and 5 ms, where each had such rows; making up for the lag at once, which kept them going, with up to 33% late; and any lag, where nothing is late and the video falls to 30 or 20 frames a second. So count the frames too, and not only the late ones.
+A frame two steps after the last one is nearly always taken (all but 10 of 21,034). So the next thing to try is to show the last picture again two steps before a video's frame, for a while after a late one.
 
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
@@ -1129,7 +1142,7 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 
 ## Open questions
 
-* **The first frame of an overview motion** is late on the Apple GPU, and with it the 1 in 1,000 is [not met](#budgets). The plan has to know what an overview costs before it draws one.
+* **Rows of late frames in a video on the M4's panel,** which refuses them ([Budgets](#budgets)), and with them the 1 in 1,000 is not met there. Owner: 2A.
 * **The old pixels between the Intel and the NVIDIA.** Owner: 2R, before its other work. The test of a cure and the way until then are under [Two GPUs](#two-gpus).
 * **A compositor on a real screen of the Intel,** a game there, and the cursor's plane on it. The screen was dark on the day of the runs. Owner: 2R.
 * **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook. The first run lit only the panel.
