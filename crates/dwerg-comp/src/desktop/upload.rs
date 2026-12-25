@@ -62,6 +62,7 @@ impl State {
         let rows = rows.min(height - upload.row);
         let region = Rectangle::new((0, upload.row as i32).into(), (width as i32, rows as i32).into());
         for (device, texture) in &upload.textures {
+            self.note_sent(region.size.w as usize * region.size.h as usize * 4);
             let Some(renderer) = self.backend.renderer(*device) else { continue };
             let sent: Result<(), GlesError> = renderer.gles().update_memory(texture, &upload.pixels.data, region);
             if let Err(error) = sent {
