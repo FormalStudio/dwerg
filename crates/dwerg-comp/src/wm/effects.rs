@@ -58,7 +58,7 @@ impl State {
     }
 
     /// Whether what a window does is seen on the desktop, when it is not minimized.
-    fn has_effects(&self, id: WindowId) -> bool {
+    pub(super) fn has_effects(&self, id: WindowId) -> bool {
         let layout = self.desktop.layout();
         let active = self.window_output(id).and_then(|output| layout.active_workspace(output));
         let here = layout.window(id).is_some_and(|window| window.state.sticky || Some(window.workspace) == active);
@@ -80,6 +80,7 @@ impl State {
 
     /// A window is about to be gone. Its last pictures go by and by.
     pub(crate) fn window_closes(&mut self, id: WindowId, root: &WlSurface) {
+        self.forget_size(id);
         let layout = self.desktop.layout();
         let window = layout.window(id).filter(|_| self.has_effects(id) && layout.is_visible(id));
         let Some((rect, dialog)) = window.map(|window| (window.rect, window.parent.is_some())) else { return };

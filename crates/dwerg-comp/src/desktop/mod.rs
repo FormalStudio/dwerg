@@ -237,6 +237,7 @@ impl State {
             };
         }
         let now = self.moment();
+        let before = self.frames_before(&changes, now);
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
         if changes.iter().any(|change| matches!(change, Change::Window(_))) {
@@ -263,6 +264,7 @@ impl State {
                 }
             }
         }
+        self.follow_sizes(&changes, before);
         self.tell_shell(&changes);
         if changes.iter().any(|change| matches!(change, Change::Focus(_))) {
             self.layers.window_used();
