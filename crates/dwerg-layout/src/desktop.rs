@@ -240,7 +240,7 @@ pub struct Desktop {
     /// Whether nothing happens in truth, and somebody only wants to know what would be.
     pub(crate) imagined: bool,
     /// How many windows were opened.
-    opened: u32,
+    pub(crate) opened: u32,
 }
 
 impl Default for Desktop {
@@ -533,59 +533,6 @@ impl Desktop {
         changes
     }
 
-    fn add_window(&mut self, new: NewWindow) {
-        if self.windows.contains_key(&new.id) {
-            return;
-        }
-        let parent = new.parent.and_then(|parent| self.windows.get(&parent));
-        let wanted = wanted(&new);
-        let screen = &self.screens[&self.opens_on(&new)];
-        let workspace = parent.map_or(screen.active, |parent| parent.workspace);
-        let area = screen.output.work_area();
-        let rect = wanted.unwrap_or_else(|| {
-            let over = parent.map_or(area, |parent| parent.rect);
-            let rect = over.centered(new.size);
-            let rect = Rect { x: rect.x.round(), y: rect.y.round(), ..rect };
-            // A column that is not whole in the picture comes with its dialog.
-            if over.moved_into(area) == over { rect.moved_into(area) } else { rect }
-        });
-        let parent = parent.map(|parent| parent.id);
-        let window = Window {
-            id: new.id,
-            workspace,
-            parent,
-            state: new.state,
-            rect,
-            restore: None,
-            over: None,
-            min_size: new.min_size,
-            max_size: new.max_size,
-            listed: new.listed,
-            floats: new.floats,
-            loose: is_loose(&new) || parent.is_some(),
-            opened: self.opened,
-        };
-        self.opened += 1;
-        self.windows.insert(new.id, window);
-        let focus = new.focus && new.listed && self.is_visible(new.id);
-        self.insert_raised(new.id, focus || !new.listed);
-        if new.listed {
-            self.history.insert(0, new.id);
-        }
-        if focus {
-            self.activate(new.id);
-        }
-    }
-
-    fn opens_on(&self, new: &NewWindow) -> OutputId {
-        let parent = new.parent.and_then(|parent| self.windows.get(&parent));
-        parent
-            .map(|parent| self.output_of(parent.workspace))
-            .or(new.output.filter(|id| self.screens.contains_key(id)))
-            .or(wanted(new).and_then(|rect| self.output_at(rect)))
-            .unwrap_or(self.current)
-    }
-
     fn set_parent(&mut self, id: WindowId, parent: Option<WindowId>) {
         let parent = parent.filter(|parent| self.windows.contains_key(parent));
         if !self.windows.contains_key(&id) || parent.is_some_and(|parent| self.descends(parent, id)) {
@@ -745,13 +692,6 @@ impl Desktop {
         self.windows.get(&id).is_some_and(|window| window.restore.is_some())
     }
 
-    /// The size a window would be given if it opened now, or none when it may choose its own.
-    pub fn first_size(&self, new: &NewWindow) -> Option<Size> {
-        let mut desktop = Self { imagined: true, ..self.clone() };
-        desktop.apply(Command::AddWindow(new.clone()));
-        desktop.windows.get(&new.id).filter(|window| window.restore.is_some()).map(|window| window.rect.size())
-    }
-
     /// The windows in lists, the one in use last at the end. The switcher shows them from there.
     pub fn windows(&self) -> impl Iterator<Item = &Window> {
         self.history.iter().filter_map(|id| self.windows.get(id))
@@ -771,17 +711,6 @@ impl Desktop {
     pub fn work_area(&self, output: OutputId) -> Option<Rect> {
         self.output(output).map(Output::work_area)
     }
-}
-
-/// Where a new window asked to be.
-fn wanted(new: &NewWindow) -> Option<Rect> {
-    new.place.map(|at| Rect::new(at.x, at.y, new.size.width, new.size.height))
-}
-
-/// Whether a new window floats by what it is: it cannot take another size, or it knows where it belongs.
-fn is_loose(new: &NewWindow) -> bool {
-    let one_size = new.max_size.is_some_and(|max| max.width <= new.min_size.width || max.height <= new.min_size.height);
-    one_size || new.place.is_some() || !new.listed
 }
 
 #[cfg(test)]
