@@ -17,14 +17,16 @@ mod element;
 mod offscreen;
 mod picture;
 mod pool;
+mod rehearsal;
 mod renderer;
 mod shape;
 mod small;
 mod tools;
 
 pub use copy::Reading;
-pub use dwerg_scene::{ContentId, Frame, OutputId, Rect, Time};
+pub use dwerg_scene::{ContentId, Frame, NodeId, OutputId, Paint, Rect, Time};
 pub use element::Element;
 pub use offscreen::{Image, Offscreen};
 pub use picture::Picture;
+pub use rehearsal::REHEARSAL;
 pub use renderer::{Counters, DeviceId, Drawn, Error, Renderer};

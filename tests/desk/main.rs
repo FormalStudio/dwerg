@@ -31,4 +31,5 @@ mod roles;
 mod search;
 mod shell;
 mod stage;
+mod uploads;
 mod windows;

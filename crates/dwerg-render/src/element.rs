@@ -306,6 +306,7 @@ impl RenderElement<GlesRenderer> for Element {
                     Uniform::new("caster", four(caster.sides)),
                     Uniform::new("caster_radius", four(caster.radius)),
                     Uniform::new("sigma", *sigma as f32),
+                    Uniform::new("soft", if *sigma > 0. { 1_f32 } else { 0. }),
                 ];
                 self.shade(frame, &self.tools.shadow, dst, &damage, more)
             }
@@ -388,11 +389,40 @@ impl RenderElement<GlesRenderer> for Element {
         let shape = &self.look.shape;
         let whole =
             shape.is_plain() && shape.is_whole() && *light == 1. && !matches!(second, Some(Second::Blurred { .. }));
-        picture.buffer.as_ref().filter(|_| whole).map(UnderlyingStorage::Wayland)
+        let client = || picture.buffer.as_ref().map(UnderlyingStorage::Wayland);
+        picture.memory.as_ref().map(UnderlyingStorage::Memory).or_else(client).filter(|_| whole)
     }
 }
 
 impl Element {
+    /// The node it comes from.
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
+    /// Whether it is a client's surface with nothing to see in it, which an overlay that hides itself leaves behind.
+    pub fn is_blank(&self) -> bool {
+        matches!(&self.look.what, What::Picture { picture, .. } if picture.blank)
+    }
+
+    /// Draws it at another place, as far as it is inside of these rectangles.
+    pub fn draw_within(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        to: Rectangle<i32, Physical>,
+        inside: &[Rectangle<i32, Physical>],
+    ) -> Result<(), GlesError> {
+        let own = |r: &Rectangle<i32, Physical>| {
+            let seen = r.intersection(to)?;
+            Some(Rectangle::new(seen.loc - to.loc, seen.size))
+        };
+        let damage: Vec<_> = inside.iter().filter_map(own).collect();
+        if damage.is_empty() {
+            return Ok(());
+        }
+        self.draw(frame, smithay::backend::renderer::element::Element::src(self), to, &damage, &[], None)
+    }
+
     pub(crate) fn key(&self) -> Key {
         (self.id.clone(), self.damage.current_commit(), self.look.shape.geometry)
     }
@@ -461,10 +491,7 @@ impl Element {
                     for child in children.iter().rev() {
                         let mut to = child.look.shape.geometry;
                         to.loc -= geometry.loc;
-                        let Some(mut seen) = to.intersection(whole) else { continue };
-                        seen.loc -= to.loc;
-                        let source = smithay::backend::renderer::element::Element::src(child);
-                        child.draw(inner, source, to, &[seen], &[], None)?;
+                        child.draw_within(inner, to, &[whole])?;
                     }
                     Ok(())
                 })?;
@@ -500,7 +527,7 @@ impl Element {
 }
 
 impl Second {
-    fn uniforms(&self, map: &Map, to: &Round) -> [Uniform<'static>; 6] {
+    fn uniforms(&self, map: &Map, to: &Round) -> [Uniform<'static>; 7] {
         let (matrix, shift, limits, light, share) = match self {
             // The same point of the texture, at another size.
             Self::Small { share, .. } => (map.matrix, map.shift, map.limits(), 1., *share),
@@ -515,7 +542,7 @@ impl Second {
     }
 }
 
-fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share: f32) -> [Uniform<'static>; 6] {
+fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share: f32) -> [Uniform<'static>; 7] {
     [
         // Never the unit of the picture itself: GL refuses two kinds of sampler on one unit, used or not.
         Uniform::new("second", 1),
@@ -524,10 +551,20 @@ fn second(matrix: [f64; 4], shift: [f64; 2], limits: [f64; 4], light: f32, share
         Uniform::new("second_limits", four(limits)),
         Uniform::new("second_light", light),
         Uniform::new("second_share", share),
+        Uniform::new(
+            "which",
+            if share <= 0. {
+                0_f32
+            } else if share < 1. {
+                1.
+            } else {
+                2.
+            },
+        ),
     ]
 }
 
-fn no_second() -> [Uniform<'static>; 6] {
+fn no_second() -> [Uniform<'static>; 7] {
     second([0.; 4], [0.; 2], [0.; 4], 0., 0.)
 }
 

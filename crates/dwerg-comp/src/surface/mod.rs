@@ -1,5 +1,7 @@
 //! `wl_surface` trees as pictures and scene nodes. Windows, shell surfaces and the cursor all come through here.
 
+pub(crate) mod upload;
+
 use std::{collections::HashMap, ffi::CString, time::Duration};
 
 use dwerg_layout::{OutputId, Point, Rect, Size};
@@ -17,6 +19,7 @@ use smithay::{
         Client, DisplayHandle, Resource,
         protocol::{
             wl_buffer::WlBuffer,
+            wl_shm::Format,
             wl_subcompositor::{self, WlSubcompositor},
             wl_surface::{self, WlSurface},
         },
@@ -31,7 +34,7 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, FractionalScaleManagerState, with_fractional_scale},
         presentation::PresentationState,
         shell::xdg::SurfaceCachedState,
-        shm::{ShmHandler, ShmState},
+        shm::{ShmHandler, ShmState, with_buffer_contents},
         viewporter::ViewporterState,
     },
 };
@@ -120,6 +123,7 @@ pub struct Surfaces {
     last_content: u64,
     /// The longest side a picture can have on every GPU in use.
     largest: i32,
+    pub(crate) uploads: upload::Uploads,
     _viewporter: ViewporterState,
     _fractional_scale: FractionalScaleManagerState,
     _presentation: PresentationState,
@@ -133,6 +137,7 @@ impl Surfaces {
             trees: Vec::new(),
             last_content: 0,
             largest: i32::MAX,
+            uploads: upload::Uploads::default(),
             _viewporter: ViewporterState::new::<State>(display),
             _fractional_scale: FractionalScaleManagerState::new::<State>(display),
             _presentation: PresentationState::new::<State>(display, rustix::time::ClockId::Monotonic as u32),
@@ -259,6 +264,17 @@ pub fn picture_size(surface: &WlSurface) -> Option<(u32, u32)> {
         Some(((size.w * scale) as u32, (size.h * scale) as u32))
     })
     .flatten()
+}
+
+/// Whether a buffer is one pixel that is transparent, as an overlay leaves it that hides itself.
+fn is_blank(buffer: &WlBuffer) -> bool {
+    let pixel = with_buffer_contents(buffer, |memory, length, data| {
+        let one = (data.width, data.height, data.format) == (1, 1, Format::Argb8888);
+        let from = usize::try_from(data.offset).ok().filter(|from| one && from + 4 <= length)?;
+        // SAFETY: the four bytes are in the pool, whose length Smithay says, and are read one by one without a reference.
+        Some([0, 1, 2, 3].map(|i| unsafe { memory.add(from + i).read_volatile() }))
+    });
+    pixel.is_ok_and(|pixel| pixel == Some([0; 4]))
 }
 
 /// The size of a surface's picture on the screen, or none while it has none.
@@ -493,15 +509,20 @@ impl State {
             surface.post_error(wl_surface::Error::InvalidSize, format!("no side of a buffer can be over {largest}"));
             return None;
         }
+        let mut uploaded = self.uploaded(surface);
         for device in self.backend.devices() {
             let Some(renderer) = self.backend.renderer(device) else { continue };
             let gles = renderer.gles();
-            if let Err(error) = with_states(surface, |states| import_surface(gles, states)) {
+            // The thread works for the first one.
+            let uploaded = uploaded.take();
+            if uploaded.is_none()
+                && let Err(error) = with_states(surface, |states| import_surface(gles, states))
+            {
                 tracing::warn!(%error, ?device, "a buffer could not be read");
             }
             let context = gles.context_id();
             let picture = with_renderer_surface_state(surface, |state| {
-                let texture = state.texture(context).cloned()?;
+                let texture = uploaded.or_else(|| state.texture(context).cloned())?;
                 let view = state.view()?;
                 Some(Picture {
                     texture,
@@ -509,6 +530,8 @@ impl State {
                     transform: state.buffer_transform(),
                     opaque: Picture::regions(state.opaque_regions().unwrap_or_default(), view.src, view.dst),
                     buffer: state.buffer().cloned(),
+                    memory: None,
+                    blank: state.buffer().is_some_and(|buffer| is_blank(buffer)),
                 })
             });
             pictures.extend(picture.flatten().map(|picture| (device, picture)));

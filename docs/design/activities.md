@@ -238,7 +238,7 @@ To turn the feature off, the item is dragged out of the bar. What arrives then i
 
 ## On each system
 
-One call in `nd`, `system().activities()`. What it becomes:
+One call in `nd`, `system().activities()`. **Built for Linux** (Dwerg, KDE, GNOME and others) on NativeDesktop's branch `dwerg-activities`, tested against scripted servers and not yet on a running Plasma or Dwerg. Everywhere else `set` and `end` answer `Unsupported` until their row of the [work list](nativedesktop-apps.md#the-work-list-for-nativedesktop) is done. What it becomes:
 
 | System | The activity is | It needs | When the app dies |
 | --- | --- | --- | --- |
@@ -249,7 +249,7 @@ One call in `nd`, `system().activities()`. What it becomes:
 | **Android 16 on** | a notification with progress that asks to be promoted to a live update | the permission `POST_PROMOTED_NOTIFICATIONS`, a foreground service for work that goes on in the background | not checked |
 | **Android before 16** | the ongoing notification with a progress bar | the same service | |
 | **Windows** | progress on the taskbar button, and a toast with a progress bar that is updated in place | an identity, which `nd`'s notifications have already | the toast stays until it is closed |
-| **KDE** | a job, by the interface above | nothing | Plasma ends it |
+| **KDE** | a job, by the interface above, and `nd`'s own notification at the end. The job is `transient`, or Plasma would leave a second message | nothing | Plasma ends it |
 | **GNOME and others** | launcher progress, for the docks that show it, and a notification at the end | nothing | gone |
 
 What each allows, read on 24 December 2026:
@@ -257,6 +257,8 @@ What each allows, read on 24 December 2026:
 * **Android:** [live updates](https://developer.android.com/develop/ui/views/notifications/live-update) have to be started by the user and be about something with an end. The text in the status bar has room for about seven characters. The user can switch them off for an app, and one that was dismissed must not come again. `ProgressStyle` came with [API 36](https://developer.android.com/reference/android/app/Notification.ProgressStyle).
 * **Windows:** [`ITaskbarList3`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-itaskbarlist3), and a toast whose [progress bar](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/app-notifications-progress-bar) is updated by tag and fails once it was dismissed. [`AppTaskInfo`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.shell.tasks) for tasks in the taskbar is experimental and has no percentage, so it is not used yet.
 * **GNOME** gets no notification for each percent. That would light the list all the time and show no bar.
+* **KDE** has only buttons of its own. An action with the id `cancel` is its Cancel, `pause` or `resume` its Pause, if the activity has them when it starts. Others are not shown.
+* **A dock** has one bar for an app: the mean of its activities that have a measure.
 
 ### macOS in detail
 
@@ -293,11 +295,11 @@ An app starts one while it is in the foreground, or by a [`LiveActivityIntent`](
 
 The iPhone's half is the same template. `nd`'s iOS and Android parts are on a branch of their own (`stack2b`) and not on its main branch, and `nd package` knows macOS, Linux and Windows, so that half waits for them.
 
-**Before 27.3** the app calls the same thing and `reach()` answers `Progress`. The Dock's bar is drawn with [`NSDockTile`](https://developer.apple.com/documentation/appkit/nsdocktile). `nd` puts nothing into the menu bar by itself: an app that wants it there has a tray item already.
+**Before 27.3** the app will call the same thing, and `reach()` will answer `Progress`. The Dock's bar is drawn with [`NSDockTile`](https://developer.apple.com/documentation/appkit/nsdocktile). `nd` puts nothing into the menu bar by itself: an app that wants it there has a tray item already.
 
 ### The call
 
-In `nd-system`, in the style of `tray()` and `notifications()`:
+In `nd-system`, in the style of `tray()` and `notifications()`, as built:
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -317,6 +319,10 @@ pub enum ActivityProgress {
     Until(SystemTime),
     Since(SystemTime),
 }
+impl ActivityProgress {
+    /// 0 to 1 where there is a measure. A step counts the finished ones: 3 of 7 is 2/7.
+    pub fn fraction(&self) -> Option<f32>;
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActivityPhase { #[default] Running, Paused, NeedsUser }
@@ -333,13 +339,14 @@ pub struct Activity {
     pub phase: ActivityPhase,
     /// The first two are shown.
     pub actions: Vec<NotificationAction>,
-    /// Locked screens show the app's name and the progress only.
+    /// Locked screens show the app's name and the progress only. Known to `Live` systems alone.
     pub private: bool,
 }
 
 pub enum ActivityEnd { Done(Notification), Failed(Notification), Cancelled }
 
 /// How much of it this system shows, for an app that wants to offer something else.
+/// `Off`: the user turned it off, or the system has no place for it.
 pub enum ActivityReach { Live, Progress, Notification, Off }
 
 impl System { pub fn activities(&self) -> Activities<'_>; }
@@ -350,19 +357,26 @@ impl Activities<'_> {
     pub fn end(&self, id: ActivityId, end: ActivityEnd) -> Pending<()>;
     /// Those of an earlier run that the system still shows. Empty where they end with the app.
     pub fn left_over(&self) -> Pending<Vec<ActivityId>>;
-    pub fn reach(&self) -> ActivityReach;
+    /// Asks the session, so it is awaited. Plasma is `Progress`, GNOME and others `Notification`.
+    pub fn reach(&self) -> Pending<ActivityReach>;
 }
 
 // SystemEvent
 Activity { id: ActivityId, action: Option<String> },   // None: the activity itself was pressed
 ```
 
-* `Feature::LiveActivities` is true where `reach()` can be `Live`.
-* `set` never fails because a system shows less. It fails with `Denied` when the user has turned it off, and an app need not look at that.
+* `Activity` has a builder for each field: `Activity::new(kind, title).detail(..).progress(..).action(id, title).private()`.
+* `Feature::LiveActivities` is true where `reach()` can be `Live`: Linux today.
+* `set` never fails because a system shows less. Where there is no place at all, `set` and `end` fail with `Unsupported`.
+* **Turned off by the user:** on Dwerg the program does not hear of it. The hints have no answer for it, so the server takes the call and shows an ordinary notification at the end. `Denied` is for systems that say so (ActivityKit, Android).
+* **A press on the notification that stays** is `SystemEvent::NotificationClicked` with the activity's id, not `Activity`.
+* **`private` holds on `Live` systems only.** Elsewhere the app leaves out what a locked screen must not show, and the docs of `nd` say so.
+* **A signal counts only from the owner of the name** the notification or the job went to, also when it was sent to the app alone. So another program on the bus cannot press Cancel.
+* **When the server comes back** `nd` sends every running activity again. If Dwerg's shell takes KDE's name before the notifications' one, `nd` waits for the second, so nothing shows twice.
 * `nd` sends at most four updates a second and always the last one, so an app can call it for each block it has copied.
-* An app that shows `app.dock().progress(..)` for the same work leaves that out: `set` does it where there is nothing better.
+* An app that shows `app.dock().progress(..)` (not built yet) for the same work leaves that out: `set` does it where there is nothing better.
 * At a start on iOS and macOS `nd` ends what `left_over` finds unless the app claims it within 5 s, or a dead copy would stay for hours.
-* `System::fake()` records the calls, as it does for the tray.
+* `System::fake()` records the calls and keeps the running activities, as it does for the tray.
 
 ## Budgets and tests
 
@@ -389,11 +403,11 @@ In `budgets/3K.toml`:
 * `dwerg-session live -- false` ends as failed and returns 1. Ctrl+C reaches the command.
 * 1,000 updates in a second: 4 taken, the last one shown, no frame missed.
 
-**In NativeDesktop:** on Dwerg's test bus each kind arrives with the hints above; a packaged example on a Mac with 27.3 shows an activity, updates it from the background and ends it; the same package on 26 shows the Dock's bar and starts without an error.
+**In NativeDesktop,** done: on a bus of the test's own each kind arrives with the hints above, each way of Linux works, servers come and go, a burst of 1,000 updates ends with the last one, and a forged signal does nothing. Still to do: the same against Dwerg's shell; a packaged example on a Mac with 27.3 shows an activity, updates it from the background and ends it; the same package on 26 shows the Dock's bar and starts without an error.
 
 ## Who builds it
 
-3K, after 2F and 2M. The bar item, the view and the adapters can start on the store alone. The rows on the lock come with 3A. NativeDesktop's part is in its own repository ([work list](nativedesktop-apps.md#the-work-list-for-nativedesktop)), and begins with the empty extension on a Mac.
+3K, after 2F and 2M. The bar item, the view and the adapters can start on the store alone. The rows on the lock come with 3A. NativeDesktop's part is in its own repository ([work list](nativedesktop-apps.md#the-work-list-for-nativedesktop)). Linux is built, so 3K has a sender to test with.
 
 **For the design owner:** how the ring, the tick and the number look, sizes and distances in the bar, the five large forms, the change from ring to tick, the rows on the lock.
 

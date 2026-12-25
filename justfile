@@ -15,6 +15,8 @@ _forget:
 
 # The format, and clippy without a warning.
 lint:
+    # Cargo builds the commit after the `#`, also when the one that Cargo.toml asks for is another.
+    ! {{ box }}grep -nP '\brev=([0-9a-f]+)#(?!\1)' Cargo.lock
     {{ box }}cargo fmt --all --check
     {{ box }}cargo clippy --locked --workspace --all-targets --all-features -- --deny warnings
     # Alone, as they are shipped: in the whole workspace each crate has the features that any other asked for.

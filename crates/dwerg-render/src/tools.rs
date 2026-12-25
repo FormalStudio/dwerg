@@ -90,7 +90,8 @@ impl Tools {
         let with_shape = |shader: &str| format!("{SHAPE}{shader}");
         let fill = shape::names(&[("color", _4f)]);
         let fill = gles.compile_custom_pixel_shader(with_shape(include_str!("shaders/fill.frag")), &fill)?;
-        let shadow = shape::names(&[("color", _4f), ("caster", _4f), ("caster_radius", _4f), ("sigma", _1f)]);
+        let shadow =
+            shape::names(&[("color", _4f), ("caster", _4f), ("caster_radius", _4f), ("sigma", _1f), ("soft", _1f)]);
         let shadow = gles.compile_custom_pixel_shader(with_shape(include_str!("shaders/shadow.frag")), &shadow)?;
         let map = [("light", _1f), ("map", _4f), ("map_shift", _2f), ("limits", _4f)];
         let material = [("color", _4f), ("behind", _1i), ("brightness", _1f), ("blurred", _1f)];
@@ -104,6 +105,7 @@ impl Tools {
             ("second_limits", _4f),
             ("second_light", _1f),
             ("second_share", _1f),
+            ("which", _1f),
         ];
         // Smithay puts the kind of texture where that line is, and an extension has to come before everything else.
         let external = "#if defined(EXTERNAL)\n#extension GL_OES_EGL_image_external : require\n#endif\n";
@@ -136,5 +138,38 @@ impl Tools {
         draw(&mut frame, whole)?;
         let _ = frame.finish()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The top of `shaders/shape.glsl` says why.
+    #[test]
+    fn no_shader_branches_on_a_uniform_that_moves() {
+        let shaders = [
+            super::SHAPE,
+            include_str!("shaders/fill.frag"),
+            include_str!("shaders/shadow.frag"),
+            include_str!("shaders/material.frag"),
+            include_str!("shaders/picture.frag"),
+        ];
+        let words = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric() && c != '_').map(str::to_owned).collect()
+        };
+        let lines = || shaders.iter().flat_map(|shader| shader.lines());
+        let uniforms: Vec<_> = lines()
+            .filter(|line| line.starts_with("uniform"))
+            .filter_map(|line| words(line).into_iter().nth(2))
+            .collect();
+        assert!(uniforms.iter().any(|uniform| uniform == "second_share"), "{uniforms:?}");
+        for line in lines() {
+            let condition = line.split_once("if (").map(|(_, rest)| rest.split(") ").next().unwrap_or(rest));
+            let condition = condition.or_else(|| line.split_once(" ? ").map(|(before, _)| before)).unwrap_or_default();
+            // One that depends on the pixel as well is no value to make a shader for.
+            let names = words(condition).into_iter().filter(|word| word.starts_with(|c: char| c.is_alphabetic()));
+            let names: Vec<_> = names.collect();
+            let moves = names.iter().any(|name| !["clips", "which", "soft"].contains(&name.as_str()));
+            assert!(!moves || !names.iter().all(|name| uniforms.contains(name)), "`{}`", line.trim());
+        }
     }
 }
