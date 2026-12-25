@@ -337,6 +337,12 @@ screen sharing are shown while they are in use, whatever the lists say. Around a
 | `apps."<id>".private` | `"auto"`: password managers and apps that say so, switch | `"auto"` | s, also in the window menu | O | never |
 | `clipboard.history` | 0 to 500 entries | 50 **new** | s | X I O | never |
 
+**The volume keys** do what GNOME's do. A step up from muted only lets the sound be heard again, the last step down mutes, and what was silent and
+muted comes back at 25%. With Shift a step is 2%. `sound.maximum` is for the keys: what something else made louder stays, and the keys only go down
+from there. While the maximum is above 100 the bar has a mark at 100, and red after it. The name of the device is shown when there are several.
+**The brightness keys** go through a twentieth of the built-in display's light. With Shift they are for the display in use only, and do nothing on one
+whose light is not the machine's own. Steps that look even, and other displays over their cable, are 3E's.
+
 ### Displays
 
 `vrr` is `"always"`, `"games"` or `"off"`: by default the first on a built-in panel, and the second on a monitor. One record per output, as `ARCHITECTURE.md` has it, matched by make, model and serial, and by `connector` as well for two that are alike ([displays.md](displays.md#which-monitor-it-is)). `[[display]]` holds `primary` (switch), `use` (`"extend"`, `"mirror"`, `"off"`; the only display there is is always on), `scale`, `rate`, `mode`, `place`, `transform`, `vrr`, `hdr`, `brightness`,
@@ -549,7 +555,7 @@ As proposed, package by package. They are in `ARCHITECTURE.md`, `ROADMAP.md` and
 | 2N | `appearance.radius`, a factor on every corner that is ours |
 | 2C | `windows.focus-new` by activation token, no "is ready" banner; quarters and `tiling.together`; the model of [tiling.md](tiling.md#the-model) in `dwerg-layout`; `switcher.*`; buttons passed on through XSETTINGS and the portal |
 | 2S | `tiling.layout` and its values per display and workspace, `tiling.widths`, `tiling.column-width`, `tiling.follow`, `gestures.three-horizontal = "sideways"` |
-| 2T | Of `[[display]]`: `scale`, `mode`, `rate`, `vrr`, `primary`, `use`, `place` closing up when one is missing. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
+| 2T | Of `[[display]]`: `scale`, `mode` (`"2560x1440"`), `rate` in hertz, `vrr`, `primary` (the first one that is there counts), `use`, `place` (`[1920, 0]`) closing up when one is missing. `write_display` gives back what the file said before, and writing that is the way back from a mode in which nothing can be seen, for the question of 3G. The record, its matching by monitor and `connector` come from 2S, `transform` from 2C with output management |
 | 2E | `overview.at-login`; `session.autostart` as a view of the standard folder |
 | 2F | Banner place and time; `notifications.wake-screen`; Log Out always shown; `quick-settings.tiles` |
 | 2G | The record per setting, GNOME's names for import and search |

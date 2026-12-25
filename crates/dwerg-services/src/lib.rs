@@ -7,6 +7,9 @@
 
 pub mod agents;
 pub mod apps;
+pub mod audio;
+pub mod brightness;
+pub mod bus;
 pub mod clock;
 pub mod media;
 

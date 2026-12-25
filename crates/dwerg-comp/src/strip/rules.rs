@@ -67,15 +67,12 @@ impl State {
     pub(crate) fn displays_come(&mut self, all: &[OutputInfo]) {
         let mut others = false;
         for OutputInfo { id, identity, .. } in all {
-            let monitor = Monitor {
-                make: identity.maker.clone(),
-                model: identity.model.clone(),
-                serial: identity.serial.clone(),
-                connector: identity.connector.clone(),
-            };
+            let monitor = Monitor::from(identity.clone());
             others |= self.strips.monitors.insert(*id, monitor.clone()) != Some(monitor);
         }
-        // Before they are there, so that no window gets a size of another layout first.
+        if others {
+            self.look_up_displays();
+        }
         if others && !self.settings.display.is_empty() {
             self.rules_changed();
         }

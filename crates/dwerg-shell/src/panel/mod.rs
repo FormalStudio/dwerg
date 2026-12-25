@@ -32,9 +32,11 @@ pub use time::Clock;
 use crate::{
     focus,
     held::{follow, held},
+    light::Light,
     look::Look,
     model::{Desktop, Overview, Seen},
     parts::{self, Part},
+    sound::Sound,
     surface::{Role, Surface, SurfaceOptions, open_surface},
     words,
 };
@@ -57,7 +59,7 @@ impl Default for Status {
     }
 }
 
-/// What every bar shows.
+/// What the shell shows of the desktop and of the machine.
 #[derive(Clone)]
 pub struct Shown {
     /// The desktop.
@@ -66,6 +68,10 @@ pub struct Shown {
     pub clock: Entity<Clock>,
     /// The state of the system.
     pub status: Entity<Status>,
+    /// The sound devices.
+    pub sound: Entity<Sound>,
+    /// The light of the built-in display.
+    pub light: Entity<Light>,
 }
 
 /// The bar of one display.

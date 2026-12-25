@@ -334,7 +334,7 @@ impl Answers {
 /// Writes all of it at once, without a copy. The helper reads each line before it asks for another, so there is room.
 fn write(wire: &Async<UnixStream>, parts: &[&str]) -> io::Result<()> {
     let slices: Vec<_> = parts.iter().map(|part| IoSlice::new(part.as_bytes())).collect();
-    let all = parts.iter().map(|part| part.len()).sum();
+    let all: usize = parts.iter().map(|part| part.len()).sum();
     match wire.get_ref().write_vectored(&slices)? {
         written if written == all => Ok(()),
         _ => Err(io::ErrorKind::WriteZero.into()),
