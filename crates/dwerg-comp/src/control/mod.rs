@@ -40,6 +40,17 @@ use crate::{
     xdg::Wish,
 };
 
+/// How the window manager for X11 breaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum X11Fault {
+    /// While the state of a window is held.
+    Panic,
+    /// In the next request of Xwayland.
+    NextRequest,
+    /// It waits for ever.
+    Hang,
+}
+
 /// What a test can ask for.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -249,10 +260,7 @@ pub enum Command {
         plane: Option<(u64, Vec<u64>)>,
     },
     /// Break the window manager for X11 in the middle of its work.
-    BreakX11 {
-        /// It waits for ever, instead of a panic while the state of a window is held.
-        hangs: bool,
-    },
+    BreakX11(X11Fault),
     /// Read large pictures in a thread, as with a real display.
     Apart,
     /// That thread ends in the middle of the next one, as by a fault of a driver.
@@ -778,7 +786,7 @@ impl State {
                 self.backend::<Headless>().ok_or("not a headless compositor")?.pretend(gpus, plane);
                 self.set_outputs(self.backend.outputs());
             }
-            Command::BreakX11 { hangs } => self.break_x11(hangs),
+            Command::BreakX11(how) => self.break_x11(how),
             Command::Apart => self.backend::<Headless>().ok_or("not a headless compositor")?.apart = true,
             Command::BreakUploads => self.surfaces.uploads.breaks = true,
             Command::DrawAfresh => {

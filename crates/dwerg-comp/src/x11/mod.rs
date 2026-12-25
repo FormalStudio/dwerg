@@ -25,6 +25,7 @@ use std::{
 
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
     net::accept,
     process::{Signal, pidfd_send_signal},
 };
@@ -60,15 +61,18 @@ const LOOK: Duration = Duration::from_millis(500);
 pub struct X11 {
     /// None where no display could be had, and then there are no X11 apps.
     display: Option<Display>,
-    /// The sources of its sockets, and whether they are looked at.
-    sources: Vec<RegistrationToken>,
+    /// The source of its socket, and whether that is looked at.
+    source: Option<RegistrationToken>,
     listens: bool,
     server: Option<Server>,
     starts: u64,
     /// How many calls into the module are under way.
     depth: u32,
-    /// One of them panicked or lost the connection, so what the module holds is not used any more.
+    /// It has ended or one of them panicked, so what the module holds is not used any more and goes in a moment.
     lost: bool,
+    /// The next request of Xwayland panics.
+    #[cfg(feature = "test-control")]
+    pub(crate) breaks: bool,
     pub(crate) shell: XWaylandShellState,
 }
 
@@ -87,12 +91,14 @@ impl X11 {
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
             display: None,
-            sources: Vec::new(),
+            source: None,
             listens: false,
             server: None,
             starts: 0,
             depth: 0,
             lost: false,
+            #[cfg(feature = "test-control")]
+            breaks: false,
             shell: XWaylandShellState::new::<State>(display),
         }
     }
@@ -122,9 +128,8 @@ impl X11 {
 
 /// Whether a client waits to be taken.
 fn is_awaited(display: &Display) -> bool {
-    let sockets = display.sockets();
-    let mut sockets = sockets.each_ref().map(|socket| PollFd::new(socket, PollFlags::IN));
-    poll(&mut sockets, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).is_ok_and(|ready| ready > 0)
+    let mut socket = [PollFd::from_borrowed_fd(display.socket(), PollFlags::IN)];
+    poll(&mut socket, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).is_ok_and(|ready| ready > 0)
 }
 
 impl State {
@@ -134,19 +139,17 @@ impl State {
             Ok(display) => display,
             Err(error) => return tracing::error!(%error, "there is no X11 display, so X11 apps do not start"),
         };
-        for socket in display.sockets() {
-            let source = socket.try_clone_to_owned().map(|socket| Generic::new(socket, Interest::READ, Mode::Level));
-            let watched = source.map(|source| {
-                self.handle.insert_source(source, |_, _, state| {
-                    state.x11_client_waits();
-                    Ok(PostAction::Continue)
-                })
-            });
-            match watched {
-                Ok(Ok(token)) => self.x11.sources.push(token),
-                Ok(Err(error)) => tracing::error!(%error, "an X11 socket cannot be watched"),
-                Err(error) => tracing::error!(%error, "an X11 socket cannot be watched"),
-            }
+        let source = display.socket().try_clone_to_owned();
+        let watched = source.map(|source| {
+            self.handle.insert_source(Generic::new(source, Interest::READ, Mode::Level), |_, _, state| {
+                state.x11_client_waits();
+                Ok(PostAction::Continue)
+            })
+        });
+        match watched {
+            Ok(Ok(token)) => self.x11.source = Some(token),
+            Ok(Err(error)) => return tracing::error!(%error, "the X11 socket cannot be watched"),
+            Err(error) => return tracing::error!(%error, "the X11 socket cannot be watched"),
         }
         self.x11.listens = true;
         self.x11.display = Some(display);
@@ -162,11 +165,10 @@ impl State {
         if std::mem::replace(&mut self.x11.listens, on) == on {
             return;
         }
-        for source in &self.x11.sources {
-            let done = if on { self.handle.enable(source) } else { self.handle.disable(source) };
-            if let Err(error) = done {
-                tracing::error!(%error, "an X11 socket cannot be watched");
-            }
+        let Some(source) = &self.x11.source else { return };
+        let done = if on { self.handle.enable(source) } else { self.handle.disable(source) };
+        if let Err(error) = done {
+            tracing::error!(%error, "the X11 socket cannot be watched");
         }
     }
 
@@ -178,7 +180,7 @@ impl State {
         }
         if let Err(error) = self.start_xwayland() {
             tracing::error!(%error, "Xwayland does not start");
-            self.end_x11();
+            self.lose_x11();
         }
     }
 
@@ -193,7 +195,7 @@ impl State {
                 (true, 2..) => state.look_at_x11_clients(number, looks - 1),
                 (true, _) => {
                     tracing::error!("Xwayland takes no clients, so it is ended with all X11 apps");
-                    state.end_x11();
+                    state.lose_x11();
                 }
             }
         };
@@ -222,7 +224,7 @@ impl State {
             XWayland::spawn_with_sockets(
                 &self.display,
                 display.number(),
-                &display.sockets(),
+                &[display.socket()],
                 none,
                 ["-terminate", LINGERS],
                 Stdio::null(),
@@ -240,7 +242,7 @@ impl State {
         let end = Generic::new(process.try_clone()?, Interest::READ, Mode::Level);
         let ended = move |state: &mut Self| {
             if is_it(state) {
-                state.end_x11();
+                state.lose_x11();
             }
         };
         let watched = self.handle.insert_source(end, move |_, _, state| {
@@ -259,7 +261,7 @@ impl State {
         self.in_real_time(STARTS, move |state| {
             if state.x11.server.as_ref().is_some_and(|server| server.number == number && server.manager.is_none()) {
                 tracing::error!("Xwayland was not ready after {STARTS:?}");
-                state.end_x11();
+                state.lose_x11();
             }
         });
         Ok(())
@@ -281,17 +283,16 @@ impl State {
             }
             Some(Err(error)) => {
                 tracing::error!(%error, "Xwayland has no window manager, so it is ended");
-                self.end_x11();
+                self.lose_x11();
             }
             None => {}
         }
     }
 
-    /// Does something that touches the window manager or a window of it. None when that panicked, and then the X11 apps are
-    /// gone once the outermost of these calls is over.
+    /// Does something that touches the window manager or a window of it. None when that panicked, and then the X11 apps go.
     ///
-    /// The inner ones stop a panic as well, so that a change to the layout which came through here and goes on through here is
-    /// made to its end.
+    /// The inner ones of these calls stop a panic as well, so that a change to the layout which came through here and goes on
+    /// through here is made to its end.
     pub(crate) fn in_x11<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> Option<T> {
         let outermost = self.x11.depth == 0;
         if outermost && let Some(server) = &self.x11.server {
@@ -300,34 +301,41 @@ impl State {
         self.x11.depth += 1;
         let done = catch_unwind(AssertUnwindSafe(|| work(self)));
         self.x11.depth -= 1;
-        if done.is_err() {
-            tracing::error!("the window manager for X11 panicked, so Xwayland is ended with all X11 apps");
-            self.x11.lost = true;
+        if outermost && let Some(server) = &self.x11.server {
+            server.watch.end();
         }
-        if outermost {
-            if let Some(server) = &self.x11.server {
-                server.watch.end();
+        if done.is_err() {
+            if !self.x11.lost {
+                tracing::error!("the window manager for X11 panicked, so Xwayland is ended with all X11 apps");
             }
-            if self.x11.lost {
-                self.end_x11();
-            }
+            self.lose_x11();
         }
         done.ok()
     }
 
-    /// Ends Xwayland if it runs, and lets go of all that is of it.
-    fn end_x11(&mut self) {
-        let server = self.x11.server.take();
-        let was_ready = server.as_ref().is_some_and(|server| server.manager.is_some());
-        if let Some(Server { process, source, manager, .. }) = server {
+    /// Ends Xwayland if it runs. All that is of it goes when nothing is in the middle of its work. Until then requests that it
+    /// had sent can come, and those have to be known as its own.
+    fn lose_x11(&mut self) {
+        if std::mem::replace(&mut self.x11.lost, true) {
+            return;
+        }
+        if let Some(server) = &self.x11.server {
             // It may have ended by itself.
-            let _ = pidfd_send_signal(&process, Signal::KILL);
-            // Its client goes with this, which must not be in the middle of one of its requests.
-            self.handle.insert_idle(move |state| state.handle.remove(source));
-            // A lock that was held at a panic is poisoned, and it is taken once more here.
-            if catch_unwind(AssertUnwindSafe(|| drop(manager))).is_err() {
-                tracing::debug!("the window manager for X11 panicked once more when it was dropped");
-            }
+            let _ = pidfd_send_signal(&server.process, Signal::KILL);
+        }
+        self.handle.insert_idle(Self::forget_x11);
+    }
+
+    fn forget_x11(&mut self) {
+        if let Some(server) = &self.x11.server {
+            // Its client goes with this.
+            self.handle.remove(server.source);
+        }
+        let manager = self.x11.server.take().and_then(|server| server.manager);
+        let was_ready = manager.is_some();
+        // A lock that was held at a panic is poisoned, and it is taken once more here.
+        if catch_unwind(AssertUnwindSafe(|| drop(manager))).is_err() {
+            tracing::debug!("the window manager for X11 panicked once more when it was dropped");
         }
         self.x11.lost = false;
         for id in self.xdg.x11_windows() {
@@ -343,14 +351,11 @@ impl State {
     /// Hangs up on the clients that wait.
     fn refuse_x11_clients(&self) {
         let Some(display) = &self.x11.display else { return };
-        while is_awaited(display) {
-            for socket in display.sockets() {
-                let ready = &mut [PollFd::new(&socket, PollFlags::IN)];
-                if poll(ready, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })).is_ok_and(|ready| ready > 0)
-                    && let Err(error) = accept(socket)
-                {
-                    return tracing::error!(%error, "an X11 client could not be refused");
-                }
+        for _ in 0..display::WAITING {
+            match accept(display.socket()) {
+                Ok(_) => {}
+                Err(Errno::AGAIN) => return,
+                Err(error) => return tracing::error!(%error, "an X11 client could not be refused"),
             }
         }
     }

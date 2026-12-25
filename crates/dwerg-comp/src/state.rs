@@ -232,7 +232,14 @@ impl<I: Resource, Data: Dispatch2<I, Self>> Dispatch<I, Data> for State {
         state.client_said(client);
         if state.x11.is_server(&client.id()) {
             // What the window manager does with a surface is done in the middle of these.
-            state.in_x11(|state| data.request(state, client, object, request, display, init));
+            state.in_x11(|state| {
+                data.request(state, client, object, request, display, init);
+                #[cfg(feature = "test-control")]
+                #[expect(clippy::panic, reason = "it is planted")]
+                if std::mem::take(&mut state.x11.breaks) {
+                    panic!("planted by a test");
+                }
+            });
         } else {
             data.request(state, client, object, request, display, init);
         }

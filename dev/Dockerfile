@@ -38,6 +38,9 @@ RUN pacman -Syu --noconfirm --needed \
       vulkan-icd-loader libdisplay-info pixman fontconfig freetype2 pipewire pam dbus systemd-libs libxcursor \
       adwaita-fonts adwaita-icon-theme xorg-xwayland \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
+# FreeType draws digits another way where it finds HarfBuzz, and every golden image has some. These two come with Xwayland, for
+# the window frames of a mode that is not used here. A desktop with GTK has both, so its digits are the other ones.
+RUN pacman -Rdd --noconfirm pango harfbuzz
 ENV DWERG_DEV=1 CARGO_HOME=/cache/cargo RUSTUP_HOME=/cache/rustup \
     CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-Clink-arg=-fuse-ld=mold"
 WORKDIR /src

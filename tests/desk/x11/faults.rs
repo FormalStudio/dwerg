@@ -2,10 +2,11 @@
 
 use std::time::Instant;
 
-use dwerg_comp::control::Command;
+use dwerg_comp::control::{Command, X11Fault};
 use dwerg_test::{Desk, probe};
 use rustix::process::{Pid, Signal, kill_process};
 use x11rb::{
+    connection::Connection as _,
     protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode},
     wrapper::ConnectionExt as _,
 };
@@ -16,6 +17,8 @@ use super::{
     number, open, seen,
 };
 use crate::windows::{BLUE, GREEN, RED, app, ms, window_at};
+
+const YELLOW: u32 = 0xffe5_a50a;
 
 /// The process of Xwayland.
 fn xwayland(desk: &Desk) -> Option<u32> {
@@ -60,24 +63,35 @@ fn desktops_beside_each_other_have_a_display_each() {
     let _apps = desks.each_ref().map(with_a_window);
 }
 
-/// Breaks X11 in some way, and looks how long it is until the desktop answers and draws.
-fn costs_only_x11(breaks: impl Fn(&Desk, &X11App)) {
+/// Breaks X11 in some way with three windows open, and looks how much longer than without that it is until the desktop
+/// answers and draws.
+fn costs_only_x11(breaks: impl Fn(&Desk, &X11App, [u32; 2])) {
     let mut desk = Desk::start(&["800x600"]);
     let mut wayland = app(&desk);
     let window = window_at(&desk, &mut wayland, "wayland", (400., 300.), (200, 100), GREEN);
     let mut took = Vec::new();
     for _ in 0..2 {
         let app = with_a_window(&desk);
+        let more = [("y11", 200), ("z11", 400)].map(|(title, y)| {
+            let window = app.window(title, (0, 0, 100, 100), RED);
+            app.configure(window, &at(20, y));
+            open(&desk, &app, window, title);
+            window
+        });
         let before = xwayland(&desk).unwrap();
-        let begin = Instant::now();
-        breaks(&desk, &app);
-        for color in [RED, GREEN] {
-            wayland.paint(&window.surface, (200, 100), color);
-            window.surface.commit();
-            wayland.sync();
-            assert_eq!(seen(&desk, color), Some([400., 300., 200., 100.]));
-        }
-        took.push(begin.elapsed().as_secs_f64());
+        let mut draws = |breaks: &dyn Fn()| {
+            let begin = Instant::now();
+            breaks();
+            for color in [YELLOW, GREEN] {
+                wayland.paint(&window.surface, (200, 100), color);
+                window.surface.commit();
+                wayland.sync();
+                assert_eq!(seen(&desk, color), Some([400., 300., 200., 100.]));
+            }
+            begin.elapsed().as_secs_f64()
+        };
+        let whole = draws(&|| {});
+        took.push(draws(&|| breaks(&desk, &app, more)) - whole);
         let _next = with_a_window(&desk);
         assert_ne!(xwayland(&desk), Some(before));
         assert!(desk.report().windows.iter().any(|(_, app, _)| app == "wayland") && desk.is_alive());
@@ -91,17 +105,31 @@ fn costs_only_x11(breaks: impl Fn(&Desk, &X11App)) {
 
 #[test]
 fn a_panic_of_the_window_manager_costs_the_x11_apps_only() {
-    costs_only_x11(|desk, _| {
-        desk.control(&Command::BreakX11 { hangs: false });
+    costs_only_x11(|desk, _, _| {
+        desk.control(&Command::BreakX11(X11Fault::Panic));
         assert_eq!(number(desk, "x11"), None);
+    });
+}
+
+/// What Xwayland has sent by then is still read.
+#[test]
+fn a_panic_with_more_requests_behind_it_costs_the_x11_apps_only() {
+    costs_only_x11(|desk, app, more| {
+        desk.control(&Command::BreakX11(X11Fault::NextRequest));
+        for window in more {
+            app.connection.clear_area(false, window, 0, 0, 0, 0).unwrap();
+        }
+        // Nobody may be left to answer.
+        app.connection.flush().unwrap();
+        desk.until("it is ended", |report| report.windows.len() == 1);
     });
 }
 
 #[test]
 fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
-    costs_only_x11(|desk, _| {
+    costs_only_x11(|desk, _, _| {
         signal(xwayland(desk).unwrap(), Signal::STOP);
-        desk.control(&Command::BreakX11 { hangs: true });
+        desk.control(&Command::BreakX11(X11Fault::Hang));
         desk.until("it is ended", |report| report.windows.len() == 1);
     });
 }
@@ -109,7 +137,7 @@ fn an_xwayland_that_does_not_answer_costs_the_x11_apps_only() {
 /// The desktop asks nothing of it, so nobody waits.
 #[test]
 fn an_xwayland_that_stands_still_is_replaced_for_the_next_app() {
-    costs_only_x11(|desk, _| signal(xwayland(desk).unwrap(), Signal::STOP));
+    costs_only_x11(|desk, _, _| signal(xwayland(desk).unwrap(), Signal::STOP));
 }
 
 /// What a client writes about its windows can be anything.

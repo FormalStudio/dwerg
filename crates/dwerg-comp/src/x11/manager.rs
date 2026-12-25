@@ -23,6 +23,8 @@ use smithay::{
 };
 
 #[cfg(feature = "test-control")]
+use crate::control::X11Fault;
+#[cfg(feature = "test-control")]
 use smithay::wayland::compositor::with_states;
 
 use super::{
@@ -218,6 +220,10 @@ impl State {
     }
 
     fn unmap_x11_window(&mut self, window: &X11Surface) {
+        // The X server takes the keyboard from it, and it can come back under the same number.
+        if let Some(manager) = self.x11.manager() {
+            manager.focused.take_if(|focused| *focused == window.window_id());
+        }
         let id = self.x11_window(window).and_then(|known| {
             known.told = None;
             known.id.take()
@@ -465,7 +471,7 @@ impl XwmHandler for State {
     }
 
     fn disconnected(&mut self, _: XwmId) {
-        self.x11.lost = true;
+        self.lose_x11();
     }
 }
 
@@ -492,11 +498,15 @@ impl State {
 
 #[cfg(feature = "test-control")]
 impl State {
-    pub(crate) fn break_x11(&mut self, hangs: bool) {
+    pub(crate) fn break_x11(&mut self, how: X11Fault) {
+        if how == X11Fault::NextRequest {
+            self.x11.breaks = true;
+            return;
+        }
         let id = self.xdg.x11_windows().first().copied();
         let surface = id.and_then(|id| self.xdg.surface(id)).cloned();
         self.in_x11(|state| {
-            if hangs {
+            if how == X11Fault::Hang {
                 state.x11.manager().map(|manager| manager.is_silent(manager.root()));
             } else if let Some(surface) = surface {
                 #[expect(clippy::panic, reason = "it is planted")]

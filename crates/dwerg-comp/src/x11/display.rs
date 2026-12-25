@@ -2,17 +2,18 @@
 //! so that `DISPLAY` is known before the first X11 app, and stays what it is over every end of Xwayland.
 
 use std::{
-    fs::{self, DirBuilder, Permissions},
-    io::{self, ErrorKind},
+    fs::{self, DirBuilder, OpenOptions, Permissions},
+    io::{self, ErrorKind, Read as _, Write as _},
     os::{
         fd::{BorrowedFd, OwnedFd},
-        unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
 };
 
 use rustix::{
     fd::AsFd,
+    fs::OFlags,
     io::Errno,
     net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, bind, listen, socket_with},
     process::{Pid, geteuid, getpid, test_kill_process},
@@ -20,8 +21,10 @@ use rustix::{
 
 /// The last number that is tried.
 const LAST: u32 = 99;
+/// The length of a lock file.
+const LOCK: u64 = 11;
 /// How many clients can wait until Xwayland runs. As many as for an X server.
-const WAITING: i32 = 128;
+pub(super) const WAITING: i32 = 128;
 
 /// A display that is this process's.
 #[derive(Debug)]
@@ -29,8 +32,10 @@ pub(super) struct Display {
     number: u32,
     lock: PathBuf,
     path: PathBuf,
-    /// The one with a path, and the abstract one of the same name.
-    sockets: [OwnedFd; 2],
+    socket: OwnedFd,
+    /// Bound to the abstract name of the display, and never listened at. It has no permissions, so every user of the machine
+    /// and an app in a sandbox could connect there.
+    _name: OwnedFd,
 }
 
 impl Display {
@@ -56,10 +61,10 @@ impl Display {
         write_lock(&lock, &folder.join(format!(".tX{number}-{}", getpid().as_raw_nonzero())))?;
         let seen = remove(&path).and_then(|()| bound(&SocketAddrUnix::new(name)?));
         let seen = seen.inspect_err(|_| forget(&lock))?;
-        let display = Self { number, lock, path, sockets: [seen, hidden] };
-        for socket in &display.sockets {
-            listen(socket, WAITING)?;
-        }
+        let display = Self { number, lock, path, socket: seen, _name: hidden };
+        // Xwayland asks nobody who they are.
+        fs::set_permissions(&display.path, Permissions::from_mode(0o600))?;
+        listen(&display.socket, WAITING)?;
         Ok(display)
     }
 
@@ -67,8 +72,8 @@ impl Display {
         self.number
     }
 
-    pub fn sockets(&self) -> [BorrowedFd<'_>; 2] {
-        self.sockets.each_ref().map(AsFd::as_fd)
+    pub fn socket(&self) -> BorrowedFd<'_> {
+        self.socket.as_fd()
     }
 }
 
@@ -108,7 +113,8 @@ fn see_to(folder: &Path) -> io::Result<()> {
 }
 
 fn bound(address: &SocketAddrUnix) -> io::Result<OwnedFd> {
-    let socket = socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None)?;
+    let socket =
+        socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None)?;
     bind(&socket, address)?;
     Ok(socket)
 }
@@ -118,8 +124,11 @@ fn write_lock(lock: &Path, draft: &Path) -> io::Result<()> {
     if is_dead(lock) {
         remove(lock)?;
     }
-    let written = fs::write(draft, format!("{:>10}\n", getpid().as_raw_nonzero()))
-        .and_then(|()| fs::set_permissions(draft, Permissions::from_mode(0o444)))
+    remove(draft)?;
+    // A new file and no other: everybody can put a link there.
+    let mut file = OpenOptions::new().write(true).create_new(true).open(draft)?;
+    let written = writeln!(file, "{:>10}", getpid().as_raw_nonzero())
+        .and_then(|()| file.set_permissions(Permissions::from_mode(0o444)))
         .and_then(|()| fs::hard_link(draft, lock));
     remove(draft)?;
     written
@@ -127,13 +136,33 @@ fn write_lock(lock: &Path, draft: &Path) -> io::Result<()> {
 
 /// Whether a lock file is of a process that has ended. One that does not say so is somebody's.
 fn is_dead(lock: &Path) -> bool {
-    let process = fs::read_to_string(lock).ok().and_then(|text| Pid::from_raw(text.trim().parse().ok()?));
+    let process = said_in(lock).ok().and_then(|text| Pid::from_raw(text.trim().parse().ok()?));
     process.is_some_and(|process| test_kill_process(process) == Err(Errno::SRCH))
+}
+
+/// What a lock file says, which can be anything that a user of the machine has put there: a pipe never ends.
+fn said_in(lock: &Path) -> io::Result<String> {
+    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32;
+    let file = OpenOptions::new().read(true).custom_flags(flags).open(lock)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("it is no file"));
+    }
+    let mut text = String::new();
+    file.take(LOCK).read_to_string(&mut text)?;
+    Ok(text)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{os::unix::net::UnixStream, process::Command};
+    use std::{
+        os::{
+            linux::net::SocketAddrExt,
+            unix::net::{SocketAddr, UnixStream},
+        },
+        process::Command,
+    };
+
+    use rustix::fs::{CWD, Mode, mkfifoat};
 
     use super::*;
 
@@ -184,6 +213,21 @@ mod tests {
             assert!(folder.path().join(format!(".X{number}-lock")).exists());
             UnixStream::connect(folder.path().join(format!(".X11-unix/X{number}"))).unwrap();
         }
+    }
+
+    #[test]
+    fn what_others_leave_in_the_folder_is_neither_waited_for_nor_written_to() {
+        let folder = tempfile::tempdir().unwrap();
+        let (theirs, draft) = (folder.path().join("theirs"), format!(".tX1-{}", std::process::id()));
+        fs::write(&theirs, "theirs").unwrap();
+        mkfifoat(CWD, folder.path().join(".X0-lock"), Mode::RWXU).unwrap();
+        std::os::unix::fs::symlink(&theirs, folder.path().join(draft)).unwrap();
+        let display = Display::take_in(folder.path()).unwrap();
+        assert_eq!(display.number(), 1);
+        assert_eq!(fs::read_to_string(theirs).unwrap(), "theirs");
+        assert_eq!(fs::metadata(&display.path).unwrap().mode() & 0o777, 0o600);
+        let name = SocketAddr::from_abstract_name(display.path.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(UnixStream::connect_addr(&name).is_err());
     }
 
     #[test]

@@ -630,9 +630,10 @@ impl State {
             && keyboard.current_focus() != focus
         {
             self.leaves_typed();
-            keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+            keyboard.set_focus(self, focus.clone(), SERIAL_COUNTER.next_serial());
             self.field_changed();
         }
+        self.x11_focus(focus.as_ref());
         self.refresh_pointer();
     }
 
@@ -652,7 +653,6 @@ impl SeatHandler for State {
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         self.offer_selections(seat, focused);
-        self.x11_focus(focused);
     }
 
     fn led_state_changed(&mut self, _: &Seat<Self>, state: LedState) {

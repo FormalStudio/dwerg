@@ -94,6 +94,39 @@ fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
     assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
 }
 
+/// Types a letter, and says which windows heard of what key.
+fn typed(desk: &Desk, app: &X11App) -> Vec<(u32, u8)> {
+    app.events();
+    key(desk, KEY_A);
+    let keys = app.events().into_iter().filter_map(|event| match event {
+        Event::KeyPress(key) => Some((key.event, key.detail)),
+        _ => None,
+    });
+    keys.collect()
+}
+
+#[test]
+fn a_window_that_was_alone_and_comes_back_has_the_keyboard_again() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("alone", (0, 0, 200, 200), BLUE);
+    let active = || app.property(app.root, "_NET_ACTIVE_WINDOW");
+    let code = KEY_A as u8 + 8;
+    for _ in 0..2 {
+        open(&desk, &app, window, "alone");
+        assert_eq!(typed(&desk, &app), [(window, code)]);
+        app.connection.unmap_window(window).unwrap();
+        app.sync();
+        desk.until("it is gone", |report| report.windows.is_empty());
+        desk.settle();
+        assert_eq!(active(), [0]);
+    }
+    open(&desk, &app, window, "alone");
+    app.ask(window, "WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]);
+    desk.settle();
+    assert_eq!((typed(&desk, &app), active()), (vec![], vec![0]));
+}
+
 #[test]
 fn the_window_in_use_has_the_keyboard_and_no_other() {
     let desk = Desk::start(&["800x600"]);
@@ -108,13 +141,7 @@ fn the_window_in_use_has_the_keyboard_and_no_other() {
     desk.advance(ms(1000));
     let typed = |x: f64| {
         click(&desk, x, 200.);
-        app.events();
-        key(&desk, KEY_A);
-        let keys = app.events().into_iter().filter_map(|event| match event {
-            Event::KeyPress(key) => Some((key.event, key.detail)),
-            _ => None,
-        });
-        keys.collect::<Vec<_>>()
+        typed(&desk, &app)
     };
     let code = KEY_A as u8 + 8;
     assert_eq!(typed(100.), [(one, code)]);
