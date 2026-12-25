@@ -4,6 +4,7 @@ use std::{collections::VecDeque, time::Duration};
 
 use dwerg_anim::Time;
 use dwerg_protocol::server::dwerg_desktop_v1::{DwergDesktopV1, Question as Wire};
+use dwerg_settings::Action;
 use smithay::reexports::wayland_server::{Resource, backend::ClientId, protocol::wl_surface::WlSurface};
 
 use super::Kind;
@@ -106,7 +107,8 @@ impl State {
                 About::Shortcuts => Wire::Shortcuts,
             };
             let id = if let Who::App(id) = who { id.clone() } else { String::new() };
-            to.question(*serial, about, id);
+            let back = self.settings.keys.shortcuts(Action::RestoreShortcuts);
+            to.question(*serial, about, id, back.first().map(ToString::to_string).unwrap_or_default());
         }
     }
 

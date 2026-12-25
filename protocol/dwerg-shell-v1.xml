@@ -961,6 +961,8 @@
       <arg name="about" type="uint" enum="question"/>
       <arg name="app_id" type="string"
            summary="vouched for by the sandbox when the app is in one. Any other app says it itself, or nothing"/>
+      <arg name="way_back" type="string"
+           summary="for shortcuts, the shortcut that takes them back, as in Super+Escape. Empty when none is set"/>
     </event>
 
     <event name="question_gone">

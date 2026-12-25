@@ -120,8 +120,8 @@ impl Ask {
     }
 
     fn texts(&self) -> [SharedString; 2] {
-        let Some((_, app)) = &self.shown else { return Default::default() };
-        [words::ALL_KEYS.into(), words::all_keys(app)]
+        let Some((question, app)) = &self.shown else { return Default::default() };
+        [words::ALL_KEYS.into(), words::all_keys(app, &question.way_back)]
     }
 
     /// As high as its texts need.

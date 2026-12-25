@@ -140,6 +140,23 @@ fn an_app_that_the_user_allows_gets_all_keys_until_they_are_taken_back() {
 }
 
 #[test]
+fn the_question_names_the_shortcut_as_it_is_set() {
+    let desk = Desk::start(&["640x480"]);
+    let mut shell = follower(&desk);
+    let mut app = app(&desk);
+    for (keys, named) in [("", "Super+Escape"), ("[\"Ctrl+Alt+q\", \"Super+Escape\"]", "Ctrl+Alt+q"), ("[]", "")] {
+        let toml = if keys.is_empty() { String::new() } else { format!("keys.restore-shortcuts = {keys}") };
+        settings(&desk, &toml);
+        let window = open(&desk, &mut app, &format!("org.example.For{}", named.len()));
+        wants_all(&mut app, &window);
+        shell.app.sync();
+        let told = shell.app.last(&shell.desktop, "Question").unwrap();
+        assert!(told.contains(&format!("way_back: \"{named}\"")), "{told}");
+        close(&mut app, window);
+    }
+}
+
+#[test]
 fn an_app_is_asked_about_once_whatever_it_does_and_whatever_was_said() {
     let desk = Desk::start(&["640x480"]);
     let mut shell = follower(&desk);

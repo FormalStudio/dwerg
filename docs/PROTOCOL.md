@@ -139,7 +139,7 @@ removes the last commit, back to when the popup opened.
 ## Asking the user
 
 Some things an app gets only after the user has said yes, like all keys for a virtual machine. The compositor sends `question` with what it is
-about and the app, the shell shows a dialog, and the user's `answer` goes back with the serial. The compositor keeps it, so that the
+about and the app, the shell shows a dialog, and the user's `answer` goes back with the serial. The question names the shortcut that takes the keys back, as it is set, and the dialog says it. The compositor keeps it, so that the
 app is asked about once, however often it tries. What `settings.toml` says of the app comes before the answer. A program that goes on asking, as another app or in a new connection each time, brings up three questions in ten minutes.
 
 * One question is open at a time, until its `answer` or `question_gone`. A dialog that closes for another reason (its output is
