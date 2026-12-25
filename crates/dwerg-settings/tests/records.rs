@@ -37,12 +37,20 @@ fn value(kind: &Kind, range: Option<(f64, f64)>, random: &mut Random) -> Value {
             (*random.of(&["", "org.a.B", "it's", "a \"b\"", "# no\tcomment", "ñ, [é]", "\\", "two\nlines"])).into()
         }
         Kind::Colour => (*random.of(&["#36363a", "#00000080"])).into(),
+        Kind::Shortcut => (*random.of(&["Super+Shift+Left", "Print", "Super++"])).into(),
+        Kind::Command => (*random.of(&["foot", "sh -c 'echo a # b'"])).into(),
+        Kind::KeyboardLayout => (*random.of(&["es", "us(intl)"])).into(),
+        Kind::KeyboardOption => "caps:escape".into(),
         Kind::Choice(choices) => random.of(choices).value.into(),
         Kind::Either(kinds) => {
             let kind = random.below(kinds.len());
             value(&kinds[kind], range, random)
         }
-        Kind::List(form) => (0..random.below(5)).map(|_| value(&form.kind, range, random)).collect::<Vec<_>>().into(),
+        Kind::List(form) => {
+            // A list of tables without one is not in the file.
+            let count = random.below(5).max(matches!(form.kind, Kind::Table(_)).into());
+            (0..count).map(|_| value(&form.kind, range, random)).collect::<Vec<_>>().into()
+        }
         Kind::Map(form) => {
             let names = ["bar", "a.b", "two words"];
             let one = |name: &&str| ((*name).to_owned(), value(&form.kind, range, random));

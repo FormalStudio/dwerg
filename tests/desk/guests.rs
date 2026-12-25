@@ -1,6 +1,6 @@
 //! Overlays and other layer-shell surfaces of apps, commits that wait, and the short list of windows.
 
-mod layers;
+pub mod layers;
 pub(crate) mod nested;
 mod short_list;
 mod turns;

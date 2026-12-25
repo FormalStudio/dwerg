@@ -22,6 +22,7 @@
 
 mod check;
 mod edit;
+pub mod keys;
 mod list;
 mod parse;
 mod pins;
@@ -36,13 +37,14 @@ use std::{collections::BTreeMap, ffi::OsString, ops::Deref, path::PathBuf};
 use toml::Value;
 
 pub use check::Mistake;
+pub use keys::{Action, Gestures, Input, Keyboard, Keys, Mouse, PointingStick, Touchpad};
 pub use pins::{PinChange, of_pin, write_pin};
 pub use read::read_settings;
 pub use record::{
     About, Applies, Choice, Colour, Either, Field, Form, Kind, Level, More, Page, Plugin, Record, Setting, records,
     reference,
 };
-pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Privacy, Scheme};
+pub use sections::{App, Appearance, Bar, Click, Clock, Dock, Fonts, Hours, Motion, Overview, Privacy, Scheme};
 pub use watch::Watch;
 pub use write::{NotWritten, write};
 
@@ -90,6 +92,22 @@ record::table! {
         pub clock: Clock,
         /// The dash and the dock.
         pub dock: Dock,
+        /// The overview.
+        pub overview: Overview,
+        /// The key bindings.
+        pub keys: Keys,
+        /// Keyboards.
+        pub keyboard: Keyboard,
+        /// Gestures on a touchpad.
+        pub gestures: Gestures,
+        /// Touchpads.
+        pub touchpad: Touchpad,
+        /// Mice.
+        pub mouse: Mouse,
+        /// Pointing sticks.
+        pub pointing_stick: PointingStick,
+        /// Single devices.
+        pub input: Input,
     }
 }
 
