@@ -491,6 +491,8 @@ pub struct Report {
     /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
     /// loop, and all.
     pub sent: [usize; 2],
+    /// How many pictures of wallpapers are kept for the displays.
+    pub wallpapers: usize,
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -936,6 +938,7 @@ impl State {
             updates: log.map_or(0, |log| log.updates),
             rectangles: log.map_or(0, |log| log.rectangles.get()),
             sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
+            wallpapers: self.wallpapers(),
             actions: self.input.done.clone(),
         }
     }

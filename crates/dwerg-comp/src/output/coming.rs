@@ -90,7 +90,7 @@ impl State {
         }
         let timer = self.at(until, move |state| {
             if state.outputs.is_waiting(id) {
-                state.light(id);
+                state.light_soon(id);
             }
         });
         if let Some(entry) = self.outputs.entries.get_mut(&id) {
@@ -129,7 +129,7 @@ impl State {
                 let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
                 coming.asked = false;
                 if !coming.told && state.is_prepared(output) {
-                    state.light(output);
+                    state.light_soon(output);
                 }
             });
         }
@@ -162,7 +162,7 @@ impl State {
 
     /// Gives the backend the first picture of a display. While a lit one has a frame coming, that goes first: there is no more
     /// room on this thread than right after a frame.
-    fn light(&mut self, output: OutputId) {
+    fn light_soon(&mut self, output: OutputId) {
         let waits = self.has_planned();
         let entry = self.outputs.entries.get_mut(&output);
         let Some(coming) = entry.and_then(|entry| entry.coming.as_mut()) else { return };
@@ -273,7 +273,7 @@ impl State {
         self.backend.lock();
         self.screens_are_watched();
         let told = self.outputs.with_coming().into_iter().filter(|id| self.outputs.has_first(*id));
-        told.collect::<Vec<_>>().into_iter().for_each(|id| self.light(id));
+        told.collect::<Vec<_>>().into_iter().for_each(|id| self.light_soon(id));
         self.look_at_all_soon();
     }
 

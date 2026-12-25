@@ -116,3 +116,29 @@ fn a_monitor_on_its_way_keeps_a_closed_machine_awake() {
     come(&desk, "1280x800");
     assert_eq!(has(), (true, false), "another one does");
 }
+
+#[test]
+fn a_monitor_that_sleeps_with_the_others_brings_no_panel_back() {
+    for locked in [false, true] {
+        let (desk, _app, _window) = docked();
+        // It would lock the session by itself after 3 s.
+        desk.control(&Command::Settings { toml: "[power]\nlid = \"nothing\"".into() });
+        desk.control(&Command::PowerNew(false));
+        desk.control(&Command::Power { output: 2, on: false });
+        desk.control(&Command::Lose { output: 2 });
+        desk.advance(ms(10_000));
+        assert_eq!(numbers(&desk), [2]);
+        if locked {
+            desk.control(&Command::Lock(true));
+        }
+        desk.control(&Command::PowerNew(true));
+        desk.control(&Command::Power { output: 2, on: true });
+        desk.advance(ms(1000));
+        let panel = desk.report().outputs.into_iter().find(|output| output.number == 1);
+        assert_eq!(panel.map(|panel| panel.on), locked.then_some(true), "nobody could get in without it");
+        desk.control(&Command::Return { output: 2 });
+        desk.control(&Command::Lock(false));
+        desk.advance(ms(1000));
+        assert!(numbers(&desk) == [2] && red(&desk, 2), "{locked}");
+    }
+}

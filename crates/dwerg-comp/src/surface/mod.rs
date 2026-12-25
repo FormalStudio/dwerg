@@ -118,6 +118,15 @@ pub(crate) struct Laid {
     pub rect: Rect,
 }
 
+/// Pictures that a tree has left behind.
+pub(crate) struct Parted {
+    /// The node of the tree, which has nothing in it now.
+    pub tree: NodeId,
+    /// What they are in.
+    pub left: NodeId,
+    pub pictures: Vec<ContentId>,
+}
+
 /// How many surfaces can hang from one another, popups and subsurfaces alike. Every walk over a tree recurses, and the
 /// stack is everybody's, so a client that goes deeper is ended.
 pub(crate) const DEEPEST: usize = 64;
@@ -360,6 +369,20 @@ impl State {
     pub(crate) fn leave_tree(&mut self, root: &WlSurface) -> Vec<ContentId> {
         let Some(index) = self.surfaces.trees.iter().position(|tree| tree.root == *root) else { return Vec::new() };
         self.surfaces.trees.remove(index).surfaces.into_iter().map(|shown| shown.content).collect()
+    }
+
+    /// Moves the pictures that a tree in this node shows now into one of their own behind it. The tree gets new ones when it
+    /// is laid the next time.
+    pub(crate) fn part_from_pictures(&mut self, root: &WlSurface, parent: NodeId) -> Option<Parted> {
+        let tree = self.surfaces.tree(root)?;
+        let (node, shown) = (tree.node, std::mem::take(&mut tree.surfaces));
+        let laid = Node::new(self.scene.node(node)?.rect.at_rest(), Content::None);
+        let left = self.scene.insert(parent, laid)?;
+        self.scene.restack(left, Some(node));
+        for shown in &shown {
+            self.scene.reparent(shown.node, left);
+        }
+        Some(Parted { tree: node, left, pictures: shown.into_iter().map(|shown| shown.content).collect() })
     }
 
     /// Takes a tree out of the scene.

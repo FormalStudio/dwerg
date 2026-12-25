@@ -44,6 +44,9 @@ use wayland_protocols::{
             ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
             ext_foreign_toplevel_list_v1::ExtForeignToplevelListV1,
         },
+        idle_notify::v1::client::{
+            ext_idle_notification_v1::ExtIdleNotificationV1, ext_idle_notifier_v1::ExtIdleNotifierV1,
+        },
         image_capture_source::v1::client::{
             ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
             ext_image_capture_source_v1::ExtImageCaptureSourceV1,
@@ -69,6 +72,9 @@ use wayland_protocols::{
         fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
         fractional_scale::v1::client::{
             wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1,
+        },
+        idle_inhibit::zv1::client::{
+            zwp_idle_inhibit_manager_v1::ZwpIdleInhibitManagerV1, zwp_idle_inhibitor_v1::ZwpIdleInhibitorV1,
         },
         keyboard_shortcuts_inhibit::zv1::client::{
             zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1,
@@ -760,6 +766,10 @@ keep! {
     WpCommitTimingManagerV1,
     WpContentTypeManagerV1,
     WpContentTypeV1,
+    ZwpIdleInhibitManagerV1,
+    ZwpIdleInhibitorV1,
+    ExtIdleNotifierV1,
+    ExtIdleNotificationV1,
     WpCursorShapeDeviceV1,
     WpCursorShapeManagerV1,
     WpFifoManagerV1,

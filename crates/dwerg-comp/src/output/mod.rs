@@ -287,6 +287,8 @@ impl State {
         // An open dialog darkens the new ones as well.
         self.dim();
         self.outputs_changed(hand);
+        // One that goes over all of them is another one now.
+        self.want_wallpaper();
         self.place_cursor();
         left.into_iter().for_each(|(output, globals)| self.retire(output, globals));
         if !self.outputs.ids().is_empty() {
@@ -295,6 +297,7 @@ impl State {
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
         self.share_lid();
+        self.look_at_idle();
     }
 
     /// Nothing moves under a hand, so a display that is lit while one holds something is only for the shell until it has let go.

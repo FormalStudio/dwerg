@@ -143,9 +143,10 @@ impl Waits {
 }
 
 impl Outputs {
-    /// Whether a display that no lid covers is waited for, and not for longer than the wait takes.
+    /// Whether a display that no lid covers is waited for, and not for longer than the wait takes, or while all are off and
+    /// nobody looks.
     pub(crate) fn waits_for_monitor(&self) -> bool {
-        self.held.waits.due().is_some()
+        (self.dark || self.held.waits.due().is_some())
             && self.entries.iter().any(|(id, entry)| self.held.holds(*id) && !entry.info.builtin)
     }
 }
@@ -273,11 +274,10 @@ impl State {
     /// for that.
     pub(crate) fn screens_are_watched(&mut self) {
         let (now, dark, locked) = (self.now(), self.outputs.dark, self.is_locked());
-        let waited = self.outputs.waits_for_monitor();
         self.outputs.held.waits.watched(dark, locked, now);
         self.wait_for_lost();
-        // There is no end to the wait now, and a panel behind a closed lid would stay dark for as long.
-        if waited && !self.outputs.waits_for_monitor() {
+        // Without an end to the wait a panel behind a closed lid would stay dark for as long.
+        if self.a_panel_is_left_out() {
             self.settle_outputs(self.backend.outputs());
         }
     }

@@ -29,6 +29,7 @@ use crate::{
     desktop::DesktopState,
     fifo::Fifo,
     frame::{Frames, Log},
+    idle::Idle,
     input::Input,
     layers::Layers,
     lock::{LidSwitch, Lock, Night},
@@ -146,6 +147,7 @@ pub struct State {
     /// The sleep that has begun and is not over.
     pub(crate) sleep: Option<Night>,
     pub(crate) lid: LidSwitch,
+    pub(crate) idle: Idle,
     pub(crate) buses: Buses,
     pub(crate) seats: Seats,
     pub(crate) input: Input,
@@ -202,6 +204,7 @@ impl State {
         self.share_lid();
         self.show_wallpaper();
         self.blur_changed();
+        self.look_at_idle();
         self.show_backdrops();
         self.rules_changed();
         if before.motion.reduced != self.settings.motion.reduced {
@@ -320,6 +323,7 @@ impl Compositor {
             lock: Lock::default(),
             sleep: None,
             lid: LidSwitch::default(),
+            idle: Idle::new(&dh),
             buses: Buses::default(),
             seats: Seats::new(&dh, options.pointer, &access),
             input: Input::new(&dh, &access),
@@ -340,6 +344,8 @@ impl Compositor {
         state.input_changed(None);
         state.keep_wallpapers(options.wallpapers);
         state.set_wallpaper(options.wallpaper);
+        // The clock did not begin with the session, and every wait would be over already.
+        state.touched();
         state.set_outputs(state.backend.outputs());
         if state.settings.overview.at_login {
             state.begin_in_overview();

@@ -16,40 +16,57 @@ use image::{
 };
 use tempfile::NamedTempFile;
 
-use super::{MEMORY, Pixel};
+use super::{MEMORY, Way, place::Part};
 
-/// How many are kept: two styles on two displays, and two of before.
-const MOST: usize = 6;
+/// How many are kept for each display: one for each style, and one of before.
+const EACH: usize = 3;
 /// Another number for each change of how they are made.
-const MADE: u8 = 1;
+const MADE: u8 = 3;
 
-/// The kept ones of a picture, as its file is now.
+/// Where they are kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Cache {
+    pub folder: PathBuf,
+    /// How many displays there are.
+    pub displays: usize,
+}
+
+impl Cache {
+    /// One display has as many as two, so that a second one that comes and goes finds its own.
+    fn most(&self) -> usize {
+        EACH * self.displays.max(2)
+    }
+}
+
+/// The kept ones of a picture, as its file is now and placed in one way.
 #[derive(PartialEq, Eq)]
 pub(super) struct Kept {
-    folder: PathBuf,
+    cache: Cache,
     /// Of the file's path, size and times.
     file: u64,
 }
 
 impl Kept {
-    pub fn of(folder: &Path, picture: &Path) -> io::Result<Self> {
+    pub fn of(cache: &Cache, picture: &Path, way: Way) -> io::Result<Self> {
         let is = fs::metadata(picture)?;
         let mut file = DefaultHasher::new();
         // The user can set the time of a change, but not that of its inode.
         let times = [is.mtime(), is.mtime_nsec(), is.ctime(), is.ctime_nsec()];
-        (MADE, picture, is.dev(), is.ino(), is.size(), times).hash(&mut file);
-        Ok(Self { folder: folder.to_owned(), file: file.finish() })
+        (MADE, way, picture, is.dev(), is.ino(), is.size(), times).hash(&mut file);
+        Ok(Self { cache: cache.clone(), file: file.finish() })
     }
 
-    fn path(&self, (width, height): Pixel) -> PathBuf {
-        self.folder.join(format!("{:016x}-{width}x{height}.png", self.file))
+    fn path(&self, part: &Part) -> PathBuf {
+        let mut name = DefaultHasher::new();
+        (self.file, part).hash(&mut name);
+        self.cache.folder.join(format!("{:016x}.png", name.finish()))
     }
 
-    /// The pixels of one of this size, if it is there and whole.
-    pub fn read(&self, size: Pixel) -> Option<Vec<u8>> {
-        let path = self.path(size);
+    /// The pixels of this one, if it is there and whole.
+    pub fn read(&self, part: &Part) -> Option<Vec<u8>> {
+        let path = self.path(part);
         let picture = super::read(&path, MEMORY).ok()?;
-        if (picture.width() as i32, picture.height() as i32) != size {
+        if (picture.width() as i32, picture.height() as i32) != part.size {
             return None;
         }
         // Those that were used last stay.
@@ -60,14 +77,14 @@ impl Kept {
     }
 
     /// Keeps one, which nothing can be seen through, and lets go of the oldest.
-    pub fn keep(&self, (width, height): Pixel, data: &[u8]) -> io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(&self.folder)?;
-        let file = NamedTempFile::new_in(&self.folder)?;
+    pub fn keep(&self, part: &Part, data: &[u8]) -> io::Result<()> {
+        DirBuilder::new().recursive(true).mode(0o700).create(&self.cache.folder)?;
+        let file = NamedTempFile::new_in(&self.cache.folder)?;
         let colours: Vec<u8> = data.as_chunks::<4>().0.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]).collect();
         PngEncoder::new_with_quality(BufWriter::new(&file), CompressionType::Fast, FilterType::Adaptive)
-            .write_image(&colours, width as u32, height as u32, ExtendedColorType::Rgb8)
+            .write_image(&colours, part.size.0 as u32, part.size.1 as u32, ExtendedColorType::Rgb8)
             .map_err(io::Error::other)?;
-        file.persist(self.path((width, height)))?;
+        file.persist(self.path(part))?;
         self.tidy()
     }
 
@@ -77,9 +94,9 @@ impl Kept {
             let entry = entry.ok()?;
             Some((entry.metadata().ok()?.modified().ok()?, entry.path()))
         };
-        let mut all: Vec<_> = fs::read_dir(&self.folder)?.filter_map(used).collect();
+        let mut all: Vec<_> = fs::read_dir(&self.cache.folder)?.filter_map(used).collect();
         all.sort_unstable_by(|a, b| b.cmp(a));
-        all.iter().skip(MOST).try_for_each(|(_, path)| fs::remove_file(path))
+        all.iter().skip(self.cache.most()).try_for_each(|(_, path)| fs::remove_file(path))
     }
 }
 
@@ -88,14 +105,18 @@ impl Kept {
 mod tests {
     use std::time::Duration;
 
-    use dwerg_settings::Either;
+    use dwerg_settings::{Either, Fit};
 
     use super::{
-        super::{load, tests::picture},
+        super::{
+            Ground, load,
+            place::Place,
+            tests::{picture, way},
+        },
         *,
     };
 
-    const SIZE: Pixel = (40, 20);
+    const SIZE: (i32, i32) = (40, 20);
 
     struct Desk {
         dir: tempfile::TempDir,
@@ -113,8 +134,13 @@ mod tests {
 
     impl Desk {
         /// What is shown at this size.
-        fn load(&self, size: Pixel) -> Vec<u8> {
-            load(&Either::That(self.file.clone()), &[size], Some(&self.folder)).unwrap().remove(0).1.data
+        fn load(&self, size: (i32, i32)) -> Vec<u8> {
+            self.load_as(way(Fit::Fill), Part::of(size), 1)
+        }
+
+        fn load_as(&self, way: Way, part: Part, displays: usize) -> Vec<u8> {
+            let cache = Cache { folder: self.folder.clone(), displays };
+            load(&Either::That(self.file.clone()), way, &[part], Some(&cache)).unwrap().remove(0).1.data
         }
 
         fn kept(&self) -> Vec<PathBuf> {
@@ -124,7 +150,8 @@ mod tests {
         /// Has one other colour in what is kept, by which it is known.
         fn mark(&self) -> Vec<u8> {
             let green = [0, 200, 0, 255].repeat((SIZE.0 * SIZE.1) as usize);
-            Kept::of(&self.folder, &self.file).unwrap().keep(SIZE, &green).unwrap();
+            let cache = Cache { folder: self.folder.clone(), displays: 1 };
+            Kept::of(&cache, &self.file, way(Fit::Fill)).unwrap().keep(&Part::of(SIZE), &green).unwrap();
             green
         }
     }
@@ -186,8 +213,32 @@ mod tests {
             desk.load((width, 10));
             assert_eq!(desk.load(SIZE), marked, "it was used");
         }
-        assert_eq!(desk.kept().len(), MOST);
+        assert_eq!(desk.kept().len(), 6);
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn four_displays_have_all_of_theirs_in_both_styles() {
+        let desk = desk();
+        let sizes = [10, 20, 30, 40, 50, 60, 70, 80].map(|width| Part::of((width, 10)));
+        for part in sizes {
+            std::thread::sleep(Duration::from_millis(20));
+            desk.load_as(way(Fit::Fill), part, 4);
+        }
+        assert_eq!(desk.kept().len(), 8);
+    }
+
+    /// The same file at the same size, which is another picture all the same.
+    #[test]
+    fn one_that_is_placed_in_another_way_is_not_taken_for_it() {
+        let desk = desk();
+        let marked = desk.mark();
+        assert_eq!(desk.load(SIZE), marked);
+        let (part, fill) = (Part::of(SIZE), way(Fit::Fill));
+        assert_ne!(desk.load_as(way(Fit::Centre), part, 1), marked, "the way");
+        assert_ne!(desk.load_as(Way { ground: Ground([1, 2, 3]), ..fill }, part, 1), marked, "the colour behind it");
+        let place = Place { at: (0, 0), size: SIZE, desktop: (80, 20), scale: 120 };
+        assert_ne!(desk.load_as(fill, Part { place: Some(place), ..part }, 1), marked, "the place");
     }
 
     #[test]

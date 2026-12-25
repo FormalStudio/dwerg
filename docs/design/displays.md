@@ -270,7 +270,7 @@ Unlocking does not need this: a lock that is shown for a frame too long tells no
 ## Lid, sleep, and no display at all
 
 * **Lid closed with a monitor:** the panel goes at once, without the wait. Its workspaces move first and then it is switched off. **Opened:** it is known, with its mode and wallpaper, so nothing is probed and it is lit in one step.
-* **The monitor's link drops while the lid is closed:** it is held like any other and the panel stays dark, so nothing moves for a moment without a link. When the wait is over the panel is the display, and 3 s after the loss the lid counts as [alone](../ARCHITECTURE.md#when-something-crashes). A lock or screens that are off leave the wait without an end, so then the panel is there at once. A panel that was held when the lid closed is waited for no more.
+* **The monitor's link drops while the lid is closed:** it is held like any other and the panel stays dark, so nothing moves for a moment without a link. When the wait is over the panel is the display, and 3 s after the loss the lid counts as [alone](../ARCHITECTURE.md#when-something-crashes). While all displays are off nobody looks, so it stays as it is. A lock leaves the wait without an end, so with one the panel is there at once, or when the displays go on again. A panel that was held when the lid closed is waited for no more.
 * **A monitor on its way** counts as one that is there for what the lid does. If it stays away, the 3 s begin then.
 * **Lid closed without one:** `power.lid`, which suspends, and again 30 s after a wake while it is still closed. No set changes and nothing moves.
 * **Lid closed and cable pulled, in any order:** either way the end is "no display". The machine suspends, and the windows are still at home.

@@ -7,6 +7,8 @@
 #   dev/gnome-shots dark-1-overview  the overview with 1, 3, 8 and 20 windows and with nine workspaces. The first line
 #                                    includes it, at scale 1 and 2; its pictures are the ones at scale 1
 #   dev/gnome-shots light-2-frame    the frame of a libadwaita window. The first line includes it, dark and light
+#   dev/gnome-shots wallpaper        wide.png and tall.png of tests/golden/settings/wallpaper as wallpapers, placed in each way on
+#                                    two displays, for the test in crates/dwerg-comp/src/desktop/wallpaper/place.rs
 #   dev/gnome-shots now-playing      the Now Playing extension instead, into docs/design/now-playing. Each variant is
 #                                    split over containers: panel and states, in dark also notch, in dark-1 also motion and keys.
 #                                    now-playing dark-2-notch takes that part alone
@@ -42,6 +44,11 @@ if [ "${1:-}" = now-playing ]; then
     fi
     mounts=(-v "$(realpath "$extension"):/now-playing:ro" -v "$topbar:/aurora-topbar:ro"
         -v "$here/gnome-shots.d/notch:/sys/class/drm:ro")
+fi
+if [ "${1:-}" = wallpaper ]; then
+    set -- dark-1-wallpaper
+    pictures=$root/tests/golden/settings/wallpaper
+    mounts=(-v "$pictures:/pictures:ro")
 fi
 variants=("$@")
 [ ${#variants[@]} -gt 0 ] || variants=(dark-1 dark-2 light-1 light-2)
@@ -87,6 +94,11 @@ for i in "${!pids[@]}"; do
     wait "${pids[$i]}" || { echo "${jobs[$i]} failed, see $raw/${jobs[$i]}/log" >&2; failed=1; }
 done
 [ $failed = 0 ] || exit 1
+if [ -n "${pictures:-}" ]; then
+    # GNOME 51 makes each tile as large as the display, which is no reference.
+    find "$raw/dark-1-wallpaper" -name '*.png' ! -name '*-wallpaper-*' -exec cp {} "$pictures" \;
+    exit
+fi
 
 if [ $scenes = now-playing ]; then
     # One of each state, and the panel in every variant.

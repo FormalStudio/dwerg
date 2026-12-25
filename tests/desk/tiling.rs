@@ -11,6 +11,7 @@ mod direction;
 mod hands;
 mod said;
 mod shown;
+mod sizes;
 mod swipes;
 
 use crate::input::{keys::keys, press};

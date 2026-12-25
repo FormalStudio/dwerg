@@ -9,6 +9,7 @@ mod games;
 mod hands;
 mod held;
 mod rules;
+mod sizes;
 mod switch;
 
 use std::{collections::BTreeSet, time::Duration};
@@ -25,11 +26,11 @@ use crate::windows::{
 
 const ESCAPE: u32 = 1;
 
-fn pointer(desk: &Desk, x: f64, y: f64) {
+pub fn pointer(desk: &Desk, x: f64, y: f64) {
     desk.control(&Command::Pointer { x, y });
 }
 
-fn button(desk: &Desk, pressed: bool) {
+pub fn button(desk: &Desk, pressed: bool) {
     desk.control(&Command::Button { code: LEFT, pressed });
 }
 
@@ -57,7 +58,7 @@ fn pull(desk: &Desk, app: &mut App, window: &Window, (x, y): (f64, f64), edge: R
 }
 
 /// The hand goes on with a border, which follows with the frame.
-fn drag(desk: &Desk, x: f64, y: f64) {
+pub fn drag(desk: &Desk, x: f64, y: f64) {
     pointer(desk, x, y);
     desk.frame();
 }
