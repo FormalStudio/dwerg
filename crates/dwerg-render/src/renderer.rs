@@ -271,6 +271,11 @@ impl Renderer {
         self.shown.remove(&id);
     }
 
+    /// Lets go of buffers that were drawn into and are gone. The next frame does that too, but there may be none for hours.
+    pub fn forget_buffers(&mut self) -> Result<(), Error> {
+        Ok(self.gles.cleanup_texture_cache()?)
+    }
+
     /// Frees what was not used for so long. Each frame does that with ten seconds, except for blurred wallpapers, which
     /// take little memory and several passes. Nothing does while there is no frame.
     pub fn trim(&mut self, now: Time, keep: Duration) -> Result<(), Error> {

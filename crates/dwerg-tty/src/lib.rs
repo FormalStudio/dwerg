@@ -390,6 +390,15 @@ fn describe(monitor: &Monitor, id: OutputId, mode: &Mode) -> OutputInfo {
     }
 }
 
+impl Card {
+    /// The buffers of a display that went off are freed. No frame may come that would do it.
+    fn forget_buffers(&mut self) {
+        if let Err(error) = self.renderer.forget_buffers() {
+            tracing::warn!(%error, "the pictures of a display that is off stay in memory");
+        }
+    }
+}
+
 impl Tty {
     /// Has the `display` thread do what comes next, if it is free.
     fn begin(&mut self, news: &mut News) {
@@ -518,6 +527,7 @@ impl Tty {
                     screen.compositor = Some(compositor);
                     self.card.displays.darkened(connector, &result);
                 }
+                self.card.forget_buffers();
             }
             Done::PutOut { result } => {
                 self.report.has_set(now());
@@ -526,6 +536,7 @@ impl Tty {
                     tracing::error!(%error, name, "the last picture of a display that is gone may still be seen");
                 }
                 self.card.displays.off(&result);
+                self.card.forget_buffers();
             }
             Done::Flipped { crtc, compositor, result, took } => self.handed_over(crtc, compositor, result, took, news),
         }
