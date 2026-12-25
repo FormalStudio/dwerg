@@ -70,3 +70,45 @@ fn a_split_that_is_left_by_one_is_filled_by_the_others_on_the_way() {
     assert!(ways.windows(2).filter(|two| two[0] != two[1]).count() > 10, "it jumped: {ways:?}");
     assert_eq!(ways.last(), Some(&(0., 1280.)));
 }
+
+/// Every two columns beside each other in each frame, and where the third one is.
+fn assert_all_together(frames: &[Frame]) -> Vec<(f64, f64)> {
+    let mut ways = Vec::new();
+    for frame in frames {
+        for number in 1..5 {
+            if let Some((left, right)) = across(frame, number).zip(across(frame, number + 1)) {
+                assert_eq!(left.1, right.0, "a hole or an overlap after {number}: {:?}", frame.places);
+            }
+        }
+        ways.extend(across(frame, 3));
+    }
+    ways
+}
+
+#[test]
+fn a_column_with_the_next_size_moves_the_strip_and_its_neighbours_with_its_edges() {
+    let mut tiles = Tiles::new(&["1280x800@60"], "scrolling", 5);
+    tiles.use_window(1);
+    tiles.use_window(3);
+    tiles.rest();
+    // The second one is at its left, and the strip has to move for the third one to be whole.
+    let begun = across(&tiles.desk.report().frames.last().unwrap().clone(), 3).unwrap();
+    assert_eq!(begun, (640., 1280.));
+    press(&tiles.desk, &keys(&"Super+r".parse().unwrap()));
+    let (_, frames) = tiles.frames(1, 96);
+    let mut ways = assert_all_together(&frames);
+    tiles.answer();
+    let (_, frames) = tiles.frames(1, 96);
+    ways.extend(assert_all_together(&frames));
+    // Once more on the way, and nobody has answered.
+    press(&tiles.desk, &keys(&"Super+Shift+r".parse().unwrap()));
+    let (_, frames) = tiles.frames(1, 96);
+    ways.extend(assert_all_together(&frames));
+    tiles.answer();
+    let (_, frames) = tiles.frames(1, 800);
+    ways.extend(assert_all_together(&frames));
+    assert!(ways.iter().any(|(left, _)| *left < 600.), "the strip moved: {ways:?}");
+    assert!(ways.windows(2).all(|two| (two[0].0 - two[1].0).abs() < 90.), "it jumped: {ways:?}");
+    let [x, _, width, _] = place(&tiles.desk, 3);
+    assert_eq!(ways.last(), Some(&(x, x + width)));
+}
