@@ -41,7 +41,7 @@ pub struct Lock {
 struct Covers {
     /// The outputs that have shown a frame which was drawn under this lock.
     shown: BTreeSet<OutputId>,
-    /// All of them had, when it was last looked at.
+    /// All that show anything had, when it was last looked at.
     all: bool,
     /// Whoever asks logind has been told. It stays so when there is another display.
     told: bool,
@@ -54,9 +54,12 @@ impl State {
         self.lock.covers.is_some()
     }
 
-    /// Whether every output shows the lock, or black.
+    /// Whether every output shows the lock, or black, or nothing.
     pub fn shows_lock(&self) -> bool {
-        self.lock.covers.as_ref().is_some_and(|covers| covers.all)
+        self.lock.covers.as_ref().is_some_and(|covers| {
+            // One whose pipe is off shows nothing of the session, and nothing waits for it.
+            self.outputs.ids().iter().all(|output| covers.shown.contains(output) || !self.backend.shows(*output))
+        })
     }
 
     /// Locks the session, for a key, the time without one, or a sleep. Without a program that could unlock it again nothing
@@ -145,13 +148,21 @@ impl State {
         }
     }
 
-    /// An output has shown the lock, came or went.
+    /// The pipe of an output is off. When it is on again it has another picture first.
+    pub(crate) fn lock_dark(&mut self, output: OutputId) {
+        if let Some(covers) = &mut self.lock.covers {
+            covers.shown.remove(&output);
+        }
+    }
+
+    /// An output has shown the lock, came or went, or went on or off.
     pub(crate) fn cover_changed(&mut self) {
-        let Some(covers) = &mut self.lock.covers else { return };
         let outputs = self.outputs.ids();
-        // One that comes back has another picture first.
-        covers.shown.retain(|output| outputs.contains(output));
-        let all = outputs.iter().all(|output| covers.shown.contains(output));
+        if let Some(covers) = &mut self.lock.covers {
+            covers.shown.retain(|output| outputs.contains(output));
+        }
+        let all = self.shows_lock();
+        let Some(covers) = &mut self.lock.covers else { return };
         if std::mem::replace(&mut covers.all, all) != all && all {
             self.lock.objects.iter().for_each(DwergLockV1::covered);
             if !std::mem::replace(&mut covers.told, true) {

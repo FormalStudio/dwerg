@@ -69,6 +69,7 @@ enum Doing {
     Look(Vec<connector::Handle>, Vec<connector::Handle>),
     Prepare(Box<Prepare>),
     Light(connector::Handle),
+    Darken(connector::Handle),
     PutOut,
 }
 
@@ -94,6 +95,8 @@ struct World {
     staying: BTreeMap<usize, OutputId>,
     numbers: BTreeMap<usize, OutputId>,
     refusals: BTreeMap<(usize, usize), usize>,
+    /// What the compositor was told last of each display it knows.
+    lit: BTreeMap<OutputId, bool>,
     told: Vec<String>,
 }
 
@@ -125,6 +128,7 @@ impl World {
             staying: BTreeMap::new(),
             numbers: BTreeMap::new(),
             refusals: BTreeMap::new(),
+            lit: BTreeMap::new(),
             told: Vec::new(),
         }
     }
@@ -179,7 +183,22 @@ impl World {
                 }
                 let home = self.displays.on(connector).is_some_and(|screen| screen.home);
                 self.check(home, "nothing to light it with");
+                let id = self.displays.on(connector).unwrap().id;
+                self.check(self.wished(id) == Some(true), "it lights a display that is to stay dark");
+                self.check(self.displays.shows(id), "an old picture may be seen on it, and nobody says so");
                 Doing::Light(connector)
+            }
+            Step::Darken { connector, unseen } => {
+                if let Some(id) = unseen {
+                    self.waits.remove(&id);
+                }
+                let screen =
+                    self.displays.on(connector).filter(|screen| screen.home).map(|screen| (screen.id, screen.crtc));
+                self.check(screen.is_some(), "nothing to switch it off with");
+                let (id, crtc) = screen.unwrap();
+                self.check(self.displays.shows(id), "it is still seen, and nobody says so");
+                self.flips.retain(|other| *other != crtc);
+                Doing::Darken(connector)
             }
             Step::PutOut(screen) => {
                 self.check(screen.home, "a part of it is away");
@@ -192,6 +211,7 @@ impl World {
             Doing::Look(known, asked) => format!("look, {known:?} known and {asked:?} asked"),
             Doing::Prepare(what) => format!("prepare {} from mode {}", what.monitor.identity.serial, what.first),
             Doing::Light(connector) => format!("light {connector:?}"),
+            Doing::Darken(connector) => format!("darken {connector:?}"),
             Doing::PutOut => "put out".into(),
         };
         self.note(what);
@@ -274,6 +294,14 @@ impl World {
                 }
                 self.displays.set(connector, &result);
             }
+            Doing::Darken(connector) => {
+                let mut result = self.answer(0, 0, true);
+                if result.is_ok() && self.dice.one_in(20) {
+                    result = Err(Refusal::Driver("no".into()));
+                }
+                self.note(format!("dark: {result:?}"));
+                self.displays.darkened(connector, &result);
+            }
             Doing::PutOut => self.displays.off(),
         }
     }
@@ -295,10 +323,46 @@ impl World {
         self.news = true;
     }
 
+    fn wished(&self, id: OutputId) -> Option<bool> {
+        self.displays.pipes().find(|screen| screen.id == id).map(|screen| screen.on)
+    }
+
+    /// Somebody wants other displays lit than now.
+    fn wish(&mut self) {
+        let on = self.dice.one_in(2);
+        if self.dice.one_in(3) {
+            self.note(format!("new ones are lit: {on}"));
+            return self.displays.power_new(on);
+        }
+        let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
+        for id in known.into_iter().filter(|_| self.dice.one_in(2)) {
+            self.told.push(format!("{id:?} is lit: {on}"));
+            self.displays.power(id, on);
+        }
+    }
+
+    /// The compositor hears what is different.
+    fn hear(&mut self) {
+        if self.displays.has_changed() {
+            let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
+            self.lit.retain(|id, _| known.contains(id));
+            for id in known {
+                self.lit.entry(id).or_insert(true);
+            }
+        }
+        for (id, on) in self.displays.take_powered() {
+            self.note(format!("{id:?} is lit now: {on}"));
+            self.check(self.lit.contains_key(&id), "it is told of a display that it does not know");
+            self.check(on || !self.displays.shows(id), "it is told that one is off which is still seen");
+            self.lit.insert(id, on);
+        }
+    }
+
     /// Something happens.
     fn event(&mut self) {
         let before = self.sockets;
-        match self.dice.below(16) {
+        match self.dice.below(17) {
+            16 => self.wish(),
             0 => self.replug(),
             1 => {
                 self.away = !self.away;
@@ -391,6 +455,7 @@ impl World {
     }
 
     fn look_at_all(&mut self) {
+        self.hear();
         let known: Vec<_> = self.displays.known().map(|screen| screen.id).collect();
         self.check(known.iter().collect::<BTreeSet<_>>().len() == known.len(), "two displays have the same number");
         self.waits.retain(|id| known.contains(id));
@@ -408,6 +473,8 @@ impl World {
             if let Place::Screen(screen) = &entry.place
                 && screen.known
                 && self.sockets[at] == Some(screen.own.serial)
+                // One that was never lit is known with a mode that nobody has seen it take.
+                && takes(screen.own.serial, screen.own.mode) == (true, true)
             {
                 self.staying.insert(at, screen.id);
             }
@@ -438,7 +505,10 @@ impl World {
                 (Some(HOPELESS), Some(Place::Refused)) => true,
                 (Some(HOPELESS), Some(Place::Waits)) => self.displays.pipes().count() == self.pipes as usize,
                 (Some(serial), Some(Place::Screen(screen))) => {
-                    screen.light == Light::Lit && screen.known && takes(serial, screen.own.mode) == (true, true)
+                    let light = if screen.on { Light::Lit } else { Light::Off };
+                    let told = self.lit.get(&screen.id) == Some(&screen.on);
+                    let takes = takes(serial, screen.own.mode) == (true, true);
+                    screen.light == light && screen.known && told && (takes || !screen.on)
                 }
                 (Some(_), Some(Place::Waits)) => {
                     dark += 1;
@@ -449,7 +519,10 @@ impl World {
             self.check(is_right, &format!("socket {at} is not right in the end: {:?}", self.sockets));
         }
         let wanted = self.sockets.iter().flatten().filter(|serial| **serial < HOPELESS).count();
-        self.check(dark == wanted.saturating_sub(self.pipes as usize), "a display is dark although there is a pipe");
+        // Nobody knows that one is hopeless before it is to be lit, so it can have a pipe while it is off.
+        let hopeless = self.displays.pipes().filter(|screen| screen.own.serial == HOPELESS).count();
+        let pipes = self.pipes as usize - hopeless;
+        self.check(dark == wanted.saturating_sub(pipes), "a display is dark although there is a pipe");
     }
 }
 

@@ -386,6 +386,13 @@ impl Screen {
         self.takes_off(now(), now(), false, None);
     }
 
+    /// Its pipe is off, and the kernel has none of its pictures any more.
+    pub fn goes_dark(&mut self) {
+        (self.early, self.black, self.window, self.held) = (None, None, None, None);
+        (self.tore, self.overlaid) = (false, false);
+        self.buffers.clear();
+    }
+
     /// A frame is about to be handed over. The GPU may still draw it, which [`Screen::finished`] says the end of. `drew` is
     /// whether it drew anything at all, or nothing for a picture that the compositor does not know.
     pub fn takes_off(&mut self, began: Time, shown_at: Time, drawing: bool, drew: Option<bool>) -> u64 {
