@@ -174,10 +174,10 @@ fn each_row_is_what_it_says() {
     go(&stage, NEXT);
     assert!(is_seen(&stage));
 
-    // Always Open Here, on this workspace and no longer.
+    // Always Open Here, on the one workspace that is left with a window, and no longer.
     let before = stage.settings();
     choose(&stage, 6);
-    let rule = "[[windows.rule]]\napp = \"org.example.Notes\"\noutput = \"HEADLESS-1\"\nworkspace = 2";
+    let rule = "[[windows.rule]]\napp = \"org.example.Notes\"\noutput = \"HEADLESS-1\"\nworkspace = 1";
     stage.desk.until("the rule is written", |_| stage.settings().contains(rule));
     // Once the shell looks different it has read the rule as well.
     stage.follow(&stage.settings().replace("dark", "light"));
