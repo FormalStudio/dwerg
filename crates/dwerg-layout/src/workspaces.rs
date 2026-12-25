@@ -84,17 +84,25 @@ impl Desktop {
             let Some(was) = before.windows.get(&id) else { continue };
             let Some(on) = self.windows.get(&id).map(|w| self.output_of(w.workspace)) else { continue };
             let (from, to) = (&before.screens[&before.output_of(was.workspace)].output, &self.screens[&on].output);
-            if from.rect == to.rect {
-                continue;
-            }
             // An output that is only elsewhere takes its windows along, also those that are partly outside.
             let same = from.id == to.id || [from.id, to.id].contains(&OutputId::UNSEEN);
-            let same = same && from.rect.size() == to.rect.size();
+            let same = same && from.rect.size() == to.rect.size() || from.rect == to.rect;
             let (x, y, area) = (to.rect.x - from.rect.x, to.rect.y - from.rect.y, to.work_area());
             // The one that nobody sees stands for the last that somebody saw.
             let known = |desktop: &Self, id| if id == OutputId::UNSEEN { desktop.unseen } else { id };
             let (output, to_output) = (known(before, from.id), known(self, to.id));
+            let seen =
+                |place: Rect| to.id != OutputId::UNSEEN && self.screens.values().any(|s| s.output.rect.meets(place));
+            // It was seen on another output only, which had gone.
+            let returns = |given: Given| {
+                let place = Rect { x: given.place.x + to.rect.x, y: given.place.y + to.rect.y, ..given.place };
+                (given.output == to_output && given.size == to.rect.size() && seen(place)).then_some(place)
+            };
             let follow = |rect: &mut Rect, given: &mut Option<Given>| {
+                if let Some(place) = given.filter(|_| same).and_then(returns) {
+                    (*rect, *given) = (place, None);
+                    return;
+                }
                 if same {
                     *rect = Rect { x: rect.x + x, y: rect.y + y, ..*rect };
                     return;

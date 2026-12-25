@@ -430,19 +430,31 @@ impl Desktop {
                 self.windows.entry(*id).and_modify(|dialog| dialog.over = Some(over));
             }
         }
+        let rects = |desktop: &Self| desktop.screens.iter().map(|(id, s)| (*id, s.output.rect)).collect::<Vec<_>>();
+        let same_outputs = rects(before) == rects(self);
         for id in ids.iter().copied() {
             let place = self.place_of(id);
             // Out of an arrangement for as long as it is minimized, it is where it was, and is told no size.
             let waits = place.is_none() && !self.is_shown(id) && self.has_leaf(id);
             let own = self.windows.get(&id).map(|window| window.restore.unwrap_or(window.rect)).unwrap_or_default();
-            let own = self.on_an_output(id, own);
+            let (put, own) = (own, self.on_an_output(id, own));
+            let on = self.windows.get(&id).map(|window| self.output_of(window.workspace)).unwrap_or(OutputId::UNSEEN);
+            let output = self.screens.get(&on).map(|screen| screen.output.rect).filter(|_| put != own && !same_outputs);
             let Some(window) = self.windows.get_mut(&id).filter(|_| !waits) else { continue };
             match place {
                 Some(place) => {
                     window.restore.get_or_insert(window.rect);
                     window.rect = place;
                 }
-                None => (window.rect, window.restore) = (own, None),
+                None => {
+                    (window.rect, window.restore) = (own, None);
+                    if let Some(output) = output {
+                        let place = Rect { x: put.x - output.x, y: put.y - output.y, ..put };
+                        // The one that nobody sees stands for the last that somebody saw.
+                        let output_id = if on == OutputId::UNSEEN { self.unseen } else { on };
+                        window.given.get_or_insert(Given { place, output: output_id, size: output.size() });
+                    }
+                }
             }
         }
         let mut dialogs: Vec<_> = self.windows.values().filter(|w| w.over.is_some()).map(|w| w.id).collect();

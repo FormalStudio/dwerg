@@ -18,6 +18,9 @@ pub(crate) struct Homes {
     ended: Vec<Ended>,
 }
 
+/// How many workspaces that ended are remembered. A display that never returns would keep all of its for the session.
+const MOST_ENDED: usize = 64;
+
 /// Where a window belongs.
 #[derive(Clone, Copy, Debug)]
 struct Home {
@@ -138,6 +141,8 @@ impl Desktop {
             let index = before.row(was.output).iter().position(|id| *id == was.id).unwrap_or(0);
             if let Some(laid) = before.laid.get(&was.id).filter(|laid| !windows.is_empty() || laid.is_chosen()) {
                 self.homes.ended.push(Ended { id: was.id, output: owner, index, laid: laid.clone() });
+                let most = self.homes.ended.len().saturating_sub(MOST_ENDED);
+                self.homes.ended.drain(..most);
             }
         }
     }

@@ -200,7 +200,7 @@ fn rows(displays: Displays, count: Count) {
             let on = Some(o(1 + random.below(3)));
             let size = Size::new(f64::from(300 + random.below(1500)), f64::from(200 + random.below(800)));
             let state = WindowState { maximized: random.one_in(5), minimized: random.one_in(6), ..Default::default() };
-            let parent = Some(w(1 + random.below(10))).filter(|_| random.one_in(5));
+            let parent = random.one_in(5).then(|| w(1 + random.below(10)));
             desktop.apply(Command::AddWindow(NewWindow { output: on, size, state, parent, ..window(raw) }));
             let on = desktop.window(w(raw)).unwrap().workspace;
             match random.below(4) {
@@ -274,4 +274,23 @@ fn every_window_is_back_with_numbers_for_each_display() {
 #[test]
 fn every_window_is_back_with_nine_numbers_on_one_display_each() {
     rows(Displays::Separate, Count::Fixed(9));
+}
+
+#[test]
+fn a_window_seen_only_on_a_display_that_is_not_its_own_goes_back_there() {
+    let mut desktop = two(Displays::Primary, Count::Dynamic);
+    // Its middle is on the second display and its left edge on the first. Then it gets small by itself.
+    desktop.apply(Command::SetRect { window: w(3), rect: Rect::new(1800., 100., 400., 300.) });
+    desktop.apply(Command::SetSize { window: w(3), size: Size::new(100., 100.) });
+    let was = desktop.window(w(3)).unwrap().rect;
+    assert_eq!((output_of(&desktop, 3), was), (2, Rect::new(1800., 100., 100., 100.)));
+    there(&mut desktop, &[2]);
+    there(&mut desktop, &[1, 2]);
+    assert_eq!((output_of(&desktop, 3), desktop.window(w(3)).unwrap().rect), (2, was));
+
+    // One that the user has moved since stays where it is.
+    there(&mut desktop, &[2]);
+    desktop.apply(Command::SetRect { window: w(3), rect: Rect::new(2420., 200., 100., 100.) });
+    there(&mut desktop, &[1, 2]);
+    assert_eq!(desktop.window(w(3)).unwrap().rect, Rect::new(2420., 200., 100., 100.));
 }
