@@ -178,9 +178,10 @@ mod tests {
     #[test]
     fn a_change_is_seen_no_further_than_it_is_said_to_reach() {
         let mut renderer = Renderer::software().unwrap();
-        // How far, of what is said, and where.
-        let mut most = (0., String::new());
-        for size in [(75, 75), (75, 128), (128, 75), (131, 90), (255, 301), (601, 77), (320, 256)] {
+        // For each size how far, of what is said, and where.
+        let mut all = Vec::new();
+        for size in [(21, 37), (75, 75), (75, 128), (128, 75), (131, 90), (255, 301), (601, 77), (320, 256)] {
+            let mut most = (0., String::new());
             for texels in [2.1, 2.6, 3.3, 3.99, 4.01, 5.7, 7.97, 8.2, 11., 15.9, 16.3, 23., 31.7, 40.] {
                 for of_height in [texels, 1.3] {
                     let (width, height) = (f64::from(size.0) / texels, f64::from(size.1) / of_height);
@@ -190,7 +191,7 @@ mod tests {
                     let shown = Rect::new(3.3, 2.6, width, height);
                     let before = draw(&mut renderer, size, shown, Rectangle::default());
                     let reach = reach((size.0.into(), size.1.into()), texels);
-                    for part in [0.11, 0.37, 0.52, 0.78] {
+                    for part in (1..=12).map(|part| f64::from(part) / 13.) {
                         let along = |side: i32, more: i32| {
                             let from = (f64::from(side) * part) as i32 + more;
                             (from, (texels * (1. + 2. * part)).ceil().min(f64::from(side - from)) as i32)
@@ -215,7 +216,8 @@ mod tests {
                     }
                 }
             }
+            all.push(most);
         }
-        assert!(most.0 > 0.5 && most.0 <= 1., "{most:?}");
+        assert!(all.iter().all(|(share, _)| (0.5..=1.).contains(share)), "{all:#?}");
     }
 }
