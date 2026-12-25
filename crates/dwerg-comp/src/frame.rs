@@ -112,6 +112,10 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
+    /// The display is switched off.
+    off: bool,
+    /// Something of it is captured then all the same.
+    captures: Option<TimerId>,
     /// How many frames in a row could not be drawn or shown.
     failed: u32,
     feedback: Option<OutputPresentationFeedback>,
@@ -134,6 +138,9 @@ pub(crate) struct Frames {
     /// Kept only while the control socket is open.
     pub(crate) log: Option<Log>,
 }
+
+/// How long after a change something is captured of an output that is off, which is as often as a display of 60 Hz.
+const OFF: Duration = Duration::from_micros(16_667);
 
 /// How often a frame that could not be drawn or shown is tried again. After that the output waits for something new.
 const TRIES: u32 = 8;
@@ -192,6 +199,7 @@ impl State {
 
     /// Notes that an output is different, and says whether that is news.
     fn mark(&mut self, output: OutputId) -> bool {
+        self.capture_soon(output);
         let progress = self.frames.outputs.entry(output).or_default();
         !std::mem::replace(&mut progress.dirty, true) && !progress.moving
     }
@@ -404,13 +412,82 @@ impl State {
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
     /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
-        let stage = self.frames.outputs.remove(&output).map(|progress| progress.stage);
-        if let Some(Stage::Planned(_, timer) | Stage::Failed(timer)) = stage {
-            self.cancel(timer);
+        if let Some(progress) = self.frames.outputs.remove(&output) {
+            progress.captures.into_iter().for_each(|timer| self.cancel(timer));
+            if let Stage::Planned(_, timer) | Stage::Failed(timer) = progress.stage {
+                self.cancel(timer);
+            }
         }
         self.frames.scanouts.retain(|(other, _), _| *other != output);
-        self.sync.drop_buffers(output);
         self.fifo.drop_output(output);
+        self.shows_nothing(output);
+    }
+
+    /// Whether a display is to be lit. What becomes of it is heard later.
+    pub fn power(&mut self, output: OutputId, on: bool) {
+        self.backend.power(output, on);
+        self.note_power();
+    }
+
+    /// Whether displays that come from now on are lit.
+    pub fn power_new(&mut self, on: bool) {
+        self.backend.power_new(on);
+        self.note_power();
+    }
+
+    /// Hears which outputs went on or off. For the backend, when it has news of that, or of a pipe that
+    /// [`shows_gone`](crate::backend::Backend::shows_gone) spoke of.
+    pub fn note_power(&mut self) {
+        for (output, on) in self.backend.take_powered() {
+            self.powered(output, on);
+        }
+    }
+
+    /// An output has gone on, or its pipe is off now. The surfaces on one that is off are not seen, and their clients draw no
+    /// more often than those of hidden ones.
+    fn powered(&mut self, output: OutputId, on: bool) {
+        tracing::info!(?output, on, "a display was switched");
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.off = !on;
+        if on {
+            progress.dirty = true;
+            return self.replan();
+        }
+        progress.shown.clear();
+        progress.feedback = None;
+        self.shows_nothing(output);
+        self.capture_soon(output);
+    }
+
+    /// Has pictures made that programs wait for of an output that is off, or of a window on it. It has no frames that they
+    /// could follow.
+    fn capture_soon(&mut self, output: OutputId) {
+        let waits = |progress: &Progress| progress.off && progress.captures.is_none();
+        if self.frames.outputs.get(&output).is_some_and(waits) && self.wants_capture(output) {
+            let timer = self.after(OFF, move |state| state.capture_unlit(output));
+            if let Some(progress) = self.frames.outputs.get_mut(&output) {
+                progress.captures = Some(timer);
+            }
+        }
+    }
+
+    fn capture_unlit(&mut self, output: OutputId) {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.captures = None;
+        if !progress.off {
+            return;
+        }
+        self.fail_captures(output);
+        self.lay_committed();
+        if let Some(mut frame) = self.scene.sample(output, self.now()) {
+            frame.cursor = self.cursor_node(output);
+            self.capture(output, &frame);
+        }
+    }
+
+    /// The last frame of an output is not seen any more, and there is no next one for now.
+    fn shows_nothing(&mut self, output: OutputId) {
+        self.sync.drop_buffers(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
         for (root, nodes) in trees {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
