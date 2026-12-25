@@ -6730,7 +6730,7 @@ dependencies = [
 [[package]]
 name = "wayland-backend"
 version = "0.3.16"
-source = "git+https://github.com/FormalSnake/wayland-rs?rev=b3c0422985f438244d8b116b8e5301af12fc39cd#b3c0422985f438244d8b116b8e5301af12fc39cd"
+source = "git+https://github.com/FormalSnake/wayland-rs?rev=a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31#a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31"
 dependencies = [
  "cc",
  "downcast-rs 1.2.1",
@@ -6844,7 +6844,7 @@ dependencies = [
 [[package]]
 name = "wayland-sys"
 version = "0.31.11"
-source = "git+https://github.com/FormalSnake/wayland-rs?rev=b3c0422985f438244d8b116b8e5301af12fc39cd#b3c0422985f438244d8b116b8e5301af12fc39cd"
+source = "git+https://github.com/FormalSnake/wayland-rs?rev=a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31#a7bbd7227fbba6ff75e2867eb1d9dd9d10e04a31"
 dependencies = [
  "dlib",
  "libc",

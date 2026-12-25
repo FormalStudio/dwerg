@@ -127,11 +127,15 @@ list, borrow keys and type. So:
 * **The exception: a view of the game.** Discord's overlay finds the game through `zwlr_foreign_toplevel_manager_v1`. A program without the privilege is offered that global
   with the windows taken for [a game](#games) in it and no others. Of each it hears four things: the app id, whether it is in use, whether it is fullscreen, and which output it is on. That is all the overlay needs, by the strings in its client. Where a title belongs the app id is sent again, for a client that waits for one. Its requests do nothing.
   * *What it gives away:* any program of the user can tell that a game is in front, on which screen, and when that changes. That one runs at all, and which, the list of processes tells it already. The game's title is kept back, since a server's or a player's name can be in it, and so are its size and place, whether it is minimised, and every other window.
-  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell.
+  * *To a sandboxed app* the global does not exist until the user has said yes to the one question that also gives it layer-shell. The question comes with the app's first hotkey, since an app that talks over others may want to be seen there too, and never over a fullscreen window. After a yes both globals are announced to the app while it runs.
   * If the real overlay turns out to look for the title, it gets the one of games. The first login shows that, with `WAYLAND_DEBUG=1`.
 * **`fifo-v1` and `commit-timing-v1` are open to everybody,** sandboxed or not. They say nothing of anyone else, Discord's overlay asks for the first, and drivers pace a game with it.
 * **Hotkeys are open, within a rule.** `xx-hotkey-v1` lets a program hear a key while another has the focus, pressed and released, which push to talk
-  needs. Combinations, function and media keys and the side buttons of a mouse are granted, a plain letter is not, and nothing is in the lock and in authentication. The settings list who has which.
+  needs. Who else gets the key depends on what it is:
+  * *Taken from everybody else:* F1 to F24, the media keys, Pause and Scroll Lock, the side buttons of a mouse, and any key with Alt or Super.
+  * *Shared with the focused app:* Ctrl or Shift, or both, with any other key. The focused app gets it as if there were no hotkey, so Ctrl+C copies and Shift+Insert pastes whoever asked for it, and the overlay of Discord opens on Shift and the key above Tab.
+  * *Refused:* those other keys without a modifier, since the app would read what is written elsewhere, and what the desktop has itself. A key that writes in one of the user's layouts is never a function key, whatever another layout has on it. That is looked at again when the layouts change. A modifier alone, as for push to talk on the right Ctrl, is refused too: the protocol has it as a tap that is told when the key comes up, which can not be held. A program gets 64 hotkeys and four shared ones, counted for the program and not for the connection, or it could read along with Shift and every letter. Each counts for ten minutes at least, also when it is given back, so changing them all the time does not help. The limit is a wall for an app in a sandbox, whose name the sandbox gives and which can not make another one. A program outside of one can start itself under many units, and can read what the user can anyway.
+  * Nothing fires in the lock and under a dialog of the shell, such as the one for a password. While the keys go to the shell otherwise, to its search or a popup, the shared ones are silent and the others fire: who holds push to talk can look for an app. While an app has all keys a hotkey still fires, for push to talk in a remote desktop.
 * **The portal and allowed programs are recognised once, when they connect.** They come from D-Bus or a terminal and inherit nothing. The
   compositor takes a pidfd of the peer (`SO_PEERPIDFD`), so a reused process number cannot stand in for it, and reads two
   things: the systemd unit from its cgroup and the path behind `/proc/<pid>/exe`. That path is what the process sees, so it counts only when our
@@ -349,7 +353,8 @@ is in `crates/dwerg-comp/src/wm/asked.rs`.
    they called in that app: a new process that descends from it, or that began within a second after Enter there, since what
    runs in tmux does not descend from the terminal. The second point still holds.
 5. The right belongs to the app and not to its first window, until another app is used: a splash screen and the main window
-   after it are one start. The app used last has it too, so Ctrl+N works while somebody types.
+   after it are one start. The app used last has it too, so Ctrl+N works while somebody types. So has an app whose hotkey was
+   pressed, also over a fullscreen window. That press is no use of an app, so it holds back nothing that was started before.
 6. A dialog of the window in use is in front of it. One of another window is in front of that one and nothing more, unless
    the user started it. When no part of that window can be seen it says that it is ready.
 
@@ -1256,4 +1261,4 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
 * **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.
-* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The list that is built gives a game's title and the program's own windows as well, until 2B narrows it to the view of the game. It was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.
+* **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The view of the game was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

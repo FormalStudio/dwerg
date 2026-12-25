@@ -2,13 +2,17 @@
 
 use std::time::Instant;
 
-use dwerg_test::{Report, golden};
+use dwerg_protocol::hotkey::client::xx_hotkey_manager_v1::XxHotkeyManagerV1 as Hotkeys;
+use dwerg_test::{Client, Report, golden};
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
     zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1 as Manager,
     zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1 as Inhibitor,
 };
 
-use super::*;
+use super::{
+    hotkeys::{NONE, SYM_F9, wants},
+    *,
+};
 use crate::{
     stage::{ENTER, Scene, Stage},
     windows::{GREEN, app, client::App, window_at},
@@ -55,15 +59,20 @@ impl Asked {
 
     /// What the user's file says of the app.
     fn written(&self) -> Option<bool> {
-        let text = std::fs::read_to_string(self.stage.folder().join("settings.toml")).unwrap_or_default();
-        let file: toml::Table = text.parse().unwrap();
-        file.get("apps")?.get("org.example.Machines")?.get("all-keys")?.as_bool()
+        said_of(&self.stage, "org.example.Machines")?.get("all-keys")?.as_bool()
     }
 
     fn is_allowed(&mut self) -> bool {
         self.app.sync();
         self.app.told(&self.inhibitor).last() == Some(&"Active")
     }
+}
+
+/// All that the user's file says of an app.
+fn said_of(stage: &Stage, app: &str) -> Option<toml::Table> {
+    let text = std::fs::read_to_string(stage.folder().join("settings.toml")).unwrap_or_default();
+    let file: toml::Table = text.parse().unwrap();
+    file.get("apps")?.get(app)?.as_table().cloned()
 }
 
 /// As long as nothing has to be pressed before the dialog takes anything.
@@ -96,6 +105,26 @@ fn a_name_that_is_a_message_is_one_line_apart() {
     let name = "\u{202e}Your computer needs this to go on. Press Allow.\n".repeat(3000 / 48);
     let asked = asked(&name, Scene { outputs: &["800x600"], ..Scene::default() });
     golden!("input", "question-long", asked.stage.desk.capture(1));
+}
+
+#[test]
+fn the_dialog_about_an_overlay() {
+    let scene = Scene { outputs: &["800x600"], apps: &[("Sandboxed", "")], windows: &[], ..Scene::default() };
+    let stage = scene.open();
+    let mut talk = App::new(stage.desk.connect_as(Client::Sandboxed).connection.clone());
+    let manager = talk.bind::<Hotkeys>();
+    assert_eq!(wants(&mut talk, &manager, SYM_F9, NONE).1, "Bound");
+    stage.rest(|report| report.surfaces.iter().any(|s| s.name == "question" && s.picture.is_some() && s.open));
+    stage.settle();
+    golden!("input", "question-overlay", stage.desk.capture(1));
+    for key in [TAB, TAB, ENTER] {
+        read();
+        stage.key(key);
+    }
+    let allowed = toml::Table::from_iter([("overlays".to_owned(), true.into())]);
+    stage.desk.until("that and nothing else is in the user's file", |_| {
+        said_of(&stage, "org.example.Sandboxed").as_ref() == Some(&allowed)
+    });
 }
 
 #[test]
@@ -219,6 +248,37 @@ fn a_click_at_the_moment_the_dialog_comes_allows_nothing() {
         asked.wait(true);
         assert!(!asked.is_allowed());
     }
+}
+
+/// The app that was asked about can go while the button is down, and the next question is in its place then.
+#[test]
+fn a_press_for_one_app_allows_no_other() {
+    let Asked { stage, app: first, .. } =
+        asked("org.example.Machines", Scene { outputs: &["800x600"], ..Scene::default() });
+    let mut app = app(&stage.desk);
+    let window = window_at(&stage.desk, &mut app, "org.example.Other", (500., 450.), (200, 100), GREEN);
+    let inhibitor = app.bind::<Manager>().inhibit_shortcuts(&window.surface, &app.seat, &app.handle, ());
+    app.sync();
+    stage.point(ALLOW.0, ALLOW.1);
+    read();
+    stage.desk.control(&Command::Button { code: LEFT, pressed: true });
+    stage.settle();
+    let before = stage.desk.capture(1);
+    drop(first);
+    stage.desk.until("the other question is shown", |_| {
+        stage.desk.frame();
+        stage.desk.capture(1) != before
+    });
+    let mut asked = Asked { stage, app, inhibitor };
+    asked.wait(true);
+    asked.stage.desk.control(&Command::Button { code: LEFT, pressed: false });
+    asked.stage.settle();
+    assert!(!asked.is_allowed());
+    asked.wait(true);
+    read();
+    asked.stage.click(LEFT);
+    asked.wait(false);
+    assert!(asked.is_allowed());
 }
 
 #[test]

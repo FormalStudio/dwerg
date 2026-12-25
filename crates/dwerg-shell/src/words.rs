@@ -33,6 +33,10 @@ pub fn all_keys(way_back: &str) -> SharedString {
     format!("This app wants to get every key you press, including desktop shortcuts. {back}").into()
 }
 
+/// The same for one that may want to draw over games.
+pub const OVERLAYS: &str = "Allow Overlay Over Games?";
+pub const OVERLAYS_TEXT: &str = "This app can then draw over other windows and see which game is running.";
+
 pub fn activities(workspace: usize, count: usize) -> SharedString {
     format!("Activities, workspace {workspace} of {count}").into()
 }

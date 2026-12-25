@@ -31,6 +31,7 @@ use smithay::{
 use crate::{
     State,
     desktop::Hand,
+    input::hotkeys::Down,
     shell::Holder,
     surface::{root_of, takes_input},
 };
@@ -42,8 +43,8 @@ pub(crate) const XKB_KEYS: u32 = 8;
 
 /// Presses, keys and fingers that all went to one client.
 pub(crate) struct Pressed {
-    /// None when it was the empty desktop.
-    pub client: Option<ClientId>,
+    /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
+    pub clients: Vec<ClientId>,
     pub first: Serial,
 }
 
@@ -338,6 +339,10 @@ impl State {
 
     /// A button of the pointer went down or up, with its number from `linux/input-event-codes.h`.
     pub(crate) fn pointer_button(&mut self, button: u32, pressed: bool) {
+        let (down, serial) = (Down::Button(button), SERIAL_COUNTER.next_serial());
+        if if pressed { self.sets_off_hotkey(down, serial) } else { self.ends_hotkey(down, serial) } {
+            return;
+        }
         self.look_below_pointer();
         if !pressed {
             self.hand_rests();
@@ -402,11 +407,15 @@ impl State {
 
     fn note_press(&mut self, on: Option<&WlSurface>, last: Serial) {
         self.app_used(on);
-        let client = on.and_then(Resource::client).map(|client| client.id());
-        let before = self.seats.pressed.as_ref().filter(|before| before.client == client);
+        self.note_use(on.and_then(Resource::client).map(|client| client.id()).into_iter().collect(), last);
+    }
+
+    /// The clients heard of the press with this serial.
+    pub(crate) fn note_use(&mut self, clients: Vec<ClientId>, last: Serial) {
+        let before = self.seats.pressed.as_ref().filter(|before| before.clients == clients);
         let first = before.map_or(last, |before| before.first);
-        self.client_was_used(client.as_ref());
-        self.seats.pressed = Some(Pressed { client, first });
+        self.clients_were_used(&clients);
+        self.seats.pressed = Some(Pressed { clients, first });
     }
 
     /// What the user did last. Not a press that closed something of the desktop's, and not a key that a popup borrowed.
@@ -448,10 +457,12 @@ impl State {
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
         if !pressed {
             self.key_was_let_go(key);
+            self.ends_hotkey(Down::Key(key), serial);
         }
         let ended = pressed
             && (key == ESCAPE && self.empty_hands()
                 || self.key_is_bound(key)
+                || self.sets_off_hotkey(Down::Key(key), serial)
                 || key == ESCAPE && self.leave_overview());
         // A release goes where the press went.
         let taken = if pressed { ended || self.borrows_keys() } else { self.seats.taken_keys.remove(&key) };

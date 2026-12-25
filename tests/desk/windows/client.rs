@@ -15,6 +15,7 @@ use dwerg_protocol::client::{
     dwerg_shell_v1::{DwergShellV1, Role},
     dwerg_surface_v1::{self, DwergSurfaceV1},
 };
+use dwerg_protocol::hotkey::client::{xx_hotkey_manager_v1::XxHotkeyManagerV1, xx_hotkey_v1::XxHotkeyV1};
 use rustix::fs::MemfdFlags;
 use wayland_client::{
     Connection, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle,
@@ -140,7 +141,7 @@ use wayland_protocols_wlr::{
 /// What the compositor said, in order.
 #[derive(Default)]
 pub struct Heard {
-    globals: Vec<(u32, String, u32)>,
+    pub globals: Vec<(u32, String, u32)>,
     /// Those that are gone, by the same numbers.
     pub removed: Vec<u32>,
     events: Vec<(ObjectId, String)>,
@@ -733,6 +734,8 @@ keep! {
     ZwpConfinedPointerV1,
     ZwpLockedPointerV1,
     ZwpPointerConstraintsV1,
+    XxHotkeyManagerV1,
+    XxHotkeyV1,
     ZwpKeyboardShortcutsInhibitManagerV1,
     ZwpKeyboardShortcutsInhibitorV1,
     ZwpRelativePointerManagerV1,

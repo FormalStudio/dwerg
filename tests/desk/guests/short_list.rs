@@ -83,22 +83,18 @@ fn ask_all(app: &mut App, handle: &ZwlrForeignToplevelHandleV1) {
 }
 
 #[test]
-fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
+fn a_plain_client_hears_which_game_is_in_use_and_can_do_nothing_to_it() {
     let desk = Desk::start(&["640x480"]);
     let (mut notes, mut playing, mut discord) = (app(&desk), app(&desk), app(&desk));
     window(&mut notes, "org.example.Notes", "a secret");
     let game = window(&mut playing, "steam_app_620", "Portal 2");
     game.toplevel.set_fullscreen(None);
     playing.sync();
-    window(&mut discord, "com.discordapp.Discord", "Discord");
+    let own = window(&mut discord, "com.discordapp.Discord", "Discord");
     let manager = discord.bind::<ZwlrForeignToplevelManagerV1>();
-    assert_eq!(ids(&mut discord), ["com.discordapp.Discord", "steam_app_620"]);
-    assert!(
-        !format!("{:?}", discord.heard.listed.iter().map(|w| discord.told(w)).collect::<Vec<_>>()).contains("secret")
-    );
-
+    assert_eq!(ids(&mut discord), ["steam_app_620"], "neither the notes nor its own");
     let handle = listed(&discord, "steam_app_620");
-    assert_eq!(text(&discord, &handle, "Title"), "Portal 2");
+    assert_eq!(text(&discord, &handle, "Title"), "steam_app_620", "not what the game calls itself");
     assert_eq!(states(&discord, &handle), [ACTIVATED, FULLSCREEN]);
     assert!(discord.last(&handle, "OutputEnter").is_some());
     assert_eq!(*discord.told(&handle).last().unwrap(), "Done");
@@ -108,34 +104,38 @@ fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
     let heard = discord.told(&handle).len();
     let before = desk.report().windows;
     ask_all(&mut discord, &handle);
-    let own = listed(&discord, "com.discordapp.Discord");
-    ask_all(&mut discord, &own);
     playing.sync();
     assert_eq!(desk.report().windows, before);
     assert!(playing.told(&game.toplevel).is_empty() && discord.told(&handle).len() == heard);
 
-    // It hears of what happens to them, and of a window that turns out to be a game.
+    // It hears whether it is in use, nothing of its title, and of a window that turns out to be a game.
     game.toplevel.set_title("Portal 2: paused".into());
+    playing.sync();
+    discord.sync();
+    assert_eq!(discord.told(&handle).len(), heard);
+    own.toplevel.set_minimized();
+    discord.sync();
+    assert_eq!(states(&discord, &handle), [ACTIVATED, FULLSCREEN]);
     game.toplevel.set_minimized();
     playing.sync();
     discord.sync();
-    assert_eq!(text(&discord, &handle, "Title"), "Portal 2: paused");
-    assert!(states(&discord, &handle).contains(&MINIMIZED));
+    assert_eq!(states(&discord, &handle), [FULLSCREEN]);
     desk.control(&Command::Settings { toml: "[apps.\"org.example.Notes\"]\ngame = true".into() });
     discord.sync();
-    assert_eq!(ids(&mut discord).len(), 3);
+    assert_eq!(ids(&mut discord), ["org.example.Notes", "steam_app_620"]);
     desk.control(&Command::Settings { toml: String::new() });
     discord.sync();
-    assert_eq!(ids(&mut discord).len(), 2);
+    assert_eq!(ids(&mut discord), ["steam_app_620"]);
 
     // It wants no new ones, and keeps those it has.
     manager.stop();
-    window(&mut discord, "com.discordapp.Discord", "another");
-    game.toplevel.set_title("Portal 2".into());
+    discord.sync();
+    window(&mut notes, "steam_app_400", "another");
+    game.toplevel.unset_fullscreen();
     playing.sync();
     discord.sync();
-    assert_eq!((discord.told(&manager), discord.heard.listed.len()), (vec!["Finished"], 3));
-    assert_eq!(text(&discord, &handle, "Title"), "Portal 2");
+    assert_eq!((discord.told(&manager), discord.heard.listed.len()), (vec!["Finished"], 2));
+    assert!(!states(&discord, &handle).contains(&FULLSCREEN));
     game.toplevel.destroy();
     playing.sync();
     discord.sync();
@@ -145,12 +145,14 @@ fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
 #[test]
 fn a_handle_that_was_destroyed_does_not_come_back() {
     let desk = Desk::start(&["640x480"]);
-    let mut discord = app(&desk);
-    let own = window(&mut discord, "app", "one");
+    let (mut playing, mut discord) = (app(&desk), app(&desk));
+    let game = window(&mut playing, "steam_app_620", "Portal 2");
     discord.bind::<ZwlrForeignToplevelManagerV1>();
     discord.sync();
-    listed(&discord, "app").destroy();
-    own.toplevel.set_title("two".into());
+    listed(&discord, "steam_app_620").destroy();
+    discord.sync();
+    game.toplevel.set_fullscreen(None);
+    playing.sync();
     discord.sync();
     assert_eq!(discord.heard.listed.len(), 1);
 }
@@ -241,38 +243,39 @@ fn an_app_that_never_stops_changing_its_windows_does_not_flood_the_lists() {
     discord.bind::<ZwlrForeignToplevelManagerV1>();
     discord.sync();
     let handle = listed(&discord, "steam_app_620");
-    game.toplevel.set_minimized();
+    game.toplevel.set_fullscreen(None);
     playing.sync();
     discord.sync();
-    assert!(states(&discord, &handle).contains(&MINIMIZED), "the first news do not wait");
+    assert!(states(&discord, &handle).contains(&FULLSCREEN), "the first news do not wait");
     let rounds = |app: &App| app.told(&handle).iter().filter(|event| **event == "Done").count();
-    for number in 1..=200 {
-        game.toplevel.set_title(number.to_string());
+    for _ in 0..200 {
+        game.toplevel.unset_fullscreen();
         playing.sync();
         game.toplevel.set_fullscreen(None);
         playing.sync();
-        game.toplevel.unset_fullscreen();
-        playing.sync();
     }
+    game.toplevel.unset_fullscreen();
+    playing.sync();
     discord.sync();
     let told = rounds(&discord);
     assert!((90..=102).contains(&told), "{told}");
     hear(&desk, &mut discord);
-    assert_eq!((rounds(&discord), text(&discord, &handle, "Title").as_str()), (told + 1, "200"));
+    assert_eq!(rounds(&discord), told + 1);
+    assert!(!states(&discord, &handle).contains(&FULLSCREEN));
 }
 
 /// The names in full are more than fits the socket of a client.
 #[test]
 fn many_windows_with_long_names_do_not_end_who_lists_them() {
     let desk = Desk::start(&["640x480"]);
-    let (mut playing, mut discord) = (app(&desk), app(&desk));
+    let (mut playing, mut all) = (app(&desk), shell(&desk));
     let games: Vec<_> = (0..120).map(|number| window(&mut playing, "steam_app_620", &number.to_string())).collect();
-    discord.bind::<ZwlrForeignToplevelManagerV1>();
-    discord.sync();
-    assert_eq!(discord.heard.listed.len(), 100, "as many as are told at once");
+    all.bind::<ZwlrForeignToplevelManagerV1>();
+    all.sync();
+    assert_eq!(all.heard.listed.len(), 100, "as many as are told at once");
     desk.advance(Duration::from_secs(5));
-    discord.sync();
-    assert_eq!(discord.heard.listed.len(), 120);
+    all.sync();
+    assert_eq!(all.heard.listed.len(), 120);
     // Two bytes a letter, so that the end is in the middle of one.
     let title = format!("a{}", "é".repeat(1950));
     for some in games.chunks(20) {
@@ -280,20 +283,20 @@ fn many_windows_with_long_names_do_not_end_who_lists_them() {
         playing.sync();
     }
     desk.advance(Duration::from_secs(5));
-    discord.sync();
+    all.sync();
     let short = format!("a{}", "é".repeat(127));
-    assert!(discord.heard.listed.iter().all(|handle| text(&discord, handle, "Title") == short));
+    assert!(all.heard.listed.iter().all(|handle| text(&all, handle, "Title") == short));
 }
 
 #[test]
 fn a_title_that_always_moves_does_not_hide_the_news_of_other_windows() {
     let desk = Desk::start(&["640x480"]);
-    let (mut playing, mut other, mut discord) = (app(&desk), app(&desk), app(&desk));
+    let (mut playing, mut other, mut all) = (app(&desk), app(&desk), shell(&desk));
     let busy = window(&mut playing, "steam_app_1", "0");
     let quiet = window(&mut other, "steam_app_2", "before");
-    discord.bind::<ZwlrForeignToplevelManagerV1>();
-    discord.sync();
-    let handle = listed(&discord, "steam_app_2");
+    all.bind::<ZwlrForeignToplevelManagerV1>();
+    all.sync();
+    let handle = listed(&all, "steam_app_2");
     let mut number = 0;
     let mut change = |playing: &mut App, times| {
         for _ in 0..times {
@@ -309,6 +312,6 @@ fn a_title_that_always_moves_does_not_hide_the_news_of_other_windows() {
         change(&mut playing, 5);
         desk.advance(Duration::from_millis(20));
     }
-    discord.sync();
-    assert_eq!(text(&discord, &handle, "Title"), "after");
+    all.sync();
+    assert_eq!(text(&all, &handle, "Title"), "after");
 }

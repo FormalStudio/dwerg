@@ -40,8 +40,11 @@ fn a_global_is_announced_only_to_who_may_use_it() {
     assert_eq!(sees(None), [false, false, true, true]);
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, false]);
     assert!(!desk.connect_as(Client::Sandboxed).sees(OVERLAYS));
-    let toml = "[privacy]\nallowed-overlays = [\"org.example.Sandboxed\"]".into();
+    let toml = "apps.\"org.example.Sandboxed\".overlays = true".into();
+    let mut runs = desk.connect_as(Client::Sandboxed);
     desk.control(&control::Command::Settings { toml });
+    runs.sync();
+    assert!(runs.sees(OVERLAYS) && runs.sees(WINDOWS), "the one that runs hears of it");
     assert!(desk.connect_as(Client::Sandboxed).sees(OVERLAYS), "one question gives it both");
     assert_eq!(sees(Some(Client::Sandboxed)), [false, false, false, true]);
 }
