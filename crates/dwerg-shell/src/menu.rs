@@ -32,14 +32,37 @@ pub struct Row {
     pub enabled: bool,
     /// Whether it is on, for one that is turned on and off.
     pub on: Option<bool>,
+    /// What it is.
+    pub kind: Kind,
     /// Does it.
     pub run: Rc<dyn Fn(&mut App)>,
+}
+
+/// What a row is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// It does something, or turns it on and off.
+    Item,
+    /// One of several, of which one is on.
+    OneOf,
+    /// The title of those below it.
+    Heading,
 }
 
 impl Row {
     /// One that can be chosen.
     pub fn new(label: impl Into<SharedString>, run: impl Fn(&mut App) + 'static) -> Self {
-        Self { label: label.into(), enabled: true, on: None, run: Rc::new(run) }
+        Self { label: label.into(), enabled: true, on: None, kind: Kind::Item, run: Rc::new(run) }
+    }
+
+    /// One of several, and whether it is the one.
+    pub fn one_of(label: impl Into<SharedString>, on: bool, run: impl Fn(&mut App) + 'static) -> Self {
+        Self { on: Some(on), kind: Kind::OneOf, ..Self::new(label, run) }
+    }
+
+    /// A title.
+    pub fn heading(label: impl Into<SharedString>) -> Self {
+        Self { enabled: false, kind: Kind::Heading, ..Self::new(label, |_| {}) }
     }
 }
 
@@ -314,13 +337,24 @@ impl Menu {
         let label = if style.is_rtl() { label.text_right() } else { label };
         let label = label.child(row.label.clone());
         let mark = has_marks(&self.lines).then(|| {
-            let mark = if row.on == Some(true) { Mark::Check } else { Mark::Room };
+            let mark = match (row.kind, row.on) {
+                (Kind::OneOf, on) => Mark::Radio(on == Some(true)),
+                (_, Some(true)) => Mark::Check,
+                _ => Mark::Room,
+            };
             menu::mark(ink, style.shell.look.grid, mark)
         });
         let fill = |element| {
             let element = style.shell.menu_row(element, &Pointer::REST).gap_0().children(mark).child(label);
             if style.is_rtl() { element.flex_row_reverse() } else { element }
         };
+        if row.kind == Kind::Heading {
+            let high = style.shell.look.line_height + ROW.height * 2.;
+            let heading = style.text(menu::heading(ink, row.label.clone()).px(ROW.width + COLUMN), Type::Body);
+            let element =
+                div().id(line).role(Name::Heading).aria_label(row.label.clone()).h(high).flex().items_center();
+            return if style.is_rtl() { element.flex_row_reverse() } else { element }.child(heading);
+        }
         if !row.enabled {
             let element = div().id(line).role(Name::MenuItem).aria_label(row.label.clone()).cursor_default();
             return fill(element).opacity(FAINT);
@@ -328,7 +362,7 @@ impl Menu {
         let (run, close) = (row.run.clone(), self.close.clone());
         let element = div()
             .id(line)
-            .role(Name::MenuItem)
+            .role(if row.kind == Kind::OneOf { Name::MenuItemRadio } else { Name::MenuItem })
             .aria_label(row.label.clone())
             .track_focus(&self.focus[line])
             .cursor_default()
@@ -348,6 +382,10 @@ impl Menu {
                 close(window, cx);
                 run(cx);
             });
+        let element = match row.kind {
+            Kind::OneOf => element.aria_toggled((row.on == Some(true)).into()),
+            _ => element,
+        };
         fill(element).active(move |row| row.bg(ink.opacity(0.03)))
     }
 

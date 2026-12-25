@@ -389,6 +389,10 @@ impl State {
         }
         if moves {
             self.refresh_pointer();
+            // It shows a later moment than this one, and after the last one that moves nothing asks again.
+            if !(frame.moving || carried) {
+                self.at(shown_at, Self::refresh_pointer);
+            }
         }
         let shown: Vec<_> = self.shown(output).cloned().collect();
         self.end_turns(&shown);

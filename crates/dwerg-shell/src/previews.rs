@@ -98,7 +98,7 @@ impl Previews {
         let apps = self.apps.read(cx);
         let there = desktop.windows.iter().filter(|(_, window)| {
             let on = desktop.workspaces.get(&window.workspace).map(|workspace| workspace.output);
-            on == Some(output) && !window.minimized
+            on == Some(output) && !window.minimized && !window.attached
         });
         let windows: Vec<_> = there
             .map(|(id, window)| {
@@ -229,7 +229,7 @@ impl Render for Previews {
                 .caption_button(div().id(("close", id)), Glyph::symbolic(Icon::X, "window-close-symbolic"), fill)
                 .role(Name::Button)
                 .aria_label(words::close(&of.title))
-                .on_click(cx.listener(move |previews, _, _, cx| previews.desktop.read(cx).close(id)));
+                .on_click(cx.listener(move |previews, _, _, cx| previews.desktop.read(cx).close_whole(id)));
             let close = follow(close, id, |previews: &mut Self| &mut previews.fades, cx);
             all.extend([place(cell.icon).child(icon), place(cell.title).child(title), place(cell.close).child(close)]);
         }

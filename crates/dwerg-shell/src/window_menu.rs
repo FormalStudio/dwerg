@@ -1,29 +1,22 @@
 //! The menu of a window, in a popup that is made each time it is asked for.
 
-use std::rc::Rc;
-
-use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Subscription, Window, px};
-use nd_adwaita::shell::MENU_RADIUS;
+use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Subscription};
 
 use crate::{
-    menu::{self, Menu, Row, Sheet},
+    menu::Row,
     model::{self, Desktop, WindowAction, WindowState},
-    surface::{Placement, Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
+    popup::{Popup, sheet},
+    surface::Surface,
     words,
 };
 
-/// What of a display the highest menu leaves free.
-const FREE: i32 = 80;
-
-/// The popup, while there is one.
-#[derive(Default)]
+/// The menu, and the window it is for.
 pub struct WindowMenu {
-    open: Option<Open>,
+    popup: Entity<Popup>,
+    of: Option<Of>,
 }
 
-struct Open {
-    surface: Surface,
-    menu: Entity<Menu>,
+struct Of {
     window: u32,
     offers: Offers,
     _follows: Subscription,
@@ -48,6 +41,10 @@ impl Offers {
 }
 
 impl WindowMenu {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self { popup: cx.new(|_| Popup::default()), of: None }
+    }
+
     /// Opens it for a window, in place of the one that was there. Its letters are measured in `near`, which is open.
     pub fn open(
         &mut self,
@@ -56,67 +53,26 @@ impl WindowMenu {
         near: &Surface,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
-        self.remove(cx);
+        self.of = None;
         let Some(offers) = Offers::of(id, desktop.read(cx)) else { return Ok(()) };
-        let sheet = near.window().update(cx, |_, window, cx| sheet(id, offers, desktop, window, cx))?;
-        let options =
-            SurfaceOptions { role: Role::Popup, name: "window-menu".into(), display: None, size: sheet.size() };
-        let (closes, gone) = (cx.weak_entity(), cx.weak_entity());
-        let listener = move |event, cx: &mut App| {
-            // Until then it can be seen.
-            if event == SurfaceEvent::Settled(State::Closed) {
-                gone.update(cx, |menu, cx| menu.remove(cx)).ok();
-            }
-        };
-        let mut made = None;
-        let surface = open_surface(cx, options, listener, |window, cx| {
-            let close: menu::Close = Rc::new(move |_: &mut Window, cx: &mut App| {
-                closes.update(cx, |menu, _| menu.close()).ok();
-            });
-            let menu = cx.new(|cx| Menu::new(sheet, words::WINDOW_MENU.into(), px(0.), close, true, window, cx));
-            made.insert(menu).clone()
-        })?;
-        surface.role().set_radius(MENU_RADIUS.into());
-        surface.role().set_placement(Placement::Pointer);
-        let follows = cx.observe(desktop, Self::follow);
-        self.open = made.map(|menu| Open { surface, menu, window: id, offers, _follows: follows });
+        let rows = sections(id, offers, desktop);
+        let sheet = near.window().update(cx, |_, window, cx| sheet(rows, desktop, window, cx))?;
+        self.popup.update(cx, |popup, cx| popup.open("window-menu", words::WINDOW_MENU.into(), sheet, cx))?;
+        self.of = Some(Of { window: id, offers, _follows: cx.observe(desktop, Self::follow) });
         Ok(())
-    }
-
-    fn close(&self) {
-        self.open.iter().for_each(|open| open.surface.close());
     }
 
     /// Goes with the window: it closes when that is gone or is not in use any more, and offers what can be done by now.
     fn follow(&mut self, desktop: Entity<Desktop>, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.open else { return };
+        let Some(of) = &mut self.of else { return };
         let now = desktop.read(cx);
-        let offers = Offers::of(open.window, now).filter(|_| now.focus == Some(open.window));
-        let Some(offers) = offers else { return self.close() };
-        if std::mem::replace(&mut open.offers, offers) == offers {
-            return;
-        }
-        let (menu, id) = (&open.menu, open.window);
-        let done = open.surface.window().update(cx, |_, window, cx| {
-            let sheet = sheet(id, offers, &desktop, window, cx);
-            menu.update(cx, |menu, cx| menu.set(sheet, window, cx));
-        });
-        if let Err(error) = done {
-            tracing::debug!("the window menu is gone already: {error}");
+        let offers = Offers::of(of.window, now).filter(|_| now.focus == Some(of.window));
+        let Some(offers) = offers else { return self.popup.read(cx).close() };
+        if std::mem::replace(&mut of.offers, offers) != offers {
+            let rows = sections(of.window, offers, &desktop);
+            self.popup.update(cx, |popup, cx| popup.set(rows, &desktop, cx));
         }
     }
-
-    fn remove(&mut self, cx: &mut App) {
-        let Some(Open { surface, .. }) = self.open.take() else { return };
-        if let Err(error) = surface.window().update(cx, |_, window, _| window.remove_window()) {
-            tracing::debug!("the window menu is gone already: {error}");
-        }
-    }
-}
-
-fn sheet(id: u32, offers: Offers, desktop: &Entity<Desktop>, window: &Window, cx: &App) -> Sheet {
-    let room = desktop.read(cx).outputs.values().map(|output| output.size.1 - FREE).min().unwrap_or_default();
-    Sheet::new(sections(id, offers, desktop), |look| &look.desktop, Box::new(move |_| px(room as f32)), window, cx)
 }
 
 /// What it offers.

@@ -28,6 +28,7 @@ pub fn window(raw: u32) -> NewWindow {
     NewWindow {
         id: w(raw),
         output: None,
+        workspace: None,
         place: None,
         parent: None,
         size: Size::new(800., 600.),
@@ -36,7 +37,9 @@ pub fn window(raw: u32) -> NewWindow {
         state: WindowState::default(),
         focus: true,
         listed: true,
+        sized: false,
         floats: None,
+        modal: false,
     }
 }
 

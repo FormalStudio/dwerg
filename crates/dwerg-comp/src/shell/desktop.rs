@@ -203,6 +203,7 @@ impl State {
         state.set(WindowState::Sticky, window.state.sticky);
         state.set(WindowState::Urgent, self.asks(id));
         state.set(WindowState::Hanging, self.hangs(id));
+        state.set(WindowState::Attached, self.desktop.layout().attached_to(id).is_some());
         to.window(id.raw(), window.workspace.raw(), self.listed(window.parent), info.app_id, info.title, state);
     }
 }
@@ -250,7 +251,7 @@ impl Dispatch2<DwergDesktopV1, State> for Object {
                     WEnum::Value(WindowState::Sticky) => now.sticky = on,
                     _ => return object.post_error(Error::InvalidState, "not one state the shell can set"),
                 }
-                state.apply(Command::SetState { window: id, state: now });
+                state.change_state(id, |state| *state = now);
             }
             Request::MoveWindow { window, workspace } => {
                 if let (Some(window), Some(workspace)) = (WindowId::new(window), WorkspaceId::new(workspace)) {
