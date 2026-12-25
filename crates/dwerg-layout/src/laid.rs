@@ -192,7 +192,7 @@ impl Laid {
 
     /// Whether the user chose the layout for this workspace.
     pub(crate) fn is_chosen(&self) -> bool {
-        self.chosen.is_some()
+        !self.chosen.is_empty()
     }
 
     /// The layout is to be asked again for the windows that it gave no leaf.
