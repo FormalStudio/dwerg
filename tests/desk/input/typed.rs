@@ -394,7 +394,8 @@ fn a_field_for_a_password_in_an_app_tells_an_input_method_nothing_and_not_what_i
         (ContentHint::None, Password, false),
         (ContentHint::None, Pin, false),
         (ContentHint::HiddenText, Normal, false),
-        (ContentHint::SensitiveData, Normal, false),
+        // Not to be stored, which is every field in a private window.
+        (ContentHint::SensitiveData, Normal, true),
     ] {
         let desk = Desk::start(&["640x480"]);
         let (mut app, _) = focused(&desk);
@@ -414,6 +415,10 @@ fn a_field_for_a_password_in_an_app_tells_an_input_method_nothing_and_not_what_i
         program.sync();
         let knows = ["Activate", "SurroundingText", "ContentType"].map(|event| program.last(&method, event).is_some());
         assert_eq!(knows, [open; 3], "{hint:?}, {purpose:?}");
+        if open {
+            let kind = program.last(&method, "ContentType").unwrap();
+            assert_eq!(kind.contains("SensitiveData"), hint == ContentHint::SensitiveData, "{kind}");
+        }
         assert_eq!(told(&mut program, &hears).contains(&"Key 31 down".to_owned()), open, "{hint:?}, {purpose:?}");
         assert_eq!(told(&mut app, &ears).contains(&"Key 31 down".to_owned()), !open, "{hint:?}, {purpose:?}");
     }

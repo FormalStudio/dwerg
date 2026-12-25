@@ -131,7 +131,7 @@ impl State {
     pub(super) fn ask_for_field(&mut self) {
         let input = self.seats.seat().text_input().clone();
         if let Some(field) = input.text_field() {
-            let secret = asks_secret(field.content_hint, field.content_purpose);
+            let secret = asks_secret(&field.surface, field.content_hint, field.content_purpose);
             self.seats.typed.secret = secret.then_some(field.surface);
         }
         input.leave();
@@ -141,7 +141,7 @@ impl State {
     /// The surface with the keyboard, when that is in a field for a password.
     fn secret_field(&self) -> Option<WlSurface> {
         match self.seats.seat().text_input().text_field() {
-            Some(field) => asks_secret(field.content_hint, field.content_purpose).then_some(field.surface),
+            Some(field) => asks_secret(&field.surface, field.content_hint, field.content_purpose).then_some(field.surface),
             None => self.seats.typed.secret.clone().filter(|secret| Some(secret) == self.keyboard_focus().as_ref()),
         }
     }
@@ -153,9 +153,9 @@ impl State {
     }
 
     /// Whether an input method may write into a field that an app tells of, and hear what is in it.
-    pub(super) fn field_is_for_methods(&mut self, hint: ContentHint, purpose: ContentPurpose) -> bool {
+    pub(super) fn field_is_for_methods(&mut self, surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
         self.seats.typed.secret = None;
-        !self.is_modal() && !self.method_hangs() && !asks_secret(hint, purpose)
+        !self.is_modal() && !self.method_hangs() && !asks_secret(surface, hint, purpose)
     }
 
     /// The surface that a program types into. A password manager can do that in an app, and nothing answers for the user in
@@ -273,10 +273,12 @@ impl State {
     }
 }
 
-/// Whether a field is one for a password.
-fn asks_secret(hint: ContentHint, purpose: ContentPurpose) -> bool {
+/// Whether a field is one for a password. `SensitiveData` only asks that nothing is stored, and GTK says it of every field
+/// in a private window, where people write as well. In a field of the shell's it is a password too.
+fn asks_secret(surface: &WlSurface, hint: ContentHint, purpose: ContentPurpose) -> bool {
     matches!(purpose, ContentPurpose::Password | ContentPurpose::Pin)
-        || hint.intersects(ContentHint::HiddenText | ContentHint::SensitiveData)
+        || hint.contains(ContentHint::HiddenText)
+        || hint.contains(ContentHint::SensitiveData) && is_shells(surface)
 }
 
 fn send_keymap(keymap: &KeymapFile, to: &WlKeyboard) {
