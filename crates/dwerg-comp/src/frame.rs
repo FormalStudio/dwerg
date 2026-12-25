@@ -21,7 +21,8 @@ use smithay::{
 
 use crate::{
     State, TimerId,
-    backend::{Schedule, Submission},
+    backend::{Schedule, Submission, Submitted},
+    scanout::Scanout,
     surface::{root_of, wants_frame},
 };
 
@@ -34,6 +35,8 @@ pub struct Presented {
     pub sequence: u64,
     /// What `wp_presentation` tells clients about it.
     pub kind: Kind,
+    /// Whether it was seen at all. Otherwise it is only no longer waited for.
+    pub seen: bool,
 }
 
 /// What a frame was and cost, for tests and for the report.
@@ -49,6 +52,8 @@ pub struct FrameRecord {
     pub changed: bool,
     /// What it cost.
     pub counters: Counters,
+    /// Whether it is a window's own buffer that is shown, and what kept it from that.
+    pub scanout: Scanout,
     /// What the pictures cost that programs took of it.
     pub captured: Counters,
     /// The shell's surfaces in it whose picture is older than an update they were sent.
@@ -82,8 +87,8 @@ enum Stage {
     Planned(Schedule, TimerId),
     /// It waits to be seen.
     Drawn,
-    /// The last one could not be drawn, and it is not tried again before [`RETRY`] is over.
-    Failed,
+    /// The last one could not be drawn or shown, and it is not tried again before a [`pause`] is over.
+    Failed(TimerId),
 }
 
 #[derive(Default)]
@@ -93,8 +98,8 @@ struct Progress {
     dirty: bool,
     /// The last frame said that the next one looks different.
     moving: bool,
-    /// The last frame could not be drawn, which the log has.
-    failing: bool,
+    /// How many frames in a row could not be drawn or shown.
+    failed: u32,
     feedback: Option<OutputPresentationFeedback>,
     /// The time that the last frame shows.
     shown_at: Time,
@@ -108,14 +113,22 @@ struct Progress {
 #[derive(Default)]
 pub(crate) struct Frames {
     outputs: BTreeMap<OutputId, Progress>,
+    /// How many frames of an output came to the screen in each way.
+    pub(crate) scanouts: BTreeMap<(OutputId, Scanout), u64>,
     /// When a tree of surfaces that is in no frame may draw all the same.
     unseen: HashMap<WlSurface, (Time, TimerId)>,
     /// Kept only while the control socket is open.
     pub(crate) log: Option<Log>,
 }
 
-/// How long an output rests after a frame that could not be drawn, when memory ran out for example.
-const RETRY: Duration = Duration::from_millis(250);
+/// How often a frame that could not be drawn or shown is tried again. After that the output waits for something new.
+const TRIES: u32 = 8;
+
+/// How long an output rests after so many frames in a row that could not be drawn, when memory ran out for example, or that
+/// the display did not take: 20 ms after the first and 2.5 s after the last that is tried again, or 5 s for all of them.
+fn pause(failed: u32) -> Duration {
+    Duration::from_millis(10) * 2_u32.pow(failed.min(TRIES))
+}
 
 impl Frames {
     fn shows(&self, nodes: &[NodeId]) -> bool {
@@ -124,13 +137,19 @@ impl Frames {
 }
 
 impl Progress {
+    fn shows_again(&mut self, output: OutputId) {
+        if std::mem::take(&mut self.failed) > 0 {
+            tracing::warn!(?output, "frames are shown again");
+        }
+    }
+
     fn shows(&self, nodes: &[NodeId]) -> bool {
         nodes.iter().any(|node| self.shown.contains(node))
     }
 
     /// Whether the backend is to keep room for its next frame.
     fn wants(&self) -> bool {
-        (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed)
+        (self.dirty || self.moving) && !matches!(self.stage, Stage::Failed(_))
     }
 }
 
@@ -202,22 +221,15 @@ impl State {
         let carried = self.pose_drag(shown_at);
         let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
         frame.cursor = self.cursor_node(output);
+        frame.fullscreen = self.fullscreen_in(output, &frame);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
-        let (submission, counters) = match self.backend.submit(&frame) {
+        let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
-            Err(error) => {
-                if !std::mem::replace(&mut progress.failing, true) {
-                    tracing::error!(%error, ?output, "a frame was not drawn, and is tried again until it is");
-                }
-                progress.stage = Stage::Failed;
-                progress.dirty = true;
-                self.after(RETRY, move |state| state.try_again(output));
-                // Another output may have waited for this one.
-                return self.replan();
-            }
+            Err(error) => return self.refused(output, &error),
         };
-        if std::mem::take(&mut progress.failing) {
-            tracing::warn!(?output, "frames are drawn again");
+        // One that is queued can still be refused.
+        if submission != Submission::Queued {
+            progress.shows_again(output);
         }
         progress.stage = Stage::Drawn;
         progress.shown_at = shown_at;
@@ -227,10 +239,22 @@ impl State {
         progress.shown = renderer.map(|renderer| renderer.shown(output).clone()).unwrap_or_default();
         let changed = submission != Submission::Unchanged;
         let captured = self.capture(output, &frame);
+        let scanout = self.scanout(output, &frame, way);
+        *self.frames.scanouts.entry((output, scanout)).or_default() += u64::from(changed);
         if self.frames.log.is_some() {
             let (stale, commits, places) = (self.stale(output), self.new_in(output), self.places(&frame));
-            let record =
-                FrameRecord { output, drawn_at, shown_at, changed, counters, captured, stale, commits, places };
+            let record = FrameRecord {
+                output,
+                drawn_at,
+                shown_at,
+                changed,
+                counters,
+                scanout,
+                captured,
+                stale,
+                commits,
+                places,
+            };
             if let Some(log) = &mut self.frames.log {
                 log.frames.push(record);
             }
@@ -244,7 +268,7 @@ impl State {
             self.frame_unseen(&root, &nodes, self.unseen_wait(&root));
         }
         if submission != Submission::Queued {
-            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync };
+            let presented = Presented { at: shown_at, sequence: 0, kind: Kind::Vsync, seen: true };
             self.at(shown_at, move |state| state.presented(output, presented));
         }
         if moves {
@@ -316,19 +340,50 @@ impl State {
         windows.filter_map(|window| Some((window.id, place(self.xdg.surface(window.id)?)?))).collect()
     }
 
-    fn try_again(&mut self, output: OutputId) {
-        if let Some(progress) = self.frames.outputs.get_mut(&output) {
-            progress.stage = Stage::None;
+    /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
+    /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
+    pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.failed = progress.failed.saturating_add(1);
+        if progress.failed == 1 {
+            tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
+        progress.dirty = progress.failed <= TRIES;
+        progress.moving &= progress.dirty;
+        let wait = pause(progress.failed);
+        let before = progress.stage;
+        let again = self.after(wait, move |state| state.try_again(output));
+        if let Some(progress) = self.frames.outputs.get_mut(&output) {
+            progress.stage = Stage::Failed(again);
+        }
+        if let Stage::Planned(_, timer) | Stage::Failed(timer) = before {
+            self.cancel(timer);
+        }
+        // Another output may have waited for this one.
         self.replan();
+    }
+
+    fn try_again(&mut self, output: OutputId) {
+        let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
+        progress.stage = Stage::None;
+        if progress.dirty {
+            return self.replan();
+        }
+        if progress.failed == TRIES + 1 {
+            tracing::error!(?output, "it shows an old picture until something is different");
+        }
+        // Its clients still wait to hear that they may draw, and would show nothing different otherwise.
+        self.presented(output, Presented { at: self.now(), sequence: 0, kind: Kind::empty(), seen: false });
     }
 
     /// An output is gone. The others may have waited for its frames, and a surface that only it showed is owed its
     /// callback, also when there is no other output.
     pub(crate) fn remove_frames(&mut self, output: OutputId) {
-        if let Some(Progress { stage: Stage::Planned(_, timer), .. }) = self.frames.outputs.remove(&output) {
+        let stage = self.frames.outputs.remove(&output).map(|progress| progress.stage);
+        if let Some(Stage::Planned(_, timer) | Stage::Failed(timer)) = stage {
             self.cancel(timer);
         }
+        self.frames.scanouts.retain(|(other, _), _| *other != output);
         self.sync.drop_buffers(output);
         self.fifo.drop_output(output);
         let trees: Vec<_> = self.surfaces.trees().map(|(root, nodes)| (root.clone(), nodes)).collect();
@@ -359,10 +414,16 @@ impl State {
     /// [`Submission::Queued`]. Clients may draw their next picture.
     pub fn presented(&mut self, output: OutputId, presented: Presented) {
         let refresh = self.backend.refresh(output);
+        if let Some(Stage::Failed(again)) = self.frames.outputs.get(&output).map(|progress| progress.stage) {
+            self.cancel(again);
+        }
         let (Some(on), Some(progress)) = (self.outputs.output(output), self.frames.outputs.get_mut(&output)) else {
             return;
         };
         progress.stage = Stage::None;
+        if presented.seen {
+            progress.shows_again(output);
+        }
         self.sync.release_buffers(output);
         self.fifo.note_seen(output, presented.at);
         let at = presented.at.since_start();

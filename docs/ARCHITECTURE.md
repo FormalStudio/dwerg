@@ -608,8 +608,7 @@ input event -> main thread, stamped with its kernel time
   plane** (`modetest -p`, 2026-12-24). So the cursor is a small dmabuf of our own that is offered to the overlay plane, with a test
   commit. The fork has the patch for it, a
   dmabuf as an element's `UnderlyingStorage` ([smithay.md](research/smithay.md#a-cursor-on-an-overlay-plane)). Aurora's driver refuses the overlay above some primary formats without an alpha channel (`apple_drv.c`), so the test also chooses the format
-  of our own buffers. Until hardware shows that it works, moving the pointer is budgeted as a composited frame with two
-  cursor-sized rectangles of damage, and a visible pointer over a fullscreen window as the end of scanout. Intel, AMD and NVIDIA have a cursor plane. There the
+  of our own buffers. On the panel it works (2026-12-25): moving the pointer draws nothing, 2 in 1,000 of those frames came late, and a fullscreen window stays scanned out under it. The planes take 10-bit colour only with red first in the word (`AR30`, `XR30`). A client that picks `AB30`, as mpv does with Vulkan, is drawn. Intel, AMD and NVIDIA have a cursor plane. There the
   pointer moves without a render, also on a GPU a game keeps busy. Over a game with VRR on, it moves with the game's next flip, because a commit of its own would refresh the panel.
 * **VRR is on for the built-in panel all the time,** as Aurora runs it today. A still screen lets the panel fall to its lowest rate, because nothing is committed. An external monitor stays at its highest rate, and has VRR
   **while a fullscreen game is scanned out there**, if it can. `[[display]].vrr` says it for each output: `"always"`, `"games"` or `"off"`.
@@ -617,6 +616,7 @@ input event -> main thread, stamped with its kernel time
   (8.3 ms) on. So the target is the later of "last flip + 8.3 ms" and "now + margin", and the scene is sampled for that time. While
   one of our motions runs, that is a steady 120 Hz. After a rest, the first frame goes out as soon as it is drawn, with no wait
   at all. A client's video at 24 or 60 frames sets the rate by itself.
+  **Some panels take a frame only at steps.** That of an M4 laptop, 120 Hz, has 240 of them in a second: 8.3, 12.5, 16.7 ms after the last flip and nothing between, to the microsecond. No driver says so. The backend learns it from the frames it saw, and then the target is the first step that the frame can meet, and it is begun as late as that allows.
 * **A variable panel beside a fixed monitor,** which is the MacBook's normal desk, on one thread and one GPU (`crates/dwerg-comp/src/latch.rs`):
   1. The fixed output is planned first. A frame that is late there is seen a whole refresh later. The slots for its next three deadlines are kept free, on the thread and on the GPU.
   2. The panel's frame gets the latest slot that is left before its target. If the fixed output has that slot, the panel is drawn earlier and still shown at its target.
@@ -717,7 +717,8 @@ Only what is in this list. Every frame of an output is logged as scanned out or 
 | Night light, white point | through the output's matrix. Without one, that output goes without them while a game is scanned out | no |
 | A screenshot or a screen cast | copies the game's buffer | no |
 | A game that draws smaller than the screen | scaled by the plane | only if the plane cannot |
-| Overview, switcher, authentication dialog, lock | the user asked for them, or they must be seen | yes |
+| The switcher | small enough for the overlay plane, it goes there as an overlay does | only if the plane is refused or taken |
+| Overview, authentication dialog, lock | the user asked for them, or they must be seen | yes |
 
 ### Video memory, and sleep
 
@@ -811,6 +812,20 @@ renderer's ([Measurements](#measurements)).
 | Missed frames in 200 overview motions, at 120 and 144 Hz | 1 in 1,000 | to be measured in the VM |
 | Compositor processor time a frame | 0.5 ms | to be measured in the VM |
 | The shell's answer to a key, until its commit (OSD, switcher), median and 95% | 8 ms, 16 ms. The spike's panel took 5.0 and 10.5 on a busy host | to be measured in the VM |
+
+**Dwerg's first run there,** 2026-12-25, a release build on its own terminal with only the panel lit, 3024x1964 at 120 Hz with HDR:
+
+| | Measured |
+| --- | --- |
+| Compositor and shell at rest, PSS | 58 and 77 MB. The compositor has 82 after the overview, windows and a video |
+| Compositor, GPU memory | 53 MB at rest, 62 after use |
+| Frames and processor time at rest | none |
+| Missed frames, overview motions | 13 in 1,000, and 17 with thirty processes that keep the processor busy. **Over the budget** |
+| Missed frames, a video in a window | 8 in 1,000, and 16 under the same load |
+| A fullscreen OpenGL or 8-bit Vulkan client | scanned out, none missed in 605 frames |
+
+Late means more than half a step of the panel. The miss that repeats is the first frame of each overview motion: it costs the GPU 3.5 ms where the
+frame before it cost 0.4, and the plan expects what the last 32 frames cost.
 
 The GPU figure adds up: three buffers for each display (115 MB), wallpaper and its blurred copy (50 MB), mipmaps for
 about ten large windows (80 MB), and 100 MB for the shell's surfaces.
@@ -1114,16 +1129,14 @@ of GPU memory, 35 MB of it resident; Messages 93 MB and 125 MB, 28 MB resident.
 
 ## Open questions
 
-* **Frame cost on the Apple GPU** is not measured, because nothing may start on the owner's session. The first hardware
-  session in M2 answers it. Until then the design leans on counts and on `formalwm`'s Intel figures.
+* **The first frame of an overview motion** is late on the Apple GPU, and with it the 1 in 1,000 is [not met](#budgets). The plan has to know what an overview costs before it draws one.
 * **The old pixels between the Intel and the NVIDIA.** Owner: 2R, before its other work. The test of a cure and the way until then are under [Two GPUs](#two-gpus).
 * **A compositor on a real screen of the Intel,** a game there, and the cursor's plane on it. The screen was dark on the day of the runs. Owner: 2R.
-* **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook.
+* **Whether one thread is enough** for two displays. Owner: 2A, on the MacBook. The first run lit only the panel.
 * **Whether NVIDIA puts an overlay on a plane, and an Intel `LINEAR` buffer on its primary one.** `lab run --real`, first thing in 2R.
-* **What each driver does to a staying display** when another is lit, above all Apple's and NVIDIA's, and how long links take and drop. Owner: 2A, first run on hardware. The waits of 1.5 and 5 s are guesses until then.
+* **What each driver does to a staying display** when another is lit, above all Apple's and NVIDIA's, and how long links take and drop. Owner: 2A, on the MacBook with its monitor. The first run lit only the panel. The waits of 1.5 and 5 s are guesses until then.
 * **How fast real apps answer a new size,** which decides how long neighbours at a pulled border wait for each other. Owner: 2C, before the limit of 100 ms is fixed.
 * **How a plugin that is a window manager answers.** Owner: 4A's spike, by [its list](design/tiling.md#what-the-spike-has-to-settle).
-* **The cursor on Apple's overlay plane**, and VRR in Smithay on that driver: hardware only, first session in M2.
 * **`X11Wm` with two outputs, and [two sizes for one screen](#sizes-in-x11),** has not run: the toasts were right on two outputs under labwc, and on one under Smithay's example compositor. 2O starts with it. Should a game not follow to its output, or a toolkit take the wrong one, the menus keep their place and the game pays in pixels.
 * **A smaller mode asked for by a game** had no result in the test, and SuperTuxKart ended with `BadMatch` under `formalwm`. Owner: 2O.
 * **What Discord's overlay listens to** is known from the strings in its client only, since its overlay starts after a login. The list that is built gives a game's title and the program's own windows as well, until 2B narrows it to the view of the game. It was made from those strings, and tried in the nested compositor with a scripted overlay that finds a game, opens over it and follows it to another output (`tests/desk/guests/`). The owner tries the real one in M2.

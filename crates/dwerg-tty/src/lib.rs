@@ -1,17 +1,745 @@
 //! The backend for real displays: DRM planes, variable refresh, the cursor plane, HDR metadata. Must never know a
 //! protocol, a role or the layout; it gets a sampled frame and says when that was seen.
 //!
-//! WP 2A writes it. The interface is [`Backend`], and the features of Smithay it needs (`backend_drm`, `backend_gbm`,
-//! `backend_session_libseat`, `backend_udev`) are added to the one Smithay line in the root `Cargo.toml` then.
+//! The main thread draws and hands over the frames of the displays that are lit. Everything that can wait in the kernel is
+//! [`work`] for another thread: asking a monitor what it is, setting a mode, switching off.
+//!
+//! Which display is lit, and what comes next, is decided in [`displays`]. [`Tty::begin`] has it done, after each thing that has
+//! changed.
 #![warn(missing_docs)]
 
-use dwerg_comp::{
-    State,
-    backend::{Backend, BackendError},
-};
-use smithay::reexports::calloop::LoopHandle;
+mod clock;
+mod displays;
+mod fence;
+mod monitor;
+mod planes;
+mod priority;
+mod report;
+mod screen;
+mod signals;
+mod steps;
+mod vrr;
+mod work;
 
-/// Takes the seat and its displays.
-pub fn open(_handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError> {
-    Err(BackendError::Unavailable("real displays come with WP 2A; use --backend headless".into()))
+use std::{
+    collections::BTreeMap,
+    os::fd::{AsFd, OwnedFd},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use dwerg_comp::{
+    Presented, State,
+    backend::{Backend, BackendError, Gpu, OutputInfo, Plane, Schedule, Submission, Submitted},
+    latch::{self, Busy},
+};
+use dwerg_render::{DeviceId, Frame, Image, OutputId, REHEARSAL, Renderer, Time};
+use rustix::fs::{Dev, OFlags};
+use smithay::{
+    backend::{
+        allocator::{
+            Allocator as _, Format,
+            dmabuf::AsDmabuf as _,
+            format::FormatSet,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventTime},
+        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        renderer::{ImportDma as _, gles::GlesRenderer},
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{self, UdevBackend, UdevEvent},
+    },
+    reexports::{
+        calloop::{
+            self, Interest, LoopHandle, PostAction, Readiness,
+            channel::{Event as Message, Sender, channel},
+            generic::{Generic, NoIoDrop},
+            timer::{TimeoutAction, Timer},
+        },
+        drm::{
+            Device as _,
+            control::{Mode, connector, crtc},
+        },
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind,
+    },
+    utils::DeviceFd,
+    wayland::presentation::Refresh,
+};
+
+use crate::{
+    displays::{Change, Displays, Step},
+    monitor::{Monitor, Wish},
+    planes::Planes,
+    report::{Report, What},
+    screen::{Drawn, Screen},
+    work::{Done, FORMATS, Lock, Preparation, Refusal, Work, now},
+};
+
+#[cfg(feature = "test-control")]
+pub use crate::work::would_light;
+
+/// The one GPU.
+const GPU: DeviceId = DeviceId(0);
+
+/// How long the session goes on without its card. The apps draw with it as well, so nothing can be saved by more.
+const WITHOUT_CARD: Duration = Duration::from_secs(10);
+
+/// Draws one of everything into a buffer like those of a display.
+fn rehearse(
+    renderer: &mut Renderer,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    formats: &[Format],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let modifiers = |code| formats.iter().filter(|f| f.code == code).map(|f| f.modifier).collect::<Vec<_>>();
+    let modifiers = FORMATS.into_iter().map(|code| (code, modifiers(code))).find(|(_, all)| !all.is_empty());
+    let (code, modifiers) = modifiers.ok_or("it draws in no format of a display")?;
+    let mut buffers = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING);
+    let buffer = buffers.create_buffer(REHEARSAL as u32, REHEARSAL as u32, code, &modifiers)?;
+    Ok(renderer.rehearse(&mut buffer.export()?)?)
+}
+
+/// Takes the seat, its GPU and its displays. There is no output yet when it is back: each one comes with
+/// [`State::set_outputs`] once it is lit.
+///
+/// `DWERG_GPU` names another card than the first one, `/dev/dri/card1`. `DWERG_MODES` gives outputs another mode than their
+/// best one, `DP-1=1920x1080@144,DP-2=1280x720@60`, also one the monitor does not list. Both are for tests.
+pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, BackendError> {
+    let failed = |what: &str, error: &dyn std::fmt::Display| BackendError::Unavailable(format!("{what}: {error}"));
+    let (mut session, notifier) = LibSeatSession::new().map_err(|e| failed("no seat", &e))?;
+    let seat = session.seat();
+    let path = card(&seat).ok_or_else(|| failed("no GPU", &format!("{seat} has none that can show anything")))?;
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let fd = session.open(&path, flags).map_err(|e| failed(&path.display().to_string(), &e))?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let (device, flips) = DrmDevice::new(fd.clone(), true).map_err(|e| failed("the GPU", &e))?;
+    if !device.is_atomic() {
+        return Err(failed(&path.display().to_string(), &"its driver has no atomic commits"));
+    }
+    let gbm = GbmDevice::new(fd.clone()).map_err(|e| failed("GBM", &e))?;
+    // SAFETY: no other display is made from this device, and Smithay keeps it as long as the context.
+    let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| failed("EGL", &e))?;
+    let context = EGLContext::new_with_priority(&display, ContextPriority::High).map_err(|e| failed("EGL", &e))?;
+    let formats: Vec<_> = context.dmabuf_render_formats().iter().copied().collect();
+    // SAFETY: the context is new, so it is current on no other thread, and `Renderer` is not `Send`.
+    let gles = unsafe { GlesRenderer::new(context) }.map_err(|e| failed("GLES", &e))?;
+    let readable = gles.dmabuf_formats();
+    let render_node =
+        EGLDevice::device_for_display(&display).ok().and_then(|it| it.try_get_render_node().ok().flatten());
+    let mut renderer = Renderer::new(gles)?;
+    if let Err(error) = rehearse(&mut renderer, &gbm, &formats) {
+        tracing::warn!(%error, "the first of each kind of picture will take longer to draw");
+    }
+    let watch = UdevBackend::new(&seat).map_err(|e| failed("udev", &e))?;
+    tracing::info!(path = %path.display(), "the GPU is open");
+
+    let (tell, done) = channel();
+    let refused = |e: &dyn std::fmt::Display| failed("the event loop", e);
+    handle
+        .insert_source(notifier, |event, _, state| match event {
+            SessionEvent::PauseSession => with(state, |tty, news| tty.pause(news)),
+            SessionEvent::ActivateSession => with(state, |tty, news| tty.resume(news)),
+        })
+        .map_err(|e| refused(&e))?;
+    handle
+        .insert_source(flips, |event, stamp, state| match event {
+            DrmEvent::VBlank(crtc) => {
+                let (at, sequence) = match stamp {
+                    Some(stamp) => match stamp.time {
+                        DrmEventTime::Monotonic(at) => (Time::from_start(at), stamp.sequence),
+                        DrmEventTime::Realtime(_) => (now(), stamp.sequence),
+                    },
+                    None => (now(), 0),
+                };
+                with(state, |tty, news| tty.flipped(crtc, at, u64::from(sequence), news));
+            }
+            DrmEvent::Error(error) => tracing::error!(%error, "the GPU's events cannot be read"),
+        })
+        .map_err(|e| refused(&e))?;
+    let id = device.device_id();
+    handle
+        .insert_source(watch, move |event, _, state| match event {
+            UdevEvent::Changed { device_id } if device_id == id => with(state, |tty, news| tty.stirred(news)),
+            UdevEvent::Removed { device_id } if device_id == id => with(state, Tty::lost),
+            _ => {}
+        })
+        .map_err(|e| refused(&e))?;
+    handle
+        .insert_source(done, |message, (), state| {
+            let Message::Msg(done) = message else { return };
+            let finish = move |state: &mut State| with(state, |tty, news| tty.finished(done, news));
+            // The kernel has told of every flip up to the one that set the mode before this came. They are read first, so
+            // that one of a frame from before it is not taken for its own.
+            if let Some(tty) = state.backend::<Tty>() {
+                tty.handle.insert_idle(finish);
+            }
+        })
+        .map_err(|e| refused(&e))?;
+    signals::listen(handle, tell_report).map_err(|e| refused(&e))?;
+    let report = Report::of(driver(&fd));
+    // After the shaders are compiled, which takes longer than the limit allows.
+    match priority::raise() {
+        Ok(()) => tracing::info!("the main thread is before all ordinary ones"),
+        Err(error) => {
+            tracing::warn!(%error, "the main thread is an ordinary one, so a busy machine can make frames late")
+        }
+    }
+
+    let card = Card {
+        fd,
+        id,
+        device: Some(Box::new(device)),
+        gbm,
+        formats,
+        node: render_node.map_or(id, |node| node.dev_id()),
+        readable,
+        renderer,
+        displays: Displays::default(),
+    };
+    let wishes = std::env::var("DWERG_MODES").map(|text| wishes(&text)).unwrap_or_default();
+    let mut tty = Tty {
+        card,
+        wishes,
+        tell,
+        handle: handle.clone(),
+        idle_since: Time::ZERO,
+        going: None,
+        lock: Lock::default(),
+        report,
+        lost: BTreeMap::new(),
+    };
+    // Nothing is lit yet, so there is nothing to tell of it.
+    tty.begin(&mut News::default());
+    Ok(Box::new(tty))
+}
+
+/// The GPU to use: the one the firmware chose, if it can show something.
+fn card(seat: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("DWERG_GPU") {
+        return Some(path.into());
+    }
+    let shows = |path: &Path| {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let connector = |entry: std::fs::DirEntry| entry.file_name().to_string_lossy().starts_with(&format!("{name}-"));
+        std::fs::read_dir("/sys/class/drm").is_ok_and(|all| all.flatten().any(connector))
+    };
+    let first = udev::primary_gpu(seat).ok().flatten().filter(|path| shows(path));
+    first.or_else(|| udev::all_gpus(seat).ok()?.into_iter().find(|path| shows(path)))
+}
+
+fn wishes(text: &str) -> Vec<(String, Wish)> {
+    let wish = |part: &str| {
+        let (name, mode) = part.split_once('=')?;
+        let (size, rate) = mode.split_once('@')?;
+        let (width, height) = size.split_once('x')?;
+        Some((name.to_owned(), (width.parse().ok()?, height.parse().ok()?, rate.parse().ok()?)))
+    };
+    text.split(',').filter_map(wish).collect()
+}
+
+/// What the compositor is to be told once the backend is not borrowed any more.
+#[derive(Default)]
+struct News {
+    /// Frames that were seen.
+    presented: Vec<(OutputId, Presented)>,
+    /// Frames can be planned again.
+    replan: bool,
+    /// Displays whose picture is not the last frame any more.
+    redraw: Vec<OutputId>,
+    /// Displays that did not take their last frame, and why.
+    refused: Vec<(OutputId, String)>,
+}
+
+fn driver(card: &DrmDeviceFd) -> String {
+    card.get_driver().map(|driver| driver.name().to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// Writes down what the displays did so far.
+fn tell_report(state: &mut State) {
+    let scanouts: Vec<_> = state.scanouts().collect();
+    let Some(tty) = state.backend::<Tty>() else { return };
+    tty.report.realtime = priority::is_raised();
+    tty.report.displays.clear();
+    for screen in tty.card.displays.screens() {
+        let mut display = screen.did.clone();
+        let own = scanouts.iter().filter(|(output, ..)| *output == screen.info.id);
+        display.scanout = own.map(|(_, row, frames)| (format!("{row:?}"), *frames)).collect();
+        tty.report.displays.insert(screen.info.name.clone(), display);
+    }
+    match tty.report.write() {
+        Ok(path) => tracing::info!(path = %path.display(), "the report of the displays is written"),
+        Err(error) => tracing::warn!(%error, "the report of the displays cannot be written"),
+    }
+}
+
+fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
+    let mut news = News::default();
+    let Some(tty) = state.backend::<Tty>() else { return };
+    act(tty, &mut news);
+    let outputs = tty.card.displays.has_changed().then(|| tty.outputs());
+    if let Some(outputs) = outputs {
+        state.set_outputs(outputs);
+    }
+    for (output, presented) in news.presented {
+        state.presented(output, presented);
+    }
+    for (output, error) in news.refused {
+        state.refused(output, &error);
+    }
+    for output in news.redraw {
+        state.redraw(output);
+    }
+    if news.replan {
+        state.replan();
+    }
+}
+
+/// The GPU and what hangs on it.
+struct Card {
+    fd: DrmDeviceFd,
+    id: Dev,
+    /// Away while the `display` thread makes a display ready, or takes the card back from another session.
+    device: Option<Box<DrmDevice>>,
+    gbm: GbmDevice<DrmDeviceFd>,
+    formats: Vec<Format>,
+    /// What clients draw with: its render node, or the card where there is none.
+    node: Dev,
+    /// What the renderer reads.
+    readable: FormatSet,
+    renderer: Renderer,
+    displays: Displays<Box<Screen>>,
+}
+
+/// The displays of this machine.
+struct Tty {
+    card: Card,
+    wishes: Vec<(String, Wish)>,
+    tell: Sender<Done>,
+    handle: LoopHandle<'static, State>,
+    /// When the GPU was done with the last frame.
+    idle_since: Time,
+    /// The display that is being switched off, without the parts that the thread has.
+    going: Option<Box<Screen>>,
+    lock: Lock,
+    report: Report,
+    /// Since when a display is gone.
+    lost: BTreeMap<OutputId, Time>,
+}
+
+fn describe(monitor: &Monitor, id: OutputId, mode: &Mode) -> OutputInfo {
+    let (width, height) = mode.size();
+    OutputInfo {
+        id,
+        device: GPU,
+        name: monitor.name.clone(),
+        identity: monitor.identity.clone(),
+        size: (width.into(), height.into()),
+        millimetres: monitor.millimetres,
+        scale: monitor.scale(mode),
+        refresh: monitor::rate(mode) as i32,
+        builtin: monitor.builtin,
+        notch: monitor.notch(mode),
+    }
+}
+
+impl Tty {
+    /// Has the `display` thread do what comes next, if it is free.
+    fn begin(&mut self, news: &mut News) {
+        news.replan = true;
+        let Some(step) = self.card.displays.next() else { return };
+        let work = match step {
+            Step::Clear => {
+                let Some(device) = self.card.device.take() else {
+                    return self.card.displays.cleared(&Ok(()));
+                };
+                Work::Clear { device }
+            }
+            Step::Look { known, asked } => {
+                Work::Look { card: self.card.fd.clone(), known, asked, wishes: self.wishes.clone() }
+            }
+            Step::Prepare(what) => {
+                if let Some(since) = self.lost.remove(&what.id) {
+                    self.report.step(now(), &what.monitor.name, What::Loss, now() - since, None);
+                }
+                let Some(device) = self.card.device.take() else {
+                    return self.card.displays.prepared(what.connector, Err(Refusal::Taken));
+                };
+                let (gbm, formats) = (self.card.gbm.clone(), self.card.formats.clone());
+                Work::Prepare(Box::new(Preparation { what, device, gbm, formats }))
+            }
+            Step::Light { connector, unseen: id } => {
+                news.presented.extend(id.map(|id| (id, unseen())));
+                let screen = self.card.displays.on(connector);
+                let Some((screen, compositor)) =
+                    screen.and_then(|screen| screen.compositor.take().map(|it| (screen, it)))
+                else {
+                    return self.card.displays.set(connector, &Err(Refusal::Taken));
+                };
+                screen.lights();
+                self.report.sets(&screen.info.name, now());
+                Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+            }
+            Step::PutOut(mut screen) => {
+                self.report.sets(&screen.info.name, now());
+                let work = Work::PutOut { compositor: screen.compositor.take(), black: screen.black.take() };
+                self.going = Some(screen);
+                work
+            }
+        };
+        work.start(self.tell.clone());
+    }
+
+    /// Something is different on the connectors.
+    fn stirred(&mut self, news: &mut News) {
+        self.card.displays.stirred();
+        self.begin(news);
+    }
+
+    fn note(&mut self, changes: Vec<Change>, took: impl Fn(connector::Handle) -> Duration) {
+        for change in changes {
+            match change {
+                Change::Came(connector) => {
+                    if let Some(new) = self.card.displays.monitor(connector) {
+                        tracing::info!(name = new.name, identity = ?new.identity, "a display is there");
+                        self.report.step(now(), &new.name, What::Probe, took(connector), None);
+                    }
+                }
+                Change::Gone { name, id } => {
+                    tracing::info!(name, "a display is gone");
+                    self.lost.extend(id.map(|id| (id, now())));
+                }
+            }
+        }
+    }
+
+    /// A thread has done its piece of work.
+    fn finished(&mut self, done: Done, news: &mut News) {
+        match done {
+            Done::Cleared { device, result } => {
+                self.card.device = Some(device);
+                self.card.displays.cleared(&result);
+            }
+            Done::Looked { found, others } => {
+                let took: Vec<_> = found.iter().map(|(connector, _, took)| (*connector, *took)).collect();
+                let found = found.into_iter().map(|(connector, new, _)| (connector, new)).collect();
+                let changes = self.card.displays.looked(found, others);
+                self.note(changes, |connector| {
+                    took.iter().find(|(other, _)| *other == connector).map(|(_, took)| *took).unwrap_or_default()
+                });
+            }
+            Done::Prepared { from, result, took } => self.prepared(*from, result, took, news),
+            Done::Lit { connector, crtc, compositor, result, took } => {
+                self.report.has_set(now());
+                tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a mode was set");
+                if let Some(screen) = self.card.displays.at(crtc) {
+                    screen.compositor = Some(compositor);
+                    let early = screen.early.take();
+                    if let Err(error) = &result {
+                        screen.flight = None;
+                        let error = Some(format!("{}: {error}", screen.did.mode));
+                        self.report.step(now(), &screen.info.name, What::Refusal, took, error);
+                    }
+                    let result = result.map(|black| screen.black = Some(black));
+                    self.card.displays.set(connector, &result);
+                    if let Some((at, sequence)) = early.filter(|_| result.is_ok()) {
+                        self.flipped(crtc, at, sequence, news);
+                    }
+                }
+            }
+            Done::PutOut => {
+                self.report.has_set(now());
+                self.going = None;
+                self.card.displays.off();
+            }
+            Done::Flipped { crtc, compositor, result, took } => self.handed_over(crtc, compositor, result, took, news),
+        }
+        // It was away when the session went.
+        if self.card.displays.paused() {
+            self.let_go();
+        }
+        self.begin(news);
+    }
+
+    fn prepared(
+        &mut self,
+        from: Preparation,
+        result: Result<Box<work::Ready>, Refusal>,
+        took: Duration,
+        news: &mut News,
+    ) {
+        let Preparation { what, device, .. } = from;
+        self.card.device = Some(device);
+        let (step, error) = match &result {
+            Ok(_) => (What::Preparation, None),
+            Err(Refusal::Room) => (What::Room, None),
+            Err(error) => (What::Preparation, Some(error.to_string())),
+        };
+        self.report.step(now(), &what.monitor.name, step, took, error);
+        if let Err(Refusal::Room) = result {
+            news.redraw.extend(self.card.displays.lit().map(|screen| screen.info.id));
+        }
+        let mode = result.as_ref().ok().and_then(|ready| what.monitor.modes.get(ready.mode)).copied();
+        let result = result.map(|ready| *ready).and_then(|work::Ready { compositor, mode: place, vrr }| {
+            let mode = mode.ok_or(Refusal::Taken)?;
+            let info = describe(&what.monitor, what.id, &mode);
+            let planes = Planes::new(&self.card.gbm, compositor.surface().planes(), &self.card.formats);
+            let mut screen = Screen::new(info, what.crtc, mode, compositor, planes, vrr, what.connector);
+            screen.did.hdr = what.monitor.hdr;
+            Ok((Box::new(screen), place))
+        });
+        self.card.displays.prepared(what.connector, result);
+    }
+
+    /// The compositor of a display is back from the thread that handed its frame over.
+    fn handed_over(
+        &mut self,
+        crtc: crtc::Handle,
+        compositor: Box<work::Compositor>,
+        result: Result<(), Refusal>,
+        took: Duration,
+        news: &mut News,
+    ) {
+        let stays = self.card.displays.screens().any(|screen| screen.crtc == crtc);
+        let Some(screen) = self.card.displays.at(crtc) else { return };
+        screen.compositor = Some(compositor);
+        screen.call = took;
+        let early = screen.early.take();
+        let Err(error) = result else {
+            if let Some((at, sequence)) = early {
+                self.flipped(crtc, at, sequence, news);
+            }
+            return;
+        };
+        screen.refused();
+        let id = screen.info.id;
+        match error {
+            _ if !stays => {}
+            // What is drawn now is drawn under the lock.
+            Refusal::Old => {
+                news.presented.push((id, unseen()));
+                news.redraw.push(id);
+            }
+            error => {
+                let error = error.to_string();
+                self.report.step(now(), &screen.info.name, What::Refusal, took, Some(error.clone()));
+                news.refused.push((id, error));
+            }
+        }
+    }
+
+    /// The GPU is done with a frame.
+    fn drawn(&mut self, output: OutputId, number: u64, at: Time, news: &mut News) {
+        let before = std::mem::replace(&mut self.idle_since, at);
+        if let Some(screen) = self.card.displays.screens_mut().find(|screen| screen.info.id == output) {
+            screen.finished(number, before, at);
+        }
+        news.replan = true;
+    }
+
+    /// A frame was seen.
+    fn flipped(&mut self, crtc: crtc::Handle, at: Time, sequence: u64, news: &mut News) {
+        let stays = self.card.displays.screens().any(|screen| screen.crtc == crtc);
+        let Some(screen) = self.card.displays.at(crtc) else { return };
+        if screen.compositor.is_none() {
+            screen.early = Some((at, sequence));
+            return;
+        }
+        let Some((flight, at)) = screen.landed(at) else { return };
+        if !stays {
+            return;
+        }
+        let (output, connector) = (screen.info.id, screen.connector);
+        let call = std::mem::take(&mut screen.call);
+        if flight.asked_for {
+            let period = screen.clock.period();
+            self.report.seen(&screen.info.name, flight.began, flight.shown_at, at, period, call);
+            let clock = Kind::Vsync | Kind::HwClock | Kind::HwCompletion;
+            let kind = if flight.tears { clock - Kind::Vsync } else { clock };
+            news.presented.push((output, Presented { at, sequence, kind, seen: true }));
+        } else {
+            tracing::info!(output = screen.info.name, mode = ?screen.mode, "a display is lit");
+            self.report.step(at, &screen.info.name, What::Link, at - flight.began, None);
+            self.card.displays.seen(connector);
+            news.redraw.push(output);
+        }
+        self.begin(news);
+    }
+
+    /// The card is gone from the machine, and its displays with it.
+    fn lost(&mut self, news: &mut News) {
+        tracing::error!("the GPU is gone");
+        let changes = self.card.displays.card_gone();
+        self.note(changes, |_| Duration::ZERO);
+        let end = |_, _: &mut (), state: &mut State| {
+            tracing::error!("there was no GPU for {WITHOUT_CARD:?}, so the session ends");
+            state.stop();
+            TimeoutAction::Drop
+        };
+        if let Err(error) = self.handle.insert_source(Timer::from_duration(WITHOUT_CARD), end) {
+            tracing::error!(%error, "the session goes on without a GPU");
+        }
+        self.begin(news);
+    }
+
+    /// Another session gets the displays.
+    fn pause(&mut self, news: &mut News) {
+        tracing::info!("the session is not on the seat any more");
+        self.card.displays.pause();
+        self.let_go();
+        news.replan = true;
+    }
+
+    fn let_go(&mut self) {
+        if let Some(device) = &mut self.card.device
+            && device.is_active()
+        {
+            device.pause();
+        }
+    }
+
+    /// The displays are this session's again.
+    fn resume(&mut self, news: &mut News) {
+        tracing::info!("the session is on the seat");
+        self.card.displays.resume();
+        self.begin(news);
+    }
+}
+
+/// The seat was given back before this, and the card is not ours any more. The kernel shows the console again by itself.
+impl Drop for Tty {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
+/// Of a frame that nobody sees.
+fn unseen() -> Presented {
+    Presented { at: now(), sequence: 0, kind: Kind::empty(), seen: false }
+}
+
+impl Backend for Tty {
+    fn outputs(&self) -> Vec<OutputInfo> {
+        let mut lit: Vec<_> = self.card.displays.known().map(|screen| screen.info.clone()).collect();
+        lit.sort_by_key(|info| (!info.builtin, info.id));
+        lit
+    }
+
+    fn devices(&self) -> Vec<DeviceId> {
+        vec![GPU]
+    }
+
+    fn renderer(&mut self, device: DeviceId) -> Option<&mut Renderer> {
+        (device == GPU).then_some(&mut self.card.renderer)
+    }
+
+    fn sync_device(&self) -> Option<DrmDeviceFd> {
+        Some(self.card.fd.clone())
+    }
+
+    fn uploads_apart(&self) -> bool {
+        true
+    }
+
+    fn gpus(&self) -> Vec<Gpu> {
+        vec![Gpu { device: GPU, node: self.card.node, integrated: true, formats: self.card.readable.clone() }]
+    }
+
+    fn plane(&self, output: OutputId) -> Option<Plane> {
+        let screen = self.card.displays.screens().find(|screen| screen.info.id == output)?;
+        Some(Plane { node: self.card.id, formats: screen.scanout.clone() })
+    }
+
+    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
+        let displays = &self.card.displays;
+        if !displays.ours() {
+            return Vec::new();
+        }
+        let wanted = displays.lit().filter(|screen| wanted.contains(&screen.info.id));
+        let jobs: Vec<_> = wanted.filter_map(|screen| screen.job(now)).collect();
+        let until = displays.screens().filter_map(|screen| screen.busy_until()).max();
+        let busy = Busy { thread: now, devices: until.map(|until| (GPU, until)).into_iter().collect() };
+        latch::plan(now, &busy, &jobs)
+    }
+
+    fn submit(&mut self, frame: &Frame) -> Result<Submitted, BackendError> {
+        let began = now();
+        let (tell, lock) = (self.tell.clone(), self.lock.clone());
+        let Card { renderer, displays, .. } = &mut self.card;
+        let (away, asking, plain) = (displays.sets_modes(), displays.at_work(), displays.plain());
+        let screen = displays.lit_mut(frame.output).ok_or(BackendError::NoOutput(frame.output))?;
+        let Drawn { different, drew, counters, fence, later, way, tears, held, overlaid } =
+            screen.draw(renderer, frame, away, asking, plain)?;
+        screen.last = Some(frame.clone());
+        let failed = |error: &dyn std::fmt::Display| BackendError::Unavailable(error.to_string());
+        let output = frame.output;
+        for fence in later {
+            let reached = move |_: Readiness, _: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                state.redraw(output);
+                Ok(PostAction::Remove)
+            };
+            let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+            self.handle.insert_source(source, reached).map_err(|error| failed(&error))?;
+        }
+        if let Some(until) = held {
+            if screen.held != held {
+                screen.held = held;
+                let timer = Timer::from_duration(until.since_start().saturating_sub(began.since_start()));
+                let over = move |_, _: &mut (), state: &mut State| {
+                    state.redraw(output);
+                    TimeoutAction::Drop
+                };
+                self.handle.insert_source(timer, over).map_err(|error| failed(&error))?;
+            }
+            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
+        }
+        if !different {
+            screen.shown_at = frame.time;
+            if plain {
+                self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+            }
+            return Ok(Submitted { submission: Submission::Unchanged, counters, way });
+        }
+        let number = screen.takes_off(began, frame.time, fence.is_some(), Some(drew));
+        if let Some(flight) = &mut screen.flight {
+            flight.overlaid = overlaid;
+        }
+        if let Some(fence) = fence {
+            let reached = move |_: Readiness, fence: &mut NoIoDrop<OwnedFd>, state: &mut State| {
+                let at = fence::reached(fence.as_fd()).unwrap_or_else(now);
+                with(state, |tty, news| tty.drawn(output, number, at, news));
+                Ok(PostAction::Remove)
+            };
+            let source = Generic::new(fence, Interest::READ, calloop::Mode::Level);
+            self.handle.insert_source(source, reached).map_err(|error| failed(&error))?;
+        }
+        if away {
+            if let Some(compositor) = screen.compositor.take() {
+                work::flip(screen.crtc, compositor, number, lock, tell);
+            }
+        } else {
+            screen.queue(tears)?;
+        }
+        Ok(Submitted { submission: Submission::Queued, counters, way })
+    }
+
+    fn lock(&mut self) {
+        self.lock.raise();
+    }
+
+    fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
+        let Card { renderer, displays, .. } = &mut self.card;
+        let last = displays.screens().find(|screen| screen.info.id == output).and_then(|screen| screen.last.as_ref());
+        let frame = last.ok_or(BackendError::NoOutput(output))?;
+        let mut copy = renderer.offscreen(frame.size)?;
+        renderer.draw(frame, &mut copy)?;
+        Ok(renderer.read(&mut copy)?)
+    }
+
+    fn refresh(&self, output: OutputId) -> Refresh {
+        let screen = self.card.displays.screens().find(|screen| screen.info.id == output);
+        let refresh = |screen: &Screen| {
+            let period = screen.clock.period();
+            if screen.varies() { Refresh::variable(period) } else { Refresh::fixed(period) }
+        };
+        screen.map_or(Refresh::Unknown, |screen| refresh(screen))
+    }
 }

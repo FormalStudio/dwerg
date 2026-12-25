@@ -253,6 +253,7 @@ impl State {
     pub fn lock_captures(&mut self, locked: bool) {
         self.protocols.captures.locked = locked;
         if locked {
+            self.backend.lock();
             for stream in &mut self.protocols.captures.streams {
                 stream.owner.point(None);
                 stream.fail_copies();
@@ -548,12 +549,19 @@ impl State {
             _ if stream.shows == Shows::PointerOnly => {
                 stream.owner.point(at.zip(pointer.as_ref().map(|pointer| pointer.hotspot)));
                 let Pointer { quads, size, .. } = pointer.filter(|_| at.is_some())?;
-                return Some(Frame { quads, size, background: Color::default(), groups: Vec::new(), ..frame.clone() });
+                return Some(Frame {
+                    quads,
+                    size,
+                    background: Color::default(),
+                    groups: Vec::new(),
+                    fullscreen: None,
+                    ..frame.clone()
+                });
             }
             Of::Output(_) if stream.shows == Shows::All => return Some(frame.clone()),
             Of::Output(_) => {
                 let nodes = frame.cursor.map(|root| self.family(root)).unwrap_or_default();
-                let mut picture = frame.clone();
+                let mut picture = Frame { fullscreen: None, ..frame.clone() };
                 picture.quads.retain(|quad| !nodes.contains(&quad.node));
                 return Some(picture);
             }
@@ -602,7 +610,7 @@ impl State {
         }
         quads.reverse();
         let (size, background) = ((size.w, size.h), Color::default());
-        Some(Frame { size, scale, background, quads, groups: Vec::new(), ..frame.clone() })
+        Some(Frame { size, scale, background, quads, groups: Vec::new(), fullscreen: None, ..frame.clone() })
     }
 
     /// Where the pointer is in what is captured, in its pixels, or none while it is somewhere else.

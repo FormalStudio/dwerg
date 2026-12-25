@@ -1,0 +1,555 @@
+//! What may wait in the kernel, away from the main thread. The `display` thread asks monitors what they are, sets modes and
+//! switches displays off, one thing after the other. While it holds the kernel's locks for that, the frames of the displays
+//! that stay go through a `flip` thread each. A thread lives as long as its piece of work.
+//!
+//! What a piece of work needs is handed over to it and comes back with [`Done`], so nothing is locked on this side. It comes
+//! back as well when the work breaks off, and where no thread can be started it is done on the main one.
+
+use std::{
+    io::ErrorKind,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use dwerg_render::Time;
+use smithay::{
+    backend::{
+        allocator::{
+            Format, Fourcc,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, PlaneConfig, PlaneState,
+            compositor::{DrmCompositor, FrameError},
+            exporter::gbm::{GbmFramebufferExporter, NodeFilter},
+        },
+    },
+    output::OutputModeSource,
+    reexports::{
+        calloop::channel::Sender,
+        drm::{
+            Device as _,
+            control::{Device as _, Mode, connector, crtc, dumbbuffer::DumbBuffer, framebuffer},
+        },
+    },
+    utils::{Clock, Monotonic, Rectangle, Size, Transform},
+};
+
+use crate::{
+    displays::Prepare,
+    monitor::{self, Found, Wish},
+    vrr::{Display, Vrr},
+};
+
+/// What puts the pictures of one display on its planes. Each frame carries its number.
+pub type Compositor = DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, u64, DrmDeviceFd>;
+
+/// The formats a display's own buffers can have, the best one first.
+pub const FORMATS: [Fourcc; 4] = [Fourcc::Xrgb8888, Fourcc::Xbgr8888, Fourcc::Argb8888, Fourcc::Abgr8888];
+
+/// Something for the `display` thread.
+pub enum Work {
+    /// Takes the card back from another session, and clears away what that has left on the displays.
+    Clear { device: Box<DrmDevice> },
+    /// Asks what hangs on the connectors.
+    Look {
+        card: DrmDeviceFd,
+        known: Vec<connector::Handle>,
+        asked: Vec<connector::Handle>,
+        wishes: Vec<(String, Wish)>,
+    },
+    /// Makes a display ready in the first mode the driver takes.
+    Prepare(Box<Preparation>),
+    /// Sets the mode, with a black picture.
+    Light { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
+    /// Switches a display off. Its black picture may still be seen, so that goes after it.
+    PutOut { compositor: Option<Box<Compositor>>, black: Option<Black> },
+}
+
+/// What a display is made of.
+pub struct Preparation {
+    pub what: Box<Prepare>,
+    pub device: Box<DrmDevice>,
+    pub gbm: GbmDevice<DrmDeviceFd>,
+    pub formats: Vec<Format>,
+}
+
+/// A display that is prepared.
+pub struct Ready {
+    pub compositor: Compositor,
+    /// The place of its mode among those of its monitor.
+    pub mode: usize,
+    pub vrr: Vrr,
+}
+
+/// What became of it. The time is what it took.
+pub enum Done {
+    Cleared {
+        device: Box<DrmDevice>,
+        result: Result<(), Refusal>,
+    },
+    /// With how long each took to answer, and whether there are others to ask.
+    Looked {
+        found: Vec<(connector::Handle, Found, Duration)>,
+        others: bool,
+    },
+    Prepared {
+        from: Box<Preparation>,
+        result: Result<Box<Ready>, Refusal>,
+        took: Duration,
+    },
+    Lit {
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        compositor: Box<Compositor>,
+        result: Result<Black, Refusal>,
+        took: Duration,
+    },
+    PutOut,
+    /// A frame of a display that stays was handed over by its `flip` thread.
+    Flipped {
+        crtc: crtc::Handle,
+        compositor: Box<Compositor>,
+        result: Result<(), Refusal>,
+        took: Duration,
+    },
+}
+
+/// Why a display does not have what was asked for.
+#[derive(Debug)]
+pub enum Refusal {
+    /// The card was not this session's. That is heard of late, and is over again before it is heard of at times.
+    Taken,
+    /// The other displays are to give up their overlay planes first.
+    Room,
+    /// The frame was drawn before the session was locked.
+    Old,
+    Driver(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Taken => f.write_str("another session has the card"),
+            Self::Room => f.write_str("there is no room for it beside the others"),
+            Self::Old => f.write_str("it is from before the lock"),
+            Self::Driver(error) => f.write_str(error),
+        }
+    }
+}
+
+/// The number of the last lock. A frame that waits for another thread is handed over only if it was drawn after it.
+#[derive(Clone, Default)]
+pub struct Lock(Arc<AtomicU64>);
+
+impl Lock {
+    pub fn raise(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn number(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    /// Hands over what was drawn under this number. A lock that comes during the call is too late for this frame, and the
+    /// call is slow just when another display is given a mode.
+    fn pass<T>(&self, number: u64, hand_over: impl FnOnce() -> Result<T, Refusal>) -> Result<T, Refusal> {
+        if self.number() == number { hand_over() } else { Err(Refusal::Old) }
+    }
+}
+
+/// How long after the card was found to be another session's it is asked for again.
+pub const AGAIN: Duration = Duration::from_millis(100);
+
+/// Whether this session may set anything on the card.
+pub fn ours(card: &DrmDeviceFd) -> bool {
+    #[expect(
+        deprecated,
+        reason = "meant for clients; the kernel has no other question that only the card's owner may ask"
+    )]
+    let asked = card.generate_auth_token().and_then(|token| card.authenticate_auth_token(token));
+    !asked.is_err_and(|error| error.kind() == ErrorKind::PermissionDenied)
+}
+
+/// What the driver says to something, and not what the kernel says to all who do not have the card.
+fn answer<T>(card: &DrmDeviceFd, mut ask: impl FnMut() -> Result<T, String>) -> Result<T, Refusal> {
+    // The second time is for a card that was away and is back.
+    for last in [false, true] {
+        match ask() {
+            Ok(it) => return Ok(it),
+            Err(_) if !ours(card) => return Err(Refusal::Taken),
+            Err(error) if last => return Err(Refusal::Driver(error)),
+            Err(_) => {}
+        }
+    }
+    Err(Refusal::Taken)
+}
+
+/// The time now, as the kernel stamps flips.
+pub fn now() -> Time {
+    Time::from_start(Clock::<Monotonic>::new().now().into())
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+fn on_a_thread(name: &str) -> impl FnOnce(Job) -> std::io::Result<()> {
+    move |job| std::thread::Builder::new().name(name.into()).spawn(job).map(drop)
+}
+
+/// Has a job done elsewhere, or here when that cannot be.
+fn apart(job: Job, elsewhere: impl FnOnce(Job) -> std::io::Result<()>) {
+    let run = |slot: &Mutex<Option<Job>>| {
+        let job = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        job.into_iter().for_each(|job| job());
+    };
+    let slot = Arc::new(Mutex::new(Some(job)));
+    let theirs = slot.clone();
+    if let Err(error) = elsewhere(Box::new(move || run(&theirs))) {
+        tracing::error!(%error, "no thread for the displays, so the main one waits for them");
+        run(&slot);
+    }
+}
+
+/// Does something with parts that are still there when it has broken off.
+fn with_parts<P, T>(mut parts: P, act: impl FnOnce(&mut P) -> Result<T, Refusal>) -> (P, Result<T, Refusal>) {
+    let result = catch_unwind(AssertUnwindSafe(|| act(&mut parts)));
+    (parts, result.unwrap_or_else(|_| Err(Refusal::Driver("the thread for it has broken off".into()))))
+}
+
+/// The same, with some rest after it when the card was another session's, which may not have come through yet.
+fn rested<P, T>(parts: P, act: impl FnOnce(&mut P) -> Result<T, Refusal>) -> (P, Result<T, Refusal>, Duration) {
+    let began = now();
+    let (parts, result) = with_parts(parts, act);
+    let took = now() - began;
+    if let Err(Refusal::Taken) = result {
+        std::thread::sleep(AGAIN);
+    }
+    (parts, result, took)
+}
+
+impl Work {
+    /// Does it on a thread of its own.
+    pub fn start(self, tell: Sender<Done>) {
+        apart(Box::new(move || drop(tell.send(self.run()))), on_a_thread("display"));
+    }
+
+    fn run(self) -> Done {
+        match self {
+            Self::Clear { device } => {
+                let (device, result, _) = rested(device, |device| clear(device));
+                Done::Cleared { device, result }
+            }
+            Self::Look { card, known, asked, wishes } => {
+                let (_, found) = with_parts((), |()| Ok(look(&card, &known, &asked, &wishes)));
+                let (found, others) = found.unwrap_or_default();
+                Done::Looked { found, others }
+            }
+            Self::Prepare(from) => {
+                let (from, result, took) = rested(from, |from| prepare(from));
+                Done::Prepared { from, result, took }
+            }
+            Self::Light { connector, crtc, compositor, card } => {
+                let (compositor, result, took) = rested(compositor, |compositor| {
+                    // Whatever it showed before, its next frame counts on nothing.
+                    if let Err(error) = compositor.reset_state() {
+                        tracing::error!(%error, "the state of a display is not known");
+                    }
+                    if let Err(error) = monitor::reset(&card, connector) {
+                        tracing::warn!(%error, "what was left on a display stays");
+                    }
+                    answer(&card, || light(compositor, card.clone()))
+                });
+                Done::Lit { connector, crtc, compositor, result, took }
+            }
+            Self::PutOut { compositor, black } => {
+                // Dropping it switches the pipe off and waits until the kernel has.
+                let _ = with_parts((), |()| {
+                    drop(compositor);
+                    drop(black);
+                    Ok(())
+                });
+                Done::PutOut
+            }
+        }
+    }
+}
+
+fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
+    let card = device.device_fd().clone();
+    let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
+    if let Err(error) = cleared {
+        if !ours(&card) {
+            return Err(Refusal::Taken);
+        }
+        tracing::error!(%error, "what another session has left on the displays stays");
+    }
+    Ok(())
+}
+
+/// A black picture in ordinary memory, which every driver can show. The kernel clears it, so it costs the GPU and the main
+/// thread nothing, and whatever a driver does with the picture that sets a mode, and for how long, nothing of the session is
+/// seen in it.
+pub struct Black {
+    card: DrmDeviceFd,
+    buffer: DumbBuffer,
+    picture: framebuffer::Handle,
+}
+
+impl Black {
+    fn new(card: DrmDeviceFd, (width, height): (u16, u16)) -> std::io::Result<Self> {
+        let buffer = card.create_dumb_buffer((width.into(), height.into()), Fourcc::Xrgb8888, 32)?;
+        match card.add_framebuffer(&buffer, 24, 32) {
+            Ok(picture) => Ok(Self { card, buffer, picture }),
+            Err(error) => {
+                let _ = card.destroy_dumb_buffer(buffer);
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Drop for Black {
+    fn drop(&mut self) {
+        let _ = self.card.close_framebuffer(self.picture);
+        let _ = self.card.destroy_dumb_buffer(self.buffer);
+    }
+}
+
+fn light(compositor: &Compositor, card: DrmDeviceFd) -> Result<Black, String> {
+    let surface = compositor.surface();
+    #[cfg(feature = "test-control")]
+    trouble::light(&card, surface.pending_connectors(), surface.pending_mode())?;
+    let (width, height) = surface.pending_mode().size();
+    let black = Black::new(card, (width, height)).map_err(|error| error.to_string())?;
+    let (w, h) = (i32::from(width), i32::from(height));
+    let config = PlaneConfig {
+        src: Rectangle::from_size((f64::from(w), f64::from(h)).into()),
+        dst: Rectangle::from_size((w, h).into()),
+        transform: Transform::Normal,
+        alpha: 1.,
+        damage_clips: None,
+        fb: black.picture,
+        fence: None,
+    };
+    let plane = PlaneState { handle: surface.plane(), config: Some(config) };
+    surface.commit([plane], true).map_err(|error| error.to_string())?;
+    Ok(black)
+}
+
+/// Hands over the frame of a display that stays, while the `display` thread holds the kernel's locks.
+pub fn flip(crtc: crtc::Handle, compositor: Box<Compositor>, number: u64, lock: Lock, tell: Sender<Done>) {
+    let drawn_under = lock.number();
+    let work = move || {
+        let began = now();
+        let (compositor, result) = with_parts(compositor, |compositor| {
+            lock.pass(drawn_under, || {
+                compositor.queue_frame(number).map_err(|error| Refusal::Driver(error.to_string()))
+            })
+        });
+        drop(tell.send(Done::Flipped { crtc, compositor, result, took: now() - began }));
+    };
+    apart(Box::new(work), on_a_thread("flip"));
+}
+
+fn look(
+    card: &DrmDeviceFd,
+    known: &[connector::Handle],
+    asked: &[connector::Handle],
+    wishes: &[(String, Wish)],
+) -> (Vec<(connector::Handle, Found, Duration)>, bool) {
+    let now = match monitor::connected(card) {
+        Ok(now) => now,
+        Err(error) => {
+            tracing::warn!(%error, "the connectors cannot be read");
+            return Default::default();
+        }
+    };
+    let gone = known.iter().filter(|old| !now.contains(old)).map(|old| (*old, Found::Nothing, Duration::ZERO));
+    let (ask, others) = monitor::to_ask(&now, known, asked);
+    let wish = |name: &str| wishes.iter().find(|(other, _)| other == name).map(|(_, wish)| *wish);
+    let probe = |connector| {
+        let began = self::now();
+        let found = monitor::probe(card, connector, wish);
+        #[cfg(feature = "test-control")]
+        let found = trouble::hidden(found);
+        (connector, found, self::now() - began)
+    };
+    (gone.chain(ask.into_iter().map(probe)).collect(), others)
+}
+
+/// The names of the displays that would be lit on a card. It needs no seat and lights nothing.
+#[cfg(feature = "test-control")]
+pub fn would_light(card: &std::path::Path) -> std::io::Result<Vec<String>> {
+    let file = std::fs::File::options().read(true).write(true).open(card)?;
+    let card = DrmDeviceFd::new(smithay::utils::DeviceFd::from(std::os::fd::OwnedFd::from(file)));
+    let name = |(_, found, _)| if let Found::Monitor(monitor) = found { Some(monitor.name) } else { None };
+    Ok(look(&card, &[], &[], &[]).0.into_iter().filter_map(name).collect())
+}
+
+fn prepare(from: &mut Preparation) -> Result<Box<Ready>, Refusal> {
+    let Preparation { what, device, gbm, formats } = from;
+    let card = device.device_fd().clone();
+    let mut refused = Refusal::Driver("it has no mode".into());
+    for (place, mode) in what.monitor.modes.iter().enumerate().skip(what.first) {
+        match answer(&card, || compositor(device, gbm, formats, what.connector, what.crtc, *mode)) {
+            Ok(mut compositor) => {
+                let mut vrr = Vrr::new(what.monitor.builtin);
+                vrr.sync(&what.monitor.name, &mut Display(&mut compositor, what.connector));
+                return Ok(Box::new(Ready { compositor, mode: place, vrr }));
+            }
+            Err(Refusal::Taken) => return Err(Refusal::Taken),
+            Err(error) => {
+                tracing::warn!(?mode, ?error, "the driver does not take a mode");
+                if what.crowded {
+                    return Err(Refusal::Room);
+                }
+                refused = error;
+            }
+        }
+    }
+    Err(refused)
+}
+
+fn compositor(
+    device: &mut DrmDevice,
+    gbm: &GbmDevice<DrmDeviceFd>,
+    formats: &[Format],
+    connector: connector::Handle,
+    crtc: crtc::Handle,
+    mode: Mode,
+) -> Result<Compositor, String> {
+    let surface = device.create_surface(crtc, mode, &[connector]).map_err(|error| error.to_string())?;
+    let (width, height) = mode.size();
+    let source = OutputModeSource::Static {
+        size: Size::from((i32::from(width), i32::from(height))),
+        scale: 1.0.into(),
+        transform: Transform::Normal,
+    };
+    DrmCompositor::new(
+        source,
+        surface,
+        None,
+        GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT),
+        GbmFramebufferExporter::new(gbm.clone(), NodeFilter::All),
+        FORMATS,
+        formats.iter().copied(),
+        device.cursor_size(),
+        Some(gbm.clone()),
+    )
+    .map_err(|error: FrameError<_, _, _>| error.to_string())
+}
+
+/// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
+/// `refuse=1920x1080` for a size that passes the test and fails when it is set, `only=eDP-1` for a room in which no
+/// other display may be lit, and `link=bad` for a link that has failed while there is a file of that name in the runtime
+/// directory. A mode set takes it away.
+#[cfg(feature = "test-control")]
+mod trouble {
+    use std::{path::PathBuf, time::Duration};
+
+    use smithay::{
+        backend::drm::DrmDeviceFd,
+        reexports::drm::control::{Device as _, Mode, connector},
+    };
+
+    use crate::monitor::Found;
+
+    fn planted() -> Vec<(String, String)> {
+        let text = std::env::var("DWERG_TROUBLE").unwrap_or_default();
+        text.split(',').filter_map(|part| part.split_once('=').map(|(what, how)| (what.into(), how.into()))).collect()
+    }
+
+    fn only() -> Option<String> {
+        planted().into_iter().find(|(what, _)| what == "only").map(|(_, name)| name)
+    }
+
+    fn bad_link() -> Option<PathBuf> {
+        let (_, name) = planted().into_iter().find(|(what, _)| what == "link")?;
+        Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name)).filter(|path| path.exists())
+    }
+
+    pub fn hidden(mut found: Found) -> Found {
+        if let Found::Monitor(monitor) = &mut found {
+            monitor.link_failed |= bad_link().is_some();
+        }
+        match (&found, only()) {
+            (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
+            _ => found,
+        }
+    }
+
+    /// Ends the process when a display is about to be lit that may not be.
+    pub fn light(
+        card: &DrmDeviceFd,
+        connectors: impl IntoIterator<Item = connector::Handle>,
+        mode: Mode,
+    ) -> Result<(), String> {
+        let name = |connector: connector::Handle| {
+            let info = card.get_connector(connector, false).ok()?;
+            Some(format!("{}-{}", info.interface().as_str(), info.interface_id()))
+        };
+        if let Some(only) = only()
+            && let Some(other) = connectors.into_iter().map(name).find(|name| name.as_ref() != Some(&only))
+        {
+            tracing::error!(?other, only, "a display that has to stay dark was about to be lit");
+            std::process::abort();
+        }
+        bad_link().into_iter().for_each(|path| drop(std::fs::remove_file(path)));
+        for (what, how) in planted() {
+            let (width, height) = mode.size();
+            match what.as_str() {
+                "slow" => std::thread::sleep(Duration::from_millis(how.parse().unwrap_or_default())),
+                "refuse" if how == format!("{width}x{height}") => return Err("a test wants to see this".into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_breaks_off_gives_its_parts_back() {
+        let (parts, result) = with_parts(vec![1], |parts| -> Result<(), Refusal> {
+            parts.push(2);
+            std::panic::panic_any("a test wants to see this")
+        });
+        assert_eq!(parts, [1, 2]);
+        assert!(matches!(result, Err(Refusal::Driver(_))));
+    }
+
+    #[test]
+    fn work_is_done_once_with_a_thread_and_without_one() {
+        let done = Arc::new(AtomicU64::new(0));
+        let job = || {
+            let done = done.clone();
+            Box::new(move || {
+                done.fetch_add(1, Ordering::SeqCst);
+            }) as Job
+        };
+        apart(job(), |_| Err(std::io::Error::other("no thread")));
+        assert_eq!(done.load(Ordering::SeqCst), 1);
+        apart(job(), |job| {
+            job();
+            Ok(())
+        });
+        assert_eq!(done.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn nothing_from_before_the_lock_is_handed_over() {
+        let lock = Lock::default();
+        let before = lock.number();
+        assert!(lock.pass(before, || Ok(())).is_ok());
+        lock.raise();
+        assert!(matches!(lock.pass(before, || Ok(())), Err(Refusal::Old)));
+        assert!(lock.pass(lock.number(), || Ok(())).is_ok());
+    }
+}

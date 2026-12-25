@@ -1,0 +1,61 @@
+//! The main thread before all others, and not when it does not come to rest.
+
+use std::{
+    process::{Child, Command},
+    time::Duration,
+};
+
+use dwerg_test::budget;
+
+use crate::{
+    seat::{Flips, Painter, Seat, run, until},
+    vkms::Card,
+};
+
+/// Three ordinary programs for each processor that never rest.
+struct Load(Child);
+
+impl Load {
+    fn start() -> Self {
+        let spin = "for n in $(seq $(($(nproc) * 3))); do while :; do :; done & done; wait";
+        Self(Command::new("setsid").args(["sh", "-c", spin]).spawn().unwrap())
+    }
+}
+
+impl Drop for Load {
+    fn drop(&mut self) {
+        run("kill", &["--", &format!("-{}", self.0.id())]);
+        let _ = self.0.wait();
+    }
+}
+
+fn policy() -> String {
+    run("chrt", &["-p", &Seat::pid().unwrap().to_string()])
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_busy_machine_makes_no_frame_late() {
+    let card = Card::new(1, &[]);
+    // There is no GPU in the machine, and Mesa's threads in place of one are ordinary ones.
+    let seat = Seat::start_with(&card, "", &["LP_NUM_THREADS=0"]);
+    seat.lit(1);
+    assert!(policy().contains("SCHED_RR"), "{}", policy());
+    let painter = Painter::start(&seat, 0);
+    let _load = Load::start();
+    std::thread::sleep(Duration::from_secs(1));
+    let missed = Flips::missed(1, || std::thread::sleep(Duration::from_secs(2)));
+    painter.end();
+    budget!("display", "missed-on-a-busy-machine", missed);
+}
+
+#[test]
+#[ignore = "runs in the virtual machine, by dev/vm/run"]
+fn a_main_thread_that_does_not_rest_is_an_ordinary_one_again() {
+    let card = Card::new(1, &[]);
+    let seat = Seat::start_with(&card, "", &["DWERG_TTY_TEST=loop"]);
+    assert!(policy().contains("SCHED_RR"), "{}", policy());
+    until("it is an ordinary thread", || policy().contains("SCHED_OTHER").then_some(()));
+    seat.lit(1);
+    assert_eq!(seat.displays()["realtime"], false);
+}
