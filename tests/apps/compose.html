@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>ready</title>
+<style>
+  body {
+    margin: 10px;
+    background: white;
+  }
+  textarea {
+    width: 95%;
+    height: 200px;
+    font: 20px monospace;
+  }
+</style>
+<textarea autofocus></textarea>
+<script>
+  const text = document.querySelector("textarea");
+  text.addEventListener("input", () => (document.title = `ready ${text.value}`));
+</script>

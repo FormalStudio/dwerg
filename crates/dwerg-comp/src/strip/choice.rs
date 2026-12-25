@@ -1,6 +1,6 @@
 //! Which layout a workspace and a display have by the user's choice, and the key that goes through the layouts.
 
-use dwerg_layout::{Command, OutputId, WorkspaceId};
+use dwerg_layout::{Command, Layout, OutputId, WorkspaceId};
 use dwerg_protocol::server::{dwerg_desktop_v1::DwergDesktopV1, dwerg_surface_v1::Reason};
 
 use super::rules::{LAYOUTS, named};
@@ -78,7 +78,20 @@ impl State {
         let Some(Choice { held, at }) = self.take_choice(Reason::Key) else { return };
         let (workspace, layout) = (held.workspace, LAYOUTS[at]);
         if self.desktop.layout().layout(workspace).is_some_and(|now| now != layout) {
-            self.apply(Command::SetLayout { workspace, layout: Some(layout) });
+            self.lay_out(workspace, Some(layout));
+        }
+    }
+
+    /// The user's choice for a workspace. One with a number that stays is told to the shell, which writes it into the
+    /// settings.
+    fn lay_out(&mut self, workspace: WorkspaceId, layout: Option<&'static dyn Layout>) {
+        let own = |state: &Self| state.desktop.layout().own_layout(workspace);
+        let before = own(self);
+        self.apply(Command::SetLayout { workspace, layout });
+        if let Some(number) = self.desktop.layout().number(workspace).filter(|_| own(self) != before) {
+            for to in self.shell_models() {
+                to.save_workspace_layout(number, layout.map(|layout| layout.name().to_owned()));
+            }
         }
     }
 
@@ -97,7 +110,7 @@ impl State {
             if chosen && layout.is_some() && self.desktop.layout().layout(workspace) == layout {
                 return;
             }
-            self.apply(Command::SetLayout { workspace, layout });
+            self.lay_out(workspace, layout);
         }
     }
 
@@ -114,7 +127,7 @@ impl State {
     /// The layout of a workspace, and whether it is the user's choice for this one.
     fn layout_of(&self, workspace: WorkspaceId) -> Option<(&'static str, bool)> {
         let layout = self.desktop.layout();
-        Some((layout.layout(workspace)?.name(), layout.has_own_layout(workspace)))
+        Some((layout.layout(workspace)?.name(), layout.own_layout(workspace).is_some()))
     }
 
     pub(crate) fn send_workspace_layout(&self, to: &DwergDesktopV1, workspace: WorkspaceId) {

@@ -26,7 +26,7 @@ const WINES: [&str; 4] = ["wine", "wine64", "wine-preloader", "wine64-preloader"
 /// looked at only when the path is `known`: it can be on a file system that a program of the user answers for, or does not.
 pub(super) fn recognise(stream: &UnixStream, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Program {
     let Some(peer) = Peer::of(stream) else { return Program::default() };
-    let program = Program { executable: peer.executable(home, known), unit: peer.unit(), game: peer.is_game() };
+    let program = Program { executable: peer.executable(home, known), unit: unit(&peer.dir), game: peer.is_game() };
     // It ran until now, so its number was not anybody else's meanwhile.
     if peer.runs() { program } else { Program::default() }
 }
@@ -58,10 +58,6 @@ impl Peer {
         poll(&mut fds, Some(&Timespec { tv_sec: 0, tv_nsec: 0 })) == Ok(0)
     }
 
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
-        read(&self.dir.join(name))
-    }
-
     /// The path of its file, when that says who it is: the file is there under this name for us as well, and nobody but
     /// root can put another one there, unless it is in the user's home.
     fn executable(&self, home: Option<&Path>, known: impl Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -79,14 +75,6 @@ impl Peer {
         (same && (only_roots(&path) || home.is_some_and(|home| path.starts_with(home)))).then_some(path)
     }
 
-    /// The systemd unit that its cgroup belongs to.
-    fn unit(&self) -> Option<String> {
-        let groups = String::from_utf8(self.read("cgroup")?).ok()?;
-        let path = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
-        let is_unit = |name: &&str| name.ends_with(".service") || name.ends_with(".scope");
-        path.rsplit('/').find(is_unit).map(Into::into)
-    }
-
     /// Whether its file is one of a game, wherever that file is. A program can lie about it, and gains nothing that is not
     /// offered to all. Its environment is not asked: every program that a game or a shell starts has the same, and reading
     /// it can take as long as the program wants.
@@ -95,9 +83,27 @@ impl Peer {
     }
 }
 
-/// Whether it is Wine's own, or in a library of Steam's.
+impl Program {
+    /// What a process is, for one that is known by its number alone. Another one can have got that meanwhile, so nothing is
+    /// allowed for it.
+    pub fn of_process(pid: u32) -> Self {
+        let dir: PathBuf = format!("/proc/{pid}").into();
+        let game = fs::read_link(dir.join("exe")).is_ok_and(|path| is_games_file(&path));
+        Self { executable: None, unit: unit(&dir), game }
+    }
+}
+
+/// The systemd unit that the cgroup of a process belongs to.
+fn unit(process: &Path) -> Option<String> {
+    let groups = String::from_utf8(read(&process.join("cgroup"))?).ok()?;
+    let path = groups.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let is_unit = |name: &&str| name.ends_with(".service") || name.ends_with(".scope");
+    path.rsplit('/').find(is_unit).map(Into::into)
+}
+
+/// Whether it is Wine's own, or in a library of Steam's, or GameMode, which only does what a game asks for.
 fn is_games_file(path: &Path) -> bool {
-    path.file_name().is_some_and(|name| WINES.iter().any(|wine| name == *wine))
+    path.file_name().is_some_and(|name| name == "gamemoded" || WINES.iter().any(|wine| name == *wine))
         || path.components().any(|part| part.as_os_str().eq_ignore_ascii_case("steamapps"))
 }
 

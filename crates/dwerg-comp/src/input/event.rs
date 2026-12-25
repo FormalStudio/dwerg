@@ -52,8 +52,11 @@ pub enum HandEvent {
     TouchCancelled,
     /// A pen or another tool of a drawing tablet.
     Tool(ToolEvent),
-    /// This many fingers on the touchpad.
-    SwipeBegun(u32),
+    /// This many fingers on the touchpad, and whether the desktop does nothing with them.
+    SwipeBegun {
+        fingers: u32,
+        for_app: bool,
+    },
     SwipeMoved(Point),
     SwipeEnded {
         cancelled: bool,
@@ -79,6 +82,12 @@ impl State {
     /// The user's hands did something.
     pub fn hands_did(&mut self, event: HandEvent) {
         use HandEvent as E;
+        let wakes = self.hides_session();
+        // The kernel and libinput let go of things as well.
+        if !matches!(event, E::KeyLost { .. } | E::ButtonLost { .. } | E::TouchCancelled) {
+            self.touched();
+        }
+        let Some(event) = self.without_wake(event, wakes) else { return };
         // These are added up for an app that is behind, and what comes after them waits for none of that.
         if !matches!(
             &event,
@@ -92,7 +101,12 @@ impl State {
         }
         // Without a wildcard: whoever adds a kind says here what it means for Super.
         match &event {
-            E::Key { key, pressed: true } => self.key_goes_down(*key),
+            E::Key { key, pressed: true } => {
+                self.key_goes_down(*key);
+                if wakes {
+                    self.super_used();
+                }
+            }
             // Letting go of Super is what ends the tap. A hand that rests on the mouse moves it without meaning to.
             E::Key { pressed: false, .. } | E::PointerTo(_) | E::PointerBy { .. } => {}
             // So does one with a pen in it, and only what that touches is meant.
@@ -108,7 +122,7 @@ impl State {
             | E::TouchUp { .. }
             | E::TouchCancelled
             | E::Tool(ToolEvent { did: ToolDid::Tip(_) | ToolDid::Button { .. }, .. })
-            | E::SwipeBegun(_)
+            | E::SwipeBegun { .. }
             | E::SwipeMoved(_)
             | E::SwipeEnded { .. }
             | E::PinchBegun(_)
@@ -145,7 +159,7 @@ impl State {
             E::TouchUp { finger } => self.touch_up(finger),
             E::TouchCancelled => self.touch_cancelled(),
             E::Tool(event) => self.tool_did(event),
-            E::SwipeBegun(fingers) => self.swipe_begun(fingers),
+            E::SwipeBegun { fingers, for_app } => self.swipe_begun(fingers, for_app),
             E::SwipeMoved(by) => self.swipe_moved(by),
             E::SwipeEnded { cancelled } => self.swipe_ended(cancelled),
             E::PinchBegun(fingers) => self.pinch_begun(fingers),

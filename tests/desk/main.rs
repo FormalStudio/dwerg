@@ -7,7 +7,7 @@
 //! | `auth` | 2L |
 //! | `bench` | 1E |
 //! | `binary`, `damage`, `frames`, `latch`, `shell` | the core owner |
-//! | `lock` | 2K |
+//! | `idle`, `lock` | 2K |
 //! | `frame_ring` | 2A |
 //! | `memory` | 1G |
 //! | `input` | 2B |
@@ -33,6 +33,7 @@ mod frame_ring;
 mod frames;
 mod guests;
 mod hanging;
+mod idle;
 mod input;
 mod latch;
 mod lock;

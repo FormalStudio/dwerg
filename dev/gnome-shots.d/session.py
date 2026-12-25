@@ -209,9 +209,12 @@ def main():
                     "sink_properties=device.description=Speakers"], check=False)
     subprocess.run(["pactl", "set-default-sink", "speakers"], check=False)
     env = dict(os.environ, SHOTS_SCALE=str(SCALE), SHOTS_SCHEME=SCHEME)
+    wallpaper = SCRIPT == "wallpaper"
+    sizes = ["1000x600", "1600x1000"] if wallpaper else [f"{WIDTH * SCALE}x{HEIGHT * SCALE}"]
+    monitors = [word for size in sizes for word in ("--virtual-monitor", size)]
     shell = subprocess.Popen(
         ["gnome-shell", "--headless", "--no-x11", "--force-animations", "--wayland-display", "shots-0",
-         "--virtual-monitor", f"{WIDTH * SCALE}x{HEIGHT * SCALE}",
+         *monitors,
          "--automation-script", f"/shots/{SCRIPT}.js"], env=env)
     try:
         code = shell.wait(timeout=240)
@@ -223,8 +226,9 @@ def main():
         os.remove("/out/done")
     print("shell exit", code, "done", done)
     # 256 colours keep a scale 2 frame under the 400 KB limit; a colour can move by a few levels.
-    jobs = [subprocess.Popen(["magick", f"/out/{f}", "-strip", "+dither", "-colors", "255",
-                              "-define", "png:compression-level=9", f"PNG8:/out/{f}"])
+    less = [] if wallpaper else ["+dither", "-colors", "255"]
+    jobs = [subprocess.Popen(["magick", f"/out/{f}", "-strip", *less,
+                              "-define", "png:compression-level=9", f"{'PNG24' if wallpaper else 'PNG8'}:/out/{f}"])
             for f in sorted(os.listdir("/out")) if f.endswith(".png")]
     done = not any([job.wait() for job in jobs]) and done
     sys.stdout.flush()

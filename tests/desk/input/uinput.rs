@@ -126,6 +126,13 @@ impl Device {
         Self::new(name, 5, &[(SET_EV, &[SW]), (SET_SW, &[0])], &[])
     }
 
+    /// A gamepad with its buttons and one stick.
+    pub fn gamepad(name: &str) -> Self {
+        let keys: Vec<u16> = (0x130..=0x13e).collect();
+        let set: [(_, &[u16]); 3] = [(SET_EV, &[KEY, ABS]), (SET_KEY, &keys), (SET_ABS, &[0, 1])];
+        Self::new(name, 6, &set, &[(0, 255), (1, 255)])
+    }
+
     pub fn keyboard(name: &str) -> Self {
         let keys: Vec<u16> = (1..=127).collect();
         Self::new(name, 3, &[(SET_EV, &[KEY]), (SET_KEY, &keys)], &[])

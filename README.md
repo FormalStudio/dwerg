@@ -14,45 +14,56 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: light)" srcset="docs/images/hero-light.webp">
-    <img src="docs/images/hero-dark.webp" width="860" alt="Three photos are picked up in Trove, held over a folder until it opens, and dropped inside, where each one flies to its place">
+    <img src="docs/images/hero-dark.webp" width="860" alt="Three windows shrink into the overview, turn back halfway as the fingers do, open fully, and one of them is picked">
   </picture>
 </p>
 
 Dwerg is inspired by GNOME, so you'll know your way around.
 
-## Fast all the way down
+## Change your mind halfway
 
-Dwerg is written in Rust and drawn on the GPU, down to the clock in the top bar.
+Swipe up for the overview, think better of it, and it follows your fingers back down. Every animation works like that. You
+can catch one, turn it around or throw it on, at whatever refresh rate your screen has.
 
-- Each frame starts as late as it safely can, so what you see is the newest thing you did.
-- Animations run at your screen's full refresh rate, and you can catch one or turn it around at any moment.
-- When nothing on the screen changes, the desktop sleeps. Your battery and your memory are for your apps.
+It's written in Rust and drawn on the GPU, down to the clock. When nothing moves, the desktop sleeps and leaves your
+battery and memory to your apps.
 
-## Everything works together
+## Let your windows sort themselves
 
-The desktop, its apps and its settings are designed as one. You can drag a photo from the file manager straight into a
-chat, and when you change your colours, your apps and terminal change along with the top bar. Older X11 apps are welcome
-too.
+Hold <kbd>Super</kbd> and tap <kbd>T</kbd>. Your windows tile themselves, or line up on a strip that you scroll with three
+fingers. One more tap and they're back where you left them.
 
-And yes, we do have a use case.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/layouts-light.webp">
+    <img src="docs/images/layouts-dark.webp" width="860" alt="Three free windows become tiles, then a strip that scrolls sideways, and return to their places">
+  </picture>
+</p>
 
-## As much power as you want
+Every workspace and monitor can have its own layout, so the laptop can scroll while the big screen tiles.
 
-Leave it alone and it stays out of your way. Dig in and there's a lot to find:
+## Share your screen, not your secrets
 
-- Keep your windows floating, let them tile themselves, or put them on a strip you scroll through, which is great on a
-  laptop. You can pick a different layout for every workspace and monitor.
-- Every setting is in one Settings app and in one plain text file.
-- Plugins in JavaScript or TypeScript can add to the desktop, replace parts of it, or bring their own window manager. Each
-  runs in its own sandbox, so a bad one can't take the desktop down.
-- If the top bar ever crashes, your windows stay open and it comes back.
+Your password manager and your messages are covered for everyone who's watching, and still there for you. A small live
+picture shows you exactly what the others see.
 
-## Games get the machine
+## Press Space
 
-A fullscreen game goes straight to the screen, with no desktop drawing in between. Dwerg is designed with
-Steam, Proton and gaming laptops in mind.
+A photo, a film or a document grows out of its icon so you can have a look. Press <kbd>Space</kbd> again and it shrinks back
+in. It works in the file manager, in search and when an app asks you to pick a file.
 
-## The little things are already in it
+## Drag anything anywhere
+
+Pick up a few photos, hold them over a folder until it opens, and drop them in. Or drop them straight into a chat.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/drag-light.webp">
+    <img src="docs/images/drag-dark.webp" width="860" alt="Three photos are picked up in Trove, held over a folder until it opens, and dropped inside, where each one flies to its place">
+  </picture>
+</p>
+
+## Your music, your headphones, your emoji
 
 <table>
   <tr>
@@ -76,11 +87,28 @@ Steam, Proton and gaming laptops in mind.
     </td>
   </tr>
   <tr>
-    <td>See what's playing and control it from the top bar.</td>
-    <td>Check the battery of your AirPods, Nothing or CMF headphones and change their noise control.</td>
-    <td>Press <kbd>Super</kbd> <kbd>.</kbd> to search for an emoji and add it to what you're typing.</td>
+    <td>What's playing lives in the top bar, cover and all.</td>
+    <td>AirPods, Nothing and CMF headphones show their battery and switch their noise control.</td>
+    <td>Press <kbd>Super</kbd> <kbd>.</kbd> and search for an emoji right where you're typing.</td>
   </tr>
 </table>
+
+Downloads, timers and calls get a place in the bar too, so you can see how far along they are without looking for the window.
+
+## Play
+
+A fullscreen game goes straight to the screen, with no desktop in between. Press <kbd>Super</kbd> <kbd>G</kbd> to see how
+smoothly it runs and to give that game its own settings. Notifications wait until you're done.
+
+## Make it yours
+
+Take your colours from your wallpaper or from a theme like Flexoki, and your apps and terminal change along. Everything
+you can set is in one Settings app and in one text file you can put in your dotfiles.
+
+Want something nobody thought of? Write a plugin in JavaScript or TypeScript. It can add to the desktop, replace a part of
+it, or bring its own window manager.
+
+And yes, we do have a use case.
 
 ## What it's made of
 
@@ -88,8 +116,8 @@ The compositor is built on [Smithay](https://github.com/Smithay/smithay) and the
 The apps are [NativeDesktop](https://github.com/FormalStudio/NativeDesktop) apps, starting with
 [Trove](https://github.com/FormalStudio/trove), the file manager.
 
-Read the [vision](docs/VISION.md) for where it's going, the [architecture](docs/ARCHITECTURE.md) for how it fits together
-and the [roadmap](docs/ROADMAP.md) for what's being built now.
+Curious where it's going? Read the [vision](docs/VISION.md), the [architecture](docs/ARCHITECTURE.md) or the
+[roadmap](docs/ROADMAP.md).
 
 ## Build it
 
