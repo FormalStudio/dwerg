@@ -160,7 +160,7 @@ mod tests {
             fs::write(&file, text).unwrap();
             read_settings(&file, Some(&kept)).0.privacy.allowed_programs.len()
         };
-        let allowed = "[privacy]\nallowed-programs = [\"/bin/a\"]\nallowed-overlays = [\"b\"]\n";
+        let allowed = "[privacy]\nallowed-programs = [\"/bin/a\"]\n";
         assert_eq!(programs(allowed), 1);
         keep(&kept, &read_settings(&file, None).0).unwrap();
         for text in ["[privacy]\nallowed-programs = 3", "[privacy]\nallowed-programs = []\n[dock", "x"] {

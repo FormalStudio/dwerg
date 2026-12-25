@@ -31,19 +31,19 @@ use crate::{
 
 const A: u16 = 30;
 const B: u16 = 48;
-const CTRL: u16 = 29;
-const ALT: u16 = 56;
+pub const CTRL: u16 = 29;
+pub const ALT: u16 = 56;
 const SUPER: u16 = 125;
-const F6: u16 = 64;
+pub const F6: u16 = 64;
 const LEFT: u16 = 0x110;
 
 /// A device that udev knows of.
-fn plugged(device: Device) -> Device {
+pub fn plugged(device: Device) -> Device {
     run("udevadm", &["settle"]);
     device
 }
 
-fn press(device: &mut Device, code: u16, down: bool) {
+pub fn press(device: &mut Device, code: u16, down: bool) {
     device.begin();
     device.say(&[(KEY, code, down.into())], STEP);
 }

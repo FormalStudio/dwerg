@@ -7,6 +7,7 @@ mod question;
 mod windows;
 
 use std::{
+    collections::BTreeSet,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, RwLock},
@@ -21,6 +22,7 @@ use smithay::{
         security_context::{
             SecurityContext, SecurityContextHandler, SecurityContextListenerSource, SecurityContextState,
         },
+        shell::wlr_layer::WlrLayerShellState,
     },
 };
 
@@ -81,6 +83,8 @@ pub enum Restricted {
     SecurityContext,
     /// `wlr-layer-shell-v1` and the short list of windows: every app, and a sandboxed one after the user has allowed it.
     LayerShell,
+    /// `xx-hotkey-v1`: every app.
+    Hotkeys,
 }
 
 /// What the user has allowed in the settings.
@@ -119,20 +123,22 @@ pub fn allows(kind: &Kind, global: Restricted, grants: &Grants) -> bool {
         (_, Restricted::Role) => false,
         (Kind::Shell, _) => true,
         (Kind::Lock, _) => false,
-        (Kind::App(_), Restricted::LayerShell | Restricted::SecurityContext) => true,
+        (Kind::App(_), Restricted::LayerShell | Restricted::SecurityContext | Restricted::Hotkeys) => true,
         (Kind::App(program), _) => {
             program.is_portal() || program.executable.as_ref().is_some_and(|path| grants.programs.contains(path))
         }
         (Kind::Sandboxed { app_id, .. }, Restricted::LayerShell) => {
             app_id.as_ref().is_some_and(|id| grants.overlays.contains(id))
         }
-        (Kind::Sandboxed { .. }, _) => false,
+        (Kind::Sandboxed { .. }, _) => global == Restricted::Hotkeys,
     }
 }
 
 /// What the filters of all globals ask.
 pub struct Access {
     grants: Arc<RwLock<Grants>>,
+    /// The sandboxed apps that have globals of their own for overlays.
+    offered: BTreeSet<String>,
     /// The user's folder, where programs are allowed that others than root can write to.
     home: Option<PathBuf>,
     lists: windows::Lists,
@@ -151,9 +157,10 @@ impl Access {
             home: peer::home(),
             lists: windows::Lists::default(),
             questions: question::Questions::default(),
+            offered: BTreeSet::new(),
             grants,
         };
-        windows::offer(display, &access);
+        windows::offer(display, access.filter_unsandboxed());
         #[cfg(feature = "test-control")]
         display.create_global::<State, DwergTestPrivilegedV1, _>(
             1,
@@ -174,16 +181,44 @@ impl Access {
         peer::recognise(stream, self.home.as_deref(), known)
     }
 
-    /// Takes what the settings say. For globals a client has seen already it changes nothing.
-    pub fn set_grants(&self, mut grants: Grants) {
+    /// The filter of layer-shell and the short list of windows for all but sandboxed apps. A client is not told when a
+    /// filter begins to let it through, so each of those gets globals of its own at the moment it is allowed them.
+    pub(crate) fn filter_unsandboxed(&self) -> impl Fn(&Client) -> bool + Send + Sync + 'static {
+        let allowed = self.filter(Restricted::LayerShell);
+        move |client| allowed(client) && sandboxed_as(client).is_none()
+    }
+
+    /// Takes what the user allows. For globals a client has seen already it changes nothing.
+    pub fn set_grants(&mut self, display: &DisplayHandle, mut grants: Grants) {
         // `/proc` names the file itself, and the settings may name a link to it.
         for program in &mut grants.programs {
             if let Ok(file) = program.canonicalize() {
                 *program = file;
             }
         }
+        let new: Vec<_> = grants.overlays.iter().filter(|app| self.offered.insert((*app).clone())).cloned().collect();
         *self.grants.write().unwrap_or_else(PoisonError::into_inner) = grants;
+        for app in new {
+            let filter = || {
+                let (allowed, app) = (self.filter(Restricted::LayerShell), app.clone());
+                move |client: &Client| allowed(client) && sandboxed_as(client).as_ref() == Some(&app)
+            };
+            windows::offer(display, filter());
+            WlrLayerShellState::new_with_filter::<State, _>(display, filter());
+        }
     }
+}
+
+/// The app that a sandbox says this is.
+fn app_of(kind: &Kind) -> Option<String> {
+    match kind {
+        Kind::Sandboxed { app_id, .. } => Some(app_id.clone().unwrap_or_default()),
+        _ => None,
+    }
+}
+
+fn sandboxed_as(client: &Client) -> Option<String> {
+    app_of(&client.get_data::<ClientState>()?.kind)
 }
 
 fn filter(grants: &Arc<RwLock<Grants>>, global: Restricted) -> impl Fn(&Client) -> bool + Send + Sync + 'static {

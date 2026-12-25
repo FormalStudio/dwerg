@@ -25,6 +25,7 @@ use crate::{
     backend::{Begins, Schedule, Submission, Submitted, Wanted},
     fifo::may_tear,
     latch::Kind as Cost,
+    lock,
     ring::{Record, Ring, Timings, nanos},
     scanout::Scanout,
     surface::{root_of, wants_frame},
@@ -141,6 +142,8 @@ struct Progress {
     record: Option<Record>,
     ring: Ring,
     feedback: Option<OutputPresentationFeedback>,
+    /// The last frame shows the lock, and the display did not keep an older one instead.
+    under_lock: bool,
     /// The time that the last frame shows.
     shown_at: Time,
     /// The nodes that something is seen of in the last frame.
@@ -293,12 +296,19 @@ impl State {
         progress.kind = Cost::Follows;
         progress.overview = self.desktop.overview_moves();
         let carried = self.pose_drag(shown_at);
-        let Some(mut frame) = self.scene.sample(output, shown_at) else { return };
+        let locked = self.locked_nodes(output);
+        let sampled = match &locked {
+            Some(nodes) => self.scene.sample_from(output, shown_at, nodes, lock::PLAIN),
+            None => self.scene.sample(output, shown_at),
+        };
+        let Some(mut frame) = sampled else { return };
         frame.cursor = self.cursor_node(output);
-        let (fullscreen, window) = self.fullscreen_in(output, &frame).unzip();
+        let (fullscreen, window) =
+            if locked.is_some() { (None, None) } else { self.fullscreen_in(output, &frame).unzip() };
         frame.fullscreen = fullscreen;
         let window = window.flatten();
         let since_input = self.input.waiting.since(drawn_at);
+        let owes_lock = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         let Submitted { submission, counters, way } = match self.backend.submit(&frame) {
             Ok(done) => done,
@@ -309,6 +319,8 @@ impl State {
             progress.shows_again(output);
         }
         progress.stage = Stage::Drawn;
+        // The first one after the lock always looks different. What is not shown now is held back behind an older one.
+        progress.under_lock = locked.is_some() && !(owes_lock && submission == Submission::Unchanged);
         progress.shown_at = shown_at;
         let moves = std::mem::replace(&mut progress.moving, frame.moving || carried) || progress.moving;
         let device = self.outputs.info(output).map(|info| info.device);
@@ -458,6 +470,8 @@ impl State {
     /// The last frame of an output was not drawn, or the display did not take it. For the backend, when that comes out after it
     /// has answered [`Submission::Queued`]: the next frame it is given shows the same and has to be drawn whole.
     pub fn refused(&mut self, output: OutputId, error: &dyn std::fmt::Display) {
+        // It may have the session on it still.
+        let has_to = self.owes_lock(output);
         let Some(progress) = self.frames.outputs.get_mut(&output) else { return };
         progress.failed = progress.failed.saturating_add(1);
         // The next frame shows what this one would have.
@@ -468,7 +482,7 @@ impl State {
         if progress.failed == 1 {
             tracing::error!(%error, ?output, "a frame was not shown, and is tried again");
         }
-        progress.dirty = progress.failed <= TRIES;
+        progress.dirty = has_to || progress.failed <= TRIES;
         progress.moving &= progress.dirty;
         let wait = pause(progress.failed);
         let before = progress.stage;
@@ -528,6 +542,7 @@ impl State {
         for (output, on) in self.backend.take_powered() {
             self.powered(output, on);
         }
+        self.cover_changed();
     }
 
     /// An output has gone on, or its pipe is off now. The surfaces on one that is off are not seen, and their clients draw no
@@ -543,8 +558,14 @@ impl State {
         }
         progress.shown.clear();
         progress.feedback = None;
+        self.lock_dark(output);
         self.shows_nothing(output);
         self.capture_soon(output);
+    }
+
+    /// Whether the pipe of an output is off, as the backend has told.
+    pub(crate) fn is_off(&self, output: OutputId) -> bool {
+        self.frames.outputs.get(&output).is_some_and(|progress| progress.off)
     }
 
     /// Has pictures made that programs wait for of an output that is off, or of a window on it. It has no frames that they
@@ -624,6 +645,7 @@ impl State {
             return;
         };
         progress.stage = Stage::None;
+        let locked = presented.seen && std::mem::take(&mut progress.under_lock);
         let record = progress.record.take();
         if presented.seen {
             progress.shows_again(output);
@@ -643,10 +665,26 @@ impl State {
         for (surface, _) in shown {
             send_frames_surface_tree(surface, on, at, None, |_, _| Some(on.clone()));
         }
+        if locked {
+            self.lock_shown(output);
+        }
         if presented.seen {
             self.is_ready();
         }
         // Another output may have waited for this one, when the GPU had no room for both.
+        self.replan();
+    }
+
+    /// Has every output drawn as soon as it can be, also one that waits because its last frames failed. For the lock.
+    pub(crate) fn restart_frames(&mut self) {
+        for output in self.outputs.ids() {
+            let progress = self.frames.outputs.entry(output).or_default();
+            (progress.dirty, progress.failed, progress.under_lock) = (true, 0, false);
+            if let Stage::Failed(again) = progress.stage {
+                progress.stage = Stage::None;
+                self.cancel(again);
+            }
+        }
         self.replan();
     }
 
