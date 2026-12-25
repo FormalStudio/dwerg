@@ -609,6 +609,12 @@ impl DesktopState {
         }
     }
 
+    /// The node that the windows of a workspace are in, unless they are over the panel.
+    pub(crate) fn windows_of(&self, workspace: WorkspaceId) -> Option<NodeId> {
+        let mut spaces = self.screens.values().flat_map(|screen| &screen.spaces);
+        spaces.find(|space| space.id == workspace).map(|space| space.nodes[0])
+    }
+
     /// The nodes whose children are the wallpaper: one of each workspace, one for an output without any, and the blurred
     /// one behind them.
     pub(super) fn holders(&self, output: OutputId) -> Vec<NodeId> {

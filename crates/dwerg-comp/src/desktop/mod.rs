@@ -201,6 +201,7 @@ impl State {
         let now = self.moment();
         self.desktop.still = self.settings.motion.reduced;
         self.desktop.follow(&mut self.scene, &changes, now);
+        self.stack_mark();
         self.arranged();
         std::mem::take(&mut self.desktop.bare).into_iter().for_each(|id| self.show_window(id));
         // A workspace that goes to another display takes along windows whose place on the desktop may be the same as before.

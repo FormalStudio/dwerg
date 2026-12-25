@@ -56,9 +56,13 @@ fn carry(desk: &Desk, app: &mut App, window: &Window, from: (f64, f64), to: (f64
 
 /// Left, top, width and height of all pixels with so much blue.
 fn seen(desk: &Desk, blue: u8) -> [u32; 4] {
+    bounds(desk, |own| own == blue)
+}
+
+fn bounds(desk: &Desk, is: impl Fn(u8) -> bool) -> [u32; 4] {
     desk.frame();
     let picture = desk.capture(1);
-    let pixels = picture.pixels.chunks(4).enumerate().filter(|(_, pixel)| pixel[2] == blue);
+    let pixels = picture.pixels.chunks(4).enumerate().filter(|(_, pixel)| is(pixel[2]));
     let (columns, rows): (BTreeSet<_>, BTreeSet<_>) =
         pixels.map(|(i, _)| (i as u32 % picture.width, i as u32 / picture.width)).unzip();
     let (left, top) = (columns.first().copied().unwrap_or(0), rows.first().copied().unwrap_or(0));
@@ -227,6 +231,64 @@ fn the_edges_make_halves_and_the_whole_and_a_tile_comes_loose_after_48() {
     assert_eq!((place(&desk, 1), asked(&app, &window)), ([490., 50., 300., 200.], (300, 200)));
 }
 
+/// The mark of where a green window goes, which is the only thing with more blue than what is behind the windows.
+fn marked(desk: &Desk) -> [u32; 4] {
+    bounds(desk, |blue| blue > 0x2c && blue != 0x7e)
+}
+
+#[test]
+fn a_mark_grows_where_the_window_goes_and_goes_with_the_hand() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), GREEN);
+    grab(&desk, &mut app, &window, 450., 320.);
+    pointer(&desk, 40., 400.);
+    desk.advance(ms(170));
+    assert_eq!(marked(&desk), [0; 4], "not at once");
+    desk.advance(ms(100));
+    let [_, top, width, height] = marked(&desk);
+    assert!((1..380).contains(&top) && (300..640).contains(&width) && (200..800).contains(&height), "{top} {width}");
+    // The hand moves at the same edge.
+    pointer(&desk, 30., 410.);
+    desk.advance(ms(180));
+    assert_eq!(marked(&desk), [0, 0, 640, 800]);
+    let front = desk.capture(1);
+    assert_eq!(front.at(100, 450)[..3], [0x2e, 0xc2, 0x7e], "the window is in front of it");
+    // At another edge it goes over there.
+    pointer(&desk, 1270., 400.);
+    desk.advance(ms(450));
+    assert_eq!(marked(&desk), [640, 0, 640, 800]);
+    // Away from the edges it goes, and where it is.
+    pointer(&desk, 640., 400.);
+    desk.advance(ms(125));
+    assert_eq!(marked(&desk), [640, 0, 640, 800]);
+    desk.advance(ms(125));
+    assert_eq!(marked(&desk), [0; 4]);
+    pointer(&desk, 30., 400.);
+    desk.advance(ms(450));
+    desk.control(&Command::Key { code: ESCAPE, pressed: true });
+    desk.advance(ms(250));
+    assert_eq!((marked(&desk), place(&desk, 1)), ([0; 4], [400., 300., 300., 200.]));
+}
+
+#[test]
+fn the_upper_edge_makes_the_whole_and_after_a_while_the_upper_half() {
+    let desk = Desk::start(&["1280x800"]);
+    let mut app = app(&desk);
+    let window = window_at(&desk, &mut app, "app", (400., 300.), (300, 200), GREEN);
+    grab(&desk, &mut app, &window, 450., 320.);
+    pointer(&desk, 600., 0.);
+    desk.advance(ms(570));
+    assert_eq!(marked(&desk), [0, 0, 1280, 800]);
+    desk.advance(ms(280));
+    assert_eq!(marked(&desk), [0, 0, 1280, 400]);
+    button(&desk, false);
+    app.sync();
+    assert_eq!((place(&desk, 1), asked(&app, &window)), ([0., 0., 1280., 400.], (1280, 400)));
+    desk.advance(ms(250));
+    assert_eq!(marked(&desk), [0; 4]);
+}
+
 #[test]
 fn a_border_goes_with_the_hand_and_the_other_side_stays_whatever_size_the_app_takes() {
     let desk = Desk::start(&["1280x800"]);
@@ -257,8 +319,9 @@ fn a_border_goes_with_the_hand_and_the_other_side_stays_whatever_size_the_app_ta
 fn pair(desk: &Desk) -> [(App, Window); 2] {
     let open = |name: &str, color, to: f64| {
         let mut app = app(desk);
-        let window = window_at(desk, &mut app, name, (400., 300.), (300, 200), color);
-        carry(desk, &mut app, &window, (450., 320.), (to, 400.));
+        // Beside the first one, which was used last and stays in front.
+        let window = window_at(desk, &mut app, name, (800., 300.), (300, 200), color);
+        carry(desk, &mut app, &window, (850., 320.), (to, 400.));
         answer(&mut app, &window, color);
         (app, window)
     };

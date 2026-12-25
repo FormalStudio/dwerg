@@ -7,7 +7,7 @@ use smithay::{
     wayland::shell::xdg::ToplevelSurface,
 };
 
-use super::snap::{Snap, snap};
+use super::snap::Snap;
 use crate::{State, shell::Holder, surface::root_of};
 
 /// How far the hand goes until a window comes loose from the place that the desktop gave it.
@@ -19,7 +19,7 @@ const MIDDLE: u32 = 0x112;
 
 pub(super) struct Hold {
     holder: Holder,
-    window: WindowId,
+    pub window: WindowId,
     /// Where the hand took it, and where it is.
     from: Point,
     at: Point,
@@ -161,20 +161,19 @@ impl State {
         let top = self.output_at(to).and_then(|output| layout.work_area(output)).map_or(f64::MIN, |area| area.y);
         let rect = Rect { x: (to.x + by.x).round(), y: (to.y + by.y).round().max(top), ..rect };
         self.apply(Command::SetRect { window, rect });
+        self.aim(window, to);
     }
 
     /// The hand let go.
     pub(crate) fn drop_window(&mut self) {
+        let to = self.wm.mark.as_ref().map(|mark| mark.to);
         let Some(hold) = self.end_hold() else { return };
         match hold.does {
             Does::Tugs => {}
             Does::Pulls => self.end_pull(),
             Does::Carries(_) => {
-                let layout = self.desktop.layout();
-                let output = self.output_at(hold.at).and_then(|output| layout.output(output));
-                let on = output.and_then(|output| layout.active_workspace(output.id));
-                let to = output.and_then(|output| snap(output, hold.at));
-                match on {
+                let output = self.output_at(hold.at);
+                match output.and_then(|output| self.desktop.layout().active_workspace(output)) {
                     Some(on) => self.drop_at(hold.window, on, to),
                     None => self.apply(Command::Hold(None)),
                 }
@@ -214,6 +213,7 @@ impl State {
 
     fn end_hold(&mut self) -> Option<Hold> {
         let hold = self.wm.hold.take()?;
+        self.end_mark();
         if matches!(hold.does, Does::Pulls) {
             self.set_cursor(CursorImageStatus::default_named());
         }
