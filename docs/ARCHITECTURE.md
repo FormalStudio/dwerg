@@ -200,7 +200,7 @@ Keeping a popup mapped buys the first frame and costs its buffers, 10 to 14 MB o
 | `dwerg-shell` | GPUI's main thread, its pool, one for D-Bus, one for PipeWire volume | restarted when it fails |
 | `dwerg-shell --lock` | the same binary, only the lock | while locked |
 | `dwerg-shell --authenticate` | one, a process for each of the lock's two PAM conversations | the reader's while locked, the password's from the first key |
-| `dwerg-portal` | one | started by D-Bus, leaves when idle |
+| `dwerg-portal` | main, D-Bus, and one that sleeps until `settings.toml` changes | from the first app that asks to the end of the session, since apps ask once and are told of changes after that |
 | `Xwayland` | its own | from the first X11 client to a while after the last |
 | `dwerg-plugin-host` | one, a process per plugin in a sandbox without network, files or bus | while that plugin is on |
 
@@ -266,7 +266,7 @@ crates/
   dwerg-theme      palettes from a picture or a theme, files for toolkits nd-theme, material-colors
   dwerg-headphones the protocols of AirPods, Nothing and CMF              made by 2J
   dwerg-session    the systemd session, its end, restore, report          settings (which programs start with it), zbus
-  dwerg-portal     the portal backend                                     protocol, zbus
+  dwerg-portal     the portal backend                                     settings, zbus
   dwerg-plugin-api the tree, the diff, the manifest, the wire             serde
   dwerg-plugin-host  QuickJS and its sandbox, one process per plugin      plugin-api
   dwerg-test       virtual clock, scripted clients, golden images, gates  comp, render
@@ -491,7 +491,8 @@ app, to the value the portal's signal gives it; Qt got the signal itself. The wh
 `theme.json` has the palette, dark and light, and a table `desktop` with what else an app draws with: style, contrast, reduced motion and speed, fonts, text size, hinting, title bar buttons. A NativeDesktop app reads it before its first window, so
 the first frame is right, and starts no `gsettings` and waits for no portal. Any program may read it: names and types are in [nativedesktop-apps.md](design/nativedesktop-apps.md#the-look-from-one-file).
 
-* **It is a result and never a source.** `settings.toml` is the source. The file and the portal's signals are made from the same values in the same step, file first, so an app that hears both hears one thing.
+* **It is a result and never a source.** `settings.toml` is the source. The file and the portal's signals are made from the same values in the same step, file first, so an app that hears both hears one thing. The
+  portal's backend follows `settings.toml` by itself until 2P writes `theme.json`, and that file from then on, which is that order.
 * **It is always there.** With GNOME's colours it holds GNOME's palette. The shell writes it at its start if anything differs, and that is before the session's first app is started: `settings.toml` can have changed while nobody was logged in.
 * **Each name is in each palette.** An app that misses one draws GNOME's value on somebody else's background.
 * **Only an app that can see it and is in a Dwerg session uses it.** One in a sandbox asks the portal, as everywhere. In a GNOME session the file is old, and `XDG_CURRENT_DESKTOP` keeps apps from it.
@@ -1115,7 +1116,7 @@ GDM starts `dwerg-session`, which is **the login for as long as it lives**, and 
 | `dwerg-session.target` | the session, bound to `graphical-session.target`, on which the user's own services and the apps hang |
 | `dwerg.service` | the compositor. It is ready with the first frame that was seen, and only then the rest starts and GDM puts its login screen away. Without a display it waits for one |
 | `dwerg-leader.service` | waits on a file lock that `dwerg-session` holds, so the kernel tells of the login's end also when that was killed. First to start and last to stop, and its last step cleans up |
-| `dwerg-autostart.target` | the programs that start with the desktop. Started once the session is complete, so none of them makes the first frame late |
+| `dwerg-autostart.target` | the programs that start with the desktop, and `xdg-desktop-portal`, which some apps do not wait for when they ask whether to be dark. Started once the session is complete, so none of them makes the first frame late |
 
 * **Any end is the end of all:** a logout (`systemctl --user stop graphical-session.target`, which ends the apps before the compositor), a compositor that dies, a login that is ended from outside. `dwerg-session` ends when everything has stopped, and GDM comes back. At a logout a unit of the user's that ignores `SIGTERM` holds that up for its own stop limit, 90 s if it names none.
 * **The environment is set before the first unit starts,** so nothing starts without `WAYLAND_DISPLAY`. For that the socket has a name of its own, `wayland-dwerg`, and not the next free one. The user's login shell runs first, as in other desktops, so what the profile sets is there too. The number of the login, its seat and its terminal go to the compositor only.
