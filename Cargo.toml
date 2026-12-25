@@ -49,6 +49,7 @@ drm-ffi = "0.9"
 # Of libinput 1.30. What came with later ones is declared where it is used.
 input = { version = "0.10", default-features = false, features = ["libinput_1_30", "udev"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+jxl-oxide = { version = "0.12.6", default-features = false }
 libc = "0.2"
 libdisplay-info = "0.4"
 material-colors = "0.5"
@@ -105,14 +106,15 @@ dwerg-render = ["dwerg-scene", "smithay", "thiserror", "tracing"]
 dwerg-protocol = ["bitflags", "wayland-backend", "wayland-client", "wayland-protocols", "wayland-scanner", "wayland-server"]
 dwerg-comp = [
   "dwerg-anim", "dwerg-layout", "dwerg-scene", "dwerg-render", "dwerg-protocol", "dwerg-settings",
-  "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "libc", "rustix", "serde", "serde_json", "thiserror",
+  "smithay", "calloop-wayland-source", "cosmic-text", "image", "input", "jxl-oxide", "libc", "rustix", "serde", "serde_json",
+  "thiserror",
   "tracing", "wayland-client", "wayland-protocols", "xcursor",
 ]
 dwerg-tty = [
   "dwerg-comp", "dwerg-render", "smithay", "async-io", "drm-ffi", "libc", "libdisplay-info", "rustix", "serde", "serde_json",
   "thiserror", "tracing", "zbus",
 ]
-dwerg = ["dwerg-comp", "dwerg-tty", "clap", "tracing-subscriber"]
+dwerg = ["dwerg-comp", "dwerg-settings", "dwerg-tty", "clap", "tracing-subscriber"]
 dwerg-ui = ["nd-gpui", "nd-theme", "nd-adwaita", "nd-gesture", "unicode-bidi", "unicode-segmentation"]
 dwerg-shell = [
   "dwerg-ui", "dwerg-protocol", "dwerg-services", "dwerg-settings", "dwerg-theme", "dwerg-plugin-api",

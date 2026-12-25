@@ -167,12 +167,14 @@ fn a_click_goes_to_the_window_or_starts_the_app() {
     stage.overview(1);
     stage.point(middle(1), 1010.);
     stage.click(LEFT);
-    assert!(stage.started("Videos") && stage.foot(1, 120) == closed);
+    stage.starts("Videos");
+    assert!(stage.foot(1, 120) == closed);
 
     stage.overview(1);
     stage.point(middle(4), 1010.);
     stage.click(MIDDLE);
-    assert!(stage.started("Notes") && stage.in_front("Files"));
+    stage.starts("Notes");
+    assert!(stage.in_front("Files"));
 
     stage.overview(1);
     stage.point(middle(5), 1010.);
@@ -211,7 +213,7 @@ fn the_menu_of_an_app() {
     stage.key(DOWN);
     golden!("shell", "dash-menu-row", stage.foot(1, 360));
     stage.key(ENTER);
-    assert!(stage.started("Notes"));
+    stage.starts("Notes");
 
     stage.overview(1);
     open();
@@ -222,6 +224,37 @@ fn the_menu_of_an_app() {
     golden!("shell", "dash-pinned", stage.foot(1, 100));
     let saved = pinned(3, "").replace("\"]", "\", \"org.example.Notes\"]");
     assert_eq!(stage.settings(), saved);
+}
+
+/// Who writes the file waits for its folder, and the pins that wait are newer than what is in the file.
+#[test]
+fn a_pin_on_its_way_into_the_file_outlives_another_change_of_it() {
+    let settings = pinned(3, "dock.running = true\n");
+    let windows = ["Files", "Notes: Shopping", "Notes: Books to read"];
+    let scene =
+        Scene { outputs: &["960x640"], settings: &settings, apps: &APPS, windows: &windows, ..Scene::default() };
+    let stage = scene.open();
+    stage.overview(1);
+    let folder = std::fs::File::open(stage.folder()).unwrap();
+    folder.lock().unwrap();
+    // As in the test before this one.
+    stage.point(610., 590.);
+    stage.click(RIGHT_BUTTON);
+    stage.key(UP);
+    stage.key(UP);
+    stage.key(ENTER);
+    stage.point(20., 500.);
+    let before = stage.foot(1, 100);
+    // Only what is pinned stays then.
+    stage.edit_settings("dock.running = true", "dock.running = false\nfonts.scale = 1.25");
+    stage.desk.until("the shell has the settings", |_| stage.foot(1, 100) != before);
+    stage.rest(|_| true);
+    let waits = stage.foot(1, 100);
+    assert!(!stage.settings().contains("Notes"));
+    folder.unlock().unwrap();
+    stage.desk.until("it is in the file", |_| stage.settings().contains("Notes"));
+    stage.rest(|_| true);
+    assert!(stage.foot(1, 100) == waits);
 }
 
 #[test]
@@ -402,7 +435,8 @@ fn an_app_is_carried_to_another_place() {
     let [x, _, width, _] = changed(&crop(&after, 540, 100), &stage.foot(1, 100));
     assert_eq!((x, width), (284, 60));
     stage.click(LEFT);
-    assert!(stage.started("Videos") && !stage.started("Browser"));
+    stage.starts("Videos");
+    assert!(!stage.started("Browser"));
 }
 
 #[test]
@@ -512,7 +546,8 @@ fn the_keyboard_goes_on_from_an_app_that_goes() {
     stage.key(LEFT_KEY);
     stage.key(LEFT_KEY);
     stage.key(ENTER);
-    assert!(stage.started("Videos") && !stage.started("Music"));
+    stage.starts("Videos");
+    assert!(!stage.started("Music"));
 }
 
 #[test]

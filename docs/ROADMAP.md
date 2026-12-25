@@ -22,7 +22,9 @@ WP 0 lands first. `docs/ARCHITECTURE.md` explains the crates and the budgets nam
 * **Each module of the compositor has its own state**, handlers and tests in its own directory. `State` holds one field per
   module. So 2B, 2C, 2D, 2I, 2K, 2N, 2O, 2Q, 2S and 2T work in `dwerg-comp` side by side.
 * **Starts on** is what must exist before the work begins, **finishes after** is what its last check needs.
-* A package is done when its check runs in `just ci` inside the container, not when its author has seen it work.
+* A package is done when its check runs in `just ci` inside the container, not when its author has seen it work. The merge that finishes it writes
+  **done** behind its name in the table (`| 2K lock, idle and sleep, **done** |`). From then on `just ci` fails while a setting still says that it waits for that package
+  (`waits` in its record, [settings.md](design/settings.md#the-rules)).
 * A new surface ships with three things: its geometry checked against `docs/research/gnome/` or its own spec, a golden image in
   dark and light at scale 1 and 2, and its entry in the package's budget file.
 * Look and motion are design work. Packages marked **design** go to whoever does design in this project.

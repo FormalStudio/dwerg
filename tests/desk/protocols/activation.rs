@@ -97,7 +97,7 @@ fn an_app_that_the_user_opened_something_from_gives_the_focus_to_it() {
     // It works once.
     click(&two.desk, 50., 150.);
     activate(&mut two.second, &good, &surface);
-    assert_eq!(two.state(), (1, vec![]));
+    assert_eq!(two.state(), (1, vec![2]));
 }
 
 #[test]
@@ -579,7 +579,7 @@ fn a_window_with_a_token_that_is_not_good_any_more_asks_for_attention() {
     let mut second = app(&two.desk);
     std::mem::swap(&mut second, &mut two.second);
     opens(&mut two, &mut second, Some("nobody gave this"));
-    assert_eq!(two.state(), (3, vec![]));
+    assert_eq!(two.state(), (3, vec![2]));
 }
 
 /// The first app shows a film, and was used last.

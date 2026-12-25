@@ -20,7 +20,9 @@ use smithay::{
 use wayland_client::Connection;
 
 use self::host::{Event, Host};
-use super::{Backend, BackendError, OutputInfo, Schedule, Submission, Submitted, Way, headless::HeadlessOutput};
+use super::{
+    Backend, BackendError, OutputInfo, Schedule, Submission, Submitted, Wanted, Way, headless::HeadlessOutput,
+};
 use crate::{State, frame::Presented, input::HandEvent, output::Identity};
 
 struct Screen {
@@ -104,11 +106,10 @@ impl Backend for Nested {
     }
 
     /// At once when the host has asked for the next picture, which is when it has shown the last one.
-    fn plan(&mut self, wanted: &[OutputId], now: Time) -> Vec<Schedule> {
-        let ready = wanted.iter().filter(|output| self.host.takes_frame(**output));
-        let plan = |output: &OutputId| {
-            Some(Schedule { output: *output, draw_at: now, shown_at: now + self.screen(*output)?.period })
-        };
+    fn plan(&mut self, wanted: &[Wanted], now: Time) -> Vec<Schedule> {
+        let ready = wanted.iter().map(|wanted| wanted.output).filter(|output| self.host.takes_frame(*output));
+        let plan =
+            |output: OutputId| Some(Schedule { output, draw_at: now, shown_at: now + self.screen(output)?.period });
         ready.filter_map(plan).collect()
     }
 

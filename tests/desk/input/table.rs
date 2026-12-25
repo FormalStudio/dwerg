@@ -1,7 +1,7 @@
 //! Every row of the table of keys, by what comes of it.
 
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
-use dwerg_settings::{Action, keys::Scope};
+use dwerg_settings::{Action, keys::Scope, records};
 
 use super::{keys::keys, *};
 use crate::windows::{
@@ -10,34 +10,12 @@ use crate::windows::{
     shell, window_at,
 };
 
-/// Rows that do nothing yet, and the package that each of them waits for.
-const WAITING: &[(&str, &[&str])] = &[
-    (
-        "2C",
-        &[
-            "alt-tab",
-            "alt-tab-back",
-            "super-tab",
-            "super-tab-back",
-            "switch-windows-of-app",
-            "switch-windows-of-app-back",
-            "cycle-windows",
-            "cycle-windows-back",
-            "cycle-windows-of-app",
-            "cycle-windows-of-app-back",
-            "switch-regions",
-            "switch-regions-back",
-            "cycle-regions",
-            "cycle-regions-back",
-            "displays",
-            "rotation-lock",
-        ],
-    ),
-    ("2S", &["choose-layout", "float", "move-left", "move-right", "move-up", "move-down"]),
-    ("2K", &["lock"]),
-    ("3B", &["stop-input-capture"]),
-    ("4D", &["zoom", "zoom-in", "zoom-out"]),
-];
+/// Whether nothing comes of a row in the compositor yet. What the shell has to do for one is told to it in any case.
+fn waits(action: Action) -> bool {
+    let key = format!("keys.{}", action.name());
+    let record = records().iter().find(|record| record.key == key).unwrap_or_else(|| panic!("{key} has no record"));
+    record.about.more.waits.is_some() && !matches!(action, Action::Surface(_) | Action::Tell(_))
+}
 
 /// Rows that neither the shell nor the app hears of here. `wm::acts` tests what they do.
 const UNHEARD: &[&str] = &["move", "resize", "to-display-left", "to-display-right", "to-display-up", "to-display-down"];
@@ -109,9 +87,8 @@ fn heard(scene: &mut Scene) -> Vec<String> {
 #[test]
 fn every_row_of_the_table_does_what_it_is_for_and_the_app_hears_no_key_of_it() {
     let modifiers = |keys: &[u32]| keys.iter().filter(|key| [CTRL, ALT, SHIFT].contains(key)).count();
-    let waits = |action: Action| WAITING.iter().any(|(_, names)| names.contains(&action.name()));
     let unheard = |action: Action| UNHEARD.contains(&action.name());
-    for name in WAITING.iter().flat_map(|(_, names)| *names).chain(UNHEARD) {
+    for name in UNHEARD {
         assert!(Action::named(name).is_some(), "{name}");
     }
     let (mut now, mut rows) = (scene(), 0);

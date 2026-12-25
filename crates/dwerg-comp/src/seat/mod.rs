@@ -448,9 +448,10 @@ impl State {
         self.send_scroll(&pointer, frame);
     }
 
-    /// A key went down or up, with its number from `linux/input-event-codes.h`.
-    pub(crate) fn key(&mut self, key: u32, pressed: bool) {
-        let Some(keyboard) = self.seats.keyboard_handle() else { return };
+    /// A key went down or up, with its number from `linux/input-event-codes.h`. Says whether its press did something of the
+    /// desktop's own.
+    pub(crate) fn key(&mut self, key: u32, pressed: bool) -> bool {
+        let Some(keyboard) = self.seats.keyboard_handle() else { return false };
         let code = (key + XKB_KEYS).into();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let (serial, time) = (SERIAL_COUNTER.next_serial(), self.input_time());
@@ -479,7 +480,7 @@ impl State {
             }
             self.look_at_layout();
             self.look_at_num_lock();
-            return;
+            return false;
         }
         if pressed {
             self.typing_ends();
@@ -498,6 +499,7 @@ impl State {
         if let Some(((sym, modifiers), _)) = typed.filter(|_| !ended) {
             self.borrowed_key(code, sym, modifiers, pressed);
         }
+        ended
     }
 
     /// The surface that has the keyboard.

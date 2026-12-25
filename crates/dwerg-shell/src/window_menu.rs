@@ -6,7 +6,6 @@ use dwerg_ui::gpui::{App, AppContext, Context, Entity, SharedString, Window, px}
 use nd_adwaita::shell::MENU_RADIUS;
 
 use crate::{
-    look::Look,
     menu::{self, Menu, Row, Sheet},
     model::{Desktop, MenuOf, WindowAction, WindowState},
     surface::{Placement, Role, State, Surface, SurfaceEvent, SurfaceOptions, open_surface},
@@ -35,7 +34,7 @@ impl WindowMenu {
         let Some(sections) = sections(asked, desktop, cx) else { return Ok(()) };
         let room = desktop.read(cx).outputs.values().map(|output| output.size.1 - FREE).min().unwrap_or_default();
         let sheet = near.window().update(cx, |_, window, cx| {
-            Sheet::new(sections, Look::of(cx).desktop.on(window), px(room as f32), window)
+            Sheet::new(sections, |look| &look.desktop, Box::new(move |_| px(room as f32)), window, cx)
         })?;
         let options = SurfaceOptions { role: Role::Popup, name: "window-menu", display: None, size: sheet.size() };
         let (closes, gone) = (cx.weak_entity(), cx.weak_entity());

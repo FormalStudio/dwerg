@@ -21,7 +21,7 @@ use nd_adwaita::{
     shell::MENU_RADIUS,
 };
 
-use crate::surface;
+use crate::{look::Look, surface};
 
 /// One thing that a menu offers.
 #[derive(Clone)]
@@ -49,8 +49,7 @@ pub struct Place {
     pub parent: AnyWindowHandle,
     /// What it is for, in that window. The menu is over it.
     pub over: Bounds<Pixels>,
-    /// The most height it can have. A longer one scrolls.
-    pub room: Pixels,
+    pub room: Room,
 }
 
 /// Between a menu and what it is for.
@@ -66,6 +65,9 @@ const NARROWEST: f32 = 220.;
 /// How strong a row is that can not be chosen.
 const FAINT: f32 = 0.5;
 
+/// The most height that a menu can have in a style. A longer one scrolls.
+pub type Room = Box<dyn Fn(&Style) -> Pixels>;
+
 /// How a menu goes away.
 pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -73,28 +75,23 @@ pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 pub struct Sheet {
     /// The rows, with nothing for each line between two sections.
     lines: Vec<Option<Row>>,
+    room: Room,
+    of: fn(&Look) -> &Style,
     size: Size<Pixels>,
     style: Style,
 }
 
 impl Sheet {
-    /// Measured with the letters of a window, and no higher than there is room for.
-    pub fn new(sections: Vec<Vec<Row>>, style: Style, room: Pixels, window: &Window) -> Self {
+    /// In one of the shell's styles, measured with the letters of a window, and no higher than there is room for.
+    pub fn new(sections: Vec<Vec<Row>>, of: fn(&Look) -> &Style, room: Room, window: &Window, cx: &App) -> Self {
+        let style = of(Look::of(cx)).on(window);
         let mut lines = Vec::new();
         for section in sections.into_iter().filter(|section| !section.is_empty()) {
             lines.extend((!lines.is_empty()).then_some(None));
             lines.extend(section.into_iter().map(Some));
         }
-        let widest = lines
-            .iter()
-            .flatten()
-            .map(|row| style.text_width(&row.label, Type::Body, window))
-            .fold(px(0.), Pixels::max);
-        let mark = if has_marks(&lines) { COLUMN } else { px(0.) };
-        let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2. + mark;
-        let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
-        let height = height(&heights(&lines, &style), room - around(&style)) + around(&style);
-        Self { lines, size: size(width.ceil(), height.ceil()), style }
+        let size = measure(&lines, room(&style), &style, window);
+        Self { lines, room, of, size, style }
     }
 
     /// How large the menu is.
@@ -113,6 +110,8 @@ pub struct Menu {
     /// The rows, with nothing for each line between two sections.
     lines: Vec<Option<Row>>,
     name: SharedString,
+    room: Room,
+    of: fn(&Look) -> &Style,
     style: Style,
     size: Size<Pixels>,
     /// What is round it in its window, for a shadow of its own.
@@ -131,17 +130,17 @@ pub struct Menu {
     scroll: ScrollHandle,
 }
 
-/// Opens a menu. After a key its first row is the one in use, after a press none.
+/// Opens a menu in one of the shell's styles. After a key its first row is the one in use, after a press none.
 pub fn open(
     place: Place,
     name: SharedString,
     sections: Vec<Vec<Row>>,
-    style: &Style,
+    of: fn(&Look) -> &Style,
     by_key: bool,
     window: &Window,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<Menu>> {
-    let sheet = Sheet::new(sections, style.on(window), place.room, window);
+    let sheet = Sheet::new(sections, of, place.room, window, cx);
     let kind = WindowKind::AnchoredPopup(PopupOptions {
         parent: place.parent,
         anchor_rect: place.over,
@@ -151,7 +150,7 @@ pub fn open(
         offset: point(px(0.), SHADOW - GAP),
         grab: true,
     });
-    let options = WindowOptions { focus: true, ..surface::window(kind, sheet.size + size(SHADOW * 2., SHADOW * 2.)) };
+    let options = WindowOptions { focus: true, ..surface::window(kind, with_margin(sheet.size, SHADOW)) };
     cx.open_window(options, |window, cx| {
         let close: Close = Rc::new(|window, _| window.remove_window());
         cx.new(|cx| Menu::new(sheet, name, SHADOW, close, by_key, window, cx))
@@ -160,6 +159,21 @@ pub fn open(
 
 fn can_be_chosen(line: &Option<Row>) -> bool {
     line.as_ref().is_some_and(|row| row.enabled)
+}
+
+/// The size of a menu with these lines.
+fn measure(lines: &[Option<Row>], room: Pixels, style: &Style, window: &Window) -> Size<Pixels> {
+    let widest =
+        lines.iter().flatten().map(|row| style.text_width(&row.label, Type::Body, window)).fold(px(0.), Pixels::max);
+    let mark = if has_marks(lines) { COLUMN } else { px(0.) };
+    let beside = (ROW.width + PADDING + style.shell.look.grid.hair()) * 2. + mark;
+    let width = (widest.ceil() + beside).clamp(style.em(NARROWEST), style.em(WIDEST));
+    let height = height(&heights(lines, style), room - around(style)) + around(style);
+    size(width.ceil(), height.ceil())
+}
+
+fn with_margin(menu: Size<Pixels>, margin: Pixels) -> Size<Pixels> {
+    menu + size(margin * 2., margin * 2.)
 }
 
 /// Where each line ends, from the top of the first.
@@ -195,13 +209,16 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Sheet { lines, size, style } = sheet;
+        let Sheet { lines, room, of, size, style } = sheet;
         let first = lines.iter().position(can_be_chosen).filter(|_| by_key);
+        cx.observe_global_in::<Look>(window, Self::follow).detach();
         let mut menu = Self {
             focus: lines.iter().map(|_| cx.focus_handle()).collect(),
             all: cx.focus_handle(),
             lines,
             name,
+            room,
+            of,
             style,
             size,
             margin,
@@ -214,6 +231,16 @@ impl Menu {
         };
         menu.go(first, window, cx);
         menu
+    }
+
+    /// Becomes one of the shell's new look.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.style = (self.of)(Look::of(cx)).on(window);
+        self.size = measure(&self.lines, (self.room)(&self.style), &self.style, window);
+        self.jumps = true;
+        window.resize(with_margin(self.size, self.margin));
+        self.reveal();
+        cx.notify();
     }
 
     fn go(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
