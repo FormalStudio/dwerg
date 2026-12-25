@@ -188,6 +188,7 @@ fn super_with_anything_else_is_no_tap() {
     };
     while_down("Ctrl", CTRL);
     while_down("the other Super", RIGHT_SUPER);
+    held("the other Super, twice", &|| (0..2).for_each(|_| press(&desk, &[RIGHT_SUPER])));
     desk.control(&Command::Button { code: LEFT, pressed: true });
     press(&desk, &[SUPER]);
     desk.control(&Command::Button { code: LEFT, pressed: false });
