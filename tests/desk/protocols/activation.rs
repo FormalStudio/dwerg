@@ -17,6 +17,7 @@ use crate::input::{
     hotkeys::{F9, NONE, SYM_F9, wants},
     typed::{keyboard, types},
 };
+use crate::protocols::paste::Picker;
 use crate::windows::{
     BLUE, GREEN, LEFT, RED, app, click,
     client::{App, Window},
@@ -51,7 +52,7 @@ fn two_on(displays: &[&str]) -> Two {
     Two { desk, shell, model, first, second, windows, toplevels }
 }
 
-fn token(app: &mut App, serial: Option<u32>) -> String {
+pub fn token(app: &mut App, serial: Option<u32>) -> String {
     let token = app.bind::<XdgActivationV1>().get_activation_token(&app.handle, ());
     if let Some(serial) = serial {
         token.set_serial(serial, &app.seat);
@@ -890,4 +891,43 @@ fn the_serial_of_a_key_that_a_program_typed_brings_nothing_to_the_front() {
     let own = token(&mut two.second, Some(typed));
     activate(&mut two.second, &own, &second);
     assert_eq!(two.state(), (1, vec![2]));
+}
+
+#[test]
+fn a_button_of_the_focused_app_opens_the_picker_once_for_each_press() {
+    let mut two = two();
+    let mut picker = Picker::new(&two.desk);
+    click(&two.desk, 50., 150.);
+    two.first.sync();
+    let serial = Two::press_serial(&two.first);
+    let tokens = [Some(serial), Some(serial), None].map(|serial| token(&mut two.first, serial));
+    assert!(!picker.opens_with(&two.desk, &tokens[2]), "it is of no press");
+    assert!(!picker.opens_with(&two.desk, "made-up"));
+    assert!(picker.opens_with(&two.desk, &tokens[0]));
+    assert_eq!(picker.commit("x"), "Committed { way: Value(Pasted) }");
+    picker.close();
+    assert!(!picker.opens_with(&two.desk, &tokens[1]), "the press has had its popup");
+    // A token of the next one does it again.
+    click(&two.desk, 50., 150.);
+    two.first.sync();
+    let serial = Two::press_serial(&two.first);
+    let next = token(&mut two.first, Some(serial));
+    assert!(picker.opens_with(&two.desk, &next));
+}
+
+#[test]
+fn no_app_opens_the_picker_over_another_or_after_the_user_went_on() {
+    let mut two = two();
+    let mut picker = Picker::new(&two.desk);
+    click(&two.desk, 50., 150.);
+    two.first.sync();
+    let serial = Two::press_serial(&two.first);
+    let old = token(&mut two.first, Some(serial));
+    let kept = token(&mut two.first, Some(serial));
+    for pressed in [true, false] {
+        two.desk.control(&Command::Key { code: 30, pressed });
+    }
+    assert!(!picker.opens_with(&two.desk, &old), "the user has typed since");
+    click(&two.desk, 350., 150.);
+    assert!(!picker.opens_with(&two.desk, &kept), "another app has the focus");
 }

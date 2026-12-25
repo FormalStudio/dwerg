@@ -319,6 +319,17 @@ pub fn activation_token(app_id: &str, cx: &mut App, then: impl FnOnce(Option<Str
     }
 }
 
+/// Opens a popup of the shell for an app that hands over this token. Whether it opens is for the compositor to say, which
+/// knows the press that the token is of.
+pub fn open_for_app(surface: &Surface, token: String, cx: &mut App) {
+    let link = cx.default_global::<Link>().clone();
+    let shared = link.0.borrow();
+    if let Some(activation) = shared.wayland.as_ref().and_then(|wayland| wayland.activation.as_ref()) {
+        activation.activate(token, &surface.surface);
+        wayland_flush(activation);
+    }
+}
+
 /// GPUI flushes what its own windows send. A request made outside of one waits for the next time without this.
 pub(crate) fn wayland_flush(object: &impl Proxy) {
     if let Some(backend) = object.backend().upgrade() {

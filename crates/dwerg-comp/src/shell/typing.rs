@@ -3,7 +3,10 @@
 
 use std::{ffi::OsStr, time::Duration};
 
-use dwerg_protocol::server::dwerg_input_method_v1::{self, DwergInputMethodV1, KeyState, Modifiers, Purpose, Way};
+use dwerg_protocol::server::{
+    dwerg_input_method_v1::{self, DwergInputMethodV1, KeyState, Modifiers, Purpose, Way},
+    dwerg_surface_v1::Reason,
+};
 use smithay::{
     input::keyboard::{
         Keycode, Keysym, ModifiersState,
@@ -11,9 +14,11 @@ use smithay::{
     },
     reexports::{
         wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::ContentHint,
-        wayland_server::{Client, DataInit, DisplayHandle, backend::ClientId, protocol::wl_surface::WlSurface},
+        wayland_server::{
+            Client, DataInit, DisplayHandle, Resource, backend::ClientId, protocol::wl_surface::WlSurface,
+        },
     },
-    wayland::Dispatch2,
+    wayland::{Dispatch2, xdg_activation::XdgActivationTokenData},
 };
 
 use crate::{State, TimerId};
@@ -195,6 +200,19 @@ impl State {
         typing.object.field(field.0.into(), field.1);
         if let Some(compose) = &mut self.shell.keys.compose {
             compose.reset();
+        }
+    }
+
+    /// A button of the focused app asks for a popup that types into it. Only the user's last press or key opens one, and one
+    /// time, so that an app can only answer them.
+    pub(crate) fn open_for_app(&mut self, surface: &WlSurface, token: &XdgActivationTokenData) {
+        let of = |s: &super::RoleSurface| s.surface == *surface && s.typing.is_some() && !s.open;
+        let Some(i) = self.shell.surfaces.iter().position(of) else { return };
+        let Some((client, (serial, _))) = token.client_id.as_ref().zip(token.serial.as_ref()) else { return };
+        let focus = self.keyboard_focus().and_then(|focus| focus.client());
+        if focus.is_some_and(|focus| focus.id() == *client) && self.take_press_for_menu(client, *serial) {
+            self.shell_was_used();
+            self.set_open(i, true, Reason::Key);
         }
     }
 

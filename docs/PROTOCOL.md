@@ -144,7 +144,7 @@ outline is not known. How a carried thing looks and moves is in [`design/drag-an
 Only a `popup` can, after `get_input_method`, and that is for the emoji picker. It opens at the caret, or in the middle of the focused
 window without one. From `opened` it borrows the keyboard: the app keeps its focus, its caret and its selection. The shell gets each key with
 its text and the compositor repeats them. `commit` types through text-input, or pastes where there is none, and says which. An app that owns the clipboard would paste its own
-copy, so it gets the text as keys. Without a window the text is copied. When nothing took it, because
+copy, so it gets the text as keys, and so does an X11 app. Without a window the text is copied. When nothing took it, because
 the keyboard is not at the app any more, the answer is `not_delivered` and the text is nowhere, not on the clipboard either. `take_back`
 removes the last commit, back to when the popup opened.
 

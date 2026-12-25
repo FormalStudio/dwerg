@@ -491,8 +491,8 @@ impl State {
         pressed.is_some_and(|pressed| serial.is_no_older_than(&pressed.first))
     }
 
-    /// Whether a client can have the menu of its window for the press of this serial, which is the last one and good for one
-    /// menu.
+    /// Whether a client can have the menu of its window for the press of this serial, or a popup of the shell that types into
+    /// it. That is the last press, and good for one of them.
     pub(crate) fn take_press_for_menu(&mut self, client: &ClientId, serial: Serial) -> bool {
         let pressed = self.seats.pressed.as_mut().filter(|pressed| pressed.clients.contains(client));
         let fits =

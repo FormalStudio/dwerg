@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, rc::Rc};
 
+use dwerg_services::asked::Asks;
 use dwerg_settings::Settings;
 use dwerg_ui::gpui::{App, AppContext, Context, DisplayId, Entity};
 
@@ -87,7 +88,33 @@ impl Shell {
             asked.update(cx, |shell, cx| shell.open_desktop_menu(*of, cx));
         })
         .detach();
+        Self::hear_apps(&shell, cx);
         shell
+    }
+
+    /// Does what apps ask for on the bus.
+    fn hear_apps(shell: &Entity<Self>, cx: &mut App) {
+        let shell = shell.downgrade();
+        cx.spawn(async move |cx| {
+            let heard = async {
+                let mut asks = Asks::start().await?;
+                while let Some(token) = asks.next().await? {
+                    let open = |shell: &mut Self, cx: &mut Context<Self>| {
+                        if let Some(emoji) = &shell.emoji {
+                            emoji.update(cx, |emoji, cx| emoji.open_for_app(token, cx));
+                        }
+                    };
+                    if shell.update(cx, open).is_err() {
+                        break;
+                    }
+                }
+                anyhow::Ok(())
+            };
+            if let Err(error) = heard.await {
+                tracing::warn!("no app can open the emoji picker: {error}");
+            }
+        })
+        .detach();
     }
 
     fn open_desktop_menu(&self, MenuOfDesktop(of): MenuOfDesktop, cx: &mut App) {

@@ -10,7 +10,10 @@ use wayland_client::{
     Proxy,
     protocol::{wl_data_device::WlDataDevice, wl_keyboard::WlKeyboard},
 };
-use wayland_protocols::ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1;
+use wayland_protocols::{
+    ext::data_control::v1::client::ext_data_control_manager_v1::ExtDataControlManagerV1,
+    xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1,
+};
 
 use super::clipboard::{TEXT, offered, paste, source, with_clipboard};
 use crate::windows::{
@@ -48,6 +51,13 @@ impl Picker {
     pub fn open(&mut self, desk: &Desk) {
         desk.control(&Command::Toggle { name: "emoji-picker".into() });
         self.shell.sync();
+    }
+
+    /// Opens it with the token of an app, and says whether it did.
+    pub fn opens_with(&mut self, desk: &Desk, token: &str) -> bool {
+        self.shell.bind::<XdgActivationV1>().activate(token.into(), &self.part.surface);
+        self.shell.sync();
+        desk.report().surfaces.iter().any(|surface| surface.name == "emoji-picker" && surface.open)
     }
 
     pub fn close(&mut self) {

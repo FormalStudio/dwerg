@@ -23,7 +23,7 @@ use crate::{
     model::Desktop,
     surface::{
         InputMethod, KeyState, Modifiers, Placement, Purpose, Role, State, Surface, SurfaceEvent, SurfaceOptions,
-        TypingEvent, Way, open_surface,
+        TypingEvent, Way, open_for_app, open_surface,
     },
 };
 use habits::Habits;
@@ -202,6 +202,13 @@ impl Picker {
                 tracing::debug!("the emoji picker is gone: {error}");
             }
         });
+    }
+
+    /// Opens for a button of an app, if the user pressed that.
+    pub fn open_for_app(&self, token: String, cx: &mut App) {
+        if let Some(surface) = &self.surface {
+            open_for_app(surface, token, cx);
+        }
     }
 
     fn close(&self) {
