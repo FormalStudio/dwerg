@@ -19,7 +19,7 @@ use crate::{
     bus::{Bus, Buses, Teller},
     desktop::DesktopState,
     fifo::Fifo,
-    frame::Frames,
+    frame::{Frames, Log},
     input::Input,
     layers::Layers,
     lock::Lock,
@@ -291,6 +291,7 @@ impl Compositor {
 impl State {
     /// The end of a turn of the event loop.
     fn flush(&mut self) {
+        self.frames.log.iter_mut().for_each(Log::turn_ends);
         self.look_below_pointer();
         self.tell_names();
         self.tell_lists();

@@ -10,8 +10,6 @@ use crate::State;
 const SYSTEM: &str = "/etc/X11/xorg.conf.d/00-keyboard.conf";
 /// The bar has room for so many letters.
 const SHORT: usize = 3;
-/// As many as XKB takes.
-const MOST_LAYOUTS: usize = 4;
 
 /// A keymap in XKB's words. Nothing in it is XKB's own default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,7 +94,7 @@ impl State {
         let mut layouts = Vec::new();
         for KeyboardLayout { layout, variant } in &settings.layouts {
             let layout = (layout.clone(), variant.clone());
-            if layouts.len() < MOST_LAYOUTS && !layouts.contains(&layout) {
+            if layouts.len() < KeyboardLayout::MOST && !layouts.contains(&layout) {
                 layouts.push(layout);
             }
         }
