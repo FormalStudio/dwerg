@@ -1,0 +1,251 @@
+//! X11 apps.
+
+mod client;
+mod faults;
+
+use client::{Place, X11App, x11_app};
+use dwerg_comp::control::Command;
+use dwerg_test::Desk;
+use x11rb::protocol::{
+    Event,
+    xproto::{AtomEnum, ConfigureWindowAux, ConnectionExt as _},
+};
+
+use crate::windows::{BLUE, GREEN, LEFT, RED, app, ms, rgba, window_at};
+
+const KEY_A: u32 = 30;
+/// The words of `WM_STATE`.
+const ICONIC: u32 = 3;
+
+fn pointer(desk: &Desk, x: f64, y: f64) {
+    desk.control(&Command::Pointer { x, y });
+}
+
+fn button(desk: &Desk, pressed: bool) {
+    desk.control(&Command::Button { code: LEFT, pressed });
+}
+
+fn click(desk: &Desk, x: f64, y: f64) {
+    pointer(desk, x, y);
+    button(desk, true);
+    button(desk, false);
+    desk.settle();
+}
+
+fn key(desk: &Desk, code: u32) {
+    for pressed in [true, false] {
+        desk.control(&Command::Key { code, pressed });
+    }
+    desk.settle();
+}
+
+/// The number that the layout has for a window.
+fn number(desk: &Desk, title: &str) -> Option<u32> {
+    desk.report().windows.into_iter().find(|(.., of)| of == title).map(|(id, ..)| id)
+}
+
+/// Where a window is on the desktop at rest, once it is there.
+fn place(desk: &Desk, title: &str) -> Place {
+    let report = desk.until(title, |report| report.windows.iter().any(|(.., of)| of == title));
+    let (id, ..) = report.windows.iter().find(|(.., of)| of == title).unwrap();
+    let (_, [x, y, width, height]) = report.places.iter().find(|(of, _)| of == id).unwrap();
+    (*x as i16, *y as i16, *width as u16, *height as u16)
+}
+
+/// Shows a window and waits for the end of its motion.
+fn open(desk: &Desk, app: &X11App, window: u32, title: &str) -> Place {
+    app.show(window);
+    place(desk, title);
+    desk.advance(ms(1000));
+    place(desk, title)
+}
+
+/// Left, top, width and height of all pixels of a colour.
+fn seen(desk: &Desk, color: u32) -> Option<[f64; 4]> {
+    desk.frame();
+    desk.capture(1).bounds(rgba(color))
+}
+
+fn floats((x, y, width, height): Place) -> [f64; 4] {
+    [x.into(), y.into(), width.into(), height.into()]
+}
+
+fn at(x: i32, y: i32) -> ConfigureWindowAux {
+    ConfigureWindowAux::new().x(x).y(y)
+}
+
+#[test]
+fn a_window_opens_where_there_is_room_or_where_its_app_wants_it() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("anywhere", (0, 0, 200, 100), BLUE);
+    let is = open(&desk, &app, window, "anywhere");
+    assert_eq!((is.2, is.3), (200, 100));
+    assert_ne!((is.0, is.1), (0, 0), "it has said nothing of a place");
+    assert_eq!((seen(&desk, BLUE), app.place(window)), (Some(floats(is)), is));
+
+    let asks = app.window("asks", (0, 0, 120, 80), GREEN);
+    app.configure(asks, &at(31, 400));
+    assert_eq!(open(&desk, &app, asks, "asks"), (31, 400, 120, 80));
+    let hints = app.window("hints", (500, 57, 120, 80), RED);
+    // The user has chosen the place.
+    app.numbers(hints, AtomEnum::WM_NORMAL_HINTS.into(), AtomEnum::WM_SIZE_HINTS, &[&[1][..], &[0; 17]].concat());
+    assert_eq!(open(&desk, &app, hints, "hints"), (500, 57, 120, 80));
+    assert_eq!((seen(&desk, RED), app.place(hints)), (Some([500., 57., 120., 80.]), (500, 57, 120, 80)));
+}
+
+#[test]
+fn the_window_in_use_has_the_keyboard_and_no_other() {
+    let desk = Desk::start(&["800x600"]);
+    let (app, mut other) = (x11_app(&desk), app(&desk));
+    let [one, two] = [("one", 20, BLUE), ("two", 300, GREEN)].map(|(title, x, color)| {
+        let window = app.window(title, (0, 0, 200, 200), color);
+        app.configure(window, &at(x, 100));
+        open(&desk, &app, window, title);
+        window
+    });
+    let _wayland = window_at(&desk, &mut other, "wayland", (550., 100.), (200, 200), RED);
+    desk.advance(ms(1000));
+    let typed = |x: f64| {
+        click(&desk, x, 200.);
+        app.events();
+        key(&desk, KEY_A);
+        let keys = app.events().into_iter().filter_map(|event| match event {
+            Event::KeyPress(key) => Some((key.event, key.detail)),
+            _ => None,
+        });
+        keys.collect::<Vec<_>>()
+    };
+    let code = KEY_A as u8 + 8;
+    assert_eq!(typed(100.), [(one, code)]);
+    assert!(app.is(one, "_NET_WM_STATE_FOCUSED") && !app.is(two, "_NET_WM_STATE_FOCUSED"));
+    assert_eq!(app.property(app.root, "_NET_ACTIVE_WINDOW"), [one]);
+    assert_eq!(typed(400.), [(two, code)]);
+    assert_eq!(typed(650.), [], "a Wayland window is in use");
+    let focus = app.connection.get_input_focus().unwrap().reply().unwrap().focus;
+    assert!(focus != one && focus != two);
+}
+
+#[test]
+fn a_window_moves_and_resizes_by_its_app_and_by_the_hand() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("it", (0, 0, 200, 100), BLUE);
+    app.configure(window, &at(100, 100));
+    open(&desk, &app, window, "it");
+    let is = |place: Place| {
+        desk.advance(ms(500));
+        assert_eq!((self::place(&desk, "it"), app.place(window)), (place, place));
+        assert_eq!(seen(&desk, BLUE), Some(floats(place)));
+    };
+    app.configure(window, &at(150, 120));
+    is((150, 120, 200, 100));
+    app.configure(window, &at(50, 60).width(300).height(240));
+    is((50, 60, 300, 240));
+
+    let drag = |direction: u32, (x, y): (f64, f64), by: (f64, f64)| {
+        pointer(&desk, x, y);
+        button(&desk, true);
+        app.sync();
+        app.connection.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+        app.ask(window, "_NET_WM_MOVERESIZE", [x as u32, y as u32, direction, 1, 1]);
+        for part in [0.5, 1.] {
+            pointer(&desk, x + by.0 * part, y + by.1 * part);
+            desk.advance(ms(50));
+        }
+        button(&desk, false);
+    };
+    drag(8, (100., 100.), (200., 70.));
+    is((250, 130, 300, 240));
+    drag(4, (549., 369.), (40., -30.));
+    is((250, 130, 340, 210));
+}
+
+#[test]
+fn a_window_is_maximised_fullscreen_minimised_and_closed() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("it", (0, 0, 200, 100), BLUE);
+    app.atoms(window, "WM_PROTOCOLS", &["WM_DELETE_WINDOW"]);
+    let free = open(&desk, &app, window, "it");
+    const BOTH: [&str; 2] = ["_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ"];
+    const FULL: [&str; 2] = ["_NET_WM_STATE_FULLSCREEN", ""];
+    let all = (0, 0, 800, 600);
+    for state in [BOTH, FULL] {
+        for (on, place) in [(true, all), (false, free)] {
+            app.ask_state(window, on, state);
+            desk.advance(ms(1000));
+            assert_eq!((self::place(&desk, "it"), app.place(window)), (place, place), "{state:?} {on}");
+            assert_eq!((app.is(window, state[0]), seen(&desk, BLUE)), (on, Some(floats(place))), "{state:?} {on}");
+        }
+    }
+    app.ask(window, "WM_CHANGE_STATE", [ICONIC, 0, 0, 0, 0]);
+    desk.advance(ms(1000));
+    assert_eq!(seen(&desk, BLUE), None);
+    assert!(app.is(window, "_NET_WM_STATE_HIDDEN"));
+    app.ask(window, "_NET_ACTIVE_WINDOW", [1, 0, 0, 0, 0]);
+    desk.advance(ms(1000));
+    assert_eq!(seen(&desk, BLUE), Some(floats(free)));
+    assert!(!app.is(window, "_NET_WM_STATE_HIDDEN"));
+
+    app.events();
+    desk.control(&Command::Settings { toml: "[keys]\nclose = [\"Super+x\"]".into() });
+    for pressed in [true, false] {
+        for code in [125, 45] {
+            desk.control(&Command::Key { code, pressed });
+        }
+    }
+    desk.settle();
+    let closes = |event: &Event| matches!(event, Event::ClientMessage(it) if it.data.as_data32()[0] == app.atom("WM_DELETE_WINDOW"));
+    assert!(app.events().iter().any(closes), "it was not asked to close");
+    app.connection.destroy_window(window).unwrap();
+    app.sync();
+    desk.advance(ms(1000));
+    assert_eq!((number(&desk, "it"), seen(&desk, BLUE)), (None, None));
+}
+
+/// What opens a window by itself is told where it is and comes over what is there, a fullscreen window too.
+#[test]
+fn a_menu_is_where_its_app_puts_it_and_leaves_the_keyboard() {
+    let desk = Desk::start(&["800x600"]);
+    let app = x11_app(&desk);
+    let window = app.window("it", (0, 0, 200, 100), BLUE);
+    open(&desk, &app, window, "it");
+    app.ask_state(window, true, ["_NET_WM_STATE_FULLSCREEN", ""]);
+    desk.advance(ms(1000));
+    for corner in [(0, 0, 90, 70), (710, 530, 90, 70), (333, 211, 90, 70)] {
+        let menu = app.menu("menu", corner, GREEN);
+        desk.until("the menu is there", |_| desk.capture(1).bounds(rgba(GREEN)) == Some(floats(corner)));
+        app.events();
+        click(&desk, f64::from(corner.0) + 5., f64::from(corner.1) + 5.);
+        key(&desk, KEY_A);
+        let events = app.events();
+        let pressed = events.iter().find_map(|event| match event {
+            Event::ButtonPress(press) => Some((press.event, press.event_x, press.event_y, press.root_x, press.root_y)),
+            _ => None,
+        });
+        assert_eq!(pressed, Some((menu, 5, 5, corner.0 + 5, corner.1 + 5)));
+        assert!(events.iter().any(|event| matches!(event, Event::KeyPress(key) if key.event == window)));
+        app.configure(menu, &at(20, 30));
+        assert_eq!(seen(&desk, GREEN), Some([20., 30., 90., 70.]), "it moves itself");
+        app.configure(menu, &at(40, 50).width(60));
+        desk.until("it has moved with another size", |_| {
+            desk.capture(1).bounds(rgba(GREEN)) == Some([40., 50., 60., 70.])
+        });
+        app.connection.destroy_window(menu).unwrap();
+        app.sync();
+        desk.until("the menu is gone", |_| desk.capture(1).bounds(rgba(GREEN)).is_none());
+    }
+}
+
+#[test]
+fn apps_hear_of_the_displays_and_of_what_is_free() {
+    let desk = Desk::start(&["800x600", "640x480"]);
+    let app = x11_app(&desk);
+    app.sync();
+    desk.frame();
+    let root = |name: &str| app.property(app.root, name);
+    assert_eq!(root("_NET_WORKAREA"), [0, 0, 1440, 600]);
+    assert_eq!(root("_GTK_WORKAREAS_D0"), [0, 0, 800, 600, 800, 0, 640, 480]);
+    assert_eq!((root("_NET_NUMBER_OF_DESKTOPS"), root("_NET_CURRENT_DESKTOP")), (vec![1], vec![0]));
+}

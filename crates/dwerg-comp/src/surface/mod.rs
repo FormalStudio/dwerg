@@ -37,6 +37,7 @@ use smithay::{
         shm::{ShmHandler, ShmState, with_buffer_contents},
         viewporter::ViewporterState,
     },
+    xwayland::XWaylandClientData,
 };
 
 use self::upload::{Piece, few};
@@ -645,9 +646,10 @@ impl CompositorHandler for State {
         &mut self.surfaces.compositor
     }
 
-    #[expect(clippy::expect_used, reason = "every client is inserted by insert_client, with this data")]
+    #[expect(clippy::expect_used, reason = "every client is inserted by insert_client or is Xwayland")]
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().expect("a client without data").compositor
+        let own = client.get_data::<ClientState>().map(|data| &data.compositor);
+        own.or_else(|| Some(&client.get_data::<XWaylandClientData>()?.compositor_state)).expect("a client without data")
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
@@ -706,6 +708,7 @@ impl CompositorHandler for State {
         self.forget_waits(surface);
         self.forget_turns(surface);
         self.shell_surface_lost(surface);
+        self.x11_surface_lost(surface);
         self.window_surface_lost(surface);
         if let Some(id) = self.xdg.window(surface) {
             self.window_closes(id, surface);

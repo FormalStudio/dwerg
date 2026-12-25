@@ -117,6 +117,8 @@ impl State {
             // One in a window of the session is not the user's desktop, whose settings its shell would change.
             command.env_remove("XDG_CURRENT_DESKTOP");
         }
+        // For the apps that it starts.
+        self.x11.give_display(&mut command);
         let (mut child, ours) = process::start_client(&mut command, &shell.display)?;
         // One that ends unheard would never be started again.
         if let Err(error) = self.when_ended(child.id(), Self::shell_ended) {

@@ -40,6 +40,7 @@ wayland-protocols-wlr = { workspace = true, features = ["client"] }
 [dev-dependencies]
 libc.workspace = true
 dwerg-settings.workspace = true
+x11rb.workspace = true
 
 [lints]
 workspace = true

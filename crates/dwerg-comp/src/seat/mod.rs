@@ -53,7 +53,7 @@ pub(crate) struct Pressed {
     /// Those that heard of it. None when it was the empty desktop, and several for a hotkey that they all have.
     pub clients: Vec<ClientId>,
     pub first: Serial,
-    last: Serial,
+    pub last: Serial,
     /// No menu of a window has opened for it yet.
     opens_menu: bool,
 }
@@ -652,6 +652,7 @@ impl SeatHandler for State {
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
         self.offer_selections(seat, focused);
+        self.x11_focus(focused);
     }
 
     fn led_state_changed(&mut self, _: &Seat<Self>, state: LedState) {

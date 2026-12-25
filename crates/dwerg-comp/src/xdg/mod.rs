@@ -5,10 +5,12 @@
 
 mod decoration;
 mod popup;
+mod x11;
 
-#[cfg(feature = "test-control")]
-use std::collections::BTreeSet;
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use dwerg_layout::{Command, Edges, NewWindow, OutputId, Point, Rect, Size, WindowId, WindowState};
 use smithay::{
@@ -19,7 +21,7 @@ use smithay::{
             protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface},
         },
     },
-    utils::Serial,
+    utils::{SERIAL_COUNTER, Serial},
     wayland::{
         compositor::with_states,
         shell::xdg::{
@@ -35,10 +37,53 @@ use crate::{
     shell_process::hang::xdg_shell,
     surface::geometry,
     wm::{asked::Opens, rules::Video},
+    x11::Said,
 };
 
+/// What a window is for its app.
+enum Toplevel {
+    Xdg(ToplevelSurface),
+    X11(X11Window),
+}
+
+/// A window of X11, without a handle to it.
+struct X11Window {
+    surface: WlSurface,
+    /// Its number in X11.
+    number: u32,
+    said: Said,
+    limits: Limits,
+    /// Where it has gone and with which size, until its picture has that.
+    next: Option<Rect>,
+}
+
+/// How large an X11 window can be, and how wide the shadow is that it draws around itself: left, top, right and below.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Limits {
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    pub shadow: [i32; 4],
+}
+
+impl Toplevel {
+    fn wl_surface(&self) -> &WlSurface {
+        match self {
+            Self::Xdg(toplevel) => toplevel.wl_surface(),
+            Self::X11(window) => &window.surface,
+        }
+    }
+
+    fn xdg(&self) -> Option<&ToplevelSurface> {
+        if let Self::Xdg(toplevel) = self { Some(toplevel) } else { None }
+    }
+
+    fn x11(&self) -> Option<&X11Window> {
+        if let Self::X11(window) = self { Some(window) } else { None }
+    }
+}
+
 struct Entry {
-    toplevel: ToplevelSurface,
+    toplevel: Toplevel,
     /// It had a picture, so the layout knows it.
     mapped: bool,
     /// What it asked to be, and the output it asked for, before the layout knew it.
@@ -87,8 +132,7 @@ pub struct Xdg {
     _dialogs: XdgDialogState,
     #[cfg(feature = "test-control")]
     wishes: BTreeMap<String, Wish>,
-    /// The windows that got their wish. They come and go at once.
-    #[cfg(feature = "test-control")]
+    /// The windows that come and go at once, since they are where they want to be.
     still: BTreeSet<WindowId>,
 }
 
@@ -117,6 +161,27 @@ pub struct Wish {
 }
 
 impl Xdg {
+    fn add(&mut self, toplevel: Toplevel, state: WindowState) -> Option<WindowId> {
+        self.last += 1;
+        let id = WindowId::new(self.last)?;
+        let entry = Entry {
+            toplevel,
+            mapped: false,
+            wanted: (state, None),
+            size: Size::default(),
+            resize: None,
+            sizeless: false,
+            borderless: false,
+            ruled: false,
+            told: [None; 2],
+            video: None,
+            configures: 0,
+            sight: Sight::default(),
+        };
+        self.windows.insert(id, entry);
+        Some(id)
+    }
+
     pub(crate) fn new(display: &DisplayHandle) -> Self {
         Self {
             state: xdg_shell(display),
@@ -128,7 +193,6 @@ impl Xdg {
             _dialogs: XdgDialogState::new::<State>(display),
             #[cfg(feature = "test-control")]
             wishes: BTreeMap::new(),
-            #[cfg(feature = "test-control")]
             still: BTreeSet::new(),
         }
     }
@@ -174,12 +238,16 @@ impl Xdg {
 
     /// The object that its app answers with.
     pub(crate) fn client(&self, window: WindowId) -> Option<ShellClient> {
-        self.windows.get(&window).map(|entry| entry.toplevel.client())
+        self.windows.get(&window)?.toplevel.xdg().map(ToplevelSurface::client)
     }
 
     /// What a window says of itself.
     pub fn info(&self, window: WindowId) -> WindowInfo {
-        let Some(surface) = self.surface(window) else { return WindowInfo::default() };
+        let Some(entry) = self.windows.get(&window) else { return WindowInfo::default() };
+        let surface = match &entry.toplevel {
+            Toplevel::Xdg(toplevel) => toplevel.wl_surface(),
+            Toplevel::X11(window) => return window.said.info.clone(),
+        };
         with_states(surface, |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
             data.map(|data| WindowInfo {
@@ -205,6 +273,9 @@ impl Xdg {
         let Some((entry, asked)) = self.windows.get(&window).and_then(|entry| Some((entry, entry.resize?))) else {
             return false;
         };
+        if let Some(window) = entry.toplevel.x11() {
+            return window.commits_size(whole(entry.size));
+        }
         with_states(entry.toplevel.wl_surface(), |states| {
             let data = states.data_map.get::<XdgToplevelSurfaceData>().and_then(|data| data.lock().ok());
             data.and_then(|data| Some(data.last_acked.as_ref()?.serial.is_no_older_than(&asked))).unwrap_or(false)
@@ -212,20 +283,14 @@ impl Xdg {
     }
 
     /// Whether a window comes and goes at once.
-    #[cfg(feature = "test-control")]
     pub(crate) fn is_still(&self, window: WindowId) -> bool {
         self.still.contains(&window)
     }
 
-    #[cfg(not(feature = "test-control"))]
-    pub(crate) fn is_still(&self, _: WindowId) -> bool {
-        false
-    }
-
     /// Asks a window to close.
     pub fn close(&self, window: WindowId) {
-        if let Some(entry) = self.windows.get(&window) {
-            entry.toplevel.send_close();
+        if let Some(toplevel) = self.windows.get(&window).and_then(|entry| entry.toplevel.xdg()) {
+            toplevel.send_close();
         }
     }
 }
@@ -259,7 +324,14 @@ impl Entry {
             (xdg_toplevel::State::TiledBottom, tiled.bottom),
             (xdg_toplevel::State::Suspended, matches!(self.sight, Sight::Suspended)),
         ];
-        self.toplevel.with_pending_state(|pending| {
+        let Toplevel::Xdg(toplevel) = &self.toplevel else {
+            let resized = whole(size) != whole(self.size);
+            if resized {
+                (self.size, self.resize) = (size, Some(SERIAL_COUNTER.next_serial()));
+            }
+            return;
+        };
+        toplevel.with_pending_state(|pending| {
             for (flag, on) in flags {
                 if on {
                     pending.states.set(flag)
@@ -270,7 +342,7 @@ impl Entry {
             pending.bounds = Some(whole(bounds).into());
         });
         let resized = whole(size) != whole(self.size);
-        if resized || self.toplevel.has_pending_changes() {
+        if resized || toplevel.has_pending_changes() {
             self.send(resized.then_some(size));
         }
     }
@@ -278,8 +350,9 @@ impl Entry {
     /// Sends what is pending, whether or not it is news. `size` when it asks for another one.
     fn send(&mut self, size: Option<Size>) {
         self.size = size.unwrap_or(self.size);
-        self.toplevel.with_pending_state(|pending| pending.size = Some(whole(self.size).into()));
-        let serial = self.toplevel.send_configure();
+        let Toplevel::Xdg(toplevel) = &self.toplevel else { return };
+        toplevel.with_pending_state(|pending| pending.size = Some(whole(self.size).into()));
+        let serial = toplevel.send_configure();
         self.configures += 1;
         if size.is_some() {
             self.resize = Some(serial);
@@ -288,7 +361,15 @@ impl Entry {
 
     /// Whether the picture that was committed last is the answer to the last size it was asked for.
     fn has_answered(&self) -> bool {
-        let answered = self.toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));
+        let toplevel = match &self.toplevel {
+            Toplevel::Xdg(toplevel) => toplevel,
+            // Xwayland draws a window with the size that it was given.
+            Toplevel::X11(window) => {
+                let is = geometry(&window.surface).is_some_and(|is| whole(is.size()) == whole(self.size));
+                return self.resize.is_none() || is;
+            }
+        };
+        let answered = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|acked| acked.serial));
         self.resize.is_none_or(|asked| answered.is_some_and(|answered| answered.is_no_older_than(&asked)))
     }
 }
@@ -328,17 +409,21 @@ impl State {
     /// Handles a commit in the tree of a window.
     pub(crate) fn commit_window(&mut self, root: &WlSurface) {
         let Some(id) = self.xdg.window(root) else { return };
+        self.fit_x11_window(id);
         let (geometry, (min_size, max_size)) = (geometry(root), limits(root));
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         if max_size.is_some_and(|max| max.width < min_size.width || max.height < min_size.height) {
             let error = xdg_toplevel::Error::InvalidSize;
-            return entry.toplevel.xdg_toplevel().post_error(error, "the smallest size is over the largest");
+            if let Some(toplevel) = entry.toplevel.xdg() {
+                toplevel.xdg_toplevel().post_error(error, "the smallest size is over the largest");
+            }
+            return;
         }
         let Some(geometry) = geometry else {
             if std::mem::take(&mut entry.mapped) {
                 entry.wanted = Default::default();
                 self.unmap_window(id, root);
-            } else if !entry.toplevel.is_initial_configure_sent() {
+            } else if entry.toplevel.xdg().is_some_and(|toplevel| !toplevel.is_initial_configure_sent()) {
                 self.configure_unmapped(id);
             }
             return;
@@ -420,13 +505,18 @@ impl State {
         // What its first configure said. One that is maximized for its own size has one to go back to, and so has one that
         // a rule gives a size.
         let told = NewWindow { size: Size::default(), ..new.clone() };
-        let is_open = self.xdg.windows.get(&id).is_some_and(|entry| entry.told.contains(&None));
+        let is_open =
+            self.xdg.windows.get(&id).is_some_and(|entry| entry.told.contains(&None) && entry.toplevel.xdg().is_some());
         let sizeless = !borderless && is_open && self.desktop.layout().first_size(&told).is_some();
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         (entry.size, entry.resize, entry.sizeless, entry.borderless) = (size, None, sizeless, borderless);
         entry.ruled = true;
         #[cfg(feature = "test-control")]
         if self.xdg.wishes.remove(&self.xdg.info(id).app_id).is_some() {
+            self.xdg.still.insert(id);
+        }
+        // Its app has chosen where it is.
+        if self.xdg.x11_window(id).is_some() && (new.place.is_some() || !new.listed) {
             self.xdg.still.insert(id);
         }
         self.apply(Command::AddWindow(new));
@@ -442,23 +532,30 @@ impl State {
     fn new_window(&mut self, id: WindowId, size: Size) -> Option<NewWindow> {
         let entry = self.xdg.windows.get(&id)?;
         let (state, output) = entry.wanted;
-        let parent = entry.toplevel.parent().and_then(|parent| self.xdg.window(&parent));
+        let said = entry.toplevel.x11().map(|window| window.said.clone());
+        let place = said.as_ref().and_then(|said| said.place);
+        let parent = match (&said, &entry.toplevel) {
+            (Some(said), _) => said.parent.and_then(|parent| self.xdg.of_x11_window(parent)),
+            (_, toplevel) => {
+                toplevel.xdg().and_then(ToplevelSurface::parent).and_then(|parent| self.xdg.window(&parent))
+            }
+        };
         let (min_size, max_size) = limits(entry.toplevel.wl_surface());
         let mut new = NewWindow {
             id,
-            output: output.or_else(|| self.output_in_use()),
+            output: output.or_else(|| self.output_at(place?)).or_else(|| self.output_in_use()),
             workspace: None,
-            place: None,
+            place,
             parent,
             size,
             sized: false,
             min_size,
             max_size,
             state,
-            focus: true,
-            listed: true,
+            focus: said.as_ref().is_none_or(|said| said.focus),
+            listed: said.as_ref().is_none_or(|said| said.listed),
             floats: None,
-            modal: is_modal(&entry.toplevel),
+            modal: said.map_or_else(|| entry.toplevel.xdg().is_some_and(is_modal), |said| said.modal),
         };
         self.rule_window(&mut new);
         #[cfg(feature = "test-control")]
@@ -487,7 +584,7 @@ impl State {
         let window = self.xdg.window(root).and_then(|id| self.xdg.windows.get(&id));
         let role = match self.xdg.popup_of(root) {
             Some(popup) => popup.xdg_popup().data::<XdgShellSurfaceUserData>(),
-            None => window.and_then(|entry| entry.toplevel.xdg_toplevel().data::<XdgShellSurfaceUserData>()),
+            None => window.and_then(|entry| entry.toplevel.xdg()?.xdg_toplevel().data::<XdgShellSurfaceUserData>()),
         };
         if let Some(role) = role {
             role.xdg_surface().post_error(xdg_surface::Error::DefunctRoleObject, "its wl_surface was destroyed first");
@@ -575,6 +672,10 @@ impl State {
             let size = pulled.unwrap_or(window.rect.size());
             let size = if entry.sizeless && !placed { Size::default() } else { size };
             entry.configure(&window.state, Told { tiled, active, pulled: pulled.is_some(), size }, bounds);
+            if let Some(number) = entry.toplevel.x11().map(|window| window.number) {
+                let Size { width, height } = size;
+                self.x11_window_placed(number, Rect { width, height, ..window.rect }, window.state, active);
+            }
         }
         if moved {
             self.tree_leaves(&root, left.as_ref());
@@ -593,8 +694,7 @@ impl State {
     }
 
     /// A window asks to be something else. It gets a configure in any case, as the protocol says.
-    fn window_wants(&mut self, toplevel: &ToplevelSurface, output: Option<OutputId>, to: impl Fn(&mut WindowState)) {
-        let Some(id) = self.xdg.window(toplevel.wl_surface()) else { return };
+    pub(crate) fn window_wants(&mut self, id: WindowId, output: Option<OutputId>, to: impl Fn(&mut WindowState)) {
         let Some(entry) = self.xdg.windows.get_mut(&id) else { return };
         let before = entry.configures;
         if entry.mapped {
@@ -620,13 +720,22 @@ impl State {
         } else {
             to(&mut entry.wanted.0);
             entry.wanted.1 = output.or(entry.wanted.1);
-            if !entry.toplevel.is_initial_configure_sent() {
+            if entry.toplevel.xdg().is_none_or(|toplevel| !toplevel.is_initial_configure_sent()) {
                 return;
             }
             self.configure_unmapped(id);
         }
         if let Some(entry) = self.xdg.windows.get_mut(&id).filter(|entry| entry.configures == before) {
             entry.send(None);
+        }
+    }
+}
+
+impl State {
+    /// The same for an xdg window, which may not be one yet.
+    fn toplevel_wants(&mut self, toplevel: &ToplevelSurface, output: Option<OutputId>, to: impl Fn(&mut WindowState)) {
+        if let Some(id) = self.xdg.window(toplevel.wl_surface()) {
+            self.window_wants(id, output, to);
         }
     }
 }
@@ -646,24 +755,7 @@ impl XdgShellHandler for State {
     }
 
     fn new_toplevel(&mut self, toplevel: ToplevelSurface) {
-        self.xdg.last += 1;
-        if let Some(id) = WindowId::new(self.xdg.last) {
-            let entry = Entry {
-                toplevel,
-                mapped: false,
-                wanted: Default::default(),
-                size: Size::default(),
-                resize: None,
-                sizeless: false,
-                borderless: false,
-                ruled: false,
-                told: [None; 2],
-                video: None,
-                configures: 0,
-                sight: Sight::default(),
-            };
-            self.xdg.windows.insert(id, entry);
-        }
+        self.xdg.add(Toplevel::Xdg(toplevel), WindowState::default());
     }
 
     fn toplevel_destroyed(&mut self, toplevel: ToplevelSurface) {
@@ -690,24 +782,24 @@ impl XdgShellHandler for State {
     }
 
     fn maximize_request(&mut self, toplevel: ToplevelSurface) {
-        self.window_wants(&toplevel, None, |state| state.maximized = true);
+        self.toplevel_wants(&toplevel, None, |state| state.maximized = true);
     }
 
     fn unmaximize_request(&mut self, toplevel: ToplevelSurface) {
-        self.window_wants(&toplevel, None, |state| state.maximized = false);
+        self.toplevel_wants(&toplevel, None, |state| state.maximized = false);
     }
 
     fn fullscreen_request(&mut self, toplevel: ToplevelSurface, output: Option<WlOutput>) {
         let output = output.and_then(|output| self.outputs.from_resource(&output));
-        self.window_wants(&toplevel, output, |state| state.fullscreen = true);
+        self.toplevel_wants(&toplevel, output, |state| state.fullscreen = true);
     }
 
     fn unfullscreen_request(&mut self, toplevel: ToplevelSurface) {
-        self.window_wants(&toplevel, None, |state| state.fullscreen = false);
+        self.toplevel_wants(&toplevel, None, |state| state.fullscreen = false);
     }
 
     fn move_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, serial: Serial) {
-        self.window_taken(&toplevel, serial, None);
+        self.window_taken(toplevel.wl_surface(), serial, None);
     }
 
     fn resize_request(&mut self, toplevel: ToplevelSurface, _: WlSeat, serial: Serial, edge: xdg_toplevel::ResizeEdge) {
@@ -718,7 +810,7 @@ impl XdgShellHandler for State {
             top: matches!(edge, Top | TopLeft | TopRight),
             bottom: matches!(edge, Bottom | BottomLeft | BottomRight),
         };
-        self.window_taken(&toplevel, serial, Some(sides));
+        self.window_taken(toplevel.wl_surface(), serial, Some(sides));
     }
 
     fn show_window_menu(
@@ -744,7 +836,7 @@ impl XdgShellHandler for State {
     }
 
     fn minimize_request(&mut self, toplevel: ToplevelSurface) {
-        self.window_wants(&toplevel, None, |state| state.minimized = true);
+        self.toplevel_wants(&toplevel, None, |state| state.minimized = true);
     }
 
     fn new_popup(&mut self, popup: PopupSurface, positioner: PositionerState) {
