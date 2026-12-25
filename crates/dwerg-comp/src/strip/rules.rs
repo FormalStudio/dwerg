@@ -1,7 +1,7 @@
 //! What the user's file says of layouts, as the model takes it.
 
 use dwerg_layout::{Command, Dwindle, Follow, Free, Layout, OutputId, Rules, Tiling};
-use dwerg_settings::{Monitor, Settings, TilingLayout, of_monitors};
+use dwerg_settings::{Display, Monitor, Settings, TilingLayout, of_monitors};
 
 use crate::{State, backend::OutputInfo};
 
@@ -49,13 +49,17 @@ fn rules(settings: &Settings, displays: Vec<(OutputId, &'static dyn Layout)>, no
 impl State {
     /// There are other settings.
     pub(crate) fn rules_changed(&mut self) {
-        let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
-        let said = &self.settings.display;
-        let of = ids.into_iter().zip(of_monitors(said, &monitors));
-        let of = of.filter_map(|(id, at)| Some((id, layout(said.get(at?)?.layout?))));
+        let of = self.said_of_displays().into_iter().filter_map(|(id, said)| Some((id, layout(said.layout?))));
         // The first one counts.
         let displays = self.strips.of_outputs.iter().map(|(id, layout)| (*id, *layout)).chain(of).collect();
         self.apply(Command::SetRules(rules(&self.settings, displays, self.desktop.layout().rules())));
+    }
+
+    /// What the user's file says of each display that is or was there, where it says anything.
+    pub(crate) fn said_of_displays(&self) -> Vec<(OutputId, &Display)> {
+        let (ids, monitors): (Vec<_>, Vec<_>) = self.strips.monitors.clone().into_iter().unzip();
+        let said = &self.settings.display;
+        ids.into_iter().zip(of_monitors(said, &monitors)).filter_map(|(id, at)| Some((id, said.get(at?)?))).collect()
     }
 
     /// These displays are about to be there. One that goes is still known: its windows may wait for it, laid out as they
