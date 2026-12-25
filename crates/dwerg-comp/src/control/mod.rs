@@ -107,6 +107,12 @@ pub enum Command {
     Lock(bool),
     /// Lock the session as a key does.
     AskLock,
+    /// Hear that the machine is about to sleep, or that it is awake.
+    Sleeps(bool),
+    /// Close or open the lid.
+    Lid(bool),
+    /// The session begins with the lid closed or open.
+    LidBegan(bool),
     /// Have this program show the lock from now on.
     LockProgram(Vec<String>),
     /// Have the GPU not finish the pictures that programs ask for, or finish them.
@@ -396,6 +402,10 @@ pub struct Report {
     pub lock: Option<u32>,
     /// Whether the session is locked, and whether every output has shown that.
     pub locked: (bool, bool),
+    /// Whether the machine is about to sleep, or sleeps.
+    pub asleep: bool,
+    /// Whether logind has the machine sleep when the lid is closed, and not the compositor.
+    pub lid_is_loginds: bool,
     /// Where the pointer is on the desktop.
     pub pointer: (f64, f64),
     /// The outputs.
@@ -450,6 +460,8 @@ pub struct Output {
     pub period: u64,
     /// How many buffers of clients its last frame was drawn from.
     pub pictures: usize,
+    /// Whether its pipe is on.
+    pub on: bool,
 }
 
 /// One of the shell's surfaces.
@@ -669,6 +681,10 @@ impl State {
             Command::Rest { fingers, lifted: false } => self.hands_did(HandEvent::HoldBegun(fingers)),
             Command::ShowPointer => self.show_cursor(true),
             Command::AskLock => self.lock(),
+            Command::Lid(closed) => self.lid_moved(closed),
+            Command::LidBegan(closed) => self.lid_began(closed),
+            Command::Sleeps(true) => self.goes_to_sleep(0),
+            Command::Sleeps(false) => self.woke(),
             Command::Lock(true) => _ = self.begin_lock(),
             Command::Lock(false) => self.end_lock(),
             Command::LockProgram(command) => {
@@ -777,7 +793,13 @@ impl State {
         let output = |id: OutputId| {
             let info = self.outputs.info(id)?;
             let period = 1_000_000_000_000 / info.refresh.max(1) as u64;
-            Some(Output { number: id.raw(), scale: info.scale, period, pictures: self.sync.pictures(id) })
+            Some(Output {
+                number: id.raw(),
+                scale: info.scale,
+                period,
+                pictures: self.sync.pictures(id),
+                on: self.backend.shows(id),
+            })
         };
         let window = |id| {
             let info = self.xdg.info(id);
@@ -798,6 +820,8 @@ impl State {
             shell: self.shell_process.pid(),
             lock: self.lock_pid(),
             locked: (self.is_locked(), self.shows_lock()),
+            asleep: self.sleep.is_some(),
+            lid_is_loginds: self.lid_is_loginds(),
             pointer: (self.pointer().x, self.pointer().y),
             outputs: self.outputs.ids().into_iter().filter_map(output).collect(),
             surfaces: self.shell_surfaces().into_iter().map(surface).collect(),

@@ -14,6 +14,7 @@ use ::input::{
         },
         keyboard::{KeyState, KeyboardEventTrait as _},
         pointer::{Axis, ButtonState, PointerEventTrait as _, PointerScrollEvent},
+        switch::{Switch, SwitchEvent, SwitchState},
         tablet_tool::{ProximityState, TabletToolEvent, TabletToolEventTrait as _, TipState},
         touch::{TouchEventPosition as _, TouchEventSlot as _, TouchEventTrait as _},
     },
@@ -232,7 +233,9 @@ impl State {
         context.udev_assign_seat(seat).map_err(|()| NoDevices::Seat(seat.to_owned()))?;
         let source = Generic::new(context.clone(), Interest::READ, Mode::Level);
         let listen = |_, _: &mut _, state: &mut Self| {
-            state.read_devices(false);
+            if let Some(closed) = state.read_devices(false) {
+                state.lid_moved(closed);
+            }
             Ok(PostAction::Continue)
         };
         self.handle.insert_source(source, listen).map_err(|error| std::io::Error::other(error.error))?;
@@ -244,7 +247,9 @@ impl State {
             since: None,
             switch: Box::new(switch),
         });
-        self.read_devices(false);
+        // One that is open, or not there, says nothing.
+        let closed = self.read_devices(false).unwrap_or(false);
+        self.lid_began(closed);
         self.num_lock_at_start();
         Ok(())
     }
@@ -272,8 +277,13 @@ impl State {
                 tracing::error!("the keyboards and mice do not come back");
             }
         }
-        self.read_devices(false);
+        let lid = self.read_devices(false);
+        let is_whole = self.input.devices.as_mut().is_some_and(|devices| !devices.are_lost());
         self.look_for_lost_devices();
+        // A lid that is closed is said with the device, and one that was opened meanwhile is not.
+        if let Some(closed) = lid.or(is_whole.then_some(false)) {
+            self.lid_moved(closed);
+        }
     }
 
     /// Opens the devices again until all are back that were lost. When the terminal is away and back before libseat has
@@ -330,8 +340,9 @@ impl State {
     }
 
     /// Reads what they say. `all_go` when none of them stays, so that nothing that comes up now was let go of by a hand.
-    fn read_devices(&mut self, all_go: bool) {
-        let Some(mut context) = self.input.devices.as_ref().map(|devices| devices.context.clone()) else { return };
+    /// Returns whether the lid is closed, if one said so or the opposite.
+    fn read_devices(&mut self, all_go: bool) -> Option<bool> {
+        let mut context = self.input.devices.as_ref()?.context.clone();
         if let Err(error) = context.dispatch() {
             tracing::error!(%error, "the devices cannot be read");
         }
@@ -340,7 +351,13 @@ impl State {
         // them first. Of one that is pulled out the kernel does that, which looks like a hand.
         let is_gone = |event: &&Event| matches!(event, Event::Device(DeviceEvent::Removed(_)));
         let gone: Vec<_> = events.iter().filter(is_gone).map(|event| event.device()).collect();
+        let mut lid_closed = None;
         for event in events {
+            if let Event::Switch(SwitchEvent::Toggle(event)) = &event
+                && event.switch() == Some(Switch::Lid)
+            {
+                lid_closed = Some(event.switch_state() == SwitchState::On);
+            }
             self.input.at = time(&event).map(|at| Time::from_start(std::time::Duration::from_micros(at)));
             let lost = all_go || gone.contains(&event.device());
             self.device_said(event, lost);
@@ -352,6 +369,7 @@ impl State {
             }
             self.look_for_lost_devices();
         }
+        lid_closed
     }
 
     fn device_said(&mut self, event: Event, lost: bool) {

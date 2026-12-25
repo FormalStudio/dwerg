@@ -595,10 +595,98 @@ def gnome_has_its_settings_back(m):
     m.wait_for_login_screen()
 
 
+def the_lock_asks_the_pam_of_the_system(m):
+    """The lock that is shipped, with the services that are, and the account of the image. Each round begins with a new lock."""
+    if not m.guest.root("ls /etc/pam.d/dwerg 2>/dev/null || true"):
+        files = subprocess.run(["tar", "-c", "--owner=0", "--group=0", "-C", REPO / "packaging/pam", "."], stdout=subprocess.PIPE, check=True).stdout
+        subprocess.run([*m.guest.ssh, "tar -x --no-same-permissions -C /etc/pam.d"], input=files, check=True)
+    m.log_in("dwerg")
+    pid = m.user("systemctl --user show -P MainPID dwerg.service")
+    session = m.guest.root(f"tr '\\0' '\\n' </proc/{pid}/environ | sed -n s/^XDG_SESSION_ID=//p").strip()
+    hint = f"$(loginctl show-session {session} --value -p LockedHint)"
+    view = lab.Session(m.guest, {}, m.log)
+
+    def lock():
+        m.guest.root(f"loginctl lock-session {session}")
+        m.until("it is locked", f"[ {hint} = yes ] && pgrep -f 'dwerg-shell --lock'")
+        view.settle(m.guest("clock")["t"], STILL | {"expect": False})
+
+    def answer(text):
+        """What the user writes, with Enter after it."""
+        if text:
+            m.guest("type", text=text, gap=30)
+        m.guest("key", keys="Return")
+
+    def opens(what):
+        m.until(what, f"[ {hint} = no ]")
+        m.until("its process has ended", "! pgrep -f 'dwerg-shell --lock'")
+
+    def stays(what):
+        time.sleep(4)
+        said = m.user(f"echo {hint}").strip()
+        assert said, "the session has ended"
+        assert said == "yes", what
+
+    lock()
+    answer(lab.PASSWORD)
+    opens("the password opens it")
+
+    lock()
+    answer("wrong")
+    stays("a wrong password opened it")
+    view.shot("lock-wrong")
+    answer("")
+    answer("")
+    stays("an empty one opened it")
+    answer(lab.PASSWORD)
+    opens("the password opens it after a wrong one")
+
+    # What system-auth counts would keep the user out now. The lab's own sudo asks for no password otherwise.
+    m.guest.root("echo 'Defaults verifypw=always' >/etc/sudoers.d/asks")
+    try:
+        m.user("! echo wrong | sudo -k -S -v")
+    finally:
+        m.guest.root("rm /etc/sudoers.d/asks")
+    assert "V" in m.guest.root("faillock --user lab"), "the wrong password of sudo was not counted"
+    lock()
+    for _ in range(3):
+        answer("wrong")
+        stays("a wrong password opened it")
+    answer(lab.PASSWORD)
+    opens("the right password opens it after four wrong ones")
+    m.guest.root("faillock --user lab --reset")
+
+    accounts = {
+        "a shutdown is planned": ("echo soon >/run/nologin", "rm /run/nologin"),
+        "the account has expired": ("chage -E 1 lab", "chage -E -1 lab"),
+        "the password has expired": ("chage -d 0 lab", "chage -d $(date +%F) lab"),
+    }
+    for what, (begins, ends) in accounts.items():
+        m.guest.root(begins)
+        try:
+            lock()
+            answer("wrong")
+            stays(f"a wrong password opened it while {what}")
+            answer(lab.PASSWORD)
+            opens(f"the password opens it while {what}")
+        finally:
+            m.guest.root(ends)
+    # The system's own rule lets an account without a password in without a question, at the login too.
+    m.guest.root("cp -p /etc/shadow /etc/shadow.test; passwd -d lab")
+    try:
+        lock()
+        m.guest("key", keys="a")
+        opens("an account without a password needs none")
+    finally:
+        m.guest.root("mv /etc/shadow.test /etc/shadow")
+    a_logout(m)
+    m.wait_for_login_screen()
+
+
 TESTS = [dwerg_starts, without_a_display_it_waits, it_goes_before_other_programs, programs_start_with_it, a_report_says_nothing_of_the_user,
          a_report_ends_no_session_that_starts, every_end_leaves_nothing, a_state_folder_of_the_users_own,
          gnome_gets_its_settings_back_after_a_power_cut, gnome_starts_afterwards, gnome_has_its_settings_back, what_the_user_started_stays,
-         what_cannot_be_read_keeps_nobody_in]
+         what_cannot_be_read_keeps_nobody_in, the_lock_asks_the_pam_of_the_system]
 # After these there is none.
 OF_THE_PACKAGE = [removing_the_package_gives_gnome_its_settings_back]
 WITH_TWO_GPUS = [the_second_gpu_stays_closed]
