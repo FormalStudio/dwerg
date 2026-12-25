@@ -99,7 +99,7 @@ fn a_plain_client_sees_games_and_its_own_windows_and_can_do_nothing_to_them() {
 
     let handle = listed(&discord, "steam_app_620");
     assert_eq!(text(&discord, &handle, "Title"), "Portal 2");
-    assert_eq!(states(&discord, &handle), [FULLSCREEN]);
+    assert_eq!(states(&discord, &handle), [ACTIVATED, FULLSCREEN]);
     assert!(discord.last(&handle, "OutputEnter").is_some());
     assert_eq!(*discord.told(&handle).last().unwrap(), "Done");
 

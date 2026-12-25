@@ -122,7 +122,7 @@ pub fn window_at(desk: &Desk, app: &mut App, name: &str, place: (f64, f64), size
 fn a_window_beside_its_output_draws_once_a_second_until_it_comes_in() {
     let desk = Desk::start(&["640x480@60"]);
     let mut app = app(&desk);
-    let window = window_at(&desk, &mut app, "app", (-100., 100.), (100, 50), GREEN);
+    let window = window_at(&desk, &mut app, "app", (-99.8, 100.), (100, 50), GREEN);
     desk.advance(ms(500));
     let mut answers_in = |width: i32, time: u64| {
         let mut answers = 0;

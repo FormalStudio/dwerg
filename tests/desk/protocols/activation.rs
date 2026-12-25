@@ -4,10 +4,12 @@ use dwerg_comp::control::Command;
 use dwerg_protocol::client::dwerg_desktop_v1::DwergDesktopV1;
 use dwerg_test::Desk;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+use wayland_protocols::xdg::{
+    activation::v1::client::xdg_activation_v1::XdgActivationV1, shell::client::xdg_toplevel::XdgToplevel,
+};
 
 use crate::guests::nested::Nested;
-use crate::windows::{BLUE, GREEN, LEFT, app, click, client::App, ms, shell, window_at};
+use crate::windows::{BLUE, GREEN, LEFT, RED, app, click, client::App, ms, rgba, shell, window_at};
 
 /// A press on the first of two apps, and the second one has the keyboard: the state in which somebody could steal it.
 struct Two {
@@ -18,17 +20,23 @@ struct Two {
     second: App,
     /// Of the first and of the second.
     windows: [WlSurface; 2],
+    toplevels: [XdgToplevel; 2],
 }
 
 fn two() -> Two {
-    let desk = Desk::start(&["640x480"]);
+    two_on(&["640x480"])
+}
+
+fn two_on(displays: &[&str]) -> Two {
+    let desk = Desk::start(displays);
     let mut shell = shell(&desk);
     let model = shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ());
     shell.sync();
     let (mut first, mut second) = (app(&desk), app(&desk));
-    let one = window_at(&desk, &mut first, "first", (0., 100.), (100, 100), BLUE).surface;
-    let two = window_at(&desk, &mut second, "second", (300., 100.), (100, 100), GREEN).surface;
-    Two { desk, shell, model, first, second, windows: [one, two] }
+    let one = window_at(&desk, &mut first, "first", (0., 100.), (100, 100), BLUE);
+    let two = window_at(&desk, &mut second, "second", (300., 100.), (100, 100), GREEN);
+    let (windows, toplevels) = ([one.surface, two.surface], [one.toplevel, two.toplevel]);
+    Two { desk, shell, model, first, second, windows, toplevels }
 }
 
 fn token(app: &mut App, serial: Option<u32>) -> String {
@@ -60,7 +68,7 @@ impl Two {
             let of = |event: &&str| event.starts_with("Window {") && number(event) == *id;
             self.shell.told(&self.model).into_iter().rfind(of).is_some_and(|event| event.contains("Urgent"))
         };
-        (focus, [1, 2].into_iter().filter(asks).collect())
+        (focus, (1..=9).filter(asks).collect())
     }
 
     fn press_serial(app: &App) -> u32 {
@@ -190,35 +198,200 @@ fn opens(two: &mut Two, app: &mut App, token: Option<&str>) {
     two.shell.sync();
 }
 
+const A: u32 = 30;
+const O: u32 = 24;
+const ENTER: u32 = 28;
+const CONTROL: u32 = 29;
+
 fn press_key(two: &Two) {
-    two.desk.control(&Command::Key { code: 30, pressed: true });
-    two.desk.control(&Command::Key { code: 30, pressed: false });
+    press(two, A, 1);
+}
+
+fn press(two: &Two, code: u32, times: u32) {
+    for _ in 0..times {
+        two.desk.control(&Command::Key { code, pressed: true });
+        two.desk.control(&Command::Key { code, pressed: false });
+    }
+}
+
+/// A window that opens without a token, of the first app or of the second. Says whether it is in front.
+fn opens_in_front(two: &mut Two, which: usize) -> bool {
+    let mut other = app(&two.desk);
+    std::mem::swap(&mut other, [&mut two.first, &mut two.second][which]);
+    opens(two, &mut other, None);
+    std::mem::swap(&mut other, [&mut two.first, &mut two.second][which]);
+    let opened = two.desk.report().windows.into_iter().map(|(id, ..)| id).max().unwrap();
+    let (focus, asks) = two.state();
+    assert_eq!(asks.contains(&opened), focus != opened, "it says that it is ready when it is behind");
+    focus == opened
 }
 
 #[test]
-fn a_window_that_nobody_asked_for_opens_behind_the_one_in_use() {
+fn a_program_that_starts_is_in_front_unless_another_app_was_used_since() {
     let mut two = two();
-    let mut idle = app(&two.desk);
-    idle.sync();
+    // This process began before the click, and so did its first window as far as anybody knows.
+    let mut slow = app(&two.desk);
     click(&two.desk, 350., 150.);
-    opens(&mut two, &mut idle, None);
-    let urgent = two.shell.told(&two.model).into_iter().rfind(|event| event.starts_with("Window {")).unwrap();
-    assert!(urgent.contains("window: 3") && urgent.contains("Urgent"), "{urgent}");
-    assert_eq!(two.state(), (2, vec![]));
-    let stacked = two.desk.report().windows.into_iter().map(|(id, ..)| id).collect::<Vec<_>>();
-    assert_eq!(stacked.last(), Some(&2));
-    // Another one of the app in use has the focus, and so has one of a program that was started with the last press.
-    let mut second = app(&two.desk);
-    std::mem::swap(&mut second, &mut two.second);
-    opens(&mut two, &mut second, None);
-    assert_eq!(two.state().0, 4);
-    // One that ran before that press does not get it by connecting after it.
-    press_key(&two);
-    let mut running = app(&two.desk);
-    opens(&mut two, &mut running, None);
-    assert_eq!(two.state().0, 4);
+    opens(&mut two, &mut slow, None);
+    assert_eq!(two.state(), (2, vec![3]));
     let _started = Nested::start(&two.desk);
-    assert_eq!(two.state().0, 6);
+    assert_eq!(two.state(), (4, vec![3]));
+}
+
+#[test]
+fn a_dialog_of_the_portal_is_in_front_unless_somebody_is_typing() {
+    let mut two = two();
+    let used = |two: &Two| click(&two.desk, 50., 150.);
+    used(&two);
+    assert!(opens_in_front(&mut two, 1), "after a click");
+    used(&two);
+    press(&two, A, 3);
+    two.desk.control(&Command::Key { code: CONTROL, pressed: true });
+    press(&two, O, 1);
+    two.desk.control(&Command::Key { code: CONTROL, pressed: false });
+    assert!(opens_in_front(&mut two, 1), "after Ctrl+O");
+    used(&two);
+    press(&two, A, 2);
+    assert!(opens_in_front(&mut two, 1), "after two letters");
+    used(&two);
+    press(&two, A, 3);
+    assert!(!opens_in_front(&mut two, 1), "after three");
+    two.desk.advance(ms(1_900));
+    assert!(!opens_in_front(&mut two, 1));
+    two.desk.advance(ms(100));
+    assert!(opens_in_front(&mut two, 1), "after a pause");
+}
+
+#[test]
+fn an_editor_that_runs_is_in_front_when_the_terminal_calls_it() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 6);
+    press(&two, ENTER, 1);
+    assert!(opens_in_front(&mut two, 1));
+    // The count begins anew.
+    click(&two.desk, 50., 150.);
+    press(&two, A, 2);
+    press(&two, ENTER, 1);
+    press(&two, A, 2);
+    assert!(opens_in_front(&mut two, 1));
+}
+
+#[test]
+fn the_app_in_use_opens_windows_while_somebody_types_into_it_and_over_its_own_fullscreen_one() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 5);
+    assert!(opens_in_front(&mut two, 0));
+    click(&two.desk, 50., 150.);
+    two.toplevels[0].set_fullscreen(None);
+    two.first.sync();
+    press(&two, A, 5);
+    assert!(opens_in_front(&mut two, 0));
+}
+
+#[test]
+fn a_dialog_is_in_front_of_its_window_and_of_another_app_only_when_that_is_in_use() {
+    let mut two = two();
+    click(&two.desk, 50., 150.);
+    press(&two, A, 5);
+    let dialog = |app: &mut App, parent: &XdgToplevel| {
+        let window = app.bare_window();
+        window.toplevel.set_parent(Some(parent));
+        app.paint(&window.surface, (50, 50), RED);
+        window.surface.commit();
+        app.sync();
+    };
+    dialog(&mut two.second, &two.toplevels[1]);
+    assert_eq!(two.state(), (1, vec![]), "nobody has to be told of what is seen on its window");
+    two.desk.advance(ms(500));
+    two.desk.frame();
+    assert_eq!(two.desk.capture(1).at(350, 150), rgba(RED));
+    dialog(&mut two.first, &two.toplevels[0]);
+    assert_eq!(two.state(), (4, vec![]));
+}
+
+/// The first app shows a film, and was used last.
+fn film() -> Two {
+    let two = two();
+    two.toplevels[0].set_fullscreen(None);
+    click(&two.desk, 50., 150.);
+    two
+}
+
+#[test]
+fn over_a_film_opens_only_what_the_user_started() {
+    let mut two = film();
+    two.first.sync();
+    let by_itself = Nested::start(&two.desk);
+    assert_eq!(two.state(), (1, vec![3]));
+    drop(by_itself);
+    two.desk.until("it is gone", |report| report.windows.len() == 2);
+    assert!(!opens_in_front(&mut two, 1), "nor does the window of one that runs");
+    // It knows nothing of tokens, and has one all the same.
+    let token = token(&mut two.shell, None);
+    let started = Nested::start_with(&two.desk, &[("XDG_ACTIVATION_TOKEN", &token)]);
+    let (focus, _) = two.state();
+    assert_eq!(two.desk.report().windows.last().map(|(id, app, _)| (*id, app.as_str())), Some((focus, "dwerg")));
+    drop(started);
+}
+
+#[test]
+fn a_film_is_not_left_for_another_display_by_an_app_with_a_fullscreen_window_there() {
+    let mut two = two_on(&["640x480", "640x480"]);
+    let beside = two.first.output(1);
+    two.toplevels[0].set_fullscreen(Some(&beside));
+    two.first.sync();
+    two.toplevels[1].set_fullscreen(None);
+    two.second.sync();
+    click(&two.desk, 350., 150.);
+    let window = two.first.bare_window();
+    window.toplevel.set_fullscreen(Some(&beside));
+    two.first.paint(&window.surface, (640, 480), RED);
+    window.surface.commit();
+    two.first.sync();
+    assert_eq!(two.state(), (2, vec![3]));
+}
+
+#[test]
+fn a_window_after_the_splash_screen_is_of_the_same_start_until_another_app_is_used() {
+    let mut two = film();
+    two.first.sync();
+    let chosen = token(&mut two.shell, None);
+    let mut started = app(&two.desk);
+    opens(&mut two, &mut started, Some(&chosen));
+    assert_eq!(two.state().0, 3);
+    std::mem::swap(&mut started, &mut two.second);
+    assert!(opens_in_front(&mut two, 1));
+    // Back to the film.
+    let own = token(&mut two.shell, None);
+    let film = two.windows[0].clone();
+    activate(&mut two.first, &own, &film);
+    assert!(opens_in_front(&mut two, 1), "nothing was pressed");
+    let own = token(&mut two.shell, None);
+    activate(&mut two.first, &own, &film);
+    press_key(&two);
+    assert!(!opens_in_front(&mut two, 1));
+}
+
+#[test]
+fn an_app_from_the_dash_that_takes_ten_seconds_is_in_front_unless_something_else_is_used_by_then() {
+    for types in [false, true] {
+        let mut two = two();
+        click(&two.desk, 50., 150.);
+        let chosen = token(&mut two.shell, None);
+        let mut slow = app(&two.desk);
+        two.desk.advance(ms(5_000));
+        // Looking at something is not using it.
+        two.desk.control(&Command::Pointer { x: 60., y: 160. });
+        two.desk.control(&Command::Wheel { x: 0, y: 120 });
+        if types {
+            press_key(&two);
+        }
+        two.desk.advance(ms(5_000));
+        opens(&mut two, &mut slow, Some(&chosen));
+        assert_eq!(two.state(), if types { (1, vec![3]) } else { (3, vec![]) });
+    }
 }
 
 #[test]

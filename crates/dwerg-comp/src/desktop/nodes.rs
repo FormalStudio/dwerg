@@ -571,7 +571,7 @@ impl DesktopState {
             let (x, y, scale) = (number(x, 0), number(y, 1), number(scale, 2));
             // One that the desktop gave its place touches an edge or a neighbour. Another keeps its size while it is
             // dragged.
-            let snap = if self.layout.is_placed(id) { Snap::Edges } else { Snap::Size };
+            let placed = self.layout.is_placed(id);
             let (node, inside, minimized, goes) = match known {
                 Some(shown) => {
                     if (shown.workspace, shown.layer, shown.output) != (on, layer, output) {
@@ -601,7 +601,11 @@ impl DesktopState {
                 node.transform.scale = value(&shown.scale);
                 node.transform.stretch = (stretch.0.into(), stretch.1.into());
                 node.visible = desktop.is_some() || goes;
-                node.snap = snap;
+                node.snap = match node.snap {
+                    _ if placed => Snap::Edges,
+                    Snap::SizeFrom { .. } => node.snap,
+                    _ => Snap::Size,
+                };
                 let shows = |view| if view == 0 || listed { 1. } else { 0. };
                 let shows = Number::new((0..plans.len()).map(|view| Aim::Fixed(shows(view))).collect());
                 node.opacity = value(&shows);

@@ -62,7 +62,7 @@ const MOST_SPLIT: usize = 64;
 
 /// Where a pointer gets to that wants to go from one point to another and does not leave these rectangles. It goes along
 /// their edges, and on from one to the next where they touch.
-pub(super) fn kept_in(rects: &[Rect], from: Point, to: Point) -> Point {
+pub(crate) fn kept_in(rects: &[Rect], from: Point, to: Point) -> Point {
     let holds = |at: Point| rects.iter().find(|rect| rect.contains(at));
     if holds(to).is_some() {
         return to;

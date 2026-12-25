@@ -32,6 +32,8 @@ pub(super) struct Pull {
     /// Answers that nobody has seen yet.
     held: Vec<Answer>,
     timer: Option<TimerId>,
+    /// The hand went on since the last frame.
+    moved: bool,
     /// The hand has let go.
     ends: bool,
 }
@@ -79,6 +81,8 @@ impl State {
         }
         let places = self.places_of(&windows);
         let at = corner(rect, sides);
+        self.wm.late.remove(&window);
+        self.keep_corner(window, sides.left, sides.top);
         self.wm.pull = Some(Pull {
             window,
             sides,
@@ -90,6 +94,7 @@ impl State {
             asked: (at, places),
             held: Vec::new(),
             timer: None,
+            moved: false,
             ends: false,
         });
         true
@@ -105,13 +110,22 @@ impl State {
         self.wm.pull.as_ref()?.told.get(&window).copied()
     }
 
+    /// The hand went somewhere else. That is looked at with the next frame, for a mouse says it several times before.
     pub(super) fn pull_to(&mut self, hand: Point) {
         let Some(pull) = &mut self.wm.pull else { return };
         let still = pull.asked.0;
         let (x, y) = ((hand.x + pull.by.x).round(), (hand.y + pull.by.y).round());
         let (across, down) = (pull.sides.left || pull.sides.right, pull.sides.top || pull.sides.bottom);
         pull.together.pull(Point::new(if across { x } else { still.x }, if down { y } else { still.y }));
-        self.pull_on();
+        pull.moved = true;
+        self.redraw_all();
+    }
+
+    /// A frame is about to be drawn, with the border where the hand is now.
+    pub(crate) fn pull_with_frame(&mut self) {
+        if self.wm.pull.as_ref().is_some_and(|pull| pull.moved) {
+            self.pull_on();
+        }
     }
 
     /// The hand has let go. The windows go on until they have the last size.
@@ -127,6 +141,7 @@ impl State {
         loop {
             let now = self.now().since_start();
             let Some(pull) = &mut self.wm.pull else { return };
+            pull.moved = false;
             let ask = pull.together.next(now);
             let (asked, shown) = (pull.together.asked(), pull.together.shown());
             if shown == pull.asked.0 {
@@ -283,7 +298,7 @@ impl State {
     }
 
     /// Ends the pull where the windows are now.
-    fn finish_pull(&mut self) {
+    pub(super) fn finish_pull(&mut self) {
         let Some(pull) = self.wm.pull.take() else { return };
         if let Some(timer) = pull.timer {
             self.cancel(timer);

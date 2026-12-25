@@ -345,6 +345,14 @@ pub enum Snap {
     Off,
     /// Its upper left corner and its size, so it is as large in one place as in another. A window that floats.
     Size,
+    /// The same, but the right or the lower edge in place of the left or the upper one. A window whose other border is
+    /// pulled, so that this one stays.
+    SizeFrom {
+        /// The right edge.
+        right: bool,
+        /// The lower edge.
+        bottom: bool,
+    },
     /// Each edge, so that two that touch still do. A window beside another, and the parts of one.
     #[default]
     Edges,

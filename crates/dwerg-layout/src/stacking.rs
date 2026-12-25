@@ -12,7 +12,7 @@ impl Desktop {
     }
 
     /// Whether a window is `from` or a dialog of it, or of one of its dialogs.
-    pub(crate) fn descends(&self, id: WindowId, from: WindowId) -> bool {
+    pub fn descends(&self, id: WindowId, from: WindowId) -> bool {
         self.lineage(id).any(|window| window.id == from)
     }
 

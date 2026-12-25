@@ -126,8 +126,12 @@ fn a_lock_outlives_what_is_drawn_over_its_window_and_ends_with_the_keyboard() {
     toast.surface.commit();
     shell.sync();
     desk.advance(ms(500));
-    // Another window of the game takes the keyboard, and gives it back.
-    let above = window_at(&desk, &mut game, "other", (400., 100.), (100, 100), BLUE);
+    // Another window takes the keyboard, and gives it back.
+    let mut other = app(&desk);
+    let above = window_at(&desk, &mut other, "other", (400., 100.), (100, 100), BLUE);
+    assert_eq!(names(&mut game, &lock), [""; 0], "it does not open in front of one that was just clicked");
+    shell.shell.as_ref().unwrap().get_desktop(&shell.handle, ()).activate_window(2);
+    shell.sync();
     assert_eq!(names(&mut game, &lock), ["Unlocked"]);
     above.surface.attach(None, 0, 0);
     above.surface.commit();

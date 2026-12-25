@@ -29,6 +29,7 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use crate::{State, TimerId};
 use bindings::{Bindings, Does, Super};
 pub use event::HandEvent;
+pub(crate) use hold::kept_in;
 pub(crate) use scroll::CLICK;
 pub use scroll::Scroll;
 
