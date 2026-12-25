@@ -1,6 +1,6 @@
 //! From an arrangement to rectangles, and from a border that is pulled back to shares. The only place that knows both.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::{Arrangement, Axis, Column, Edges, Field, Node, Occupant, Rect, Side, Size, WindowId};
 
@@ -68,6 +68,8 @@ struct Part {
     least: Option<Size>,
     /// Whether a window lies in it.
     taken: bool,
+    /// Whether it is a window that has room.
+    room: bool,
     /// Whether it gets its least, because its share is less.
     short: bool,
     rect: Rect,
@@ -80,13 +82,22 @@ enum What {
     Split(Axis),
 }
 
+/// How the windows are looked at.
+#[derive(Clone, Copy)]
+pub(crate) enum Seen {
+    /// As they are now.
+    Now,
+    /// Each in its own place: none covers more than that, and one of them is not away. So what a layout decides does not
+    /// depend on what is maximized or minimized at the moment.
+    Bare(Option<WindowId>),
+}
+
 /// The nodes of an arrangement in one list, each split right before its parts. So nothing is allocated for a node, and
 /// what is known of one is found out once.
-struct Tree<'a> {
+pub(crate) struct Tree<'a> {
     field: &'a Field<'a>,
+    seen: Seen,
     kind: Kind,
-    /// Windows there is no room for.
-    out: BTreeSet<WindowId>,
     parts: Vec<Part>,
     /// The numbers of its trees.
     roots: Vec<usize>,
@@ -106,51 +117,44 @@ fn sized(axis: Axis, along: f64, across: f64) -> Size {
     if axis == Axis::Horizontal { Size::new(along, across) } else { Size::new(across, along) }
 }
 
-fn across(axis: Axis) -> Axis {
-    if axis == Axis::Horizontal { Axis::Vertical } else { Axis::Horizontal }
+impl Occupant {
+    /// The least room it takes in whole pixels.
+    pub(crate) fn least(&self) -> Size {
+        let min = self.min_size;
+        Size::new(min.width.max(LEAST.width).ceil(), min.height.max(LEAST.height).ceil())
+    }
 }
 
 impl Field<'_> {
     /// Where the windows of an arrangement are. The whole of it is a function of the two: nothing is remembered.
     pub fn resolve(&self, arrangement: &Arrangement) -> Resolved {
-        let tree = Tree::new(self, arrangement);
-        let mut places = BTreeMap::new();
-        let shown = || tree.roots.iter().filter(|root| tree.parts[**root].least.is_some());
-        let (count, touches) = (shown().count(), self.tiling.outer_gap == 0.);
-        // A strip that is narrower than the area is in its middle.
-        let ends = touches && tree.strip.as_ref().is_none_or(|strip| strip.stops[0] >= 0.);
-        for (i, root) in shown().enumerate() {
-            let beside = |last: bool| if last || tree.strip.is_none() { ends } else { self.tiling.gap == 0. };
-            let edges = Edges { left: beside(i == 0), right: beside(i + 1 == count), top: touches, bottom: touches };
-            tree.read(*root, edges, &mut places);
-        }
-        for (id, (rect, edges)) in &mut places {
-            if let Some(cover) = self.covered(*id, *rect, tree.strip.is_some()) {
-                (*rect, *edges) = (cover, Edges::default());
-            }
-        }
-        Resolved { places, strip: tree.strip }
+        self.tree(Seen::Now, arrangement).resolved()
     }
 
     /// Where a window of an arrangement is, as [`Field::resolve`] has it, for less. A layout asks this for each window that
     /// is new, to choose the longer side.
     pub fn place(&self, arrangement: &Arrangement, id: WindowId) -> Option<Rect> {
-        let tree = Tree::new(self, arrangement);
-        let leaf = tree.leaf(id).filter(|_| tree.counts(id))?;
-        Some(self.covered(id, tree.parts[leaf].rect, tree.strip.is_some()).unwrap_or(tree.parts[leaf].rect))
+        self.tree(Seen::Now, arrangement).place(id)
     }
 
-    /// What a window covers instead of its place. In a strip it does so where its column is.
-    fn covered(&self, id: WindowId, place: Rect, in_strip: bool) -> Option<Rect> {
-        let cover = self.windows.get(&id)?.cover?;
-        Some(Rect { x: if in_strip { place.x } else { cover.x }, ..cover })
+    pub(crate) fn tree(&self, seen: Seen, arrangement: &Arrangement) -> Tree<'_> {
+        Tree::new(self, seen, arrangement)
+    }
+
+    /// The strip that the user sees, when it is another one: each window that has no room under the others of its column
+    /// has a column of its own beside them. The arrangement does not know, so the column is whole again when there is room.
+    pub(crate) fn spread(&self, arrangement: &Arrangement) -> Option<Arrangement> {
+        Tree::fitted(self, Seen::Now, arrangement).spread(arrangement)
     }
 
     /// Moves the border at a side of a window by a distance, to the right or down, as far as the smallest sizes allow.
     /// The windows that touch it change their size, and those behind them keep theirs. A column takes its width from its
     /// own two sides. Changes nothing where there is no border.
     pub(crate) fn pull(&self, arrangement: &mut Arrangement, id: WindowId, side: Side, by: f64) {
-        let mut tree = Tree::new(self, arrangement);
+        if let Some(spread) = self.spread(arrangement) {
+            *arrangement = spread;
+        }
+        let mut tree = self.tree(Seen::Now, arrangement);
         let Some((i, leaf)) = tree.find(id) else { return };
         let root = tree.roots[i];
         if tree.pull(root, leaf, side, by) {
@@ -166,7 +170,7 @@ impl Field<'_> {
 
     /// The windows that change their size when the border at a side of a window is pulled. None when there is no border.
     pub(crate) fn pulled(&self, arrangement: &Arrangement, id: WindowId, side: Side) -> Vec<WindowId> {
-        let tree = Tree::new(self, arrangement);
+        let tree = self.tree(Seen::Now, arrangement);
         let Some((i, leaf)) = tree.find(id) else { return Vec::new() };
         let mut windows = Vec::new();
         let within = tree.at_border(tree.roots[i], leaf, side, &mut windows);
@@ -181,7 +185,7 @@ impl Field<'_> {
     /// that window has been taken out.
     pub fn column(&self, last: &Arrangement, id: WindowId, number: usize) -> usize {
         let Arrangement::Strip(columns) = last else { return 0 };
-        let tree = Tree::new(self, last);
+        let tree = self.tree(Seen::Now, last);
         let mut shown = (0..columns.len()).filter(|i| tree.parts[tree.roots[*i]].least.is_some());
         let before = shown.nth(number).unwrap_or(columns.len());
         columns[..before].iter().filter(|column| column.node != Node::Window(id)).count()
@@ -189,7 +193,21 @@ impl Field<'_> {
 }
 
 impl<'a> Tree<'a> {
-    fn new(field: &'a Field<'a>, arrangement: &Arrangement) -> Self {
+    fn new(field: &'a Field<'a>, seen: Seen, arrangement: &Arrangement) -> Self {
+        let mut tree = Self::fitted(field, seen, arrangement);
+        let spread = tree.spread(arrangement);
+        if let Some(spread) = &spread {
+            tree = Self::fitted(field, seen, spread);
+        }
+        if let Arrangement::Strip(columns) = spread.as_ref().unwrap_or(arrangement) {
+            tree.strip = tree.line_up(columns);
+        }
+        (0..tree.parts.len()).for_each(|at| tree.cut(at));
+        tree
+    }
+
+    /// The nodes, with who has room and without a place for anybody.
+    fn fitted(field: &'a Field<'a>, seen: Seen, arrangement: &Arrangement) -> Self {
         let kind = match arrangement {
             Arrangement::Free { .. } => Kind::Group,
             Arrangement::Fill(_) => Kind::Fill,
@@ -197,7 +215,7 @@ impl<'a> Tree<'a> {
         };
         let (nodes, many) = (arrangement.nodes(), 2 * field.windows.len());
         let (parts, roots) = (Vec::with_capacity(many), Vec::with_capacity(nodes.len()));
-        let mut tree = Self { field, kind, out: BTreeSet::new(), parts, roots, strip: None };
+        let mut tree = Self { field, seen, kind, parts, roots, strip: None };
         for node in nodes {
             let root = tree.parts.len();
             tree.roots.push(root);
@@ -205,11 +223,79 @@ impl<'a> Tree<'a> {
             tree.fit(root);
             tree.parts[root].rect = field.area;
         }
-        if let Arrangement::Strip(columns) = arrangement {
-            tree.strip = tree.line_up(columns);
-        }
-        (0..tree.parts.len()).for_each(|at| tree.cut(at));
         tree
+    }
+
+    /// [`Field::spread`].
+    fn spread(&self, arrangement: &Arrangement) -> Option<Arrangement> {
+        let Arrangement::Strip(columns) = arrangement else { return None };
+        let lost = |part: &Part| {
+            let What::Window(id) = part.what else { return None };
+            let occupant = self.occupant(id);
+            let fits = !occupant.away && occupant.least().height <= self.field.area.height;
+            (!part.room && fits).then_some(id)
+        };
+        let mut lost: Vec<_> = self.parts.iter().filter_map(lost).collect();
+        if lost.is_empty() {
+            return None;
+        }
+        lost.sort();
+        let is_lost = |id: &WindowId| lost.binary_search(id).is_ok();
+        let mut spread = Vec::with_capacity(columns.len() + lost.len());
+        for column in columns {
+            let mut rest = column.clone();
+            rest.node.keep(false, &mut |id| !is_lost(&id));
+            spread.push(rest);
+            let alone = |id| Column { node: Node::Window(id), ..*column };
+            spread.extend(column.node.windows().into_iter().filter(is_lost).map(alone));
+        }
+        Some(Arrangement::Strip(spread))
+    }
+
+    pub(crate) fn resolved(self) -> Resolved {
+        let mut places = BTreeMap::new();
+        let shown = || self.roots.iter().filter(|root| self.parts[**root].least.is_some());
+        let (count, touches) = (shown().count(), self.field.tiling.outer_gap == 0.);
+        // A strip that is narrower than the area is in its middle.
+        let ends = touches && self.strip.as_ref().is_none_or(|strip| strip.stops[0] >= 0.);
+        for (i, root) in shown().enumerate() {
+            let beside = |last: bool| if last || self.strip.is_none() { ends } else { self.field.tiling.gap == 0. };
+            let edges = Edges { left: beside(i == 0), right: beside(i + 1 == count), top: touches, bottom: touches };
+            self.read(*root, edges, &mut places);
+        }
+        for (id, (rect, edges)) in &mut places {
+            if let Some(cover) = self.covered(*id, *rect) {
+                (*rect, *edges) = (cover, Edges::default());
+            }
+        }
+        Resolved { places, strip: self.strip }
+    }
+
+    pub(crate) fn place(&self, id: WindowId) -> Option<Rect> {
+        let rect = self.parts[self.leaf(id).filter(|leaf| self.parts[*leaf].room)?].rect;
+        Some(self.covered(id, rect).unwrap_or(rect))
+    }
+
+    /// Every window that has room, and its place.
+    pub(crate) fn tiles(&self) -> impl Iterator<Item = (WindowId, Rect)> {
+        self.parts.iter().filter(|part| part.room).filter_map(|part| match part.what {
+            What::Window(id) => Some((id, part.rect)),
+            _ => None,
+        })
+    }
+
+    /// What a window covers instead of its place. In a strip it does so where its column is.
+    fn covered(&self, id: WindowId, place: Rect) -> Option<Rect> {
+        let cover = self.occupant(id).cover?;
+        Some(Rect { x: if self.strip.is_some() { place.x } else { cover.x }, ..cover })
+    }
+
+    /// Whether another window has room in the split that halves the place of one, with all that have room now.
+    pub(crate) fn takes(&self, beside: WindowId, axis: Axis, new: WindowId) -> bool {
+        let Some(leaf) = self.leaf(beside).filter(|leaf| self.parts[*leaf].room) else { return false };
+        let Some(root) = self.roots.iter().copied().rfind(|root| *root <= leaf) else { return false };
+        let both = self.add(axis, self.parts[leaf].least, self.occupant(new).least());
+        self.fits(self.with(root, leaf, both))
     }
 
     fn push(&mut self, share: f64, node: &Node) {
@@ -219,8 +305,9 @@ impl<'a> Tree<'a> {
             Node::Hole => What::Hole,
             Node::Split { axis, .. } => What::Split(*axis),
         };
+        let room = matches!(what, What::Window(id) if self.kind == Kind::Group || !self.occupant(id).away);
         let (least, taken, short, rect) = (None, false, false, Rect::default());
-        self.parts.push(Part { what, share, next: at + 1, least, taken, short, rect });
+        self.parts.push(Part { what, share, next: at + 1, least, taken, room, short, rect });
         if let Node::Split { parts, .. } = node {
             parts.iter().for_each(|(share, part)| self.push(*share, part));
         }
@@ -251,8 +338,8 @@ impl<'a> Tree<'a> {
 
     /// The windows in a part that have room.
     fn windows(&self, at: usize) -> Vec<WindowId> {
-        let window = |part: &Part| if let What::Window(id) = part.what { Some(id) } else { None };
-        self.parts[at..self.parts[at].next].iter().filter_map(window).filter(|id| self.counts(*id)).collect()
+        let window = |part: &Part| if let What::Window(id) = part.what { part.room.then_some(id) } else { None };
+        self.parts[at..self.parts[at].next].iter().filter_map(window).collect()
     }
 
     fn leaf(&self, id: WindowId) -> Option<usize> {
@@ -263,69 +350,95 @@ impl<'a> Tree<'a> {
     fn find(&self, id: WindowId) -> Option<(usize, usize)> {
         let leaf = self.leaf(id)?;
         // One that covers the area has no border.
-        let there = self.counts(id) && self.occupant(id).cover.is_none();
+        let there = self.parts[leaf].room && self.occupant(id).cover.is_none();
         there.then_some((self.roots.iter().rposition(|root| *root <= leaf)?, leaf))
     }
 
     fn occupant(&self, id: WindowId) -> Occupant {
-        self.field.windows.get(&id).copied().unwrap_or_default()
-    }
-
-    /// Whether a window has room in its tree.
-    fn counts(&self, id: WindowId) -> bool {
-        !self.out.contains(&id) && (self.kind == Kind::Group || !self.occupant(id).away)
+        let occupant = self.field.windows.get(&id).copied().unwrap_or_default();
+        match self.seen {
+            Seen::Now => occupant,
+            Seen::Bare(there) => Occupant { cover: None, away: occupant.away && Some(id) != there, ..occupant },
+        }
     }
 
     /// Finds out who has room: from the window opened first, each that fits beside those before it. So one that would
     /// not even fit alone costs nobody else a place.
     fn fit(&mut self, root: usize) {
         self.measure(root);
-        if self.fits(root) {
+        if self.parts[root].least.is_none_or(|least| self.fits(least)) {
             return;
         }
-        let mut windows = self.windows(root);
-        windows.sort_by_key(|id| self.occupant(*id).opened);
-        self.out.extend(&windows);
-        for id in windows {
-            self.out.remove(&id);
-            self.measure(root);
-            if !self.fits(root) {
-                self.out.insert(id);
+        let mut windows = Vec::with_capacity(self.parts[root].next - root);
+        for at in root..self.parts[root].next {
+            if let (true, What::Window(id)) = (std::mem::take(&mut self.parts[at].room), self.parts[at].what) {
+                let occupant = self.occupant(id);
+                windows.push((occupant.opened, at, occupant.least()));
             }
         }
+        windows.sort_unstable_by_key(|(opened, at, _)| (*opened, *at));
         self.measure(root);
+        for (_, at, least) in windows {
+            if self.fits(self.with(root, at, least)) {
+                self.parts[at].room = true;
+                self.measure_to(root, at);
+            }
+        }
     }
 
-    fn fits(&self, root: usize) -> bool {
+    fn fits(&self, least: Size) -> bool {
         let area = self.field.area;
         // A column is as wide as it has to be.
-        let fits =
-            |least: Size| (self.kind == Kind::Column || least.width <= area.width) && least.height <= area.height;
-        self.parts[root].least.is_none_or(fits)
+        (self.kind == Kind::Column || least.width <= area.width) && least.height <= area.height
+    }
+
+    /// The least room of parts of a split and one more.
+    fn add(&self, axis: Axis, sum: Option<Size>, least: Size) -> Size {
+        let Some(sum) = sum else { return least };
+        let long = along(sum, axis) + self.field.tiling.gap + along(least, axis);
+        sized(axis, long, along(sum, axis.across()).max(along(least, axis.across())))
+    }
+
+    /// The least room of a node if that of a leaf in it was another one.
+    fn with(&self, at: usize, leaf: usize, least: Size) -> Size {
+        // Where nobody has room yet it is alone. Leaves without room can lie in each other a hundred deep.
+        let Part { what: What::Split(axis), least: Some(_), .. } = self.parts[at] else { return least };
+        let of = |part: usize| {
+            let within = part <= leaf && leaf < self.parts[part].next;
+            if within { Some(self.with(part, leaf, least)) } else { self.parts[part].least }
+        };
+        self.split(at).filter_map(of).fold(None, |sum, least| Some(self.add(axis, sum, least))).unwrap_or(least)
     }
 
     /// Finds the least room of all nodes of a tree, the last one first, so that the parts of a split come before it.
     fn measure(&mut self, root: usize) {
-        for at in (root..self.parts[root].next).rev() {
-            let open = (self.kind == Kind::Group).then_some(Size::default());
-            let (least, taken) = match self.parts[at].what {
-                What::Window(id) if self.counts(id) => {
-                    let Occupant { min_size: min, away, .. } = self.occupant(id);
-                    (Some(Size::new(min.width.max(LEAST.width).ceil(), min.height.max(LEAST.height).ceil())), !away)
-                }
-                What::Window(_) | What::Hole => (open, false),
-                What::Split(axis) => {
-                    let add = |sum: Option<Size>, least: Size| {
-                        let Some(sum) = sum else { return Some(least) };
-                        let long = along(sum, axis) + self.field.tiling.gap + along(least, axis);
-                        Some(sized(axis, long, along(sum, across(axis)).max(along(least, across(axis)))))
-                    };
-                    let least = self.split(at).filter_map(|part| self.parts[part].least).fold(None, add);
-                    (least, self.split(at).any(|part| self.parts[part].taken))
-                }
-            };
-            (self.parts[at].least, self.parts[at].taken) = (least, taken);
+        (root..self.parts[root].next).rev().for_each(|at| self.measure_node(at));
+    }
+
+    /// The same for a leaf and what it lies in.
+    fn measure_to(&mut self, at: usize, leaf: usize) {
+        if let Some(part) = self.part_with(at, leaf).filter(|_| at != leaf) {
+            self.measure_to(part, leaf);
         }
+        self.measure_node(at);
+    }
+
+    fn measure_node(&mut self, at: usize) {
+        let part = self.parts[at];
+        let open = (self.kind == Kind::Group).then_some(Size::default());
+        let (least, taken) = match part.what {
+            What::Window(id) if part.room => {
+                let occupant = self.occupant(id);
+                (Some(occupant.least()), !occupant.away)
+            }
+            What::Window(_) | What::Hole => (open, false),
+            What::Split(axis) => {
+                let least = self.split(at).filter_map(|part| self.parts[part].least);
+                let least = least.fold(None, |sum, least| Some(self.add(axis, sum, least)));
+                (least, self.split(at).any(|part| self.parts[part].taken))
+            }
+        };
+        (self.parts[at].least, self.parts[at].taken) = (least, taken);
     }
 
     /// Gives the parts of a split their places. A skipped one is nowhere.
@@ -424,7 +537,7 @@ impl<'a> Tree<'a> {
     /// Tells where the windows of a part are.
     fn read(&self, at: usize, edges: Edges, places: &mut BTreeMap<WindowId, (Rect, Edges)>) {
         match self.parts[at].what {
-            What::Window(id) if self.counts(id) => drop(places.insert(id, (self.parts[at].rect, edges))),
+            What::Window(id) if self.parts[at].room => drop(places.insert(id, (self.parts[at].rect, edges))),
             What::Window(_) | What::Hole => {}
             What::Split(axis) => {
                 let beside = |part: usize| self.field.tiling.gap == 0. && self.parts[part].taken;
@@ -488,7 +601,7 @@ impl<'a> Tree<'a> {
     /// Collects the windows of a part that reach its end or its start.
     fn touching(&self, at: usize, along: Axis, end: bool, windows: &mut Vec<WindowId>) {
         match self.parts[at].what {
-            What::Window(id) if self.counts(id) => windows.push(id),
+            What::Window(id) if self.parts[at].room => windows.push(id),
             What::Window(_) | What::Hole => {}
             What::Split(axis) if axis == along => {
                 self.outermost(at, end).into_iter().for_each(|part| self.touching(part, along, end, windows));

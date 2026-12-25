@@ -146,12 +146,20 @@ impl Pipe for Screen {
         self.early = None;
         self.flight.take().is_some_and(|flight| flight.asked_for)
     }
+
+    fn goes_dark(&mut self) {
+        (self.early, self.black, self.window, self.held) = (None, None, None, None);
+        (self.tore, self.overlaid) = (false, false);
+        self.buffers.clear();
+        if let Some(compositor) = &mut self.compositor {
+            compositor.reset_buffers();
+        }
+    }
 }
 
 impl Screen {
     pub fn new(
         info: OutputInfo,
-        crtc: crtc::Handle,
         mode: Mode,
         compositor: Compositor,
         planes: Planes,
@@ -166,7 +174,7 @@ impl Screen {
         Self {
             info,
             connector,
-            crtc,
+            crtc: compositor.surface().crtc(),
             mode,
             compositor: Some(Box::new(compositor)),
             clock: FlipClock::new(period),

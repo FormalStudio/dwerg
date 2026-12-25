@@ -73,7 +73,11 @@ struct Watched {
 impl Watched {
     fn start(output: &str) -> Self {
         let desk = Desk::start(&[output]);
-        let mut client = desk.connect();
+        let client = desk.connect();
+        Self::over(desk, client)
+    }
+
+    fn over(desk: Desk, mut client: ScriptedClient) -> Self {
         let window = client.window("app", (200, 200), 0xff00_0000);
         desk.advance(Duration::from_secs(2));
         client.sync();
@@ -201,19 +205,20 @@ fn a_motion_is_early_only_while_no_hand_waits() {
 /// The panel counts its steps from the last picture that was another one.
 #[test]
 fn a_frame_that_changed_nothing_moves_no_step() {
-    let mut app = Watched::start(PANEL);
+    let desk = Desk::start(&[PANEL]);
+    let mut client = desk.connect();
+    // Each window opens in the middle, so nobody sees this one.
+    let below = client.window("below", (100, 100), 0xff00_0000);
+    let mut app = Watched::over(desk, client);
     for wait in [3, 7, 11, 13] {
         app.draw();
         app.desk.advance(Duration::from_millis(20));
-        app.window.surface.commit();
-        app.client.sync();
+        app.client.draw(&below.surface, (100, 100), 0xff00_ffff);
         app.desk.advance(Duration::from_millis(wait));
     }
-    let all0: Vec<_> = app.desk.report().frames.iter().map(|f| (f.changed, f.drawn_at, f.seen_at, f.damaged)).collect();
+    assert!(app.desk.report().frames.iter().any(|frame| !frame.changed), "the test shows nothing");
     let frames = app.frames();
-    eprintln!("{all0:?}");
-    let all: Vec<_> = app.desk.report().frames.iter().map(|f| (f.changed, f.drawn_at, f.seen_at, f.damaged)).collect();
-    assert_eq!(frames.len(), 4, "{all:?}");
+    assert_eq!(frames.len(), 4);
     for pair in frames.windows(2) {
         let steps = (pair[1].seen_at - pair[0].seen_at) as f64 * 240. / 1e9;
         assert!((steps - steps.round()).abs() < 0.001, "{steps}");

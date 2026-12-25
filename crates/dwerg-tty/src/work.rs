@@ -66,8 +66,10 @@ pub enum Work {
     Prepare(Box<Preparation>),
     /// Sets the mode, with a black picture.
     Light { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
-    /// Switches a display off. Its black picture may still be seen, so that goes after it.
-    PutOut { compositor: Option<Box<Compositor>>, black: Option<Black> },
+    /// Switches the pipe of a display off that is lit again later.
+    Darken { connector: connector::Handle, crtc: crtc::Handle, compositor: Box<Compositor>, card: DrmDeviceFd },
+    /// Switches a display off that is gone. Its black picture may still be seen, so that goes after it.
+    PutOut { crtc: crtc::Handle, compositor: Option<Box<Compositor>>, black: Option<Black>, card: DrmDeviceFd },
 }
 
 /// What a display is made of.
@@ -109,7 +111,16 @@ pub enum Done {
         result: Result<Black, Refusal>,
         took: Duration,
     },
-    PutOut,
+    Darkened {
+        connector: connector::Handle,
+        crtc: crtc::Handle,
+        compositor: Box<Compositor>,
+        result: Result<(), Refusal>,
+        took: Duration,
+    },
+    PutOut {
+        result: Result<(), Refusal>,
+    },
     /// A frame of a display that stays was handed over by its `flip` thread.
     Flipped {
         crtc: crtc::Handle,
@@ -265,14 +276,28 @@ impl Work {
                 });
                 Done::Lit { connector, crtc, compositor, result, took }
             }
-            Self::PutOut { compositor, black } => {
-                // Dropping it switches the pipe off and waits until the kernel has.
-                let _ = with_parts((), |()| {
+            Self::Darken { connector, crtc, compositor, card } => {
+                let (compositor, result, took) = rested(compositor, |compositor| {
+                    answer(&card, || {
+                        #[cfg(feature = "test-control")]
+                        trouble::darken()?;
+                        compositor.clear().map_err(|error| error.to_string())
+                    })
+                });
+                Done::Darkened { connector, crtc, compositor, result, took }
+            }
+            Self::PutOut { crtc, compositor, black, card } => {
+                let ((), result) = with_parts((), |()| {
+                    // Dropping it switches the pipe off and waits until the kernel has. It says nothing of a failure.
                     drop(compositor);
                     drop(black);
-                    Ok(())
+                    match card.get_crtc(crtc) {
+                        Ok(pipe) if pipe.mode().is_some() && !ours(&card) => Err(Refusal::Taken),
+                        Ok(pipe) if pipe.mode().is_some() => Err(Refusal::Driver("its pipe is still on".into())),
+                        _ => Ok(()),
+                    }
                 });
-                Done::PutOut
+                Done::PutOut { result }
             }
         }
     }
@@ -282,10 +307,7 @@ fn clear(device: &mut DrmDevice) -> Result<(), Refusal> {
     let card = device.device_fd().clone();
     let cleared = if device.is_active() { device.reset_state() } else { device.activate(true) };
     if let Err(error) = cleared {
-        if !ours(&card) {
-            return Err(Refusal::Taken);
-        }
-        tracing::error!(%error, "what another session has left on the displays stays");
+        return Err(if ours(&card) { Refusal::Driver(error.to_string()) } else { Refusal::Taken });
     }
     Ok(())
 }
@@ -444,7 +466,7 @@ fn compositor(
 }
 
 /// What a test has a driver do, by `DWERG_TROUBLE`: `slow=300` for as many milliseconds that each mode set takes, and
-/// `refuse=1920x1080` for a size that passes the test and fails when it is set, `only=eDP-1` for a room in which no
+/// `refuse=1920x1080` for a size that passes the test and fails when it is set, or `refuse=off` for a pipe that stays on, `only=eDP-1` for a room in which no
 /// other display may be lit, and `link=bad` for a link that has failed while there is a file of that name in the runtime
 /// directory. A mode set takes it away.
 #[cfg(feature = "test-control")]
@@ -480,6 +502,11 @@ mod trouble {
             (Found::Monitor(monitor), Some(name)) if monitor.name != name => Found::NoDesktop,
             _ => found,
         }
+    }
+
+    pub fn darken() -> Result<(), String> {
+        let refused = planted().iter().any(|(what, how)| what == "refuse" && how == "off");
+        if refused { Err("a test wants to see this".into()) } else { Ok(()) }
     }
 
     /// Ends the process when a display is about to be lit that may not be.

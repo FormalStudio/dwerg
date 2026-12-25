@@ -108,6 +108,15 @@ pub enum Command {
     HoldCopies(bool),
     /// Use little power, or as much as there is again.
     SavePower(bool),
+    /// Switch a display on or off.
+    Power {
+        /// Its number.
+        output: u32,
+        /// Whether it is to be lit.
+        on: bool,
+    },
+    /// Light displays that come from now on, or leave them dark.
+    PowerNew(bool),
     /// Press or let go of a button of the pointer.
     Button {
         /// From `linux/input-event-codes.h`.
@@ -381,6 +390,11 @@ pub struct Report {
     pub commits: Vec<(u32, String, u32)>,
     /// How many updates the shell was sent since the last reset.
     pub updates: u32,
+    /// How many rectangles were gone through since the last reset in the regions that apps want blurred.
+    pub rectangles: usize,
+    /// How many bytes of the compositor's own pictures went to GPUs since the last reset: the most in one turn of the event
+    /// loop, and all.
+    pub sent: [usize; 2],
     /// What keys, gestures and the corner had the desktop do since the last reset.
     pub actions: Vec<String>,
 }
@@ -586,6 +600,8 @@ impl State {
             Command::Lock(locked) => self.lock_captures(locked),
             Command::HoldCopies(hold) => self.hold_copies(hold),
             Command::SavePower(saving) => self.save_power(saving),
+            Command::Power { output, on } => self.power(OutputId::new(output).ok_or("0 is no output")?, on),
+            Command::PowerNew(on) => self.power_new(on),
             Command::Wallpaper { path } => self.set_wallpaper(path),
             Command::Key { code, pressed } => self.hands_did(HandEvent::Key { key: code, pressed }),
             Command::Compose { done, open } => {
@@ -713,6 +729,8 @@ impl State {
             frames: log.iter().flat_map(|log| &log.frames).map(Frame::from).collect(),
             commits: log.iter().flat_map(|log| &log.commits).map(|c| (c.0, c.1.clone(), c.2.raw())).collect(),
             updates: log.map_or(0, |log| log.updates),
+            rectangles: log.map_or(0, |log| log.rectangles.get()),
+            sent: log.map_or([0; 2], |log| [log.sent[1], log.sent[2]]),
             actions: self.input.done.clone(),
         }
     }

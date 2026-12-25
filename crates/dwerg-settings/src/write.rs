@@ -646,16 +646,24 @@ mod tests {
         assert!(matches!(exchange(new(), &file, "old", LINGER), Ok(Swapped::Done)));
         is("new");
         // Somebody has it open and writes when another one is in its place.
-        let mut open = File::options().write(true).open(&file).unwrap();
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                while fs::read_to_string(&file).is_ok_and(|text| text == "new") {}
-                open.write_all(b"saved").unwrap();
-            });
+        until_in_time(|| {
+            const LONG: Duration = Duration::from_secs(1);
+            fs::write(&file, "new").unwrap();
+            let mut open = File::options().write(true).open(&file).unwrap();
             let other = dir.path().join("other");
             fs::write(&other, "other").unwrap();
             let other = TempPath::try_from_path(other).unwrap();
-            assert!(matches!(exchange(other, &file, "new", Duration::from_secs(1)), Ok(Swapped::Other)));
+            let begin = Instant::now();
+            let (swapped, in_time) = thread::scope(|scope| {
+                let saving = scope.spawn(|| {
+                    while fs::read_to_string(&file).is_ok_and(|text| text == "new") {}
+                    open.write_all(b"saved").unwrap();
+                    begin.elapsed() < LONG
+                });
+                (exchange(other, &file, "new", LONG), saving.join().unwrap())
+            });
+            assert!(!in_time || matches!(swapped, Ok(Swapped::Other)));
+            in_time
         });
         is("saved");
         fs::write(&file, "old").unwrap();
@@ -691,43 +699,62 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
     }
 
+    /// Does something again while it says that a thread of its own was too late, as on a busy computer, which proves
+    /// nothing.
+    fn until_in_time(so: impl Fn() -> bool) {
+        assert!((0..20).any(|_| so()), "nothing here is ever in time");
+    }
+
     #[test]
     fn a_file_that_is_moved_away_during_a_write_is_waited_for() {
+        until_in_time(is_waited_for);
+    }
+
+    fn is_waited_for() -> bool {
         let dir = tempfile::tempdir().unwrap();
         let (file, away) = (dir.path().join("settings.toml"), dir.path().join("away"));
+        let come_back = |gone: Instant| {
+            thread::sleep(GONE / 3);
+            fs::rename(&away, &file).unwrap();
+            gone.elapsed() < GONE
+        };
         for (path, text) in [(file.clone(), "# Mine\n"), (dir.path().join("link.toml"), "# Linked\n")] {
             fs::write(&file, text).unwrap();
             if path != file {
                 symlink(&file, &path).unwrap();
             }
-            let mut asked = 0;
-            thread::scope(|scope| {
-                write(&path, "clock.date", |_| {
-                    asked += 1;
-                    if asked == 1 {
+            let (written, in_time) = thread::scope(|scope| {
+                let mut back = None;
+                let written = write(&path, "clock.date", |_| {
+                    back.get_or_insert_with(|| {
+                        let gone = Instant::now();
                         fs::rename(&file, &away).unwrap();
-                        scope.spawn(|| {
-                            thread::sleep(GONE / 3);
-                            fs::rename(&away, &file).unwrap();
-                        });
-                    }
+                        scope.spawn(move || come_back(gone))
+                    });
                     Some(false.into())
-                })
-                .unwrap();
+                });
+                (written, back.unwrap().join().unwrap())
             });
+            if !in_time {
+                return false;
+            }
+            written.unwrap();
             assert_eq!(fs::read_to_string(&file).unwrap(), format!("{text}\n[clock]\ndate = false\n"));
             // It can be away before that as well.
             fs::rename(&file, &away).unwrap();
             if path != file {
-                thread::scope(|scope| {
-                    scope.spawn(|| {
-                        thread::sleep(GONE / 3);
-                        fs::rename(&away, &file).unwrap();
-                    });
-                    write(&path, "clock.date", |_| Some(true.into())).unwrap();
+                let gone = Instant::now();
+                let (written, in_time) = thread::scope(|scope| {
+                    let back = scope.spawn(|| come_back(gone));
+                    (write(&path, "clock.date", |_| Some(true.into())), back.join().unwrap())
                 });
+                if !in_time {
+                    return false;
+                }
+                written.unwrap();
             }
         }
+        true
     }
 
     #[test]
@@ -767,17 +794,24 @@ mod tests {
 
     #[test]
     fn an_empty_file_is_one_that_another_program_is_writing() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.toml");
-        File::create(&file).unwrap();
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                thread::sleep(GONE / 3);
-                fs::write(&file, "# Mine\n").unwrap();
+        until_in_time(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("settings.toml");
+            File::create(&file).unwrap();
+            let empty = Instant::now();
+            let in_time = thread::scope(|scope| {
+                let writing = scope.spawn(|| {
+                    thread::sleep(GONE / 3);
+                    fs::write(&file, "# Mine\n").unwrap();
+                    empty.elapsed() < GONE
+                });
+                write(&file, "clock.date", |_| Some(false.into())).unwrap();
+                writing.join().unwrap()
             });
-            write(&file, "clock.date", |_| Some(false.into())).unwrap();
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(!in_time || text == "# Mine\n\n[clock]\ndate = false\n", "{text}");
+            in_time
         });
-        assert_eq!(fs::read_to_string(&file).unwrap(), "# Mine\n\n[clock]\ndate = false\n");
     }
 
     /// The parent starts this test again in a shell whose files can not be larger than a block. The kernel refuses the

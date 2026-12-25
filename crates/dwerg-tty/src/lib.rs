@@ -229,13 +229,35 @@ pub fn open(handle: &LoopHandle<'static, State>) -> Result<Box<dyn Backend>, Bac
     tty.begin(&mut News::default());
     // Mesa opens the render node a second time and leaves that file to every program that is started here, the shell and all
     // apps, with the compositor's own pictures in it.
-    // SAFETY: it closes nothing, and what is meant for a program is given to it when it starts.
-    let closes = unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) };
-    if closes != 0 {
-        let error = std::io::Error::last_os_error();
+    if let Err(error) = keep_files_from_programs() {
         tracing::warn!(%error, "programs that are started get files of the GPU");
     }
     Ok(Box::new(tty))
+}
+
+/// No program that is started from now on has a file that is open here, but for those it is given.
+fn keep_files_from_programs() -> std::io::Result<()> {
+    // SAFETY: it closes nothing.
+    if unsafe { libc::close_range(3, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC as libc::c_int) } == 0 {
+        return Ok(());
+    }
+    each_file_is_kept()
+}
+
+/// The same where the kernel or a filter of its calls refuses to do it at once.
+fn each_file_is_kept() -> std::io::Result<()> {
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let file = entry?.file_name().to_str().and_then(|name| name.parse().ok()).filter(|file| *file > 2);
+        // SAFETY: it closes nothing.
+        if file.is_some_and(|file: libc::c_int| unsafe { libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC) } != 0) {
+            let error = std::io::Error::last_os_error();
+            // Another thread can have closed it since the list was read.
+            if error.raw_os_error() != Some(libc::EBADF) {
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The GPU to use: the one the firmware chose, if it can show something.
@@ -305,6 +327,7 @@ fn with(state: &mut State, act: impl FnOnce(&mut Tty, &mut News)) {
     if let Some(outputs) = outputs {
         state.set_outputs(outputs);
     }
+    state.note_power();
     for (output, presented) in news.presented {
         state.presented(output, presented);
     }
@@ -375,7 +398,8 @@ impl Tty {
         let work = match step {
             Step::Clear => {
                 let Some(device) = self.card.device.take() else {
-                    return self.card.displays.cleared(&Ok(()));
+                    self.card.displays.cleared(&Err(Refusal::Taken));
+                    return;
                 };
                 Work::Clear { device }
             }
@@ -404,9 +428,21 @@ impl Tty {
                 self.report.sets(&screen.info.name, now());
                 Work::Light { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
             }
+            Step::Darken { connector, unseen: id } => {
+                news.presented.extend(id.map(|id| (id, unseen())));
+                let screen = self.card.displays.on(connector);
+                let Some((screen, compositor)) =
+                    screen.and_then(|screen| screen.compositor.take().map(|it| (screen, it)))
+                else {
+                    return self.card.displays.darkened(connector, &Err(Refusal::Taken));
+                };
+                self.report.sets(&screen.info.name, now());
+                Work::Darken { connector, crtc: screen.crtc, compositor, card: self.card.fd.clone() }
+            }
             Step::PutOut(mut screen) => {
                 self.report.sets(&screen.info.name, now());
-                let work = Work::PutOut { compositor: screen.compositor.take(), black: screen.black.take() };
+                let (crtc, compositor, black) = (screen.crtc, screen.compositor.take(), screen.black.take());
+                let work = Work::PutOut { crtc, compositor, black, card: self.card.fd.clone() };
                 self.going = Some(screen);
                 work
             }
@@ -442,7 +478,11 @@ impl Tty {
         match done {
             Done::Cleared { device, result } => {
                 self.card.device = Some(device);
-                self.card.displays.cleared(&result);
+                if let Err(error @ Refusal::Driver(_)) = &result {
+                    tracing::error!(%error, "what another session has left on the displays stays");
+                }
+                let lost = self.card.displays.cleared(&result);
+                news.presented.extend(lost.into_iter().map(|id| (id, unseen())));
             }
             Done::Looked { found, others } => {
                 let took: Vec<_> = found.iter().map(|(connector, _, took)| (*connector, *took)).collect();
@@ -471,10 +511,21 @@ impl Tty {
                     }
                 }
             }
-            Done::PutOut => {
+            Done::Darkened { connector, crtc, compositor, result, took } => {
                 self.report.has_set(now());
-                self.going = None;
-                self.card.displays.off();
+                tracing::info!(?connector, ?took, failed = ?result.as_ref().err(), "a display was switched off");
+                if let Some(screen) = self.card.displays.at(crtc) {
+                    screen.compositor = Some(compositor);
+                    self.card.displays.darkened(connector, &result);
+                }
+            }
+            Done::PutOut { result } => {
+                self.report.has_set(now());
+                let name = self.going.take().map(|screen| screen.info.name).unwrap_or_default();
+                if let Err(error) = &result {
+                    tracing::error!(%error, name, "the last picture of a display that is gone may still be seen");
+                }
+                self.card.displays.off(&result);
             }
             Done::Flipped { crtc, compositor, result, took } => self.handed_over(crtc, compositor, result, took, news),
         }
@@ -508,8 +559,7 @@ impl Tty {
             let mode = mode.ok_or(Refusal::Taken)?;
             let info = describe(&what.monitor, what.id, &mode);
             let planes = Planes::new(&self.card.gbm, compositor.surface().planes(), &self.card.formats);
-            let mut screen =
-                Screen::new(info, what.crtc, mode, compositor, planes, vrr, what.connector, &self.report.driver);
+            let mut screen = Screen::new(info, mode, compositor, planes, vrr, what.connector, &self.report.driver);
             screen.did.hdr = what.monitor.hdr;
             Ok((Box::new(screen), place))
         });
@@ -753,6 +803,28 @@ impl Backend for Tty {
         self.lock.raise();
     }
 
+    fn power(&mut self, output: OutputId, on: bool) {
+        self.card.displays.power(output, on);
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn power_new(&mut self, on: bool) {
+        self.card.displays.power_new(on);
+        self.handle.insert_idle(|state| with(state, |tty, news| tty.begin(news)));
+    }
+
+    fn shows(&self, output: OutputId) -> bool {
+        self.card.displays.shows(output)
+    }
+
+    fn shows_gone(&self) -> bool {
+        self.card.displays.shows_gone()
+    }
+
+    fn take_powered(&mut self) -> Vec<(OutputId, bool)> {
+        self.card.displays.take_powered()
+    }
+
     fn capture(&mut self, output: OutputId) -> Result<Image, BackendError> {
         let Card { renderer, displays, .. } = &mut self.card;
         let last = displays.screens().find(|screen| screen.info.id == output).and_then(|screen| screen.last.as_ref());
@@ -769,5 +841,21 @@ impl Backend for Tty {
             if screen.varies() { Refresh::variable(period) } else { Refresh::fixed(period) }
         };
         screen.map_or(Refresh::Unknown, |screen| refresh(screen))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs::File, os::fd::AsRawFd};
+
+    #[test]
+    fn programs_get_no_file_where_the_kernel_does_not_do_it_at_once() {
+        let file = File::open("/dev/null").unwrap();
+        // SAFETY: both only read or write the flags of a file that is open.
+        let flags = || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFD) };
+        assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) }, 0);
+        assert_eq!(flags(), 0);
+        super::each_file_is_kept().unwrap();
+        assert_eq!(flags(), libc::FD_CLOEXEC);
     }
 }
