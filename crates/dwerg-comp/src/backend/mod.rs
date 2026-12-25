@@ -213,7 +213,17 @@ pub trait Backend: std::any::Any {
     /// The session is locked. A frame that was drawn before and still waits is dropped. One that is on its way into the kernel
     /// can be seen once more, so nobody is told that the session is locked before each display has presented a frame that
     /// was drawn after this.
+    ///
+    /// The same goes for the first picture of a display that comes. The compositor gives another one to [`light`](Self::light).
     fn lock(&mut self) {}
+
+    /// Lights an output that [`State::output_comes`](crate::State::output_comes) named, with this as its first picture, in the
+    /// commit that sets the mode. With none, or one that cannot be drawn, it is lit black: nobody waits for a second one.
+    ///
+    /// It is for the mode that was named last. The backend drops it when it names another one, when it takes the output back
+    /// with [`State::output_stays_away`](crate::State::output_stays_away), and at [`lock`](Self::lock) if the kernel does not
+    /// have it yet. After the first and the last of these it waits for another one, and lights nothing until then.
+    fn light(&mut self, _output: OutputId, _first: Option<&Frame>) {}
 
     /// Whether an output is to be lit. The last wish counts, and what came of it is in
     /// [`take_powered`](Self::take_powered). One that is off has no pipe, and is given no frame. Through

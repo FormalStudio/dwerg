@@ -65,6 +65,26 @@ niri (`7ad955d`, GPL, facts only) keeps workspaces apart: each has the monitor i
 * **The first display of a session** goes the same way with no limit on the panel's side: there is nothing else to look at.
 * **While the session is locked** the new display shows [the lock](#the-lock) and nothing else.
 
+### Who says what
+
+The backend knows the kernel, and the compositor knows what a picture is. For a display that comes they say this to each other, on the main thread, and neither waits for the other in a call:
+
+| | Who | What |
+| --- | --- | --- |
+| 1 | backend | `State::output_comes(info, since)`: a mode has passed the test, the buffers are there, here are its size, scale and device. It is in no list of outputs yet |
+| 2 | compositor | makes its nodes, tells **the shell alone** of the output, and draws once the wallpaper and the panel are there, at the latest 500 ms after `since` |
+| 3 | compositor | `Backend::light(output, Some(frame))`, "ready with this one", or `None`, "go without", which lights it black. The second is for a frame that cannot be made: one without wallpaper or panel is still a frame |
+| 4 | backend | hands it to the `display` thread with the mode |
+| 5 | backend | `State::set_outputs` with the display in it, when the kernel says that it is lit. Now the model has it, and apps see its `wl_output` |
+
+* **The mode is refused when it is set:** the next one is tested, and 1 comes again with another size and the old `since`. What was drawn for the last one is void, and what does not depend on the size, as the panel, stays.
+* **It takes no mode, the cable is pulled, or another session gets the card:** `State::output_stays_away(output)`. The compositor takes the output from the shell and gives back nodes, buffers and the timer. It says `light` for it no more, and one that is under way does nothing.
+* **The lock comes in between.** The compositor locks, tells the backend with `Backend::lock`, and says `light` again for each display that was ready, with the lock's picture or a black one until that has drawn. The backend drops the first picture by its number, as with every frame, on whichever thread it is, and lights nothing before it has the new one.
+  Only a commit the kernel already has shows the old one, and there is no window in it.
+* **A display that is held** comes with the same number and in the same way. Its windows are still in the model, and 3 leaves them out.
+* **Staying displays** take no part. Drawing the first picture is one frame more on the main thread, planned after those that a staying display needs next, and the rest is on the `display` thread.
+* **No first picture** is asked for a display that comes while the screens are off, nor for one that is lit again in its place. They are lit by the other rules.
+
 ## A display goes
 
 1. **For 1.5 s nothing moves.** The windows stay in the model where they are, on a display that is not lit. Their apps go on getting frame callbacks by the clock at the old rate, so a video or a game does not notice a link that drops for a second. Nobody is told of a new size.

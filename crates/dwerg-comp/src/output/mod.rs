@@ -4,6 +4,7 @@ mod identity;
 
 use std::{collections::BTreeMap, time::Duration};
 
+use dwerg_anim::Time;
 use dwerg_layout::{Command, Insets, Output as LayoutOutput, OutputId, Rect};
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::{
@@ -180,6 +181,20 @@ impl State {
         new.into_iter().for_each(|id| self.redraw(id));
         self.note_power();
     }
+
+    /// A display is ready to be lit in this mode, and waits for its first picture. For the backend, before the display is one of
+    /// [`Backend::outputs`](crate::backend::Backend::outputs), and again when it gets another mode, which makes void what was
+    /// drawn for the last one. The answer is [`Backend::light`](crate::backend::Backend::light), at once or later.
+    ///
+    /// `since` is when the monitor was found, also after another mode. It ends with [`set_outputs`](Self::set_outputs), where
+    /// the display is lit, or with [`output_stays_away`](Self::output_stays_away).
+    pub fn output_comes(&mut self, info: OutputInfo, _since: Time) {
+        self.backend.light(info.id, None);
+    }
+
+    /// A display that was to come does not: it takes no mode, its cable was pulled, or another session has the card. For the
+    /// backend. Nothing is left of what was made for it, and nothing is owed to it.
+    pub fn output_stays_away(&mut self, _output: OutputId) {}
 
     /// Makes what clients and the scene know of a display, and gives what the layout is to know.
     fn new_output(&mut self, info: OutputInfo) -> LayoutOutput {
